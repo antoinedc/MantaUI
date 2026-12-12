@@ -37,6 +37,7 @@ export class TopicsError extends Error {
  * @param {() => number} [d.now]
  * @param {{ chainOf: (sid: string) => string[], successorOf: (sid: string) => string|null }} [d.handoff]
  * @param {() => Promise<object[]>} [d.loadJobs]            the delegate job snapshot (shared, frozen)
+ * @param {() => Promise<(job: object) => boolean>} [d.openDecision]   the one "a finished task waits on you for a decision" test, bound to the tasks marked Done (`openDecision.mjs`); absent = the same rule with none marked
  * @param {() => Promise<object[]>} [d.loadScheduleJobs]
  * @param {() => { running: Set<string>, asks: Map<string, string> }} [d.liveFacts]   running sessions; pending asks (session → "question" | "permission")
  * @param {(sessionId: string) => Promise<{ slug: string }|null>} [d.projectOfSession]   a led chat of a registered project (the first-send rule)

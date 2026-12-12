@@ -40,6 +40,7 @@ export type TopicWaiting = {
   kind: "question" | "permission" | "tracker" | "failed" | "ask";   // "ask" = a background finding waiting on the founder (4a)
   sessionId?: string;            // where the question / permission is (the project chat or a job session)
   text?: string;                 // one line, plain, ≤ 160 chars
+  workKey?: string;              // the TopicWork.key (job id) this is about, when the topic waits on a task: that row is marked in the card
 };
 
 export type TopicWork = {

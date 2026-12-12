@@ -76,6 +76,7 @@ export function createTopicModel({ summaryModel, oc, budget = null, caps }) {
  * @param {object} p
  * @param {() => { windows?: { opencodeSessionId?: string|null, name?: string }[], tmuxSession?: string }[]} p.projects  the sidebar's own project list (the box's cached tmux listing): read, never refreshed from here
  * @param {() => Promise<object[]>} p.loadJobs  every delegate record
+ * @param {() => Promise<(job: object) => boolean>} [p.openDecision]  the shared open-decision test (`openDecision.mjs`) bound to the tasks marked Done
  * @param {() => Promise<string[]>} p.runSessionIds  the sessions routine runs name
  * @param {() => Promise<object[]>} p.loadScheduleJobs
  * @param {{ lookup: (directory: string) => Promise<{ slug: string }|null> }} p.registry  only `lookup` is ever called
@@ -173,6 +174,7 @@ export function createTopicsEngine(p) {
     log: options.log,
     handoff: p.handoff,
     loadJobs: p.loadJobs,
+    openDecision: p.openDecision,
     loadScheduleJobs: p.loadScheduleJobs,
     liveFacts,
     projectOfSession: p.projectOfSession,

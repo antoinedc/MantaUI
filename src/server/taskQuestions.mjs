@@ -40,6 +40,8 @@ const LOST_IN_RESTART = "The task's question was lost in a restart";
 const ALREADY_SENDING = "Already sending your answer";
 const NO_SUCH_QUESTION = "That question no longer exists.";
 const NEEDS_ANSWER = "Answer every question first.";
+const TASK_GONE = "Its task no longer exists";
+const TOO_OLD = "It was left unanswered for 7 days";
 
 class StoreError extends Error {}
 
@@ -130,10 +132,11 @@ export function createTaskQuestions({
     return doc.questions;
   }
 
-  // open and in-flight questions are never evicted; the rest go after a week, and the cap drops the oldest of them first
+  // open and in-flight questions are never evicted here (the sweep lapses the ones nothing can answer); the rest go after a week
+  // (a lapsed one counts from when it lapsed), and the cap drops the oldest of them first
   function prune(list) {
     const t = now();
-    let out = list.filter((q) => isLive(q) || t - (q.answeredAt ?? q.askedAt ?? 0) <= KEEP_MS);
+    let out = list.filter((q) => isLive(q) || t - (q.lapsedAt ?? q.answeredAt ?? q.askedAt ?? 0) <= KEEP_MS);
     if (out.length > STORE_MAX) {
       const droppable = out.filter((q) => !isLive(q)).sort((a, b) => (a.askedAt ?? 0) - (b.askedAt ?? 0));
       const drop = new Set(droppable.slice(0, out.length - STORE_MAX).map((q) => q.id));
@@ -321,7 +324,7 @@ export function createTaskQuestions({
         if (!q) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
         if (q.state === "answered") return { write: false, result: { unchanged: wire(q) } };
         if (q.state === "dismissed") return { write: false, result: { refusal: "That question was dismissed.", q: wire(q) } };
-        if (q.state === "failed") return { write: false, result: { refusal: q.error ?? "That question can't be answered any more.", q: wire(q) } };
+        if (q.state === "failed" || q.state === "lapsed") return { write: false, result: { refusal: q.error ?? "That question can't be answered any more.", q: wire(q) } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         const picked = clean(answers, q.questions);
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
@@ -383,6 +386,7 @@ export function createTaskQuestions({
       out = await mutate((list) => {
         const q = list.find((x) => x.id === id);
         if (!q) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
+        if (q.state === "lapsed") return { write: false, result: { refusal: q.error ?? "That question can't be answered any more." } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING } };
         if (q.state === "answered" || q.state === "dismissed") return { write: false, result: { unchanged: wire(q) } };
         q.state = "dismissed";
@@ -547,11 +551,15 @@ export function createTaskQuestions({
   // ---------------------------------------------------------------------------------------------------------------------
 
   /**
-   * Settle what a crash or a lost response left behind:
+   * Settle what a crash or a lost response left behind, and retire what nothing can answer any more:
    *  - a claim (an answer being delivered) with no outcome, older than the grace: the child holds the message → answered (steer); a newer round
    *    was created with that message id → answered (continue); neither → the claim is cleared (the question stays as it was; the user can press again);
    *  - a capture whose reply never happened: the form is still pending → failed; the form is gone → only the record was lost;
-   *  - an answer waiting for a finished task that isn't being deferred → sent now.
+   *  - an answer waiting for a finished task that isn't being deferred → sent now;
+   *  - an open question whose task has no record at all any more (the delegate prunes finished tasks within hours, and Answer / Open session
+   *    can then do nothing), or that has waited 7 days → lapsed (never shown, never answerable). A task that still exists keeps its question:
+   *    answering it continues the task. A jobs store that can't be read proves nothing, so only the age limit applies then. A question stored
+   *    after this pass read the store is left to the next pass, and one being answered or already answered is never touched.
    */
   async function sweep() {
     const t = now();
@@ -633,6 +641,38 @@ export function createTaskQuestions({
         if (!round || !isTerminal(round) || round.completionDelivery === "deferred" || round.completionDelivery === "pending") continue;
         await onRoundSettled(round);
       }
+    }
+
+    // 4. questions nothing can answer any more
+    await retireUnanswerable(new Set(list.map((q) => q.id)));
+  }
+
+  async function retireUnanswerable(seen) {
+    let tasks = null;
+    try {
+      const all = await delegate.loadRecordsStrict?.();
+      if (Array.isArray(all)) tasks = new Set(all.map(rootOf));
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't read the tasks to retire gone ones: ${errorText(e)}`);
+    }
+    try {
+      const lapsed = await mutate((list) => {
+        const t = now();
+        const hit = [];
+        for (const q of list) {
+          if (q.state !== "open" || q.delivering || !seen.has(q.id)) continue;
+          const why = tasks && !tasks.has(q.rootJobId) ? TASK_GONE : t - (q.askedAt ?? t) > KEEP_MS ? TOO_OLD : null;
+          if (!why) continue;
+          q.state = "lapsed";
+          q.lapsedAt = t;
+          q.error = why;
+          hit.push(wire(q));
+        }
+        return { write: hit.length > 0, result: hit };
+      });
+      for (const q of lapsed) hint(q);
+    } catch (e) {
+      log.warn?.(`[task-questions] sweep: ${errorText(e)}`);
     }
   }
 

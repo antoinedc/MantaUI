@@ -12,7 +12,7 @@ import { nowMs } from "../clock";
 import { shownRightPanel, toggleTopicsPanel, useShownRightPanel } from "../explorer/explorerStore";
 import { TopicStatusBar } from "./TopicStatusBar";
 import { TopicFocusHeader } from "./TopicFocusHeader";
-import { cardAnchoredIn, extrasByMessage, focusedMessageIds, foldedResultIds, type TopicExtra } from "./focus";
+import { cardAnchoredIn, extrasByMessage, focusedJobKeys, focusedMessageIds, foldedResultIds, type TopicExtra } from "./focus";
 import { isSupportedMembership, isSupportedThread, selectableTopic, selectionStillValid, showAllTopicsButton, whenLabel, type SupportedMembership } from "./model";
 import { reportLeft, setSeenTarget } from "./seenTracker";
 import { getTopicsEntry, registerTopicSelect, setTopicFocus, useTopicsEntry, watchTopics } from "./topicsStore";
@@ -28,6 +28,10 @@ export type ProjectTopics = {
   allTopicsButton: { count: number; open: boolean; onToggle: () => void } | null;
   /** For the transcript; undefined = draw the chat exactly as without topics. */
   transcript: TopicsTranscript | undefined;
+  /** The selected topic (picked in the status bar, or the Older topic picked); null = the whole chat. A value, for memos: the ref below is for send time. */
+  selectedTopicId: string | null;
+  /** While a topic is selected: the job ids / job sessions of ITS work, the only background-job cards shown. null = every card. */
+  focusJobKeys: ReadonlySet<string> | null;
   /** The topic the next send belongs to (the selected topic); null = none. Read at send time. */
   replyTopicIdRef: MutableRefObject<string | null>;
   /** A message was sent from this panel with a topic selected: it is in that topic at once (before the box's list shows it). */
@@ -144,6 +148,10 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
     () => (active && selectedId && membership && messages ? focusedMessageIds(selectedId, messages, membership, selectedTopic, new Set([...sentHere].filter(([id, t]) => t === selectedId && baseMembership?.messages[id] == null).map(([id]) => id))) : null),
     [active, selectedId, membership, baseMembership, messages, selectedTopic, sentHere],
   );
+  const focusJobKeys = useMemo(
+    () => (active && selectedId && membership ? focusedJobKeys(selectedId, membership, selectedTopic) : null),
+    [active, selectedId, membership, selectedTopic],
+  );
   const hiddenIds = useMemo(() => (active && !selectedId && thread && membership ? foldedResultIds(thread, membership, loadedIds) : NO_IDS), [active, selectedId, thread, membership, loadedIds]);
   const extras = useMemo(() => {
     if (!active || !thread || !membership) return NO_EXTRAS;
@@ -243,5 +251,5 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
     [sessionId, select],
   );
 
-  return { active, chips, allTopicsButton, transcript, replyTopicIdRef, noteSent, onKeyDown };
+  return { active, chips, allTopicsButton, transcript, selectedTopicId: selectedId, focusJobKeys, replyTopicIdRef, noteSent, onKeyDown };
 }
