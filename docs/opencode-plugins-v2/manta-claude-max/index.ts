@@ -41,13 +41,16 @@ function haveClaudeCredentials(): boolean {
   }
 }
 
+/** Tags printed without MANTA_CLAUDE_MAX_DEBUG: the R2 rewrite was refused by the endpoint and undone / paused (never carry a body). */
+const ALWAYS_LOGGED = new Set(["system_as_developer_fallback", "system_as_developer_paused"]);
+
 export default Plugin.define({
   id: "manta.claude-max",
   async setup(ctx: any) {
     const debug = process.env.MANTA_CLAUDE_MAX_DEBUG === "1";
     // Never logs a token — the exchange only ever passes sha12 fingerprints.
     const log = (tag: string, fields: Record<string, unknown>) => {
-      if (debug || tag.endsWith("_error")) console.log(`[manta-claude-max] ${tag} ${JSON.stringify(fields)}`);
+      if (debug || tag.endsWith("_error") || ALWAYS_LOGGED.has(tag)) console.log(`[manta-claude-max] ${tag} ${JSON.stringify(fields)}`);
     };
     log("setup", { cliVersion: cliVersion() });
 
