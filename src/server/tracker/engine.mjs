@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { RequestError } from "../requests/errors.mjs";
 import { can, canOnOwnItem, WHY_NOT } from "./rights.mjs";
 import { EMPTY_SETUP } from "./setup.mjs";
-import { ASK_REASONS, BATCH_MAX, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildSortPrompt, parseBatchReply, replyExcerpt } from "./batch.mjs";
+import { ASK_REASONS, BATCH_MAX, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildSortPrompt, holdIsForUser, parseBatchReply, replyExcerpt } from "./batch.mjs";
 
 export const HOUR = 3_600_000;
 export const ACTIVE_MS = 24 * HOUR;
@@ -28,6 +28,14 @@ const STALLED_RETRY_MS = 30_000;
 export const NUDGE_GIVE_UP_MS = 5 * 60_000;
 const REPORT_MAX = 600; // the handler's last message, as far as a hold carries it
 const READ_PAGE = 50;
+
+/** A bookkeeping hold not settled by the sorter this long after it reached it goes to the user (the same day the tracker gives an unplaced item). */
+export const MANTA_HOLD_DAYS_MS = DAY_MS;
+/** The events that say work happened on an item: a hold that comes back with none since the sorter's answer goes straight to the user. */
+const WORK_EVENTS = Object.freeze(["work-started", "work-ended", "code-version", "handler-report"]);
+/** SQL: an item held for the sorter (a bookkeeping hold it has not yet escalated). */
+const HELD_FOR_MANTA = "json_extract(held,'$.manta.since') IS NOT NULL AND json_extract(held,'$.manta.escalatedAt') IS NULL";
+const heldForManta = (held) => !!held?.manta?.since && !held.manta.escalatedAt;
 
 /** Events that are progress: they restart an item's deadline. Everything else (comments, re-files, suggestions, chaser passes…) does not. */
 export const PROGRESS_EVENTS = Object.freeze(new Set(["created", "label-added", "label-removed", "state-set", "owner-set", "work-started", "work-ended", "code-version", "handler-report"]));
@@ -129,8 +137,33 @@ export function createTrackerEngine({
   function hold(itemId, reason, text, actor, cause = null, extra = null) {
     // a handler's last report rides in this hold's text (whoever resolves it picks the next label from it), so it has room for one
     const held = { reason, text: oneLine(text, reason === "no-next-label" ? 300 + REPORT_MAX : 300), since: now(), ...(extra ?? {}) };
+    // The tracker's own bookkeeping holds go to the project's sorter first (it can settle them by picking the item's next step); only an item in a
+    // project has one. A hold that comes straight back after the sorter settled one, with no work between, goes to the user at once.
+    const before = itemRow(itemId);
+    const current = before?.held ? parse(before.held) : null;
+    const toSorter = MANTA_HOLD_REASONS.includes(reason) && before?.project_slug != null;
+    // A bookkeeping hold never takes a question away from the user: a hold that is already theirs (a real ask, or one sent back) stays as it is.
+    if (toSorter && current && holdIsForUser(current)) return event(itemId, "held-kept", { kind: "system", id: "tracker" }, { reason, text: held.text }, cause);
+    const returned = toSorter && settledBySorterWithoutWork(itemId);
+    // replacing the sorter's own unsent hold keeps its older start, so repeats can't push back the day it has
+    if (toSorter) held.manta = returned ? { since: now(), escalatedAt: now() } : { since: heldForManta(current) ? current.manta.since : now() };
     run("UPDATE item SET held=? WHERE id=?", json(held), itemId);
-    return event(itemId, "held", actor, held, cause);
+    if (toSorter && !returned) run("UPDATE item SET sort_due_at=COALESCE(sort_due_at,?) WHERE id=?", now(), itemId);
+    else if (heldForManta(current)) run("UPDATE item SET sort_due_at=NULL WHERE id=?", itemId); // the sorter's hold became the user's: nothing is due for it
+    const seq = event(itemId, "held", actor, held, cause);
+    if (returned) event(itemId, "held-escalated", { kind: "system", id: "tracker" }, { reason, why: "came back with no work since the sorter settled it" });
+    return seq;
+  }
+  /** Did the sorter settle this item's last bookkeeping hold, with no work (a task started or ended, a code version, a report) since? */
+  function settledBySorterWithoutWork(itemId) {
+    const answered = get("SELECT seq FROM item_event WHERE item_id=? AND kind='answered' AND json_extract(data,'$.by')='sorter' ORDER BY seq DESC LIMIT 1", itemId)?.seq;
+    if (answered == null) return false;
+    return !get(`SELECT 1 AS x FROM item_event WHERE item_id=? AND seq>? AND kind IN (${WORK_EVENTS.map(() => "?").join(",")}) LIMIT 1`, itemId, answered, ...WORK_EVENTS);
+  }
+  /** The hold is gone (answered, or released by its own handler): one the sorter was waiting on is no longer due. */
+  function clearHeld(row) {
+    const mine = heldForManta(row.held ? parse(row.held) : null);
+    run(`UPDATE item SET held=NULL${mine ? ", sort_due_at=NULL" : ""} WHERE id=?`, row.id);
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------
@@ -491,6 +524,8 @@ export function createTrackerEngine({
     if (unhide != null) wakes.push(unhide);
     const sort = get("SELECT MIN(sort_due_at) AS at FROM item WHERE sort_due_at IS NOT NULL AND state_category IN ('open','active') AND project_slug IS NOT NULL")?.at;
     if (sort != null) wakes.push(sort + SORT_DEBOUNCE_MS);
+    const handed = get(`SELECT MIN(json_extract(held,'$.manta.since')) AS at FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL AND ${HELD_FOR_MANTA}`)?.at;
+    if (handed != null) wakes.push(handed + MANTA_HOLD_DAYS_MS);
     for (const d of launchable(100, { onlyDue: false })) wakes.push(d.next_at);
     for (const i of all("SELECT * FROM item WHERE state_category IN ('open','active') AND deadline_at IS NOT NULL AND held IS NULL AND (priority IS NULL OR priority<>'low') AND project_slug IS NOT NULL")) wakes.push(chaseAt(i));
     return wakes.length ? Math.min(...wakes) : null;
@@ -684,7 +719,7 @@ export function createTrackerEngine({
         }
       }
       if (releasing) {
-        run("UPDATE item SET held=NULL WHERE id=?", target.id);
+        clearHeld(target);
         event(target.id, "hold-released", actor, { reason: releasing.reason, labelId: caller.labelId, round: caller.round });
       }
       for (const l of closing) {
@@ -770,7 +805,7 @@ export function createTrackerEngine({
         event(target.id, "state-set", actor, { state: input.state, ...(input.reason ? { reason: oneLine(input.reason, 200) } : {}) });
       }
       if (input.ask === null) {
-        run("UPDATE item SET held=NULL WHERE id=?", target.id);
+        clearHeld(target);
         event(target.id, "answered", actor, {});
         // The user's answer to a question ABOUT a label only Manta handles IS the handling of it: that label is closed (the work it waited on is theirs
         // to have decided). An answer to any other question (a scope question, a stall) leaves a Manta-only label and its pending ask alone.
@@ -1234,7 +1269,7 @@ export function createTrackerEngine({
       const first = get("SELECT MIN(sort_due_at) AS at FROM item WHERE project_slug=? AND sort_due_at IS NOT NULL AND state_category IN ('open','active')", project)?.at;
       if (first == null || first + SORT_DEBOUNCE_MS > now()) continue;
       if ((batchBackoff.get(`sort:${project}`) ?? 0) > now()) continue;
-      const due = all("SELECT * FROM item WHERE project_slug=? AND sort_due_at IS NOT NULL AND state_category IN ('open','active') AND held IS NULL AND (not_before IS NULL OR not_before<=?) ORDER BY sort_due_at, number", project, now()).map(withSeq);
+      const due = all(`SELECT * FROM item WHERE project_slug=? AND sort_due_at IS NOT NULL AND state_category IN ('open','active') AND (held IS NULL OR (${HELD_FOR_MANTA})) AND (not_before IS NULL OR not_before<=?) ORDER BY sort_due_at, number`, project, now()).map(withSeq);
       for (let n = 0; n < due.length; n += BATCH_MAX) {
         const r = await sortBatch(project, due.slice(n, n + BATCH_MAX));
         if (r.waiting) break;
@@ -1252,7 +1287,7 @@ export function createTrackerEngine({
     const owners = [...new Set(labels.flatMap((l) => parse(l.handlers)).filter((s) => s !== "manta" && seats[s]))];
     let instructions = "";
     try { instructions = await instructionsFor("sort", project, slug); } catch (e) { log.warn?.(`[tracker] couldn't read the sorter's instructions: ${e?.message ?? e}`); }
-    const prompt = buildSortPrompt({ instructions, labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesOf(i.id) })) });
+    const prompt = buildSortPrompt({ instructions, labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesOf(i.id), stopped: i.held && heldForManta(parse(i.held)) ? parse(i.held).text : null })) });
     const answer = await ask(prompt, { kind: "sort" });
     // the budget says no: nothing is lost, the items stay due and the next pass asks again
     if (!answer?.ok && answer?.code === "budget") { budgetSaidWait("sort batch", project, answer); return { waiting: true }; }
@@ -1309,6 +1344,7 @@ export function createTrackerEngine({
         const actor = actorOf(caller);
         const row = itemRow(item.id);
         if (row.state_category === "done" || row.state_category === "dropped") return;
+        settleMantaHold(row, actor, seats);
         if (c.owner !== undefined && (c.owner ?? null) !== (row.owner ?? null)) { run("UPDATE item SET owner=? WHERE id=?", c.owner, item.id); event(item.id, "owner-set", actor, { owner: c.owner }); }
         run("UPDATE item SET priority=? WHERE id=?", c.priority, item.id);
         event(item.id, "priority-set", actor, { priority: c.priority });
@@ -1321,6 +1357,21 @@ export function createTrackerEngine({
     } else {
       await set(caller, { item: item.id, ask: c.ask }, { expectSeq: item.seq });
     }
+  }
+
+  /**
+   * The sorter picked a next step for an item the box had paused for it: the step the hold was about is closed (when it is still open), the hold is
+   * cleared and the new step follows, all in the sorter's one transaction. Not a new right: it is part of applying the choice.
+   */
+  function settleMantaHold(row, actor, seats) {
+    const held = row.held ? parse(row.held) : null;
+    if (!heldForManta(held)) return;
+    const open = held.labelId
+      ? openLabels(row.id).find((l) => l.id === held.labelId && (held.round == null || l.round === held.round))
+      : held.subject ? openLabels(row.id).find((l) => sameName(l.name, held.subject)) : null;
+    if (open) removeLabel(itemRow(row.id), labelRow(open.id), actor, { note: "next step picked by the sorter", seats });
+    run("UPDATE item SET held=NULL WHERE id=?", row.id);
+    event(row.id, "answered", actor, { by: "sorter", reason: held.reason });
   }
 
   async function runChaseBatches() {
@@ -1428,6 +1479,28 @@ export function createTrackerEngine({
     return old.length;
   }
 
+  /**
+   * The tracker's bookkeeping holds are the sorter's first. A hold written before this rule (no `manta` mark) is handed to it now: its day starts now.
+   * One not settled a day after it reached the sorter goes to the user (`escalatedAt`; the reason and `since` stay).
+   */
+  function routeMantaHolds() {
+    const t = now();
+    const rows = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL AND project_slug IS NOT NULL").map((i) => ({ i, held: parse(i.held) })).filter((r) => MANTA_HOLD_REASONS.includes(r.held.reason));
+    const handOver = rows.filter((r) => !r.held.manta);
+    const overdue = rows.filter((r) => r.held.manta && !r.held.manta.escalatedAt && r.held.manta.since + MANTA_HOLD_DAYS_MS <= t);
+    if (!handOver.length && !overdue.length) return 0;
+    transact(() => {
+      for (const { i, held } of handOver) {
+        run("UPDATE item SET held=?, sort_due_at=COALESCE(sort_due_at,?) WHERE id=?", json({ ...held, manta: { since: t } }), t, i.id);
+      }
+      for (const { i, held } of overdue) {
+        run("UPDATE item SET held=?, sort_due_at=NULL WHERE id=?", json({ ...held, manta: { ...held.manta, escalatedAt: t } }), i.id);
+        event(i.id, "held-escalated", { kind: "system", id: "tracker" }, { reason: held.reason, why: "the sorter had a day and didn't settle it" });
+      }
+    });
+    return handOver.length + overdue.length;
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------------
   // what Fleet, Needs you and the agent page read
   // ---------------------------------------------------------------------------------------------------------------------------
@@ -1465,7 +1538,9 @@ export function createTrackerEngine({
       const labels = labelsOf.get(i.id) ?? [];
       const live = dispatchesOf.get(i.id) ?? new Set();
       const mantas = labels.filter(isManta);
-      if (i.held) w.you += 1;
+      const held = i.held ? parse(i.held) : null;
+      if (held && holdIsForUser(held)) w.you += 1;
+      else if (held) { w.noNext += 1; w.noNextSorting += 1; if (w.noNextItems.length < NO_NEXT_LISTED) w.noNextItems.push(i.number); } // the sorter will pick its next step
       else if (taskRunning.has(i.id) || handedOver.has(i.id)) w.running += 1;
       else if (mantas.length > 0) { const m = (mantaBy[i.p] ??= new Map()); m.set(mantas[0].name, (m.get(mantas[0].name) ?? 0) + 1); }
       else if (labels.length > 0 || live.size > 0) {
@@ -1507,7 +1582,8 @@ export function createTrackerEngine({
     // Items nobody can take are each held, but the user is asked once per project and marker: the oldest of them speaks for the others (every
     // item keeps its own hold; answering it or the marker's handler coming back releases them one by one as before).
     const seenNoHandler = new Set();
-    const waits = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL ORDER BY json_extract(held,'$.since'), id").filter((i) => {
+    // Only what the user can settle: a real ask, or a bookkeeping hold the sorter had its day with. The rest is with Manta.
+    const waits = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL ORDER BY json_extract(held,'$.since'), id").filter((i) => holdIsForUser(parse(i.held))).filter((i) => {
       const held = parse(i.held);
       if (held.reason !== "no-handler") return true;
       const key = `${i.project_slug ?? ""}|${normalise(held.subject ?? "")}`;
@@ -1517,7 +1593,7 @@ export function createTrackerEngine({
     }).map((i) => {
       const held = parse(i.held);
       const progress = get("SELECT MAX(at) AS at FROM item_event WHERE item_id=? AND kind IN ('created','label-added','label-removed','state-set','owner-set','work-started','work-ended','code-version','handler-report')", i.id)?.at ?? null;
-      return { itemId: i.id, number: i.project_slug ? i.number : null, project: i.project_slug, title: i.title, reason: held.reason, text: SCREEN_WORDED.has(held.reason) ? "" : held.text ?? "", since: held.since, ...(held.subject ? { subject: held.subject } : {}), ...(held.agent ? { agents: [held.agent] } : {}), ...(held.reason === "stuck" && progress != null ? { progressAt: progress } : {}) };
+      return { itemId: i.id, number: i.project_slug ? i.number : null, project: i.project_slug, title: i.title, reason: held.reason, text: SCREEN_WORDED.has(held.reason) ? "" : held.text ?? "", since: held.since, ...(held.subject ? { subject: held.subject } : {}), ...(held.agent ? { agents: [held.agent] } : {}), ...(held.reason === "stuck" && progress != null ? { progressAt: progress } : {}), ...(held.manta?.escalatedAt ? { afterManta: true } : {}) };
     });
     // two agents that can both take sorting or chasing, nobody chosen, and a day without a chat to ask in: a question for the user
     for (const n of all("SELECT * FROM tracker_note WHERE kind='conflict' AND told_at IS NULL AND at<=? ORDER BY at", t - DAY_MS)) {
@@ -1555,6 +1631,7 @@ export function createTrackerEngine({
     ticking = (async () => {
       surfaceDue();
       escalateUnplaced();
+      routeMantaHolds();
       await reconcileDuties();
       await recover();
       await settleHandlerEnds();

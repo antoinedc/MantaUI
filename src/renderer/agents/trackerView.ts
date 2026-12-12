@@ -98,6 +98,14 @@ const join = (...sentences: Array<string | null | undefined>) => sentences.map((
  * box's or model's own sentence as given, what the user can tell Manta). An unknown reason (a newer box) says only its own sentence.
  */
 export function itemWaitWords(w: NeedsYouItemWait, now: number): { who: string; lead: string } {
+  const words = reasonWords(w, now);
+  return w.afterManta ? { ...words, lead: join(AFTER_MANTA, words.lead) } : words;
+}
+
+/** Said first when a question the box keeps for itself came back to the user because Manta didn't settle it. */
+export const AFTER_MANTA = "Manta couldn’t settle this on its own.";
+
+function reasonWords(w: NeedsYouItemWait, now: number): { who: string; lead: string } {
   const text = (w.text ?? "").trim();
   switch (w.reason) {
     case "user-visible":

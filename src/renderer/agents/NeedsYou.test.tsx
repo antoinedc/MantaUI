@@ -412,6 +412,18 @@ describe("NeedsYouPage", () => {
     expect(btn(it0, "Open conversation")!.getAttribute("aria-describedby")).toBe(it0.querySelector("h3")!.id);
   });
 
+  it("a question Manta couldn't settle says so first; one that never went to Manta is worded as before", async () => {
+    await open(withWaits([
+      wait({ itemId: "a", reason: "stuck", afterManta: true, text: "" }),
+      wait({ itemId: "b", number: 18, reason: "scope", text: "Which part?" }),
+    ]));
+    const byId = Object.fromEntries(items().map((i) => [i.dataset.reason, i]));
+    expect(byId.stuck.textContent).toContain("Manta couldn’t settle this on its own. Nothing has moved since");
+    expect(byId.scope.textContent).not.toContain("couldn’t settle");
+    expect(byId.stuck.textContent).toContain("found it stuck");
+    expect([...byId.stuck.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim())).toEqual(["Open conversation"]);
+  });
+
   it("each reason is worded as the design says, and an item with no project is under 'No project' with no number", async () => {
     await open(withWaits([
       wait({ itemId: "a", reason: "label-repeat", subject: "needs build", text: "" }),

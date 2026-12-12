@@ -11,6 +11,8 @@ import { createAgentsEngine, checkDraft, parseAgentMd, parseTrackerDuties, build
 import { CAP_ERROR } from "./delegate.mjs";
 import { createBackgroundBudget } from "./backgroundBudget.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
+import { createRequestStore } from "./requests/store.mjs";
+import { createTrackerEngine } from "./tracker/engine.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA } from "./fixtures/agentProjectFixture.mjs";
 
 const PREMINT = { jobId: "job_11111111-aaaa", childSessionId: "ses_22222222-bbbb", launchMessageId: "msg_33333333-cccc", completionMessageId: "msg_44444444-dddd" };
@@ -628,6 +630,42 @@ test("Needs you lists what the tracker asks, with names instead of slugs, the qu
   assert.equal(waits[3].project, null);
   assert.equal(needs.count, 4);
 }, { extra: { trackerFleetView: () => VIEW } }));
+
+test("Needs you counts only the tracker's real asks and the bookkeeping holds sent back after a day; the ones with Manta are not listed or counted", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "agents-tracker-holds-"));
+  const clock = { now: 1_800_000_000_000 };
+  const store = createRequestStore({ path: join(dir, "state.sqlite"), now: () => clock.now });
+  const tracker = createTrackerEngine({
+    requestStore: store, now: () => clock.now, autoKick: false, setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn() {} },
+    setup: async () => ({ labels: [{ name: "L1", handlers: ["h1"], next: [], oneAtATime: false }], rules: [] }),
+    capabilities: async () => [{ slug: "h1", duties: ["handle L1"] }], hasSeat: async () => true,
+    ensureTrackerSession: async (_p, existing) => existing ?? "ses_tracker", launch: async () => ({ ok: true }), jobById: async () => null,
+    ask: async () => ({ ok: false, code: "budget" }),
+  });
+  try {
+    await run(async (f) => {
+      const you = { kind: "you", id: "user", project: RONDA };
+      const asked = (await tracker.file(you, { title: "Which part?", why: "w" })).item.id;
+      const looping = (await tracker.file(you, { title: "Goes round", why: "w" })).item.id;
+      await tracker.set(you, { item: asked, ask: { reason: "scope", text: "Which part should it cover?" } });
+      clock.now += 60_000; // the waits list orders by `since`, then by a random id: keep the two holds' times apart so the order is fixed
+      for (const step of [{ add: ["L1"] }, { remove: ["L1"] }, { add: ["L1"] }, { remove: ["L1"] }, { add: ["L1"] }]) await tracker.label(you, { item: looping, note: "n", ...step });
+      assert.equal(tracker.item(looping).held.reason, "label-repeat");
+      const before = await f.engine.needsYou();
+      assert.deepEqual(before.itemWaits.map((w) => w.itemId), [asked], "the real ask only");
+      assert.equal(before.count, 1);
+      clock.now += 25 * 3_600_000;
+      await tracker.tick();
+      const after = await f.engine.needsYou();
+      assert.deepEqual(after.itemWaits.map((w) => [w.itemId, w.afterManta]), [[asked, undefined], [looping, true]], "sent back with the mark");
+      assert.equal(after.count, 2);
+    }, { extra: { trackerFleetView: (opts) => tracker.fleetView(opts) } });
+  } finally {
+    tracker.stop();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("the agent page's tracker line names projects, not slugs, and is absent when the agent does nothing there", () => run(async (f) => {
   const dev = await f.engine.profile("dev");

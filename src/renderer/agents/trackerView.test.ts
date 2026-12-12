@@ -93,6 +93,13 @@ describe("what each question the tracker holds says", () => {
     expect(itemWaitWords(wait({ reason: "label-repeat" }), NOW).lead).toContain("gone back to the same step three times");
     expect(itemWaitWords(wait({ reason: "no-next-label" }), NOW).lead.startsWith("The agent finished")).toBe(true);
   });
+  it("a question Manta couldn't settle says so before its own words; nothing else changes", () => {
+    const plain = itemWaitWords(wait({ reason: "label-repeat", subject: "needs build" }), NOW);
+    const sent = itemWaitWords(wait({ reason: "label-repeat", subject: "needs build", afterManta: true }), NOW);
+    expect(sent.who).toBe(plain.who);
+    expect(sent.lead).toBe(`Manta couldn’t settle this on its own. ${plain.lead}`);
+    expect(itemWaitWords(wait({ reason: "scope", afterManta: false }), NOW)).toEqual(itemWaitWords(wait({ reason: "scope" }), NOW));
+  });
   it("the title is the item with its number, or the question itself", () => {
     expect(itemWaitTitle(wait({}))).toBe("#17 New headline");
     expect(itemWaitTitle(wait({ number: null, title: "Check the help center" }))).toBe("Check the help center");
