@@ -1,0 +1,718 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finding topics in a project chat — four proposals</title>
+<!--
+  Design proposals, not product code. One self-contained page (no network).
+  The purple dashed bar and the purple notes are prototype chrome; everything else is drawn in the app's own tokens
+  (copied from chips-r5.html / the renderer). Mock behaviour: no box calls; answering a question, opening a task and
+  the toasts are simulated in this file.
+  Platform features: popover + CSS anchor positioning (guide `viewport-aware-dropdowns`), the combobox / roving
+  toolbar keyboard contract (guide `toolbar`), native <details> for folds.
+-->
+<style>
+:root{
+  --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:20px;--sp-6:24px;
+  --r-xs:4px;--r-sm:6px;--r-md:8px;--r-lg:12px;--r-full:999px;
+  --font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --ease-out:cubic-bezier(0.22,1,0.36,1);
+  --fade:24px;
+}
+html[data-theme="dark"]{
+  --canvas:#0B1020;--panel:#0F1526;--card:#151C33;--raised:#1C2440;
+  --border-subtle:#222C49;--border:#33406B;--border-strong:#5E6C9B;
+  --tx1:#E3E8F2;--tx2:#BDC7DB;--tx3:#939FB8;--tx4:#6B7690;
+  --accent:#5A88FF;--accent-tx:#7BA0FF;--accent-solid:#5A88FF;--on-accent:#0B1020;
+  --danger:#FF6B7A;--danger-bg:#FF6B7A1f;--accent-bg:#5A88FF1f;--ok:#4ADE80;
+  --fill-hover:rgba(255,255,255,.07);--fill-active:rgba(255,255,255,.10);
+  --shadow-sm:0 1px 2px rgb(0 0 0 / .4);--shadow-pop:0 12px 32px rgb(0 0 0 / .45);
+  --anno:#C4B5FD;--anno-bg:#C4B5FD1f;
+  color-scheme:dark;
+}
+html[data-theme="light"]{
+  --canvas:#FAF9F7;--panel:#F2F0EC;--card:#FFFFFF;--raised:#EAE7E1;
+  --border-subtle:#E8E4DD;--border:#DAD5CC;--border-strong:#857C6E;
+  --tx1:#33302B;--tx2:#48433C;--tx3:#665F55;--tx4:#8A8275;
+  --accent:#2E6BFF;--accent-tx:#1F55D6;--accent-solid:#1F55D6;--on-accent:#FFFFFF;
+  --danger:#BE2F3C;--danger-bg:#BE2F3C14;--accent-bg:#2E6BFF14;--ok:#15803D;
+  --fill-hover:rgba(26,24,21,.06);--fill-active:rgba(26,24,21,.09);
+  --shadow-sm:0 1px 2px rgb(26 24 21 / .06);--shadow-pop:0 12px 32px rgb(26 24 21 / .16);
+  --anno:#6D28D9;--anno-bg:#6D28D914;
+  color-scheme:light;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-sans);background:var(--panel);color:var(--tx1);font-size:14px;line-height:1.45}
+button,input{font:inherit;color:inherit}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ---------- prototype chrome (not product UI) ---------- */
+.proto{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-5);align-items:center;padding:10px var(--sp-5);border-bottom:1px dashed var(--anno);background:color-mix(in srgb,var(--panel) 92%,var(--anno));font-size:12.5px;color:var(--tx2)}
+.proto b{color:var(--anno);font-weight:600}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:var(--r-sm);overflow:hidden;background:var(--card)}
+.seg button{border:0;background:none;padding:3px 10px;min-height:26px;cursor:pointer;font-size:12.5px;color:var(--tx2)}
+.seg button+button{border-left:1px solid var(--border-subtle)}
+.seg button[aria-pressed="true"]{background:var(--accent-solid);color:var(--on-accent)}
+.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.lbl{color:var(--tx3)}
+.intro{max-width:1240px;margin:0 auto;padding:var(--sp-5) var(--sp-5) 0}
+.intro h1{font-size:20px;margin:0 0 6px}
+.intro p{margin:0 0 6px;color:var(--tx2);max-width:900px}
+.newb{display:inline-block;white-space:nowrap;flex:none;font-size:10.5px;font-weight:700;letter-spacing:.02em;color:var(--anno);background:var(--anno-bg);border:1px dashed var(--anno);border-radius:var(--r-xs);padding:0 4px;margin-left:4px;vertical-align:1px;line-height:16px}
+.anno{font-size:12px;color:var(--anno)}
+
+/* ---------- the app frame ---------- */
+.stage{display:flex;justify-content:center;padding:var(--sp-4) var(--sp-5)}
+.app{width:1240px;max-width:100%;height:640px;background:var(--canvas);border:1px solid var(--border-subtle);border-radius:var(--r-lg);display:flex;overflow:hidden;position:relative}
+.app[data-width="narrow"]{width:860px}
+.side{width:210px;flex:none;background:var(--panel);border-right:1px solid var(--border-subtle);padding:10px 8px;display:flex;flex-direction:column;gap:2px;font-size:13px}
+.side h4{margin:4px 8px 6px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--tx4)}
+.srow{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:var(--r-sm);color:var(--tx2)}
+.srow.on{background:var(--raised);color:var(--tx1);font-weight:500}
+.app[data-width="narrow"] .side{display:none}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.shead{display:flex;align-items:center;gap:var(--sp-2);height:42px;flex:none;padding:0 var(--sp-3) 0 var(--sp-4);border-bottom:1px solid var(--border-subtle);font-size:13px}
+.shead .nm{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shead .crumb{color:var(--tx3)}
+.shead .sp{flex:1}
+.hbtn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--card);border-radius:var(--r-sm);min-height:28px;padding:0 10px;font-size:12.5px;color:var(--tx2);cursor:pointer}
+.hbtn:hover{border-color:var(--border-strong);color:var(--tx1)}
+.hbtn[aria-expanded="true"]{background:var(--raised);color:var(--tx1)}
+.body{flex:1;min-height:0;display:flex}
+.chatcol{flex:1;min-width:0;display:flex;flex-direction:column}
+.scroll{flex:1;overflow-y:auto;min-height:0}
+.msgs{max-width:720px;margin:0 auto;padding:var(--sp-4) var(--sp-5);display:flex;flex-direction:column;gap:var(--sp-3)}
+.umsg{align-self:flex-end;max-width:80%;background:var(--raised);border-radius:var(--r-lg);padding:8px 12px}
+.amsg{color:var(--tx1)}
+.tag{font-size:11.5px;color:var(--tx4);margin-bottom:2px}
+.since{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--tx4)}
+.since:before,.since:after{content:"";flex:1;height:1px;background:var(--border-subtle)}
+.focusline{display:flex;align-items:center;gap:var(--sp-2);font-size:12.5px;color:var(--tx3);padding-bottom:var(--sp-2);border-bottom:1px solid var(--border-subtle)}
+.focusline b{color:var(--tx1);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.linkbtn{border:0;background:none;padding:0 2px;font-size:12.5px;font-weight:500;color:var(--accent-tx);min-height:24px;cursor:pointer;white-space:nowrap}
+.linkbtn:hover{text-decoration:underline;text-underline-offset:2px}
+.card{border:1px solid var(--border);background:var(--card);border-radius:var(--r-md);padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.card .ct{font-weight:600;font-size:13px;display:flex;gap:8px;align-items:center}
+.card .cl{font-size:12.5px;color:var(--tx3)}
+.qcard{border-color:color-mix(in srgb,var(--danger) 45%,transparent)}
+.qcard .qt{font-size:13.5px;color:var(--tx1)}
+.opts{display:flex;flex-wrap:wrap;gap:6px}
+.opt{border:1px solid var(--border);background:var(--canvas);border-radius:var(--r-sm);min-height:28px;padding:0 10px;font-size:12.5px;cursor:pointer}
+.opt:hover{border-color:var(--border-strong)}
+.flash{animation:flash 1.4s var(--ease-out)}
+@keyframes flash{0%{box-shadow:0 0 0 4px color-mix(in srgb,var(--danger) 35%,transparent)}100%{box-shadow:0 0 0 0 transparent}}
+.composer{flex:none;padding:0 0 var(--sp-3)}
+.comp-in{max-width:720px;margin:0 auto;padding:0 var(--sp-5)}
+.cbox{display:flex;align-items:flex-end;gap:var(--sp-2);border:1px solid var(--border);background:var(--card);border-radius:var(--r-lg);padding:8px 8px 8px 12px}
+.cbox textarea{flex:1;border:0;background:none;resize:none;font:inherit;color:var(--tx1);outline:none;min-height:24px;line-height:24px;height:24px}
+.send{width:28px;height:28px;border-radius:var(--r-full);border:0;background:var(--accent-solid);color:var(--on-accent);display:grid;place-items:center;cursor:pointer;flex:none}
+.cmeta{display:flex;gap:12px;font-size:12px;color:var(--tx4);padding:6px 4px 0}
+
+/* status dot: the sidebar's SessionDot */
+.st{width:7px;height:7px;border-radius:50%;flex:none;background:var(--tx4)}
+.st.run{background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg);animation:pulse 1.6s ease-in-out infinite}
+.st.att{background:var(--danger);box-shadow:0 0 0 3px var(--danger-bg);animation:pulse 1.2s ease-in-out infinite}
+.st.open{opacity:.7}
+@keyframes pulse{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.st.run,.st.att,.flash{animation:none}}
+
+/* ---------- the existing chip (selected = "Replying in … ×"), reused by every proposal ---------- */
+.chip{display:inline-flex;align-items:center;gap:7px;flex:none;height:28px;max-width:260px;padding:0 11px 0 10px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);font-size:12.5px;font-weight:500;color:var(--tx2);box-shadow:var(--shadow-sm);cursor:pointer;white-space:nowrap}
+.chip .l{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.chip:hover{border-color:var(--border-strong);color:var(--tx1)}
+.chip[data-status="waiting"]{border-color:color-mix(in srgb,var(--danger) 45%,transparent);background:var(--danger-bg);color:var(--tx1);max-width:220px}
+.chip .q{font-weight:700;color:var(--danger);margin-right:-3px}
+.chip[aria-pressed="true"]{background:var(--accent-solid);border-color:transparent;color:var(--on-accent);padding-right:4px;max-width:420px}
+.chip[aria-pressed="true"] .st{background:var(--on-accent);box-shadow:none;animation:none}
+.chip .pre{opacity:.8;font-weight:400;flex:none}
+.chip .x{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;flex:none}
+.chip:hover .x{background:rgb(255 255 255 / .18)}
+
+/* ---------- Today: the scrolling chip row (as shipped, hover widening not drawn) ---------- */
+.today{display:flex;gap:6px;align-items:center;margin-bottom:8px}
+.today .pin{display:flex;gap:6px;flex:none}
+.today .scr{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:4px 24px 4px 3px;margin:-4px 0;min-width:0;
+  mask:linear-gradient(to right,transparent,black 24px,black calc(100% - 24px),transparent)}
+
+/* ---------- shared topic row (the All topics panel's row: dot + title + one sub line) ---------- */
+.trow{display:flex;gap:10px;align-items:flex-start;flex:1;min-width:0;text-align:left;border:0;background:none;border-radius:var(--r-sm);padding:7px 8px;cursor:pointer;color:var(--tx1)}
+.trow .st{margin-top:7px}
+.trow .tt{flex:1;min-width:0;display:flex;flex-direction:column}
+.trow .t1{font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trow .s{font-size:12px;color:var(--tx3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trow[data-status="waiting"] .s{white-space:normal;color:var(--tx2)}
+.trow[data-status="waiting"] .s b{color:var(--danger);font-weight:600}
+.trow:hover,.trow[data-active="true"]{background:var(--fill-hover)}
+.trow[aria-current="true"],.trow[aria-selected="true"][data-current="true"]{background:var(--accent-bg)}
+.trow mark{background:color-mix(in srgb,var(--accent) 22%,transparent);color:inherit;border-radius:2px}
+.gh{display:flex;align-items:center;gap:6px;margin:10px 8px 2px;font-size:11.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:var(--tx4)}
+.gh .n{font-weight:500;color:var(--tx4)}
+.gh:first-child{margin-top:4px}
+.ans{flex:none;align-self:center;border:1px solid color-mix(in srgb,var(--danger) 45%,transparent);background:var(--danger-bg);color:var(--tx1);border-radius:var(--r-sm);min-height:26px;padding:0 9px;font-size:12px;font-weight:500;cursor:pointer}
+.ans:hover{border-color:var(--danger)}
+details.fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;margin:10px 8px 2px;font-size:11.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:var(--tx4);min-height:24px}
+details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary:before{content:"▸";font-size:10px;transition:transform .15s}
+details.fold[open]>summary:before{transform:rotate(90deg)}
+details.fold>summary:hover{color:var(--tx2)}
+
+/* ---------- A: the topic list beside the chat ---------- */
+.apanel{width:312px;flex:none;border-left:1px solid var(--border-subtle);background:var(--canvas);display:flex;flex-direction:column;min-height:0}
+.apanel[hidden]{display:none}
+.apanel .ph{display:flex;align-items:center;gap:8px;height:42px;padding:0 8px 0 14px;border-bottom:1px solid var(--border-subtle);font-size:13px;font-weight:600;flex:none}
+.apanel .ph .sp{flex:1}
+.search{display:flex;align-items:center;gap:6px;margin:10px 10px 4px;border:1px solid var(--border);background:var(--card);border-radius:var(--r-sm);padding:0 8px;min-height:30px}
+.search input{flex:1;min-width:0;border:0;background:none;outline:none;font-size:13px}
+.search:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-bg)}
+.search kbd{font:11px var(--font-sans);color:var(--tx4);border:1px solid var(--border-subtle);border-radius:3px;padding:0 4px}
+.apanel .lst{overflow-y:auto;padding:0 6px 16px;flex:1;min-height:0}
+.app[data-width="narrow"] .apanel{position:absolute;right:0;top:42px;bottom:0;box-shadow:var(--shadow-pop);z-index:3}
+.app[data-width="narrow"] .apanel[hidden]{display:none}
+.cnt{font-size:11px;font-weight:600;border-radius:var(--r-full);padding:0 6px;line-height:18px;background:var(--danger-bg);color:var(--danger)}
+.empty{padding:16px 10px;color:var(--tx3);font-size:12.5px}
+
+/* ---------- B: status line + grouped lists ---------- */
+.bbar{display:flex;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:nowrap;min-width:0}
+.gbtn{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 10px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);font-size:12.5px;font-weight:500;color:var(--tx2);cursor:pointer;box-shadow:var(--shadow-sm);flex:none}
+.gbtn:hover{border-color:var(--border-strong);color:var(--tx1)}
+.gbtn[data-g="waiting"]{border-color:color-mix(in srgb,var(--danger) 45%,transparent);background:var(--danger-bg);color:var(--tx1)}
+.gbtn[aria-expanded="true"]{outline:2px solid var(--accent);outline-offset:1px}
+.gbtn .num{font-variant-numeric:tabular-nums;font-weight:600}
+.bbar .selwrap{min-width:0;display:flex;margin-left:auto;flex:0 1 auto}
+.bbar .selwrap .chip{max-width:100%;flex:0 1 auto;min-width:0}
+
+/* ---------- C: needs-you lines + one topic switcher ---------- */
+.needs{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
+.nrow{display:flex;align-items:center;gap:10px;border:1px solid color-mix(in srgb,var(--danger) 35%,transparent);background:var(--danger-bg);border-radius:var(--r-md);padding:6px 6px 6px 10px}
+.nrow .tt{flex:1;min-width:0;font-size:12.5px;line-height:1.4;display:flex;flex-direction:column}
+.nrow .l1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nrow .l2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.nrow .tt b{font-weight:600;color:var(--tx1)}
+.nrow .tt span{color:var(--tx2)}
+.nrow .tt .lead{color:var(--danger);font-weight:600}
+.cbar{display:flex;align-items:center;gap:8px;margin-bottom:8px;min-width:0}
+.tpick{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 10px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);font-size:12.5px;font-weight:500;color:var(--tx2);cursor:pointer;box-shadow:var(--shadow-sm);flex:none}
+.tpick:hover{border-color:var(--border-strong);color:var(--tx1)}
+.tpick .k{font-size:11px;color:var(--tx4)}
+.cbar .sum{font-size:12px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;display:flex;gap:10px;align-items:center}
+.cbar .sum span{display:inline-flex;gap:6px;align-items:center}
+
+/* popovers (B and C): anchored above their trigger, top layer, light dismiss */
+.pop{margin:0;padding:0;border:1px solid var(--border);border-radius:var(--r-md);background:var(--card);box-shadow:var(--shadow-pop);color:var(--tx1);width:min(520px,calc(100vw - 32px));max-height:min(440px,70vh);overflow:hidden;flex-direction:column}
+.pop:popover-open{display:flex}
+@supports (anchor-name:--a){
+  .pop{position:fixed;inset:auto;bottom:calc(anchor(top) + 6px);left:anchor(left)}
+}
+.pop .lst{overflow-y:auto;padding:2px 6px 8px;min-height:0}
+.pop .search{margin:8px 8px 2px}
+.pop .foot{display:flex;justify-content:space-between;gap:8px;border-top:1px solid var(--border-subtle);padding:6px 12px;font-size:11.5px;color:var(--tx4)}
+
+/* ---------- D: colour identity, wrapped chips ---------- */
+.dwrap{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;max-height:64px;overflow:hidden;align-items:center}
+.dwrap[data-all="true"]{max-height:200px;overflow-y:auto;padding:2px}
+.dchip{display:inline-flex;align-items:center;gap:6px;height:28px;max-width:200px;padding:0 10px 0 4px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);font-size:12.5px;font-weight:500;color:var(--tx2);cursor:pointer;white-space:nowrap}
+.dchip .l{overflow:hidden;text-overflow:ellipsis}
+.dchip .ic{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:9.5px;font-weight:700;color:#fff;flex:none;letter-spacing:-.02em}
+.dchip[data-status="waiting"]{border-color:var(--danger);border-width:2px}
+.dchip[data-status="inProgress"]{border-color:var(--accent)}
+.dchip[aria-pressed="true"]{background:var(--accent-solid);color:var(--on-accent);border-color:transparent}
+.dmore{border:0;background:none;color:var(--accent-tx);font-size:12.5px;font-weight:500;cursor:pointer;min-height:28px;padding:0 6px}
+
+/* ---------- write-up under the frame ---------- */
+.doc{max-width:1240px;margin:0 auto;padding:0 var(--sp-5) 48px}
+.pcard{background:var(--card);border:1px solid var(--border-subtle);border-radius:var(--r-lg);padding:16px 20px}
+.pcard h2{margin:0 0 4px;font-size:16px}
+.pcard .one{color:var(--tx2);margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px 24px}
+.grid h3{margin:6px 0 2px;font-size:12px;letter-spacing:.03em;text-transform:uppercase;color:var(--tx4)}
+.grid p,.grid ul{margin:0;color:var(--tx2);font-size:13px}
+.grid ul{padding-left:18px}
+table.cmp{width:100%;border-collapse:collapse;margin-top:18px;font-size:13px;background:var(--card);border:1px solid var(--border-subtle);border-radius:var(--r-lg);overflow:hidden}
+table.cmp th,table.cmp td{text-align:left;vertical-align:top;padding:8px 12px;border-top:1px solid var(--border-subtle)}
+table.cmp thead th{border-top:0;font-size:12px;color:var(--tx3);font-weight:600;background:var(--panel)}
+table.cmp tr.rec{background:var(--accent-bg)}
+.rec-box{margin-top:18px;border:1px solid var(--accent);background:var(--accent-bg);border-radius:var(--r-lg);padding:14px 18px}
+.rec-box h2{margin:0 0 6px;font-size:16px}
+.rec-box p{margin:0 0 6px;color:var(--tx2)}
+.toast{position:fixed;left:50%;bottom:20px;translate:-50% 0;background:var(--tx1);color:var(--canvas);padding:8px 14px;border-radius:var(--r-md);font-size:13px;box-shadow:var(--shadow-pop);opacity:0;transition:opacity .2s;pointer-events:none;z-index:10}
+.toast[data-on="true"]{opacity:1}
+</style>
+</head>
+<body>
+
+<div class="proto" role="group" aria-label="Prototype controls">
+  <b>Prototype</b>
+  <span class="lbl">Proposal</span>
+  <div class="seg" id="segP">
+    <button type="button" data-v="today">Today</button>
+    <button type="button" data-v="A">A · Topic list</button>
+    <button type="button" data-v="B">B · By status</button>
+    <button type="button" data-v="C" aria-pressed="true">C · Find a topic ★</button>
+    <button type="button" data-v="D">D · Colour + wrap</button>
+  </div>
+  <span class="lbl">Project</span>
+  <div class="seg" id="segJ">
+    <button type="button" data-v="envie" aria-pressed="true">envie · 60</button>
+    <button type="button" data-v="ronda">ronda · 12</button>
+    <button type="button" data-v="mantaui">mantaui · 3</button>
+    <button type="button" data-v="none">No topics</button>
+  </div>
+  <span class="lbl">Window</span>
+  <div class="seg" id="segW">
+    <button type="button" data-v="wide" aria-pressed="true">Wide</button>
+    <button type="button" data-v="narrow">Narrow</button>
+  </div>
+  <span class="lbl">Theme</span>
+  <div class="seg" id="segT">
+    <button type="button" data-v="light" aria-pressed="true">Light</button>
+    <button type="button" data-v="dark">Dark</button>
+  </div>
+</div>
+
+<header class="intro">
+  <h1>Finding topics in a project chat — four proposals</h1>
+  <p><b>Who:</b> you, in a project chat with many topics open (envie: 60). <b>Need:</b> see at a glance what waits on you and what is moving, then get to any topic by name. <b>In the way:</b> one sideways row shows three or four cut-off chips at a time; the rest are behind scrolling and hovering, and a topic's state is a 7-pixel dot. A waiting topic says "Waiting on you" without saying what. <b>We'd know it worked when</b> every waiting item is readable without opening anything, and any topic is two keystrokes or one click away.</p>
+  <p class="anno">Pick a proposal above; every control in the frame works. Purple text and <span class="newb">NEW</span> marks are prototype notes. Answering a question, opening a task and the toasts are simulated.</p>
+</header>
+
+<div class="stage">
+  <div class="app" id="app" data-width="wide">
+    <nav class="side" aria-label="Workspaces (illustration)">
+      <h4>Workspaces</h4>
+      <div class="srow" data-proj="envie"><span class="st att"></span>envie</div>
+      <div class="srow" data-proj="ronda"><span class="st att"></span>ronda</div>
+      <div class="srow" data-proj="mantaui"><span class="st run"></span>manta</div>
+      <div class="srow"><span class="st"></span>Leasebot</div>
+      <div class="srow"><span class="st"></span>chevigne</div>
+      <div class="srow" data-proj="none"><span class="st"></span>airtranscript</div>
+    </nav>
+    <section class="main" aria-label="Project chat">
+      <div class="shead">
+        <span class="crumb" id="crumb">envie</span><span class="crumb">/</span>
+        <span class="nm" id="chatName">Reel audio round 2 review pending</span>
+        <span class="sp"></span>
+        <span id="headExtra"></span>
+        <button type="button" class="hbtn" id="allTopicsBtn" title="Done and older topics (today's button)">All topics</button>
+      </div>
+      <div class="body">
+        <div class="chatcol">
+          <div class="scroll" id="scroll"><div class="msgs" id="msgs"></div></div>
+          <div class="composer">
+            <div class="comp-in">
+              <div id="above"></div>
+              <div class="cbox">
+                <textarea id="ta" rows="1" aria-label="Message" placeholder="Message Manta…"></textarea>
+                <button type="button" class="send" id="sendBtn" aria-label="Send"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+              </div>
+              <div class="cmeta"><span>Opus 4.7 · high</span><span>⏰</span><span>🪝</span></div>
+            </div>
+          </div>
+        </div>
+        <aside class="apanel" id="apanel" hidden aria-label="Topics"></aside>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- popovers (B and C) -->
+<div class="pop" id="popB" popover="auto" aria-label="Topics"></div>
+<div class="pop" id="popC" popover="auto" role="dialog" aria-label="Find a topic"></div>
+
+<main class="doc">
+  <section class="pcard" id="pcard" aria-live="polite"></section>
+
+  <table class="cmp" aria-label="The four proposals side by side">
+    <thead><tr><th></th><th>At 60 topics</th><th>Waiting on you</th><th>In progress</th><th>Keyboard</th><th>Costs</th></tr></thead>
+    <tbody>
+      <tr><th>Today · scrolling chips</th><td>3–4 visible, the rest sideways</td><td>2 red chips pinned, item not shown</td><td>7 px blue dot inside a chip</td><td>← → through 60 chips</td><td>—</td></tr>
+      <tr><th>A · Topic list beside the chat</th><td>Whole list visible, scrolls down, search on top</td><td>Own section, item in full + Answer</td><td>Own section, who · how long</td><td>Search, ↑ ↓, Enter</td><td>~310 px of width; reverses "panel closed by default"; shares the slot with Explorer</td></tr>
+      <tr><th>B · Grouped by status</th><td>Always three buttons; each opens its list</td><td>Red count; item visible after one click</td><td>Blue count; who · how long in the list</td><td>← → between groups, ↓ into list</td><td>No topic names at rest; one click before you read anything</td></tr>
+      <tr class="rec"><th>C · Find a topic ★</th><td>One button + search; grouped list; counts in a line</td><td>Each item on its own line above the box, in full, with Answer</td><td>Count with blue dot; who · how long in the list</td><td>Type to find, ↑ ↓, Enter; Esc back to whole chat</td><td>Waiting lines take height (capped at 2); one new list control</td></tr>
+      <tr><th>D · Colour + wrapped chips</th><td>Two lines, then "Show all"</td><td>Red border, item not shown</td><td>Blue border</td><td>← → through chips</td><td>Colours repeat after ~8 topics; most envie topics start "Reel…"</td></tr>
+    </tbody>
+  </table>
+
+  <section class="rec-box" aria-labelledby="recH">
+    <h2 id="recH">Recommendation: C · Find a topic</h2>
+    <p>It is the only one that stays the same size at 3 topics or 60, keeps the chat full width, and puts what is waiting on you on screen in plain words, with a button to answer it. Finding a topic becomes typing two letters of its name instead of scrolling. Its list is the All topics panel's own row (dot, title, one line), so nothing about how a topic reads changes.</p>
+    <p>Choose A instead if you want every topic visible all the time and are happy to give up ~310 px of the window for it. B is the lightest change but hides names until you click. D answers "tell them apart" literally, but colour stops working past a handful of topics and clashes with red/blue status.</p>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+/* ======================= data (real topic titles from the box's store; statuses and waiting items invented for the mock) ======================= */
+const MIN = 60e3, HOUR = 60*MIN, now = Date.now();
+const W = (title, waiting, ago) => ({ title, status: "waiting", waiting, ago });
+const P = (title, agent, ago, mins) => ({ title, status: "inProgress", agent, ago, mins });
+const O = (title, ago) => ({ title, status: "open", ago });
+const PROJECTS = {
+  envie: { name: "envie", chat: "Reel audio round 2 review pending", topics: [
+    W("Many places show “Hours unknown” though Google Maps has hours", { kind: "question", text: "Use Google's opening hours when the restaurant's own site has none? About $4 per 1,000 places.", options: ["Yes, use Google's hours", "Only when the site has none", "No, keep “Hours unknown”"] }, 12),
+    W("Owner review round 2: duplicate mentions suspect fix (4655976)", { kind: "failed", text: "Dev's check of the fix stopped: the iOS simulator didn't start. Run it again, or skip the simulator pass?", options: ["Run it again", "Skip the simulator pass"] }, 35),
+    W("Spike: can we drive Instagram's reel player (seek, position, duration) in iOS?", { kind: "ask", text: "Dev found the player can be moved to a second but its position can't be read. Go on with the timer workaround?", options: ["Go on with the timer", "Stop the spike"] }, 80),
+    W("Reel chain: how much more can we parallelize?", { kind: "tracker", text: null, options: ["Open it in Needs you"] }, 140),
+    P("Reel moments v3: API + reader build", "Dev", 3, 14),
+    P("Finish reel moments v3 iOS: contract fixes + simulator pass", "Dev", 6, 41),
+    P("Reel audio: two-pass language detection + transcription with place names", "Dev", 9, 6),
+    P("Duplicate restaurants in a reel: AI pair check + announced count", "Tech Lead", 15, 22),
+    P("Reel chain stage 2: the share's tail runs on the envie-reel queue", "Dev", 21, 65),
+    P("Reel viewer: chip row stops auto-following after a manual scroll", "Product Designer", 28, 9),
+    P("Share sheet progress animation and reel-processing UX", "Product Designer", 33, 30),
+    P("Proposal: make the whole reel pipeline faster and better", "Tech Lead", 40, 3),
+    ...[
+      "“Try it” quotes: keep only things to try, not generic restaurant talk", "Menu identity: use the caption's own address as evidence (Club Cochon)",
+      "Add to the rethink: caption already gives the address", "Reel audio extraction: transcript analysis to find restaurants, dishes…",
+      "Reel audio: feasibility of word-list input for speech-to-text", "Reel processing pipeline: consolidate naming step to run immediately on share",
+      "Reel moments v3: compact card layout, swipe-to-dismiss, and consistent player UX", "Short review: link-step counts log line (N1) only",
+      "Reel moments v3: build plan (API + iOS), dev briefs, review", "Reel viewer v3: compact on-reel dish/place cards, swipe to dismiss",
+      "Duplicate restaurants in one reel: expected count + AI dedupe", "Map pins: cluster places that share an address",
+      "Place page: show the reel moment that mentions a dish", "Menu prices: show the menu's currency, not the phone's",
+      "Instagram tagged accounts: read bios for the address", "Cuisine flags: at most two per place", "Dish icons: oysters, tartare, burrata",
+      "Search: find a place by a dish name", "Onboarding: first reel share walkthrough", "Credits: charge one credit per reel, not per place",
+      "TestFlight 0.9 build for the friends group", "Android: share intent from Instagram", "Reel import: retry when Instagram rate-limits",
+      "Place hours: “closed today” stamp on the card", "Photos: drop near-duplicate photos from galleries", "Menu reader: handwritten chalkboard menus",
+      "Geocoding: Paris places with no street number", "Settings: export my saved places", "Feedback form: attach the reel link",
+      "Privacy page: what we keep from a reel", "App Store screenshots in French and English", "Analytics: shares per user per week",
+      "Cost per reel: track model and API spend", "Push: tell me when a shared reel is ready", "Saved list: sort by distance", "Saved list: group by city",
+      "Map: dark mode tiles", "Place card: TheFork booking link", "Reel transcript: keep accents in place names", "Duplicate places across two reels: merge them",
+      "Reel moments: tap a dish to jump to that second", "Menu sourcing: Zenchef menus behind a button", "Reader: wine lists are not dishes",
+      "Logo: app icon variants for dark mode", "Error screen when a reel is private", "Support email: auto-reply with the reel status",
+      "Landing page for the App Store listing", "Map filters: open now",
+    ].map((t, i) => O(t, 60 + i * 47)),
+  ]},
+  ronda: { name: "ronda", chat: "ronda", topics: [
+    W("Pro card: yearly/monthly switch proposals (yearly default)", { kind: "question", text: "Show yearly as the default on the Pro card? Monthly stays one tap away.", options: ["Yearly by default", "Monthly by default"] }, 25),
+    P("Revise plugin for Anthropic directory policy (remove sensitive text from docs)", "Dev", 4, 18),
+    P("Verify PostHog attribution for Claude plugin with cloud users", "Dev", 11, 7),
+    P("Test crash-settle fix on real project start", "Tech Lead", 30, 26),
+    ...["Analytics: roll Claude + Claude Code into one 'Claude' in dashboards", "Pro: 10 sandboxes per project + same unit on Free/Pro cards",
+      "Add yearly billing option ($19/month equivalent) to upgrade page and Stripe checkout", "Marketing: ronda is live in Claude's plugin directory",
+      "Claude plugin 2.0.4: remove dotted names that look like links", "Claude plugin 2.0.3: drop 'address', URL/link field and tool names",
+      "Claude plugin 2.0.2: clear 'download, web address' wording", "Pro plan: link /app/upgrade from ChatGPT limit messages too"].map((t, i) => O(t, 90 + i * 120)),
+  ]},
+  mantaui: { name: "manta", chat: "Manta-agents desktop chat visibility", topics: [
+    P("Simplify agent interaction: one project chat with topic cards", "Dev", 5, 32),
+    O("Improve topic inactivity detection and completion", 200), O("Manta help section outdated questions", 900),
+  ]},
+  none: { name: "airtranscript", chat: "airtranscript", topics: [] },
+};
+for (const [k, p] of Object.entries(PROJECTS)) p.topics.forEach((t, i) => { t.id = `${k}_${i}`; t.updatedAt = now - t.ago * MIN; });
+
+/* ======================= state ======================= */
+const S = { proposal: "C", project: "envie", width: "wide", selected: null, answered: new Set(), aOpen: true, dAll: false, bGroup: null };
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const proj = () => PROJECTS[S.project];
+const statusOf = (t) => (t.status === "waiting" && S.answered.has(t.id) ? "inProgress" : t.status);
+const topics = () => proj().topics.map((t) => ({ ...t, status: statusOf(t), agent: t.agent ?? (S.answered.has(t.id) ? "Dev" : null), mins: t.mins ?? (S.answered.has(t.id) ? 0 : null) }));
+const RANK = { waiting: 0, inProgress: 1, open: 2 };
+const sorted = () => topics().sort((a, b) => RANK[a.status] - RANK[b.status] || b.updatedAt - a.updatedAt);
+const groups = () => { const t = sorted(); return { waiting: t.filter((x) => x.status === "waiting"), inProgress: t.filter((x) => x.status === "inProgress"), open: t.filter((x) => x.status === "open") }; };
+const byId = (id) => topics().find((t) => t.id === id);
+const DOT = { waiting: "att", inProgress: "run", open: "open" };
+const dot = (s) => `<span class="st ${DOT[s]}" aria-hidden="true"></span>`;
+const ago = (m) => (m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`);
+const dur = (m) => (m < 1 ? "just started" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`);
+
+/* What is waiting, in words. The box sometimes sends no text (e.g. an item in Needs you): then the kind says what it is — never a bare "Waiting on you". */
+const KIND_WORDS = { question: "A question for you", permission: "Permission to go on", failed: "Work stopped — decide what next", tracker: "An item for you in Needs you", ask: "A finding to review" };
+const waitText = (t) => t.waiting?.text || KIND_WORDS[t.waiting?.kind] || "Something for you";
+const sub = (t) => (t.status === "waiting" ? `<b>Waiting on you</b> · ${esc(waitText(t))}` : t.status === "inProgress" ? `${esc(t.agent)} · working · ${dur(t.mins)}` : `Open · nothing running · ${ago(t.ago)}`);
+
+/* ======================= toast ======================= */
+let toastT; function toast(msg) { const el = $("#toast"); el.textContent = msg; el.dataset.on = "true"; clearTimeout(toastT); toastT = setTimeout(() => (el.dataset.on = "false"), 2200); }
+
+/* ======================= transcript ======================= */
+function topicMessages(t) {
+  const u = `<div class="umsg">${esc(t.title.replace(/^(Proposal|Spike|Short review): /, ""))}</div>`;
+  if (t.status === "waiting") {
+    const opts = (t.waiting.options || []).map((o, i) => `<button type="button" class="opt" data-answer="${t.id}" data-i="${i}">${esc(o)}</button>`).join("");
+    return u + `<div class="amsg">I looked into it; one thing needs your call before I go on.</div>
+      <div class="card qcard" id="q_${t.id}" tabindex="-1"><div class="ct">${dot("waiting")}<span>Waiting on you</span></div><div class="qt">${esc(waitText(t))}</div><div class="opts">${opts}</div></div>`;
+  }
+  if (t.status === "inProgress") return u + `<div class="amsg">Handed to ${esc(t.agent)}. I'll post the result here.</div>
+      <div class="card"><div class="ct">${dot("inProgress")}<span>${esc(t.agent)} · working · ${dur(t.mins)}</span></div><div class="cl">${esc(t.title)}</div><div><button type="button" class="linkbtn" data-open-task="${t.id}">Open session</button></div></div>`;
+  return u + `<div class="amsg">Noted. Nothing is running on this yet — say when you want Dev to pick it up.</div>`;
+}
+function renderMsgs() {
+  const box = $("#msgs"); const t = S.selected && byId(S.selected);
+  if (!proj().topics.length) { box.innerHTML = `<div class="amsg" style="color:var(--tx3);padding-top:40px;text-align:center">Tell Manta what you need in ${esc(proj().name)}.</div>`; return; }
+  if (t) {
+    box.innerHTML = `<div class="focusline">Showing <b>${esc(t.title)}</b><button type="button" class="linkbtn" data-clear>Show the whole chat</button></div>` + topicMessages(t);
+  } else {
+    const g = groups(); const show = [g.waiting[0], g.inProgress[0], g.open[0]].filter(Boolean);
+    box.innerHTML = `<div class="since">Since you were here · today 09:12</div>` + show.map((x) => `<div class="tag">in ${esc(x.title)}</div>` + topicMessages(x)).join("");
+  }
+}
+
+/* ======================= shared row ======================= */
+function row(t, { answer = false, role = null, idx = null, q = "" } = {}) {
+  const words = String(q).trim().split(/\s+/).filter(Boolean).map((w) => esc(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const title = words.length ? esc(t.title).replace(new RegExp(`(${words.join("|")})`, "ig"), "<mark>$1</mark>") : esc(t.title);
+  const attrs = role ? `role="option" id="opt_${t.id}" aria-selected="false"` : `type="button"`;
+  const tag = role ? "div" : "button";
+  return `<div style="display:flex;align-items:center;gap:4px">
+    <${tag} class="trow" ${attrs} data-pick="${t.id}" data-status="${t.status}" ${S.selected === t.id ? 'aria-current="true" data-current="true"' : ""} title="${esc(t.title)}">
+      ${dot(t.status)}<span class="tt"><span class="t1">${title}</span><span class="s">${sub(t)}</span></span>
+    </${tag}>${answer && t.status === "waiting" ? `<button type="button" class="ans" data-goanswer="${t.id}" tabindex="${role ? -1 : 0}">${t.waiting.kind === "tracker" ? "Open it" : "Answer"}</button>` : ""}</div>`;
+}
+const selChip = (t) => `<button type="button" class="chip" aria-pressed="true" data-status="${t.status}" data-unselect title="${esc(t.title)}">${dot(t.status)}<span class="pre">Replying in</span><span class="l">${esc(t.title)}</span><span class="x" aria-hidden="true">×</span></button>`;
+
+/* ======================= Today ======================= */
+function renderToday() {
+  const all = sorted(); const pinned = all.filter((t) => t.status === "waiting").slice(0, 2); const rest = all.filter((t) => !pinned.includes(t));
+  const chip = (t) => S.selected === t.id ? selChip(t) : `<button type="button" class="chip" data-status="${t.status}" aria-pressed="false" data-pick="${t.id}" title="${esc(t.title)}">${dot(t.status)}${t.status === "waiting" ? '<span class="q" aria-hidden="true">?</span>' : ""}<span class="l">${esc(t.title)}</span></button>`;
+  return all.length ? `<div class="today" role="toolbar" aria-label="Topics"><div class="pin">${pinned.map(chip).join("")}</div><div class="scr">${rest.map(chip).join("")}</div></div>` : "";
+}
+
+/* ======================= A: topic list beside the chat ======================= */
+let aQuery = "";
+function renderA() {
+  const p = $("#apanel"); const g = groups(); const q = aQuery.trim().toLowerCase();
+  const f = (l) => (q ? l.filter((t) => t.title.toLowerCase().includes(q)) : l);
+  const sec = (id, label, list, opts) => list.length ? `<div class="gh">${label} <span class="n">${list.length}</span></div>` + list.map((t) => row(t, { ...opts, q })).join("") : "";
+  const openL = f(g.open);
+  const body = !proj().topics.length ? `<p class="empty">No topics yet. A topic appears when Manta starts work on something you ask.</p>`
+    : (sec("w", "Waiting on you", f(g.waiting), { answer: true }) + sec("p", "In progress", f(g.inProgress), {}) +
+      (openL.length ? `<details class="fold" ${q || openL.length <= 8 ? "open" : ""}><summary>Open <span class="n">${openL.length}</span></summary>${openL.map((t) => row(t, { q })).join("")}</details>` : "") +
+      (q && !f(g.waiting).length && !f(g.inProgress).length && !openL.length ? `<p class="empty">No topic matches “${esc(aQuery)}”.</p>` : ""));
+  p.innerHTML = `<div class="ph">Topics <span class="newb" title="New concept 1">NEW: open by default</span><span class="sp"></span>${S.width === "narrow" ? '<button type="button" class="hbtn" data-aclose aria-label="Close topics">×</button>' : ""}</div>
+    ${proj().topics.length > 6 ? `<label class="search"><span class="vh">Find a topic</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="aSearch" placeholder="Find a topic" value="${esc(aQuery)}" autocomplete="off"><span class="newb">NEW</span></label>` : ""}
+    <div class="lst" id="aList">${body}</div>`;
+  const inp = $("#aSearch"); if (inp) { inp.oninput = () => { aQuery = inp.value; const pos = inp.selectionStart; renderA(); const i2 = $("#aSearch"); i2.focus(); i2.setSelectionRange(pos, pos); }; inp.onkeydown = listKeys($("#aList"), inp); }
+}
+
+/* arrow keys through the rows of a list (A and B): ↓ from the search field enters the list, ↑ at the top goes back */
+function listKeys(list, back) {
+  return (e) => {
+    const rows = [...list.querySelectorAll(".trow")].filter((r) => r.offsetParent);
+    const i = rows.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") { e.preventDefault(); (rows[i + 1] || rows[0])?.focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); if (i <= 0 && back) back.focus(); else rows[i - 1]?.focus(); }
+    else if (e.key === "Home" && i >= 0) { e.preventDefault(); rows[0]?.focus(); }
+    else if (e.key === "End" && i >= 0) { e.preventDefault(); rows.at(-1)?.focus(); }
+  };
+}
+
+/* ======================= B: by status ======================= */
+function renderB() {
+  const g = groups(); if (!proj().topics.length) return "";
+  const b = (k, label, n, d) => n ? `<button type="button" class="gbtn" data-g="${k}" data-bgroup="${k}" aria-expanded="${S.bGroup === k}" popovertarget="popB" popovertargetaction="show">${d}<span class="num">${n}</span> ${label}</button>` : "";
+  const sel = S.selected && byId(S.selected);
+  return `<div class="bbar" role="toolbar" aria-label="Topics by status">${b("waiting", "waiting on you", g.waiting.length, dot("waiting"))}${b("inProgress", "in progress", g.inProgress.length, dot("inProgress"))}${b("open", "open", g.open.length, dot("open"))}<span class="newb">NEW</span><span class="selwrap">${sel ? selChip(sel) : ""}</span></div>`;
+}
+function fillB(k) {
+  const g = groups(); const list = g[k] || []; const label = { waiting: "Waiting on you", inProgress: "In progress", open: "Open" }[k];
+  $("#popB").innerHTML = `<div class="gh" style="margin:10px 14px 4px">${label} <span class="n">${list.length}</span></div><div class="lst" id="bList">${list.map((t) => row(t, { answer: true })).join("")}</div><div class="foot"><span>↑ ↓ to move · Enter to show it</span><span>Esc closes</span></div>`;
+  $("#popB").onkeydown = listKeys($("#bList"), null);
+}
+
+/* ======================= C: find a topic ======================= */
+let cQuery = "", cActive = 0, cOnly = null;
+function renderC() {
+  const g = groups(); if (!proj().topics.length) return "";
+  const sel = S.selected && byId(S.selected);
+  const MAXN = 2; const w = g.waiting.filter((t) => t.id !== S.selected);
+  const needs = w.length ? `<div class="needs" role="region" aria-label="Waiting on you">${w.slice(0, MAXN).map((t) => `<div class="nrow">${dot("waiting")}<div class="tt" title="${esc(t.title)}"><span class="l1"><span class="lead">Waiting on you</span> · <b>${esc(t.title)}</b></span><span class="l2">${esc(waitText(t))}</span></div><button type="button" class="ans" data-goanswer="${t.id}">${t.waiting.kind === "tracker" ? "Open it" : "Answer"}</button></div>`).join("")}
+      ${w.length > MAXN ? `<div><button type="button" class="linkbtn" data-cwaiting popovertarget="popC">${w.length - MAXN} more waiting on you</button></div>` : ""}</div>` : "";
+  const trigger = sel ? selChip(sel) : `<button type="button" class="tpick" id="cTrigger" popovertarget="popC" aria-keyshortcuts="Meta+J">${dot("open").replace("st open", "st")}<span>Whole chat</span><span aria-hidden="true">▾</span><span class="k">⌘J</span></button>`;
+  const other = sel ? `<button type="button" class="tpick" popovertarget="popC" aria-label="Switch topic" title="Switch topic (⌘J)">Switch ▾</button>` : "";
+  return needs + `<div class="cbar">${trigger}${other}<span class="newb">NEW: switcher</span><span class="sum" aria-label="Topic counts">${g.inProgress.length ? `<span>${dot("inProgress")}${g.inProgress.length} in progress</span>` : ""}<span>${g.open.length} open</span></span></div>`;
+}
+function cMatches() {
+  const q = cQuery.trim().toLowerCase(); const g = groups();
+  const words = q.split(/\s+/).filter(Boolean);
+  const f = (l) => (words.length ? l.filter((t) => words.every((w) => t.title.toLowerCase().includes(w))) : l);
+  const out = { waiting: f(g.waiting), inProgress: f(g.inProgress), open: f(g.open) };
+  if (cOnly) for (const k of Object.keys(out)) if (k !== cOnly) out[k] = [];
+  return out;
+}
+function fillC() {
+  const m = cMatches(); const flat = [...m.waiting, ...m.inProgress, ...m.open]; cActive = Math.min(cActive, Math.max(0, flat.length - 1));
+  const q = cQuery;
+  const sec = (label, list) => list.length ? `<div class="gh" role="presentation">${label} <span class="n">${list.length}</span></div>` + list.map((t) => row(t, { role: "option", answer: true, q })).join("") : "";
+  const has = flat.length > 0;
+  const pop = $("#popC");
+  const existing = $("#cInput");
+  const listHtml = has ? sec("Waiting on you", m.waiting) + sec("In progress", m.inProgress) + sec("Open", m.open)
+    : `<p class="empty">No topic matches “${esc(cQuery)}”. <button type="button" class="linkbtn" data-cclear>Clear the search</button></p>`;
+  if (!existing) {
+    pop.innerHTML = `<label class="search"><span class="vh">Find a topic</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="cInput" role="combobox" aria-expanded="true" aria-controls="cList" aria-autocomplete="list" placeholder="Find a topic — type part of its name" autocomplete="off"></label>
+      <div class="lst" id="cList" role="listbox" aria-label="Topics"></div>
+      <div class="foot"><span>↑ ↓ move · Enter shows the topic · Esc closes</span><span><button type="button" class="linkbtn" data-clear style="font-size:11.5px">Show the whole chat</button></span></div>`;
+    const inp = $("#cInput");
+    inp.oninput = () => { cQuery = inp.value; cOnly = null; cActive = 0; fillC(); };
+    inp.onkeydown = (e) => {
+      const fl = [...$("#cList").querySelectorAll('[role="option"]')];
+      if (e.key === "ArrowDown") { e.preventDefault(); cActive = Math.min(cActive + 1, fl.length - 1); markActive(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); cActive = Math.max(cActive - 1, 0); markActive(); }
+      else if (e.key === "Enter") { e.preventDefault(); const o = fl[cActive]; if (o) pick(o.dataset.pick); }
+    };
+  }
+  $("#cList").innerHTML = listHtml; markActive();
+}
+function markActive() {
+  const fl = [...document.querySelectorAll('#cList [role="option"]')];
+  fl.forEach((o, i) => { o.dataset.active = String(i === cActive); o.setAttribute("aria-selected", String(i === cActive)); });
+  const a = fl[cActive]; const inp = $("#cInput");
+  if (inp) inp.setAttribute("aria-activedescendant", a ? a.id : "");
+  a?.scrollIntoView({ block: "nearest" });
+}
+
+/* ======================= D: colour + wrap ======================= */
+const HUES = ["#7C3AED", "#0E7490", "#B45309", "#BE185D", "#15803D", "#4338CA", "#9A3412", "#0F766E"];
+const initials = (t) => t.replace(/[^\p{L}\p{N} ]/gu, "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+const hue = (t) => HUES[[...t.id].reduce((a, c) => a + c.charCodeAt(0), 0) % HUES.length];
+function renderD() {
+  const all = sorted(); if (!all.length) return "";
+  const c = (t) => `<button type="button" class="dchip" data-status="${t.status}" aria-pressed="${S.selected === t.id}" data-pick="${t.id}" title="${esc(t.title)}"><span class="ic" style="background:${hue(t)}" aria-hidden="true">${initials(t.title)}</span><span class="l">${esc(t.title)}</span></button>`;
+  return `<div class="dwrap" role="toolbar" aria-label="Topics" data-all="${S.dAll}">${all.map(c).join("")}</div>${all.length > 8 ? `<button type="button" class="dmore" data-dall>${S.dAll ? "Show fewer" : `Show all ${all.length}`}</button>` : ""}<span class="newb">NEW: colour per topic</span>`;
+}
+
+/* ======================= write-up per proposal ======================= */
+const DOCS = {
+  today: { h: "Today · one sideways row of chips", one: "What shipped in round 5, for comparison (hover widening not drawn here).", g: [
+    ["What you see", "Up to two red Waiting chips pinned, then every other topic in a row you scroll sideways, with faded edges."],
+    ["At 60 topics", "Three or four chips are readable; finding one means scrolling and hovering titles one by one."],
+    ["Waiting / in progress", "A red chip with “?” and a 7 px dot. What is waiting is not on the chip, and the topic card may say only “Waiting on you”."],
+    ["Keyboard", "Tab into the row, ← → chip by chip (60 presses to the end)."],
+  ]},
+  A: { h: "A · Topic list beside the chat", one: "Today's All topics panel becomes the way you move between topics: open by default on a wide window, with a search field. The chip row goes; only the selected topic's “Replying in … ×” chip stays above the box.", g: [
+    ["What you see", "A 310 px list on the right: Waiting on you (each with what is waiting and an Answer button), In progress (who · how long), Open (folded when there are more than 8). Done and Older stay where they are today."],
+    ["At 60 topics", "The list scrolls down; titles get a whole line; search narrows it as you type."],
+    ["Waiting / in progress", "Their own sections at the top, with counts. The waiting item is written out under the title."],
+    ["Keyboard", "Tab to the search, type, ↓ into the list, ↑ ↓ to move, Enter to show the topic, Esc back to the whole chat."],
+    ["Trade-offs", "Costs ~310 px beside the chat; a second list next to the sidebar. Explorer and Artifacts use the same slot, so opening them hides the topics. On a narrow window it becomes an overlay behind a Topics button. Reverses round 3's “panel closed by default”."],
+    ["New", "Panel open by default; search in it. Both are UI only — no new data."],
+  ]},
+  B: { h: "B · Grouped by status", one: "Above the box, three buttons replace the chips: “4 waiting on you”, “8 in progress”, “48 open”. Each opens its list just above it.", g: [
+    ["What you see", "Three counts with the sidebar's dots. Pressing one lists that group's topics with full titles; the waiting list shows each item and an Answer button."],
+    ["At 60 topics", "Always three buttons. Lists scroll down; nothing scrolls sideways."],
+    ["Waiting / in progress", "Red and blue counts at a glance. What is waiting is one click away."],
+    ["Keyboard", "← → between the three, Enter opens the list, ↑ ↓ inside, Enter shows the topic, Esc closes."],
+    ["Trade-offs", "The lightest change, but no topic is named at rest, and you click before you read anything. No search, so finding one of 48 open topics is still scanning."],
+    ["New", "The three group buttons and their lists (a popover). Counts are derived from today's statuses."],
+  ]},
+  C: { h: "C · Find a topic ★ recommended", one: "Each thing waiting on you gets its own line above the box, written out, with Answer. Below it one “Whole chat ▾” button opens a searchable list of every topic, grouped by status.", g: [
+    ["What you see", "Up to two waiting lines (“Waiting on you · <topic> / what's needed”), then “+N more waiting”. One topic button with the counts beside it. Once a topic is chosen the button becomes today's “Replying in … ×” chip."],
+    ["At 60 topics", "Same height as with 3. Type two letters of a name and the list narrows; with no search it is grouped Waiting / In progress / Open, newest first."],
+    ["Waiting / in progress", "Waiting: in full, on screen, no click. In progress: blue count beside the button; who and for how long in the list."],
+    ["Keyboard", "⌘J (proposed) or Tab + Enter opens the search; type, ↑ ↓, Enter shows the topic; Esc closes; Esc again goes back to the whole chat."],
+    ["Trade-offs", "The waiting lines take up to ~90 px above the box when something waits (capped at two). One new list control to build. Titles are not visible until you open the list."],
+    ["New", "The switcher (popover + search), the waiting lines above the box, and ⌘J. UI only — the list reuses the All topics row; words for a waiting item with no text come from its kind."],
+  ]},
+  D: { h: "D · Colour and initials, chips wrap", one: "Keep chips but let them wrap onto two lines instead of scrolling, and give each topic its own colour and initials so you can tell them apart.", g: [
+    ["What you see", "Two lines of chips, each with a coloured initials badge; waiting chips get a thick red border, in-progress a blue one; “Show all 60” opens the rest."],
+    ["At 60 topics", "About 8 on two lines; “Show all” makes a block of chips over the chat."],
+    ["Waiting / in progress", "Border colour. What is waiting is still not shown."],
+    ["Keyboard", "← → chip by chip, as today."],
+    ["Trade-offs", "Eight colours repeat by the ninth topic; most envie topics start with “Reel…” so initials collide (RM, RA, RC…). Colour also competes with red = waiting and blue = in progress. Shown to answer “tell them apart” literally; not recommended."],
+    ["New", "A colour and initials per topic (derived from the id, not stored)."],
+  ]},
+};
+function renderDoc() {
+  const d = DOCS[S.proposal];
+  $("#pcard").innerHTML = `<h2>${d.h}</h2><p class="one">${d.one}</p><div class="grid">${d.g.map(([h, p]) => `<div><h3>${h}</h3><p>${p}</p></div>`).join("")}</div>`;
+}
+
+/* ======================= render ======================= */
+function render() {
+  document.querySelectorAll(".srow").forEach((r) => r.classList.toggle("on", r.dataset.proj === S.project));
+  $("#crumb").textContent = proj().name; $("#chatName").textContent = proj().chat;
+  const g = groups();
+  // A: header button on a narrow window
+  $("#headExtra").innerHTML = S.proposal === "A" && S.width === "narrow" && proj().topics.length
+    ? `<button type="button" class="hbtn" data-atoggle aria-expanded="${S.aOpen}">Topics${g.waiting.length ? ` <span class="cnt">${g.waiting.length} waiting</span>` : ""}</button>` : "";
+  const ap = $("#apanel"); ap.hidden = !(S.proposal === "A" && (S.width === "wide" || S.aOpen));
+  if (!ap.hidden) renderA();
+  const sel = S.selected && byId(S.selected);
+  $("#above").innerHTML = S.proposal === "today" ? renderToday() : S.proposal === "A" ? (sel ? `<div style="margin-bottom:8px">${selChip(sel)}</div>` : "") : S.proposal === "B" ? renderB() : S.proposal === "C" ? renderC() : renderD();
+  $("#ta").placeholder = sel ? `Reply in ${sel.title.slice(0, 40)}${sel.title.length > 40 ? "…" : ""}` : "Message Manta…";
+  renderMsgs(); renderDoc();
+}
+
+function pick(id) {
+  S.selected = S.selected === id ? null : id;
+  for (const p of ["#popB", "#popC"]) if ($(p).matches(":popover-open")) $(p).hidePopover();
+  render(); $("#scroll").scrollTop = 0;
+}
+function goAnswer(id) {
+  const t = byId(id);
+  if (t?.waiting?.kind === "tracker") { toast("Mockup: opens this item in Fleet → Needs you"); return; }
+  S.selected = id;
+  for (const p of ["#popB", "#popC"]) if ($(p).matches(":popover-open")) $(p).hidePopover();
+  render();
+  const q = $(`#q_${CSS.escape(id)}`); if (q) { q.scrollIntoView({ block: "center" }); q.classList.add("flash"); q.focus({ preventScroll: true }); setTimeout(() => q.classList.remove("flash"), 1500); }
+}
+
+/* ======================= events ======================= */
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("button,[data-pick]"); if (!el) return;
+  if (el.closest(".seg")) {
+    const seg = el.closest(".seg"); seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === el)));
+    const v = el.dataset.v;
+    if (seg.id === "segP") { S.proposal = v; S.aOpen = S.width === "wide"; }
+    if (seg.id === "segJ") { S.project = v; S.selected = null; aQuery = cQuery = ""; }
+    if (seg.id === "segW") { S.width = v; $("#app").dataset.width = v; S.aOpen = v === "wide"; }
+    if (seg.id === "segT") document.documentElement.dataset.theme = v;
+    render(); return;
+  }
+  if (el.dataset.goanswer) { e.stopPropagation(); goAnswer(el.dataset.goanswer); return; }
+  if (el.dataset.pick) { pick(el.dataset.pick); if (S.proposal === "A" && S.width === "narrow") { S.aOpen = false; render(); } return; }
+  if ("unselect" in el.dataset || "clear" in el.dataset) { S.selected = null; if ($("#popC").matches(":popover-open")) $("#popC").hidePopover(); render(); return; }
+  if (el.dataset.answer) {
+    const t = byId(el.dataset.answer); S.answered.add(t.id);
+    toast(t.waiting.kind === "tracker" ? "Mockup: opens Needs you" : `Answered “${el.textContent}” — Dev is on it`);
+    render(); return;
+  }
+  if (el.dataset.openTask) { toast("Mockup: opens the task's session"); return; }
+  if ("atoggle" in el.dataset) { S.aOpen = !S.aOpen; render(); if (S.aOpen) $("#aSearch")?.focus(); return; }
+  if ("aclose" in el.dataset) { S.aOpen = false; render(); return; }
+  if ("dall" in el.dataset) { S.dAll = !S.dAll; render(); return; }
+  if (el.dataset.bgroup) { S.bGroup = el.dataset.bgroup; fillB(S.bGroup); return; }
+  if ("cwaiting" in el.dataset) { cOnly = "waiting"; cQuery = ""; return; }
+  if ("cclear" in el.dataset) { cQuery = ""; $("#cInput").value = ""; fillC(); $("#cInput").focus(); return; }
+  if (el.id === "allTopicsBtn") { toast("Today's All topics panel: Done and Older topics (unchanged in every proposal)"); return; }
+  if (el.id === "sendBtn") { const sel = S.selected && byId(S.selected); toast(sel ? `Mockup: sent in “${sel.title.slice(0, 48)}…”` : "Mockup: sent to the whole chat"); $("#ta").value = ""; }
+});
+/* popover lifecycle: fill on open, move focus in, return focus on close */
+$("#popB").addEventListener("toggle", (e) => {
+  if (e.newState === "open") { fillB(S.bGroup); requestAnimationFrame(() => $("#bList .trow")?.focus()); }
+  else { S.bGroup = null; document.querySelectorAll("[data-bgroup]").forEach((b) => b.setAttribute("aria-expanded", "false")); }
+});
+$("#popB").addEventListener("beforetoggle", (e) => { if (e.newState === "open") document.querySelectorAll("[data-bgroup]").forEach((b) => b.setAttribute("aria-expanded", String(b.dataset.bgroup === S.bGroup))); });
+$("#popC").addEventListener("toggle", (e) => {
+  if (e.newState === "open") { $("#popC").innerHTML = ""; cActive = 0; fillC(); const i = $("#cInput"); i.value = cQuery; i.focus(); }
+  else { cOnly = null; }
+});
+/* B toolbar: ← → between the group buttons (roving focus, modern-web-guidance `toolbar`) */
+document.addEventListener("keydown", (e) => {
+  const tb = e.target.closest?.(".bbar,.today,.dwrap");
+  if (tb && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+    const items = [...tb.querySelectorAll("button")]; const i = items.indexOf(e.target); if (i < 0) return;
+    e.preventDefault(); const n = e.key === "ArrowRight" ? (i + 1) % items.length : e.key === "ArrowLeft" ? (i - 1 + items.length) % items.length : e.key === "Home" ? 0 : items.length - 1;
+    items[n].focus();
+  }
+  if (e.key === "ArrowDown" && e.target.closest?.(".bbar") && e.target.dataset.bgroup) { e.preventDefault(); S.bGroup = e.target.dataset.bgroup; $("#popB").showPopover({ source: e.target }); }
+  // ⌘J opens the switcher in C (proposed shortcut)
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && S.proposal === "C" && proj().topics.length) { e.preventDefault(); $("#popC").togglePopover(); }
+  // Esc in the chat (nothing open) goes back to the whole chat, as today
+  if (e.key === "Escape" && S.selected && !document.querySelector(".pop:popover-open") && !e.target.closest?.("input")) { S.selected = null; render(); }
+});
+/* the popovers are anchored to whatever opened them */
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("[popovertarget]"); if (!t) return;
+  const pop = document.getElementById(t.getAttribute("popovertarget"));
+  pop.style.positionAnchor = "--pk"; document.querySelectorAll("[data-anchored]").forEach((x) => { x.style.anchorName = ""; delete x.dataset.anchored; });
+  t.style.anchorName = "--pk"; t.dataset.anchored = "1";
+}, true);
+
+render();
+</script>
+</body>
+</html>
