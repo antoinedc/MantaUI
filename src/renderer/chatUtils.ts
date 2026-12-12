@@ -21,7 +21,7 @@ import { formatTokens } from "../shared/formatTokens.mjs";
 // module (the ONE place the literal "deprecated" is compared) and is imported
 // here so renderer consumers call `isDeprecated` rather than re-comparing.
 import { isDeprecated } from "../shared/modelGuide.mjs";
-import { leastLoadedSeat, seatLoad } from "../shared/seatChoice.mjs";
+import { bestSeatByRank, leastLoadedSeat, seatLoad, shortWindowState } from "../shared/seatChoice.mjs";
 import { windowTone } from "../shared/usageWindowTone.mjs";
 
 // Stable identity for a mounted Terminal in App.tsx's visitedModes map. A
@@ -139,6 +139,52 @@ export function formatModelContextSize(
     return `${(Math.round(m * 10) / 10).toFixed(1).replace(/\.0$/, "")}M`;
   }
   return `${Math.round(context / 1000)}k`;
+}
+
+// A model id as a person would say it: provider prefix and trailing date stamp
+// dropped ("anthropic/claude-sonnet-4-5-20250929" → "claude-sonnet-4-5").
+export function shortModelId(modelID: string | null | undefined): string {
+  const id = (modelID ?? "").trim();
+  if (!id) return "";
+  const last = id.slice(id.lastIndexOf("/") + 1);
+  return last.replace(/-\d{8}$/, "") || id;
+}
+
+// The quiet line on a handoff card whose text was written from a trimmed
+// transcript (cold-cache spec B6). null for a session-written handoff, so the
+// card renders nothing at all in the common case.
+export function describeHandoffWriter(
+  writer: { path: "session" | "condensed"; modelID?: string } | null | undefined,
+): string | null {
+  if (!writer || writer.path !== "condensed") return null;
+  const name = shortModelId(writer.modelID) || "the Summary model";
+  return `Written by ${name} from a trimmed transcript — the full history wasn't re-read.`;
+}
+
+// "$1.20" · "$0.03" · "<$0.01"; null when the figure is unknown (unpriced or not
+// a finite, non-negative number).
+export function formatUsdEstimate(usd: number | null | undefined): string | null {
+  if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) return null;
+  if (usd > 0 && usd < 0.01) return "<$0.01";
+  return `$${usd.toFixed(2)}`;
+}
+
+// The Rewrite button's label (cold-cache spec B6): the session's own model and
+// what re-reading the whole history on it would cost. A priced estimate shows as
+// dollars ("list price" on a subscription, where nothing is actually billed);
+// an unpriced one falls back to the context size it would re-read.
+export function describeRewriteButton(est: {
+  modelID: string;
+  estTokens: number;
+  estCostUsd: number | null;
+  subscription: boolean;
+}): string {
+  const name = shortModelId(est.modelID) || "this conversation's model";
+  const usd = formatUsdEstimate(est.estCostUsd);
+  let tail: string | null = null;
+  if (usd) tail = est.subscription ? `≈ ${usd} list price` : `≈ ${usd}`;
+  else if (Number.isFinite(est.estTokens) && est.estTokens > 0) tail = `≈ ${formatTokens(est.estTokens)}`;
+  return tail ? `Rewrite with ${name} (${tail})` : `Rewrite with ${name}`;
 }
 
 // Find the opencode session title for a given session id, from the session
@@ -441,6 +487,16 @@ export function formatAge(elapsedMs: number): string {
   return `${days}d`;
 }
 
+// ===== Which resource buttons the composer shows (agent conversations) =====
+//
+// ⏰ schedules / 🔑 secrets / 🪝 webhooks sit beside the usage dial. A normal chat shows all three. An agent's conversation shows ⏰ and
+// 🪝 only while it HAS one (a follow-up or an inbound hook the agent set up: the buttons only list and cancel, so one that exists must
+// stay cancellable) and never 🔑 (a secret added here would never reach the tasks the conversation starts: those are other sessions).
+export function composerResources(o: { agentChat: boolean; scheduleCount: number; webhookCount: number }): { schedules: boolean; secrets: boolean; webhooks: boolean } {
+  if (!o.agentChat) return { schedules: true, secrets: true, webhooks: true };
+  return { schedules: o.scheduleCount > 0, secrets: false, webhooks: o.webhookCount > 0 };
+}
+
 // ===== Quote selection → composer (BET-1351) =====
 //
 // Normalises a transcript selection into ONE middle-truncated blockquote line
@@ -569,6 +625,14 @@ export const MANTA_BUILTIN_COMMANDS: BuiltinCommand[] = [
   { name: "help", description: "Show available commands" },
 ];
 export const MANTA_BUILTIN_NAMES = new Set(MANTA_BUILTIN_COMMANDS.map((c) => c.name));
+
+/**
+ * The built-ins a conversation OFFERS (the slash list and /help). A specialist agent's conversation has no /clear: the box gives a specialist no
+ * new conversation, so offering it would offer something that can only refuse. (Typing it anyway is refused in the panel, with the reason.)
+ */
+export function offeredBuiltinCommands(canStartNew: boolean): BuiltinCommand[] {
+  return canStartNew ? [...MANTA_BUILTIN_COMMANDS] : MANTA_BUILTIN_COMMANDS.filter((c) => c.name !== "clear");
+}
 
 /**
  * The four todo states the ActiveTodos card renders, normalized.
@@ -1007,8 +1071,9 @@ export function describeNextRun(
 // `reconcileOptimisticUser` is the single source of truth for stripping the
 // optimistic placeholder the moment the canonical server message arrives.
 // It is called from `spliceMessage`'s insert path: if the incoming message
-// is role "user" AND the previous messages contain an `optimistic-user-*`
-// entry, that entry is dropped before the real message is appended.
+// is role "user" AND the previous messages contain its optimistic twin (same
+// id, or a command placeholder), that entry is dropped before the real message
+// is appended.
 //
 // Pure + exported so the contract is unit-tested and can't silently regress.
 
@@ -1020,24 +1085,83 @@ export function describeNextRun(
  * Rules:
  *   - Only fires for `incoming.info.role === "user"`. Assistant / system
  *     messages never trigger reconciliation (they have no optimistic twin).
- *   - Drops every message whose id starts with `optimistic-user-`. In
- *     practice there is at most one per send, but we scan all of them
- *     defensively — a prior run that failed to reconcile could have left
- *     a stale one behind.
+ *   - Drops the optimistic row carrying the SAME id as `incoming` (a prompt's
+ *     placeholder is minted with the id it will have), and every slash-command
+ *     placeholder (`optimistic-user-*`: the box mints a command's id, so any
+ *     user message replaces it). An unrelated user message (another device, a
+ *     background result) leaves a pending prompt's placeholder alone.
  *   - Returns `prev` unchanged when there is no optimistic entry to drop,
  *     so the caller's splice can proceed with the canonical array.
  */
-export function reconcileOptimisticUser<M extends { info: { id: string; role: string } }>(
+export function reconcileOptimisticUser<M extends { info: { id: string; role: string; optimistic?: true } }>(
   prev: M[] | null | undefined,
   incoming: M,
 ): M[] | null | undefined {
   if (incoming.info.role !== "user") return prev;
   if (!prev || prev.length === 0) return prev;
-  // Scan for any optimistic placeholder. If none found, return the original
+  // Scan for the placeholder of THIS send. If none found, return the original
   // reference so the caller's splice operates on the canonical array.
-  const next = prev.filter((m) => !m.info.id.startsWith("optimistic-user-"));
+  const next = prev.filter(
+    (m) =>
+      !(m.info.optimistic === true && m.info.id === incoming.info.id) &&
+      !m.info.id.startsWith(OPTIMISTIC_COMMAND_PREFIX),
+  );
   if (next.length === prev.length) return prev; // no optimistic entry to drop
   return next;
+}
+
+/**
+ * Id prefix of the placeholder for a slash command's user message. The box
+ * mints a command's message id, so the placeholder cannot carry it and is
+ * replaced by the first user message instead. A prompt's placeholder carries
+ * the id the message will have (see `buildOptimisticUserMessage`).
+ */
+export const OPTIMISTIC_COMMAND_PREFIX = "optimistic-user-";
+
+/**
+ * The optimistic transcript row for a message this panel just sent: the same
+ * shape the box's canonical user message has (text part, one `file` part per
+ * attachment), so an attachment shows from the first frame. `optimistic` marks
+ * it; its id is the id the prompt is sent with, so the canonical message
+ * replaces it by id.
+ */
+export function buildOptimisticUserMessage(args: {
+  id: string;
+  sessionId: string;
+  text: string;
+  attachments: ReadonlyArray<{ remotePath: string; mime: string; filename?: string }>;
+  now: number;
+}): OpencodeMessage {
+  const { id, sessionId, text, attachments, now } = args;
+  return {
+    info: { id, sessionID: sessionId, role: "user", optimistic: true, time: { created: now } },
+    parts: [
+      { id: `${id}:text:0`, messageID: id, sessionID: sessionId, type: "text", text },
+      ...attachments.map((a, i) => ({
+        id: `${id}:file:${i}`,
+        messageID: id,
+        sessionID: sessionId,
+        type: "file",
+        mime: a.mime,
+        ...(a.filename ? { filename: a.filename } : {}),
+        url: `file://${a.remotePath}`,
+      })),
+    ],
+  };
+}
+
+/**
+ * The transcript list minus every USER row the Pending card is showing — a
+ * message shows in the transcript or in the card, never both. Returns the same
+ * array when nothing is hidden (rows stay memo-stable); never mutates.
+ */
+export function hideCardPendingRows<M extends { info: { id: string; role: string } }, L extends M[] | null | undefined>(
+  messages: L,
+  cardIds: ReadonlySet<string>,
+): L {
+  if (!messages || messages.length === 0 || cardIds.size === 0) return messages;
+  const next = messages.filter((m) => !(m.info.role === "user" && cardIds.has(m.info.id)));
+  return (next.length === messages.length ? messages : next) as L;
 }
 
 // ===== Live tool output =====
@@ -1762,6 +1886,7 @@ export function resolvePin(
 export function projectForNavKey(key: string | null): string | null {
   if (!key) return null;
   if (key.startsWith("group:")) return key.slice("group:".length);
+  if (key.startsWith("conv:")) return key.slice("conv:".length); // a workspace's row in the Projects list (live feedback, phase 3)
   if (key.startsWith("win:") || key.startsWith("job:")) {
     const rest = key.slice(4);
     const colon = rest.lastIndexOf(":");
@@ -1964,6 +2089,8 @@ export type PlanToggleState = {
   available: boolean;
   on: boolean;
   loading?: boolean;
+  /** The chip is not rendered at all (an agent's direct chat: its agent is fixed). */
+  hidden?: boolean;
   agent?: string;
   title: string;
 };
@@ -2742,6 +2869,137 @@ export function formatWindowReset(
   return isSameLocalDay(resetsAt, nowMs) ? line : `${line} (${formatResetAt(resetsAt, nowMs)})`;
 }
 
+const RESET_DATE_FMT = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short" });
+
+/** "Thu 19 Nov" — locale order, commas dropped. */
+function formatShortDate(ts: number): string {
+  return RESET_DATE_FMT.format(ts).replace(/,/g, "");
+}
+
+/** The reset tooltip's two lines. `title` is "Resets Today, Tue 17 Nov at 15:05"
+ *  ("Today, " only on the same local day); `sub` is "in 2h20m", plus
+ *  " · window started 11:40" / "… Thu 12 Nov" only when the provider reported
+ *  `startedAt`. Null for a missing/non-finite reset. */
+export function formatResetTooltip(
+  resetsAt: number | null | undefined,
+  startedAt: number | null | undefined,
+  nowMs: number,
+): { title: string; sub: string } | null {
+  if (resetsAt == null || !Number.isFinite(resetsAt)) return null;
+  const today = isSameLocalDay(resetsAt, nowMs) ? "Today, " : "";
+  const title = `Resets ${today}${formatShortDate(resetsAt)} at ${RESET_TIME_FMT.format(resetsAt)}`;
+  let sub = `in ${formatResetDistance(resetsAt - nowMs)}`;
+  if (startedAt != null && Number.isFinite(startedAt)) {
+    sub += ` · window started ${isSameLocalDay(startedAt, nowMs) ? RESET_TIME_FMT.format(startedAt) : formatShortDate(startedAt)}`;
+  }
+  return { title, sub };
+}
+
+/** Whether one cell of the usage seat table is unusable, and why. A seat with an
+ *  account-wide window (no `scope`) used up cannot run anything, so EVERY cell of
+ *  its row is disabled; a used-up model-scoped window (e.g. a Team plan's weekly
+ *  Fable cap) disables only its own cell. A window whose reset has passed is not
+ *  "used up" any more. */
+export function seatCellDisabled(
+  windows: UsageWindow[],
+  w: UsageWindow,
+  nowMs: number,
+): { disabled: boolean; reason: string | null } {
+  const full = (x: UsageWindow) => x.pct >= 100 && windowResetState(x, nowMs) !== "resetting";
+  const blockers = windows.filter((x) => !x.scope && full(x));
+  if (blockers.length > 0) {
+    const last = blockers.reduce((a, b) => ((b.resetsAt ?? 0) > (a.resetsAt ?? 0) ? b : a));
+    return { disabled: true, reason: `Seat not usable until its ${windowNoun(last).toLowerCase()} limit resets` };
+  }
+  if (w.scope && full(w)) return { disabled: true, reason: `Not usable for ${w.scope} until this limit resets` };
+  return { disabled: false, reason: null };
+}
+
+/** How far through its window "now" is, 0..1 — the position dot on a usage bar.
+ *  From `startedAt` + `resetsAt` when both are known, else `resetsAt` + `spanMs`.
+ *  Null (no dot) when it can't be known: stale, no reset, no span, or
+ *  a reset already in the past. */
+export function windowProgress(w: UsageWindow, nowMs: number): number | null {
+  if (w.stale === true) return null;
+  const end = w.resetsAt;
+  if (end == null || !Number.isFinite(end) || end <= nowMs) return null;
+  let p: number;
+  if (w.startedAt != null && Number.isFinite(w.startedAt) && end > w.startedAt) {
+    p = (nowMs - w.startedAt) / (end - w.startedAt);
+  } else if (w.spanMs != null && Number.isFinite(w.spanMs) && w.spanMs > 0) {
+    p = 1 - (end - nowMs) / w.spanMs;
+  } else {
+    return null;
+  }
+  return Math.max(0, Math.min(1, p));
+}
+
+/**
+ * The usage table's window columns: the bar windows (5-hour + weekly) of the
+ * conversation's seat first, then one column for every other ACTIVE window kind
+ * that any row has (a model-scoped cap, a third window), by first appearance —
+ * `primary` first, then `others` in table order. Each entry is the first window
+ * seen of that kind, which names the column. Generic: no window kind is special.
+ */
+export function usageTableColumns(
+  primary: UsageWindow[] | null | undefined,
+  others: ReadonlyArray<UsageWindow[] | null | undefined> = [],
+): UsageWindow[] {
+  const columns = seatBarWindows(primary);
+  const seen = new Set(columns.map((w) => w.kind));
+  for (const list of [primary, ...others]) {
+    for (const w of list ?? []) {
+      // A window the provider flags as not in force still has a real figure
+      // (Claude's Team scoped caps report usage while `is_active` is false), so
+      // it gets a column; only the dial and the router ignore it.
+      if (!w || seen.has(w.kind)) continue;
+      seen.add(w.kind);
+      columns.push(w);
+    }
+  }
+  return columns;
+}
+
+/** A column heading: a model-scoped window reads as its model ("Fable"), any
+ *  other as its noun; `title` carries the full label and, for a scoped one, why
+ *  it is a separate column. */
+export function usageColumnHeader(w: UsageWindow): { text: string; title: string | undefined } {
+  if (!w.scope) return { text: windowNoun(w), title: undefined };
+  const kind = w.kind.startsWith("weekly") ? "a weekly limit" : "a limit";
+  return { text: w.scope, title: `${w.label} — ${kind} that applies only to this model` };
+}
+
+/** The popover's minimum width for `columns` window columns: 420px for the usual
+ *  two, 110px more for each one beyond. */
+export function usagePopoverMinWidth(columns: number): number {
+  return 420 + 110 * Math.max(0, columns - 2);
+}
+
+const FIVE_HOURS_MS = 5 * 3_600_000;
+const WEEK_MS = 7 * 86_400_000;
+
+/** The usage card / seat-table name of a window: "5-hour", "Weekly", else the
+ *  window's own label. Derived from kind / span / label, never a provider name. */
+export function windowNoun(w: UsageWindow): string {
+  if (w.kind === "weekly" || w.spanMs === WEEK_MS) return "Weekly";
+  if (w.spanMs === FIVE_HOURS_MS || (w.spanMs == null && w.kind === "session" && /^5\s*h/i.test(w.label))) {
+    return "5-hour";
+  }
+  return w.label;
+}
+
+export type WindowResetState = "resetting" | "not-started" | "no-reset" | "scheduled";
+
+/** What a window can say about its next reset: its reset has passed and the new
+ *  numbers aren't in yet; it has not started (0%, no reset time); it has usage but
+ *  the provider sent no reset time; or a reset is scheduled. */
+export function windowResetState(w: UsageWindow, nowMs: number): WindowResetState {
+  const hasReset = w.resetsAt != null && Number.isFinite(w.resetsAt);
+  if (w.stale === true || (hasReset && (w.resetsAt as number) <= nowMs)) return "resetting";
+  if (!hasReset) return w.pct > 0 ? "no-reset" : "not-started";
+  return "scheduled";
+}
+
 // "updated 3m ago" / "updated just now" — the popover footer's freshness
 // line. Reuses formatAge's unit ladder (now/Nm/Nh/Nd) for the same relative-
 // time vocabulary as the sidebar, above.
@@ -2772,9 +3030,6 @@ export function usageStale(fetchedAt: number, nowMs: number): boolean {
 export const SEAT_MOVE_LOAD_PCT = 95;
 /** …and goes to a seat that is under this one (or, at 100%, any seat with room). */
 export const SEAT_TARGET_LOAD_PCT = 70;
-/** A "last move" line stays on screen this long (§7a item 3). */
-export const SEAT_LAST_MOVE_WINDOW_MS = 5 * 60 * 60_000;
-
 export { seatLoad };
 
 /** A seat is usable by a move only when it is signed in (an unknown status is
@@ -2878,20 +3133,47 @@ export function selectConversationSeat(
 /**
  * Where a NEW conversation / a move would go, as a seat id other than
  * `currentSeatId`. Prefers the server-provided `nextSeatId`; when that is the
- * current seat itself (or absent on an older box) it asks seatChoice's
- * leastLoadedSeat over the other usable seats — the function the server's own
- * rule 3 uses. Null when there is no other usable seat.
+ * current seat itself (or absent on an older box) it mirrors the server's R1
+ * tiers over the other usable seats — room and a 5h window under 95, then room,
+ * ranked with seatChoice's `bestSeatByRank` (earliest weekly reset first, then
+ * load), then the least loaded; K is unknown here
+ * (`kFor: () => null`), so slack never reorders. Null when there is no other
+ * usable seat. `nowMs` is the caller's clock.
  */
 export function nextSeatHint(
   view: ProviderView | null | undefined,
   currentSeatId: string | null | undefined,
+  nowMs: number = Date.now(),
 ): string | null {
   if (!view) return null;
   const others = allSeats(view).filter((s) => s.id !== currentSeatId && seatUsable(s));
   if (others.length === 0) return null;
   const served = view.nextSeatId ? others.find((s) => s.id === view.nextSeatId) : undefined;
   if (served) return served.id;
-  return leastLoadedSeat(others.map(asSeatSnapshot), { activeSeatId: view.activeSeatId })?.seatId ?? null;
+  // The server's R1 tiers (seatAssignment.chooseSeatByDeadline): a seat with room and a known 5h
+  // window under 95 first, then any seat with room, each ranked by `bestSeatByRank`; and only when
+  // every seat is full the least loaded one.
+  const snaps = others.map(asSeatSnapshot);
+  const rankOpts = { nowMs, kFor: () => null, activeSeatId: view.activeSeatId };
+  const soft = snaps.filter((x) => !snapFull(x) && shortPctKnown(x, nowMs) < SEAT_MOVE_LOAD_PCT);
+  const room = snaps.filter((x) => !snapFull(x));
+  for (const tier of [soft, room]) {
+    const pick = bestSeatByRank(tier, rankOpts);
+    if (pick) return pick.seatId;
+  }
+  return leastLoadedSeat(snaps, { activeSeatId: view.activeSeatId })?.seatId ?? null;
+}
+
+/** seatAssignment.isSeatFull for a renderer snapshot (that module is server-only): exhausted, or a window at 100. */
+function snapFull(snap: ReturnType<typeof asSeatSnapshot>): boolean {
+  return snap.exhausted === true || (seatLoad(snap) ?? -1) >= 100;
+}
+
+/** The 5h window's pct when its reading is known and fresh (seatAssignment.shortPct), else Infinity — never "soft". */
+function shortPctKnown(snap: ReturnType<typeof asSeatSnapshot>, nowMs: number): number {
+  if (shortWindowState(snap, { nowMs }).state === "unknown") return Infinity;
+  const w = snap.windows.find((x) => x && x.kind === "session");
+  return typeof w?.pct === "number" && Number.isFinite(w.pct) ? w.pct : Infinity;
 }
 
 /** Auto mode only: the conversation's seat is past the move line AND rule 3
@@ -2900,11 +3182,12 @@ export function nextSeatHint(
 export function isMoveComing(
   view: ProviderView | null | undefined,
   current: { seat: SeatView } | null | undefined,
+  nowMs: number = Date.now(),
 ): boolean {
   if (!view || view.mode !== "auto" || !current) return false;
   const load = seatLoad(current.seat);
   if (load == null || load < SEAT_MOVE_LOAD_PCT) return false;
-  const targetId = nextSeatHint(view, current.seat.id);
+  const targetId = nextSeatHint(view, current.seat.id, nowMs);
   const target = targetId ? findSeat(view, targetId)?.seat : null;
   if (!target) return false;
   const targetLoad = seatLoad(target) ?? 0;
@@ -3040,21 +3323,6 @@ export function isSameOrgMove(
   return from.account.id === to.account.id;
 }
 
-/** The box's move line ("Moved from Seat 1 · seat was at its limit") plus the age — the
- *  one thing the client adds, from its own clock — or null once the move is older than 5h
- *  or the box (older) sent no wording. */
-export function formatLastMove(
-  move: SessionSeat["lastMove"] | null | undefined,
-  nowMs: number,
-): { line: string; resent: string | null } | null {
-  if (!move || !Number.isFinite(move.at) || !move.line) return null;
-  const age = nowMs - move.at;
-  if (age > SEAT_LAST_MOVE_WINDOW_MS) return null;
-  const ago = formatAge(Math.max(0, age));
-  const when = ago === "now" ? "just now" : `${ago} ago`;
-  return { line: `${move.line} · ${when}`, resent: move.resentText ?? null };
-}
-
 /** "Seat: Work · Seat 2" — the session header's context-popover line. Names come
  *  from the live view when it still has the seat (a rename shows at once), else
  *  from what the box last said. An account with one seat reads as its label
@@ -3082,19 +3350,6 @@ export function seatBarWindows(windows: UsageWindow[] | null | undefined): Usage
     list.find((w) => w !== session && w.kind === "weekly") ??
     list.find((w) => w !== session && !w.scope);
   return weekly ? [session, weekly] : [session];
-}
-
-/** The reset hint for a seat at/over the move line ("resets 14:10"), taken from
- *  the window that drives its load. Null below the line or with no reset time. */
-export function seatResetHint(seat: SeatView, nowMs: number): string | null {
-  const load = seatLoad(seat);
-  if (load == null || load < SEAT_MOVE_LOAD_PCT) return null;
-  const driver = seat.windows
-    .filter((w) => w.active !== false && w.stale !== true)
-    .reduce<UsageWindow | null>((m, w) => (!m || w.pct > m.pct ? w : m), null);
-  // Time remaining, like the popover's own window rows ("resets in 2h10m");
-  // the local date/time is appended only when the reset isn't today.
-  return formatWindowReset(driver?.resetsAt, nowMs);
 }
 
 /**
@@ -4010,25 +4265,6 @@ export function releaseUserScrollIntent(intent: UserScrollIntent, now: number): 
   intent.pointerScrolled = false;
 }
 
-// ===== On-call CTO voice UI build flag (BET-1191) =====
-//
-// The voice-call feature is being rebuilt on a different stack; until then its
-// UI is hidden unless explicitly enabled at build/dev time. `voiceUiEnabled` is
-// the PURE predicate (off unless the flag is exactly "1"), so it can be
-// unit-tested by passing the env value in; `voiceUi` is THE single call site
-// that reads `import.meta.env` — every consumer consults `voiceUi`, never the
-// flag directly.
-
-/** BET-1191 — hide the on-call CTO voice UI unless `VITE_MANTA_VOICE === "1"`.
- *  Pure: pass the build-time env value in, don't mock the build environment. */
-export function voiceUiEnabled(voiceFlag: string | undefined): boolean {
-  return voiceFlag === "1";
-}
-
-/** The one read of the build-time flag. Off by default; a developer turns the
- *  voice UI on with `VITE_MANTA_VOICE=1 npm run dev`. */
-export const voiceUi: boolean = voiceUiEnabled(import.meta.env.VITE_MANTA_VOICE);
-
 /** The distinct provider ids behind the verdict's excluded endpoint keys —
  *  the providers the banner's inline reset covers. */
 export function providersFromExcludedKeys(excluded: string[] | undefined | null): string[] {
@@ -4050,4 +4286,39 @@ export function shouldClearMissingModel(
 ): boolean {
   if (!models || models.length === 0 || !sel) return false;
   return !models.some((m) => m.providerID === sel.providerID && m.id === sel.modelID);
+}
+
+// ===== Session catch-up (spec 2026-10-30-session-catch-up) =====
+
+export type CatchUpPillState = "catching" | "held" | "error";
+export type CatchUpPillView = {
+  label: string;
+  tone: "neutral" | "error";
+  /** What the pill's action does: Cancel the hold, or Retry the fetch. */
+  action: "cancel" | "retry" | null;
+};
+
+/** The pill's copy + tone + action for one state (B2). */
+export function describeCatchUpPill(args: { state: CatchUpPillState }): CatchUpPillView {
+  switch (args.state) {
+    case "catching":
+      return { label: "Catching up…", tone: "neutral", action: null };
+    case "held":
+      return { label: "Catching up… · will send when ready", tone: "neutral", action: "cancel" };
+    case "error":
+      return { label: "Couldn't load the latest steps", tone: "error", action: "retry" };
+  }
+}
+
+/** Shown in the send-error strip when a catch-up fails while a send is held. */
+export const CATCH_UP_HELD_FAILED_COPY =
+  "Not sent: couldn't load the latest steps. Retry, or press Enter to send anyway.";
+/** A network failure after posting is not evidence that the box rejected the
+ * prompt. Keep the existing send flow, but never label that uncertainty sent. */
+export function uncertainChatSendCopy(error: unknown): string | null {
+  const e = error as { name?: string; message?: string } | null;
+  const message = e?.message ?? String(error);
+  return ["AbortError", "TimeoutError"].includes(e?.name ?? "") || /failed to fetch|fetch failed|networkerror|network request failed|couldn't confirm this was sent/i.test(message)
+    ? "Couldn't confirm this was sent — check pending messages"
+    : null;
 }

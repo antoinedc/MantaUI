@@ -174,6 +174,17 @@ export type AppConfig = {
   // other AppConfig field — no dedicated IPC channel needed. Absent/empty =
   // every known model is registered.
   deactivatedSubagents?: string[];
+  // Summary model (cold-cache handoff spec A1). READ-ONLY here: written only by
+  // the box's summary-model module; `config:update` strips both keys, so change
+  // them with window.api.summaryModelSet, never configUpdate.
+  readonly summaryModel?: {
+    providerID: string;
+    modelID: string;
+    source: "auto" | "user";
+    pickedAt: number;
+  } | null;
+  /** True = the user chose "None"; the box never auto-picks a Summary model. */
+  readonly summaryModelOptOut?: boolean;
   // BET-215: models the user has explicitly hidden from the chat main-agent
   // picker. Same shape and opt-out semantics as `deactivatedSubagents` — a
   // model whose "providerID/modelID" key is in this set is filtered out of
@@ -194,43 +205,28 @@ export type AppConfig = {
   // every deprecated model stays disabled. Do NOT conflate with the
   // deactivated sets — those hide/remove; this ENABLES a deprecated default.
   optInModels?: string[];
-  // Anthropic prompt cache TTL. Used ONLY to predict when a chat session has
-  // gone stale (cache expired → the next user turn re-bills the entire cached
-  // prefix as cache_creation_input_tokens at full rate + surcharge). manta
-  // does NOT set `cache_control.ttl` on any request.
-  //
-  // DEFAULT IS "5m" BECAUSE THAT IS WHAT OPENCODE ACTUALLY SENDS, MEASURED —
-  // not a preference. opencode's applyCaching() stamps its cache breakpoints
-  // `{type:"ephemeral"}` with NO ttl field, so Anthropic applies its default
-  // 5-minute TTL. Verified on the wire against /v1/messages (1.18.22): the
-  // response's `usage.cache_creation` put every created token in
-  // `ephemeral_5m_input_tokens`, with `ephemeral_1h_input_tokens` at 0.
-  // The previous "1h" default was a guess, and it silently under-warned for
-  // every idle gap between 5 and 60 minutes: the pill read "warm" while the
-  // user was in fact paying a full cache re-write on their next message.
-  //
-  // "1h" remains selectable for a box whose requests are rewritten in front
-  // of opencode (a proxy or a future opencode that exposes a TTL knob) — it
-  // makes the prediction match that setup. On a stock box it is wrong; see
-  // AGENTS.md "Stale prompt-cache" for the upstream gap and the one config
-  // path that does change the wire TTL (and why it is not wired to this).
-  cacheTtl?: "5m" | "1h";
+  // Anthropic prompt cache TTL the USER CHOSE (Settings → Models). ABSENT = never chosen: then a conversation (no parent
+  // session, not Manta-internal) gets "1h" and everything else (jobs, subagents, routine runs, one-shots) "5m"; a stored
+  // value applies to every session. The request itself is shaped by the manta-claude-max plugin (opencode stamps its cache
+  // breakpoints with no ttl, so left alone Anthropic applies 5 minutes — measured on the wire); the context pill's
+  // stale-cache prediction follows the same rule per session (src/shared/cacheTtlPolicy.mjs). "1h" is also written into
+  // opencode's own config (providers.mjs syncCacheTtl). `null` = never chosen: Settings' "Reset all settings" sends `cacheTtl: null` (the entry's `resetValue`), so a reset restores the per-session default.
+  // A stored "5m" from before `cacheTtlChoiceMigrated` was dropped once: the box used to write it by itself.
+  cacheTtl?: "5m" | "1h" | null;
   // Internal marker (NOT a Settings entry): set once the box has rewritten a
   // persisted `cacheTtl: "1h"` — the old, never-true default — to "5m". Its
   // whole job is to make that correction one-time, so a user who deliberately
   // re-selects "1h" afterwards keeps it. See migrateCacheTtlDefault in
   // shared/configMigration.mjs.
   cacheTtlDefaultMigrated?: boolean;
+  // Internal marker: set once a stored `cacheTtl: "5m"` (never a provable choice) was dropped, so "never chosen" can be told
+  // apart from a deliberate "5m". See migrateCacheTtlChoice in shared/configMigration.mjs.
+  cacheTtlChoiceMigrated?: boolean;
   // ----- Voice / speech-to-text (Groq) -----
   // API key for api.groq.com. Stored plaintext in config.json, same as other
   // manta credentials (ssh identity path, opencode auth). Settings UI shows
   // a masked password input. Absent → mic button is hidden in the UI.
   groqApiKey?: string;
-  // ----- On-call CTO (BET-1166) -----
-  // OpenAI API key for the Realtime voice transport. Stored on the box (like
-  // groqApiKey) and never reaches the renderer — the call window relays audio
-  // through the box's /call WS. Absent → the call window can't start a call.
-  openaiApiKey?: string;
   // ----- Analytics (BET-217) -----
   // When true (the default), this instance ships console.* output + a handful
   // of structured events to Axiom for remote debugging. When false, the
@@ -274,80 +270,18 @@ export type AppConfig = {
   // render. Rides the generic configGet/configUpdate path — no dedicated IPC
   // channel. Absent/empty = no pins.
   pinnedWindows?: string[];
-  // ----- On-call CTO (BET-1164) -----
-  // The "on-call CTO" feature: a deterministic read-only tool belt (the `cto`
-  // engine's dispatch surface) surfaced as an opencode agent + voice window.
-  // This issue (1/3) wires ONLY `enabled`; the rest of the shape is defined
-  // now (with the engine/store) so the later issues (2 = inbound feed, 3 =
-  // call window + voice) just plumb through fields already agreed. Absent =
-  // the whole feature off.
-  cto?: {
-    // Master switch. False (the default) until the feature is shipped — with
-    // it off the box never registers the `cto` agent nor wires the engine.
-    enabled?: boolean;
-    // Transport for voice narration of tool boundaries (Issue 3). "realtime"
-    // (default) = the eventual walkie-talkie transport; "groq" = TTS via Groq.
-    transport?: "realtime" | "groq";
-    // The model the `cto` agent runs on (Issue 3). Absent → opencode default.
-    model?: string;
-    // Voice/narration model id (Issue 3).
-    voice?: string;
-    // Tool names the user has allowed to run without narration/confirm
-    // (Issue 2, the inbound feed's trusted set). Absent/empty = none trusted.
-    trustedActions?: string[];
-    // Whether the call window listens continuously (Issue 3). Default false.
-    alwaysListening?: boolean;
-  };
-  // ----- Adaptive CTO (BET-1376) -----
-  // Top-level master switch for the background engine. DISTINCT from the
-  // nested on-call CTO `cto.enabled` above (that gates the voice call window /
-  // read belt). Default false until the system is shipped. With it OFF the
-  // engine reports `disabled` and starts no work.
-  ctoEnabled?: boolean;
-  // Adaptive CTO (BET-1386): the §12.1 / D12 user effort dial — Low / Medium
-  // / High. Defaults to Low. Enforcement (which feature classes run) rides the
-  // engine in a later effort-routing issue; the setting itself persists here.
-  ctoTier?: "low" | "medium" | "high";
-  // Adaptive CTO (BET-1386): hard daily ambient cap in $ (D12 — independent of
-  // the effort dial). Behavior-card editor + Health "ambient spend today / cap"
-  // row. Default 2.5.
-  ctoAmbientCap?: number;
-  // Adaptive CTO (BET-1386): push the pre-generated digest to the phone (§5.5
-  // notify). Off by default.
-  ctoDigestPush?: boolean;
-  // Adaptive CTO (BET-1405): the §11 Overnight-work switch — gates the entire
-  // overnight pool; only visible/effective at High (§10.5 card 1). Default off.
-  ctoOvernight?: boolean;
-  // Adaptive CTO (BET-1419, §11.2): absolute overnight budget in $ for
-  // windowless providers (no usage-window adapter). Default $5/night (the
-  // budget module's DEFAULT_NIGHT_CAP_USD); once tonight's estimated
-  // overnight spend reaches it, no further overnight jobs are selected.
-  ctoNightCapUsd?: number;
-  // Adaptive CTO (BET-1521, §9.3/§9.4): the autonomy threshold τ (0..1,
-  // default 0.7) — act on its own when the candidate's confidence clears this
-  // bar. The Settings τ control writes it; the gate + calibration read it.
-  ctoAutonomyThreshold?: number;
-  // On-call CTO operating doctrine (BET-1164 follow-up, docs/opencode/skills/
-  // cto/prompt.md + src/server/ctoDoctrine.mjs): the preset governing the
-  // on-call CTO agent's tone/initiative/reporting — never its read-only
-  // guardrails. Default "executive". Changing this re-materializes the
-  // agent's prompt and restarts opencode (see rpc.mjs `config:update` +
-  // providers.createCtoDoctrineRestarter — the restart is DEFERRED while any
-  // opencode session is mid-turn, applied on the next idle poll).
-  ctoStyle?: "executive" | "balanced" | "handson";
-  // Free-text house rules appended verbatim, last, on top of the preset
-  // above — refine the doctrine but can never remove a guardrail. Default "".
-  ctoHouseRules?: string;
+  // Background work budget (spec 2026-11-17): ONE budget for shared knowledge.
+  // `level` is the share of plan quota windows background work may use;
+  // `dailyCapUsd` (0–100) is the cap on pay-per-token API keys.
+  // A partial object is merged by the box.
+  backgroundWork?: { level?: "off" | "light" | "normal"; dailyCapUsd?: number; runWhenBusy?: boolean };
+  // Agents Phase 3: autonomy settings (spec 2026-11-23-agents-phase3-autonomy.md). Read/written through
+  // agents:autonomy-get / agents:autonomy-set only.
+  agentAutonomy?: AgentAutonomy;
   // The desktop's IANA timezone as last reported on the presence heartbeat; the
   // box adopts it (src/server/boxTimeZone.mjs). Server-owned — never written by
   // the client. null/absent until a desktop has reported one.
   boxTimeZone?: string | null;
-  // TRANSIENT, server-computed projection — never persisted by the client
-  // and never written via config:update. True while a deferred doctrine
-  // restart is queued (box was busy at save time); the config:get /
-  // config:update responses report it so the UI can show "applies when the
-  // box is idle". Absent on boxes without the manager.
-  ctoDoctrineRestartPending?: boolean;
   // ----- Manta Optimizer (BET-1342 / Phase 2) -----
   // Master switch for the optimizer. DEFAULT FALSE. Opt-in: with it OFF the
   // optimizer changes nothing. It does NOT gate Automatic Manta Routing —
@@ -375,9 +309,6 @@ export type AppConfig = {
       }
     >;
   };
-  // Position/size of the floating on-call CTO window (BET-1166). Persisted so
-  // the window remembers where the user parked it across runs.
-  callWindowBounds?: { x?: number; y?: number; width: number; height: number };
 };
 
 // ----- Live tmux state -----
@@ -414,7 +345,12 @@ export type WindowStatusPayload = {
   busy: boolean;
   startedAt: number | null;
   attention: "question" | "permission" | null;
-  /** Direct children whose own turn is running. */
+  /** The strongest pending ask (question beats permission) among the row's descendants at any depth (subagents,
+   *  background jobs), excluding its own `attention`. Absent on an older box. A row is "waiting on you" when
+   *  `attention ?? attentionBelow` is non-null. */
+  attentionBelow?: "question" | "permission" | null;
+  /** Session tree (b): descendants at ANY depth whose own turn is running or that wait on a question /
+   *  permission (an older box: direct children whose own turn is running). */
   subagents: number;
   /** Stopped by a provider usage limit. */
   stopped: boolean;
@@ -451,7 +387,69 @@ export type Project = {
   // "not Manta-owned" — safe because the renderer treats both the
   // unknown and the known-false cases the same way.
   mantaOwned?: boolean;
+  // Session tree, stage (b) (docs/superpowers/specs/2026-11-05-session-tree.md §3, §10): the project's rows as
+  // the box decided them — roots in display order, each with its descendants. EVERY window of the project
+  // appears exactly once as a node (window rows), plus virtual rows (shown sessions with no window). Absent on an
+  // older box: the client then renders `windows` + `job.parentWindowIndex` exactly as before.
+  tree?: SessionTreeNode[];
+  // The workspace's one conversation (live feedback, phase 3; contract C1). Present for every workspace the box has a conversation for;
+  // absent on an older box, with topics switched off, or for a brand-new empty workspace — the sidebar then draws that workspace as it
+  // always did. The Manta conversation is carried on the agents' workspace entry (`manta-agents`) with `kind: "manta"`.
+  conversation?: {
+    sessionId: string;            // the live session of the workspace's conversation (follows its handoff chain)
+    windowIndex: number | null;   // its window in THIS workspace, when one is open; null → open it with `sessions:materialize`
+    kind: "project" | "workspace" | "manta";  // a registered project, a workspace with no project, Manta's own conversation
+    dot: "waiting" | "running" | "idle";      // waiting: an open question/permission or a waiting topic; running: its turn or active topic work; else idle
+  };
 };
+
+/** What a session row is (consolidated work, phase 1). */
+export type SessionRole = "chat" | "terminal" | "job" | "subagent" | "routineRun" | "agentConversation" | "topicSource";
+
+/** One row of the session tree (spec §3 / §10). */
+export type SessionTreeNode = {
+  /** Stable row identity: the conversation key (a handoff chain's OLDEST member id), or
+   *  `window:<project>:<index>` for a terminal window or a duplicate window of a session. */
+  key: string;
+  /** The conversation's canonical (live) session id; null for a terminal window. */
+  sessionId: string | null;
+  /** `window`: the row has a tmux window (`windowIndex`); `virtual`: a shown session with no window. */
+  kind: "window" | "virtual";
+  windowIndex: number | null;
+  /** The window name, else opencode's session title. */
+  title: string;
+  /** The background-job record this row is the child of, if any. */
+  job: { id: string; status: string; origin: string } | null;
+  /** A root with no window and no known parent: work driven from outside Manta (an API script). */
+  outside: boolean;
+  /** What the session is, decided on the box (`sessionRole`): only `chat` and `terminal` rows are roots in the sidebar. Absent on
+   *  an older box (every row then draws as before). */
+  role?: SessionRole;
+  /** Work is running, paused, waiting on an answer, or a job's result is still being delivered. Absent on an older box. */
+  live?: boolean;
+  /** True on a chat root that holds no message at all (sent only when true). */
+  empty?: true;
+  /** True on the project chat's live session node (consolidated work, phase 3; sent only when true). The live work found under
+   *  `topicSource` roots of the workspace joins this chat's "Agent work · N" line. Absent on an older box. */
+  projectChat?: true;
+  /** When the conversation was created (epoch ms); sent with `empty`, so the client can keep a brand-new empty chat. */
+  createdAt?: number;
+  /** Descendants, each node's children already in display order. Clients flatten them depth-first (pre-order)
+   *  under the root, one indentation band, as the sidebar does today. */
+  children: SessionTreeNode[];
+};
+
+/** `sessions:materialize` (spec §4): open a virtual row — the box makes (or finds) its window. */
+export type SessionMaterializeResult =
+  | { ok: true; project: string; windowIndex: number; sessionId: string }
+  | {
+      ok: false;
+      /** `handoff`: a handoff of this conversation is in progress (retry shortly); `no-project`: no workspace owns
+       *  it; `not-found`: the session no longer exists; `failed`: anything else. */
+      reason: "handoff" | "no-project" | "not-found" | "failed";
+      /** A safe, user-facing sentence (class 1). */
+      message: string;
+    };
 
 // Return shape of the tmux:new-session / tmux:new-window RPCs. Carries the
 // newly-created window's identity (sessionId + windowIndex) so the caller can
@@ -486,7 +484,7 @@ export type WorktreeInfo = {
 export type DirEntry = {
   /** Directory basename, e.g. "projects". */
   name: string;
-  /** Absolute path, e.g. "/home/dev/projects". */
+  /** Absolute path, e.g. "/home/me/projects". */
   path: string;
   /** True when `name` starts with "." — the renderer filters on this. */
   hidden: boolean;
@@ -1100,6 +1098,8 @@ export type DesktopNotifyPayload = {
   sessionId: string | null;
   tag: string;
   urgent?: boolean;
+  /** Set on a routine notification (spec §5.4): the click opens the Routines pane at this run. */
+  routineRunId?: string;
 };
 
 // Payload for the server-update-available push (BET-225 stage 3). Published by
@@ -1405,6 +1405,7 @@ export const IPC = {
   tmuxNewWindow: "tmux:new-window",
   sessionsProposeName: "sessions:propose-name",
   sessionsClosePreview: "sessions:close-preview",
+  sessionsMaterialize: "sessions:materialize",
   sessionsClose: "sessions:close",
   sessionsWindowStatus: "sessions:window-status",
   tmuxRenameSession: "tmux:rename-session",
@@ -1423,6 +1424,9 @@ export const IPC = {
 
   // Directory autocomplete: given a partial path, list matching subdirectories
   fsListDirs: "fs:list-dirs",
+  fsResolvePaths: "fs:resolve-paths",
+  fsList: "fs:list",
+  fsGitStatus: "fs:git-status",
 
   // BET-1091: create an empty, git-initialised scratch project directory
   // under `root`, returning the real absolute path for the session-creation
@@ -1532,6 +1536,9 @@ export const IPC = {
   downloadFileToDownloads: "agent:download-to-downloads",
   // Reveal a local file in Finder / the OS file manager.
   revealInFolder: "shell:reveal-in-folder",
+  // Windows only: recolour the OS caption-button overlay to follow the theme.
+  // A background sync from the renderer, not a user control; a no-op elsewhere.
+  setTitleBarOverlay: "window:set-title-bar-overlay",
   // main → renderer push: a new file appeared in the remote ~/.manta-outbox/.
   // Payload: { remotePath, name, size, sessionName?, autoPulled, localPath? }.
   // When config.allowAgentPush is on, main pulls first and sets autoPulled:true
@@ -1574,17 +1581,6 @@ export const IPC = {
   // that session, else shows it via the Notification API + deep-links on click.
   desktopNotify: "desktop:notify",
 
-  // ---- on-call CTO voice window (BET-1166) ----
-  // Renderer → main controls for the floating call window. `show` reveals it
-  // (creating it on first use), `park` hides it while keeping the window
-  // alive, `hangup` destroys it. `callGetConfig` returns the {serverUrl,
-  // boxToken} the call renderer needs to open its /call WS (no second
-  // transport, no API key — audio + events ride the /call WS).
-  callWindowShow: "call:window-show",
-  callWindowPark: "call:window-park",
-  callWindowHangup: "call:window-hangup",
-  callGetConfig: "call:get-config",
-
   // ---- opencode chat-mode ----
   // Fetch a session's transcript (one-shot HTTP call on the remote).
   // args[1] is an optional {limit} — opencode returns the chronological TAIL.
@@ -1614,8 +1610,7 @@ export const IPC = {
   // runs pending STEERING input (interrupt?resume=true); queued prompts stay parked.
   opencodeAbort: "opencode:abort",
   // The session's pending user messages (V2 inbox), as the box interpreter's
-  // snapshot `{epoch, rev, items}` — never a raw pass-through. Refused for the
-  // CTO conversation session.
+  // snapshot `{epoch, rev, items}` — never a raw pass-through.
   opencodeInbox: "opencode:inbox",
   // Cancel one pending inbox item; the outcome is decided from authoritative
   // evidence only (`cancelled` | `delivered` | `unknown`).
@@ -1649,7 +1644,7 @@ export const IPC = {
   accountsSetMode: "accounts:set-mode", // ({provider, mode}) → ProviderView | {error}
   accountsSetActive: "accounts:set-active", // ({provider, seatId}) → ProviderView | {error}
   accountsRename: "accounts:rename", // ({provider, kind, id, label}) → ProviderView | {error}
-  accountsAddSeat: "accounts:add-seat", // ({provider, accountId?, label?}) → {seatId, connect} | {error}
+  accountsAddSeat: "accounts:add-seat", // ({provider, accountId?, label?, requestId?}) → {seatId, connect} | {error}
   accountsSeatStatus: "accounts:seat-status", // ({seatId}) → SeatStatusResult
   accountsAddSeatConfirm: "accounts:add-seat-confirm", // ({seatId, newAccount}) → ProviderView | {error}
   accountsCancelSeat: "accounts:cancel-seat", // ({seatId}) → {ok:true}
@@ -1790,7 +1785,7 @@ export const IPC = {
   // (src/shared/claim.mjs) — never throws for a normal auth failure.
   authClaim: "auth:claim",
   // Mint a one-time pairing code for mobile device pairing (BET-80).
-  // GET <serverUrl>/auth/pair → { pairing_code, box_id, expiresAt }
+  // POST <serverUrl>/auth/pair → { pairing_code, box_id, expiresAt }
   // The desktop renders the code in a QR (manta://pair?id=<boxId>&token=<code>)
   // and lets the mobile app scan it. Main owns the fetch over the SSH tunnel.
   // Result: { pairingCode, boxId, expiresAt } or { error }.
@@ -1818,6 +1813,22 @@ export const IPC = {
   scheduleList: "schedule:list", // (sessionId?) → ScheduledJob[]
   scheduleDelete: "schedule:delete", // (id) → { deleted: boolean }
   scheduleCreate: "schedule:create", // (input) → { ok, job?, error? } (BET-739 usage reset actions)
+
+  // ---- routines (manta-server owned; docs/superpowers/specs/2026-10-30-routines-design.md §5.1) ----
+  routinesSummary: "routines:summary", // () → RoutinesSummary
+  routinesGet: "routines:get", // (id, {beforeSeq?, findingsOnly?}) → RoutineDetail
+  routinesCreate: "routines:create", // (RoutineInput) → Routine
+  routinesUpdate: "routines:update", // (id, Partial<RoutineInput>) → Routine
+  routinesDelete: "routines:delete", // (id) → { deleted }
+  routinesRunNow: "routines:run-now", // (id) → { run, alreadyQueued }
+  routinesRunGet: "routines:run-get", // (runId) → { run, routine, prevRunId, nextRunId }
+  routinesMarkRead: "routines:mark-read", // (runIds | "all") → { updated }
+  routinesMemorySet: "routines:memory-set", // (id, text) → { ok }
+  routinesKeepInSidebar: "routines:keep-in-sidebar", // (runId) → { tmuxSession, windowIndex, sessionID }
+  routinesConvertPreview: "routines:convert-preview", // (followupId) → { instructions, memory, rewritten }
+  routinesConvertCommit: "routines:convert-commit", // (followupId, RoutineInput & {memory}) → Routine
+  routinesMoveToChat: "routines:move-to-chat", // (id, target) → { routine, followup }
+  routinesMoveBack: "routines:move-to-routines", // (id) → Routine
 
   // ---- subscription plan usage (manta-server owned; BET-737) ----
   // Read-only: the current UsageSnapshot[] cache maintained by the usage
@@ -1929,11 +1940,35 @@ export const IPC = {
   delegateStart: "delegate:start", // ({prompt, sessionID, directory, model?}) → { ok, error? } — BET-795 inbox Delegate in background
   delegateOpenSession: "delegate:open-session", // ({ jobId }) → { ok: true, tmuxSession, windowIndex } | { ok: false, error } — focuses (or re-creates) the job's chat window
   delegateStop: "delegate:stop", // (id) → { ok: boolean, error?: string, reason?: string }
+  delegateResume: "delegate:resume", // (id) → { ok: true, job } | { ok: false, error, retriable? } — a paused task starts again in its worktree
   delegateDelete: "delegate:delete", // (id) → { ok: boolean, error?: string, reason?: string }
   delegatePendingApprovals: "delegate:pending-approvals", // (sessionId?) → DelegateApproval[]
   delegateApprove: "delegate:approve", // ({id, tools?}) → { ok: boolean, error?: string } — error = the box refused the rules (the approval stays pending)
   delegateJobForSession: "delegate:job-for-session", // ({ sessionId }) → DelegateJobForSession — is this session a read-only background job, and the bar's copy
   delegateDecline: "delegate:decline", // (id) → { ok: boolean }
+
+  // ---- Agents, Phase 1 (spec docs/superpowers/specs/2026-11-22-agents-phase1.md) ----
+  agentsList: "agents:list", // () → AgentInfo[]
+  agentsCreate: "agents:create", // (AgentCreateInput) → AgentInfo; throws with a human message
+  agentsDispatch: "agents:dispatch", // (AgentDispatchInput) → { jobId }; throws with a human message
+  agentsOpenChat: "agents:open-chat", // ({ slug, sessionId? }) → { tmuxSession, windowIndex }; throws with a human message
+  agentsOpenProjectChat: "agents:open-project-chat", // ({ project: slug | null }) → { tmuxSession, windowIndex }: the project's most recent chat with Manta, else a new one; throws with a human message
+  agentsSettingsSet: "agents:settings-set", // ({ slug, field, value }) → { outcome, change }; a refusal is a sentence
+  agentsClearChat: "agents:clear-chat", // ({ slug, fromSessionId? }) → { sessionId, windowIndex } — "New conversation"
+  agentsChats: "agents:chats", // () → { [slug]: sessionId } (each agent's recorded conversation)
+  agentsDeleteConversation: "agents:delete-conversation", // ({ slug, sessionId, earlierParts }) → { deleted, failed, windowsClosed }: the whole conversation (every part of its handoff chain)
+  agentsConversations: "agents:conversations", // ({ lines? }) → { conversations: AgentConversation[] }, newest first
+  agentsApprovedModels: "agents:approved-models", // () → string[] ("provider/model" keys the Model select offers)
+  // ---- Topics in the project chat (consolidated work, phase 3; wire shapes in topicsWire.ts). Every channel takes a SESSION id; an older box rejects "unknown rpc channel" ----
+  topicsThread: "topics:thread", // ({ sessionId }) → TopicThread
+  topicsList: "topics:list", // ({ sessionId, include: "older" }) → { supported: true, topics } | { supported: false }
+  topicsMembership: "topics:membership", // ({ sessionId }) → TopicMembership
+  topicsMove: "topics:move", // ({ sessionId, messageId, toTopicId | null }) → TopicMoveResult
+  topicsUndoMove: "topics:undo-move", // ({ undoToken }) → { ok: true } | { ok: false, error }
+  topicsSeen: "topics:seen", // ({ sessionId, at, outcomeTopicIds? }) → { ok: true }
+  // ---- Agents, Phase 3 (spec docs/superpowers/specs/2026-11-23-agents-phase3-autonomy.md) ----
+  agentsAutonomyGet: "agents:autonomy-get", // () → AutonomySettings; an older box rejects "unknown rpc channel"
+  agentsAutonomySet: "agents:autonomy-set", // (AgentAutonomy) → AutonomySettings; throws with a human message
 
   // ---- APNs native-push registration (BET-181) ----
   // iOS Capacitor app registers its APNs device token so the server can
@@ -2426,7 +2461,7 @@ export type SecretPatch = { key?: string; value?: string; hint?: string };
 // ~/.manta/webhooks.json.
 export type WebhookMeta = {
   id: string; // 8-char hex store id (used for delete)
-  label: string; // human label, e.g. "multica CAPO-123 done"
+  label: string; // human label, e.g. "CI build done"
   url: string | null; // public delivery URL (https://app.mantaui.com/hook/<token>)
   unsigned: boolean; // true = no HMAC signature required (discouraged)
   sessionID: string | null; // the session this hook wakes
@@ -2450,6 +2485,8 @@ export type ScheduledJob = {
   directory: string;
   createdAt: number;
   lastFiredMinute: string | null;
+  // Set when this follow-up is a routine that was moved into the chat (routines spec §8.2).
+  routineId?: string;
 };
 
 // Subscription plan usage (BET-737) — the rolling 5-hour session window +
@@ -2472,11 +2509,16 @@ export type UsageWindow = {
   resetsAt?: number; // epoch ms
   startedAt?: number; // epoch ms — when this window opened; absent when the
   // provider does not report one (never guess it from resetsAt minus a window length)
+  spanMs?: number; // the window's length in ms, when the provider reports it (codex limit_window_seconds; claude 5 h / 7 d)
   binding?: boolean; // the provider says this window bites first
   // A model-scoped window (Team plans): the model display name it applies to
   // ("Fable"). Absent for account-wide windows. `kind` is then
   // "weekly_scoped:<name lowercased>".
   scope?: string;
+  // Model-name tokens this window applies to (lowercase, alphanumeric — the form
+  // `windowAppliesToModel` matches against the model id). Absent ⇒ falls back to
+  // `scope`, and with neither the window applies to every model.
+  models?: string[];
   // `false` when the provider says this window is not in force. It is shown
   // greyed ("not active") and must never drive exhaustion, seat load, or the
   // dial. Absent means active.
@@ -2562,6 +2604,10 @@ export type SeatView = {
   fetchedAt: number | null;
   /** Conversations currently assigned to this seat. */
   conversations: number;
+  /** Some of the seat's weekly room cannot be spent before it resets (seat-placement spec §2.3). */
+  slack?: boolean;
+  /** When the seat's earliest weekly window resets (epoch ms), or null when unknown. */
+  deadlineAt?: number | null;
 };
 
 export type AccountView = {
@@ -2616,6 +2662,8 @@ export type AddSeatResult = { seatId: string; connect: SeatConnect } | { error: 
 
 export type SeatStatusResult = {
   state: "pending" | "ok" | "failed";
+  /** pending only: the login arrived and the box is saving the seat. */
+  phase?: "finishing";
   error?: "duplicate-login" | "login-failed" | "different-org";
   seat?: SeatView;
   /** The org the new login belongs to (different-org). */
@@ -2777,10 +2825,17 @@ export type DelegateLaunchState = "creating" | "submitting" | "running" | "uncer
 // the one result.
 export type DelegateCompletionOwner = "manta" | "opencode";
 // P4: whether Manta's own result post (completionOwner "manta") reached the parent.
-export type DelegateCompletionDelivery = "pending" | "delivered" | "abandoned";
+export type DelegateCompletionDelivery = "pending" | "delivered" | "abandoned" | "deferred" | "not-needed";
 export type DelegateJob = {
   id: string; // 8-char hex
-  name: string; // slug of the first 4 words of the prompt
+  // Agents: set on jobs started for an agent (@mention or lead handoff).
+  agentName?: string; // the agent's display name
+  request?: string; // the user's request (@mention) or the handoff title
+  requestedBy?: "manta"; // present when the lead handed the work off
+  name: string; // slug of the first 4 words of the prompt (names the branch and window — not for display)
+  // The task's plain-language title, for every row and card that shows it. The box writes it (a handoff's own title, or one made once
+  // from the prompt when the task starts, else the first sentence of what was asked). Absent on an older box: fall back to `name`.
+  title?: string;
   prompt: string;
   model: string | null;
   parentSessionID: string; // the opencode session that called delegate
@@ -2806,16 +2861,10 @@ export type DelegateJob = {
   // worktree; false when a dirty worktree kept both (record is retained so
   // the window stays recognisable as a job). Undefined for pre-§B records.
   cleanedUp?: boolean;
-  // §8.1: present on jobs started by the CTO's work tools ({kind:"work", ...}).
-  // Those workers open as ordinary, writable sessions (the user can talk to
-  // them); plain delegate jobs stay read-only.
-  correlation?: { kind?: string; workId?: string } | null;
   // P4 — all optional, absent on records from before Stage B.
   // "delegate" | "subagent" | "command" (a background slash command, wrapped or V2-native)
   // | "observed" (a session Manta only watches — started by a script or another tool).
   origin?: string;
-  // "cto" marks CTO-dispatched jobs.
-  actor?: string;
   // "v2" = a real V2 child session; absent / "legacy" = the pre-V2 engine.
   engine?: "v2" | "legacy";
   completionOwner?: DelegateCompletionOwner;
@@ -2832,20 +2881,68 @@ export type DelegateJob = {
   // The id the result is posted under (minted once); retrying a post is harmless.
   completionMessageId?: string | null;
   completionDelivery?: DelegateCompletionDelivery | null;
-  // Display-only parent of an opencode-owned (adopted) row whose real `parentSessionID` has no window: the
-  // windowed session that actually drives it. The sidebar nests by `displayParentID ?? parentSessionID`;
-  // `parentSessionID` itself never changes.
-  displayParentID?: string | null;
+  // Agent screens (spec §6.1): the first round's job id, shared by continuations. Older records: use
+  // rootJobOf(job) = job.rootJobId ?? job.architect?.rootJobId ?? job.id.
+  rootJobId?: string;
+  // Set when this launch placed the agent in a project it had no seat in.
+  seatAdded?: { project: string; projectName: string };
+  // Agent chat tasks (docs/superpowers/specs/2026-11-28-agent-chat-tasks.md §6.8): a task an agent started from its OWN conversation
+  // carries the project it runs in and where it started (`project` is the card's chip; Fleet shows it in that project). `seatOwed`
+  // is the seat a launch not yet confirmed will get (never on the wire for long: it is settled into `seatAdded`).
+  project?: { slug: string; name: string };
+  startedFrom?: "agent-chat" | "lead-handoff"; // "lead-handoff": the lead handed it to a project other than its chat's
+  seatOwed?: { project: string; projectName: string };
+  // Whether the job can edit files ("worktree": in its own checkout when the folder is a git repository with a commit, else in the folder) or is read-only in the folder ("none").
+  isolation?: "worktree" | "none";
+  // Never post this job's result (refresh tasks); inherited by continuations.
+  deliverResult?: false;
   // The agent the job's session runs (shown in its result).
   agent?: string | null;
   // The box's reading of the record (delegate:list decoration, WS02): the status
   // word ("unknown" when empty) and the terminal summary line ("<branch> · N files changed").
   statusLabel?: string;
   summary?: string;
+  // The model the task ran on ("provider/model"): the one its newest round was sent on (Auto's pick included), else the one asked for.
+  // null when none was recorded. Absent on an older box.
+  modelUsed?: string | null;
+  // Liveness + progress (spec 2026-11-14-background-job-liveness-and-progress §5.3).
+  // Absent on an older box.
+  view?: DelegateJobProgressView;
+};
+
+// The job's progress as the box computes it (spec 2026-11-14 §5.3). Every time
+// is a box-epoch ANCHOR; clients derive ages with `skew = asOf - localNow`.
+// Accept a view only when `rev.epoch` is greater, or equal with a greater `rev.n`.
+export type DelegateJobProgressState = "working" | "needs-decision" | "done" | "failed" | "stopped" | "paused";
+export type DelegateJobProgressView = {
+  rev: { epoch: number; n: number };
+  asOf: number;
+  state: DelegateJobProgressState;
+  headline: string; // ≤120, plain text, may be ""
+  headlineSource: "model" | "checklist" | "tool" | "activity" | "none";
+  steps: {
+    done: number;
+    total: number;
+    current: string | null;
+    items: Array<{ text: string; status: "done" | "current" | "pending" }>; // ≤30; [] for "reported"
+    source: "checklist" | "reported";
+    planRevision: number;
+    grewAt: number | null;
+  } | null;
+  bar: number | null; // 0..1
+  live: { tool: string; target: string; startedAt: number } | null;
+  startedAt: number | null;
+  endedAt: number | null;
+  lastProgressAt: number | null; // quantized to 30 s; null unless running
+  ceilingAt: number | null; // null unless running and Manta-owned
+  milestones: Array<{ at: number; text: string }>; // newest first, ≤8
+  files: { changed: number | null } | null;
+  usage: { tokens: number; costUsd: number | null; costPartial: boolean } | null;
+  model: string | null;
 };
 
 // delegate:job-for-session — the box decides whether a session is a read-only
-// background job (a CTO work worker is not) and writes the bar's copy.
+// background job and writes the bar's copy.
 export type DelegateJobView = {
   id: string;
   status: string;
@@ -2860,6 +2957,294 @@ export type DelegateJobView = {
   parent: { sessionId: string; name: string; project: string; windowIndex: number } | null;
 };
 export type DelegateJobForSession = { readOnly: false } | { readOnly: true; job: DelegateJobView };
+
+/**
+ * One conversation with an agent (docs/screens/agents/conversations-combined-v2-decisions.md): an OpenCode session in the agent's home
+ * folder. A conversation continued after a context handoff is ONE entry (`id` is its live end, `parts` how many sessions it spans).
+ * Nothing is stored per conversation: `projects` is derived from the tasks it started.
+ */
+export interface AgentConversation {
+  id: string;
+  slug: string;
+  /** OpenCode's own title; "" until it has one (the UI words an untitled one). */
+  title: string;
+  createdAt: number | null;
+  updatedAt: number | null;
+  parts: number;
+  /** The earlier sessions of a continued conversation, oldest first. */
+  earlierIds: string[];
+  /** The projects of the tasks started here, the newest task's first; [] when it only talked; null when the box couldn't read its tasks. */
+  projects: Array<{ slug: string; name: string }> | null;
+  /** The one line it says now / its last words — only when asked for (`lines`). */
+  line?: string;
+}
+
+// Agents, Phase 1 — a named agent package under ~/.manta/agents/<slug>/.
+export type AgentIsolation = "worktree" | "none";
+export interface AgentInfo {
+  slug: string;
+  name: string;
+  description: string;
+  isolation: AgentIsolation;
+  model: string | null; // "provider/model" or null (Auto/default)
+  color: string | null;
+  builtIn: boolean;
+  error?: string; // set ⇒ the package failed to parse and the agent is not usable
+  // Agents Phase 2: "lead" only for the valid lead package (slug LEAD_SLUG + `role: lead`).
+  role: AgentRole;
+  useWhen: string | null; // "Use when …" routing line (≤ 200 chars)
+  notFor: string | null; // "Not for …" routing line (≤ 200 chars)
+  notice: string | null; // non-error hint shown under the row (e.g. the `manta` upgrade collision)
+  // Agent screens: the projects (registry slugs) the agent is seated in; absent on an older box → treat as [].
+  seats?: string[];
+}
+// Agents Phase 3: autonomy settings.
+export type AutonomyLevel = "auto" | "tell" | "ask" | "never";
+export type AutonomyMode = "cautious" | "balanced" | "autonomous";
+export type AutonomyKind =
+  | "edit_code"
+  | "handoff"
+  | "merge"
+  | "deploy"
+  | "publish"
+  | "send_external"
+  | "delete_data"
+  | "spend"
+  | "settings"
+  | "agent_change"
+  | "learn_preference";
+export interface AgentAutonomy {
+  mode: AutonomyMode;
+  overrides: Partial<Record<AutonomyKind, AutonomyLevel>>;
+}
+export interface AutonomySettings extends AgentAutonomy {
+  effective: Record<AutonomyKind, AutonomyLevel>;
+}
+/** An action a specialist's task did ("told") or was blocked from ("blocked"). `summary` is a fixed label, never user arguments. */
+export interface AutonomyAction {
+  kind: AutonomyKind | "protected";
+  level?: "ask" | "never";
+  summary: string;
+  /** "agent" = from the task's own "Actions from your list" section; absent = from a recorded command (Phase 3c). */
+  source?: "agent";
+}
+// Agents Phase 5A (docs/superpowers/specs/2026-11-24-agents-phase5-builder.md §6): the Architect.
+export type AgentRole = "lead" | "architect" | "specialist";
+/** An extra research source in the Architect's frontmatter (§4.3a). Exactly one of `command` / `url`. */
+export interface ArchitectSource {
+  id: string;
+  name: string;
+  description: string;
+  /** Default true. */
+  private?: boolean;
+  command?: string[];
+  url?: string;
+  headers?: Record<string, string>;
+  env?: Record<string, string>;
+}
+export type AgentChangeOrigin =
+  | { kind: "chat" }
+  | { kind: "job"; jobId: string; rootJobId: string; attempt: number }
+  | { kind: "restore"; fromChangeId: string }
+  /**
+   * Architect v2 Stage 0: a new shipped version of a built-in agent; `templateHash` = sha256 of the shipped file set. On a
+   * conflict card `shipped` is the shipped agent.md (the card's file keeps the user's own instructions; the shipped ones are
+   * there to merge by hand) and `shippedFiles` any other shipped file the user's own could not be merged with.
+   */
+  | { kind: "template-update"; templateHash: string; shipped?: string; shippedFiles?: Record<string, string> }
+  /** Architect v2 Stage 3: a rule Manta learned from the user's corrections was written (or taken back); see `AgentChange.learned`. */
+  | { kind: "learned" }
+  /** The user saved one field of the agent from its profile's Settings tab (`agents:settings-set`). */
+  | { kind: "settings"; field: string }
+  /** Research layer: the Architect's `sources:` moved out of its agent.md into Settings → Research sources, once, at boot. */
+  | { kind: "migration" };
+export interface AgentChangeEvidence {
+  claim: string;
+  /** null for a private source. */
+  quote: string | null;
+  url: string | null;
+  private: boolean;
+}
+export interface AgentChangeAdmission {
+  rule: string;
+  verdict: "general" | "scoped" | "excluded";
+  why: string;
+  /** Architect v2 §3.2: the old rule this one replaces (it is gone from the new text) / rewords (it was in the old text). One of the two at most. */
+  replaces?: string;
+  revises?: string;
+}
+// Architect v2 Stage 1 (docs/superpowers/specs/2026-11-27-architect-v2.md §3, §6.1): the problem a proposal answers, and its trial.
+export interface AgentProblem {
+  /** A quote of the request the task was given (10 to 600 characters). */
+  userWords: string;
+  statement: string;
+  shapes: { shape: string; wouldBuild: string }[];
+  chosen: number;
+  why: string;
+}
+export interface TrialCaseResult {
+  name: string;
+  expect: "does" | "declines";
+  state: "queued" | "running" | "done" | "failed" | "timed-out" | "aborted";
+  finalAnswer: string | null;
+  tools: string[];
+  filesChanged: number;
+  /** Permission denials: what the agent tried that its test-run rules stopped. */
+  refused: string[];
+  /** Questions the agent would have asked a user (answered by the server with a fixed sentence). */
+  wouldAsk: string[];
+  durationMs: number | null;
+  /** Why a case did not run or did not start (a budget refusal, a workspace problem); null otherwise. */
+  error?: string | null;
+}
+export interface AgentTrial {
+  id: string;
+  rootJobId: string;
+  agentSlug: string | null;
+  draftHash: string;
+  createdAt: number;
+  cases: TrialCaseResult[];
+}
+export interface TrialVerdict {
+  case: string;
+  pass: boolean;
+  quote: string;
+  note: string;
+}
+// Architect v2 Stage 2 (§4, §6.1): skills an agent carries, where a copied one came from, and what a proposal changes in them.
+export interface SkillProvenance {
+  url: string;
+  sourceId: string;
+  repo: string;
+  /** The commit or tag it was taken at. */
+  ref: string;
+  /** SPDX id. */
+  licence: string;
+  licenseSourceId?: string;
+  taken: "whole" | "part";
+  registry?: { installs: number | null; stars: number | null };
+}
+/** Architect v2 Stage 3 (§5.1): a preference an agent learned from the user's corrections. `scope`: a project slug, or `_all` for every project. */
+export interface LearnedRule {
+  id: string; // "lr_<8 hex>"
+  scope: string;
+  rule: string;
+  why: string;
+  whyIsInferred: boolean;
+  /** The user's own words (or the line of a commit they made) the rule rests on. */
+  quote: string;
+  createdAt: number;
+  /** The task whose outcome taught it (its root job id), when known. */
+  sourceJobId: string | null;
+  /** Kept in the history but no longer given to the agent (the agent has more than 30 rules in that scope). */
+  archived: boolean;
+}
+export interface AgentSkillInfo {
+  name: string;
+  description: string;
+  files: number;
+  bytes: number;
+  /** Null for a skill written for this agent (it has no SOURCE.md). */
+  provenance: SkillProvenance | null;
+}
+/** What one proposed skill change does, for the card: paths are relative to the skill's folder; `scripts` are the COPIED script files among them. */
+export interface SkillChange {
+  name: string;
+  op: "add" | "replace" | "remove";
+  paths: string[];
+  provenance: SkillProvenance | null;
+  scripts: string[];
+}
+/** The searches an Architect proposal says it ran before adding a skill, and the skills it looked at (checked against the box's record). */
+export interface SkillSearchRecord {
+  queries: { source: string; query: string }[];
+  candidates: { ref: string; installs: number | null; stars: number | null; licence: string | null; verdict: "used-whole" | "used-part" | "rejected"; why: string }[];
+}
+// Agents Phase 4 (docs/superpowers/specs/2026-11-23-agents-phase4-architect.md §2.1): Manta creates / edits agents.
+export interface AgentDraftCreate {
+  name: string;
+  description: string;
+  isolation: "worktree" | "none";
+  instructions: string;
+  useWhen?: string | null;
+  notFor?: string | null;
+  model?: string | null;
+  color?: string | null;
+  /** Phase 5A: accepted only on an update of the Architect (always a click). */
+  sources?: ArchitectSource[] | null;
+}
+/** Update: at least one field; omitted = unchanged; null = clear (nullable fields only). */
+export type AgentDraftUpdate = Partial<AgentDraftCreate>;
+/** `failed` = the file was written but activating it (sync / config reload) failed; Retry only re-activates. */
+/** `held` = proposed by the Architect, waiting for its task to end; `applying` = being written (crash journal). */
+export type AgentChangeState = "held" | "applying" | "applied" | "pending" | "discarded" | "undone" | "expired" | "conflict" | "failed";
+export interface AgentChange {
+  id: string;
+  kind: "create" | "update";
+  slug: string | null;
+  agentName: string;
+  sessionID: string;
+  messageID: string;
+  callID: string;
+  state: AgentChangeState;
+  needsClick: boolean;
+  reason: "ask" | "lead" | "isolation" | "core" | "unfinished" | "plan" | "script-flagged" | "script-unchecked" | "change-flagged" | "change-unchecked" | "routine-create" | "checkup" | null;
+  before: string | null;
+  after: string;
+  createdAt: number;
+  decidedAt: number | null;
+  error: string | null;
+  // Phase 5A. Records written before 5A read as origin {kind:"chat"}, mode null, releasedAt = createdAt,
+  // decidedBy null, summary null, empty arrays.
+  origin: AgentChangeOrigin;
+  mode: "build" | "plan" | "routine" | "checkup" | "unknown" | null;
+  releasedAt: number | null;
+  decidedBy: "auto" | "click" | null;
+  summary: string | null;
+  evidence: AgentChangeEvidence[];
+  admission: AgentChangeAdmission[];
+  /** One task's proposals are released all-or-nothing: set on every record of a group that was rolled back, not applied, or failed. `error` says why. */
+  groupAborted?: boolean;
+  /** Architect v2 Stage 1: absent on older records. */
+  problem?: AgentProblem;
+  /** The lead made this change itself after an Architect proposal of the same chat for the same agent didn't land: that proposal's id, whose research (basis, evidence, problem, fit check) this record carries. */
+  researchFrom?: string;
+  trial?: { id: string; verdicts: TrialVerdict[] };
+  /** Instructions size (characters of the body) before → after; `sizeBefore` is null for a new agent. */
+  sizeBefore?: number | null;
+  sizeAfter?: number;
+  /** Architect v2 Stage 2: the skills this change adds, replaces or removes, and the search that came first. Absent on older records. */
+  skillsDiff?: SkillChange[];
+  skillSearch?: SkillSearchRecord;
+  /** The agent's brief for the project the task was started in, part of this change (applied, held and undone with it). `previous`: the brief that is there now, when one is. */
+  brief?: { project: string; projectName: string; text: string; previous: { text: string; addedBy: "user" | "mention" | "handoff" | "chat" | "architect" } | null };
+  /** Architect v2 Stage 3: what a learned-preference record added, took back (`removedId`), or what a proposal folded into the instructions (`foldedIds`). */
+  learned?: { added?: LearnedRule; removedId?: string; foldedIds?: string[]; removed?: LearnedRule[]; archivedIds?: string[]; retired?: LearnedRule[]; kept?: string[] };
+  /** The independent script review (a tool-less session on another model reads the scripts as data): "error" = it failed, timed out or couldn't be read. Absent until it has run, and when there are no scripts. */
+  scriptReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; model: string | null; at: number };
+  /** Security review H4: the independent review of a routine round's change (instruction diff and changed skill texts vs. the round's purpose); `carried`: the folded learned rules it confirmed. */
+  contentReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; carried: string[]; model: string | null; at: number };
+}
+/** The profile fields `agents:settings-set` can save (the @handle is read-only). */
+export type AgentSettingsField = "name" | "description" | "useWhen" | "notFor" | "model" | "isolation";
+export interface AgentChangeEvent {
+  id: string;
+  sessionID: string;
+  slug: string | null;
+  origin: AgentChangeOrigin;
+}
+export interface AgentCreateInput {
+  name: string;
+  description: string;
+  /** Omitted = the default (it can edit files). */
+  isolation?: AgentIsolation;
+}
+export interface AgentDispatchInput {
+  sessionId: string;
+  directory: string;
+  slug: string;
+  text: string;
+}
 
 // A pre-flight approval requested by a `delegate` call when trust mode is OFF
 // and the model declared `tools` (BET-418 §A). The renderer shows ONE card
@@ -2947,7 +3332,7 @@ export type AuthClaimInput = {
   code: string;
 };
 
-// Result of GET /auth/pair — a one-time pairing code the desktop renders as a
+// Result of POST /auth/pair — a one-time pairing code the desktop renders as a
 // QR for mobile scanning. `expiresAt` is an ISO-8601 timestamp (server-side
 // clock); the desktop computes the remaining seconds for the UI countdown.
 // `error` is non-null only on failure (network, 403 from a non-loopback
@@ -3024,6 +3409,12 @@ export type OpencodeMessageInfo = {
   // True on a background child's result message (a `background-result` part,
   // OpencodeBackgroundResultPart below) — not something the model said.
   background?: true;
+  // The user message an assistant message answers (V2 timeline: the last user message before it). The topics focus derives
+  // an assistant reply's topic from this. Absent on a user message and on a message the box could not place.
+  parentID?: string;
+  // Renderer-only: a user row the panel appended for a send the box has not
+  // confirmed yet. Never sent by the box.
+  optimistic?: true;
   time?: { created?: number; completed?: number };
   // assistant-only fields surfaced here for the model/cost line in the UI:
   modelID?: string;
@@ -3068,7 +3459,18 @@ export type OpencodeBackgroundResultPart = {
   name?: string;
   agent?: string;
   text: string;
+  // The job ended while its model state was "blocked" (spec 2026-11-14 A5):
+  // shown as "Needs a decision". Absent → false.
+  endedBlocked?: boolean;
+  // Agents Phase 3: a specialist task's "Tell me" actions and actions blocked by the autonomy settings (absent = none).
+  toldActions?: AutonomyAction[];
+  blockedActions?: AutonomyAction[];
+  // Phase 3c: Ask/Never actions the task reported doing, or whose command matched in a completed call (absent = none).
+  exceededActions?: AutonomyAction[];
 };
+
+// A topic's outcome card (consolidated work, phase 3): box-authored, carries the topic id only; the card draws from `topics:thread`.
+export type { OpencodeTopicOutcomePart } from "./topicsWire";
 
 /** A truncation as the BOX words it (canonical `view.truncation` and the live `truncation` frame carry the same). */
 export type TruncationView = { kind: "output-cap" | "context-wall" | "tool-cutoff"; label: string; hint?: string };
@@ -3499,9 +3901,9 @@ export type OpencodeReferenceUpsert = {
 // A custom provider entry as seen by the renderer (API key value is never
 // forwarded — only whether one is set).
 export type ProviderEndpoint = {
-  id: string;            // opencode provider id, e.g. "voska"
-  name: string;          // display name, e.g. "VoskaAI"
-  baseURL: string;       // e.g. "https://api.voska.org/v1"
+  id: string;            // opencode provider id, e.g. "my-provider"
+  name: string;          // display name, e.g. "My provider"
+  baseURL: string;       // e.g. "https://api.example.com/v1"
   hasApiKey: boolean;    // true if an apiKey is set; the value never leaves main
   enabledModels: string[]; // model ids present in this provider's opencode `models` map
 };
@@ -4067,3 +4469,379 @@ export type UsageAlertFrame = {
 export type UsageRemindReply =
   | { ok: true; job?: unknown; fireAt: number }
   | { ok: false; code: string; message: string };
+
+// ---------------------------------------------------------------------------
+// Agent screens (docs/superpowers/specs/2026-11-26-agents-screens.md §6.1)
+// ---------------------------------------------------------------------------
+export type TaskQuestionState = "open" | "answered" | "dismissed" | "failed" | "lapsed"; // lapsed: its task is gone, or 7 days passed unanswered
+export interface TaskQuestion {
+  id: string; // "tq_<16 hex>"
+  rootJobId: string; // the task (continuations share it)
+  jobId: string; // the round that asked
+  parentSessionID: string; // the chat that owns the task (where the card shows)
+  agentSlug: string | null;
+  agentName: string;
+  project: string | null; // registry slug of the task's folder
+  taskName: string;
+  questions: { question: string; options: { label: string; description: string }[]; multiple: boolean }[];
+  state: TaskQuestionState;
+  askedAt: number;
+  answeredAt: number | null;
+  lapsedAt?: number; // set when state is "lapsed"; `error` then says why
+  answer: string[][] | null; // as the card sent it
+  delivery: "steer" | "continue" | "continue-pending" | null;
+  delivering: { messageID: string; at: number } | null; // claim of an answer in flight
+  error: string | null; // the last refusal, shown under the card
+}
+export interface TaskQuestionEvent {
+  id: string;
+  parentSessionID: string;
+  rootJobId: string;
+  state: TaskQuestionState;
+}
+// ---- Settings → Research sources (docs/superpowers/specs/2026-11-28-research-layer.md §6.6) ----
+/** One row of `research:sources-list`: the box-wide ordered list agents search (array order = priority). Built-ins carry only code-owned fields. */
+export interface ResearchSource {
+  id: string;
+  builtin: boolean;
+  enabled: boolean;
+  /** Private: may receive project details (agents never quote or name it). Otherwise it is an outside source. */
+  private: boolean;
+  name: string;
+  description: string;
+  kind: "builtin" | "command" | "url";
+  command?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  /** Names of the secrets the source references (`{secret:NAME}`), never values. */
+  secretRefs: string[];
+  /** The referenced secrets Secrets doesn't have. */
+  missingSecrets: string[];
+  addedBy: string;
+}
+export interface ResearchSourcesList {
+  sources: ResearchSource[];
+  /** The Architect migration's notes, until the next save. */
+  notices: string[];
+  /** Set (with no sources) when the store can't be read; a safe sentence. */
+  error?: string;
+}
+/** What the page sends back: the whole ordered list. A built-in is `{ id, enabled }`; a user source is its fields plus `enabled`. */
+export interface ResearchSourceInput {
+  id: string;
+  enabled: boolean;
+  name?: string;
+  description?: string;
+  private?: boolean;
+  command?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+}
+export type ResearchSourcesSaveResult = { ok: true } | { ok: false; error: string; id?: string };
+export type ResearchSourcesTestResult = { ok: true; ms: number; count: number; first?: { title: string; url?: string }; sample?: string } | { ok: false; error: string };
+/** The profile's Research tab line (`agents:profile` → `researchLine`): what every agent on the box searches, and the library's size. */
+export interface AgentResearchLine {
+  sources: { id: string; name: string; private: boolean }[];
+  /** null when the library couldn't be read. */
+  library: { entries: number; savedByAgent: number } | null;
+}
+export interface AgentTrackerLine {
+  /** Projects where it sorts new items. */
+  sort: string[];
+  /** Projects where it chases stuck ones. */
+  chase: string[];
+  /** The markers it takes items for, and where. */
+  handle: Array<{ label: string; projects: string[] }>;
+}
+export interface AgentSeat {
+  project: string;
+  projectName: string;
+  brief: string;
+  addedAt: number;
+  addedBy: "user" | "mention" | "handoff" | "chat" | "architect";
+  notes: number | null; // knowledge pages of that project, null when unknown
+  memory: { label: string; access: "read" | "read-write" | "none"; note: string }[];
+}
+export interface AgentResearchEntry {
+  id: string;
+  topic: string;
+  sourceCount: number | null;
+  ageDays: number | null;
+  status: "fresh" | "stale" | "missing";
+  thin: boolean;
+  // The Research tab's expansion (all absent on an older box, and when there is nothing to say): the public sources the entry rests
+  // on (one per publisher or site; `url` only when it is http(s)), how many findings came from private sources (counted, never
+  // listed — the library doesn't say which findings share a source), and the other agents whose applied changes rest on it.
+  sources?: { label: string; url: string | null }[];
+  privateSources?: number;
+  usedBy?: string[];
+}
+export interface AgentProfile {
+  info: AgentInfo;
+  seats: AgentSeat[];
+  lastChangedAt: number | null;
+  builtBy: "architect" | "manta" | "user" | "built-in";
+  refresh: { enabled: boolean; routineId: string | null; /** The day of the month the refresh runs (read-only); null when the agent has none. Absent on an older box. */ day?: number | null }; // enabled defaults to true (provisioned on sync)
+  /** The body of the agent's file, for the Overview. Absent on an older box. */
+  instructions?: string;
+  research: AgentResearchEntry[];
+  /** The sources every agent searches, in order, and the library's size (the Research tab's line). Absent on an older box and when the sources can't be read. */
+  researchLine?: AgentResearchLine;
+  /** What the agent does in the work tracker, per project (project names). Absent when it does nothing there, on an older box and when the tracker can't be read. */
+  tracker?: AgentTrackerLine;
+  /** Architect v2 §3.4: the agent's trial runs, newest first (≤ 20). Absent on an older box. */
+  trials?: AgentTrial[];
+  /** Architect v2 §4: the skills the agent has, with where each came from. Absent on an older box. */
+  skills?: AgentSkillInfo[];
+  /** Architect v2 §5.1: what the agent learned from the user's corrections, newest first (the Learned tab). Absent on an older box. */
+  learned?: LearnedRule[];
+}
+export interface FleetCell {
+  jobId: string;
+  title: string;
+  at: number;
+  state: "working" | "needs-you" | "done" | "failed" | "idle";
+  detail: string; // "4/7 · 1 question", "11 issues", "Gmail token", "last task 3d ago"
+}
+export interface AgentFleet {
+  asOf: number;
+  projects: { slug: string; name: string }[];
+  rows: {
+    slug: string;
+    name: string;
+    color: string | null;
+    seats: string[];
+    cells: Record<string, FleetCell | null>;
+    tasksThisWeek: number;
+  }[];
+  week: { tasks: number };
+  // `links`: recap lines about one task the user can open (a failure they asked for); `line` indexes `lines`. Absent on an older box.
+  recap: { since: number | null; lines: string[]; links?: { line: number; jobId: string }[] };
+}
+// A finished task waiting on the user (spec §2.1, rule set P1): it ended "needs a decision", or it is the user's own task with a
+// branch that has not landed. `reason` says which, in the words the screen shows.
+export interface NeedsYouReview {
+  jobId: string;
+  agentSlug: string;
+  project: string | null;
+  name: string;
+  finishedAt: number;
+  filesChanged: number;
+  branch: string | null;
+  resultText: string;
+  reason: string; // "Needs a decision" (a branch nobody merged is not an item any more; an older box may still send one, `endedBlocked: false`)
+  endedBlocked?: boolean; // the decision case (absent on an older box)
+  /** The question the task ended on, as it asked it (absent on an older box): what the user is asked to decide. */
+  decision?: { questions: Array<{ question: string; options: Array<{ label: string; description: string }>; multiple: boolean }> };
+}
+// Fleet redesign (docs/superpowers/specs/2026-11-28-fleet-redesign.md §2.2): the Fleet page's read.
+export type FleetAskedBy =
+  | { by: "you" }
+  | { by: "manta"; sessionId: string | null }
+  | { by: "routine" }
+  // an agent's own conversation asked for the task (agent chat tasks)
+  | { by: "agent-chat"; agentSlug: string; sessionId: string | null };
+export type FleetOutcome = "done" | "didnt-finish" | "interrupted" | "stopped";
+// Rows are working sessions (spec §5b): what runs beneath a row (a subagent, a helper job) is listed in its Details, never a row.
+export interface FleetSub {
+  key: string;
+  title: string;
+  status: "in-progress" | "paused-by-you" | "finished" | "didnt-finish";
+  /** The job's id (Resume / Stop apply to it); null for a subagent session that is not a job. */
+  jobId: string | null;
+  agentSlug: string | null;
+}
+/** Fields every row of the box's session-level read carries (all absent on an older box, which sends job rows). */
+export interface FleetRowSession {
+  /** The model the task ran on ("provider/model"), as its newest round was sent; null when none was recorded. Absent on an older box. */
+  model?: string | null;
+  /** The tracked item this task is for, when it is for one (absent otherwise, and on an older box). */
+  item?: { number: number; title: string };
+  /** The row's identity: a chat row's session id, a task row's job id. */
+  key?: string;
+  /** `chat`: a session that is working (no job of its own); `task`: the row is a job (Stop and Resume apply). */
+  kind?: "chat" | "task";
+  sessionId?: string | null;
+  /** Where Open session goes for a row that has a window. */
+  window?: { tmuxSession: string; index: number } | null;
+  subs?: FleetSub[];
+}
+export interface FleetTask extends FleetRowSession {
+  jobId: string; // the task's newest round; "" for a chat row
+  /** What the session is doing now, one line (progress report, else in-progress to-do, else its last short status). May be "". */
+  oneLiner?: string;
+  rootJobId: string;
+  title: string;
+  agentSlug: string;
+  project: string | null; // registry slug
+  projectName: string | null;
+  /** When its work began; null when the box has no trustworthy start (never 0: no duration is drawn from it). */
+  startedAt: number | null;
+  branch: string | null;
+  askedBy: FleetAskedBy;
+  /** `paused-by-you`: the box only ever pauses a task at the user's request. */
+  status: "in-progress" | "paused-by-you";
+  pausedAt: number | null;
+}
+export interface FleetEnded extends FleetRowSession {
+  jobId: string;
+  rootJobId: string;
+  title: string;
+  agentSlug: string;
+  project: string | null;
+  projectName: string | null;
+  startedAt: number;
+  branch: string | null;
+  askedBy: FleetAskedBy;
+  endedAt: number;
+  outcome: FleetOutcome;
+  /** One plain sentence: the agent's own line for an ordinary end, else the box's own from recorded facts. */
+  sentence: string;
+  /** The technical record, shown in Details. */
+  facts: string;
+  /** "Still running when it ended: …": commands the task's session had started that were still running when it ended. Absent when none (or on an older box). */
+  stillRunning?: string;
+}
+/**
+ * Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md §6.6): what the box wrote about one project.
+ * `ready`: text stored and no attempt running or failed since; `writing` / `failed`: a newer attempt is running / failed (the stored text,
+ * when there is one, keeps showing).
+ */
+export interface FleetProjectSummary {
+  state: "ready" | "writing" | "failed";
+  /** null: never written. Equals `short` (kept so an older renderer still shows one line). */
+  text: string | null;
+  /** Round 7 (spec §13.5): the outcome headline (≤ 60 characters). Absent on an older box; null: written by version 1, or never written. */
+  title?: string | null;
+  /** The short summary (1–2 sentences, ≤ 200 characters). */
+  short?: string | null;
+  /** More details: 0–5 bullets, no headings. */
+  details?: string[];
+  writtenAt: number | null;
+  /** running row key → phrase (≤ 6 words) */
+  phrases: Record<string, string>;
+}
+/** What the work tracker holds for a project (absent on an older box and when the tracker can't be read; a project with nothing in it has none). */
+export interface FleetProjectItems {
+  /** Open items not started yet (kept for older clients; the page draws `work`). */
+  open: number;
+  /** Open items started once (kept for older clients; they are not all running: see `work`). */
+  active: number;
+  /** Dated follow-ups that have come due and are not sorted yet (said by the summary, not drawn as a count). */
+  dueFollowUps: number;
+  /** Where each open item stands now (absent on an older box: the page then says nothing about counts). Every visible open item is in exactly one part. */
+  work?: FleetProjectWork;
+}
+/** The open work items of a project, split by facts the box holds. */
+export interface FleetProjectWork {
+  /** A handler's task is running for them. */
+  running: number;
+  /** A next step is open or queued, but nothing runs for them. */
+  waiting: number;
+  /** Of `waiting`: queued background work, the kind the background budget can hold back. */
+  waitingBackground: number;
+  /** The labels the waiting items wait on, most first (at most 3). */
+  waitingMarks: Array<{ label: string; count: number }>;
+  /** Items in a step only Manta does, by the project's own marker. */
+  manta: Array<{ label: string; count: number }>;
+  /** Started, nothing open after the last step. */
+  noNext: number;
+  /** Of `noNext`: how many are due for the sorter, which picks a next step for them. The others ended before sorting came back and are left as they are. */
+  noNextSorting: number;
+  /** The first numbers of those (at most 4). */
+  noNextItems: number[];
+  /** Not started, not sorted into a step yet. */
+  toDo: number;
+  /** Held for the user's answer (the decision card shows them). */
+  you: number;
+}
+/** The background budget's pause, said once on the Fleet page: what its sentence quotes (null on the page's read: nothing is paused). */
+export interface FleetBudgetPause {
+  paused: import("./api.js").BudgetPaused;
+  plan: import("./api.js").BudgetPlanStatus | null;
+  dailyCapUsd: number;
+}
+export interface FleetProject {
+  slug: string;
+  name: string;
+  items?: FleetProjectItems;
+  /** null: nothing stored and no attempt yet */
+  summary: FleetProjectSummary | null;
+  /** The newest task that ended in the last 7 days. */
+  lastEnded: { title: string; sentence: string; endedAt: number; /** It stopped on a decision for the user (absent on an older box). */ endedOnDecision?: boolean } | null;
+  /** A task started or ended in the last 7 days. */
+  activeWithin7d: boolean;
+  /** The project has an enabled routine or scheduled task (spec §13.4): listed, shown under Quiet when nothing else is going on. Absent on an older box. */
+  scheduled?: boolean;
+}
+export interface FleetTasks {
+  asOf: number;
+  running: FleetTask[];
+  /** Tasks that ended since local midnight on the box, newest first. */
+  ended: FleetEnded[];
+  /** The box-wide running-jobs cap, and whether it is reached (a resume would be refused). */
+  cap: number;
+  full: boolean;
+  /** The background budget is holding back background work: why and until when. null: it isn't. Absent on an older box, or when the budget couldn't be read. */
+  budget?: FleetBudgetPause | null;
+  /** The work items couldn't be read just now, so no counts are drawn (absent: they were read, or this box has none). */
+  workItemsUnreadable?: boolean;
+  /** Projects overview: every project with something to show (absent on an older box: Projects then lists today's grouped rows). */
+  projects?: FleetProject[];
+  /** The box can rewrite one project's summary on request (`agentsProjectSummaryRefresh`): the page may offer the refresh icon. Absent on an older box. */
+  summaryRefresh?: boolean;
+}
+/** What a manual summary refresh answers: written (or already being written), or a sentence saying why not. */
+export type ProjectSummaryRefreshResult = { ok: true; alreadyWriting?: boolean } | { ok: false; error: string };
+/** A question an agent asked in its own conversation (the `question` tool): nothing starts until the user answers it there. */
+export interface ChatQuestion {
+  id: string;
+  slug: string;
+  agentName: string;
+  sessionId: string;
+  question: string;
+  /** The option labels of the first question ("(Recommended)" still on the recommended one). */
+  options: string[];
+  askedAt: number;
+}
+/**
+ * A tracked item the tracker can't move without the user (or, for `duty-conflict`, a choice that isn't about one item). `reason` is one of
+ * user-visible, scope, priority, no-handler, label-repeat, no-next-label, stuck, no-project, duty-conflict; a newer box may send another.
+ */
+export interface NeedsYouItemWait {
+  /** null for a question that isn't about one item (`duty-conflict`). */
+  itemId: string | null;
+  /** The item's number in its project; null for an item with no project, and for `duty-conflict`. */
+  number: number | null;
+  /** Registry slug; null: the item has no project yet. */
+  project: string | null;
+  /** The item's title; for `duty-conflict` the question itself ("Who should sort new items in Ronda?"). */
+  title: string;
+  reason: string;
+  /** The box's or the model's own sentence, shown as given; "" for the reasons the screen words itself. */
+  text: string;
+  since: number;
+  /** The marker or agent the question names (`no-handler`, `label-repeat`: the marker; `no-next-label`: the agent's name). */
+  subject?: string;
+  /** The agents' names (`duty-conflict`) and which of the two jobs they can both take. */
+  agentNames?: string[];
+  duty?: "sort" | "chase";
+  /** When the item last moved (`stuck`). */
+  progressAt?: number;
+  /** The box's own bookkeeping question that Manta had a day to settle and didn't: said as "Manta couldn't settle this on its own". */
+  afterManta?: boolean;
+}
+export interface NeedsYou {
+  /** Questions the work tracker holds for the user. Absent on an older box. */
+  itemWaits?: NeedsYouItemWait[];
+  questions: TaskQuestion[];
+  /** Open questions asked in an agent's own conversation (absent on an older box). */
+  chatQuestions?: ChatQuestion[];
+  /** Pending, box-wide. `changeProjects` (absent on an older box) names the registry project of the task that proposed each. */
+  changes: AgentChange[];
+  changeProjects?: Record<string, string | null>;
+  reviews: NeedsYouReview[];
+  count: number;
+}

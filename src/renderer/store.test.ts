@@ -132,6 +132,36 @@ describe("setChatRunning / setChatAttention", () => {
       expect(useStore.getState().status.manta[0].running).toBe(true);
     });
 
+    it("clearBlockingAttention drops ?/! badges only (done and blocked stay); the replayed attention frames re-latch live asks", () => {
+      useStore.setState({
+        status: {
+          manta: {
+            0: { running: true, subagents: 0, attention: true, attentionKind: "question" },
+            1: { running: false, subagents: 0, attention: true, attentionKind: "permission" },
+            2: { running: false, subagents: 0, attention: true, attentionKind: "idle" },
+            3: { running: false, subagents: 0, attention: true, attentionKind: "blocked" },
+            4: { running: false, subagents: 0, attention: false },
+          },
+        },
+      });
+      useStore.getState().clearBlockingAttention();
+      const w = useStore.getState().status.manta;
+      expect(w[0]).toMatchObject({ running: true, attention: false, attentionKind: undefined });
+      expect(w[1]).toMatchObject({ attention: false, attentionKind: undefined });
+      expect(w[2]).toMatchObject({ attention: true, attentionKind: "idle" });
+      expect(w[3]).toMatchObject({ attention: true, attentionKind: "blocked" });
+      // The box's replay: runningSet (clear) → attention frame for the ask that is still pending.
+      useStore.getState().setChatAttention("ses_chat", "question");
+      expect(useStore.getState().status.manta[0]).toMatchObject({ attention: true, attentionKind: "question" });
+    });
+
+    it("clearBlockingAttention is a no-op (same state object) when nothing is blocking", () => {
+      useStore.setState({ status: { manta: { 0: { running: false, subagents: 0, attention: true, attentionKind: "idle" } } } });
+      const before = useStore.getState().status;
+      useStore.getState().clearBlockingAttention();
+      expect(useStore.getState().status).toBe(before);
+    });
+
     it("reconcileRunningSet lights listed sessions and clears unlisted ones", () => {
       useStore.getState().setChatRunning("ses_stale", true);
       useStore.getState().reconcileRunningSet(["ses_chat"]);
@@ -1199,23 +1229,20 @@ describe("app toasts (BET-723)", () => {
 });
 
 describe("applyConfig cacheTtl coercion", () => {
-  // Regression: the coercion used to be `c.cacheTtl === "5m" ? "5m" : "1h"`,
-  // so a config with no cacheTtl (every user who never opened Settings)
-  // predicted a 1-hour prompt cache. opencode sends its cache breakpoints with
-  // no ttl, so Anthropic applies its 5-minute default — measured on the wire.
-  // The 1h fallback meant the context pill read "warm" for 5-60 minute idle
-  // gaps while the next message was in fact re-billing the whole prefix.
+  // Only a stored "5m" / "1h" is a CHOICE. Absent (or unrecognised) is "never chosen": null, which the box reads as
+  // "1 hour for conversations, 5 minutes for background work" (src/shared/cacheTtlPolicy.mjs). Coercing absent to "5m"
+  // here would show a choice nobody made and, written back by a Settings save, switch that default off.
   const cfg = (over: Partial<AppConfig> = {}): AppConfig =>
     ({ projects: [], ...over }) as AppConfig;
 
-  it("defaults to 5m when the config has no cacheTtl", () => {
+  it("is null (never chosen) when the config has no cacheTtl", () => {
     useStore.getState().applyConfig(cfg());
-    expect(useStore.getState().cacheTtl).toBe("5m");
+    expect(useStore.getState().cacheTtl).toBeNull();
   });
 
-  it("defaults to 5m for an unrecognised value", () => {
+  it("is null for an unrecognised value", () => {
     useStore.getState().applyConfig(cfg({ cacheTtl: "2h" as never }));
-    expect(useStore.getState().cacheTtl).toBe("5m");
+    expect(useStore.getState().cacheTtl).toBeNull();
   });
 
   it("keeps an explicit 1h opt-in", () => {
@@ -1226,5 +1253,21 @@ describe("applyConfig cacheTtl coercion", () => {
   it("keeps an explicit 5m", () => {
     useStore.getState().applyConfig(cfg({ cacheTtl: "5m" }));
     expect(useStore.getState().cacheTtl).toBe("5m");
+  });
+});
+
+// Full-pane views (Routines, Agents) close on ANY navigation, including onto the session
+// that was already active — so every navigation bumps navSeq, even a no-op selection.
+describe("navSeq", () => {
+  it("bumps on setActive (also onto the already-active window), createDraft and setActiveDraft", () => {
+    useStore.setState({ projects: [proj({ tmuxSession: "p", windows: [{ index: 0, name: "a", active: true, paneCurrentPath: "/x", opencodeSessionId: null }] })] });
+    const n0 = useStore.getState().navSeq;
+    useStore.getState().setActive("p", 0);
+    useStore.getState().setActive("p", 0);
+    expect(useStore.getState().navSeq).toBe(n0 + 2);
+    const id = useStore.getState().createDraft("new-project");
+    expect(useStore.getState().navSeq).toBe(n0 + 3);
+    useStore.getState().setActiveDraft(id);
+    expect(useStore.getState().navSeq).toBe(n0 + 4);
   });
 });

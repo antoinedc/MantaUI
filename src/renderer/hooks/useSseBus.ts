@@ -64,6 +64,7 @@ import type {
   StreamRetryPayload,
   StreamRunningPayload,
   StreamToolRunsPayload,
+  StreamToolBoundaryPayload,
   StreamSessionErrorPayload,
   StreamStepEndedPayload,
   StreamContextPayload,
@@ -87,6 +88,7 @@ import type { TokenUsage } from "../chatShared";
 import { useStore } from "../store";
 import { ingestRunFrame, opencodeMessagesTracked } from "../runEpoch";
 import { markFirstToken, markRendered } from "../firstTokenLatency";
+import { FILE_CHANGING_TOOLS, bumpAllFileGenerations, bumpFileGeneration } from "../explorer/fileChanges";
 
 /** The compaction card's state; `firstLine` is the box's summary line once it ended. */
 export type CompactionState = { reason: string; text: string; phase: "running" | "done"; firstLine?: string | null };
@@ -137,8 +139,7 @@ export type SseBus = {
   // user comes back.
   openAuthReconnect: () => void;
   // The session's pending user messages (V2 inbox), oldest first, from the
-  // box's `inbox` frame under the K3 acceptance rule. Always [] for a surface
-  // that opts out (the CTO conversation: its inbox is admission-owned).
+  // box's `inbox` frame under the K3 acceptance rule.
   inboxItems: OpencodeInboxItem[];
   // Re-read the snapshot (opencode:inbox) under the same acceptance rule.
   refreshInbox: () => void;
@@ -210,9 +211,6 @@ export function useSseBus(params: {
     field: string;
     text: string;
   }) => number;
-  // Whether this surface has a V2 inbox to show. Default true; the CTO
-  // conversation passes false (its opencode:inbox is refused by design).
-  inbox?: boolean;
   // Plan-mode honesty sync (BET-949). Called when opencode reports its own
   // agent switching (plan_enter/plan_exit tool parts, session.next.agent.
   // switched) so the composer chip never claims a mode the next turn won't run.
@@ -231,7 +229,6 @@ export function useSseBus(params: {
     isActiveRef,
     refetchOwedWhileInactive,
     applyStreamFlush,
-    inbox: inboxEnabled = true,
     setPlanOn,
   } = params;
 
@@ -259,8 +256,8 @@ export function useSseBus(params: {
   }, []);
   const authReconnect = authReconnectState?.label ?? null;
   const [inboxItems, setInboxItems] = useState<OpencodeInboxItem[]>([]);
-  // The current session's inbox re-seed (set by the frame effect below, a
-  // no-op when the surface has no inbox). `refreshInbox` calls through it.
+  // The current session's inbox re-seed (set by the frame effect below).
+  // `refreshInbox` calls through it.
   const inboxFetchRef = useRef<() => void>(() => {});
   const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
   const [questions, setQuestions] = useState<QuestionRequest[]>([]);
@@ -453,13 +450,9 @@ export function useSseBus(params: {
         });
     };
     setInboxItems([]);
-    if (inboxEnabled) {
-      tracker = createInboxTracker(setInboxItems);
-      inboxFetchRef.current = fetchInbox;
-      fetchInbox();
-    } else {
-      inboxFetchRef.current = () => {};
-    }
+    tracker = createInboxTracker(setInboxItems);
+    inboxFetchRef.current = fetchInbox;
+    fetchInbox();
 
     // Initial fetch. Arm `refreshing` here (not just in scheduleRefetch) so the
     // ambient loading divider shows during the REAL transcript load when a
@@ -551,6 +544,9 @@ export function useSseBus(params: {
       // Client-synthesised by httpApi when the events socket reconnects (frames
       // may have been missed): resync this panel. Carries no session id.
       if (ev.sub === "resync") {
+        // Files may have changed while frames were missed: every session's
+        // path links and Explorer re-check (explorer/fileChanges.ts).
+        bumpAllFileGenerations();
         // Answers still in flight predate the reconnect: stale, drop them, then
         // re-seed the inbox (K3).
         tracker?.markResync();
@@ -559,6 +555,19 @@ export function useSseBus(params: {
         void refreshPermissions();
         void refreshQuestions();
         return;
+      }
+      // File-changing tool finished (frame `toolBoundary`, payload
+      // `{tool, status: "completed" | "error"}`, emitted once per tool part by
+      // the box with the id of the session that ran it): re-check path links and
+      // the Explorer. A subagent's run counts for its parent too — the child
+      // has no window of its own, so the parent's generation is the one the
+      // visible links and Explorer watch.
+      if (ev.sub === "toolBoundary" && ev.sessionId) {
+        const own = ev.sessionId === sessionId;
+        if ((own || childSessionIds.current.has(ev.sessionId)) && FILE_CHANGING_TOOLS.has((ev.payload as StreamToolBoundaryPayload | null)?.tool ?? "")) {
+          bumpFileGeneration(ev.sessionId);
+          if (!own) bumpFileGeneration(sessionId);
+        }
       }
       if (ev.sessionId !== sessionId) {
         if (ev.sessionId && childSessionIds.current.has(ev.sessionId)) handleChildFrame(ev);
@@ -833,7 +842,7 @@ export function useSseBus(params: {
       if (compactionClearTimer.current) clearTimeout(compactionClearTimer.current);
       if (compactionNoticeTimer.current) clearTimeout(compactionNoticeTimer.current);
     };
-  }, [sessionId, inboxEnabled]);
+  }, [sessionId]);
 
   // Same acceptance rule as the seed fetch (it IS the seed fetch), so a late
   // answer for another session or from before a resync is dropped.

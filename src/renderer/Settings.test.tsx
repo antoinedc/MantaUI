@@ -100,6 +100,27 @@ describe("Settings — Escape + nested-confirm ownership (BET-724 regression)", 
     expect(closeCalls.length).toBe(0);
   });
 
+  it("Reset all settings sends cacheTtl: null (back to never chosen), not an explicit 5m", async () => {
+    const { api } = stubApi();
+    useStore.setState({ cacheTtl: "1h" });
+    h = mount(<Settings onClose={() => {}} />);
+    await h.flush();
+
+    clickResetConfirm();
+    await h.flush();
+    const reset = [...confirmDialog()!.querySelectorAll("button")].find(
+      (b) => (b.textContent ?? "").trim() === "Reset",
+    );
+    expect(reset, "the confirm's Reset button").toBeTruthy();
+    act(() => (reset as HTMLButtonElement).click());
+    await settle();
+
+    const sent = (api.calls.configUpdate ?? []).map((c) => c[0] as Record<string, unknown>);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toHaveProperty("cacheTtl", null);
+    expect(useStore.getState().cacheTtl).toBeNull();
+  });
+
   it("Escape with no confirm open closes Settings (onClose called exactly once)", async () => {
     const closeCalls: number[] = [];
     stubApi();
@@ -303,6 +324,21 @@ describe("Settings — schema-driven toasts are error-only (BET-1055)", () => {
 
     expect(api.calls.configUpdate ?? []).toHaveLength(1);
     expect(useStore.getState().appToasts).toHaveLength(0);
+  });
+
+  it("the Sessions tab carries the Agents autonomy card when the box has the channels", async () => {
+    const { api } = installMockApi({
+      configGet: () => Promise.resolve({}),
+      getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      getServerVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      launchersList: () => Promise.resolve([]),
+      configUpdate: () => Promise.resolve({}),
+      agentsAutonomyGet: () => Promise.resolve({ mode: "balanced", overrides: {}, effective: { edit_code: "auto", handoff: "auto", merge: "ask", deploy: "ask", publish: "ask", send_external: "ask", delete_data: "ask", spend: "ask", settings: "ask", agent_change: "ask", learn_preference: "tell" } }),
+    });
+    h = mount(<Settings onClose={() => {}} initialSection="sessions" />);
+    await h.flush();
+    expect(h.container.querySelector('[data-testid="autonomy-card"]')).toBeTruthy();
+    expect(api.calls.agentsAutonomyGet ?? []).toHaveLength(1);
   });
 
   it("exactly one error toast with the disclosure when configUpdate fails", async () => {
@@ -523,54 +559,44 @@ describe("Settings — Backup restore in-flight + ok:false (BET-1455)", () => {
     useStore.setState({ appToasts: [] });
   });
 
-  it("while the restore is in flight the button renders loading and disabled", async () => {
-    let resolveRestore: (v: unknown) => void = () => {};
+  async function openSettings(tmuxRestoreTopology: () => Promise<unknown>) {
     installMockApi({
       configGet: () => Promise.resolve({}),
       getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
       getServerVersion: () => Promise.resolve({ version: "0.0.0-test" }),
       tmuxRestorePreview: () => Promise.resolve(preview),
-      tmuxRestoreTopology: () => new Promise((res) => { resolveRestore = res; }),
+      tmuxRestoreTopology,
     });
     h = mount(<Settings onClose={() => {}} />);
-    await h.flush();
-    await h.flush();
+    await h!.flush();
+    await h!.flush();
+  }
 
-    const btn = [...h.container.querySelectorAll("button")].find(
-      (b) => (b.textContent ?? "").trim() === "Restore windows",
-    ) as HTMLButtonElement;
-    act(() => btn.click());
-    await h.flush();
+  const restoreBtn = () =>
+    [...h!.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Restore windows") as HTMLButtonElement;
 
-    const inFlight = [...h.container.querySelectorAll("button")].find(
-      (b) => (b.textContent ?? "").trim() === "Restore windows",
-    ) as HTMLButtonElement;
+  it("while the restore is in flight the button renders loading and disabled", async () => {
+    let resolveRestore: (v: unknown) => void = () => {};
+    await openSettings(() => new Promise((res) => { resolveRestore = res; }));
+
+    act(() => restoreBtn().click());
+    await h!.flush();
+
+    const inFlight = restoreBtn();
     expect(inFlight.disabled, "disabled while in flight").toBe(true);
     expect(inFlight.getAttribute("aria-busy"), "the primitive's loading state").toBe("true");
 
     act(() => resolveRestore({ ok: true, created: 1, failed: 0, message: "Restored 1 window." }));
-    await h.flush();
-    await h.flush();
+    await h!.flush();
+    await h!.flush();
   });
 
   it("an ok:false result pushes the error disclosure with the server's error string", async () => {
-    installMockApi({
-      configGet: () => Promise.resolve({}),
-      getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
-      getServerVersion: () => Promise.resolve({ version: "0.0.0-test" }),
-      tmuxRestorePreview: () => Promise.resolve(preview),
-      tmuxRestoreTopology: () => Promise.resolve({ ok: false, error: "No saved window layout to restore from.", created: 0, failed: 0 }),
-    });
-    h = mount(<Settings onClose={() => {}} />);
-    await h.flush();
-    await h.flush();
+    await openSettings(() => Promise.resolve({ ok: false, error: "No saved window layout to restore from.", created: 0, failed: 0 }));
 
-    const btn = [...h.container.querySelectorAll("button")].find(
-      (b) => (b.textContent ?? "").trim() === "Restore windows",
-    ) as HTMLButtonElement;
-    act(() => btn.click());
-    await h.flush();
-    await h.flush();
+    act(() => restoreBtn().click());
+    await h!.flush();
+    await h!.flush();
 
     const toast = useStore.getState().appToasts.find((t) => String(t.id).startsWith("err-restore-"));
     expect(toast, "error toast for ok:false").toBeTruthy();
@@ -579,5 +605,209 @@ describe("Settings — Backup restore in-flight + ok:false (BET-1455)", () => {
     );
     expect(disclosure).toContain("restore your windows.");
     expect(disclosure).toContain("No saved window layout to restore from.");
+  });
+});
+
+// Background work budget: the card has its own Settings section, and a "Background work settings" link anywhere (here, Knowledge's) lands on it.
+describe("Settings — background work budget card", () => {
+  let h: Harness | null = null;
+
+  const stubApi = () =>
+    installMockApi({
+      configGet: () => Promise.resolve({}),
+      getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      getServerVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      launchersList: () => Promise.resolve([]),
+      backgroundStatus: () =>
+        Promise.resolve({
+          level: "normal",
+          runWhenBusy: false,
+          dailyCapUsd: 5,
+          payg: { providers: [], usdToday: 0, usdMonth: 0 },
+          plans: [{ adapter: "claude", fallback: false, windows: [], paused: null }],
+          waitingBatch: [],
+          byWork: [],
+        }),
+      knowledgeSettingsGet: () =>
+        Promise.resolve({ enabled: true, repoRules: "box-only", sharing: "share-and-read", projects: [] }),
+      knowledgeChanges: () => Promise.resolve({ items: [], nextCursor: null }),
+    });
+
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+
+  const tab = (id: string) => h!.container.querySelector<HTMLButtonElement>(`#tab-${id}`);
+  const searchQuota = async () => {
+    const search = h!.container.querySelector<HTMLInputElement>('input[placeholder="Find a setting…"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "quota");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await h!.flush();
+  };
+  const openHit = () => [...h!.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Open Background work") as HTMLButtonElement;
+
+  it("is mounted in its own Background work section, right after Models, and not in Models", async () => {
+    stubApi();
+    h = mount(<Settings onClose={() => {}} initialSection="background" />);
+    await h.flush();
+    await h.flush();
+    expect(h.container.querySelector('[data-testid="background-work-card"]')).toBeTruthy();
+    expect(tab("background")!.textContent).toBe("Background work");
+    expect(tab("background")!.getAttribute("aria-selected")).toBe("true");
+    const tabs = [...h.container.querySelectorAll('[role="tab"]')].map((t) => t.id);
+    expect(tabs[tabs.indexOf("tab-models") + 1]).toBe("tab-background");
+    act(() => tab("models")!.click());
+    await h.flush();
+    expect(h.container.querySelector('[data-testid="background-work-card"]')).toBeNull();
+  });
+
+  it("search finds the section, and its hit opens it", async () => {
+    stubApi();
+    h = mount(<Settings onClose={() => {}} />);
+    await h.flush();
+    await searchQuota();
+    expect(h.container.textContent).toContain("Background work — plans and API-key limit");
+    const open = openHit();
+    expect(open, "the search hit's Open button").toBeTruthy();
+    act(() => open.click());
+    await h.flush();
+    await h.flush();
+    expect(tab("background")!.getAttribute("aria-selected")).toBe("true");
+    expect(h.container.querySelector('[data-testid="background-work-card"]')).toBeTruthy();
+    expect(document.activeElement?.textContent, "the card's heading is focused, like the other links to it").toBe("Background work");
+  });
+
+  it("search hit: with the section prop already 'background' (App's state unchanged) and the user on another tab, the hit still switches to it", async () => {
+    stubApi();
+    h = mount(<Settings onClose={() => {}} initialSection="background" />);
+    await h.flush();
+    await h.flush();
+    act(() => tab("models")!.click());
+    await h.flush();
+    expect(tab("background")!.getAttribute("aria-selected")).toBe("false");
+    await searchQuota();
+    const open = openHit();
+    act(() => open.click());
+    await h.flush();
+    await h.flush();
+    expect(tab("background")!.getAttribute("aria-selected")).toBe("true");
+    expect(h.container.querySelector('[data-testid="background-work-card"]')).toBeTruthy();
+  });
+
+  it("Knowledge's Background work settings link switches the open Settings to its section, at the card", async () => {
+    stubApi();
+    h = mount(<Settings onClose={() => {}} initialSection="knowledge" />);
+    await h.flush();
+    await h.flush();
+    expect(h.container.querySelector('[data-testid="background-work-card"]')).toBeNull();
+    const change = [...h.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Background work settings") as HTMLButtonElement;
+    expect(change, "the Background work settings link in the Knowledge card").toBeTruthy();
+    act(() => change.click());
+    await h.flush();
+    await h.flush();
+    expect(h.container.querySelector('[data-testid="background-work-card"]')).toBeTruthy();
+    expect(document.activeElement?.textContent).toBe("Background work");
+  });
+});
+
+// Settings → Research sources (docs/superpowers/specs/2026-11-28-research-layer.md US1): its own section right after Knowledge; search finds it;
+// "Add it in Secrets" lands on Secrets with the add form on that name.
+describe("Settings — Research sources section", () => {
+  let h: Harness | null = null;
+  const stub = () =>
+    installMockApi({
+      configGet: () => Promise.resolve({}),
+      getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      getServerVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      launchersList: () => Promise.resolve([]),
+      researchSourcesList: () =>
+        Promise.resolve({
+          sources: [
+            { id: "bookface", builtin: false, enabled: true, private: true, name: "Bookface (YC) search", description: "YC forum.", kind: "command", command: ["/bin/yc", "search", "{query}"], env: { YC_TOKEN: "{secret:YC_TOKEN}" }, secretRefs: ["YC_TOKEN"], missingSecrets: ["YC_TOKEN"], addedBy: "user" },
+            { id: "web", builtin: true, enabled: true, private: false, name: "Web search", description: "Anything.", kind: "builtin", secretRefs: [], missingSecrets: [], addedBy: "builtin" },
+          ],
+          notices: [],
+        }),
+      secretsList: () => Promise.resolve([]),
+      secretsSessionInfo: () => Promise.resolve({}),
+    });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+  const tab = (id: string) => h!.container.querySelector<HTMLButtonElement>(`#tab-${id}`);
+
+  it("is its own section right after Knowledge and renders the card", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} initialSection="research" />);
+    await h.flush();
+    await h.flush();
+    const tabs = [...h.container.querySelectorAll('[role="tab"]')].map((t) => t.id);
+    expect(tabs[tabs.indexOf("tab-knowledge") + 1]).toBe("tab-research");
+    expect(tab("research")!.textContent).toBe("Research sources");
+    expect(tab("research")!.getAttribute("aria-selected")).toBe("true");
+    expect(h.container.querySelectorAll('[data-testid="research-source"]').length).toBe(2);
+  });
+
+  it("is wide like Secrets (not capped at the reading measure)", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} initialSection="research" />);
+    await h.flush();
+    expect(h.container.querySelector("#panel-research")!.className).toContain("max-w-[1100px]");
+  });
+
+  it("search finds it by what is in it, and its hit opens the section", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} />);
+    await h.flush();
+    const search = h.container.querySelector<HTMLInputElement>('input[placeholder="Find a setting…"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "forum");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await h.flush();
+    expect(h.text()).toContain("Research sources");
+    const open = [...h.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Open Research sources") as HTMLButtonElement;
+    expect(open, "the search hit's Open button").toBeTruthy();
+    act(() => open.click());
+    await h.flush();
+    await h.flush();
+    expect(tab("research")!.getAttribute("aria-selected")).toBe("true");
+    expect(h.container.querySelectorAll('[data-testid="research-source"]').length).toBe(2);
+  });
+
+  it("Add it in Secrets lands on Secrets with the add form open on that name", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} initialSection="research" />);
+    await h.flush();
+    await h.flush();
+    const link = [...h.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Add it in Secrets") as HTMLButtonElement;
+    expect(link, "the missing-secret link on the Bookface row").toBeTruthy();
+    act(() => link.click());
+    await h.flush();
+    await h.flush();
+    expect(tab("secrets")!.getAttribute("aria-selected")).toBe("true");
+    const name = document.body.querySelector<HTMLInputElement>("#add-secret-key");
+    expect(name, "the Add secret form").toBeTruthy();
+    expect(name!.value).toBe("YC_TOKEN");
+  });
+
+  it("opening Secrets by hand afterwards does not reopen the form", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} initialSection="research" />);
+    await h.flush();
+    await h.flush();
+    act(() => ([...h!.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Add it in Secrets") as HTMLButtonElement).click());
+    await h.flush();
+    await h.flush();
+    act(() => document.body.querySelector<HTMLButtonElement>('[aria-label="Add secret"] button, button[aria-label="Close"]')?.click());
+    act(() => tab("research")!.click());
+    await h.flush();
+    act(() => tab("secrets")!.click());
+    await h.flush();
+    expect(document.body.querySelector("#add-secret-key")).toBeNull();
   });
 });

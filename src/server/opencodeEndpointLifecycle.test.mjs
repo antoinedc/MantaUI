@@ -5,13 +5,13 @@
 // from the CAUSATIVE row, §4.1a prompt-boundary semantics, §4.3 finalization
 // order, abandoned sweeps and concurrent survival.
 
-// BET-1490: shared fail-fast guard — must stay the first import (see ctoTestGuard.mjs).
-import "./ctoTestGuard.mjs";
+// BET-1490: shared fail-fast guard — must stay the first import (see testStateGuard.mjs).
+import "./testStateGuard.mjs";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runSynchronousSession, _setOcTransport } from "./opencode.mjs";
-import { classifyModelErrorCode, safeSummaryCode } from "./ctoRunOutcome.mjs";
+import { classifyModelErrorCode, safeSummaryCode } from "./runOutcome.mjs";
 import { createEndpointAttemptsPayload, createEndpointAttemptRecorder } from "./endpointAttempts.mjs";
 
 // ---------------------------------------------------------------------------
@@ -42,6 +42,7 @@ function v2Timeline(messages) {
     time: m.info.time,
     model: m.info.providerID ? { providerID: m.info.providerID, id: m.info.modelID } : undefined,
     finish: m.info.finish,
+    ...(m.info.tokens ? { tokens: m.info.tokens, cost: m.info.cost } : {}),
     content: (m.parts ?? []).map((p) => ({ type: "text", text: p.text })),
     ...(m.info.error
       ? { error: { type: "provider.internal", message: m.info.error.message ?? "x", status: m.info.error.data?.statusCode } }
@@ -119,6 +120,20 @@ test("a successful run writes exactly one operation record, terminal ok/model, a
   assert.equal(attempt.accountKey, "anthropic");
   assert.equal(p.endpoints["anthropic/claude-x"].lastSuccessAt > 0, true);
   assert.equal(p.endpoints["anthropic/claude-x"].failureStreak, 0);
+});
+
+test("the result carries the session's recorded usage (the session is deleted, so this is the only place to read it)", async () => {
+  const { rec } = makeRecorder();
+  const t = happyTransport({ messages: [{
+    info: { role: "assistant", time: { created: 1, completed: 2 }, finish: "stop", providerID: "anthropic", modelID: "claude-x",
+      tokens: { input: 120, output: 30, reasoning: 4, cache: { read: 900, write: 60 } }, cost: 0.02 },
+    parts: [{ type: "text", text: "done" }],
+  }] });
+  const result = await run({ transport: t, recorder: rec, model: PINNED });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.usage, { input: 120, output: 30, reasoning: 4, cacheRead: 900, cacheWrite: 60, usd: 0.02 });
+  const plain = await run({ transport: happyTransport(), recorder: makeRecorder().rec, model: PINNED });
+  assert.equal("usage" in plain, false);
 });
 
 test("every taxonomy code produces exactly one operation record with the right terminal stage", async () => {
@@ -400,20 +415,19 @@ test("a model failure with failing cleanup keeps both truths separate", async ()
   assert.equal(op.cleanupCode, "cleanup-error");
 });
 
-test("a persistence failure skips neither cleanup nor the result, and alarms", async () => {
-  const ledgerRows = [];
+test("a persistence failure skips neither cleanup nor the result, and warns", async () => {
+  const warns = [];
   const failingRecorder = createEndpointAttemptRecorder({
     store: { name: "x", path: "mem://x", load: async () => createEndpointAttemptsPayload(), save: async () => { throw new Error("disk gone"); } },
-    ledger: { append: async (r) => { ledgerRows.push(r); return true; } },
     now: () => 1000,
-    warn: () => {},
+    warn: (m) => warns.push(m),
   });
   const t = happyTransport();
   const result = await run({ transport: t, recorder: failingRecorder, model: PINNED });
   assert.equal(result.ok, true, "the caller's result is untouched");
   const deletes = t.calls.filter((c) => c.method === "DELETE");
   assert.equal(deletes.length, 1, "cleanup still ran");
-  assert.equal(ledgerRows.filter((r) => r.kind === "cto.endpoint_attempts_persist_failed").length >= 1, true);
+  assert.equal(warns.filter((w) => w.includes("persist failed")).length >= 1, true);
 });
 
 // ---------------------------------------------------------------------------

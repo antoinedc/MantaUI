@@ -2,12 +2,12 @@
 // list_pages. manta-server copies the page into a stable directory and serves
 // it from /pages/<subdomain> under the box's own hostname.
 
-import { call } from "../lib/server.ts";
+import { call as serverCall } from "../lib/server.ts";
 import { input, noInput, num, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
-export const tools: ToolDef[] = [
-  {
+export const createTools = (call = serverCall) => ({
+  serve_page: {
     name: "serve_page",
     description: [
       "Host a standalone HTML webpage on the box's own URL and return it.",
@@ -50,13 +50,15 @@ export const tools: ToolDef[] = [
         filePath: args.filePath,
         ttlHours: args.ttlHours,
         sessionID: context.sessionID,
+        messageID: context.messageID,
+        callID: context.callID,
       });
       const ttl =
         args.ttlHours != null ? (args.ttlHours === 0 ? "no expiry" : `${args.ttlHours}h`) : "24h";
       return `Page served at ${result.url} (expires in ${ttl}).`;
     },
   },
-  {
+  stop_page: {
     name: "stop_page",
     description:
       "Stop serving a hosted webpage. Use when the user asks to take down a page, " +
@@ -73,7 +75,7 @@ export const tools: ToolDef[] = [
         : `No page found for subdomain "${args.subdomain}".`;
     },
   },
-  {
+  list_pages: {
     name: "list_pages",
     description:
       "List all currently hosted web pages (subdomain, URL, expiry). " +
@@ -93,4 +95,6 @@ export const tools: ToolDef[] = [
         .join("\n");
     },
   },
-];
+} satisfies Record<string, ToolDef>);
+
+export const tools: ToolDef[] = Object.values(createTools());

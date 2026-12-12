@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { migrateCacheTtlDefault, migrateHandoffModeDefault, migrateLegacyCapConfig } from "./configMigration.mjs";
+import { migrateCacheTtlChoice, migrateCacheTtlDefault, migrateHandoffModeDefault, migrateLegacyCapConfig } from "./configMigration.mjs";
 
 describe("migrateLegacyCapConfig", () => {
   it("empty input → {}", () => {
@@ -121,6 +121,40 @@ describe("migrateCacheTtlDefault", () => {
     const snapshot = JSON.stringify(input);
     migrateCacheTtlDefault(input);
     expect(JSON.stringify(input)).toBe(snapshot);
+  });
+});
+
+describe("migrateCacheTtlChoice", () => {
+  // The box used to write `cacheTtl: "5m"` on its own (config:get copied opencode's unset-reads-as-5m into the mirror), so a
+  // stored "5m" is not evidence of a choice. Only "never chosen" (absent) gets the per-kind policy.
+  it("drops a stored 5m (never a provable choice) and marks the migration", () => {
+    const r = migrateCacheTtlChoice({ cacheTtl: "5m", groqApiKey: "k" });
+    expect("cacheTtl" in r).toBe(false);
+    expect(r.cacheTtlChoiceMigrated).toBe(true);
+    expect(r.groqApiKey).toBe("k");
+  });
+
+  it("keeps a stored 1h: it is only ever written by a pick", () => {
+    expect(migrateCacheTtlChoice({ cacheTtl: "1h" }).cacheTtl).toBe("1h");
+  });
+
+  it("is one-time: a 5m picked after the migration survives", () => {
+    const r = migrateCacheTtlChoice({ cacheTtl: "5m", cacheTtlChoiceMigrated: true });
+    expect(r.cacheTtl).toBe("5m");
+  });
+
+  it("leaves an absent cacheTtl absent, and is idempotent", () => {
+    const once = migrateCacheTtlChoice({ chatAutoAllow: true });
+    expect("cacheTtl" in once).toBe(false);
+    expect(migrateCacheTtlChoice(once)).toEqual(once);
+  });
+
+  it("null/non-object input → {} and the input is not mutated", () => {
+    expect(migrateCacheTtlChoice(null)).toEqual({});
+    expect(migrateCacheTtlChoice("nope" as never)).toEqual({});
+    const input = { cacheTtl: "5m" };
+    migrateCacheTtlChoice(input);
+    expect(input).toEqual({ cacheTtl: "5m" });
   });
 });
 

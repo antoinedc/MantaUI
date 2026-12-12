@@ -14,8 +14,12 @@ import { classifyFinish, describeTruncation } from "../shared/streamInterpretati
 import { MIME_BY_EXT } from "../shared/mediaMime.mjs";
 import { activityView, computeRuns, runView } from "./transcriptRuns.mjs";
 
-/** A finished background run (v2-next N4) carries a `background-result` part. */
+/**
+ * A finished background run (v2-next N4) carries a `background-result` part; a message the box posted by itself (a topic's
+ * outcome card) is flagged `info.background`. Both are turn boundaries — the renderer's copy (`backgroundRun.ts`) agrees.
+ */
 export function isBackgroundResultMessage(message) {
+  if (message?.info?.background === true) return true;
   return Array.isArray(message?.parts) && message.parts.some((p) => p?.type === "background-result");
 }
 

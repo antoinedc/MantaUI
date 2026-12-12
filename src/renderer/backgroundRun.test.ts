@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { OpencodeMessage } from "../shared/types";
 import { MANTA_BUILTIN_NAMES, computeLiveTurn } from "./chatUtils";
 import {
+  withPendingAgentCards,
   anchorBackgroundCards,
   backgroundBoxVisible,
   backgroundRequested,
@@ -15,6 +16,7 @@ import {
   parseSlashToken,
   resultStateLabel,
   resultTitle,
+  resultTitleFor,
   resultTone,
   sameBackgroundCards,
   splitSlashText,
@@ -124,6 +126,47 @@ const job = (over: Partial<BackgroundJob> = {}): BackgroundJob => ({
   ...over,
 });
 const none = { jobIds: new Set<string>(), childIds: new Set<string>() };
+
+describe("agent task cards (Agents Phase 1)", () => {
+  it("carries the agent's name and the user's request onto the card", () => {
+    const [card] = deriveBackgroundCards(
+      [job({ agentName: "Dev", request: "fix the login bug please" })],
+      "ses_p",
+      none,
+    );
+    expect(card).toMatchObject({ kind: "running", agentName: "Dev", request: "fix the login bug please" });
+  });
+
+  it("names the card with the task's plain-language title, not the slug the box keeps for the branch and window", () => {
+    const [card] = deriveBackgroundCards([job({ name: "build-the-fleet-needs-you-redesign", title: "Build the Fleet / Needs you redesign" })], "ses_p", none);
+    expect(card.name).toBe("Build the Fleet / Needs you redesign");
+    const [old] = deriveBackgroundCards([job({ name: "/review HEAD~1" })], "ses_p", none);
+    expect(old.name).toBe("/review HEAD~1");
+  });
+
+  it("carries requestedBy 'manta' onto the card, and only that value", () => {
+    const [handoff] = deriveBackgroundCards(
+      [job({ agentName: "Dev", request: "Fix login", requestedBy: "manta" })],
+      "ses_p",
+      none,
+    );
+    expect(handoff).toMatchObject({ requestedBy: "manta", request: "Fix login" });
+    const [mention] = deriveBackgroundCards([job({ agentName: "Dev", request: "@dev fix" })], "ses_p", none);
+    expect(Object.keys(mention)).not.toContain("requestedBy");
+  });
+
+  it("leaves a plain job's card exactly as before (no agent keys)", () => {
+    const [card] = deriveBackgroundCards([job()], "ses_p", none);
+    expect(Object.keys(card)).not.toContain("agentName");
+    expect(Object.keys(card)).not.toContain("request");
+  });
+
+  it("titles the result card with the agent name when the part's agent is a package agent", () => {
+    expect(resultTitleFor({ name: "fix-login", agent: "agent-dev" }, "Dev")).toBe("Dev · fix-login");
+    expect(resultTitleFor({ agent: "agent-dev" }, "Dev")).toBe("Dev");
+    expect(resultTitleFor({ name: "/review x", agent: "build" }, null)).toBe(resultTitle({ name: "/review x", agent: "build" }));
+  });
+});
 
 describe("deriveBackgroundCards (N5)", () => {
   it("a running or paused job of this session gets a running card", () => {
@@ -280,6 +323,12 @@ describe("finished-card copy", () => {
     expect(resultStateLabel("failed")).toBe("failed");
     expect(resultStateLabel("")).toBe("finished");
   });
+  it("endedBlocked reads 'Needs a decision' in the warn tone, whatever the execution state", () => {
+    expect(resultTone("completed", true)).toBe("warn");
+    expect(resultStateLabel("completed", true)).toBe("Needs a decision");
+    expect(resultTone("completed", false)).toBe("ok");
+    expect(resultStateLabel("completed", false)).toBe("done");
+  });
   it("names the card after the command, else the agent, else plainly", () => {
     expect(resultTitle({ name: "/review HEAD~1", agent: "general" })).toBe("/review HEAD~1");
     expect(resultTitle({ agent: "general" })).toBe("general subagent");
@@ -341,5 +390,27 @@ describe("a finished background run is a turn boundary", () => {
     const msgs = [user("u1", 0), asst("a1", 1, 5000), resultMsg("r1", {}), asst("a2", 600_000, 604_000)];
     expect(computeLiveTurn(msgs)).toMatchObject({ startedAt: 600_000, verbSeedId: "a2" });
     expect(computeLiveTurn([user("u1", 0), asst("a1", 1, 5000), resultMsg("r1", {})])).toMatchObject({ startedAt: 10 });
+  });
+});
+
+describe("withPendingAgentCards", () => {
+  const p = { key: "pending-agent-1", agentName: "Dev", request: "@dev fix it", createdAt: 5 };
+  it("adds a starting card for a request whose job isn't listed yet", () => {
+    const out = withPendingAgentCards([], [p], new Set());
+    expect(out).toEqual([
+      { kind: "starting", key: "pending-agent-1", jobId: "", name: "starting…", createdAt: 5, agentName: "Dev", request: "@dev fix it" },
+    ]);
+  });
+  it("drops it when the job's card shows before the box answered with the id", () => {
+    const live = [{ kind: "running" as const, paused: false, key: "j1", jobId: "j1", name: "fix-it", createdAt: 6, agentName: "Dev", request: "@dev fix it" }];
+    expect(withPendingAgentCards(live, [p], new Set(["j1"]))).toBe(live);
+    // one live card claims one pending request only
+    expect(withPendingAgentCards(live, [p, { ...p, key: "pending-agent-2" }], new Set(["j1"]))).toHaveLength(2);
+  });
+
+  it("drops it once the job is in the store, and returns the same array when nothing is pending", () => {
+    const cards: never[] = [];
+    expect(withPendingAgentCards(cards, [{ ...p, jobId: "j1" }], new Set(["j1"]))).toBe(cards);
+    expect(withPendingAgentCards(cards, [{ ...p, jobId: "j1" }], new Set())).toHaveLength(1);
   });
 });

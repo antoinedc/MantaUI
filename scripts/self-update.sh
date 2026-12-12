@@ -214,6 +214,15 @@ else
 fi
 if [ -n "$CLIS_CHANGED" ]; then CLIS_CHANGED_FLAG=1; else CLIS_CHANGED_FLAG=0; fi
 
+# Issue #1684: a CLI-only update restarts nothing, so the running opencode would
+# keep claiming the OLD Claude Code version. The plugin re-reads this file per
+# request; refresh it now (manta-server also does at boot / hourly / on upgrade).
+# Guarded like restart_opencode's helper call: a mixed old/new script + lib pair
+# must degrade to "not refreshed", never kill the update.
+if declare -F write_claude_cli_version_file >/dev/null 2>&1; then
+  write_claude_cli_version_file "$STATE_HOME/.manta/claude-cli-version" || true
+fi
+
 # --- Payload-replaced flag (BET-1097) -----------------------------------------
 # Tracks whether this run ACTUALLY swapped the box payload (a git reset --hard
 # that moved HEAD, or a release tarball extraction). Set at the ONE place each
@@ -470,7 +479,7 @@ PLUGINS_CHANGED="$OPENCODE_PLUGINS_CHANGED"
 # AGENTS.md (replaces install.sh's old all-or-nothing marker check). Same lib
 # function install.sh uses, so a section added after install lands on the next
 # update without rewriting existing (possibly user-edited) sections.
-sync_opencode_guidance "$MANTA_HOME/docs/opencode-tools/AGENTS.md" "${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}/AGENTS.md"
+sync_opencode_guidance "$MANTA_HOME/docs/opencode-tools/GUIDANCE.md" "${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}/AGENTS.md"
 
 # --- Conditional restarts (BET-1097) ------------------------------------------
 # Replacing a CLI binary on Linux does NOT disturb a running process — a running
@@ -533,10 +542,27 @@ restart_server() {
     # way the FIRST upgrade to the fixed version already saves the user's
     # sessions instead of being the last update to destroy them.
     ensure_server_kill_policy
+    # Out-of-memory forensics: add --diagnostic-dir to the installed
+    # unit (+ daemon-reload) so THIS restart starts the server with them. No
+    # restart of its own. Guarded on the helper existing (old script, new lib).
+    if declare -F ensure_server_heap_snapshots >/dev/null 2>&1; then
+      ensure_server_heap_snapshots
+    fi
     systemctl --user restart manta-server.service
   elif [ "$(uname -s)" = "Darwin" ]; then
-    echo "▸ self-update: kickstarting com.mantaui.server LaunchAgent"
-    launchctl kickstart -k "gui/$(id -u)/com.mantaui.server"
+    # Same patch for the LaunchAgent. launchd only re-reads a plist through
+    # bootout+bootstrap, which already restarts the server — so when the patch
+    # did that, kickstarting again would be a second restart.
+    MANTA_SERVER_RESTARTED_BY_PATCH=0
+    if declare -F ensure_server_heap_snapshots >/dev/null 2>&1; then
+      ensure_server_heap_snapshots
+    fi
+    if [ "$MANTA_SERVER_RESTARTED_BY_PATCH" = "1" ]; then
+      echo "▸ self-update: com.mantaui.server LaunchAgent reloaded with the updated definition (already restarted)"
+    else
+      echo "▸ self-update: kickstarting com.mantaui.server LaunchAgent"
+      launchctl kickstart -k "gui/$(id -u)/com.mantaui.server"
+    fi
   else
     echo "⚠ self-update: no systemctl/launchctl — restart manta-server manually"
   fi

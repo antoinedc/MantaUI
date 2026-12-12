@@ -25,8 +25,8 @@
 //   project(id, worktree …), project_directory(project_id, directory …)
 // There is NO `part` table in V2: a message's parts are the items of its
 // `content` array (or the single text of a user/synthetic/system message). The
-// PART_SQL / MESSAGE_SQL subqueries below present them in the shape the CTO
-// readers were written for (part rows with a V1-shaped `data` JSON), so the
+// PART_SQL / MESSAGE_SQL subqueries below present them in the shape the readers
+// were written for (part rows with a V1-shaped `data` JSON), so the
 // callers keep their query logic and only the source changed.
 
 import { homedir } from "node:os";

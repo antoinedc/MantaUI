@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  uncertainChatSendCopy,
+  offeredBuiltinCommands,
+  MANTA_BUILTIN_COMMANDS,
   createEntryMotionState,
   updateEntryMotion,
   markReconciledFromOptimistic,
@@ -12,7 +15,6 @@ import {
   chartAxisTicks,
   formatBytes,
   describeSavedFile,
-  voiceUiEnabled,
   expiryLabel,
   formatDuration,
   formatClockTime,
@@ -22,7 +24,13 @@ import {
   detectTypeaheadTrigger,
   dedupeAgainstBuiltins,
   formatModelContextSize,
+  shortModelId,
+  describeHandoffWriter,
+  formatUsdEstimate,
+  describeRewriteButton,
   shouldClearMissingModel,
+  describeCatchUpPill,
+  composerResources,
   findSessionTitle,
   formatHiddenTodosSummary,
   summarizeTodoProgress,
@@ -42,6 +50,8 @@ import {
   resolveToolOutput,
   trimOutputEdges,
   reconcileOptimisticUser,
+  hideCardPendingRows,
+  buildOptimisticUserMessage,
   shouldForceReconnect,
   authProviderSeatId,
   shouldReconnectOnAppStateChange,
@@ -104,6 +114,14 @@ import {
   formatWindowReset,
   formatResetAt,
   formatResetDistance,
+  formatResetTooltip,
+  windowProgress,
+  windowNoun,
+  usageTableColumns,
+  seatCellDisabled,
+  usageColumnHeader,
+  usagePopoverMinWidth,
+  windowResetState,
   formatTimerDuration,
   formatUpdatedAgo,
   usageStale,
@@ -133,7 +151,7 @@ import {
   deviceAuthErrorMessage,
 } from "./chatUtils";
 
-import type { OpencodeModel, OpencodeAgent, UsageSnapshot, OpencodeMessage, VoiceNoteRecord } from "../shared/types";
+import type { OpencodeModel, OpencodeAgent, UsageSnapshot, UsageWindow, OpencodeMessage, VoiceNoteRecord } from "../shared/types";
 
 
 
@@ -349,19 +367,6 @@ describe("describeSavedFile", () => {
 });
 
 // ===== expiryLabel =====
-
-describe("voiceUiEnabled (BET-1191)", () => {
-  it("is off when the build flag is unset or any value other than '1'", () => {
-    expect(voiceUiEnabled(undefined)).toBe(false);
-    expect(voiceUiEnabled("")).toBe(false);
-    expect(voiceUiEnabled("0")).toBe(false);
-    expect(voiceUiEnabled("true")).toBe(false);
-  });
-
-  it("is on when the build flag is exactly '1'", () => {
-    expect(voiceUiEnabled("1")).toBe(true);
-  });
-});
 
 describe("expiryLabel", () => {
   const NOW = 1_700_000_000_000;
@@ -1311,6 +1316,80 @@ describe("reconcileOptimisticUser", () => {
     // Assistant incoming → never reconciles, even if optimistic is present.
     expect(reconcileOptimisticUser(prev, incoming)).toBe(prev);
   });
+
+  describe("a sent prompt's placeholder carries its final id", () => {
+    type OMsg = { info: { id: string; role: string; optimistic?: true } };
+    const row = (id: string, optimistic?: true): OMsg => ({ info: { id, role: "user", ...(optimistic ? { optimistic } : {}) } });
+
+    it("removes a same-id optimistic row", () => {
+      const prev: OMsg[] = [row("msg_a", true)];
+      expect(reconcileOptimisticUser(prev, row("msg_a"))).toEqual([]);
+    });
+
+    it("keeps a pending optimistic row when a DIFFERENT user message arrives", () => {
+      const prev: OMsg[] = [row("msg_a", true)];
+      expect(reconcileOptimisticUser(prev, row("msg_other"))).toBe(prev);
+    });
+
+    it("still drops a command placeholder on any user message", () => {
+      const prev: OMsg[] = [row("optimistic-user-1", true), row("msg_a", true)];
+      const result = reconcileOptimisticUser(prev, row("msg_other"));
+      expect(result!.map((m) => m.info.id)).toEqual(["msg_a"]);
+    });
+  });
+});
+
+// ===== hideCardPendingRows / buildOptimisticUserMessage =====
+
+describe("hideCardPendingRows", () => {
+  const m = (id: string, role: string) => ({ info: { id, role } });
+
+  it("hides a user row whose id is in the card", () => {
+    const msgs = [m("u1", "user"), m("u2", "user")];
+    expect(hideCardPendingRows(msgs, new Set(["u2"]))!.map((x) => x.info.id)).toEqual(["u1"]);
+  });
+
+  it("keeps a user row that is not in the card", () => {
+    const msgs = [m("u1", "user")];
+    expect(hideCardPendingRows(msgs, new Set(["other"]))).toBe(msgs);
+  });
+
+  it("never hides assistant rows, even with a matching id", () => {
+    const msgs = [m("a1", "assistant")];
+    expect(hideCardPendingRows(msgs, new Set(["a1"]))).toBe(msgs);
+  });
+
+  it("returns the same array reference when nothing is hidden (empty card, empty/null list)", () => {
+    const msgs = [m("u1", "user")];
+    expect(hideCardPendingRows(msgs, new Set())).toBe(msgs);
+    expect(hideCardPendingRows(null, new Set(["u1"]))).toBeNull();
+    const empty: ReturnType<typeof m>[] = [];
+    expect(hideCardPendingRows(empty, new Set(["u1"]))).toBe(empty);
+  });
+
+  it("does not mutate its input", () => {
+    const msgs = [m("u1", "user"), m("a1", "assistant")];
+    hideCardPendingRows(msgs, new Set(["u1"]));
+    expect(msgs).toHaveLength(2);
+  });
+});
+
+describe("buildOptimisticUserMessage", () => {
+  it("is a marked user row with the given id, a text part and a file part per attachment (canonical part shape)", () => {
+    const msg = buildOptimisticUserMessage({
+      id: "msg_x",
+      sessionId: "ses_1",
+      text: "look",
+      attachments: [{ remotePath: "/home/u/shot.png", mime: "image/png", filename: "shot.png" }, { remotePath: "/home/u/a.pdf", mime: "application/pdf" }],
+      now: 42,
+    });
+    expect(msg.info).toEqual({ id: "msg_x", sessionID: "ses_1", role: "user", optimistic: true, time: { created: 42 } });
+    expect(msg.parts).toEqual([
+      { id: "msg_x:text:0", messageID: "msg_x", sessionID: "ses_1", type: "text", text: "look" },
+      { id: "msg_x:file:0", messageID: "msg_x", sessionID: "ses_1", type: "file", mime: "image/png", filename: "shot.png", url: "file:///home/u/shot.png" },
+      { id: "msg_x:file:1", messageID: "msg_x", sessionID: "ses_1", type: "file", mime: "application/pdf", url: "file:///home/u/a.pdf" },
+    ]);
+  });
 });
 
 // ===== shouldForceReconnect =====
@@ -2173,6 +2252,10 @@ describe("projectForNavKey", () => {
   it("resolves window and job keys to their session", () => {
     expect(projectForNavKey("win:better-ui:3")).toBe("better-ui");
     expect(projectForNavKey("job:better-ui:4")).toBe("better-ui");
+  });
+
+  it("resolves a workspace's row in the Projects list to its session", () => {
+    expect(projectForNavKey("conv:better-ui")).toBe("better-ui");
   });
 
   it("returns null for pin keys (the caller resolves pins)", () => {
@@ -4495,5 +4578,261 @@ describe("contextModelLabel (WS11 D2 decision 4)", () => {
     expect(contextModelLabel(models, { providerID: "x", modelID: "mystery" }, "selected", "Other")).toBe("mystery");
     expect(contextModelLabel(models, null, undefined, "Other")).toBe("Other");
     expect(contextModelLabel(models, undefined, null, null)).toBeNull();
+  });
+});
+
+describe("cold-cache handoff labels (spec B6)", () => {
+  it("shortModelId drops provider prefix and date stamp", () => {
+    expect(shortModelId("claude-sonnet-4-5-20250929")).toBe("claude-sonnet-4-5");
+    expect(shortModelId("deepseek/deepseek-v4-flash")).toBe("deepseek-v4-flash");
+    expect(shortModelId("gpt-6-sol")).toBe("gpt-6-sol");
+    expect(shortModelId("")).toBe("");
+    expect(shortModelId(undefined)).toBe("");
+  });
+
+  it("describeHandoffWriter speaks only for a condensed writer", () => {
+    expect(describeHandoffWriter(undefined)).toBeNull();
+    expect(describeHandoffWriter({ path: "session", modelID: "opus" })).toBeNull();
+    expect(describeHandoffWriter({ path: "condensed", modelID: "deepseek-v4-flash" })).toBe(
+      "Written by deepseek-v4-flash from a trimmed transcript — the full history wasn't re-read.",
+    );
+    expect(describeHandoffWriter({ path: "condensed" })).toBe(
+      "Written by the Summary model from a trimmed transcript — the full history wasn't re-read.",
+    );
+  });
+
+  it("formatUsdEstimate renders cents, a floor for tiny amounts, null for unknown", () => {
+    expect(formatUsdEstimate(1.2)).toBe("$1.20");
+    expect(formatUsdEstimate(0)).toBe("$0.00");
+    expect(formatUsdEstimate(0.004)).toBe("<$0.01");
+    expect(formatUsdEstimate(null)).toBeNull();
+    expect(formatUsdEstimate(undefined)).toBeNull();
+    expect(formatUsdEstimate(Number.NaN)).toBeNull();
+    expect(formatUsdEstimate(-1)).toBeNull();
+  });
+
+  it("describeRewriteButton prices in dollars, labels subscriptions list price, and falls back to tokens", () => {
+    const base = { modelID: "claude-opus-5-5", estTokens: 300_000, estCostUsd: 2.5, subscription: false };
+    expect(describeRewriteButton(base)).toBe("Rewrite with claude-opus-5-5 (≈ $2.50)");
+    expect(describeRewriteButton({ ...base, subscription: true })).toBe("Rewrite with claude-opus-5-5 (≈ $2.50 list price)");
+    expect(describeRewriteButton({ ...base, estCostUsd: null })).toBe("Rewrite with claude-opus-5-5 (≈ 300k tokens)");
+    expect(describeRewriteButton({ ...base, estCostUsd: null, subscription: true })).toBe(
+      "Rewrite with claude-opus-5-5 (≈ 300k tokens)",
+    );
+    expect(describeRewriteButton({ ...base, estCostUsd: null, estTokens: 0 })).toBe("Rewrite with claude-opus-5-5");
+  });
+});
+
+// ===== Session catch-up helpers =====
+
+describe("describeCatchUpPill", () => {
+  it("catching: plain copy, neutral tone, no action", () => {
+    expect(describeCatchUpPill({ state: "catching" })).toEqual({ label: "Catching up…", tone: "neutral", action: null });
+  });
+  it("held: will-send copy with a Cancel action", () => {
+    expect(describeCatchUpPill({ state: "held" })).toEqual({
+      label: "Catching up… · will send when ready",
+      tone: "neutral",
+      action: "cancel",
+    });
+  });
+  it("error: danger tone with a Retry action", () => {
+    expect(describeCatchUpPill({ state: "error" })).toEqual({
+      label: "Couldn't load the latest steps",
+      tone: "error",
+      action: "retry",
+    });
+  });
+});
+
+describe("usage reset helpers", () => {
+  // Local-time fixtures (see formatResetAt): same-day vs cross-day is deterministic.
+  const now = new Date(2026, 10, 17, 14, 20, 0).getTime(); // Tue 17 Nov, 14:20 local
+  const H = 3_600_000;
+  const at = (d: number, h: number, m = 0) => new Date(2026, 10, 17 + d, h, m, 0).getTime();
+  const win = (extra: Partial<UsageWindow> = {}): UsageWindow => ({ kind: "session", label: "5h", pct: 50, ...extra });
+
+  describe("windowProgress", () => {
+    it("uses startedAt + resetsAt when both are known", () => {
+      expect(windowProgress(win({ startedAt: now - H, resetsAt: now + 3 * H, spanMs: 100 * H }), now)).toBeCloseTo(0.25);
+    });
+    it("falls back to resetsAt + spanMs", () => {
+      expect(windowProgress(win({ resetsAt: now + 2 * H, spanMs: 5 * H }), now)).toBeCloseTo(0.6);
+    });
+    it("clamps to 0..1", () => {
+      expect(windowProgress(win({ startedAt: now + H, resetsAt: now + 2 * H }), now)).toBe(0);
+      expect(windowProgress(win({ resetsAt: now + 10 * H, spanMs: 5 * H }), now)).toBe(0);
+    });
+    it("is null when the position can't be known", () => {
+      expect(windowProgress(win({ resetsAt: now + H, spanMs: 5 * H, stale: true }), now)).toBeNull();
+      expect(windowProgress(win({ spanMs: 5 * H }), now)).toBeNull(); // no reset
+      expect(windowProgress(win({ resetsAt: now + H }), now)).toBeNull(); // no start, no span
+      expect(windowProgress(win({ resetsAt: now - 1, spanMs: 5 * H }), now)).toBeNull(); // reset in the past
+      expect(windowProgress(win({ resetsAt: now, startedAt: now - H }), now)).toBeNull();
+    });
+  });
+
+  describe("windowNoun", () => {
+    it("names the 5-hour and weekly windows, else the window's own label", () => {
+      expect(windowNoun(win())).toBe("5-hour");
+      expect(windowNoun(win({ label: "session", spanMs: 5 * H }))).toBe("5-hour");
+      expect(windowNoun(win({ kind: "weekly", label: "7d" }))).toBe("Weekly");
+      expect(windowNoun(win({ kind: "other", label: "wk", spanMs: 7 * 24 * H }))).toBe("Weekly");
+      expect(windowNoun(win({ kind: "daily", label: "24h" }))).toBe("24h");
+      expect(windowNoun(win({ kind: "session", label: "3h" }))).toBe("3h");
+    });
+  });
+
+  describe("windowResetState", () => {
+    it("tells resetting / not-started / no-reset / scheduled apart", () => {
+      expect(windowResetState(win({ pct: 40, resetsAt: now + H, stale: true }), now)).toBe("resetting");
+      expect(windowResetState(win({ pct: 40, resetsAt: now - 1 }), now)).toBe("resetting");
+      expect(windowResetState(win({ pct: 0 }), now)).toBe("not-started");
+      expect(windowResetState(win({ pct: 12 }), now)).toBe("no-reset");
+      expect(windowResetState(win({ pct: 12, resetsAt: now + H }), now)).toBe("scheduled");
+    });
+  });
+
+  describe("seatCellDisabled", () => {
+    const now = 1_800_000_000_000;
+    const H = 3_600_000;
+    const w = (kind: string, pct: number, extra: Partial<UsageWindow> = {}): UsageWindow =>
+      ({ kind, label: kind === "session" ? "5h" : "7d", pct, resetsAt: now + H, ...extra }) as UsageWindow;
+    const s5 = w("session", 40);
+    const wk = w("weekly", 60);
+    const fable = w("weekly_scoped:fable", 30, { scope: "Fable", label: "7d · Fable" });
+    it("a used-up account-wide window disables every cell of the seat", () => {
+      const full = w("weekly", 100, { resetsAt: now + 50 * H });
+      const ws = [s5, full, fable];
+      for (const x of ws) expect(seatCellDisabled(ws, x, now)).toEqual({ disabled: true, reason: "Seat not usable until its weekly limit resets" });
+    });
+    it("a used-up model-scoped window disables only its own cell", () => {
+      const fullFable = { ...fable, pct: 100 };
+      const ws = [s5, wk, fullFable];
+      expect(seatCellDisabled(ws, s5, now).disabled).toBe(false);
+      expect(seatCellDisabled(ws, wk, now).disabled).toBe(false);
+      expect(seatCellDisabled(ws, fullFable, now)).toEqual({ disabled: true, reason: "Not usable for Fable until this limit resets" });
+    });
+    it("nothing used up, or a full window whose reset has passed: nothing disabled", () => {
+      expect(seatCellDisabled([s5, wk, fable], s5, now).disabled).toBe(false);
+      const passed = w("session", 100, { resetsAt: now - 1 });
+      expect(seatCellDisabled([passed, wk], wk, now).disabled).toBe(false);
+    });
+  });
+
+  describe("usageTableColumns", () => {
+    const session = win({ resetsAt: now + H });
+    const weekly = win({ kind: "weekly", label: "7d" });
+    const fable = win({ kind: "weekly_scoped:fable", label: "7d · Fable", scope: "Fable" });
+    const opus = win({ kind: "weekly_scoped:opus", label: "7d · Opus", scope: "Opus" });
+    const kinds = (c: UsageWindow[]) => c.map((w) => w.kind);
+
+    it("the bar windows first; no extra column when nothing else is active", () => {
+      expect(kinds(usageTableColumns([weekly, session]))).toEqual(["session", "weekly"]);
+      expect(kinds(usageTableColumns([session, weekly], [[session, weekly], [session]]))).toEqual(["session", "weekly"]);
+      expect(kinds(usageTableColumns([session]))).toEqual(["session"]);
+      expect(usageTableColumns(undefined, [undefined])).toEqual([]);
+    });
+
+    it("one extra column per other active kind, from the conversation's seat or any other row", () => {
+      expect(kinds(usageTableColumns([session, weekly, fable]))).toEqual(["session", "weekly", "weekly_scoped:fable"]);
+      expect(kinds(usageTableColumns([session, weekly], [[session], [weekly, opus]]))).toEqual(["session", "weekly", "weekly_scoped:opus"]);
+      // a kind seen on several rows is one column
+      expect(kinds(usageTableColumns([session, weekly, fable], [[fable], [fable]]))).toEqual(["session", "weekly", "weekly_scoped:fable"]);
+    });
+
+    it("keeps a window the provider flags as not in force: it still has a real figure", () => {
+      expect(kinds(usageTableColumns([session, weekly, { ...fable, active: false }]))).toEqual(["session", "weekly", "weekly_scoped:fable"]);
+      expect(windowProgress({ ...fable, active: false, resetsAt: Date.now() + 3_600_000, spanMs: 7 * 86_400_000 }, Date.now())).not.toBeNull();
+    });
+
+    it("orders extra columns by first appearance: the conversation's seat, then the other rows in order", () => {
+      expect(kinds(usageTableColumns([session, weekly, opus], [[fable], [opus, fable]]))).toEqual(["session", "weekly", "weekly_scoped:opus", "weekly_scoped:fable"]);
+      expect(kinds(usageTableColumns([session, weekly], [[fable], [opus]]))).toEqual(["session", "weekly", "weekly_scoped:fable", "weekly_scoped:opus"]);
+    });
+
+    it("any third window kind works, not only scoped ones", () => {
+      const daily = win({ kind: "daily", label: "24h" });
+      expect(kinds(usageTableColumns([session, weekly], [[daily]]))).toEqual(["session", "weekly", "daily"]);
+    });
+  });
+
+  describe("usageColumnHeader", () => {
+    it("a scoped window reads as its scope, with the full label and why in the title", () => {
+      expect(usageColumnHeader(win({ kind: "weekly_scoped:fable", label: "7d · Fable", scope: "Fable" }))).toEqual({
+        text: "Fable",
+        title: "7d · Fable — a weekly limit that applies only to this model",
+      });
+      expect(usageColumnHeader(win({ kind: "daily_scoped:x", label: "24h · X", scope: "X" })).title).toBe("24h · X — a limit that applies only to this model");
+    });
+    it("any other window reads as its noun, with no title", () => {
+      expect(usageColumnHeader(win())).toEqual({ text: "5-hour", title: undefined });
+      expect(usageColumnHeader(win({ kind: "daily", label: "24h" }))).toEqual({ text: "24h", title: undefined });
+    });
+  });
+
+  describe("usagePopoverMinWidth", () => {
+    it("420px for two columns, 110px more for each beyond", () => {
+      expect(usagePopoverMinWidth(1)).toBe(420);
+      expect(usagePopoverMinWidth(2)).toBe(420);
+      expect(usagePopoverMinWidth(3)).toBe(530);
+      expect(usagePopoverMinWidth(4)).toBe(640);
+    });
+  });
+
+  describe("formatResetTooltip", () => {
+    it("prefixes 'Today, ' on the same local day only", () => {
+      const same = formatResetTooltip(at(0, 15, 5), undefined, now)!;
+      expect(same.title).toMatch(/^Resets Today, .+ at .+$/);
+      const other = formatResetTooltip(at(2, 9, 0), undefined, now)!;
+      expect(other.title).toMatch(/^Resets .+ at .+$/);
+      expect(other.title).not.toContain("Today");
+    });
+    it("second line is the distance, plus the window start only when the provider reported it", () => {
+      const resetsAt = now + 2 * H + 20 * 60_000;
+      expect(formatResetTooltip(resetsAt, undefined, now)!.sub).toBe("in 2h20m");
+      const withStart = formatResetTooltip(resetsAt, at(0, 11, 40), now)!.sub;
+      expect(withStart).toMatch(/^in 2h20m · window started .+/);
+      // another day → a date, not a bare time
+      expect(formatResetTooltip(resetsAt, at(-5, 11, 40), now)!.sub).not.toBe(withStart);
+    });
+    it("is null for a missing instant", () => {
+      expect(formatResetTooltip(undefined, undefined, now)).toBeNull();
+    });
+  });
+});
+
+// ===== composerResources: which of ⏰ / 🔑 / 🪝 the composer shows =====
+
+describe("composerResources", () => {
+  it("a normal chat shows all three, whatever exists", () => {
+    expect(composerResources({ agentChat: false, scheduleCount: 0, webhookCount: 0 })).toEqual({ schedules: true, secrets: true, webhooks: true });
+  });
+  it("an agent's conversation shows none while it has no follow-up and no webhook", () => {
+    expect(composerResources({ agentChat: true, scheduleCount: 0, webhookCount: 0 })).toEqual({ schedules: false, secrets: false, webhooks: false });
+  });
+  it("⏰ appears only while a follow-up exists, 🪝 only while a webhook exists; 🔑 never", () => {
+    expect(composerResources({ agentChat: true, scheduleCount: 2, webhookCount: 0 })).toEqual({ schedules: true, secrets: false, webhooks: false });
+    expect(composerResources({ agentChat: true, scheduleCount: 0, webhookCount: 1 })).toEqual({ schedules: false, secrets: false, webhooks: true });
+    expect(composerResources({ agentChat: true, scheduleCount: 1, webhookCount: 1 })).toEqual({ schedules: true, secrets: false, webhooks: true });
+  });
+});
+
+describe("offeredBuiltinCommands — what the slash list offers", () => {
+  it("everything where a new conversation can be started", () => {
+    expect(offeredBuiltinCommands(true).map((c) => c.name)).toEqual(MANTA_BUILTIN_COMMANDS.map((c) => c.name));
+  });
+  it("no /clear in a specialist's conversation, the others unchanged", () => {
+    const names = offeredBuiltinCommands(false).map((c) => c.name);
+    expect(names).not.toContain("clear");
+    expect(names).toEqual(MANTA_BUILTIN_COMMANDS.map((c) => c.name).filter((n) => n !== "clear"));
+  });
+});
+
+describe("uncertainChatSendCopy", () => {
+  it("does not claim a prompt was unsent when the connection lost its acknowledgement", () => {
+    expect(uncertainChatSendCopy(new TypeError("Failed to fetch"))).toBe("Couldn't confirm this was sent — check pending messages");
+    expect(uncertainChatSendCopy(new DOMException("deadline", "TimeoutError"))).toBe("Couldn't confirm this was sent — check pending messages");
+    expect(uncertainChatSendCopy(new Error("Permission denied"))).toBeNull();
   });
 });

@@ -12,7 +12,7 @@
 //     module cycle that is safe because both references are used only at
 //     render time).
 
-import { memo, useState } from "react";
+import { memo, useContext, useState } from "react";
 import { motion } from "framer-motion";
 import { MESSAGE_IN_ENTER, MESSAGE_IN_IDLE } from "./chatMotion";
 import type { OpencodePart } from "../shared/types";
@@ -20,7 +20,10 @@ import { toolTitle } from "../shared/opencodeV2.mjs";
 import { filePartViewToEntry, resolveToolOutput } from "./chatUtils";
 import { type ToolState } from "./chatShared";
 import { renderMarkdown } from "./MarkdownBody";
-import { Linkified } from "./Linkified";
+import { Linkified, FileLink } from "./Linkified";
+import { displayPath, toolArgPath } from "./pathLinks";
+import { useResolvedPath } from "./usePathResolution";
+import { ExplorerOwnerContext } from "./explorer/ownerContext";
 import {
   BashBody,
   GlobBody,
@@ -35,10 +38,17 @@ import { MediaBody } from "./MediaBody";
 import { OutputWell } from "./OutputWell";
 import { TaskCard } from "./TaskCard";
 import { BackgroundResultCard } from "./BackgroundCards";
+import { TopicOutcomeCard, isTopicOutcomePart } from "./topics/OutcomeCard";
 import { isBackgroundResultPart } from "./backgroundRun";
 import { CardMount } from "./components/CardMount";
 import { HandoffToolCard } from "./HandoffParts";
 import { isHandoffToolPart } from "./handoff";
+import { RoutineToolCard } from "./RoutineRunParts";
+import { routineToolKind } from "./routineToolParts";
+import { AgentChangeCard } from "./AgentChangeCard";
+import { isAgentChangePart } from "./agentChange";
+import { ChatTaskToolPart } from "./ChatTaskCards";
+import { isChatTaskStartPart } from "./chatTask";
 
 // Terse `+38 −4` summary of an Edit/Write/MultiEdit diff, matching the spec's
 // right-hand meta (`.tool-h .r`). `+N` in ok, `−N` in danger, each omitted
@@ -141,6 +151,8 @@ function renderAssistantPart(
   if (part.type === "tool") {
     // Auto-handoff (§3): the agent's `handoff` tool call IS the handoff card.
     if (isHandoffToolPart(part)) return <HandoffToolCard part={part} />;
+    // Routines: a COMPLETED routine_create / routine_update / routine_report call is a card (R5 / R3).
+    if (routineToolKind(part) != null) return <RoutineToolCard part={part} />;
     return <ToolCall part={part} verbose={showThinking} defaultExpanded={defaultExpanded} />;
   }
 
@@ -148,6 +160,11 @@ function renderAssistantPart(
   // subagent that ran in its own session and posted its result back here.
   if (isBackgroundResultPart(part)) {
     return <BackgroundResultCard part={part} />;
+  }
+
+  // A topic's outcome (consolidated work, phase 3): the box posts the part with the topic id only; the card draws from the thread.
+  if (isTopicOutcomePart(part)) {
+    return <TopicOutcomeCard topicId={part.topicId} />;
   }
 
   // Patch (savepoint after one or more file edits): show the files touched.
@@ -226,6 +243,7 @@ const PatchCard = memo(function PatchCard({ part }: { part: OpencodePart }) {
 // Add a new tool: write a `<ToolnameBody>` function, add a case in the switch.
 // Falls back to GenericBody when the tool is unrecognized.
 
+// Manta's `agent_change` call is a card drawn from the box's record (Agents Phase 4), not a generic tool card.
 export const ToolCall = memo(function ToolCall({
   part,
   verbose,
@@ -234,6 +252,21 @@ export const ToolCall = memo(function ToolCall({
   part: OpencodePart;
   verbose: boolean;
   // Initial disclosure state. Only read on mount; the user's clicks own it after.
+  defaultExpanded?: boolean;
+}) {
+  if (isAgentChangePart(part)) return <AgentChangeCard part={part} />;
+  // an agent's `agent_start_task` call: the starting card while it runs, the refusal in plain words, nothing once its task's card exists
+  if (isChatTaskStartPart(part)) return <ChatTaskToolPart part={part} />;
+  return <StandardToolCall part={part} verbose={verbose} defaultExpanded={defaultExpanded} />;
+});
+
+const StandardToolCall = memo(function StandardToolCall({
+  part,
+  verbose,
+  defaultExpanded = false,
+}: {
+  part: OpencodePart;
+  verbose: boolean;
   defaultExpanded?: boolean;
 }) {
   const rawTool = String((part as Record<string, unknown>).tool ?? "tool");
@@ -287,12 +320,30 @@ export const ToolCall = memo(function ToolCall({
   const [expanded, setExpanded] = useState(defaultExpanded);
   const toggle = () => setExpanded((v) => !v);
 
+  // Read / Edit / Write / MultiEdit / apply_patch / List: the path comes from
+  // the tool INPUT. It is a link only once the box confirms it exists in home
+  // (a just-created file links after the tool finishes and the path is re-asked).
+  const owner = useContext(ExplorerOwnerContext);
+  const argRaw = toolArgPath(rawTool, state);
+  const resolved = useResolvedPath(owner, argRaw);
+  const argPath =
+    owner && argRaw && resolved ? (
+      <FileLink
+        abs={resolved.abs}
+        text={displayPath(argRaw, owner.cwd)}
+        kind={resolved.kind}
+        owner={owner}
+        mono
+      />
+    ) : undefined;
+
   return (
     <div className="flex flex-col" style={{ gap: "var(--block-gap)" }}>
       <ToolCard
         tone={tone}
         name={toolName}
         arg={title}
+        argPath={argPath}
         meta={metaNode}
         copyText={copyText || undefined}
         expanded={expanded}

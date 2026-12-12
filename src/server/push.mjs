@@ -37,7 +37,7 @@ import { planPageUrl } from "../shared/planMode.mjs";
 import { publicBaseUrl } from "./gatewayRegister.mjs";
 import * as tmux from "./tmux.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
-import { loadJobs } from "./delegate.mjs";
+import { loadJobsShared as loadJobs } from "./delegate.mjs"; // read-only lookups: the shared snapshot
 import { createSeenIdFilter } from "./seenIds.mjs";
 import { isPlanExitQuestion } from "./questionsDecorator.mjs";
 
@@ -201,12 +201,6 @@ export function setDesktopPresence({ idleSeconds, lockedSeconds } = {}, now = Da
 
 export function getDesktopPresence() {
   return _desktop;
-}
-// Minimal read hook for the Adaptive CTO evidence layer (§5.4): the epoch-ms
-// of the last desktop heartbeat (0 before the first beat). Purely additive —
-// the CTO reads this, it never writes the shared store.
-export function getLastDesktopHeartbeat() {
-  return _desktop.lastSeen;
 }
 /** The epoch-ms instant at which this desktop is "away". Two conditions, ONE
  * answer (min): whichever trips first wins, so a machine that locks after 2 min
@@ -407,7 +401,7 @@ export function classifyPushEvent(evt, ctx) {
       // A MessageAbortedError is NOT a failure — it's what the lifecycle
       // adapter emits when V2 reports an interrupted turn
       // (`session.execution.interrupted`): the user's Stop, or an internal
-      // interrupt (seat retry, delegate pause, usage stop, CTO). Neither flavour
+      // interrupt (seat retry, delegate pause, usage stop). Neither flavour
       // should ever notify, and the name is the server's only signal, so the
       // push is dropped for ANY MessageAbortedError. The error name sits at
       // properties.error.name.
@@ -487,7 +481,7 @@ export function shouldSuppressNotification(payload, label, isBackgroundJob) {
  * = window name). Pure — takes the already-fetched projects list so it can be
  * unit-tested without a live tmux.
  *
- * @param {Array<{tmuxSession:string, windows:Array<{name:string, opencodeSessionId:string|null}>}>} projects
+ * @param {Array<{tmuxSession:string, windows:Array<{name:string, opencodeSessionId:string|null}>, tree?:object[]}>} projects
  * @param {string|null} sessionId
  * @returns {string|null} "workspace / session-name", or null if not found.
  */
@@ -504,16 +498,40 @@ export function buildSessionLabel(projects, sessionId) {
       }
     }
   }
+  // Only after checking ALL windows: a stamped window always wins over a tree fallback.
+  for (const proj of projects) {
+    for (const root of proj?.tree ?? []) {
+      const pending = [root];
+      while (pending.length) {
+        const node = pending.pop();
+        if (node?.sessionId === sessionId) {
+          const rootName = root.title || "Session";
+          const name = node === root ? rootName : `${rootName} › ${node.title || "Session"}`;
+          return proj.tmuxSession ? `${proj.tmuxSession} / ${name}` : name;
+        }
+        pending.push(...(node?.children ?? []));
+      }
+    }
+  }
   return null;
 }
 
-// Resolve a sessionID → "workspace / session-name" by querying live tmux.
+let _sessionProjectsReader = null;
+
+/** The status owner's annotated projects (including virtual rows); no second tree builder in push. */
+export function setSessionProjectsReader(reader) {
+  _sessionProjectsReader = typeof reader === "function" ? reader : null;
+}
+
+// Resolve a sessionID → "workspace / session-name" by querying live tmux, then the session tree.
 // Best-effort: any failure returns null so the push falls back to generic copy.
 async function resolveSessionLabel(sessionId) {
   if (!sessionId) return null;
   try {
     const projects = await tmux.listProjects();
-    return buildSessionLabel(projects, sessionId);
+    const windowLabel = buildSessionLabel(projects, sessionId);
+    if (windowLabel) return windowLabel;
+    return buildSessionLabel(await _sessionProjectsReader?.(), sessionId);
   } catch {
     return null;
   }
@@ -652,14 +670,20 @@ async function dispatchNotification(payload, now = Date.now()) {
  * native app deep-links a tap to that session, so a caller must never pass a
  * synthetic id just to influence the notification-shade tag (BET-1465 review:
  * doing so opened a tap onto a session that doesn't exist). A caller with no
- * real session to attribute the notify to (e.g. a background CTO suggestion)
+ * real session to attribute the notify to (e.g. a background suggestion)
  * should instead pass an explicit `tag` — this OVERRIDES the tag only; the
  * default `notify-${sessionID ?? "global"}` formula below is unchanged for
  * every existing caller that doesn't pass one.
  *
- * @param {{message:string, title?:string, urgent?:boolean, sessionID?:string, tag?:string}} args
+ * `routineRunId` (routines, spec §5.4) rides along into the desktop payload so a
+ * click opens the Routines pane at that run. A routine notification passes NO
+ * sessionID — its run session has no window, so a session deep link would be dead.
+ *
+ * @param {{message:string, title?:string, urgent?:boolean, sessionID?:string, tag?:string, routineRunId?:string}} args
  */
-export async function fireNotify({ message, title, urgent, sessionID, tag } = {}) {
+let requestAttachmentReader = null;
+export function setRequestAttachmentReader(reader) { requestAttachmentReader = reader; }
+export async function fireNotify({ message, title, urgent, sessionID, tag, routineRunId } = {}) {
   const sid = typeof sessionID === "string" ? sessionID : null;
   const label = await resolveSessionLabel(sid);
   const payload = {
@@ -669,6 +693,7 @@ export async function fireNotify({ message, title, urgent, sessionID, tag } = {}
     body: typeof message === "string" ? message : "",
     sessionId: sid,
     tag: typeof tag === "string" && tag ? tag : `notify-${sid ?? "global"}`,
+    ...(typeof routineRunId === "string" && routineRunId ? { routineRunId } : {}),
   };
   await dispatchNotification(payload);
   return { ok: true };
@@ -932,6 +957,9 @@ export async function firePush(evt) {
     if (type === "session.error" && sid) _pending.delete(sid);
 
     if (!payload) return;
+    if (payload.kind === "done" && requestAttachmentReader) {
+      if (await requestAttachmentReader(sid)) return;
+    }
 
     // Suppress an unresolvable notification: no tmux window stamps this
     // sessionID (label is null), so it's a SUBAGENT child session (it inherited
@@ -970,6 +998,7 @@ export function _resetPushState() {
   _pending.clear();
   cancelAllDeferredMobile();
   _desktopSink = null;
+  _sessionProjectsReader = null;
   _focus = { sessionId: null, visible: false };
   _desktop = { lastSeen: 0, idleSeconds: 0, lockedSeconds: null, awayAt: Infinity };
 }

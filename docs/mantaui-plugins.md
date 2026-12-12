@@ -195,7 +195,7 @@ descriptions, keep those warnings.
 
 ### Install
 
-`docs/opencode-tools/AGENTS.md` contains a `## MantaUI plugins` section
+`docs/opencode-tools/GUIDANCE.md` contains a `## MantaUI plugins` section
 (replacing the v2 `## MantaUI iOS build`) covering the six tools and when
 to reach for each; users author plugins by just asking. Copy the file:
 

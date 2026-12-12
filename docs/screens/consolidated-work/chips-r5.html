@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Topic chips · round 5 · scrolling row, stable hover, smooth widening</title>
+<!--
+  Clickable prototype for docs/screens/consolidated-work/chips-r5.md.
+  Real size: the chips sit in the composer column (720 px wide, 20 px side padding → 680 px row), as in mockup-r4.html.
+  Everything outside the "Project chat" frame (the bar at the top, the purple notes) is prototype chrome, not product UI.
+  Mock behaviour: the transcript, the send box and the topic data are canned. The chip row is the real proposal.
+  Motion is written for Chromium 126 (the Electron renderer): width transitions between measured pixel lengths, no
+  interpolate-size, no anchor positioning, no scroll-snap, no scrollIntoView({container}).
+-->
+<style>
+:root{
+  --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:20px;--sp-6:24px;
+  --r-xs:4px;--r-sm:6px;--r-md:8px;--r-lg:12px;--r-full:999px;
+  --font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --ease-out:cubic-bezier(0.22,1,0.36,1);
+  --fade:24px;
+}
+html[data-theme="dark"]{
+  --canvas:#0B1020;--panel:#0F1526;--card:#151C33;--raised:#1C2440;
+  --border-subtle:#222C49;--border:#33406B;--border-strong:#5E6C9B;
+  --tx1:#E3E8F2;--tx2:#BDC7DB;--tx3:#939FB8;--tx4:#6B7690;
+  --accent:#5A88FF;--accent-tx:#7BA0FF;--accent-solid:#5A88FF;--on-accent:#0B1020;
+  --danger:#FF6B7A;--danger-bg:#FF6B7A1f;--accent-bg:#5A88FF1f;
+  --fill-hover:rgba(255,255,255,.07);--fill-active:rgba(255,255,255,.10);
+  --shadow-sm:0 1px 2px rgb(0 0 0 / .4);
+  --anno:#C4B5FD;--anno-bg:#C4B5FD1f;
+  color-scheme:dark;
+}
+html[data-theme="light"]{
+  --canvas:#FAF9F7;--panel:#F2F0EC;--card:#FFFFFF;--raised:#EAE7E1;
+  --border-subtle:#E8E4DD;--border:#DAD5CC;--border-strong:#857C6E;
+  --tx1:#33302B;--tx2:#48433C;--tx3:#665F55;--tx4:#8A8275;
+  --accent:#2E6BFF;--accent-tx:#1F55D6;--accent-solid:#1F55D6;--on-accent:#FFFFFF;
+  --danger:#BE2F3C;--danger-bg:#BE2F3C14;--accent-bg:#2E6BFF14;
+  --fill-hover:rgba(26,24,21,.06);--fill-active:rgba(26,24,21,.09);
+  --shadow-sm:0 1px 2px rgb(26 24 21 / .06);
+  --anno:#6D28D9;--anno-bg:#6D28D914;
+  color-scheme:light;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-sans);background:var(--panel);color:var(--tx1);font-size:14px}
+button{font:inherit;color:inherit}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* ---------- prototype chrome (not product UI) ---------- */
+.proto{display:flex;flex-wrap:wrap;gap:var(--sp-3) var(--sp-5);align-items:center;padding:10px var(--sp-5);border-bottom:1px dashed var(--anno);background:var(--anno-bg);font-size:12.5px;color:var(--tx2)}
+.proto b{color:var(--anno);font-weight:600}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:var(--r-sm);overflow:hidden;background:var(--card)}
+.seg button{border:0;background:none;padding:3px 10px;min-height:26px;cursor:pointer;font-size:12.5px;color:var(--tx2)}
+.seg button[aria-pressed="true"]{background:var(--accent-solid);color:var(--on-accent)}
+.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.lbl{color:var(--tx3)}
+
+/* ---------- the app frame ---------- */
+.stage{display:flex;justify-content:center;padding:var(--sp-5)}
+.app{width:min(1000px,100%);height:560px;background:var(--canvas);border:1px solid var(--border-subtle);border-radius:var(--r-lg);display:flex;flex-direction:column;overflow:hidden}
+.shead{display:flex;align-items:center;gap:var(--sp-2);height:40px;padding:0 var(--sp-4);border-bottom:1px solid var(--border-subtle);font-size:13px;font-weight:600}
+.scroll{flex:1;overflow-y:auto;min-height:0}
+.msgs{max-width:720px;margin:0 auto;padding:var(--sp-4) var(--sp-5);display:flex;flex-direction:column;gap:var(--sp-3)}
+.umsg{align-self:flex-end;max-width:80%;background:var(--raised);border-radius:var(--r-lg);padding:8px 12px;line-height:1.45}
+.amsg{line-height:1.5;color:var(--tx1)}
+.tag{font-size:11.5px;color:var(--tx4);margin-bottom:2px}
+.focusline{display:flex;align-items:center;gap:var(--sp-2);font-size:12.5px;color:var(--tx3);padding-bottom:var(--sp-2);border-bottom:1px solid var(--border-subtle)}
+.focusline b{color:var(--tx1);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.linkbtn{border:0;background:none;padding:0;font-size:12.5px;font-weight:500;color:var(--accent-tx);min-height:24px;cursor:pointer}
+.linkbtn:hover{text-decoration:underline}
+.linkbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-xs)}
+.composer{flex:none;padding:0 0 var(--sp-3)}
+.comp-in{max-width:720px;margin:0 auto;padding:0 var(--sp-5);transition:max-width .2s}
+.app[data-width="narrow"] .comp-in,.app[data-width="narrow"] .msgs{max-width:480px}
+.cbox{display:flex;align-items:flex-end;gap:var(--sp-2);border:1px solid var(--border);background:var(--card);border-radius:var(--r-lg);padding:8px 8px 8px 12px}
+.cbox textarea{flex:1;border:0;background:none;resize:none;font:inherit;color:var(--tx1);outline:none;min-height:24px;line-height:24px}
+.send{width:28px;height:28px;border-radius:var(--r-full);border:0;background:var(--accent-solid);color:var(--on-accent);display:grid;place-items:center;cursor:pointer}
+.send:disabled{opacity:.4;cursor:default}
+.send:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.anno{margin-top:6px;font-size:12px;color:var(--anno);min-height:18px}
+.anno:before{content:"Prototype note · ";font-weight:600}
+
+/* status dot: the sidebar's SessionDot */
+.st{width:7px;height:7px;border-radius:50%;flex:none;background:var(--tx4)}
+.st.run{background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg);animation:pulse 1.6s ease-in-out infinite}
+.st.att{background:var(--danger);box-shadow:0 0 0 3px var(--danger-bg);animation:pulse 1.2s ease-in-out infinite}
+.st.open{opacity:.7}
+@keyframes pulse{50%{opacity:.45}}
+
+/* ================= PROPOSED (round 5) ================= */
+.chiprow{display:flex;align-items:center;gap:6px;margin-bottom:8px;min-height:28px}
+.pinned{display:flex;gap:6px;flex:none;padding:4px 0 4px 3px;margin:-4px 0}
+.scroller{
+  position:relative;display:flex;gap:6px;flex:1 1 auto;min-width:0;
+  overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain;
+  /* room for the focus ring inside the clip; the end padding lets the last chip scroll clear of the fade */
+  padding:4px var(--fade) 4px 3px;margin:-4px 0;
+  scroll-padding-inline:var(--fade);
+  --fade-dir:right;
+  mask:
+    linear-gradient(black,black) no-clip subtract,
+    linear-gradient(to var(--fade-dir),black,transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+    linear-gradient(to var(--fade-dir),transparent,black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+  animation:reveal-fade-start linear both,hide-fade-end linear both;
+  animation-timeline:scroll(self inline);
+  animation-range:0 var(--fade),calc(100% - var(--fade)) 100%;
+}
+.scroller::-webkit-scrollbar{display:none}
+@property --fade-start{syntax:"<length>";inherits:false;initial-value:0px}
+@property --fade-end{syntax:"<length>";inherits:false;initial-value:0px}
+@keyframes reveal-fade-start{to{--fade-start:var(--fade)}}
+@keyframes hide-fade-end{from{--fade-end:var(--fade)}}
+
+.chip{
+  display:inline-flex;align-items:center;gap:7px;flex:none;height:28px;overflow:hidden;
+  padding:0 11px 0 10px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);
+  font-size:12.5px;font-weight:500;color:var(--tx2);box-shadow:var(--shadow-sm);cursor:pointer;white-space:nowrap;
+}
+.chip > .l{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}
+.chip:hover{border-color:var(--border-strong);color:var(--tx1)}
+.chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.chip[data-status="waiting"]{border-color:color-mix(in srgb,var(--danger) 45%,transparent);background:var(--danger-bg);color:var(--tx1)}
+.chip[data-status="waiting"] > .q{font-weight:700;color:var(--danger);margin-right:-3px}
+.chip[aria-pressed="true"]{background:var(--accent-solid);border-color:transparent;color:var(--on-accent);padding-right:4px}
+.chip[aria-pressed="true"] > .pre{opacity:.8;font-weight:400;flex:none}
+.chip[aria-pressed="true"] .st{background:var(--on-accent);box-shadow:none;animation:none;opacity:1}
+.chip > .x{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;flex:none}
+.chip:hover > .x{background:rgb(255 255 255 / .18)}
+/* motion: width between two measured lengths (works on Chromium 126) */
+html:not([data-motion="reduced"]) .chip{transition:width 200ms var(--ease-out),border-color .12s,color .12s}
+html:not([data-motion="reduced"]) .chip[data-wide="0"]{transition-duration:160ms,.12s,.12s}
+.measuring .chip{transition:none !important}
+.chip.enter{animation:chipin 220ms var(--ease-out)}
+@keyframes chipin{from{opacity:0;transform:translateY(4px)}}
+html[data-motion="reduced"] .chip.enter{animation:none}
+html[data-motion="reduced"] .st{animation:none}
+
+/* reduced motion: chips never change width; the whole title shows in a hint above the chip */
+.hint{position:fixed;margin:0;inset:auto;padding:5px 9px;border-radius:var(--r-sm);background:var(--tx1);color:var(--canvas);font-size:12px;font-weight:500;
+  max-width:420px;white-space:normal;line-height:1.35;border:0;box-shadow:0 4px 14px rgb(0 0 0 / .2);pointer-events:none}
+
+/* ================= TODAY (as shipped in 3b, on Chromium 126: no easing) ================= */
+.today .trow{display:flex;align-items:center;gap:6px;margin-bottom:8px;min-height:28px;flex-wrap:nowrap;overflow:clip;overflow-clip-margin:4px}
+.today .tchip{display:inline-flex;align-items:center;gap:7px;height:28px;max-width:260px;min-width:96px;padding:0 11px 0 10px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);font-size:12.5px;font-weight:500;color:var(--tx2);flex:0 1 auto;box-shadow:var(--shadow-sm);cursor:pointer}
+.today .tchip > .l{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.today .tchip:hover{border-color:var(--border-strong);color:var(--tx1)}
+.today .tchip:is(:hover,:focus-visible){max-width:max-content;flex-shrink:0;z-index:1}
+.today .tchip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.today .trow:has(.tchip:not(.ovf):is(:hover,:focus-visible)) .tchip:not(.ovf):not(:hover):not(:focus-visible){min-width:44px}
+.today .tchip[data-status="waiting"]{border-color:color-mix(in srgb,var(--danger) 45%,transparent);background:var(--danger-bg);color:var(--tx1);flex-shrink:0;max-width:220px}
+.today .tchip[data-status="waiting"] > .q{font-weight:700;color:var(--danger)}
+.today .tchip[aria-pressed="true"]{background:var(--accent-solid);border-color:transparent;color:var(--on-accent);max-width:300px;padding-right:4px;flex:0 0 auto}
+.today .tchip[aria-pressed="true"]:is(:hover,:focus-visible){max-width:max-content}
+.today .tchip[aria-pressed="true"] > .pre{opacity:.8;font-weight:400;white-space:nowrap}
+.today .tchip[aria-pressed="true"] .st{background:var(--on-accent);box-shadow:none;animation:none}
+.today .tchip > .x{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;flex:none}
+.today .tchip.ovf{color:var(--tx3);padding:0 10px;flex:none;min-width:0}
+
+/* notes under the frame */
+.notes{max-width:1000px;margin:0 auto var(--sp-6);padding:0 var(--sp-5);font-size:13px;line-height:1.55;color:var(--tx2);display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-5)}
+.notes h3{font-size:13px;margin:0 0 6px;color:var(--anno)}
+.notes ul{margin:0;padding-left:18px}
+.new{display:inline-block;font-size:10.5px;font-weight:700;color:var(--anno);border:1px solid var(--anno);border-radius:var(--r-full);padding:0 6px;margin-right:4px;line-height:16px}
+kbd{font:inherit;font-size:11.5px;border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--card)}
+</style>
+</head>
+<body>
+<div class="proto" role="region" aria-label="Prototype controls (not product UI)">
+  <b>Prototype</b>
+  <span class="lbl">Version</span><span class="seg" data-ctl="version"><button type="button" data-v="proposed" aria-pressed="true">Round 5</button><button type="button" data-v="today" aria-pressed="false">Today (3b)</button></span>
+  <span class="lbl">Project</span><span class="seg" data-ctl="project"><button type="button" data-v="tenanture" aria-pressed="true">Tenanture</button><button type="button" data-v="envie" aria-pressed="false">Envie</button><button type="button" data-v="few" aria-pressed="false">Two topics</button></span>
+  <span class="lbl">Width</span><span class="seg" data-ctl="width"><button type="button" data-v="full" aria-pressed="true">Wide window</button><button type="button" data-v="narrow" aria-pressed="false">Narrow</button></span>
+  <span class="lbl">Theme</span><span class="seg" data-ctl="theme"><button type="button" data-v="light" aria-pressed="true">Light</button><button type="button" data-v="dark" aria-pressed="false">Dark</button></span>
+  <span class="lbl">Motion</span><span class="seg" data-ctl="motion"><button type="button" data-v="full" aria-pressed="true">Normal</button><button type="button" data-v="reduced" aria-pressed="false">Reduced</button></span>
+</div>
+
+<div class="stage">
+  <div class="app" id="app" data-width="full">
+    <header class="shead"><span id="crumb">Tenanture</span></header>
+    <div class="scroll" id="scroll"><div class="msgs" id="msgs"></div></div>
+    <div class="composer"><div class="comp-in" id="compIn">
+      <div id="chipsHost"></div>
+      <div class="cbox"><label for="ta" class="vh">Message Manta</label><textarea id="ta" rows="1" placeholder="Message Manta"></textarea><button type="button" class="send" id="send" aria-label="Send" disabled title="Type a message first"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div>
+      <div class="anno" id="anno" aria-live="polite"></div>
+    </div></div>
+  </div>
+</div>
+<div id="hint" class="hint" popover="manual" aria-hidden="true"></div>
+<p class="vh" aria-live="polite" id="live"></p>
+
+<div class="notes">
+  <div>
+    <h3>Try this</h3>
+    <ul>
+      <li>Hover <b>Rent reconciliation</b>-length titles that end in “…”: the chip widens to its right and everything to its left stays put. Move right to the next chip: it is exactly where you see it, and widens in turn. Leave the row and they all ease back.</li>
+      <li>Hover the chip cut off under the right-hand fade: it widens <b>to the left</b> and ends at the fade, so the whole title is readable without the chip leaving your pointer.</li>
+      <li>Scroll the row with the mouse wheel, a trackpad swipe or <kbd>Shift</kbd>+wheel. The chat behind it doesn’t move.</li>
+      <li><kbd>Tab</kbd> into the row, then <kbd>←</kbd> <kbd>→</kbd>, <kbd>Home</kbd>, <kbd>End</kbd>; <kbd>Enter</kbd> selects, <kbd>Esc</kbd> goes back to the whole chat.</li>
+      <li>Switch <b>Today (3b)</b> to feel the old jump, and <b>Reduced</b> motion for the version that never moves.</li>
+    </ul>
+  </div>
+  <div>
+    <h3>What’s new here</h3>
+    <ul>
+      <li><span class="new">New · asked</span>The row scrolls sideways; “+N” is gone. Edge fades show there’s more.</li>
+      <li><span class="new">New · asked</span>Widening eases (200 ms) on today’s Electron.</li>
+      <li><span class="new">New · asked</span><kbd>←</kbd> <kbd>→</kbd> between chips (one stop in the <kbd>Tab</kbd> order).</li>
+      <li><span class="new">New · my proposal</span>A widened chip stays wide until the pointer leaves the row, so nothing to the left of your pointer ever changes size.</li>
+      <li><span class="new">New · my proposal</span>Waiting-on-you chips (up to two) stay pinned at the start and never scroll away.</li>
+      <li><span class="new">New · my proposal</span>Reduced motion: no widening; the whole title shows in a small label above the chip.</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+(() => {
+"use strict";
+// ---------- data (mock) ----------
+const SETS = {
+  tenanture: { name: "Tenanture", topics: [
+    { id: "t1", title: "Approve the March owner statements for Maple Court?", status: "waiting" },
+    { id: "t2", title: "Rent reconciliation", status: "inProgress" },
+    { id: "t3", title: "Duplicate ACH payments coming in from Stripe webhooks", status: "inProgress" },
+    { id: "t4", title: "TurboTenant sign-in keeps expiring overnight", status: "inProgress" },
+    { id: "t5", title: "Late-fee rule for partial payments", status: "open" },
+    { id: "t6", title: "Tenant portal: show the balance broken down by charge", status: "open" },
+    { id: "t7", title: "Move lease renewal reminders to 60 days", status: "open" },
+    { id: "t8", title: "Draft the April owner newsletter", status: "open" },
+  ]},
+  envie: { name: "Envie", topics: [
+    { id: "e1", title: "Pick one of the three menu-reader mockups?", status: "waiting" },
+    { id: "e2", title: "Which iOS release should the Mapbox switch go into?", status: "waiting" },
+    { id: "e3", title: "Addresses cut off on quote PDFs", status: "inProgress" },
+    { id: "e4", title: "Read menus from photos with the new model", status: "inProgress" },
+    { id: "e5", title: "App Store description for 2.4", status: "open" },
+    { id: "e6", title: "Brainstorm: how restaurants could pay for Envie", status: "open" },
+    { id: "e7", title: "Restaurant onboarding emails", status: "open" },
+  ]},
+  few: { name: "Tenanture", topics: [
+    { id: "f1", title: "Rent reconciliation", status: "inProgress" },
+    { id: "f2", title: "Late-fee rule for partial payments", status: "open" },
+  ]},
+};
+const ORDER = { waiting: 0, inProgress: 1, open: 2, done: 3 };
+const STATUS_WORDS = { waiting: "Waiting on you", inProgress: "In progress", open: "Open" };
+const DOT = { waiting: "att", inProgress: "run", open: "open" };
+const CAP = { normal: 260, waiting: 220, selected: 300 }; // rest-width caps (today's values)
+const PINNED_MAX = 2;
+const ENTER_DELAY = 120, LEAVE_DELAY = 250, HINT_DELAY = 300;
+const FADE = 24;
+
+const wideIds = new Set(); // chips the pointer widened; kept across re-renders so a click never makes the row jump
+const state = { version: "proposed", project: "tenanture", width: "full", theme: "light", motion: matchMedia("(prefers-reduced-motion: reduce)").matches ? "reduced" : "full", selected: null, kbdActive: null };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const reduced = () => state.motion === "reduced";
+const note = (t) => { $("anno").textContent = t; };
+
+// ---------- prototype controls ----------
+document.querySelectorAll(".seg").forEach((seg) => seg.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  seg.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+  const k = seg.dataset.ctl, v = b.dataset.v;
+  state[k] = v;
+  if (k === "project") { state.selected = null; }
+  if (k === "theme") document.documentElement.dataset.theme = v;
+  if (k === "motion") { document.documentElement.dataset.motion = v; hideHint(); }
+  if (k === "width") $("app").dataset.width = v;
+  renderAll(k === "width" ? 220 : 0);
+}));
+document.documentElement.dataset.theme = state.theme;
+document.documentElement.dataset.motion = state.motion;
+document.querySelectorAll('[data-ctl="motion"] button').forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === state.motion)));
+
+// ---------- transcript (mock) ----------
+const transcript = [];
+function seedTranscript() {
+  transcript.length = 0;
+  for (const t of SETS[state.project].topics) {
+    transcript.push({ k: "u", topic: t.id, text: "Where are we on “" + t.title.replace(/\?$/, "") + "”?" });
+    transcript.push({ k: "a", topic: t.id, text: t.status === "waiting" ? "One thing needs your call before I go on. (mock answer)" : "Still going; I’ll post the outcome here when it’s done. (mock answer)" });
+  }
+}
+function renderTranscript() {
+  const topics = SETS[state.project].topics;
+  const sel = topics.find((t) => t.id === state.selected);
+  let h = "";
+  if (sel) h += '<div class="focusline"><span>Showing</span><b>' + esc(sel.title) + '</b><span>·</span><button type="button" class="linkbtn" data-act="whole">Show the whole chat</button></div>';
+  for (const m of transcript) {
+    if (sel && m.topic !== sel.id) continue;
+    const t = topics.find((x) => x.id === m.topic);
+    h += m.k === "u" ? '<div class="umsg">' + esc(m.text) + "</div>" : '<div class="amsg">' + (sel || !t ? "" : '<div class="tag">' + esc(t.title) + "</div>") + esc(m.text) + "</div>";
+  }
+  $("msgs").innerHTML = h;
+  $("scroll").scrollTop = $("scroll").scrollHeight;
+}
+$("msgs").addEventListener("click", (e) => { if (e.target.closest('[data-act="whole"]')) select(null, "the focus line"); });
+$("ta").addEventListener("input", () => { const on = $("ta").value.trim().length > 0; $("send").disabled = !on; $("send").title = on ? "Send" : "Type a message first"; });
+$("send").addEventListener("click", () => {
+  const text = $("ta").value.trim(); if (!text) return;
+  transcript.push({ k: "u", topic: state.selected, text });
+  transcript.push({ k: "a", topic: state.selected, text: "(mock) Manta answers here" + (state.selected ? ", in the selected topic." : ".") });
+  $("ta").value = ""; $("send").disabled = true; $("send").title = "Type a message first";
+  renderTranscript();
+});
+$("ta").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("send").click(); } });
+
+// ---------- selection ----------
+function select(id, via) {
+  const focusedId = document.activeElement && document.activeElement.closest && document.activeElement.closest("#chipsHost [data-id]") ? document.activeElement.dataset.id : null;
+  state.selected = id;
+  const t = SETS[state.project].topics.find((x) => x.id === id);
+  $("live").textContent = t ? "Showing " + t.title + ". Your next message goes there." : "Showing the whole chat.";
+  note(t ? "Selected “" + t.title + "” — the row keeps it in view." : "Back to the whole chat (" + via + ").");
+  renderAll();
+  if (focusedId) { const f = document.querySelector('#chipsHost [data-id="' + focusedId + '"]'); f && f.focus({ preventScroll: true }); }
+  const chip = id && document.querySelector('.chip[data-id="' + id + '"]');
+  if (chip) { ensureInView(chip, true); }
+}
+
+function sortedTopics() {
+  return [...SETS[state.project].topics].sort((a, b) => ORDER[a.status] - ORDER[b.status]);
+}
+
+// ================= PROPOSED =================
+let leaveTimer = 0, enterTimer = 0, hintTimer = 0, scroller = null;
+// Where the row was scrolled when the pointer came in. Widening to the left scrolls the row; leaving puts it back,
+// unless you scrolled it yourself in between (then your position wins).
+let hoverStartScroll = null, userScrolled = false;
+
+function chipHTML(t, cls) {
+  const sel = t.id === state.selected;
+  return '<button type="button" class="' + cls + '" data-id="' + t.id + '" data-status="' + t.status + '" aria-pressed="' + sel + '" aria-description="' + STATUS_WORDS[t.status] + '" tabindex="-1">' +
+    '<span class="st ' + DOT[t.status] + '" aria-hidden="true"></span>' +
+    (t.status === "waiting" && !sel ? '<span class="q" aria-hidden="true">?</span>' : "") +
+    (sel ? '<span class="pre" aria-hidden="true">Replying in</span>' : "") +
+    '<span class="l">' + esc(t.title) + "</span>" +
+    (sel ? '<span class="x" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>' : "") +
+    "</button>";
+}
+
+function renderProposed(prevScroll, firstRender) {
+  const all = sortedTopics();
+  const waiting = all.filter((t) => t.status === "waiting");
+  const pinned = waiting.slice(0, PINNED_MAX);
+  const rest = all.filter((t) => !pinned.includes(t));
+  const host = $("chipsHost");
+  host.className = "";
+  host.innerHTML = '<div class="chiprow" role="toolbar" aria-label="Topics">' +
+    (pinned.length ? '<div class="pinned">' + pinned.map((t) => chipHTML(t, "chip")).join("") + "</div>" : "") +
+    '<div class="scroller" id="scroller" tabindex="-1">' + rest.map((t) => chipHTML(t, "chip")).join("") + "</div></div>";
+  scroller = $("scroller");
+  measureAll();
+  scroller.scrollLeft = prevScroll || 0;
+  // roving tab stop: the selected chip, else the first one
+  const chips = chipList();
+  const stop = chips.find((c) => c.dataset.id === state.selected) || chips[0];
+  if (stop) stop.tabIndex = 0;
+  if (firstRender && !reduced()) chips.forEach((c, i) => { c.classList.add("enter"); c.style.animationDelay = i * 25 + "ms"; });
+  wireProposed(host.firstElementChild);
+}
+
+const chipList = () => [...document.querySelectorAll("#chipsHost .chip")];
+
+function capOf(c) {
+  if (c.getAttribute("aria-pressed") === "true") return CAP.selected;
+  return c.dataset.status === "waiting" ? CAP.waiting : CAP.normal;
+}
+// Measure each chip's whole-title width once per render (and on resize / font load), then pin it to its rest width.
+// Limits: the pinned (waiting) chips take at most half the row at rest; a chip in the scrolling part, rest or widened,
+// is never wider than what fits between the two fades, so a selected chip's × is always reachable.
+function measureAll() {
+  const row = document.querySelector("#chipsHost .chiprow"); if (!row) return;
+  row.classList.add("measuring");
+  const chips = chipList();
+  chips.forEach((c) => { c.style.width = "max-content"; });
+  const full = chips.map((c) => Math.ceil(c.getBoundingClientRect().width));
+  const rowW = row.clientWidth;
+  const pinned = chips.filter((c) => !scroller.contains(c));
+  const pinnedCap = pinned.length ? Math.max(96, Math.floor((rowW * 0.5 - 6 * (pinned.length - 1)) / pinned.length)) : 0;
+  const apply = (c, rest, wideW) => {
+    c.dataset.rest = rest; c.dataset.wideW = wideW; c.dataset.trunc = wideW > rest + 0.5 ? "1" : "0";
+    const keep = wideIds.has(c.dataset.id) && c.dataset.trunc === "1" && !reduced();
+    c.dataset.wide = keep ? "1" : "0"; c.style.width = (keep ? wideW : rest) + "px";
+  };
+  chips.forEach((c, i) => { if (!scroller.contains(c)) apply(c, Math.min(full[i], capOf(c), pinnedCap), Math.min(full[i], Math.floor(rowW * 0.75))); });
+  // the scrolling part's room is known once the pinned chips have their width
+  chips.forEach((c) => { if (scroller.contains(c)) c.style.width = "96px"; });
+  const inView = scroller.clientWidth - 3 - 2 * FADE;
+  chips.forEach((c, i) => { if (scroller.contains(c)) apply(c, Math.min(full[i], capOf(c), inView), Math.min(full[i], inView)); });
+  void row.offsetWidth;
+  row.classList.remove("measuring");
+}
+
+function setWide(c, wide) {
+  if (c.dataset.trunc !== "1" || reduced()) return false;
+  if ((c.dataset.wide === "1") === wide) return false;
+  c.dataset.wide = wide ? "1" : "0";
+  if (wide) wideIds.add(c.dataset.id); else wideIds.delete(c.dataset.id);
+  c.style.width = (wide ? c.dataset.wideW : c.dataset.rest) + "px";
+  return true;
+}
+
+// Pointer widening. Rule: a chip widens toward the side with room; nothing between the row start and the pointer changes size.
+function widenUnderPointer(c, pointerX) {
+  const inScroller = scroller && scroller.contains(c);
+  const before = c.getBoundingClientRect();
+  if (!setWide(c, true)) return;
+  const delta = +c.dataset.wideW - +c.dataset.rest;
+  if (!inScroller) { note("Widened to the right. The pinned chip pushes the scrolling part along; nothing under your pointer moved."); return; }
+  const sc = scroller.getBoundingClientRect();
+  const visibleRight = sc.right - FADE;
+  if (before.left + +c.dataset.wideW <= visibleRight + 0.5) { note("Widened to the right. Chips to its left didn’t move; the chips to its right moved along, so the next one is right at its edge."); return; }
+  // Not enough room on the right: grow to the left, ending at the visible edge. The row scrolls by exactly what keeps the
+  // chip's right edge on its path, frame by frame, so the chip never leaves the pointer.
+  // …but never left of the pointer: a chip you are on stays under you even when you reached it inside the fade
+  const startRight = Math.min(before.right, Math.max(visibleRight, pointerX + 16));
+  const t0 = performance.now();
+  const rest = +c.dataset.rest, full = +c.dataset.wideW;
+  const fromRight = before.right;
+  (function frame(now) {
+    const r = c.getBoundingClientRect();
+    const p = Math.min(1, Math.max(0, (r.width - rest) / (full - rest || 1)));
+    const want = fromRight + (startRight - fromRight) * p;
+    scroller.scrollLeft += r.right - want;
+    if (now - t0 < 320) requestAnimationFrame(frame);
+  })(t0);
+  note("No room on the right, so it widened to the left and ends at the fade (" + Math.round(delta) + " px). The chip stayed under your pointer.");
+}
+
+function collapseAll(except) {
+  let any = false;
+  chipList().forEach((c) => { if (c !== except && setWide(c, false)) any = true; });
+  return any;
+}
+
+// Scroll the row (only the row: Chromium 126 has no scrollIntoView({container})) so the chip sits clear of both fades.
+// `width` is the chip's width once its widening ends, so the scroll can start together with the widening.
+function ensureInView(c, smooth, width) {
+  if (!scroller || !scroller.contains(c)) return;
+  const sc = scroller.getBoundingClientRect(), r = c.getBoundingClientRect();
+  const right = r.left + (width ?? r.width);
+  let dx = 0;
+  if (r.left < sc.left + FADE) dx = r.left - sc.left - FADE;
+  else if (right > sc.right - FADE) dx = Math.min(right - sc.right + FADE, r.left - sc.left - FADE);
+  if (Math.abs(dx) < 1) return;
+  scroller.scrollTo({ left: scroller.scrollLeft + dx, behavior: smooth && !reduced() ? "smooth" : "auto" });
+}
+
+// reduced motion: the whole title in a hint above the chip (no layout change at all)
+function showHint(c) {
+  if (c.dataset.trunc !== "1") { hideHint(); return; }
+  const h = $("hint");
+  h.textContent = c.querySelector(".l").textContent;
+  if (!h.matches(":popover-open")) h.showPopover();
+  const r = c.getBoundingClientRect(), hr = h.getBoundingClientRect();
+  const left = Math.max(8, Math.min(r.left, innerWidth - hr.width - 8));
+  h.style.left = left + "px"; h.style.top = (r.top - hr.height - 6) + "px";
+}
+function hideHint() { clearTimeout(hintTimer); const h = $("hint"); if (h.matches(":popover-open")) h.hidePopover(); }
+
+function wireProposed(row) {
+  // pointer
+  row.addEventListener("pointerenter", () => { if (scroller && hoverStartScroll == null) { hoverStartScroll = scroller.scrollLeft; userScrolled = false; } });
+  row.addEventListener("pointerover", (e) => {
+    const c = e.target.closest(".chip"); if (!c || e.pointerType === "touch") return;
+    clearTimeout(leaveTimer); clearTimeout(enterTimer);
+    if (reduced()) {
+      clearTimeout(hintTimer);
+      const warm = $("hint").matches(":popover-open");
+      hintTimer = setTimeout(() => showHint(c), warm ? 0 : HINT_DELAY);
+      return;
+    }
+    const x = e.clientX;
+    enterTimer = setTimeout(() => widenUnderPointer(c, x), ENTER_DELAY);
+  });
+  row.addEventListener("pointerleave", () => {
+    clearTimeout(enterTimer);
+    if (reduced()) { hideHint(); return; }
+    leaveTimer = setTimeout(() => {
+      const kept = state.kbdActive && document.activeElement === state.kbdActive ? state.kbdActive : null;
+      const any = collapseAll(kept);
+      if (scroller && hoverStartScroll != null && !userScrolled && Math.abs(scroller.scrollLeft - hoverStartScroll) > 1)
+        scroller.scrollTo({ left: hoverStartScroll, behavior: reduced() ? "auto" : "smooth" });
+      hoverStartScroll = null;
+      if (any) note("Pointer left the row: every widened chip eased back together, and the row went back to where it was.");
+    }, LEAVE_DELAY);
+  });
+  // wheel: vertical wheel scrolls the row sideways; the chat behind never scrolls while the pointer is on an overflowing row
+  row.addEventListener("wheel", (e) => {
+    if (!scroller || scroller.scrollWidth <= scroller.clientWidth + 1) return;
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientWidth : 1;
+    const d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * unit;
+    scroller.scrollLeft += d;
+    userScrolled = true;
+    hideHint();
+  }, { passive: false });
+  // click = toggle selection (as today)
+  row.addEventListener("click", (e) => {
+    const c = e.target.closest(".chip"); if (!c) return;
+    const id = c.dataset.id;
+    select(state.selected === id ? null : id, "the chip");
+  });
+  // keyboard: one tab stop, arrows between chips (focusgroup fallback for Chromium 126)
+  row.addEventListener("focusin", (e) => {
+    const c = e.target.closest(".chip"); if (!c) return;
+    chipList().forEach((x) => (x.tabIndex = x === c ? 0 : -1));
+    if (!c.matches(":focus-visible")) return;
+    state.kbdActive = c;
+    if (reduced()) { showHint(c); ensureInView(c, false); return; }
+    collapseAll(c);
+    setWide(c, true);
+    ensureInView(c, true, +c.dataset.wide === 1 ? +c.dataset.wideW : undefined);
+  });
+  row.addEventListener("focusout", (e) => {
+    if (row.contains(e.relatedTarget)) return;
+    state.kbdActive = null; hideHint();
+    if (!row.matches(":hover")) collapseAll(null);
+  });
+  row.addEventListener("keydown", (e) => {
+    const chips = chipList(); const i = chips.indexOf(document.activeElement); if (i < 0) return;
+    let j = null;
+    if (e.key === "ArrowRight") j = (i + 1) % chips.length;
+    else if (e.key === "ArrowLeft") j = (i - 1 + chips.length) % chips.length;
+    else if (e.key === "Home") j = 0;
+    else if (e.key === "End") j = chips.length - 1;
+    else if (e.key === "Escape" && state.selected) { e.preventDefault(); select(null, "Esc"); const s = chipList()[0]; s && s.focus(); return; }
+    if (j == null) return;
+    e.preventDefault();
+    chips[j].focus();
+    note("Moved with the keyboard: only the focused chip is wide, and the row scrolls to keep it in view.");
+  });
+}
+
+// ================= TODAY =================
+function renderToday() {
+  const all = sortedTopics();
+  let chips = all.slice(0, 4);
+  if (state.selected && !chips.some((t) => t.id === state.selected)) chips = [...chips.slice(0, 3), all.find((t) => t.id === state.selected)];
+  const over = all.length - chips.length;
+  const host = $("chipsHost"); host.className = "today";
+  host.innerHTML = '<div class="trow" role="group" aria-label="Topics">' + chips.map((t) => chipHTML(t, "tchip").replace('tabindex="-1"', "")).join("") +
+    (over > 0 ? '<button type="button" class="tchip ovf" aria-label="' + over + ' more topics — open All topics">+' + over + "</button>" : "") + "</div>";
+  host.firstElementChild.addEventListener("click", (e) => {
+    const c = e.target.closest(".tchip"); if (!c) return;
+    if (c.classList.contains("ovf")) { note("Today, “+N” opens the All topics panel (not drawn here). Round 5 removes it: the row scrolls instead."); return; }
+    select(state.selected === c.dataset.id ? null : c.dataset.id, "the chip");
+  });
+  host.firstElementChild.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.selected) { e.preventDefault(); select(null, "Esc"); } });
+  note("Today (3b on Chromium 126): hover a chip and move right. The others shrink, so the chip you aim for slides away; leaving snaps back with no easing.");
+}
+
+let lastProject = null;
+function renderAll() {
+  hideHint();
+  const prev = scroller ? scroller.scrollLeft : 0;
+  const first = lastProject !== state.project + state.version;
+  if (first) { seedTranscript(); wideIds.clear(); }
+  $("crumb").textContent = SETS[state.project].name;
+  if (state.version === "today") { scroller = null; renderToday(); }
+  else {
+    renderProposed(first ? 0 : prev, first);
+    if (first) note("Hover a truncated chip, then move to the next one. Scroll the row with the wheel.");
+    keepSelectedInView();
+  }
+  lastProject = state.project + state.version;
+  renderTranscript();
+}
+function keepSelectedInView() {
+  const c = state.selected && document.querySelector('#chipsHost .chip[data-id="' + state.selected + '"]');
+  if (c) ensureInView(c, false);
+}
+new ResizeObserver(() => { if (state.version === "proposed" && scroller) { measureAll(); keepSelectedInView(); } }).observe($("compIn"));
+document.fonts && document.fonts.ready.then(() => { if (state.version === "proposed") measureAll(); });
+renderAll();
+})();
+</script>
+</body>
+</html>

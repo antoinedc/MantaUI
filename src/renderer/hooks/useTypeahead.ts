@@ -26,10 +26,12 @@ import {
   detectTypeaheadTrigger,
   filterCommands,
   dedupeAgainstBuiltins,
-  MANTA_BUILTIN_COMMANDS,
+  offeredBuiltinCommands,
   MANTA_BUILTIN_NAMES,
 } from "../chatUtils";
 import { useAgentCatalog, refreshAgentCatalog } from "../agentCatalog";
+import { usePackageAgents, refreshPackageAgents } from "../packageAgents";
+import { PACKAGE_AGENT_PREFIX, agentPickerRows, resolvePickerProject, type PickerProject } from "../agentDispatch";
 import type {
   TypeaheadState,
   TypeaheadRow,
@@ -38,6 +40,9 @@ import type {
 
 // manta-local slash commands are defined once in chatUtils.ts (ChatPanel
 // executes them, useTypeahead autocompletes them).
+
+/** How long the project list is trusted before the picker reads it again. */
+const PROJECTS_STALE_MS = 60_000;
 
 export type Typeahead = {
   // Popup state — null when closed.
@@ -72,6 +77,8 @@ export function useTypeahead(params: {
   currentModelName: string;
   agentMentions: AgentMention[];
   setAgentMentions: React.Dispatch<React.SetStateAction<AgentMention[]>>;
+  /** False in a specialist agent's conversation: /clear is not offered. */
+  canStartNew?: boolean;
 }): Typeahead {
   const {
     input,
@@ -81,6 +88,7 @@ export function useTypeahead(params: {
     currentModelSupportsAttachments,
     currentModelName,
     setAgentMentions,
+    canStartNew = true,
   } = params;
   // agentMentions consumed via setAgentMentions in applyTypeahead (agent mode)
 
@@ -89,6 +97,21 @@ export function useTypeahead(params: {
   // Agents come from the shared box-level catalog (BET-949) — the same single
   // fetch that powers the plan-mode chip. No per-typeahead copy.
   const { agents } = useAgentCatalog();
+  // Package agents (Agents Phase 1): valid ones are offered ahead of files on
+  // `@`, and ahead of the opencode agents on `@@`.
+  const { agents: packageAgentList } = usePackageAgents();
+  // The registry projects, read when the picker opens, to tell "seated here" from "adds to <Project>" (agent screens §2.3).
+  const [projects, setProjects] = useState<PickerProject[]>([]);
+  const projectsAtRef = useRef(0);
+  const loadProjects = useCallback(() => {
+    if (Date.now() - projectsAtRef.current < PROJECTS_STALE_MS) return;
+    projectsAtRef.current = Date.now();
+    Promise.resolve(window.api.agentsProjects?.())
+      .then((list) => setProjects(Array.isArray(list) ? list : []))
+      // an older box has no such channel: the rows simply carry no pill
+      .catch(() => setProjects([]));
+  }, []);
+  const pickerProject = useMemo(() => resolvePickerProject(cwd, projects), [cwd, projects]);
   const [fileResults, setFileResults] = useState<string[]>([]);
   // BET-1023: configured opencode references (@alias). Fetched on the SAME
   // debounced file-search tick (no second debounce/seq guard) and rendered
@@ -174,12 +197,16 @@ export function useTypeahead(params: {
       const t = detectTypeahead(next, caret);
       setTypeahead(t);
       if (t) {
+        if (t.mode !== "command") {
+          refreshPackageAgents();
+          loadProjects();
+        }
         if (t.mode === "command") void ensureCommands();
         else if (t.mode === "agent" && agents == null) refreshAgentCatalog();
         else if (t.mode === "file") void searchFiles(t.query);
       }
     },
-    [detectTypeahead, ensureCommands, agents, searchFiles],
+    [detectTypeahead, ensureCommands, agents, searchFiles, loadProjects],
   );
 
   // Build the active typeahead's filtered result list.
@@ -187,7 +214,7 @@ export function useTypeahead(params: {
     if (!typeahead) return [];
     const q = typeahead.query.toLowerCase();
     if (typeahead.mode === "command") {
-      const builtins = filterCommands([...MANTA_BUILTIN_COMMANDS], q).map((c) => ({
+      const builtins = filterCommands(offeredBuiltinCommands(canStartNew), q).map((c) => ({
         kind: "command" as const,
         key: c.name,
         primary: `/${c.name}`,
@@ -204,22 +231,38 @@ export function useTypeahead(params: {
       }));
       return [...builtins, ...ocRows].slice(0, 12);
     }
+    const pkgRows: TypeaheadRow[] = agentPickerRows(packageAgentList, q, pickerProject).map(({ agent: a, pill }) => ({
+      kind: "agent" as const,
+      key: a.slug,
+      primary: `@${a.slug}`,
+      secondary: a.description || a.name,
+      agent: { name: a.name, slug: a.slug, color: a.color, pill },
+    }));
     if (typeahead.mode === "agent") {
-      const all = agents ?? [];
+      // The compiled `agent-<slug>` opencode blocks are the package agents
+      // again — they are listed once, above, under their slug.
+      const pkgSlugs = new Set(pkgRows.map((r) => r.key));
+      const all = (agents ?? []).filter(
+        (a) => !a.name.startsWith(PACKAGE_AGENT_PREFIX) && !pkgSlugs.has(a.name),
+      );
       const filtered = q
         ? all.filter((a) => a.name.toLowerCase().includes(q))
         : all;
-      return filtered.slice(0, 12).map((a) => ({
-        kind: "agent",
-        key: a.name,
-        primary: `@${a.name}`,
-        secondary: a.description,
-      }));
+      return [
+        ...pkgRows,
+        ...filtered.map((a) => ({
+          kind: "agent" as const,
+          key: a.name,
+          primary: `@${a.name}`,
+          secondary: a.description,
+        })),
+      ].slice(0, 12);
     }
     // File mode — if the active model can't take attachments, show a single
     // red "not supported" row.
     if (!currentModelSupportsAttachments) {
       return [
+        ...pkgRows,
         {
           kind: "file",
           key: "",
@@ -240,6 +283,7 @@ export function useTypeahead(params: {
         secondary: r.description,
       }));
     return [
+      ...pkgRows,
       ...refRows,
       ...fileResults.map((p) => ({
         kind: "file" as const,
@@ -252,10 +296,13 @@ export function useTypeahead(params: {
     typeahead,
     commands,
     agents,
+    packageAgentList,
+    pickerProject,
     fileResults,
     references,
     currentModelSupportsAttachments,
     currentModelName,
+    canStartNew,
   ]);
 
   // Apply a typeahead selection: rewrite the [anchorStart, anchorEnd) slice
@@ -279,7 +326,9 @@ export function useTypeahead(params: {
       setInput(next);
       setTypeahead(null);
 
-      if (mode === "agent") {
+      // Decided by the ROW, not the popup mode: a package agent is offered on a
+      // plain `@` too, and it must record the mention the send path looks for.
+      if (row.kind === "agent") {
         const id = `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         setAgentMentions((prev) => [...prev, { id, name: row.key }]);
       }

@@ -33,6 +33,7 @@
 // from the per-step `session.step.ended` tokens instead (the size of the last
 // request, which is what the context bar means).
 
+import { effectiveCacheTtl } from "../shared/cacheTtlPolicy.mjs";
 import {
   classifyFinish,
   describeTruncation,
@@ -62,17 +63,16 @@ import {
   toolTitle,
 } from "../shared/opencodeV2.mjs";
 import { createSeenIdFilter } from "./seenIds.mjs";
+import { activityTarget, activityTimeoutMs } from "./jobLiveness.mjs";
 import { createRunLedger } from "./runLedger.mjs";
-import { isDelegateTool, isHandoffToolPart } from "./transcriptRuns.mjs";
+import { isDelegateTool, isHandoffToolPart, isAgentChangeToolPart } from "./transcriptRuns.mjs";
 import { buildContextPayload } from "./sessionContext.mjs";
 import { randomUUID } from "node:crypto";
 
-// opencode stamps its cache breakpoints with no `ttl`, so Anthropic applies
-// its default 5-minute TTL — measured on the wire, see AppConfig.cacheTtl.
-// This is the fallback the device stream predicts staleness against, used only
-// while/unless the interpreter resolves the TTL opencode is actually
-// configured to send (see `readCacheTtl` in createStreamInterpreter below).
-const TTL_DEFAULT = "5m";
+// How many sessions' conversation-or-not answers are remembered (oldest dropped; an answer is cheap to ask again).
+const MAX_CONVERSATION_KINDS = 2000;
+// At most this many session reads for that question are in flight at once.
+const MAX_KIND_LOOKUPS = 4;
 
 // At most one `messageChanged` frame per (session, message) per this window,
 // with the trailing edge guaranteed (a change that lands inside the window is
@@ -87,6 +87,11 @@ const MAX_TOOL_OUTPUT_CHARS = 20_000;
 
 // How often a running shell's output is read (V2 pushes no per-chunk event).
 export const SHELL_POLL_MS = 250;
+
+// Bounds of the in-flight streamed-text store (`inFlightText`).
+export const IN_FLIGHT_MAX_CHARS = 200_000; // per part
+export const IN_FLIGHT_MAX_SESSIONS = 64;
+const ENDED_TOOLS_KEPT = 500; // per session, see releaseEndedTool
 
 // ---------------------------------------------------------------------------
 // The pending-user-message list (K2/K3) — pure core.
@@ -171,6 +176,7 @@ function newSessionState() {
     cacheEmitted: null,        // key of the last `cache` emit (dedup)
     retryActive: false,        // a non-null `retry` frame is outstanding
     attention: null,           // last `attention` kind emitted ("question"|"permission"|null)
+    rev: 0,                    // bumped on every running / ask change, so a slow read can tell a newer event overtook it
     compacted: false,          // a compaction ended; the transcript goes stale when its execution settles
     // The pending-user-message list (K3). `known` only after a hydration; `rev`
     // survives a reset to unknown so a re-hydrated snapshot always outranks the old one.
@@ -189,13 +195,16 @@ export function createStreamInterpreter({
   publish,
   now = () => Date.now(),
   contextLimitFor = () => null,
-  // Resolves the cache TTL opencode is actually configured to send ("5m" |
-  // "1h"), or null when nothing is set / it can't be read (non-fatal). Injected
-  // like contextLimitFor so the interpreter stays pure/testable; production
-  // wires providers.readCacheTtl. The device stream predicts staleness against
-  // this — the SAME value the desktop SessionHeader pill reads — so the two
-  // pills agree on a 1h box instead of the device always assuming 5m.
+  // Resolves the cache TTL the USER chose ("5m" | "1h"), or null when they never did / it can't be read (non-fatal).
+  // Injected like contextLimitFor so the interpreter stays pure/testable; production wires the stored choice. The device
+  // stream predicts staleness against the same TTL the desktop SessionHeader pill reads, so the two pills agree.
+  // With no choice the TTL depends on the session (see `isConversation`).
   readCacheTtl = async () => null,
+  // Is this session a CONVERSATION (no parent, not Manta-internal)? Resolves true / false, or null when it can't be read.
+  // Only asked while the user never chose a cache TTL: then a conversation's cache lives 1 hour and background work's
+  // 5 minutes (src/shared/cacheTtlPolicy.mjs), so the stale-cache prediction has to know which this is. Production wires
+  // `conversationKindOf(oc.readSession, sid)`; without it every session reads as 5 minutes, as before.
+  isConversation = async () => null,
   // Reads a running shell's output from `cursor` on: `{ output, cursor }`. The
   // shell resource is scoped to the session's directory (`evt.location`).
   // null disables live shell tailing (the full output still arrives at the end).
@@ -228,7 +237,22 @@ export function createStreamInterpreter({
   rebuildFromCanonical = null,
 }) {
   const sessions = new Map();
+  let revSeq = 0;
   const childParent = new Map(); // child session id -> parent session id
+  // The activity tap (spec 2026-11-14 §A1): normalized, synchronous records for the job liveness engine.
+  const activitySubscribers = new Set();
+  let activeEvt = null; // the event `interpret` is handling right now (its `created` stamps the records)
+  function emitActivity(rec) {
+    if (activitySubscribers.size === 0) return;
+    const out = { ...rec, at: typeof activeEvt?.created === "number" ? activeEvt.created : now() };
+    for (const fn of activitySubscribers) {
+      try {
+        fn(out);
+      } catch (e) {
+        console.warn("[stream-interp] activity subscriber failed:", e?.message ?? e);
+      }
+    }
+  }
   // `messageChanged` coalescing state, keyed by session + message.
   const changed = new Map(); // key -> { sid, messageID, lastAt, timer }
   // Reconnects can re-deliver an event; events carry a unique id, so remember a
@@ -239,6 +263,50 @@ export function createStreamInterpreter({
   // synchronous, so resolve it in the background and read the memoized label
   // here; "5m" stays the fallback until/unless a configured value lands.
   let cacheTtlLabel = null;
+  // sid -> true | false (is a conversation), resolved once per session in the background and fixed for its life.
+  const conversationKind = new Map();
+  const conversationAsked = new Set();
+  /** The TTL label this session's requests carry: the user's choice, else 1h for a conversation, 5m otherwise / not known yet. */
+  function cacheTtlFor(sid) {
+    const kind = cacheTtlLabel ? null : knownConversation(sid);
+    return effectiveCacheTtl({ chosen: cacheTtlLabel, conversation: kind });
+  }
+  function knownConversation(sid) {
+    if (childParent.has(sid)) return false; // learned from `session.created {parentID}`
+    if (conversationKind.has(sid)) return conversationKind.get(sid);
+    if (!conversationAsked.has(sid)) {
+      conversationAsked.add(sid);
+      kindQueue.push(sid);
+      pumpKindQueue();
+    }
+    return null;
+  }
+  // A connect snapshot can name hundreds of sessions at once: each is one read of opencode, so only a few run at a time.
+  const kindQueue = [];
+  let kindInFlight = 0;
+  function pumpKindQueue() {
+    while (kindInFlight < MAX_KIND_LOOKUPS && kindQueue.length > 0) {
+      const sid = kindQueue.shift();
+      kindInFlight++;
+      void (async () => {
+        let kind = null;
+        try {
+          kind = await isConversation(sid);
+        } catch {
+          /* non-fatal: stays unknown (5m) and is asked again at the next idle edge */
+        }
+        if (typeof kind === "boolean") {
+          conversationKind.set(sid, kind);
+          if (conversationKind.size > MAX_CONVERSATION_KINDS) conversationKind.delete(conversationKind.keys().next().value);
+          const st = sessions.get(sid);
+          if (st) emitCache(sid, st); // deduped: only a changed TTL reaches a client
+        }
+        conversationAsked.delete(sid);
+        kindInFlight--;
+        pumpKindQueue();
+      })();
+    }
+  }
   void (async () => {
     try {
       const label = await readCacheTtl();
@@ -250,6 +318,31 @@ export function createStreamInterpreter({
   function state(sid) {
     if (!sessions.has(sid)) sessions.set(sid, newSessionState());
     return sessions.get(sid);
+  }
+  // Text still being streamed. V2's text/reasoning deltas are ephemeral (the transcript only gains the text at
+  // `*.ended`), so a client that starts listening mid-segment is handed what was streamed so far (`inFlightText`).
+  // sid -> Map(partID -> {messageID, partID, field, text}); Map order = creation order.
+  const inFlight = new Map();
+  function noteInFlight(sid, messageID, partID, field, chunk) {
+    let parts = inFlight.get(sid);
+    if (!parts) {
+      if (inFlight.size >= IN_FLIGHT_MAX_SESSIONS) inFlight.delete(inFlight.keys().next().value);
+      parts = new Map();
+      inFlight.set(sid, parts);
+    }
+    let entry = parts.get(partID);
+    if (!entry) {
+      entry = { messageID, partID, field, text: "" };
+      parts.set(partID, entry);
+    }
+    const room = IN_FLIGHT_MAX_CHARS - entry.text.length;
+    if (room > 0) entry.text += chunk.length > room ? chunk.slice(0, room) : chunk;
+  }
+  function endInFlight(sid, partID) {
+    const parts = inFlight.get(sid);
+    if (!parts) return;
+    parts.delete(partID);
+    if (parts.size === 0) inFlight.delete(sid);
   }
   function emit(sid, sub, payload) {
     publish({ kind: "stream", sub, sessionId: sid, payload });
@@ -280,7 +373,7 @@ export function createStreamInterpreter({
         ...(tool.output && isDelegateTool(tool.name) ? { output: tool.output } : {}),
       },
     };
-    runLedger.onTool(sid, part, { childSessionId: tool.childSessionId, handoff: isHandoffToolPart(part) });
+    runLedger.onTool(sid, part, { childSessionId: tool.childSessionId, handoff: isHandoffToolPart(part) || isAgentChangeToolPart(part) });
   }
 
   // messageChanged: "the canonical copy of this message changed — refetch it".
@@ -336,6 +429,7 @@ export function createStreamInterpreter({
       e.timer = null;
     }
     changed.clear();
+    inFlight.clear();
     for (const st of sessions.values()) for (const t of st.tools.values()) t.poll?.stop();
   }
 
@@ -343,6 +437,7 @@ export function createStreamInterpreter({
   // over a pending permission (same precedence as peers.mjs), null when neither
   // is pending. Emitted on change only.
   function emitAttention(sid, st) {
+    st.rev = ++revSeq;
     const kind = st.questions.length > 0 ? "question" : st.permissions.length > 0 ? "permission" : null;
     if (kind === st.attention) return;
     st.attention = kind;
@@ -374,7 +469,7 @@ export function createStreamInterpreter({
     const payload = computeStaleCache({
       lastCompleted: st.lastCompleted,
       now: nowMs,
-      ttlMs: selectCacheTtlMs(cacheTtlLabel ?? TTL_DEFAULT),
+      ttlMs: selectCacheTtlMs(cacheTtlFor(sid)),
       cachedTokens: st.cachedTokens,
       running: st.running,
     });
@@ -402,6 +497,7 @@ export function createStreamInterpreter({
   // The single place `running` changes. Stamps the idle->busy EDGE only, so a
   // mid-turn status re-emit cannot restart the clock.
   function setRunning(st, running) {
+    st.rev = ++revSeq;
     if (running && !st.running) st.runningSince = now();
     if (!running) st.runningSince = null;
     st.running = running;
@@ -415,6 +511,7 @@ export function createStreamInterpreter({
   }
 
   function emitTurnComplete(sid, st, complete) {
+    if (complete) inFlight.delete(sid);
     setRunning(st, st.running && !complete);
     emit(sid, "turnComplete", { complete, running: st.running, since: st.runningSince });
     runLedger.onTurnComplete(sid, complete);
@@ -512,6 +609,8 @@ export function createStreamInterpreter({
         const r = await fetchShellOutput({ shellID, cursor, directory });
         if (!stopped && r && typeof r.output === "string" && r.output.length > 0) {
           cursor = Number.isFinite(r.cursor) ? r.cursor : cursor + Buffer.byteLength(r.output);
+          // liveness sees every new byte, whatever the display cap does with it
+          emitActivity({ type: "toolOutput", sessionId: sid, callID: tool.callID, bytes: Buffer.byteLength(r.output) });
           emitToolText(sid, tool, r.output);
         }
       } catch {
@@ -554,6 +653,7 @@ export function createStreamInterpreter({
   function emitTodos(sid, st, list) {
     st.todos = Array.isArray(list) ? list : null;
     const active = selectActiveTodos(st.todos, null, false);
+    emitActivity({ type: "todos", sessionId: sid, items: active ?? [] });
     emit(sid, "todos", {
       active,
       visible: active ? selectVisibleTodos(active) : null,
@@ -581,6 +681,7 @@ export function createStreamInterpreter({
     }
     tool.status = ok ? "completed" : "error";
     tool.ended = true;
+    emitActivity({ type: "toolEnded", sessionId: sid, callID: tool.callID, name: tool.name, input: tool.input });
     if (ok && isDelegateTool(tool.name)) {
       const out = toolOutputText(tool.v2Name, d.content);
       if (out) tool.output = out.length > LEDGER_OUTPUT_MAX ? out.slice(0, LEDGER_OUTPUT_MAX) : out;
@@ -595,6 +696,21 @@ export function createStreamInterpreter({
       status: ok ? "completed" : "error",
     });
     noteMessageChanged(sid, d.assistantMessageID ?? tool.messageID);
+    releaseEndedTool(st, tool);
+  }
+
+  // A session lives as long as its window, and every tool call used to stay in `st.tools` with its whole input (a written
+  // file, a diff, a script) for that whole time. Once a tool has ended the entry only has to dedupe a repeated event and
+  // answer the subagent count, so the input and any output text are let go, and only a bounded tail of ended entries is kept.
+  function releaseEndedTool(st, tool) {
+    tool.input = {};
+    delete tool.output;
+    tool.hint = null; // the card header IS the command for a shell call: its last frame and ledger update are already out
+    if (st.tools.size <= ENDED_TOOLS_KEPT) return;
+    for (const [id, t] of st.tools) {
+      if (st.tools.size <= ENDED_TOOLS_KEPT) break;
+      if (t.ended && !t.poll) st.tools.delete(id);
+    }
   }
 
   // ---- the pending-user-message list (K3) ---------------------------------------
@@ -791,6 +907,16 @@ export function createStreamInterpreter({
   }
 
   function interpret(evt) {
+    const prev = activeEvt;
+    activeEvt = evt;
+    try {
+      interpretOne(evt);
+    } finally {
+      activeEvt = prev;
+    }
+  }
+
+  function interpretOne(evt) {
     if (!evt || typeof evt !== "object" || typeof evt.type !== "string") return;
     const d = evt.data && typeof evt.data === "object" ? evt.data : {};
     // V2 stamps `data.sessionID` on every session-scoped event; a form carries
@@ -802,6 +928,7 @@ export function createStreamInterpreter({
     const st = state(sid);
     switch (evt.type) {
       case "session.execution.started": {
+        inFlight.delete(sid);
         clearRetry(sid, st);
         emitRunning(sid, st, true);
         return;
@@ -896,12 +1023,17 @@ export function createStreamInterpreter({
       case "session.text.ended":
       case "session.reasoning.started":
       case "session.reasoning.ended": {
+        if (evt.type.endsWith(".ended") && d.assistantMessageID) {
+          const field = evt.type === "session.reasoning.ended" ? "reasoning" : "text";
+          endInFlight(sid, `${d.assistantMessageID}:${field}:${d.ordinal ?? 0}`);
+        }
         noteMessageChanged(sid, d.assistantMessageID);
         return;
       }
       case "session.text.delta":
       case "session.reasoning.delta": {
         const reasoning = evt.type === "session.reasoning.delta";
+        emitActivity({ type: "content", sessionId: sid });
         const messageID = d.assistantMessageID;
         const chunk = textOf(d.delta);
         if (!messageID || !chunk) return;
@@ -909,6 +1041,7 @@ export function createStreamInterpreter({
         // V2 deltas are phrase-level already, so they are forwarded as they
         // arrive; the part id is the one the transcript mapper gives the block.
         const partID = `${messageID}:${field}:${d.ordinal ?? 0}`;
+        noteInFlight(sid, messageID, partID, field, chunk);
         emit(sid, "flush", { messageID, partID, field, text: chunk });
         (reasoning ? runLedger.onReasoning : runLedger.onText)(sid, { partID, messageID, text: chunk });
         return;
@@ -933,6 +1066,14 @@ export function createStreamInterpreter({
           tool.hint = hint;
           announceTool(sid, tool, "running");
         }
+        emitActivity({
+          type: "toolStarted",
+          sessionId: sid,
+          callID: tool.callID,
+          name: tool.name,
+          target: activityTarget(tool.name, tool.input),
+          timeoutMs: activityTimeoutMs(tool.name, tool.input),
+        });
         if (tool.name === "todo_write" || tool.name === "todowrite") emitTodos(sid, st, tool.input.todos);
         ledgerTool(sid, tool);
         noteMessageChanged(sid, d.assistantMessageID);
@@ -941,6 +1082,7 @@ export function createStreamInterpreter({
       case "session.tool.progress": {
         const tool = ensureTool(sid, st, d);
         if (!tool) return;
+        emitActivity({ type: "toolProgress", sessionId: sid, callID: tool.callID });
         const md = d.metadata ?? {};
         if (typeof md.shellID === "string") {
           tool.shellID = md.shellID;
@@ -949,6 +1091,7 @@ export function createStreamInterpreter({
         if (typeof md.sessionID === "string") {
           // A subagent: the parent learns its child's session id here.
           tool.childSessionId = md.sessionID;
+          emitActivity({ type: "child", sessionId: sid, childSessionId: md.sessionID, parentSessionId: sid });
           st.childSessionIds.add(md.sessionID);
           if (!st.liveChildStatus.has(md.sessionID)) st.liveChildStatus.set(md.sessionID, "running");
           subagentFrame(sid, st, tool, "running", null);
@@ -968,6 +1111,20 @@ export function createStreamInterpreter({
       case "session.step.ended": {
         const tokens = d.tokens ?? {};
         const mid = String(d.assistantMessageID ?? "");
+        emitActivity({ type: "content", sessionId: sid });
+        emitActivity({
+          type: "step",
+          sessionId: sid,
+          eventId: typeof evt.id === "string" ? evt.id : null,
+          tokens: {
+            input: Number(tokens.input) || 0,
+            output: Number(tokens.output) || 0,
+            reasoning: Number(tokens.reasoning) || 0,
+            cacheRead: Number(tokens.cache?.read) || 0,
+            cacheWrite: Number(tokens.cache?.write) || 0,
+          },
+          cost: typeof d.cost === "number" && Number.isFinite(d.cost) ? d.cost : null,
+        });
         st.lastCompleted = typeof evt.created === "number" ? evt.created : now();
         emit(sid, "stepEnded", {
           messageID: mid,
@@ -1007,6 +1164,7 @@ export function createStreamInterpreter({
         const parentId = d.parentID;
         if (typeof parentId === "string" && parentId.length > 0) {
           childParent.set(sid, parentId);
+          emitActivity({ type: "child", sessionId: sid, childSessionId: sid, parentSessionId: parentId });
           state(parentId).childSessionIds.add(sid);
           emit(parentId, "childSession", { childSessionId: sid, parentSessionId: parentId });
         }
@@ -1017,6 +1175,7 @@ export function createStreamInterpreter({
         const own = sessions.get(sid);
         if (own) for (const t of own.tools.values()) stopShellPoll(t);
         sessions.delete(sid);
+        inFlight.delete(sid);
         runLedger.onDeleted(sid);
         childParent.delete(sid);
         return;
@@ -1127,8 +1286,81 @@ export function createStreamInterpreter({
     emit(sid, "transcriptStale", {});
   }
 
+  // Bring one session in line with what opencode reports NOW (the periodic reconcile / first-connect seed), publishing
+  // ONLY the differences through the same emit paths as live events. `expectRev` (from `revOf` before the read) makes
+  // it a no-op when an event for the session landed while the read was in flight — the stream is fresher than a read.
+  // `onlyDrop` (the turn-end re-read) removes asks opencode no longer reports and never adds or starts anything.
+  // `adopt(kind, item)` vets an ask this interpreter does not hold yet (return false = ignore it for now).
+  // Questions go first so `attention` settles on the strongest kind in one frame. Never emits `transcriptStale` unless
+  // the running state changed.
+  function reconcile(sid, { running, permissions, questions, expectRev, onlyDrop = false, adopt } = {}) {
+    let st = sessions.get(sid);
+    if (expectRev !== undefined && (st ? st.rev : -1) !== expectRev) return { changed: false, stale: true };
+    const wantsState = running === true || (Array.isArray(permissions) && permissions.length > 0) || (Array.isArray(questions) && questions.length > 0);
+    if (!st) {
+      if (onlyDrop || !wantsState) return { changed: false, stale: false };
+      st = state(sid);
+      st.rev = ++revSeq;
+    }
+    let changed = false;
+    let runningChanged = false;
+    if (!onlyDrop) {
+      if (running === false && st.running) {
+        clearRetry(sid, st);
+        emitRunning(sid, st, false);
+        emitTurnComplete(sid, st, true);
+        changed = runningChanged = true;
+      } else if (running === true && !st.running) {
+        emitRunning(sid, st, true);
+        changed = runningChanged = true;
+      }
+    }
+    const merge = (held, read, apply, kind) => {
+      const next = [];
+      const heldIds = new Set(held.map((x) => x.id));
+      for (const item of read) {
+        const folded = apply([], item);
+        const id = folded[0]?.id;
+        if (id === undefined) continue;
+        if (heldIds.has(id)) next.push(held.find((x) => x.id === id));
+        else if (!onlyDrop && (adopt ? adopt(kind, item) !== false : true)) next.push(folded[0]);
+      }
+      return next;
+    };
+    const sameIds = (a, b) => a.length === b.length && a.every((x) => b.some((y) => y.id === x.id));
+    if (Array.isArray(questions)) {
+      const next = merge(st.questions, questions, (prev, q) => applyQuestionEvent(prev, "question.asked", q, sid), "question");
+      if (!sameIds(st.questions, next)) {
+        st.questions = next;
+        emitAttention(sid, st);
+        emit(sid, "questions", { questions: st.questions });
+        changed = true;
+      }
+    }
+    if (Array.isArray(permissions)) {
+      const next = merge(st.permissions, permissions, (prev, p) => applyPermissionEvent(prev, "permission.asked", p, sid), "permission");
+      if (!sameIds(st.permissions, next)) {
+        st.permissions = next;
+        emitAttention(sid, st);
+        emit(sid, "permissions", { permissions: st.permissions });
+        changed = true;
+      }
+    }
+    if (runningChanged) emit(sid, "transcriptStale", {});
+    return { changed, stale: false };
+  }
+
   return {
     interpret,
+    reconcile,
+    /** The session's change counter (-1 = unknown to the interpreter): read BEFORE a slow read, pass as `expectRev`. */
+    revOf: (sid) => (sessions.has(sid) ? sessions.get(sid).rev : -1),
+    /** Subscribe to the activity tap (spec 2026-11-14 §A1): `fn(record)` is called synchronously. Returns the unsubscribe. */
+    onActivity(fn) {
+      if (typeof fn !== "function") return () => {};
+      activitySubscribers.add(fn);
+      return () => activitySubscribers.delete(fn);
+    },
     resync,
     flushPending,
     dispose,
@@ -1145,6 +1377,8 @@ export function createStreamInterpreter({
       emit(sid, "commandExecuted", { messageID, name, arguments: args ?? "" });
     },
     getState: (sid) => sessions.get(sid),
+    /** Text streamed so far for the session's still-open text/reasoning parts, in creation order (a copy). */
+    inFlightText: (sid) => [...(inFlight.get(sid)?.values() ?? [])].map((p) => ({ ...p })),
     knownSessionIds: () => [...sessions.keys()],
     // Replay current edge-only state for the bus's connect-time snapshot
     // (BET-913 + BET-916 + BET-922). These frames are emitted only on an EDGE —
@@ -1195,7 +1429,7 @@ export function createStreamInterpreter({
             payload: computeStaleCache({
               lastCompleted: st.lastCompleted,
               now: now(),
-              ttlMs: selectCacheTtlMs(cacheTtlLabel ?? TTL_DEFAULT),
+              ttlMs: selectCacheTtlMs(cacheTtlFor(sid)),
               cachedTokens: st.cachedTokens,
               running: st.running,
             }),

@@ -404,6 +404,90 @@ test("mapTimeline: background-result name — metadata.manta.name, else a '/…'
   assert.equal(part(rec({ description: "/review HEAD~1" })).text, "boom");
 });
 
+test("mapTimeline: endedBlocked rides the result's manta metadata onto the part (only when true), and the 'needs a decision' header is stripped", () => {
+  const part = (manta, text = '[background job "fix-it" needs a decision]\n\nWhich one?') =>
+    mapTimeline(
+      [{ id: "msg_b", type: "synthetic", time: { created: 1 }, metadata: { source: "subagent", childID: "ses_c", state: "completed", manta }, text }],
+      { sessionID: "s" },
+    )[0].parts[0];
+  const blocked = part({ jobId: "job1", name: "fix-it", endedBlocked: true });
+  assert.equal(blocked.endedBlocked, true);
+  assert.equal(blocked.state, "completed", "the execution state stays completed");
+  assert.equal(blocked.text, "Which one?");
+  assert.equal("endedBlocked" in part({ jobId: "job1", name: "fix-it" }), false, "absent means false");
+  assert.equal("endedBlocked" in part({ jobId: "job1", endedBlocked: false }), false);
+});
+
+test("mapTimeline: the model a task ran on rides the result's manta metadata onto the part (only a provider/model string)", () => {
+  const part = (manta) =>
+    mapTimeline(
+      [{ id: "msg_m", type: "synthetic", time: { created: 1 }, metadata: { source: "subagent", childID: "ses_c", state: "completed", manta }, text: '[background job "x" done]\n\nok' }],
+      { sessionID: "s" },
+    )[0].parts[0];
+  assert.equal(part({ jobId: "job1", model: "openai/gpt-6-sol" }).model, "openai/gpt-6-sol");
+  assert.equal("model" in part({ jobId: "job1" }), false, "absent when the result names none (an older result)");
+  assert.equal("model" in part({ jobId: "job1", model: "nonsense" }), false);
+  assert.equal("model" in part({ jobId: "job1", model: 7 }), false);
+});
+
+test("mapTimeline: a specialist's told / blocked actions ride the result's manta metadata onto the part (valid entries only, at most 10); absent when none", () => {
+  const part = (manta) =>
+    mapTimeline(
+      [{ id: "msg_t", type: "synthetic", time: { created: 1 }, metadata: { source: "subagent", childID: "ses_c", state: "completed", manta }, text: '[background job "x" done]\n\nok' }],
+      { sessionID: "s" },
+    )[0].parts[0];
+  const p = part({
+    jobId: "job1",
+    toldActions: [{ kind: "deploy", summary: "fly deploy" }, { kind: 3, summary: "bad" }, "nope"],
+    blockedActions: [{ kind: "merge", level: "never", summary: "gh pr merge" }, { kind: "deploy", level: "ask", summary: "fly deploy", extra: "dropped" }, { kind: "publish", level: "weird", summary: "gh gist create" }],
+  });
+  assert.deepEqual(p.toldActions, [{ kind: "deploy", summary: "fly deploy" }]);
+  assert.deepEqual(p.blockedActions, [
+    { kind: "merge", level: "never", summary: "gh pr merge" },
+    { kind: "deploy", level: "ask", summary: "fly deploy" },
+    { kind: "publish", summary: "gh gist create" },
+  ]);
+  assert.equal(part({ jobId: "job1", toldActions: Array.from({ length: 14 }, (_, i) => ({ kind: "deploy", summary: `s${i}` })) }).toldActions.length, 10);
+  for (const none of [{ jobId: "job1" }, { jobId: "job1", toldActions: [], blockedActions: "x" }]) {
+    const q = part(none);
+    assert.equal("toldActions" in q, false);
+    assert.equal("blockedActions" in q, false);
+  }
+});
+
+test("mapTimeline: the action lists are strict — kind must be an action kind or 'protected', `source` survives only as \"agent\", an exceeded entry needs an ask / never level", () => {
+  const part = (manta) =>
+    mapTimeline(
+      [{ id: "msg_t", type: "synthetic", time: { created: 1 }, metadata: { source: "subagent", childID: "ses_c", state: "completed", manta }, text: '[background job "x" done]\n\nok' }],
+      { sessionID: "s" },
+    )[0].parts[0];
+  const p = part({
+    jobId: "job1",
+    toldActions: [{ kind: "deploy", summary: "fly deploy", source: "agent" }, { kind: "launch_missiles", summary: "bad kind" }, { kind: "publish", summary: "x", source: "user" }, { kind: "edit_code", summary: "ok kind" }],
+    blockedActions: [{ kind: "protected", level: "never", summary: "Manta settings or credentials" }, { kind: "merge", level: "ask", summary: "m", source: "agent" }, { kind: "nonsense", level: "ask", summary: "z" }],
+    exceededActions: [
+      { kind: "deploy", level: "ask", summary: "fly deploy" },
+      { kind: "spend", level: "never", summary: "a VM", source: "agent", extra: "dropped" },
+      { kind: "publish", summary: "no level" },
+      { kind: "send_external", level: "weird", summary: "bad level" },
+      { kind: "launch_missiles", level: "ask", summary: "bad kind" },
+      { kind: "protected", level: "never", summary: "p" },
+      { kind: "delete_data", level: "ask" },
+    ],
+  });
+  assert.deepEqual(p.toldActions, [{ kind: "deploy", summary: "fly deploy", source: "agent" }, { kind: "publish", summary: "x" }, { kind: "edit_code", summary: "ok kind" }]);
+  assert.deepEqual(p.blockedActions, [{ kind: "protected", level: "never", summary: "Manta settings or credentials" }, { kind: "merge", level: "ask", summary: "m", source: "agent" }]);
+  assert.deepEqual(p.exceededActions, [
+    { kind: "deploy", level: "ask", summary: "fly deploy" },
+    { kind: "spend", level: "never", summary: "a VM", source: "agent" },
+    { kind: "protected", level: "never", summary: "p" },
+  ]);
+  assert.equal(part({ jobId: "job1", exceededActions: Array.from({ length: 14 }, (_, i) => ({ kind: "deploy", level: "ask", summary: `s${i}` })) }).exceededActions.length, 10);
+  for (const none of [{ jobId: "job1" }, { jobId: "job1", exceededActions: [] }, { jobId: "job1", exceededActions: "x" }, { jobId: "job1", exceededActions: [{ kind: "deploy", summary: "no level" }] }]) {
+    assert.equal("exceededActions" in part(none), false, JSON.stringify(none));
+  }
+});
+
 test("mapTimeline: a Manta-posted result's card text drops the '[background job …]' header + its blank line only", () => {
   const part = (text, manta = { jobId: "job1" }) =>
     mapTimeline(
@@ -444,4 +528,19 @@ test("mapTimeline: background-result tolerates a missing/odd envelope and missin
   // a synthetic that is not a subagent result is still dropped
   assert.equal(part({ metadata: { source: "other" }, text: "x" }), undefined);
   assert.equal(part({ text: "x" }), undefined);
+});
+
+test("mapTimeline: a task an agent started from its conversation carries its project, branch and where it started onto the result part (so the card needs no job record); malformed values are dropped", () => {
+  const part = (manta) =>
+    mapTimeline(
+      [{ id: "msg_c", type: "synthetic", time: { created: 1 }, metadata: { source: "subagent", childID: "ses_c", state: "completed", manta }, text: '[background job "x" done]\nProject: Ronda\n\nok' }],
+      { sessionID: "s" },
+    )[0].parts[0];
+  const p = part({ jobId: "j1", name: "Fix it", startedFrom: "agent-chat", project: { slug: "ronda-0f9e8d7c6b", name: "Ronda" }, branch: "agent/dev/fix", isolation: "worktree" });
+  assert.equal(p.startedFrom, "agent-chat");
+  assert.deepEqual(p.project, { slug: "ronda-0f9e8d7c6b", name: "Ronda" });
+  assert.equal(p.branch, "agent/dev/fix");
+  assert.equal(p.isolation, "worktree");
+  const bad = part({ jobId: "j1", startedFrom: "mention", project: { slug: 3 }, branch: 7, isolation: "weird" });
+  for (const k of ["startedFrom", "project", "branch", "isolation"]) assert.equal(k in bad, false, k);
 });

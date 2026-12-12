@@ -117,6 +117,9 @@ const api = {
   revealInFolder: (localPath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.revealInFolder, localPath),
 
+  setTitleBarOverlay: (colors: { color: string; symbolColor: string }): Promise<void> =>
+    ipcRenderer.invoke(IPC.setTitleBarOverlay, colors),
+
   // BET-1156: the one desktop download-to-downloads path. Main fetches
   // /api/download with the box token, writes to downloadsDir, and returns the
   // saved local path ("" on failure). Mirrors revealInFolder — OS-integration
@@ -285,18 +288,6 @@ const api = {
     const listener = (_: unknown, event: InstallerEvent) => cb(event);
     ipcRenderer.on(IPC.installerEvent, listener);
     return () => ipcRenderer.removeListener(IPC.installerEvent, listener);
-  },
-
-  // On-call CTO floating window controls (BET-1166). The call.html renderer
-  // uses these to show/park/hang the window and to fetch the {serverUrl,
-  // boxToken} it needs to open its /call WebSocket. No second transport and
-  // no API key ever reaches this surface — audio + events ride the /call WS.
-  call: {
-    show: (): Promise<void> => ipcRenderer.invoke(IPC.callWindowShow),
-    park: (): Promise<void> => ipcRenderer.invoke(IPC.callWindowPark),
-    hangup: (): Promise<void> => ipcRenderer.invoke(IPC.callWindowHangup),
-    getConfig: (): Promise<{ serverUrl: string; boxToken: string }> =>
-      ipcRenderer.invoke(IPC.callGetConfig),
   },
 };
 

@@ -37,13 +37,12 @@ import {
   readClipboardImageBuffer,
 } from "./screenshotDetector.js";
 import { checkForUpdates } from "./autoUpdate.js";
-import { titleBarOptions } from "./windowChrome.js";
+import { titleBarOptions, titleBarOverlayUpdate } from "./windowChrome.js";
 import {
   shouldAllowNavigation,
   externalUrlOrNull,
 } from "./windowSecurity.js";
 import { downloadFileToDownloads } from "./download.js";
-import { createCallWindowController } from "./callWindow.js";
 import { registerInstallerHandlers } from "./installer/handlers.js";
 import {
   resolveChannel,
@@ -98,8 +97,7 @@ function createWindow(): void {
 
   // BET-1324: deny any top-level navigation that leaves the app's own page
   // (a foreign URL replacing the whole window), and only hand http:/https:
-  // URLs to the OS via openExternal. Shared with the call window — see
-  // windowSecurity.ts.
+  // URLs to the OS via openExternal. See windowSecurity.ts.
   mainWindow.webContents.on("will-navigate", (event, url) => {
     if (!shouldAllowNavigation(mainWindow!.webContents.getURL(), url)) {
       event.preventDefault();
@@ -288,16 +286,6 @@ app.on("before-quit", () => {
 });
 
 function registerHandlers(): void {
-  // On-call CTO floating window (BET-1166). The controller reads connection
-  // config + persisted bounds lazily from the live `config`.
-  const callWindow = createCallWindowController({
-    getBounds: () => config.callWindowBounds,
-    saveBounds: (b) => commit({ callWindowBounds: { x: b.x, y: b.y, width: b.width, height: b.height } }),
-  });
-  ipcMain.handle(IPC.callWindowShow, () => callWindow.show());
-  ipcMain.handle(IPC.callWindowPark, () => callWindow.park());
-  ipcMain.handle(IPC.callWindowHangup, () => callWindow.hangup());
-  ipcMain.handle(IPC.callGetConfig, () => ({ serverUrl: config.serverUrl ?? "", boxToken: config.boxToken ?? "" }));
 
   // Read ONLY by main.tsx's boot sequence (`chooseDesktopTransport`), before
   // httpApi is installed as `window.api` — used to seed httpApi's
@@ -368,6 +356,17 @@ function registerHandlers(): void {
       : localPath;
     if (!existsSync(abs)) return;
     shell.showItemInFolder(abs);
+  });
+
+  // Windows caption buttons follow the theme (renderer sends the resolved header
+  // colours). Pure validation + the win32 gate live in windowChrome.ts.
+  ipcMain.handle(IPC.setTitleBarOverlay, (e, colors: unknown) => {
+    const overlay = titleBarOverlayUpdate(process.platform, colors);
+    if (!overlay) {
+      if (process.platform === "win32") console.warn("setTitleBarOverlay: refused non-#RRGGBB colours", colors);
+      return;
+    }
+    BrowserWindow.fromWebContents(e.sender)?.setTitleBarOverlay(overlay);
   });
 
   ipcMain.handle(IPC.openExternal, (_e, url: string) => shell.openExternal(url));

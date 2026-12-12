@@ -12,12 +12,6 @@ function mockMobileWeb(): void {
 // Build a fake preload with spy callbacks so we can verify forwarding.
 function makeFakePreload(): MantaPreload {
   return {
-    call: {
-      show: vi.fn(async () => {}),
-      park: vi.fn(async () => {}),
-      hangup: vi.fn(async () => {}),
-      getConfig: vi.fn(async () => ({ serverUrl: "", boxToken: "" })),
-    },
     onScreenshotDetected: vi.fn((cb: (ev: unknown) => void) => {
       cb({ source: "clipboard" });
       return vi.fn();
@@ -33,6 +27,7 @@ function makeFakePreload(): MantaPreload {
     readLocalFile: vi.fn(async () => new ArrayBuffer(0)),
     openExternal: vi.fn(async () => {}),
     revealInFolder: vi.fn(async () => {}),
+    setTitleBarOverlay: vi.fn(async () => {}),
     downloadFileToDownloads: vi.fn(async () => ""),
     // BET-387: native file-dialog bridge. The fake matches the MantaPreload
     // shape; per-method behavior is exercised by the main-process handler

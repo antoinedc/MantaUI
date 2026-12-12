@@ -36,9 +36,12 @@ const EXEMPT = {
   "opencode.mjs": { count: 0, why: "the client itself (definitions only)" },
   "handoff/engine.mjs": { count: 1, why: "the engine's own poster: it posts to targets it already resolved/fenced/claimed" },
   "handoff/wiring.mjs": { count: 2, why: "adapter handing the raw client to the engine" },
-  "delegate.mjs": { count: 2, why: "the opening prompt / command of a child session created seconds earlier — nothing can replace or fence it yet" },
+  "delegate.mjs": { count: 3, why: "the opening prompt / command of a child session created seconds earlier — nothing can replace or fence it yet; and the answer to a task's question steered into the task's RUNNING child (`deliverToTask`): a child with a handoff pending is never steered into (it waits for the round to end, deferSettlement), and the record points at the live child" },
   "rpc.mjs": { count: 5, why: "forge ship-preview's own throwaway session; the user send + command paths each run behind handoff.admitPrompt / handoff.guardCommand (asserted below), the raw fallback is only for an engine-less test build" },
-  "index.mjs": { count: 5, why: "CTO conversation admission (a role session, never handed off), a delegate child's opening prompt, and the CTO runner's own sessions" },
+  "index.mjs": { count: 3, why: "a delegate child's opening prompt and command, and the knowledge skill trial's session client (a headless session the trial creates itself, marked manta.knowledgeTrial and never auto-handed-off)" },
+  "routines.mjs": { count: 3, why: "a routine run's own headless session (opening prompt, the one missing-report re-prompt, a crash-recovery resend): created by the engine, marked manta.routineId, and never auto-handed-off (maybeAuto skips it)" },
+  "knowledge/trial.mjs": { count: 1, why: "the skill trial's opening prompt to a headless session it created seconds earlier, marked manta.knowledgeTrial; maybeAuto skips it and nothing can replace or fence it" },
+  "agentTrials.mjs": { count: 1, why: "an Architect trial case's opening prompt to a headless session it created seconds earlier, marked manta.agentTrial; maybeAuto skips it and nothing can replace or fence it" },
   "peers.mjs": { count: 1, why: "default dep; production injects promptDelivery.deliver (asserted below)" },
   "capNotifier.mjs": { count: 1, why: "default dep; production injects promptDelivery.deliver (asserted below)" },
   "forge/index.mjs": { count: 2, why: "forge ship-preview's own freshly created session" },
@@ -81,19 +84,51 @@ test("the senders that DO reach a session are wired through the resolver in inde
   assert.match(index, /notifyCapSession\(args, \{ deliver: promptDelivery\.deliver \}\)/);
 });
 
-test("promptDelivery resolves before the redirect/busy check, and again at drain time", () => {
+test("promptDelivery resolves before anything is queued, and again at drain time", () => {
   const pd = read("promptDelivery.mjs");
   const deliver = pd.slice(pd.indexOf("async function deliver("));
-  assert.ok(deliver.indexOf("resolveTarget(") > 0 && deliver.indexOf("resolveTarget(") < deliver.indexOf("if (redirect)"), "resolve is the first thing deliver does");
+  assert.ok(deliver.indexOf("resolveTarget(") > 0 && deliver.indexOf("resolveTarget(") < deliver.indexOf("const q = pending.get("), "resolve is the first thing deliver does");
   const drain = pd.slice(pd.indexOf("async function drain("), pd.indexOf("function forget("));
   assert.match(drain, /resolveTarget\(sessionId\)/, "a queued item is re-resolved when it is finally sent");
 });
 
 test("the client send and command rpc handlers run the resolver before anything else", () => {
   const rpc = read("rpc.mjs");
-  assert.match(rpc, /if \(handoff && input\) return handoff\.admitPrompt\(input\);\s*return oc\.sendPrompt\(input\);/);
+  assert.match(rpc, /const result = handoff && userInput \? await handoff\.admitPrompt\(userInput\) : await oc\.sendPrompt\(userInput\);/);
+  assert.match(rpc, /const \{ appGenerated, \.\.\.clientInput \} = input \?\? \{\};\s*const userInput = input && \{ \.\.\.clientInput, origin: appGenerated === true \? "unknown" : "user" \};/, "the user origin is set server-side, after the client's fields; a client can only lower it");
   assert.match(rpc, /if \(handoff && input\) input = \{ \.\.\.input, sessionId: handoff\.guardCommand\(input\.sessionId\)\.target \};/);
   const cmd = rpc.slice(rpc.indexOf('"opencode:run-command"'));
   assert.ok(cmd.indexOf("handoff.guardCommand(") < cmd.indexOf("runBackgroundCommand(input)"), "the guard precedes the background-run branch");
   assert.ok(cmd.indexOf("handoff.guardCommand(") < cmd.indexOf("oc.runCommand("), "…and the direct run");
+});
+
+// Every place that can STAMP a prompt as user-authored: an `origin` field/argument that can evaluate to "user"
+// (plain, ternary or any expression on the same line). Evidence for rules and preferences rests on these, so a new
+// one must be a deliberate decision made here.
+const USER_ORIGIN_SITES = {
+  "rpc.mjs": { count: 1, why: "the opencode:prompt handler: the one place a client's send becomes user-authored (a client can only lower it)" },
+};
+
+test("only the allow-listed sites stamp a prompt origin of user (shared-knowledge §9.2)", () => {
+  const seen = {};
+  for (const file of walk(SERVER_DIR)) {
+    const rel = relative(SERVER_DIR, file);
+    if (/\.test\.mjs$/.test(rel) || rel === "promptOrigins.mjs") continue;
+    const text = readFileSync(file, "utf8");
+    if (!/sendPrompt|admitPrompt|promptOrigins/.test(text)) continue; // unrelated `origin` fields (artifact links, handoff origins)
+    text.split("\n").forEach((line) => {
+      const code = line.trim();
+      if (code.startsWith("//") || code.startsWith("*") || code.startsWith("/*")) return;
+      // an `origin:` property whose value can be the "user" literal: `origin: "user"`, `origin: cond ? "user" : …`
+      if (/\borigin:\s*[^,}]*["']user["']/.test(code)) seen[rel] = (seen[rel] ?? 0) + 1;
+    });
+  }
+  const problems = [];
+  for (const [rel, n] of Object.entries(seen)) {
+    const want = USER_ORIGIN_SITES[rel];
+    if (!want) problems.push(`${rel}: ${n} site(s) that can stamp a prompt origin of "user" — only the opencode:prompt handler may; add it to USER_ORIGIN_SITES with the reason only if it is truly user-typed`);
+    else if (want.count !== n) problems.push(`${rel}: expected ${want.count} stamping site(s), found ${n} (${want.why})`);
+  }
+  for (const rel of Object.keys(USER_ORIGIN_SITES)) if (!seen[rel]) problems.push(`${rel}: listed but no stamping site found — update the table`);
+  assert.deepEqual(problems, []);
 });

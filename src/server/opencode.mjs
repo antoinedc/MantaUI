@@ -14,6 +14,7 @@
 import { spawn as cpSpawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { readFileSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import http from "node:http";
 import { expandTilde, patchPath } from "../shared/paths.mjs";
@@ -26,7 +27,7 @@ import { startPoller } from "./startPoller.mjs";
 import { createOcClient, statusError, plainError } from "./opencodeClient.mjs";
 import { beginInternalSession } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
-import { assistantCompletion, classifyModelErrorCode } from "./ctoRunOutcome.mjs";
+import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
 import { endpointAttempts, newAttemptId } from "./endpointAttempts.mjs";
@@ -164,7 +165,44 @@ async function ocFetch(url, init) {
   return (ocTransport ?? pooledOcRequest)(url, await withAuth(init));
 }
 
-function pooledOcRequest(url, init) {
+// ---- reused-connection reset retry (GET / HEAD only) ----
+function isReusedSocketReset(err, req, responded, method, signal) {
+  return (
+    req.reusedSocket === true &&
+    !responded &&
+    !signal?.aborted &&
+    (method === "GET" || method === "HEAD") &&
+    (err?.code === "ECONNRESET" || /socket hang up/i.test(String(err?.message ?? "")))
+  );
+}
+
+const reuseResets = { retried: 0, failed: 0 };
+let reuseResetTimer = null;
+
+/** Test-only: the counters behind the `[oc] reused connection reset` line. */
+export function _reuseResetStats() {
+  return { ...reuseResets };
+}
+
+// Counts are kept in memory and reported as ONE line a minute while there is something to report (no per-request log). The timer
+// is unref'd and stops itself after a quiet minute.
+function noteReuseReset(kind) {
+  reuseResets[kind] += 1;
+  if (reuseResetTimer) return;
+  reuseResetTimer = setInterval(() => {
+    if (reuseResets.retried === 0 && reuseResets.failed === 0) {
+      clearInterval(reuseResetTimer);
+      reuseResetTimer = null;
+      return;
+    }
+    console.log(`[oc] reused connection reset: retried ${reuseResets.retried}, failed ${reuseResets.failed} (last minute)`);
+    reuseResets.retried = 0;
+    reuseResets.failed = 0;
+  }, 60_000);
+  reuseResetTimer.unref?.();
+}
+
+function pooledOcRequest(url, init, retried = false) {
   return new Promise((resolve, reject) => {
     const method = (init?.method ?? "GET").toString();
     /** @type {Record<string, string>} */
@@ -172,7 +210,9 @@ function pooledOcRequest(url, init) {
     if (init?.headers) {
       for (const [k, v] of Object.entries(init.headers)) headers[k] = String(v);
     }
+    let responded = false;
     const req = http.request(url, { method, headers, agent: ocAgent, signal: init?.signal }, (msg) => {
+      responded = true;
       const body = new ReadableStream({
         start(controller) {
           msg.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk)));
@@ -206,7 +246,21 @@ function pooledOcRequest(url, init) {
         }),
       );
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      // opencode closes an idle keep-alive connection ~5 s after its last response; when this process's event loop lags, a
+      // pooled socket whose close has not been processed yet is handed out and the request is reset (the race Node documents
+      // for `request.reusedSocket`). Nothing reached opencode's handler, so an idempotent request is safe to send once more —
+      // on a different socket. A reset on a FRESH connection means opencode is down or dropping work: that still fails.
+      if (!retried && isReusedSocketReset(err, req, responded, method, init?.signal)) {
+        noteReuseReset("retried");
+        pooledOcRequest(url, init, true).then(resolve, (second) => {
+          noteReuseReset("failed");
+          reject(second);
+        });
+        return;
+      }
+      reject(err);
+    });
     const bodyInit = init?.body;
     if (bodyInit != null && method !== "GET" && method !== "HEAD") {
       req.write(bodyInit);
@@ -286,7 +340,7 @@ const { call: ocCall } = createOcClient({ send: (url, init) => ocFetch(url, init
  */
 // opencode requires an ABSOLUTE directory: given `~/projects/x` it resolves
 // the tilde against its own server cwd ($HOME), persisting the corrupt
-// `/home/dev/~/projects/x`. resolveProjectCwd-fed callers (/clear) pass tilde
+// `/home/<user>/~/projects/x`. resolveProjectCwd-fed callers (/clear) pass tilde
 // paths. The server runs ON the opencode host, so `expandTilde` from
 // src/shared/paths.mjs expands against this process's own $HOME before
 // opencode sees the path.
@@ -321,8 +375,8 @@ export async function createSession({ directory, title = "", permission, metadat
   // An already-V2 ruleset (a session's own `permissions`, copied verbatim to a
   // child) wins over the Manta-spelled one.
   if (Array.isArray(permissions) && permissions.length > 0) body.permissions = permissions;
-  // P3a1 (unified-cto-spec §3.1): a free-form `metadata` object stamped at
-  // create — the role-session identity marker; it round-trips verbatim through
+  // A free-form `metadata` object stamped at
+  // create — a session identity marker; it round-trips verbatim through
   // GET /api/session/{id}. Only plain objects are forwarded.
   if (metadata !== undefined) {
     if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata)) {
@@ -499,6 +553,17 @@ async function hydrateRunningShells(messages, sessionId) {
   return messages;
 }
 
+/**
+ * One web search through OpenCode's own provider (`POST /api/websearch`, location-scoped; the default provider the user selected). Used by
+ * Settings → Research sources → Test on the web row — an agent's `websearch` TOOL goes through the plugin's guard instead. Returns
+ * `[{ url, title?, content?, time }]`; throws on a transport / HTTP error (the caller turns it into a sentence).
+ */
+export async function webSearch({ query, directory, signal = AbortSignal.timeout(30_000) }) {
+  const body = await ocCall("webSearch", (c, o) => c.websearch.query({ query, ...(directory ? { location: { directory } } : {}) }, o), { signal });
+  const results = body?.data?.results ?? body?.results;
+  return Array.isArray(results) ? results : [];
+}
+
 /** The session's directory (cache first, one lookup on a miss); undefined when unknown. */
 async function directoryForTitles(sessionId) {
   return cachedSessionDirectory(sessionId) ?? (await getSessionInfo(sessionId))?.directory ?? undefined;
@@ -548,6 +613,68 @@ export async function listMessages(sessionId, opts = {}) {
   return opts.slim ? slimTranscript(viewed) : viewed;
 }
 
+const isMessageRecord = (m) => isConversation(m) || (m?.type === "synthetic" && m?.metadata?.source === "subagent");
+
+/**
+ * The messages AFTER a bookmark, oldest first, at most `max` of them (knowledge capture's catch-up). Pages the timeline
+ * newest-first and stops at the bookmark, keeping a rolling buffer of the OLDEST `max` messages after it: newer ones stay
+ * unread for a later call, which starts from a later bookmark. Never reads past the 10,000-record ceiling.
+ *
+ * @param {string} sessionId
+ * @param {{ after?: {at:number, id:string}|null, max?: number, includeRecords?: boolean }} [opts]  `after` = the bookmark (a message's `time.created` and id)
+ * @returns {Promise<{ messages: any[], hasMore: boolean, olderNotRead: boolean }>} `hasMore`: newer messages than the returned
+ *   ones exist; `olderNotRead`: the record ceiling was hit before the bookmark was reached (the span's start is unknown)
+ */
+export async function listMessagesSince(sessionId, { after = null, max = 2000, includeRecords = false } = {}) {
+  const cap = Number.isFinite(max) && max > 0 ? Math.floor(max) : 2000;
+  const isAfter = (r) => {
+    if (!after) return true;
+    const at = Number(r?.time?.created) || 0;
+    return at > after.at || (at === after.at && String(r.id) > String(after.id));
+  };
+  let buf = []; // newest first, only records after the bookmark
+  let count = 0; // message records in buf
+  let hasMore = false;
+  let reached = false;
+  let cursor = null;
+  for (let page = 0; page < TIMELINE_MAX_PAGES && !reached; page++) {
+    const body = await ocCall(
+      "listMessagesSince",
+      (c, o) => c.message.list(cursor ? { sessionID: sessionId, cursor, limit: TIMELINE_PAGE } : { sessionID: sessionId, order: "desc", limit: TIMELINE_PAGE }, o),
+      { onHttpError: (f) => { throw plainError("listMessagesSince", f); } },
+    );
+    const rows = Array.isArray(body?.data) ? body.data : [];
+    for (const r of rows) {
+      if (isMessageRecord(r) && !isAfter(r)) {
+        reached = true;
+        break; // newest first: everything after this one is older still
+      }
+      if (!isMessageRecord(r) && !isAfter(r)) continue;
+      buf.push(r);
+      if (isMessageRecord(r)) count++;
+    }
+    if (count > cap) {
+      let drop = count - cap;
+      let n = 0;
+      while (n < buf.length && drop > 0) {
+        if (isMessageRecord(buf[n])) drop--;
+        n++;
+      }
+      buf = buf.slice(n);
+      count = cap;
+      hasMore = true;
+    }
+    cursor = body?.cursor?.next ?? null;
+    if (!cursor || rows.length === 0) {
+      reached = true; // the start of the timeline: nothing older to find
+      break;
+    }
+  }
+  const chronological = buf.reverse();
+  const messages = mapTimeline(chronological, { sessionID: sessionId, directory: await directoryForTitles(sessionId) });
+  return { messages, hasMore, olderNotRead: !reached, ...(includeRecords ? { records: chronological.map((r) => ({ id: r.id, type: r.type, createdAt: r.time?.created, toolCallIds: r.type === "assistant" ? (r.content ?? []).filter((c) => c.type === "tool").map((c) => c.id) : [] })) } : {}) };
+}
+
 /** Fetch a single message by id (GET /api/session/{id}/message/{messageID}).
  *  Returns null on miss/error so the caller can fall back to a full refetch.
  *  @param {string} sessionId
@@ -564,6 +691,33 @@ export async function getMessage(sessionId, messageId, opts = {}) {
     return opts?.view === true ? annotateSingle(stripped, { ledger: opts.ledger ?? null }) : stripped;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Does a message exist? A STRICT read for decisions that must tell "not there" from "couldn't ask" (`getMessage` answers null
+ * for both): `GET /api/session/{id}/message/{messageID}` — 2xx `found`, 404 `missing`, anything else (another status, a
+ * network failure, a timeout) `unknown`. The record itself is not mapped or returned.
+ * @param {string} sessionId
+ * @param {string} messageId
+ * @param {{ signal?: AbortSignal }} [opts]
+ * @returns {Promise<{ state: "found" | "missing" | "unknown" }>}
+ */
+export async function readMessageStrict(sessionId, messageId, { signal } = {}) {
+  if (!sessionId || !messageId) return { state: "unknown" };
+  try {
+    /** @type {{ state: "missing" | "unknown" } | undefined} */
+    let refused;
+    await ocCall("readMessageStrict", (c, o) => c.session.message.get({ sessionID: sessionId, messageID: messageId }, o), {
+      signal,
+      ignoreBody: true, // a 2xx is `found` even when the record can't be decoded
+      onHttpError: (f) => {
+        refused = f.status === 404 ? { state: "missing" } : { state: "unknown" };
+      },
+    });
+    return refused ?? { state: "found" };
+  } catch {
+    return { state: "unknown" };
   }
 }
 
@@ -606,6 +760,32 @@ export function getCommandCorrelator() {
   return commandCorrelator;
 }
 
+// Prompt-origin record (promptOrigins.mjs, shared-knowledge §9.2). Null until
+// index.mjs installs the durable store, so a bare import never touches state;
+// with no store nothing is recorded, which reads as "not user-authored".
+let promptOrigins = null;
+let requestObserver = null;
+/** Bookkeeping only: never changes delivery/model/permissions or owns a send. */
+export function setRequestObserver(observer) { requestObserver = observer; }
+// Topics (consolidated work, phase 3a): the one hook that records which topic a person's message belongs to, called at the chokepoint BEFORE the
+// message is posted. With a `topicId` its failure is the send's failure (nothing is posted); without one it is bookkeeping and only logged.
+let topicSendHook = null;
+export function setTopicSendHook(hook) { topicSendHook = hook ?? null; }
+async function observeRequest(method, fact) {
+  try { await requestObserver?.[method]?.(fact); }
+  catch (e) {
+    console.warn("[opencode] request bookkeeping failed:", e?.code ?? "unavailable");
+    // The send remains independent, but a failed metadata write must also
+    // invalidate the tracking read, including when SQLite cannot write an error.
+    requestObserver?.onError?.(fact, e);
+  }
+}
+
+/** Install the durable prompt-origin store (or null). index.mjs, at boot. */
+export function setPromptOrigins(store) {
+  promptOrigins = store ?? null;
+}
+
 /**
  * THE one place manta-server POSTs `/api/session/{id}/prompt`. It always sends a
  * message id (the caller's, else a freshly minted `msg_…`) and records it in
@@ -613,26 +793,61 @@ export function getCommandCorrelator() {
  * correlator tell a command's user message from ours. A definitive 4xx drops
  * the id again (it never reached the inbox). commandOrigins.test.mjs fails if a
  * session-prompt call appears anywhere else in src/server.
+ *
+ * `origin` (default "unknown") is recorded with the message id (§9.2) — but only
+ * AFTER opencode answered 2xx, and never for a caller-chosen id that already
+ * exists in the session (an existing assistant message must not become
+ * "user-authored" by re-posting its id; an id we cannot check is not recorded
+ * either). It is a server-set input: only callers inside manta-server pass it.
  * @param {string} sessionId
  * @param {{ text: string, id?: string, files?: any[], agents?: any[], skills?: any[], delivery?: "steer"|"queue" }} body
- * @param {{ signal?: AbortSignal }} [opts]
+ * `sourceRef` is the id of the sender of a background prompt (a schedule job, hook, cap job, session, routine, tracker item), recorded beside the origin.
+ * @param {{ signal?: AbortSignal, origin?: string, sourceRef?: string, topicId?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
  * @returns {Promise<import("./opencodeClient.mjs").HttpFailure|null>} null once accepted; the refusal (a non-2xx) otherwise
  */
-async function postPrompt(sessionId, body, { signal } = {}) {
-  const id = typeof body.id === "string" && body.id ? body.id : mintPromptId();
+async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceRef, idCheck, topicId } = {}) {
+  const callerChoseId = typeof body.id === "string" && body.id !== "";
+  const id = callerChoseId ? body.id : mintPromptId();
+  if (topicSendHook && origin === "user") {
+    try {
+      await topicSendHook({ sessionId, messageId: id, topicId: topicId ?? null, origin });
+    } catch (e) {
+      if (topicId) throw e;
+      console.warn("[opencode] topic bookkeeping failed:", e?.message ?? e);
+    }
+  }
+  // Only a `user` origin is evidence, so only it needs the check: can that id already exist? A minted id cannot; a
+  // caller's might. Checked BEFORE the send (afterwards it always exists) — `idCheck` lets the caller start it
+  // alongside other work (see sendPrompt); otherwise it runs here.
+  let mayRecord = true;
+  if (promptOrigins && callerChoseId && origin === "user") mayRecord = ((await (idCheck ?? readMessageStrict(sessionId, id, { signal }))).state === "missing");
+  const requestFact = { sessionId, messageId: id, text: body.text, origin, mayRecord };
+  await observeRequest("beforePrompt", requestFact);
   commandCorrelator.registerPromptId(sessionId, id);
   // (A transport failure / abort throws past here with the id still registered:
   // the server may have accepted it after all.)
   /** @type {import("./opencodeClient.mjs").HttpFailure|null} */
   let refused = null;
-  await ocCall("postPrompt", (c, o) => c.session.prompt({ ...body, sessionID: sessionId, id }, o), {
+  try { await ocCall("postPrompt", (c, o) => c.session.prompt({ ...body, sessionID: sessionId, id }, o), {
     signal,
     ignoreBody: true,
     onHttpError: (f) => {
       refused = f;
     },
-  });
+  }); } catch (e) {
+    await observeRequest("afterPrompt", { ...requestFact, outcome: "unknown" });
+    throw e;
+  }
   if (refused && refused.status >= 400 && refused.status < 500) commandCorrelator.unregisterPromptId(sessionId, id);
+  if (!refused && mayRecord) {
+    try {
+      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin, ...(sourceRef ? { sourceRef } : {}) });
+    } catch (e) {
+      // Recording is evidence bookkeeping: a failure must never fail the user's (already accepted) message.
+      console.warn("[opencode] could not record the prompt origin:", e?.message ?? e);
+    }
+  }
+  await observeRequest("afterPrompt", { ...requestFact, outcome: !refused ? "accepted" : refused.status >= 400 && refused.status < 500 ? "refused" : "unknown" });
   return refused;
 }
 
@@ -685,12 +900,12 @@ function fileInputs(attachments) {
  * session inbox and returns immediately; the response streams via the event
  * stream). The model/agent are session state in V2 (see syncSessionControls).
  *
- * `messageID` (P3a2, unified-cto-spec §8.3) is the caller-supplied identity:
+ * `messageID` is the caller-supplied identity:
  * opencode persists it verbatim as the user message id (V2 also treats it as an
  * idempotency key — re-posting the same id never enqueues twice), readable back
  * via getMessage/listMessages — the delivery receipt.
  *
- * `signal` (P3a2) bounds the call through the ACTUAL transport. Aborting the
+ * `signal` bounds the call through the ACTUAL transport. Aborting the
  * client request does NOT prove the server didn't accept; the admission layer
  * classifies an abort as uncertainty (unknown), never a refusal.
  *
@@ -699,9 +914,16 @@ function fileInputs(attachments) {
  * steered message can never switch the session's model or agent mid-turn
  * (unset = an ordinary idle send, which syncs them as before).
  *
- * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", signal?: AbortSignal }} opts
+ * `origin` (default "unknown", see promptOrigins.mjs) is who authored the
+ * message; only the `opencode:prompt` RPC handler passes "user".
+ *
+ * `topicId` (a person's send into one of a project chat's topics) is recorded by the topic hook BEFORE the post (setTopicSendHook).
+ *
+ * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, signal?: AbortSignal }} opts
  */
-export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, signal }) {
+export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, signal }) {
+  // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
+  const idCheck = promptOrigins && messageID && origin === "user" ? readMessageStrict(sessionId, messageID, { signal }) : undefined;
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
   const body = { text };
   const files = fileInputs(attachments);
@@ -718,7 +940,7 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   if (messageID) body.id = messageID;
   if (delivery) body.delivery = delivery;
 
-  const refused = await postPrompt(sessionId, body, { signal });
+  const refused = await postPrompt(sessionId, body, { signal, origin, sourceRef, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
   if (refused) {
     const err = /** @type {Error & { status?: number, retryAfterMs?: number }} */ (new Error(`opencode sendPrompt ${refused.status}: ${refused.text}`));
     // Mirror the usage-meter HTTP error shape (usageAdapters/httpError.mjs):
@@ -756,8 +978,8 @@ export async function abortSession(sessionId, { signal } = {}) {
 /**
  * Interrupt with an explicit resume policy. `resume:true` is the USER's Stop:
  * V2 ends the turn, then runs pending STEERING input while queued prompts stay
- * parked. Every internal caller (seat retry, delegate pause, admission, usage
- * stop, CTO) keeps `abortSession` (resume=false).
+ * parked. Every internal caller (seat retry, delegate pause, usage
+ * stop) keeps `abortSession` (resume=false).
  * @param {string} sessionId
  * @param {{ resume?: boolean, signal?: AbortSignal }} [opts]
  */
@@ -833,6 +1055,32 @@ export async function readShellOutput({ shellID, cursor = 0, directory }) {
     : null;
 }
 
+/**
+ * The commands OpenCode lists as running for a folder: `GET /api/shell?location[directory]=<dir>` ("Exited commands are not included").
+ * The list is per FOLDER, not per session; each entry carries `metadata.sessionID` of the session whose `shell` tool started it (the pinned
+ * 2.0.30 binary was probed: docs/superpowers/specs/2026-12-05-honest-trials-job-ends-guidance.opencode-check.md).
+ * Throws on a failed request or an answer that is not a list, so a caller never reads "nothing running" from a failure.
+ * @param {{ directory: string, timeoutMs?: number }} a
+ * @returns {Promise<{ id: string|null, status: string|null, command: string, sessionID: string|null, startedAt: number|null }[]>}
+ */
+export async function listRunningShells({ directory, timeoutMs = 4000 }) {
+  if (typeof directory !== "string" || directory === "") throw new Error("listRunningShells: directory required");
+  const body = await ocCall("listRunningShells", (c, o) => c.shell.list({ location: { directory } }, o), {
+    signal: AbortSignal.timeout(timeoutMs),
+    onHttpError: (f) => {
+      throw plainError("listRunningShells", f);
+    },
+  });
+  if (!Array.isArray(body?.data)) throw new Error("opencode listRunningShells: unexpected answer");
+  return body.data.map((s) => ({
+    id: typeof s?.id === "string" ? s.id : null,
+    status: typeof s?.status === "string" ? s.status : null,
+    command: typeof s?.command === "string" ? s.command : "",
+    sessionID: typeof s?.metadata?.sessionID === "string" ? s.metadata.sessionID : null,
+    startedAt: Number.isFinite(s?.time?.started) ? s.time.started : null,
+  }));
+}
+
 /** Ask opencode for a session's real status. Throws on non-2xx / network error
  *  so callers can leave their state untouched.
  *  @param {string} sessionId
@@ -899,6 +1147,66 @@ export async function listSessions(directory, { signal } = {}) {
     if (!cursor || !Array.isArray(body?.data) || body.data.length < 100) break;
   }
   return out;
+}
+
+/** Pages `listSessionsSince` will follow before it gives up: 2000 × 100 = 200 000 sessions, far beyond any 35-day window. */
+export const SESSIONS_SINCE_MAX_PAGES = 2000;
+
+/** Times one page of `listSessionsSince` is retried after a transient failure (so 4 attempts), with the delay doubling from `retryDelayMs`: 250, 500, 1000 ms. */
+const SESSIONS_SINCE_PAGE_RETRIES = 3;
+const TRANSIENT_NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT"]);
+
+/** A dropped connection or an opencode that answered 502/503 for a moment: worth asking the same page again. */
+function isTransientPageError(e) {
+  for (let err = e, depth = 0; err && depth < 4; err = err.cause, depth++) {
+    if (TRANSIENT_NETWORK_CODES.has(err.code) || /socket hang up/i.test(String(err.message))) return true;
+    if (err.httpStatus === 502 || err.httpStatus === 503) return true;
+  }
+  return false;
+}
+
+/**
+ * Every session updated at or after `sinceMs`, newest update first, children and helper sessions included (the caller filters).
+ * opencode's session list is ordered by `time.updated` (its page cursor is anchored on the last session's id and update time), so the walk
+ * follows the cursor until the first session older than `sinceMs` and stops there: nothing further down can be newer. Unlike `listSessions`
+ * (the 500 newest, which on a busy box is a couple of days) it covers the whole window; it THROWS when the window is not reached within
+ * `SESSIONS_SINCE_MAX_PAGES` pages, never returning a silently short list. A session with no update time can't be placed and is kept.
+ * A 35-day walk is ~130 requests, so one page that hits a dropped connection (ECONNRESET, socket hang up, ETIMEDOUT) or a 502/503 is asked
+ * again from the same cursor up to `SESSIONS_SINCE_PAGE_RETRIES` times; once those are used up the error is thrown as it came.
+ * @param {number} sinceMs  epoch milliseconds
+ * @param {{ signal?: AbortSignal, retryDelayMs?: number }} [opts]  `retryDelayMs`: the first retry's delay (doubles each time; default 250)
+ */
+export async function listSessionsSince(sinceMs, { signal, retryDelayMs = 250 } = {}) {
+  if (!Number.isFinite(sinceMs)) throw new Error("listSessionsSince: a start time is required");
+  const out = [];
+  let cursor = null;
+  for (let page = 0; page < SESSIONS_SINCE_MAX_PAGES; page++) {
+    let body;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        body = await ocCall(
+          "listSessionsSince",
+          (c, o) => c.session.list({ limit: 100, ...(cursor ? { cursor } : { order: "desc" }) }, o),
+          { signal, onHttpError: (f) => { throw Object.assign(plainError("listSessionsSince", f), { httpStatus: f.status }); } },
+        );
+        break;
+      } catch (e) {
+        if (attempt >= SESSIONS_SINCE_PAGE_RETRIES || signal?.aborted || !isTransientPageError(e)) throw e;
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs * 2 ** attempt));
+      }
+    }
+    const data = Array.isArray(body?.data) ? body.data : [];
+    for (const s of data) {
+      const updated = s?.time?.updated;
+      if (typeof updated === "number" && updated < sinceMs) return out;
+      const mapped = sessionFromV2(s);
+      rememberSessionDirectory(mapped.id, mapped.directory);
+      out.push(mapped);
+    }
+    cursor = body?.cursor?.next ?? null;
+    if (!cursor || data.length < 100) return out; // a short page is the last one
+  }
+  throw new Error(`listSessionsSince: the sessions since ${new Date(sinceMs).toISOString()} didn't end within ${SESSIONS_SINCE_MAX_PAGES} pages`);
 }
 
 /** One session record, mapped; null on miss/error. */
@@ -991,8 +1299,8 @@ export async function sessionExists(sessionId) {
 }
 
 /**
- * Read one session record with an EXPLICIT three-state outcome. The durable
- * CTO binding (ctoBinding.mjs) needs the distinction sessionExists collapses:
+ * Read one session record with an EXPLICIT three-state outcome. Callers that
+ * need the distinction sessionExists collapses read it here:
  * only a definitive 404 proves absence; anything else is "unknown" and must
  * never be read as "gone". Returns the FULL record (including `metadata`) so
  * callers can verify an identity marker stamped at create.
@@ -1053,13 +1361,14 @@ export async function listChildSessions(parentId, { signal } = {}) {
  * `subagent` tool blocks that the message mapper hides or reshapes. `type`
  * narrows server-side ("synthetic", "assistant", "user", …). Throws on failure.
  * @param {string} sessionId
- * @param {{ type?: string, signal?: AbortSignal }} [opts]
+ * @param {{ type?: string, signal?: AbortSignal, maxPages?: number }} [opts] `maxPages` bounds the read to the NEWEST
+ *   `maxPages` pages (a page is `TIMELINE_PAGE` records); the result is still chronological
  * @returns {Promise<any[]>}
  */
-export async function listRawTimeline(sessionId, { type, signal } = {}) {
+export async function listRawTimeline(sessionId, { type, signal, maxPages = TIMELINE_MAX_PAGES } = {}) {
   const desc = [];
   let cursor = null;
-  for (let page = 0; page < TIMELINE_MAX_PAGES; page++) {
+  for (let page = 0; page < Math.min(TIMELINE_MAX_PAGES, Math.max(1, maxPages)); page++) {
     const body = await ocCall(
       "listRawTimeline",
       (c, o) =>
@@ -1189,56 +1498,122 @@ export async function deleteSessionRaw(sessionId) {
 }
 
 // ---------------------------------------------------------------------------
-// One-shot text generation (auto-rename, constraint extraction)
+// One-shot text generation (auto-rename, constraint extraction, condensed handoff)
 // ---------------------------------------------------------------------------
 //
 // V1 had no one-shot completion endpoint, so a hidden session was created,
 // prompted, polled and deleted. V2 has `POST /api/experimental/generate`
 // ({prompt, model?} → {data:{text}}): no session, nothing to clean up. Without
 // a model V2 falls back to its own default (the free tier, which refuses calls
-// from outside opencode), so a cheap CONNECTED model is picked here — the V1
-// `title` agent's own small-model config no longer exists.
+// from outside opencode), so the CALLER always names the model: the Summary
+// model, or the conversation's own. There is deliberately no "cheapest model on
+// the box" picker any more — the user can see and change which model reads their
+// conversation (src/server/summaryModel.mjs).
 
-const CHEAP_MODEL_RE = /haiku|mini|flash|nano|lite|small/i;
-
-/** The cheapest usable connected model for a one-shot text call, or null. */
-export async function pickCheapModel(listFn = listModels) {
-  /** @type {any[]} */
-  let models = [];
-  try {
-    models = await listFn();
-  } catch {
-    return null;
-  }
-  const usable = (Array.isArray(models) ? models : []).filter(
-    (m) => m && m.providerID !== "opencode" && m.status !== "deprecated" && m.enabled !== false,
-  );
-  const named = usable.filter((m) => CHEAP_MODEL_RE.test(m.id) || CHEAP_MODEL_RE.test(m.family ?? ""));
-  const pool = named.length > 0 ? named : usable;
-  const priced = pool.filter((m) => typeof m.cost?.input === "number");
-  const by = (priced.length > 0 ? priced : pool).slice().sort((a, b) => (a.cost?.input ?? Infinity) - (b.cost?.input ?? Infinity));
-  return by[0] ?? null;
+/** @param {any} model @returns {{ providerID: string, id: string }|null} */
+function generateModelRef(model) {
+  const id = model?.id ?? model?.modelID;
+  return model?.providerID && id ? { providerID: model.providerID, id } : null;
 }
 
 /**
- * Generate text from a prompt with no session. Returns the RAW text; "" on any
- * failure/timeout so a caller can skip rather than error.
+ * Generate text from a prompt with no session, on an EXPLICIT model. THROWS (with
+ * `err.status` on a refusal) so the caller can tell "the model returned nothing"
+ * from "couldn't ask" and say why. 60 s unless the caller's signal is sooner.
+ *
+ * @param {{ instruction?: string, model?: { providerID: string, id?: string, modelID?: string }|null, signal?: AbortSignal }} [a]
+ * @returns {Promise<string>}
+ */
+export async function generateTextStrict({ instruction, model, signal } = {}) {
+  const ref = generateModelRef(model);
+  if (!ref) throw Object.assign(new Error("no model given"), { status: 400 });
+  const timeout = AbortSignal.timeout(60_000);
+  const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  if (SESSION_SIGNED_PROVIDERS.has(ref.providerID)) return generateInHiddenSession({ instruction: /** @type {string} */ (instruction), ref, signal: bounded });
+  const data = await ocCall(
+    "generate",
+    (c, o) => c.generate.text({ prompt: /** @type {string} */ (instruction), model: ref }, o),
+    { signal: bounded },
+  );
+  return typeof data?.text === "string" ? data.text : "";
+}
+
+/**
+ * Providers whose requests are signed by the `manta-claude-max` plugin's `http.request` hook (seat routing, the Claude Code identity).
+ * That hook only runs for requests OpenCode makes ON BEHALF OF A SESSION; `POST /api/experimental/generate` calls the model client
+ * directly, so the plugin never sees it and OpenCode signs with its OWN stored Anthropic credential — on a seat box a stale, revoked
+ * one ("OAuth access token has been revoked", measured on the live box while chat turns on the same model worked). Anthropic
+ * one-shots of the hooked providers (Anthropic, OpenAI) therefore go through a session.
+ */
+const SESSION_SIGNED_PROVIDERS = new Set(["anthropic", "openai"]);
+
+/**
+ * A one-shot on a hidden, empty, tool-less session pinned to `ref`, answered by `POST /api/session/{id}/generate` (transient text, adds
+ * nothing to the history), then deleted. The request goes through the same hooks as a chat turn, so the plugin picks the seat and signs
+ * it. Marked internal (no job / window adopts it) and recorded as an internal session like every other helper session. THROWS like
+ * generateTextStrict (`err.status` on a refusal); the hidden session is deleted either way.
+ *
+ * @param {{ instruction: string, ref: { providerID: string, id: string }, signal: AbortSignal }} a
+ */
+async function generateInHiddenSession({ instruction, ref, signal }) {
+  const finishCreation = beginInternalSession();
+  let sid = null;
+  try {
+    try {
+      const created = await createSession({
+        directory: "~",
+        title: "manta-oneshot",
+        metadata: withInternalMarker(),
+        permissions: [...DENY_ALL_TOOLS],
+        model: { providerID: ref.providerID, modelID: ref.id },
+        signal,
+      });
+      sid = created?.id ?? null;
+    } finally {
+      // releases the provenance barrier even when the create failed (sid null = nothing to record)
+      await finishCreation(sid).catch(() => {});
+    }
+    if (!sid) throw Object.assign(new Error("opencode createSession returned no session"), { status: 502 });
+    return await generateInSession(sid, instruction, { signal });
+  } finally {
+    if (sid) await deleteSessionRaw(sid).catch(() => {});
+  }
+}
+
+/**
+ * Generate text from a prompt with no session, on an explicit model. Returns the
+ * RAW text; "" on any failure/timeout (or when no model is given — the call is
+ * never left to opencode's own default) so a caller can skip rather than error.
  *
  * @param {{ instruction?: string, model?: { providerID: string, id?: string, modelID?: string }|null, signal?: AbortSignal }} [a]
  */
 export async function generateText({ instruction, model, signal } = {}) {
+  if (!generateModelRef(model)) return "";
   try {
-    /** @type {any} */
-    const m = model ?? (await pickCheapModel());
-    const data = await ocCall(
-      "generate",
-      (c, o) => c.generate.text({ prompt: /** @type {string} */ (instruction), ...(m?.providerID && (m.id || m.modelID) ? { model: { providerID: m.providerID, id: m.id ?? m.modelID } } : {}) }, o),
-      { signal: signal ?? AbortSignal.timeout(30_000) },
-    );
-    return typeof data?.text === "string" ? data.text : "";
+    return await generateTextStrict({ instruction, model, signal: signal ?? AbortSignal.timeout(30_000) });
   } catch {
     return "";
   }
+}
+
+/**
+ * The model a session last answered with (its newest assistant message that names
+ * one), or null. The fallback writer for titles / instruction extraction when no
+ * Summary model is set — the model the user already chose for this conversation.
+ * @param {string} sessionId
+ * @returns {Promise<{ providerID: string, modelID: string }|null>}
+ */
+export async function lastUsedModel(sessionId) {
+  try {
+    const messages = await listMessages(sessionId, { slim: true });
+    for (let i = (Array.isArray(messages) ? messages.length : 0) - 1; i >= 0; i--) {
+      const info = messages[i]?.info;
+      if (info?.role === "assistant" && info.providerID && info.modelID) return { providerID: info.providerID, modelID: info.modelID };
+    }
+  } catch {
+    /* unreadable → no fallback */
+  }
+  return null;
 }
 
 /**
@@ -1259,8 +1634,8 @@ export async function generateInSession(sessionId, prompt, { signal } = {}) {
 
 // Auto-rename: generate a 1-2 word title. Returns the RAW model reply; the
 // renderer sanitizes it. "" on failure so the caller skips the rename.
-export function generateSessionTitle({ instruction }) {
-  return generateText({ instruction });
+export function generateSessionTitle({ instruction, model }) {
+  return generateText({ instruction, model });
 }
 
 /**
@@ -1268,12 +1643,15 @@ export function generateSessionTitle({ instruction }) {
  * short instruction, return the RAW text ("" on any failure). Kept under its
  * old name for its callers; there is no throwaway session any more.
  *
- * @param {{ instruction: string }} a
+ * @param {{ instruction: string, model?: { providerID: string, id?: string, modelID?: string }|null }} a
  * @returns {Promise<string>}
  */
-export async function runThrowawayAgent({ instruction }) {
-  return generateText({ instruction });
+export async function runThrowawayAgent({ instruction, model }) {
+  return generateText({ instruction, model });
 }
+
+// The session ruleset of a tool-less one-shot (V2 spelling; the last matching rule wins, so this beats the agent's own allows).
+const DENY_ALL_TOOLS = Object.freeze([Object.freeze({ action: "*", resource: "*", effect: "deny" })]);
 
 /**
  * The THROWAWAY-SESSION synchronous mechanism: create a hidden session in
@@ -1284,13 +1662,13 @@ export async function runThrowawayAgent({ instruction }) {
  * rather than error.
  *
  * Unlike generateText this runs a REAL session (an agent, tools, a pinned
- * model), which the Adaptive CTO's ephemeral sessions (BET-1378) and the W8
+ * model), which the background model runner's sessions (BET-1378) and the W8
  * health probes need — so it stays. It is the ONE create→prompt→poll→read→
  * delete primitive; a second copy must not be built.
  *
  * `onCreated(sid)` (optional) is awaited right AFTER create and BEFORE the
  * prompt is sent, so a caller that must track the session while it runs (the
- * CTO's `activeEphemeral` set, BET-1378) can record it before the model
+ * runner's `activeEphemeral` set, BET-1378) can record it before the model
  * starts, and clean it up in its own finally around this call.
  *
  * Parameters (one options object):
@@ -1304,12 +1682,14 @@ export async function runThrowawayAgent({ instruction }) {
  *   onCreated       async (sid) => {} — called after create, before prompt
  *   trackCreation   internal-session provenance recorder (default: beginInternalSession)
  *   operation       operation label for the §4.1 record (default: the title tag)
+ *   denyTools       create the session with every tool denied (last match wins), for a one-shot whose prompt carries
+ *                   untrusted text and which must only answer — it can then run on an agent that has tools
  *   probe           W8 (BET-1536): mark the operation record AND its provider attempt as
  *                   probe evidence — recorded separately, never production evidence
  *                   (excluded from register statistics; no operation_outcome row)
  *   attempts        §4 recorder injection (default: the real endpoint-attempts store)
  *
- * @param {{ directory: string, instruction: string, agent?: string, model?: any, title?: string, pollIntervalMs?: number, maxAttempts?: number, onCreated?: (sid: string) => any, trackCreation?: () => any, operation?: string, probe?: boolean, attempts?: any }} a
+ * @param {{ directory: string, instruction: string, agent?: string, model?: any, title?: string, pollIntervalMs?: number, maxAttempts?: number, onCreated?: (sid: string) => any, trackCreation?: () => any, operation?: string, probe?: boolean, attempts?: any, denyTools?: boolean }} a
  * @returns {Promise<any>} `{ text, sid, ok, code, … }` — the result the caller reads
  */
 export async function runSynchronousSession({
@@ -1325,6 +1705,7 @@ export async function runSynchronousSession({
   operation,
   probe = false,
   attempts = endpointAttempts,
+  denyTools = false,
 }) {
   const absDir = expandTilde(directory);
 
@@ -1386,7 +1767,7 @@ export async function runSynchronousSession({
     // previously escaped the function with no finish(), no cleanup and no record.
     finishCreation = trackCreation();
     let createRefused = false;
-    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker() }, o), {
+    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
       signal: AbortSignal.timeout(10_000),
       onHttpError: () => {
         createRefused = true;
@@ -1456,7 +1837,7 @@ export async function runSynchronousSession({
           // only where no status is classifiable. Only structured cause fields
           // cross the boundary; never exception text.
           return finish({
-            text: "", sid, ok: false, code: classifyModelErrorCode(err),
+            text: "", sid, ok: false, code: classifyModelErrorCode(err), ...usageField(msgs),
             errorName: typeof err?.name === "string" ? err.name : null,
             httpStatus: typeof status === "number" ? status : null,
             retryable: typeof err?.data?.isRetryable === "boolean" ? err.data.isRetryable : null,
@@ -1472,9 +1853,9 @@ export async function runSynchronousSession({
         outcome: completion === "ok" ? "success" : "failure",
         errorName: null, httpStatus: null, retryable: null, finish: assistant?.info?.finish ?? null,
       });
-      if (completion !== "ok") return finish({ text: "", sid, ok: false, code: completion });
+      if (completion !== "ok") return finish({ text: "", sid, ok: false, code: completion, ...usageField(msgs) });
       const text = extractAssistantText([assistant]);
-      return finish(text ? { text, sid, ok: true } : { text: "", sid, ok: false, code: "empty-output" });
+      return finish(text ? { text, sid, ok: true, ...usageField(msgs) } : { text: "", sid, ok: false, code: "empty-output", ...usageField(msgs) });
     }
     return finish({ text: "", sid, ok: false, code: readFailed ? "read-http" : "timeout" });
   } catch {
@@ -1520,6 +1901,35 @@ export async function runSynchronousSession({
   }
 }
 
+/**
+ * What the session's assistant messages recorded as spent: tokens by kind and opencode's own cost. The session is
+ * deleted when the run ends, so a caller that wants the real figure has to take it from the result.
+ * `undefined` when no assistant message carries tokens.
+ * @returns {{ input: number, output: number, reasoning: number, cacheRead: number, cacheWrite: number, usd?: number } | undefined}
+ */
+export function sessionUsage(msgs) {
+  const n = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  const sum = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  let usd = 0;
+  let seen = false;
+  for (const m of Array.isArray(msgs) ? msgs : []) {
+    if (m?.info?.role !== "assistant" || !m.info.tokens || typeof m.info.tokens !== "object") continue;
+    const t = m.info.tokens;
+    seen = true;
+    sum.input += n(t.input);
+    sum.output += n(t.output);
+    sum.reasoning += n(t.reasoning);
+    sum.cacheRead += n(t.cache?.read);
+    sum.cacheWrite += n(t.cache?.write);
+    usd += n(m.info.cost);
+  }
+  return seen ? { ...sum, ...(usd > 0 ? { usd } : {}) } : undefined;
+}
+const usageField = (msgs) => {
+  const usage = sessionUsage(msgs);
+  return usage ? { usage } : {};
+};
+
 function extractAssistantText(msgs) {
   const out = [];
   for (const m of msgs ?? []) {
@@ -1545,11 +1955,14 @@ function extractAssistantText(msgs) {
  *  return []) rather than blanking the card the user is waiting on.
  *  @param {(c: import("@opencode/client").OpenCodeClient, o: { headers: Record<string, string> }) => Promise<any>} read  the client listing
  *  @param {string} label     caller name, for the warning.
+ *  @param {{ strict?: boolean }} [o]  `strict`: a non-OK answer throws instead of reading as "nothing pending"
+ *    (the periodic reconcile must never clear state because opencode answered badly).
  *  @returns {Promise<any[]>}
  */
-async function fetchPendingList(read, label) {
+async function fetchPendingList(read, label, { strict = false } = {}) {
   const body = await ocCall(label, read, {
     onHttpError: (f) => {
+      if (strict) throw plainError(label, f);
       console.warn(`opencode ${label}: non-OK ${f.status} (${f.text}); treating as no pending items`);
       return [];
     },
@@ -1560,11 +1973,13 @@ async function fetchPendingList(read, label) {
 
 /** List pending tool-use permissions (one session's, or every session's), in the PermissionCard's shape.
  *  @param {string} [sessionId]
+ *  @param {{ strict?: boolean }} [opts]
  */
-export async function listPermissions(sessionId) {
+export async function listPermissions(sessionId, opts) {
   const list = await fetchPendingList(
     sessionId ? (c, o) => c.permission.list({ sessionID: sessionId }, o) : (c, o) => c.permission.request.list(undefined, o),
     "listPermissions",
+    opts,
   );
   return list.map(permissionFromV2).filter((p) => !sessionId || p.sessionID === sessionId);
 }
@@ -1587,10 +2002,11 @@ export async function replyPermission({ requestId, reply, sessionId }) {
 /** Pending question forms (the model's `question` tool), in the QuestionRequest shape; the
  *  request `id` is the form id — the key reply/reject take.
  *  @param {string} [sessionId]
+ *  @param {{ strict?: boolean }} [opts]
  */
-export async function listQuestions(sessionId) {
+export async function listQuestions(sessionId, opts) {
   const forms = (
-    await fetchPendingList(sessionId ? (c, o) => c.session.form.list({ sessionID: sessionId }, o) : (c, o) => c.form.list(undefined, o), "listQuestions")
+    await fetchPendingList(sessionId ? (c, o) => c.session.form.list({ sessionID: sessionId }, o) : (c, o) => c.form.list(undefined, o), "listQuestions", opts)
   ).filter(isQuestionForm);
   return forms.map(questionFromForm).filter((q) => !sessionId || q.sessionID === sessionId);
 }
@@ -2099,8 +2515,14 @@ export async function listProviderAuthMethods() {
   }
 }
 
-// providerID:methodIndex -> the OAuth attempt a later `complete` call belongs to.
+// providerID:methodIndex -> {attemptID, expires} of the OAuth attempt a later
+// `complete` call belongs to (`expires`: opencode's epoch-ms deadline, or null).
 const oauthAttempts = new Map();
+
+// How often an auto-mode (device-code) attempt's status is polled.
+const OAUTH_STATUS_POLL_MS = 2000;
+// Used only when opencode did not report the attempt's own expiry.
+const OAUTH_FALLBACK_WAIT_MS = 15 * 60 * 1000;
 
 /**
  * Start a provider's OAuth flow. Returns `{url, method:"auto"|"code", instructions}`;
@@ -2120,7 +2542,10 @@ export async function startProviderOauth(providerID, methodIndex) {
     });
     if (refused) return refused;
     const data = res?.data;
-    if (data?.attemptID) oauthAttempts.set(`${providerID}:${methodIndex}`, data.attemptID);
+    if (data?.attemptID) {
+      const expires = typeof data?.time?.expires === "number" ? data.time.expires : null;
+      oauthAttempts.set(`${providerID}:${methodIndex}`, { attemptID: data.attemptID, expires });
+    }
     return {
       ok: true,
       url: typeof data?.url === "string" ? data.url : "",
@@ -2134,20 +2559,34 @@ export async function startProviderOauth(providerID, methodIndex) {
 
 /**
  * Complete an OAuth flow. Serves BOTH modes with one function: a `code`-mode
- * flow sends the user-typed code; an `auto`-mode flow omits it, in which case
- * opencode's complete call BLOCKS until the user approves on the provider's page.
+ * flow sends the user-typed code; an `auto`-mode flow (`code === ""`) waits
+ * until the user approves on the provider's page, then resolves.
+ *
+ * The auto wait POLLS `GET …/connect/oauth/{attempt}` (pending | complete |
+ * failed | expired): opencode finishes a device-code attempt itself, and its
+ * `complete` call is for code-based attempts only — calling it without a code
+ * fails at once (500), which is how a successful Codex sign-in used to read as
+ * a failure. The poll is bounded by the attempt's own expiry.
  * @param {string} providerID
  * @param {number} methodIndex
  * @param {string} code   the user-typed code, or `""` for an `auto`-mode flow
+ * @param {{pollMs?: number}} [opts]
  */
-export async function completeProviderOauth(providerID, methodIndex, code) {
+export async function completeProviderOauth(providerID, methodIndex, code, { pollMs = OAUTH_STATUS_POLL_MS } = {}) {
+  const key = `${providerID}:${methodIndex}`;
+  const attempt = oauthAttempts.get(key);
+  if (!attempt) return { ok: false, error: "bad_response", detail: "no oauth attempt in progress" };
+  const { attemptID } = attempt;
+  // A newer start may have replaced the entry meanwhile; only forget our own.
+  const forget = () => {
+    if (oauthAttempts.get(key)?.attemptID === attemptID) oauthAttempts.delete(key);
+  };
+  if (typeof code !== "string" || code === "") return await waitForOauthAttempt(providerID, attempt, pollMs, forget);
   try {
-    const attemptID = oauthAttempts.get(`${providerID}:${methodIndex}`);
-    if (!attemptID) return { ok: false, error: "bad_response", detail: "no oauth attempt in progress" };
     let refused;
     await ocCall(
       "completeProviderOauth",
-      (c, o) => c.integration.oauth.complete({ integrationID: providerID, attemptID, ...(typeof code === "string" && code !== "" ? { code } : {}) }, o),
+      (c, o) => c.integration.oauth.complete({ integrationID: providerID, attemptID, code }, o),
       {
         ignoreBody: true,
         onHttpError: (f) => {
@@ -2156,11 +2595,56 @@ export async function completeProviderOauth(providerID, methodIndex, code) {
       },
     );
     if (refused) return refused;
-    oauthAttempts.delete(`${providerID}:${methodIndex}`);
+    forget();
     invalidateProvidersCache();
     return { ok: true };
   } catch (e) {
     return { ok: false, error: "unreachable", detail: String(e?.message ?? e) };
+  }
+}
+
+/**
+ * Poll an auto-mode OAuth attempt until opencode reports it complete, failed or
+ * expired. A transient read failure keeps polling; an attempt opencode no longer
+ * knows (4xx) or one past its deadline ends the wait.
+ * @param {string} providerID
+ * @param {{attemptID: string, expires: number|null}} attempt
+ * @param {number} pollMs
+ * @param {() => void} forget
+ */
+async function waitForOauthAttempt(providerID, { attemptID, expires }, pollMs, forget) {
+  const deadline = (expires ?? Date.now() + OAUTH_FALLBACK_WAIT_MS) + pollMs;
+  for (;;) {
+    let refused;
+    let status;
+    try {
+      const res = await ocCall("oauthStatus", (c, o) => c.integration.oauth.status({ integrationID: providerID, attemptID }, o), {
+        onHttpError: (f) => {
+          if (f.status < 500) refused = failFrom(f);
+        },
+      });
+      status = res?.data;
+    } catch {
+      // opencode briefly unreachable: keep waiting until the deadline.
+    }
+    if (refused) {
+      forget();
+      return refused;
+    }
+    if (status?.status === "complete") {
+      forget();
+      invalidateProvidersCache();
+      return { ok: true };
+    }
+    if (status?.status === "failed") {
+      forget();
+      return { ok: false, error: "failed", detail: String(status.message ?? "").slice(0, 200) };
+    }
+    if (status?.status === "expired" || Date.now() >= deadline) {
+      forget();
+      return { ok: false, error: "expired" };
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
   }
 }
 
@@ -2566,13 +3050,62 @@ export async function refreshClaudeCredentials() {
   return _refreshInFlight;
 }
 
+// ---------------------------------------------------------------------------
+// Recovery gating (docs/superpowers/specs/2026-11-12-claude-seat-routing.md §3.5)
+//
+// Every 401 a seat request gets is reported by opencode as a session error, and
+// the reactive recovery below used to treat each one as a LIVE-login problem: it
+// ran `claude` against the live file (44 times on 11-12, all "refresh-token-
+// expired") for failures that had nothing to do with it. The live login is only
+// worth refreshing when it can matter and can work:
+//   (a) the box has no Claude seats, or the failing session's conversation is
+//       served by the live login (`isLiveServed`, injected by index.mjs);
+//   (b) the live file holds a token;
+//   (c) the live refresh has not already said "refresh-token-expired" for the
+//       CURRENT content of the file (remembered until the file changes).
+// ---------------------------------------------------------------------------
+
+/** Content key of the live file when its refresh last answered "refresh-token-expired". */
+let _liveRefreshDeadFor = null;
+
+const contentKey = (raw) => (typeof raw === "string" ? createHash("sha256").update(raw).digest("hex").slice(0, 16) : null);
+
+function readLiveRaw() {
+  try {
+    return readFileSync(CREDENTIALS_PATH, "utf-8");
+  } catch {
+    return null;
+  }
+}
+
+/** Remember (or forget) what the live refresh just found out about the file's current content. */
+export function rememberLiveRefreshOutcome(result, readRaw = readLiveRaw) {
+  if (result?.ok === true) _liveRefreshDeadFor = null;
+  else if (result?.reason === "refresh-token-expired") _liveRefreshDeadFor = contentKey(readRaw());
+}
+
+/** Test-only: forget which live-file content was found dead. */
+export function _resetLiveRefreshMemory() {
+  _liveRefreshDeadFor = null;
+}
+
+/** Gates (b) and (c): does the live file hold a token, and is its refresh not known to be dead? */
+export function liveRefreshWorthTrying({ creds = undefined, readRaw = readLiveRaw } = {}) {
+  const raw = readRaw();
+  const parsed = creds !== undefined ? creds : raw == null ? null : parseCredentials(raw);
+  if (!parsed || (!parsed.accessToken && !parsed.refreshToken)) return false;
+  if (_liveRefreshDeadFor && contentKey(raw) === _liveRefreshDeadFor) return false;
+  return true;
+}
+
 /**
  * Server-side trigger for the Claude credential auto-refresh (BET-280).
  * Called from the opencode event pump on every `session.error`; only fires
  * a refresh when the error matches our message-shape predicate (catches the
  * UnknownError wrapper the plugin throws today AND the legacy error-name
- * compatibility branch in `isClaudeCredentialError`) AND the cooldown gate
- * is open (catches the burst).
+ * compatibility branch in `isClaudeCredentialError`), the live login is worth
+ * refreshing (gates (a)–(c) above) AND the cooldown gate is open (catches the
+ * burst). Skipped events do not consume the cooldown.
  *
  * Runs without a client attached — that's the BET-280 whole point. The
  * renderer used to drive this via an IPC channel + an SSE callback, which
@@ -2584,17 +3117,20 @@ export async function refreshClaudeCredentials() {
  * result anyway).
  *
  * @param {any} evt  opencode event from `subscribeEvents`
+ * @param {{isLiveServed?: (sessionID: string|undefined) => boolean, readRaw?: () => string|null, refresh?: () => Promise<unknown>, now?: () => number}} [deps]
  */
-export async function maybeRecoverCredentials(evt) {
+export async function maybeRecoverCredentials(evt, { isLiveServed = undefined, readRaw = readLiveRaw, refresh = refreshClaudeCredentials, now = Date.now } = {}) {
   try {
     if (evt?.type !== "session.error") return;
     if (!isClaudeCredentialError(evt.properties?.error)) return;
-    if (!shouldAttemptRecovery(_lastRecoveryAt, Date.now())) return;
-    _lastRecoveryAt = Date.now();
+    if (isLiveServed && !isLiveServed(evt.properties?.sessionID)) return;
+    if (!liveRefreshWorthTrying({ readRaw })) return;
+    if (!shouldAttemptRecovery(_lastRecoveryAt, now())) return;
+    _lastRecoveryAt = now();
     // The refresh function logs its own outcome; we don't await it because
     // the pump must never block. A failure is benign (next event within the
     // cooldown won't retry; one past the cooldown will).
-    void refreshClaudeCredentials();
+    void Promise.resolve(refresh()).catch(() => {});
   } catch (e) {
     // Defensive: a thrown predicate or unexpected shape must never escape
     // into the pump. Log so the operator can see it happened.
@@ -2680,6 +3216,7 @@ async function runClaudeRefresh({
 
 async function doRefresh() {
   const r = await runClaudeRefresh();
+  rememberLiveRefreshOutcome(r);
   if (r.ok) _lastRecoverySuccessAt = Math.floor(r.at / 1000);
   return logAndReturn(r.ok ? { ok: true, expiresAt: r.expiresAt } : { ok: false, reason: r.reason });
 }
@@ -2812,6 +3349,10 @@ export function createCredentialRefreshSweep({
   // poll 401s forever; this refreshes it ahead of expiry. The callback decides
   // for itself whether a refresh is due (it re-reads the entry). Null → nothing.
   refreshLiveCodex = null,
+  // Seat-routing spec §3.5 (b)+(c): the live login is only refreshed while its
+  // file holds a token and its refresh has not already said "refresh-token-
+  // expired" for this very content. Seat refreshes are never gated by it.
+  liveRefreshWorthIt = (creds) => liveRefreshWorthTrying({ creds }),
 } = {}) {
   let inFlight = false;
 
@@ -2820,7 +3361,7 @@ export function createCredentialRefreshSweep({
     inFlight = true;
     try {
       const creds = readCreds();
-      if (shouldRefresh(creds, now())) {
+      if (liveRefreshWorthIt(creds) && shouldRefresh(creds, now())) {
         try {
           await refresh();
         } catch {
@@ -3015,10 +3556,8 @@ export async function listReferences() {
  * Invoke a slash command inside a session (POST /api/session/{id}/command
  * {name, text}); the expanded template arrives as the next user message.
  *
- * P3a3 (spec §8.3): the CTO admission queue admits slash commands too. V2's
- * command route takes no message id, so — unlike a prompt — a command carries
- * no delivery receipt; the admission engine's reconciliation treats it as
- * unknown (never resent), the safe direction.
+ * V2's command route takes no message id, so — unlike a prompt — a command
+ * carries no delivery receipt.
  *
  * `noSync` skips the model/agent sync (N2): a command whose definition always
  * runs in the background makes its own child session, and the parent's
@@ -3163,6 +3702,35 @@ export function createSseFramer() {
 }
 
 /**
+ * Stall detector for the opencode event stream. opencode sends a `: heartbeat` comment every 15 s, so a stream that
+ * is open but silent for long enough is dead (a half-open socket nothing else would ever notice). It is armed only
+ * after a heartbeat has been seen on THIS connection — an opencode that sends none while idle must never trigger a
+ * reconnect loop — and the threshold is the larger of `minMs` and `factor` × the longest heartbeat gap observed.
+ */
+export function createStallMonitor({ now = Date.now, minMs = 90_000, factor = 3 } = {}) {
+  let lastByteAt = now();
+  let lastBeatAt = null;
+  let longestGapMs = 0;
+  return {
+    /** Every decoded piece read off the stream. */
+    onText(text) {
+      const t = now();
+      lastByteAt = t;
+      if (typeof text === "string" && text.includes(": heartbeat")) {
+        if (lastBeatAt != null) longestGapMs = Math.max(longestGapMs, t - lastBeatAt);
+        lastBeatAt = t;
+      }
+    },
+    armed: () => lastBeatAt != null,
+    thresholdMs: () => Math.max(minMs, factor * longestGapMs),
+    silentMs: () => now() - lastByteAt,
+    stalled() {
+      return lastBeatAt != null && now() - lastByteAt > Math.max(minMs, factor * longestGapMs);
+    },
+  };
+}
+
+/**
  * Subscribe to opencode events: ONE global `GET /api/event` stream carries every
  * session of every directory (V2 has no per-directory streams), reconnecting
  * after 1.5 s on any drop. There is no replay: every (re)connect calls
@@ -3173,11 +3741,15 @@ export function createSseFramer() {
  * `opts.onDisconnect()` fires when an established stream drops (events may have
  * been missed until the next `onConnect`).
  *
- * @param {{ onConnect?: (info: { reconnect: boolean }) => void, onDisconnect?: () => void, reconnectMs?: number }} [opts]
+ * A stream that goes silent (see `createStallMonitor`) is aborted, so the normal reconnect + resync runs.
+ *
+ * @param {{ onConnect?: (info: { reconnect: boolean }) => void, onDisconnect?: () => void, reconnectMs?: number,
+ *   stall?: { minMs?: number, factor?: number, checkMs?: number, now?: () => number } }} [opts]
  * @returns {() => void} stop
  */
 export function subscribeEvents(onEvent, opts = {}) {
   const reconnectMs = opts.reconnectMs ?? 1500;
+  const stallCfg = opts.stall ?? {};
   let stopped = false;
   let controller = null;
   let connects = 0;
@@ -3201,11 +3773,21 @@ export function subscribeEvents(onEvent, opts = {}) {
         const reader = res.body.getReader();
         const dec = new TextDecoder();
         const framer = createSseFramer();
+        const stall = createStallMonitor(stallCfg);
+        const ctl = controller;
+        const stallTimer = setInterval(() => {
+          if (!stall.stalled()) return;
+          console.warn(`[opencode-bus] stream STALLED: nothing for ${Math.round(stall.silentMs() / 1000)}s (limit ${Math.round(stall.thresholdMs() / 1000)}s); reconnecting`);
+          ctl.abort();
+        }, stallCfg.checkMs ?? 10_000);
+        stallTimer.unref?.();
         try {
           while (!stopped) {
             const { value, done } = await reader.read();
             if (done) break;
-            for (const data of framer.push(dec.decode(value, { stream: true }))) {
+            const piece = dec.decode(value, { stream: true });
+            stall.onText(piece);
+            for (const data of framer.push(piece)) {
               try {
                 onEvent(JSON.parse(data));
               } catch {
@@ -3214,6 +3796,7 @@ export function subscribeEvents(onEvent, opts = {}) {
             }
           }
         } finally {
+          clearInterval(stallTimer);
           try { reader.releaseLock(); } catch { /* already released */ }
           controller.abort(); // always abort to release the connection
         }
@@ -3399,4 +3982,3 @@ export async function pollClaudeLogin({
     restore,
   };
 }
-

@@ -12,7 +12,7 @@
 // P1, P3–P6); the RPC-facing ones come straight from the shared `Api`.
 
 import type { Api } from "../shared/api";
-import type { OpencodeMessage, OpencodePart } from "../shared/types";
+import type { AutonomyAction, OpencodeMessage, OpencodePart } from "../shared/types";
 
 // ===== Contract types (P1, P3–P6) =====
 
@@ -27,13 +27,63 @@ export type BackgroundResultPart = OpencodePart & {
   state: string;
   name?: string;
   agent?: string;
+  /** The model the task ran on ("provider/model"), as the result recorded it. Absent on an older result: the job store then answers. */
+  model?: string;
   text: string;
+  /** The job ended while its model state was "blocked": shown as "Needs a decision" (spec 2026-11-14 A5). */
+  endedBlocked?: boolean;
+  /** Agents Phase 3: what the task did that the user asked to be told about, and what the autonomy settings blocked. */
+  toldActions?: AutonomyAction[];
+  blockedActions?: AutonomyAction[];
+  /** Agents Phase 3c: Ask/Never actions the task reported doing, or whose command ran. */
+  exceededActions?: AutonomyAction[];
+  /** Agent chat tasks: the task was started from an agent's own conversation; where it ran and how (the result carries them itself). */
+  startedFrom?: "agent-chat";
+  project?: { slug: string; name: string };
+  branch?: string;
+  isolation?: "worktree" | "none";
 };
+
+const usableActions = (actions: readonly AutonomyAction[] | undefined): AutonomyAction[] =>
+  (Array.isArray(actions) ? actions : []).filter((a) => a && typeof a.summary === "string" && a.summary);
+
+const AGENT_REPORT = " (agent's report)";
+const agentMark = (a: AutonomyAction): string => (a.source === "agent" ? AGENT_REPORT : "");
+
+/** "Told you: fly deploy, serve_page" from the part's own list (never parsed from text); null when there is none. */
+export function describeToldActions(actions: readonly AutonomyAction[] | undefined): string | null {
+  const list = usableActions(actions);
+  return list.length ? `Told you: ${list.map((a) => `${a.summary}${agentMark(a)}`).join(", ")}` : null;
+}
+
+/** "Blocked: fly deploy (needs your go-ahead), gh pr merge (not allowed)"; null when there is none. */
+export function describeBlockedActions(actions: readonly AutonomyAction[] | undefined): string | null {
+  const list = usableActions(actions);
+  if (!list.length) return null;
+  return `Blocked: ${list.map((a) => `${a.summary} (${a.level === "ask" ? "needs your go-ahead" : "not allowed"})${agentMark(a)}`).join(", ")}`;
+}
+
+/**
+ * "Despite your settings: fly deploy (needs your go-ahead; agent says it did this), …"; null when there is none.
+ * An agent-reported entry says so; any other came from a completed command, which is not proof the action happened.
+ */
+export function describeExceededActions(actions: readonly AutonomyAction[] | undefined): string | null {
+  const list = usableActions(actions);
+  if (!list.length) return null;
+  const entry = (a: AutonomyAction): string => {
+    const level = a.level === "ask" ? "needs your go-ahead" : "not allowed";
+    const marker = a.source === "agent" ? "agent says it did this" : "matched in a completed command, outcome not checked";
+    return `${a.summary} (${level}; ${marker})`;
+  };
+  return `Despite your settings: ${list.map(entry).join(", ")}`;
+}
 
 /** P4: the job-record fields the cards read (all optional — absent on old records). */
 export type BackgroundJob = {
   id: string;
   name: string;
+  /** The task's plain-language title (the box writes it; `name` is the slug it uses for the branch and window). Absent on an older box. */
+  title?: string;
   parentSessionID: string;
   childSessionID: string | null;
   status: string; // "running" | "paused" | "done" | "failed" | "stopped"
@@ -44,7 +94,12 @@ export type BackgroundJob = {
   supersededBy?: string | null;
   completionOwner?: "manta" | "opencode";
   launchState?: "creating" | "submitting" | "running" | "uncertain";
-  completionDelivery?: "pending" | "delivered" | "abandoned" | null;
+  completionDelivery?: "pending" | "delivered" | "abandoned" | "deferred" | "not-needed" | null;
+  /** Set when the job is a task for a named agent (Agents Phase 1): its display name and the user's request. */
+  agentName?: string;
+  request?: string;
+  /** Agents Phase 2: "manta" when the lead handed the work off (the request is then the handoff title). */
+  requestedBy?: "manta";
 };
 
 /** P5: the shared `Api`'s run-command input (it carries `background`) and result (`void | { jobId }`). */
@@ -131,11 +186,23 @@ export function splitSlashText(text: string): { name: string; args: string } | n
 
 // `createdAt` is the job's start time: it anchors the card in the transcript
 // after the message that was current when the job started (anchorBackgroundCards).
+type CardBase = {
+  key: string;
+  jobId: string;
+  name: string;
+  createdAt: number;
+  /** A task for a named agent (Agents Phase 1): the label and the user's request, quoted on the card. */
+  agentName?: string;
+  request?: string;
+  /** Agents Phase 2: the lead handed this work off — the request line reads "<Lead> asked: …". */
+  requestedBy?: "manta";
+};
 export type BackgroundCard =
-  | { kind: "running"; key: string; jobId: string; name: string; createdAt: number; paused: boolean }
-  | { kind: "uncertain"; key: string; jobId: string; name: string; createdAt: number }
-  | { kind: "failed"; key: string; jobId: string; name: string; createdAt: number; error: string }
-  | { kind: "settling"; key: string; jobId: string; name: string; createdAt: number };
+  | ({ kind: "starting" } & CardBase)
+  | ({ kind: "running"; paused: boolean } & CardBase)
+  | ({ kind: "uncertain" } & CardBase)
+  | ({ kind: "failed"; error: string } & CardBase)
+  | ({ kind: "settling" } & CardBase);
 
 export function isBackgroundResultPart(p: OpencodePart): p is BackgroundResultPart {
   return p.type === "background-result";
@@ -209,7 +276,15 @@ export function deriveBackgroundCards(
   for (const job of mine) {
     if (finished.jobIds.has(job.id)) continue;
     if (job.childSessionID && finished.childIds.has(job.childSessionID)) continue;
-    const base = { key: job.id, jobId: job.id, name: job.name, createdAt: job.createdAt };
+    const base: CardBase = {
+      key: job.id,
+      jobId: job.id,
+      name: job.title?.trim() || job.name,
+      createdAt: job.createdAt,
+      ...(job.agentName ? { agentName: job.agentName } : {}),
+      ...(job.request ? { request: job.request } : {}),
+      ...(job.requestedBy === "manta" ? { requestedBy: "manta" as const } : {}),
+    };
     if (LIVE.has(job.status)) {
       cards.push(
         job.launchState === "uncertain"
@@ -223,6 +298,52 @@ export function deriveBackgroundCards(
     }
   }
   return cards;
+}
+
+/** An "@agent" request the user just sent, shown at once while the box starts the task (Agents Phase 1). */
+export type PendingAgentTask = {
+  key: string;
+  agentName: string;
+  request: string;
+  createdAt: number;
+  jobId?: string;
+  /** The topic selected when the request was sent (null = none): its job stays in focus there before the box has linked it. */
+  topicId?: string | null;
+};
+
+/**
+ * The live cards plus a "starting" card for each pending "@agent" request whose
+ * job the store doesn't list yet, so pressing Enter shows something at once and
+ * the real card takes over in the same place without a gap.
+ */
+export function withPendingAgentCards(
+  cards: BackgroundCard[],
+  pending: ReadonlyArray<PendingAgentTask>,
+  jobIds: ReadonlySet<string>,
+): BackgroundCard[] {
+  // The box lists the job a few seconds BEFORE its answer gives us the id, so a
+  // card already carrying this request also takes over (each claims one).
+  const unclaimed = cards.filter((c) => c.kind !== "starting" && c.request).map((c) => c.request);
+  const waiting = pending.filter((p) => {
+    if (p.jobId && jobIds.has(p.jobId)) return false;
+    const i = unclaimed.indexOf(p.request);
+    if (i === -1) return true;
+    unclaimed.splice(i, 1);
+    return false;
+  });
+  if (waiting.length === 0) return cards;
+  return [
+    ...cards,
+    ...waiting.map((p) => ({
+      kind: "starting" as const,
+      key: p.key,
+      jobId: "",
+      name: "starting…",
+      createdAt: p.createdAt,
+      agentName: p.agentName,
+      request: p.request,
+    })),
+  ];
 }
 
 /** Same cards, field for field — lets the caller keep a stable reference while a streaming transcript re-derives them. */
@@ -271,15 +392,20 @@ export function sameBackgroundCards(a: ReadonlyArray<BackgroundCard>, b: Readonl
 
 // ===== Finished card copy =====
 
-export type ResultTone = "ok" | "danger" | "neutral";
+export type ResultTone = "ok" | "danger" | "neutral" | "warn";
 
-export function resultTone(state: string): ResultTone {
+export const NEEDS_DECISION_LABEL = "Needs a decision";
+
+/** `endedBlocked` keeps the execution state (`completed`) but is not green: it is waiting on the parent (A5). */
+export function resultTone(state: string, endedBlocked?: boolean): ResultTone {
+  if (endedBlocked) return "warn";
   if (state === "completed" || state === "done") return "ok";
   if (state === "failed") return "danger";
   return "neutral";
 }
 
-export function resultStateLabel(state: string): string {
+export function resultStateLabel(state: string, endedBlocked?: boolean): string {
+  if (endedBlocked) return NEEDS_DECISION_LABEL;
   if (state === "completed") return "done";
   return state || "finished";
 }
@@ -287,6 +413,19 @@ export function resultStateLabel(state: string): string {
 /** The card's name: the command ("/review HEAD~1") when known, else the agent, else a plain label. */
 export function resultTitle(part: Pick<BackgroundResultPart, "name" | "agent">): string {
   return part.name || (part.agent ? `${part.agent} subagent` : "Background session");
+}
+
+/**
+ * The finished card's title. A task for a package agent (`part.agent` is
+ * `agent-<slug>`) is titled with the agent's display name, followed by the task
+ * name; everything else keeps `resultTitle`.
+ */
+export function resultTitleFor(
+  part: Pick<BackgroundResultPart, "name" | "agent">,
+  agentDisplayName: string | null,
+): string {
+  if (!agentDisplayName) return resultTitle(part);
+  return part.name ? `${agentDisplayName} · ${part.name}` : agentDisplayName;
 }
 
 // ===== Open session =====

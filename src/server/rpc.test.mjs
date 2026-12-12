@@ -15,8 +15,8 @@ import { rm } from "node:fs/promises";
 import { savePages } from "./servePage.mjs";
 import { snapshotFrom, saveTopology, planRestore, TOPOLOGY_PATH } from "./topology.mjs";
 import { statePath } from "../shared/paths.mjs";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import {
   computeContextBreakdown,
@@ -121,6 +121,167 @@ test("opencode:models asks listModels in strict mode, so an unreadable catalogue
   const handlers = buildHandlers(deps);
   await assert.rejects(handlers["opencode:models"](), /model list unavailable/);
   assert.deepEqual(seen, [{ strict: true }]);
+});
+
+test("agents:change-* channels call the engine; a refusal sentence passes through, anything else is a safe sentence", async () => {
+  const { deps } = makeDeps([]);
+  const seen = [];
+  const refusal = Object.assign(new Error("This change is no longer available"), { rpcStatus: 400 });
+  deps.agents = {
+    forCall: async (i) => (seen.push(["for", i]), { id: "ach_1" }),
+    apply: async (id) => (seen.push(["apply", id]), { id, state: "applied" }),
+    discard: async (id) => (seen.push(["discard", id]), { id, state: "discarded" }),
+    undo: async (id) => { seen.push(["undo", id]); throw id === "gone" ? refusal : new Error("/home/dev/.manta/agents/x: EACCES"); },
+  };
+  const handlers = buildHandlers(deps);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    assert.deepEqual(await handlers["agents:change-for"]({ sessionID: "s", messageID: "m", callID: "c" }), { id: "ach_1" });
+    assert.deepEqual(await handlers["agents:change-apply"]("ach_1"), { id: "ach_1", state: "applied" });
+    assert.deepEqual(await handlers["agents:change-discard"]("ach_1"), { id: "ach_1", state: "discarded" });
+    // what the renderer actually sends: `{ id }`
+    assert.deepEqual(await handlers["agents:change-apply"]({ id: "ach_1" }), { id: "ach_1", state: "applied" });
+    await assert.rejects(handlers["agents:change-undo"]({ id: "gone" }), /no longer available/);
+    await assert.rejects(handlers["agents:change-undo"]("gone"), /no longer available/);
+    await assert.rejects(handlers["agents:change-undo"]("x"), (e) => e.rpcStatus === 500 && !/EACCES|home/.test(e.message));
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(seen.map((s) => s[0]), ["for", "apply", "discard", "apply", "undo", "undo", "undo"]);
+  assert.ok(seen.filter((s) => s[0] !== "for").every((s) => typeof s[1] === "string"), "the engine always gets a bare id");
+});
+
+test("agent screens: every agents:* channel of the spec calls the engine with its one object; refusals are sentences, the rest a safe literal", async () => {
+  const { deps } = makeDeps([]);
+  const seen = [];
+  const rec = (name, out = { ok: true }) => async (...args) => (seen.push([name, ...args]), out);
+  deps.agents = {
+    questions: rec("questions", []),
+    questionAnswer: rec("questionAnswer", { id: "tq_1" }),
+    questionDismiss: rec("questionDismiss", { id: "tq_1" }),
+    needsYou: rec("needsYou", { count: 0 }),
+    fleetTasks: rec("fleetTasks", { running: [], ended: [] }),
+    reviewDone: rec("reviewDone"),
+    fleet: rec("fleet", { rows: [] }),
+    fleetSeen: rec("fleetSeen"),
+    profile: rec("profile", { info: {} }),
+    history: rec("history", []),
+    restore: rec("restore", { id: "ach_2" }),
+    seatAdd: rec("seatAdd", { project: "p" }),
+    seatSet: rec("seatSet", { project: "p" }),
+    seatRemove: rec("seatRemove"),
+    refreshSet: rec("refreshSet", { enabled: true, routineId: "r" }),
+    taskResearch: rec("taskResearch", []),
+    projects: rec("projects", []),
+    refreshProjectSummary: rec("refreshProjectSummary", { ok: true }),
+    trial: rec("trial", { id: "tr_1", cases: [] }),
+    trialTranscript: rec("trialTranscript", { text: "t", nextOffset: null }),
+    changeFile: rec("changeFile", { before: null, after: "x" }),
+    learnedUndo: rec("learnedUndo", { id: "ach_9", state: "applied" }),
+  };
+  const handlers = buildHandlers(deps);
+  assert.deepEqual(await handlers["agents:questions"]({ sessionID: "s" }), []);
+  assert.deepEqual(await handlers["agents:question-answer"]({ id: "tq_1", answers: [["a"]] }), { id: "tq_1" });
+  await handlers["agents:question-dismiss"]({ id: "tq_1" });
+  assert.deepEqual(await handlers["agents:needs-you"](), { count: 0 });
+  assert.deepEqual(await handlers["agents:tasks"](), { running: [], ended: [] });
+  await handlers["agents:review-done"]({ jobId: "job_1" });
+  await handlers["agents:fleet"]();
+  await handlers["agents:fleet-seen"]();
+  await handlers["agents:profile"]({ slug: "dev" });
+  await handlers["agents:history"]({ slug: "dev" });
+  assert.deepEqual(await handlers["agents:change-restore"]({ id: "ach_1" }), { id: "ach_2" });
+  await handlers["agents:seat-add"]({ slug: "dev", project: "p", brief: "b" });
+  await handlers["agents:seat-set"]({ slug: "dev", project: "p", brief: "c" });
+  await handlers["agents:seat-remove"]({ slug: "dev", project: "p" });
+  await handlers["agents:refresh-set"]({ slug: "dev", enabled: true });
+  await handlers["agents:task-research"]({ jobId: "job_1" });
+  await handlers["agents:projects"]();
+  assert.deepEqual(await handlers["agents:project-summary-refresh"]({ slug: "ronda-d1ab1bd8bd" }), { ok: true });
+  assert.deepEqual(await handlers["agents:trial"]({ id: "tr_1" }), { id: "tr_1", cases: [] });
+  assert.deepEqual(await handlers["agents:trial-transcript"]({ id: "tr_1", case: "main", offset: 20000 }), { text: "t", nextOffset: null });
+  assert.deepEqual(await handlers["agents:change-file"]({ id: "ach_1", path: "skills/a/run.sh" }), { before: null, after: "x" });
+  assert.deepEqual(await handlers["agents:learned-undo"]({ slug: "dev", id: "lr_00000001" }), { id: "ach_9", state: "applied" });
+  assert.deepEqual(seen, [
+    ["questions", { sessionID: "s" }],
+    ["questionAnswer", { id: "tq_1", answers: [["a"]] }],
+    ["questionDismiss", { id: "tq_1" }],
+    ["needsYou"],
+    ["fleetTasks"],
+    ["reviewDone", "job_1"],
+    ["fleet"],
+    ["fleetSeen"],
+    ["profile", "dev"],
+    ["history", "dev"],
+    ["restore", "ach_1"],
+    ["seatAdd", { slug: "dev", project: "p", brief: "b" }],
+    ["seatSet", { slug: "dev", project: "p", brief: "c" }],
+    ["seatRemove", { slug: "dev", project: "p" }],
+    ["refreshSet", { slug: "dev", enabled: true }],
+    ["taskResearch", { jobId: "job_1" }],
+    ["projects"],
+    ["refreshProjectSummary", { slug: "ronda-d1ab1bd8bd" }],
+    ["trial", { id: "tr_1" }],
+    ["trialTranscript", { id: "tr_1", case: "main", offset: 20000 }],
+    ["changeFile", { id: "ach_1", path: "skills/a/run.sh" }],
+    ["learnedUndo", { slug: "dev", id: "lr_00000001" }],
+  ]);
+  // a refusal passes through as its sentence; an unexpected failure never shows a path
+  deps.agents.questionAnswer = async () => {
+    throw Object.assign(new Error("Already sending your answer"), { rpcStatus: 400 });
+  };
+  deps.agents.fleet = async () => {
+    throw new Error("/home/dev/.manta/agents/.fleet.json: EACCES");
+  };
+  const again = buildHandlers(deps);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(again["agents:question-answer"]({ id: "tq_1" }), (e) => e.rpcStatus === 400 && /Already sending/.test(e.message));
+    await assert.rejects(again["agents:fleet"](), (e) => e.rpcStatus === 500 && !/EACCES|home/.test(e.message));
+  } finally {
+    console.warn = warn;
+  }
+  // an engine that isn't wired answers a sentence, never a stub
+  const none = buildHandlers({ ...deps, agents: null });
+  await assert.rejects(none["agents:fleet"](), (e) => e.rpcStatus === 503);
+});
+
+test("research sources: the three research:sources-* channels call the store with their one object; a refusal stays a returned sentence; the unexpected is a safe literal; unwired answers 503", async () => {
+  const { deps } = makeDeps([]);
+  const seen = [];
+  deps.researchSources = {
+    list: async () => (seen.push(["list"]), { sources: [], notices: [] }),
+    save: async (i) => (seen.push(["save", i]), i?.sources?.length ? { ok: true } : { ok: false, error: "Built-in sources can be turned off, not removed", id: "web" }),
+    test: async (i) => (seen.push(["test", i]), { ok: true, ms: 12, count: 3, first: { title: "T" } }),
+  };
+  const handlers = buildHandlers(deps);
+  assert.deepEqual(await handlers["research:sources-list"](), { sources: [], notices: [] });
+  assert.deepEqual(await handlers["research:sources-save"]({ sources: [{ id: "web", enabled: true }] }), { ok: true });
+  assert.deepEqual(await handlers["research:sources-save"]({ sources: [] }), { ok: false, error: "Built-in sources can be turned off, not removed", id: "web" });
+  assert.deepEqual(await handlers["research:sources-test"]({ id: "hn", query: "agents" }), { ok: true, ms: 12, count: 3, first: { title: "T" } });
+  assert.deepEqual(seen, [["list"], ["save", { sources: [{ id: "web", enabled: true }] }], ["save", { sources: [] }], ["test", { id: "hn", query: "agents" }]]);
+  deps.researchSources.test = async () => {
+    throw new Error("/home/dev/.manta/research-sources.json: EACCES");
+  };
+  const again = buildHandlers(deps);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(again["research:sources-test"]({ id: "hn" }), (e) => e.rpcStatus === 500 && !/EACCES|home/.test(e.message));
+  } finally {
+    console.warn = warn;
+  }
+  const none = buildHandlers({ ...deps, researchSources: null });
+  await assert.rejects(none["research:sources-list"](), (e) => e.rpcStatus === 503);
+});
+
+test("the file explorer's fs:* channels are registered", () => {
+  const handlers = buildHandlers(makeDeps([]).deps);
+  for (const channel of ["fs:resolve-paths", "fs:list", "fs:git-status"]) {
+    assert.equal(typeof handlers[channel], "function", `${channel} is not registered`);
+  }
 });
 
 test("tmux:new-window resolves empty cwd from project defaultCwd", async () => {
@@ -357,9 +518,9 @@ test("tmux:new-session persists the EXPANDED absolute cwd via projectMetaUpsert"
   assert.equal(calls.projectMetaUpsert.length, 1, "one projectMetaUpsert call");
   const upserted = calls.projectMetaUpsert[0];
   assert.equal(upserted.tmuxSession, "newproj");
-  assert.match(
+  assert.equal(
     upserted.defaultCwd,
-    /^\/home\/[^/]+\/projects\/newproj$/,
+    join(homedir(), "projects", "newproj"),
     `expanded absolute cwd, got ${upserted.defaultCwd}`,
   );
   assert.ok(!upserted.defaultCwd.startsWith("~"), "no leading tilde in persisted cwd");
@@ -679,7 +840,7 @@ test("opencode:provider-auth start keeps oauth-auto for non-anthropic with empty
   // Belt-and-braces: an "empty url" response from opencode for a
   // non-anthropic provider is NOT the Claude-specific path — we fall
   // through to the regular oauth-auto shape. Use openai (which has
-  // prefer rules for "headless" / "chatgpt", not the empty-URL Claude
+  // prefer rules for the device-code flow, not the empty-URL Claude
   // special case) with an oauth method that DOES match openai's prefer
   // rule so resolveAuthMethod returns a non-null result and we
   // actually exercise describeConnectShape's branch.
@@ -688,7 +849,7 @@ test("opencode:provider-auth start keeps oauth-auto for non-anthropic with empty
     ok: true,
     methods: {
       openai: [
-        { type: "oauth", label: "ChatGPT Pro/Plus (browser)" },
+        { type: "oauth", label: "Codex device code (legacy)" },
       ],
     },
   });
@@ -2027,60 +2188,6 @@ test("tmux:restore-topology stays ok:true past a per-window failure and reports 
   assert.equal(calls.refreshNow, 1);
 });
 
-// ---------------------------------------------------------------------------
-// Deferred CTO doctrine restart (review fix): a doctrine edit must never
-// restart opencode as an invisible side effect (it kills every in-flight turn
-// box-wide). The wired manager defers while busy; the RPC response carries
-// the pending flag so the client can tell the user.
-// ---------------------------------------------------------------------------
-
-test("config:update defers the doctrine restart while the box is busy and reports pending on the response", async () => {
-  const refreshes = [];
-  const doctrineRestart = {
-    refresh: async (args) => {
-      refreshes.push(args);
-      return { ok: true, fellBack: false, path: "/p", restarted: false, pending: true };
-    },
-    isPending: () => true,
-  };
-  const applyConfigCalls = [];
-  const handlers = buildHandlers({
-    local: {
-      configGet: async () => ({ cto: { enabled: true }, ctoStyle: "executive", ctoHouseRules: "" }),
-      configUpdate: async (patch) => ({ cto: { enabled: true }, ...patch }),
-    },
-    syncState: { applyConfig: (c) => applyConfigCalls.push(c) },
-    doctrineRestart,
-  });
-  const next = await handlers["config:update"]({ ctoHouseRules: "be terse" });
-  assert.deepEqual(refreshes, [{ style: "executive", houseRules: "be terse" }],
-    "the manager (not a direct restart) owns the doctrine refresh");
-  assert.equal(next.ctoDoctrineRestartPending, true,
-    "the response tells the client the restart is pending (visible state)");
-  assert.equal(applyConfigCalls[0]?.ctoDoctrineRestartPending, undefined,
-    "the transient flag never rides the synced config delta");
-});
-
-test("config:get reports the pending doctrine restart so a reload shows the truth", async () => {
-  const doctrineRestart = { refresh: async () => ({}), isPending: () => true };
-  const handlers = buildHandlers({
-    local: { configGet: async () => ({ cacheTtl: "1h" }) },
-    doctrineRestart,
-  });
-  const cfg = await handlers["config:get"]();
-  assert.equal(cfg.ctoDoctrineRestartPending, true);
-});
-
-test("config:get with nothing pending does not add the flag as true", async () => {
-  const doctrineRestart = { refresh: async () => ({}), isPending: () => false };
-  const handlers = buildHandlers({
-    local: { configGet: async () => ({ cacheTtl: "1h" }) },
-    doctrineRestart,
-  });
-  const cfg = await handlers["config:get"]();
-  assert.equal(cfg.ctoDoctrineRestartPending, false);
-});
-
 // ---- BET-1537 (S5): accounts:health's two-map shape + the endpoint probe ----
 
 test("accounts:health returns the provider facade AND the per-endpoint detail from the ONE engine", async () => {
@@ -2212,14 +2319,14 @@ test("secrets:session-info dispatches through oc.readSession (three states; a th
   const reads = [];
   deps.oc.readSession = async (id) => {
     reads.push(id);
-    if (id === "ses_found") return { state: "found", session: { title: "CTO" } };
+    if (id === "ses_found") return { state: "found", session: { title: "A chat" } };
     if (id === "ses_gone") return { state: "missing" };
     throw new Error("opencode down");
   };
   const handlers = buildHandlers(deps);
   const out = await dispatch(handlers, "secrets:session-info", [["ses_found", "ses_gone", "ses_err", "ses_found", ""]]);
   assert.deepEqual(out, {
-    ses_found: { state: "found", title: "CTO" },
+    ses_found: { state: "found", title: "A chat" },
     ses_gone: { state: "missing", title: null },
     ses_err: { state: "unknown", title: null },
   });
@@ -2237,9 +2344,9 @@ test("secrets:session-info with an oc that has no readSession answers unknown, n
 // Stage B: background command runs (N2), the command list (P1), open-session (P6)
 // ---------------------------------------------------------------------------
 
-function bgDeps({ commands, background = [], cto = false } = {}) {
+function bgDeps({ commands, background = [] } = {}) {
   const { deps } = makeDeps([]);
-  const calls = { run: [], start: [], admit: [], open: [], list: [] };
+  const calls = { run: [], start: [], open: [], list: [] };
   const list = commands ?? [
     { name: "review", description: "r" },
     { name: "bgcmd", description: "always background" },
@@ -2260,10 +2367,6 @@ function bgDeps({ commands, background = [], cto = false } = {}) {
     startCommandJob: async (i) => { calls.start.push(i); return { ok: true, job: { id: "job00001" } }; },
     openSession: async (id) => { calls.open.push(id); return { ok: true, tmuxSession: "proj", windowIndex: 3 }; },
   };
-  deps.ctoConversation = {
-    isConversationSession: async (sid) => cto && sid === "ses_cto",
-    admitCommand: async (i) => { calls.admit.push(i); },
-  };
   return { handlers: buildHandlers(deps), calls, deps };
 }
 
@@ -2274,18 +2377,6 @@ test("opencode:commands passes the session directory through and marks N3's back
   assert.deepEqual(out.map((c) => [c.name, c.background ?? null]), [["review", null], ["bgcmd", true], ["impeccable", null]]);
   await handlers["opencode:commands"]();
   assert.equal(calls.list[1].directory, undefined, "an old no-arg call keeps working");
-});
-
-test("run-command background:true is refused for the CTO conversation — nothing admitted, nothing run", async () => {
-  const { handlers, calls } = bgDeps({ cto: true });
-  await assert.rejects(
-    handlers["opencode:run-command"]({ sessionId: "ses_cto", command: "review", arguments: "", background: true }),
-    /Background runs aren't available for the CTO conversation/,
-  );
-  assert.equal(calls.admit.length + calls.run.length + calls.start.length, 0);
-  // a plain command in the CTO conversation still goes through admission, without the flag
-  await handlers["opencode:run-command"]({ sessionId: "ses_cto", command: "review", arguments: "", delivery: "steer", background: false });
-  assert.deepEqual(calls.admit, [{ sessionId: "ses_cto", command: "review", arguments: "" }]);
 });
 
 test("run-command background:true for a name that is not a command or skill is refused with a clear message", async () => {
@@ -2348,6 +2439,40 @@ test("delegate:open-session hands the job id to the engine and returns its answe
   const { deps } = bgDeps();
   deps.delegate = undefined;
   assert.deepEqual(await buildHandlers(deps)["delegate:open-session"]({ jobId: "x" }), { ok: false, error: "no engine" });
+});
+
+test("delegate:resume goes to the engine and returns its answer untouched (a full box: the cap sentence, retriable); with no engine it is a refusal", async () => {
+  const { deps } = bgDeps();
+  const seen = [];
+  deps.delegate.resumeJob = async (id) => (seen.push(id), id === "full" ? { ok: false, error: "too many jobs", retriable: true } : { ok: true, job: { id } });
+  const handlers = buildHandlers(deps);
+  assert.deepEqual(await handlers["delegate:resume"]("job00001"), { ok: true, job: { id: "job00001" } });
+  assert.deepEqual(await handlers["delegate:resume"]("full"), { ok: false, error: "too many jobs", retriable: true });
+  assert.deepEqual(seen, ["job00001", "full"]);
+  deps.delegate = undefined;
+  assert.deepEqual(await buildHandlers(deps)["delegate:resume"]("x"), { ok: false, error: "no engine" });
+});
+
+test("delegate:open-session also tells the agents engine the task was opened (it leaves Needs you); a refusal, or an engine that fails, changes nothing", async () => {
+  const opened = [];
+  const { deps } = bgDeps();
+  deps.agents = { openedTask: async (id) => (opened.push(id), { ok: true }) };
+  assert.deepEqual(await buildHandlers(deps)["delegate:open-session"]({ jobId: "job00001" }), { ok: true, tmuxSession: "proj", windowIndex: 3 });
+  assert.deepEqual(opened, ["job00001"]);
+  // a refusal is not "opened"
+  deps.delegate.openSession = async () => ({ ok: false, error: "gone" });
+  assert.deepEqual(await buildHandlers(deps)["delegate:open-session"]({ jobId: "job00002" }), { ok: false, error: "gone" });
+  assert.deepEqual(opened, ["job00001"]);
+  // the engine failing never fails the open
+  deps.delegate.openSession = async () => ({ ok: true, tmuxSession: "proj", windowIndex: 3 });
+  deps.agents = { openedTask: async () => { throw new Error("fleet file unreadable"); } };
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    assert.equal((await buildHandlers(deps)["delegate:open-session"]({ jobId: "job00003" })).ok, true);
+  } finally {
+    console.warn = warn;
+  }
 });
 
 test("opencode:context measures against the SELECTED model when the resolver knows one (WS11 D2)", async () => {
@@ -2445,6 +2570,21 @@ test("launchers:list still lists every launcher, at the registry defaults, when 
   for (const l of list) for (const f of l.flags) assert.equal(f.value, f.default);
 });
 
+test("sessions:materialize is wired through handoff/tree/tmux and refreshes before returning an existing window", async () => {
+  const { deps, calls } = makeDeps([], [{ tmuxSession: "p", windows: [{ index: 3, opencodeSessionId: "s" }] }]);
+  let refreshed = false;
+  deps.syncState.refreshNow = async () => refreshed = true;
+  deps.oc.readSession = async (sid) => ({ state: "found", session: { id: sid } });
+  deps.handoff = { withChainExclusive: (_sid, fn) => fn(), chainOf: (sid) => [sid], hasPendingSend: () => false };
+  deps.sessionStatus = { canonicalSessionOf: (sid) => sid, annotateProjects: () => {}, placementOf: () => ({ project: "p", canonicalSessionId: "s" }) };
+  const handler = buildHandlers(deps)["sessions:materialize"];
+  assert.deepEqual(await handler({ sessionId: "s" }), { ok: true, project: "p", windowIndex: 3, sessionId: "s" });
+  assert.equal(refreshed, true);
+  assert.deepEqual(calls.newWindow, []);
+  deps.sessionStatus.placementOf = () => null;
+  assert.deepEqual(await handler({ sessionId: "s" }), { ok: false, reason: "no-project", message: "No workspace owns this session." });
+});
+
 test("sessions:close-preview / sessions:close are wired to the box's close flow (WS11 D6)", async () => {
   const live = [{ tmuxSession: "p", windows: [{ index: 0, name: "a", opencodeSessionId: "ses_a", worktreePath: "/wt/a" }, { index: 1, name: "t", worktreePath: null }] }];
   const { deps } = makeDeps([], live);
@@ -2479,4 +2619,173 @@ test("opencode:messages passes the interpreter's running flag (never the client'
   assert.deepEqual(seen, [{ view: true, running: true, ledger: null }, { view: true, running: false, ledger: null }]);
   await handlers["opencode:message"]("ses_run", "m1", { view: true });
   assert.deepEqual(gotOpts, { view: true, ledger: null });
+});
+
+// ---- routines:* channels (spec §5.1) ----------------------------------------
+
+test("routines:* channels hand their args straight to the engine, with the pinned names", async () => {
+  const calls = [];
+  const engine = new Proxy({}, { get: (_t, name) => async (...args) => (calls.push([name, ...args]), { ok: name }) });
+  const handlers = buildHandlers({ ...makeDeps([]).deps, routines: engine });
+  const table = [
+    ["routines:summary", [], "summary", []],
+    ["routines:get", ["ab12cd34", { beforeSeq: 5 }], "get", ["ab12cd34", { beforeSeq: 5 }]],
+    ["routines:get", ["ab12cd34"], "get", ["ab12cd34", {}]],
+    ["routines:create", [{ name: "n" }], "create", [{ name: "n" }]],
+    ["routines:update", ["ab12cd34", { name: "m" }], "update", ["ab12cd34", { name: "m" }]],
+    ["routines:delete", ["ab12cd34"], "remove", ["ab12cd34"]],
+    ["routines:run-now", ["ab12cd34"], "runNow", ["ab12cd34"]],
+    ["routines:run-now", ["ab12cd34", { windowDays: 28 }], "runNow", ["ab12cd34", { windowDays: 28 }]],
+    ["routines:run-now", ["ab12cd34", { windowDays: 28, trigger: "ai", other: 1 }], "runNow", ["ab12cd34", { windowDays: 28 }]],
+    ["routines:run-get", ["0123456789"], "runGet", ["0123456789"]],
+    ["routines:mark-read", ["all"], "markRead", ["all"]],
+    ["routines:memory-set", ["ab12cd34", "text"], "memorySet", ["ab12cd34", "text"]],
+    ["routines:keep-in-sidebar", ["0123456789"], "keepInSidebar", ["0123456789"]],
+    ["routines:convert-preview", ["job00001"], "convertPreview", ["job00001"]],
+    ["routines:convert-commit", ["job00001", { name: "n" }], "convertCommit", ["job00001", { name: "n" }]],
+    ["routines:move-to-chat", ["ab12cd34", { type: "origin" }], "moveToChat", ["ab12cd34", { type: "origin" }]],
+    ["routines:move-to-routines", ["ab12cd34"], "moveBack", ["ab12cd34"]],
+  ];
+  for (const [channel, args, method, expected] of table) {
+    calls.length = 0;
+    assert.deepEqual(await dispatch(handlers, channel, args), { ok: method }, channel);
+    assert.deepEqual(calls, [[method, ...expected]], channel);
+  }
+});
+
+test("routines:* without an engine answers a sentence with a 503, and an engine refusal keeps its own status and message", async () => {
+  const bare = buildHandlers(makeDeps([]).deps);
+  const err = await dispatch(bare, "routines:summary", []).catch((e) => e);
+  assert.equal(err.rpcStatus, 503);
+  assert.match(err.message, /Routines aren't available/);
+
+  const refusing = buildHandlers({ ...makeDeps([]).deps, routines: { runNow: async () => { throw Object.assign(new Error("Wait for the current run to finish."), { rpcStatus: 409 }); } } });
+  const { req, res } = fakeExchange();
+  handleRpcRequest(refusing, "routines:run-now", req, res);
+  req._fire("data", JSON.stringify({ args: ["ab12cd34"] }));
+  await req._fire("end");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(res.status, 409);
+  assert.deepEqual(JSON.parse(res.body), { error: "Wait for the current run to finish." });
+});
+
+// ---- viewer windows: the user's own send makes the window theirs, before the send goes out ----
+
+function viewSendDeps() {
+  const { deps, calls } = bgDeps();
+  const order = [];
+  const live = [
+    {
+      tmuxSession: "p",
+      windows: [
+        { index: 1, opencodeSessionId: "ses_a", owner: "view" },
+        { index: 2, opencodeSessionId: "ses_a", owner: "view" },
+        { index: 3, opencodeSessionId: "ses_a", owner: "user" },
+        { index: 4, opencodeSessionId: "ses_other", owner: "view" },
+        { index: 5, opencodeSessionId: "ses_old", owner: "view" },
+      ],
+    },
+  ];
+  deps.syncState = { ...deps.syncState, snapshot: () => ({ projects: live }), refreshNow: async () => { order.push("refresh"); } };
+  deps.tmux = { ...deps.tmux, listProjects: async () => { order.push("live-read"); return live; }, stampOwner: async (...a) => { order.push(["stamp", ...a]); } };
+  deps.oc = {
+    ...deps.oc,
+    sendPrompt: async () => { order.push("send"); return { ok: true }; },
+    runCommand: async () => { order.push("send"); },
+  };
+  deps.handoff = { chainOf: (sid) => (sid === "ses_a" ? ["ses_old", "ses_a"] : [sid]), withChainExclusive: async (_sid, fn) => { order.push("exclusive"); return fn(); }, admitPrompt: async () => { order.push("send"); return {}; }, guardCommand: (sid) => ({ target: sid }) };
+  return { handlers: buildHandlers(deps), order, deps, calls };
+}
+
+test("opencode:prompt promotes every viewer window of the session (and its handoff chain) to user BEFORE sending", async () => {
+  const { handlers, order } = viewSendDeps();
+  await handlers["opencode:prompt"]({ sessionId: "ses_a", text: "hi" });
+  const sendAt = order.indexOf("send");
+  const stamps = order.filter((e) => Array.isArray(e));
+  assert.deepEqual(stamps, [["stamp", "p", 1, "user"], ["stamp", "p", 2, "user"], ["stamp", "p", 5, "user"]], "only this conversation's viewer windows");
+  assert.ok(order.indexOf(stamps.at(-1)) < sendAt, "every stamp is awaited before the send is forwarded");
+  const ex = order.indexOf("exclusive");
+  assert.ok(order.indexOf("live-read") >= 0 && order.indexOf("live-read") < ex, "a live read decides whether anything needs the exclusions");
+  assert.ok(order.indexOf("live-read", ex) > ex && order.indexOf("live-read", ex) < order.indexOf(stamps[0]), "inside the chain exclusion the stamps are read LIVE again before any restamp");
+});
+
+test("opencode:run-command promotes viewer windows too, and a session with none costs nothing", async () => {
+  const { handlers, order } = viewSendDeps();
+  await handlers["opencode:run-command"]({ sessionId: "ses_a", command: "review", arguments: "" });
+  assert.equal(order.filter((e) => Array.isArray(e)).length, 3);
+  assert.ok(order.indexOf("send") > order.findIndex((e) => Array.isArray(e)));
+  const none = viewSendDeps();
+  await none.handlers["opencode:prompt"]({ sessionId: "ses_nowindow", text: "hi" });
+  assert.deepEqual(none.order, ["live-read", "send"], "one live read finds no viewer window: no exclusion, no stamp");
+});
+
+test("opencode:prompt promotes a viewer window the sync snapshot does not have yet (the live list decides)", async () => {
+  const { handlers, order, deps } = viewSendDeps();
+  deps.syncState.snapshot = () => ({ projects: [] }); // a stale cache that has never heard of the viewer
+  const rpc = buildHandlers(deps);
+  await rpc["opencode:prompt"]({ sessionId: "ses_a", text: "hi" });
+  assert.equal(order.filter((e) => Array.isArray(e) && e[0] === "stamp").length, 3);
+  assert.ok(order.indexOf("live-read") < order.indexOf("exclusive"));
+  void handlers;
+});
+
+test("a failing promotion is logged and never blocks the send", async () => {
+  const { handlers, order, deps } = viewSendDeps();
+  deps.tmux.stampOwner = async () => { throw new Error("tmux exploded"); };
+  const warn = console.warn;
+  const logged = [];
+  console.warn = (...a) => logged.push(a.join(" "));
+  try {
+    const rpc = buildHandlers(deps);
+    await rpc["opencode:prompt"]({ sessionId: "ses_a", text: "hi" });
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(order.at(-1), "send", "the send still went out, after the failed promotion");
+  assert.ok(logged.some((l) => /tmux exploded/.test(l)));
+  void handlers;
+});
+
+test("sessions:close with nothing named is a refusal, not a silent success", async () => {
+  const { deps } = makeDeps([], []);
+  deps.tmux.killWindow = async () => assert.fail("must not kill");
+  deps.tmux.killSession = async () => assert.fail("must not kill");
+  const handlers = buildHandlers(deps);
+  for (const input of [undefined, {}, { project: "" }, { windowIndex: 1 }, { project: "p", windowIndex: "1" }, { project: "p", windowIndex: 1.5 }]) {
+    const res = await handlers["sessions:close"](input);
+    assert.equal(res.ok, false, JSON.stringify(input));
+    assert.equal(res.reason, "invalid");
+    assert.equal(res.message, "No window was named.");
+  }
+});
+
+test("profile redesign: agents:settings-set, agents:clear-chat and agents:chats call the engine with their one object", async () => {
+  const { deps } = makeDeps([]);
+  const seen = [];
+  deps.agents = {
+    settingsSet: async (i) => (seen.push(["settingsSet", i]), { outcome: "saved", change: { id: "ach_1" } }),
+    clearChat: async (i) => (seen.push(["clearChat", i]), { sessionId: "ses_2", windowIndex: 3 }),
+    chats: async () => (seen.push(["chats"]), { dev: "ses_1" }),
+    conversations: async (i) => (seen.push(["conversations", i]), { conversations: [{ id: "ses_1", slug: "dev" }] }),
+    deleteConversation: async (i) => (seen.push(["deleteConversation", i]), { deleted: ["ses_1"], failed: [], windowsClosed: 0 }),
+    approvedModels: async () => ["a/b"],
+  };
+  const handlers = buildHandlers(deps);
+  assert.deepEqual(await handlers["agents:settings-set"]({ slug: "dev", field: "name", value: "Developer" }), { outcome: "saved", change: { id: "ach_1" } });
+  assert.deepEqual(await handlers["agents:clear-chat"]({ slug: "dev" }), { sessionId: "ses_2", windowIndex: 3 });
+  assert.deepEqual(await handlers["agents:chats"](), { dev: "ses_1" });
+  assert.deepEqual(await handlers["agents:approved-models"](), ["a/b"]);
+  assert.deepEqual(await handlers["agents:conversations"]({ lines: true }), { conversations: [{ id: "ses_1", slug: "dev" }] });
+  assert.deepEqual(await handlers["agents:conversations"](), { conversations: [{ id: "ses_1", slug: "dev" }] });
+  assert.deepEqual(await handlers["agents:delete-conversation"]({ slug: "dev", sessionId: "ses_1" }), { deleted: ["ses_1"], failed: [], windowsClosed: 0 });
+  assert.deepEqual(seen, [["settingsSet", { slug: "dev", field: "name", value: "Developer" }], ["clearChat", { slug: "dev" }], ["chats"], ["conversations", { lines: true }], ["conversations", { lines: false }], ["deleteConversation", { slug: "dev", sessionId: "ses_1" }]]);
+  // a refusal is its sentence (400); anything else is a safe literal
+  deps.agents.settingsSet = async () => {
+    throw Object.assign(new Error("The description can be at most 200 characters"), { rpcStatus: 400 });
+  };
+  await assert.rejects(handlers["agents:settings-set"]({ slug: "dev", field: "description", value: "x" }), /at most 200/);
+  deps.agents.clearChat = async () => {
+    throw new Error("EACCES: /home/dev/.manta/agents/dev/.chat.json");
+  };
+  await assert.rejects(handlers["agents:clear-chat"]({ slug: "dev" }), (e) => e.rpcStatus === 500 && !/EACCES|\.chat\.json/.test(e.message));
 });

@@ -9,7 +9,7 @@
 //   stop       wait ≤60s for running turns, stop opencode, retire V1 assets
 //   copy       (copy mode) sqlite-backup the V1 DB next to itself as opencode-v2.db
 //   migrate    start V2 on that DB; V2 migrates on startup; poll its progress 1/s
-//   verify     plugins loaded, session counts agree, one tiny turn (if a Claude login exists)
+//   verify     plugins loaded, session counts agree, one tiny turn (on the cheapest usable approved model, if there is one)
 //   cutover    restart opencode normally on V2, leave upgrade mode, resume background work
 //
 // ROLLBACK (only from `failed`): stop V2 → drop the V2 copy → restore V1's tools,
@@ -129,6 +129,22 @@ export class UpgradeError extends Error {
   }
 }
 
+/**
+ * The plain sentence for a test turn that ran to its end without an answer (the model provider's account, not
+ * the upgrade, is what failed; the turn runs on whichever approved model the router picked). `result` is `tinyTurn`'s `{ error, errorType?, status? }`.
+ */
+export function describeTestTurnFailure(result) {
+  const { errorType, status } = result ?? {};
+  if (errorType === "provider.auth" || status === 401 || status === 403) {
+    return "The upgrade finished, but the model provider rejected this box's sign-in. Sign in again in Settings.";
+  }
+  if (status === 429) return "The upgrade finished, but the model provider's usage limit has been reached. It will answer again once the limit resets.";
+  if (errorType === "provider.no-route") return "The upgrade finished, but the model used for the check isn't available on this account.";
+  return `The upgrade finished, but the model didn't answer a test message (${String(result?.error ?? "no reply").slice(0, 200)}).`;
+}
+
+const LEGACY_NO_TEXT_VERIFY_FAILURE = "The test turn failed: the model returned no text";
+
 function emptySteps() {
   const steps = {};
   for (const id of STEP_IDS) steps[id] = { status: "pending", progress: null };
@@ -136,7 +152,7 @@ function emptySteps() {
 }
 
 function freshState() {
-  return { version: 1, state: "idle", mode: null, v1Db: null, targetDb: null, v1Sessions: null, steps: emptySteps(), error: null };
+  return { version: 1, state: "idle", mode: null, v1Db: null, targetDb: null, v1Sessions: null, steps: emptySteps(), error: null, warning: null };
 }
 
 /** Normalise whatever is on disk into a state object (tolerates old/partial files). */
@@ -266,6 +282,7 @@ export function createUpgradeV2(deps) {
       overall: state.state === "completed" ? 1 : computeOverall(state.steps, state.mode),
       etaSeconds: state.state === "running" && state.steps.migrate.status === "running" ? eta.seconds : null,
       error,
+      warning: state.warning ? { step: state.warning.step, message: state.warning.message } : null,
     };
     // WS11 D3 (X5): the gate's wording, computed from the in-memory state alone.
     return { ...base, view: buildUpgradeView(base) };
@@ -483,10 +500,18 @@ export function createUpgradeV2(deps) {
           );
         }
       }
-      if (await deps.hasClaudeLogin()) {
+      // The test turn runs on whatever the router picks as the cheapest usable model among the user's approved ones; with none, it is skipped
+      const model = await verifyModel();
+      if (model) {
         await setProgress("verify", { label: "Running a test turn" });
-        const t = await deps.v2.tinyTurn();
-        if (!t.ok) throw new UpgradeError(`The test turn failed: ${t.error ?? "no reply"}`, { retryable: true });
+        const t = await deps.v2.tinyTurn(model);
+        if (!t.ok && t.kind === "api") throw new UpgradeError(`The test turn failed: ${t.error ?? "no reply"}`, { retryable: true });
+        if (!t.ok) {
+          // OpenCode ran a whole turn, so the upgrade works; what failed is the Claude account.
+          const raw = String(t.error ?? "no reply");
+          state.warning = { step: "verify", message: describeTestTurnFailure(t), detail: raw.slice(0, 300) };
+          log(`[upgrade] test turn did not answer (not blocking): ${raw}`);
+        }
       }
     },
 
@@ -509,6 +534,21 @@ export function createUpgradeV2(deps) {
     },
   };
 
+  // `{ providerID, id }` of the model for the test turn, or null (nothing to run it on, or the router couldn't answer): never throws
+  async function verifyModel() {
+    if (typeof deps.resolveVerifyModel !== "function") return null;
+    try {
+      const m = await deps.resolveVerifyModel();
+      const id = m?.modelID ?? m?.id;
+      if (m && m.ok !== false && typeof m.providerID === "string" && m.providerID && typeof id === "string" && id) return { providerID: m.providerID, id };
+    } catch (e) {
+      log(`[upgrade] no model could be picked for the test turn: ${e?.message ?? e}`);
+      return null;
+    }
+    log("[upgrade] no approved model is usable for the test turn; skipping it");
+    return null;
+  }
+
   async function migrateWhitelists() {
     if (typeof deps.migrateLegacyWhitelists !== "function") return;
     try {
@@ -525,6 +565,7 @@ export function createUpgradeV2(deps) {
   async function runFromFirstPending() {
     state.state = "running";
     state.error = null;
+    state.warning = null;
     await commit();
     for (const id of STEP_IDS) {
       if (state.steps[id].status === "done") continue;
@@ -564,6 +605,13 @@ export function createUpgradeV2(deps) {
     state.completedAt = now();
     await commit();
     await deps.services.resumeBackground().catch(() => {});
+    if (state.warning && typeof deps.notify === "function") {
+      try {
+        await deps.notify({ title: "Upgrade finished", message: state.warning.message, tag: "upgrade-warning" });
+      } catch (e) {
+        log(`[upgrade] could not send the upgrade warning notification: ${e?.message ?? e}`);
+      }
+    }
   }
 
   function launch(fn) {
@@ -830,6 +878,20 @@ export function createUpgradeV2(deps) {
     return task;
   }
 
+  async function retry() {
+    if (hasReclaim()) return { ok: false, error: RETRY_REFUSED_AFTER_RECLAIM };
+    if (inFlight) return { ok: false, error: reclaiming ? RECLAIM_REASONS.running : "The upgrade is already running." };
+    if (state.state !== "failed") return { ok: false, error: "There is no failed upgrade to retry." };
+    for (const id of STEP_IDS) {
+      if (state.steps[id].status === "failed") {
+        state.steps[id].status = "pending";
+        state.steps[id].error = undefined;
+      }
+    }
+    launch(runFromFirstPending); // flips to "running" synchronously, so the very next GET shows it
+    return { ok: true };
+  }
+
   // -------------------------------------------------------------------- API
 
   return {
@@ -851,6 +913,11 @@ export function createUpgradeV2(deps) {
         launch(runFromFirstPending);
         return { action: "resume" };
       }
+      if (state.state === "failed" && state.error?.step === "verify" && String(state.error.message ?? "").startsWith(LEGACY_NO_TEXT_VERIFY_FAILURE)) {
+        log("[upgrade] retrying a verify failure the new rules no longer block on");
+        const r = await retry(); // exactly what the user pressing Retry runs
+        return { action: r.ok ? "retry" : "none" };
+      }
       if (state.state === "failed" || state.state === "rolled_back") return { action: "none" };
       const prep = await deps.prepare();
       // The password may have just been created by prepare; nothing in manta-server caches it
@@ -863,19 +930,7 @@ export function createUpgradeV2(deps) {
       return { action: "start" };
     },
 
-    async retry() {
-      if (hasReclaim()) return { ok: false, error: RETRY_REFUSED_AFTER_RECLAIM };
-      if (inFlight) return { ok: false, error: reclaiming ? RECLAIM_REASONS.running : "The upgrade is already running." };
-      if (state.state !== "failed") return { ok: false, error: "There is no failed upgrade to retry." };
-      for (const id of STEP_IDS) {
-        if (state.steps[id].status === "failed") {
-          state.steps[id].status = "pending";
-          state.steps[id].error = undefined;
-        }
-      }
-      launch(runFromFirstPending); // flips to "running" synchronously, so the very next GET shows it
-      return { ok: true };
-    },
+    retry,
 
     async rollback() {
       // From the first destructive reclaim step on, the V1 history is (partly) gone: nothing to roll back to.
@@ -1067,6 +1122,8 @@ export function createDefaultDeps({
   // Overridable ONLY for tests, so the reclaim can be pointed at fixture files: any of
   // { binPath, runningPid, openFiles, fs }.
   reclaimIo = {},
+  notify,
+  resolveVerifyModel = null, // async () => { providerID, modelID } | null: the model of the verify step's test turn (index.mjs: the router's cheapest usable approved model)
   log = (m) => console.log(m),
 } = {}) {
   const statePathFile = migrationStatePath();
@@ -1091,6 +1148,7 @@ export function createDefaultDeps({
     loadState: async () => readJsonSync(statePathFile, null),
     saveState: (s) => writeJsonAtomic(statePathFile, `${JSON.stringify(s, null, 2)}\n`, { mode: 0o600 }),
     publish,
+    notify,
     log,
     v1DbPath: () => resolveV1DbPath({ env, home }),
     prepare: () => prepareOpencodeV2({ mantaHome, home, env, log, service: opencode }),
@@ -1172,7 +1230,7 @@ export function createDefaultDeps({
         }
       }
     },
-    hasClaudeLogin: async () => existsSync(join(home, ".claude", ".credentials.json")),
+    resolveVerifyModel,
 
     v2: createUpgradeV2Calls({ fetchImpl, opencodeUrl, password, home }),
 

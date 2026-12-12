@@ -7,15 +7,36 @@
 // call resolves it through lib/context.ts (per-location plugin instance).
 
 import { Plugin } from "@opencode/plugin";
+import { installBriefing } from "./lib/briefing.ts";
+import { createDefaultLead } from "./lib/lead.ts";
+import { createDefaultToolScope } from "./lib/toolScope.ts";
+import { createDefaultWebGuard, refuseWebTool, WEB_TOOLS } from "./lib/webGuard.ts";
 import { resolveToolContext, type ExecuteContextLike } from "./lib/context.ts";
 import { allTools } from "./tools/index.ts";
 
 export default Plugin.define({
   id: "manta",
   async setup(ctx) {
+    // The built-in `websearch` / `webfetch` are checked for private material BEFORE they run (research layer spec §6.3a):
+    // a throw in this blocking hook fails the call and nothing is sent. Registered FIRST and outside the fail-open
+    // block below. If it can't be registered (no hook on this instance, or the registration throws) the guard is
+    // missing, and the two tools are then REPLACED, in the tool transform below, by ones that refuse every call:
+    // an unguarded web tool is never left standing. Once registered the hook itself fails closed.
+    let webGuardRegistered = false;
+    try {
+      if (typeof ctx?.tool?.hook === "function") {
+        const guard = createDefaultWebGuard();
+        await ctx.tool.hook("execute.before", (event: any) => guard.beforeExecute(event));
+        webGuardRegistered = true;
+      }
+    } catch {
+      webGuardRegistered = false;
+    }
+
     // Transforms replay on every registry rebuild, so the callback only does
     // synchronous registration over data captured here.
     await ctx.tool.transform((editor: any) => {
+      if (!webGuardRegistered) for (const name of WEB_TOOLS) editor.update(name, refuseWebTool);
       for (const def of allTools) {
         editor.add({
           name: def.name,
@@ -28,7 +49,8 @@ export default Plugin.define({
           // tool directly, so a call is a tool part named exactly like V1
           // (`schedule_create`, `todo_write`, `media_show`, …) with the input in
           // state.input — what the Manta renderer and the Phase 2 todos mapper
-          // key on. Cost: the 45 schemas ride every request, as they did on V1.
+          // key on. Cost: the schemas ride every request, as they did on V1 (the groups no session can use are
+          // removed per request by lib/toolScope.ts).
           options: { codemode: false },
           async execute(input: unknown, context: ExecuteContextLike) {
             const toolContext = await resolveToolContext(ctx, context);
@@ -37,5 +59,34 @@ export default Plugin.define({
         });
       }
     });
+
+    // System-prompt additions, ONE `context` hook composing both appenders in a fixed order: the lead brief (Agents
+    // Phase 2: Manta leads a chat the box says is led) first, then the shared-knowledge briefing (spec
+    // 2026-11-16-shared-knowledge §7.1). Each fails open independently — never blocks the tools.
+    // The same hook scopes the tool list (docs/specs/token-optimisation.md step 1): the box says which groups of
+    // tools (tools/scopes.ts) this session keeps, and the rest are removed from the request. It edits `event.tools`
+    // and nothing else, so it runs beside the lead brief rather than after it; it fails open to every tool.
+    try {
+      if (typeof ctx?.session?.hook === "function") {
+        const lead = createDefaultLead();
+        const toolScope = createDefaultToolScope();
+        let briefing: { onContext(event: any): Promise<void> } | null = null;
+        await ctx.session.hook("context", async (event: any) => {
+          await Promise.all([lead.onContext(event).catch(() => {}), toolScope.onContext(event).catch(() => {})]);
+          await briefing?.onContext(event).catch(() => {});
+        });
+        // the briefing owns the compaction hook and the event stream; the lead and the tool scoping listen to the same stream
+        briefing = await installBriefing(ctx, {}, {
+          contextHook: false,
+          onEvent: (ev: any) => {
+            lead.onEvent(ev);
+            toolScope.onEvent(ev);
+          },
+          onSessionCreated: (data: any) => lead.onSessionCreated(data),
+        });
+      }
+    } catch {
+      /* no briefing / lead brief for this instance */
+    }
   },
 });

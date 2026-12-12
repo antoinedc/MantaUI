@@ -4,6 +4,7 @@
 // fake over one in-memory "world"; no live anything.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { listProjectsFake, windowFakes, sessionReadFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
 import {
   startCommandJob,
   settleV2Job,
@@ -32,7 +33,7 @@ import {
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
 const CAP_ERROR =
-  "too many background jobs running (5). Do not retry — either wait for one to finish, or do this work yourself.";
+  "too many background jobs running (10). Do not retry — either wait for one to finish, or do this work yourself.";
 
 const httpErr = (status, message = `opencode ${status}`) => Object.assign(new Error(message), { status });
 const netErr = () => new Error("fetch failed");
@@ -45,7 +46,7 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
   const jobs = seed.map((j) => ({ ...j }));
   const saves = [];
   const published = [];
-  const calls = { create: [], run: [], window: [], kill: [], del: [], synth: [], deliver: [], stamp: [] };
+  const calls = { create: [], run: [], window: [], kill: [], del: [], synth: [], stamp: [] };
   const sessions = new Map();
   const active = new Set();
   const inboxes = new Map();
@@ -53,7 +54,7 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
   const messages = new Map(); // sid -> [{info, parts}] (for the result text)
   const windows = [{ index: 0, opencodeSessionId: PARENT, paneCurrentPath: "/repo" }];
   const fail = { create: null, run: null, synth: null, readSession: null };
-  const state = { now: T0, nextWindow: 5, cto: false, openWindows: [] };
+  const state = { now: T0, nextWindow: 5, openWindows: [] };
 
   sessions.set(PARENT, {
     id: PARENT,
@@ -65,6 +66,7 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
   });
 
   const deps = {
+    getWindowOption: async () => "job", // fixtures with windows model job-owned holders
     load: async () => jobs.map((j) => ({ ...j })),
     save: async (next) => {
       saves.push(structuredClone(next));
@@ -72,28 +74,16 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
     },
     publish: (e) => published.push(e),
     now: () => state.now,
-    listProjects: async () => [{ tmuxSession: "proj", defaultCwd: "/repo", windows: windows.map((x) => ({ ...x })) }],
+    listProjects: listProjectsFake({ windows, cwd: "/repo" }),
     newWindow: async (i) => {
       calls.window.push(i);
       const idx = state.nextWindow++;
       windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
       return { sessionId: i.existingSessionId, windowIndex: idx };
     },
-    stampOwner: async (...a) => calls.stamp.push(a),
-    killWindow: async (i) => {
-      calls.kill.push(i);
-      const at = windows.findIndex((x) => x.index === i.windowIndex);
-      if (at !== -1) windows.splice(at, 1);
-    },
-    readSession: async (sid) => {
-      if (fail.readSession) throw fail.readSession;
-      const s = sessions.get(sid);
-      return s ? { state: "found", session: structuredClone(s) } : { state: "missing" };
-    },
-    listActiveIds: async () => [...active],
-    listChildSessions: async (sid) => [...sessions.values()].filter((s) => s.parentID === sid).map((s) => structuredClone(s)),
-    listRawTimeline: async (sid, { type } = {}) => (timelines.get(sid) ?? []).filter((r) => !type || r.type === type),
-    listInbox: async (sid) => inboxes.get(sid) ?? [],
+    ...windowFakes({ calls, windows }),
+    ...sessionReadFakes({ sessions, active, fail }),
+    ...timelineFakes({ timelines, inboxes }),
     createChildSession: async (input) => {
       calls.create.push(input);
       if (fail.create) throw fail.create;
@@ -113,8 +103,6 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
       calls.synth.push({ sid, body });
       if (fail.synth) throw fail.synth;
     },
-    deliver: async (a) => calls.deliver.push(a),
-    isCtoConversationSession: async () => state.cto,
     listMessages: async (sid) => messages.get(sid) ?? [],
     clearProgress: async () => {},
     openCommandWindows: () => state.openWindows,
@@ -139,16 +127,7 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
     },
     job: (id) => jobs.find((j) => j.id === id),
     setNow: (n) => { state.now = n; },
-    say(sid, text) {
-      messages.set(sid, [{ info: { role: "assistant" }, parts: [{ type: "text", text }] }]);
-    },
-    // a child session that ended with `outcome` at `idleAt`
-    finish(sid, outcome, idleAt = state.now) {
-      const s = sessions.get(sid);
-      s.outcome = outcome;
-      s.time = { ...(s.time ?? {}), idle: idleAt };
-      active.delete(sid);
-    },
+    ...sayAndFinish({ messages, sessions, active, state }),
   };
 }
 
@@ -528,18 +507,6 @@ test("a 404 from the parent marks the result abandoned (no retry, prunable)", as
   assert.equal(w.calls.synth.length, 1, "stopped retrying");
 });
 
-test("the CTO conversation as parent never gets N7: it keeps promptDelivery", async () => {
-  const w = world();
-  w.state.cto = true;
-  const job = seedWrapped(w);
-  await finishV2Job(w.job(job.id), "failed", "boom", w.deps);
-  assert.equal(w.calls.synth.length, 0);
-  assert.equal(w.calls.deliver.length, 1);
-  assert.equal(w.calls.deliver[0].sessionId, PARENT);
-  assert.match(w.calls.deliver[0].text, /Error: boom/);
-  assert.equal(w.job(job.id).completionDelivery, "delivered");
-});
-
 test("completionOwner opencode: Manta NEVER posts a result and never marks anything pending", async () => {
   const w = world();
   const job = seedWrapped(w, { completionOwner: "opencode", origin: "command", submittedAt: null, completionMessageId: null });
@@ -549,7 +516,6 @@ test("completionOwner opencode: Manta NEVER posts a result and never marks anyth
   assert.equal(w.job(job.id).completionDelivery, null);
   assert.equal(w.job(job.id).completionMessageId, null);
   assert.equal(w.calls.synth.length, 0);
-  assert.equal(w.calls.deliver.length, 0);
   await retryPendingDeliveries(w.deps);
   assert.equal(w.calls.synth.length, 0);
 });
@@ -560,7 +526,7 @@ test("stopping an opencode-owned job posts nothing either (opencode reports its 
   const res = await stopJob(job.id, w.deps);
   assert.equal(res.ok, true);
   assert.equal(w.job(job.id).status, "stopped");
-  assert.equal(w.calls.synth.length + w.calls.deliver.length, 0);
+  assert.equal(w.calls.synth.length, 0);
 });
 
 test("first terminal transition wins: stop, then a late raw outcome → one stopped result, no second", async () => {
@@ -606,16 +572,16 @@ test("outcomes: succeeded → done, failed → failed with the error, interrupte
   assert.equal(w.calls.synth[0].body.metadata.state, "failed");
 });
 
-test("the sweeper's 30-minute timeout runs through the V2 path: failed + ONE pending result", async () => {
+test("the sweeper's ceiling runs through the V2 path: failed + ONE pending result", async () => {
   const w = world({ jobs: [v2Job({ startedAt: T0 })] });
   w.sessions.set("ses_child", { id: "ses_child", parentID: PARENT, time: {} });
   w.active.add("ses_child");
-  w.setNow(T0 + 31 * 60_000);
+  w.setNow(T0 + 4 * 60 * 60_000 + 60_000);
   w.deps.sessionExists = async () => true;
   await sweepDelegateJobs(w.deps);
   const j = w.job("aaaa1111");
   assert.equal(j.status, "failed");
-  assert.match(j.error, /timed out after 30 minutes/);
+  assert.match(j.error, /reached its time limit of 4 hours/);
   assert.equal(w.calls.synth.length, 1);
   assert.equal(w.calls.synth[0].body.metadata.state, "failed");
 });
@@ -880,7 +846,8 @@ test("provisional adoption: an unclaimed child born in a command window is adopt
   assert.equal(j.name, "/review HEAD~1");
   assert.equal(j.childSessionID, "ses_nat");
   assert.equal(j.worktree, null);
-  assert.equal(w.calls.window[0].existingSessionId, "ses_nat");
+  assert.equal(w.calls.window.length, 0);
+  assert.equal(j.windowIndex, null);
   assert.equal(w.calls.synth.length, 0, "Manta posts nothing for it");
 });
 
@@ -992,7 +959,7 @@ test("no lost lifecycle: the existing task-subagent adoption reads the map too",
   assert.equal(j.completionOwner, "opencode");
 });
 
-test("an adopted native-command row completes from the raw outcome (still no Manta result), its window closes, the record stays", async () => {
+test("an adopted native-command row completes from the raw outcome (no result or window), the record stays", async () => {
   const w = world();
   w.state.openWindows = [{ name: "bg", arguments: "" }];
   const { engine, fire } = engineWithTimers(w);
@@ -1006,8 +973,8 @@ test("an adopted native-command row completes from the raw outcome (still no Man
   await engine.observeRaw(rawExec("session.execution.succeeded", "ses_nat"));
   const j = w.jobs.find((x) => x.childSessionID === "ses_nat");
   assert.equal(j.status, "done");
-  assert.equal(w.calls.synth.length + w.calls.deliver.length, 0);
-  assert.equal(w.calls.kill.length, 1, "the window closes once the job finishes");
+  assert.equal(w.calls.synth.length, 0);
+  assert.equal(w.calls.kill.length, 0, "adoption never created a window");
   assert.equal(j.cleanedUp, true);
 });
 
@@ -1209,6 +1176,16 @@ test("helpers: display name, owner defaults, minted ids, the N7 body is a pure f
   assert.equal(buildResultSynthetic(job).metadata.agent, null);
 });
 
+test("the finished-task card in the chat is titled in plain words; the slug stays out of it", () => {
+  const job = v2Job({ origin: "delegate", status: "done", name: "build-the-fleet-needs-you-redesign", title: "Build the Fleet / Needs you redesign" });
+  const body = buildResultSynthetic(job);
+  assert.equal(body.description, "Build the Fleet / Needs you redesign");
+  assert.equal(body.metadata.manta.name, "Build the Fleet / Needs you redesign");
+  const untitled = buildResultSynthetic(v2Job({ origin: "delegate", status: "done", name: "you-are-implementing-pr", title: undefined, prompt: "You are implementing PR 1768. Read the spec." }));
+  assert.equal(untitled.description, "You are implementing PR 1768");
+  assert.match(buildResultSynthetic(job).text, /build-the-fleet-needs-you-redesign/, "what the model reads is unchanged");
+});
+
 test("deliverJobResult: concurrent callers post once (in-flight guard) and a non-pending record posts nothing", async () => {
   const w = world();
   const job = seedWrapped(w, { status: "done", finishedAt: T0, completionDelivery: "pending" });
@@ -1284,14 +1261,14 @@ test("a launch THIS process is running is not touched by a concurrent reconcile"
 
 test("a run that finishes before its send's response is recorded still ends with launchState `running`", async () => {
   const w = world();
-  const engine = createDelegateEngine(w.deps);
   const run = w.deps.runCommandOnChild;
   w.deps.runCommandOnChild = async (i) => {
     await run(i);
     // the child finishes and its raw outcome is handled while the POST is still "in flight"
     w.say(i.sessionId, "fast");
     w.finish(i.sessionId, "succeeded", w.state.now + 1);
-    await engine.observeRaw(rawExec("session.execution.succeeded", i.sessionId));
+    // (an engine started now finds the job, already registered, among the running ones — the live index is built from the store)
+    await createDelegateEngine(w.deps).observeRaw(rawExec("session.execution.succeeded", i.sessionId));
   };
   const res = await startCommandJob(startInput(), w.deps);
   assert.equal(res.ok, true);
@@ -1343,20 +1320,20 @@ test("timeout: a Manta-owned V2 job's child is interrupted; the job fails with t
     w.finish(sid, "interrupted", w.state.now + 1);
   };
   w.deps.sessionExists = async () => true;
-  w.setNow(T0 + 31 * 60_000);
+  w.setNow(T0 + 4 * 60 * 60_000 + 60_000);
   await sweepDelegateJobs(w.deps);
 
   assert.deepEqual(aborted, ["ses_child"]);
   const j = w.job("aaaa1111");
   assert.equal(j.status, "failed");
-  assert.equal(j.error, "timed out after 30 minutes");
+  assert.equal(j.error, "reached its time limit of 4 hours");
   assert.equal(w.calls.synth.length, 1);
 
   // the interrupt's raw outcome reaches the settler afterwards: the job is already terminal
   const res = await settleV2Job(w.job("aaaa1111"), w.deps, { hint: { outcome: "interrupted", at: w.state.now + 1 } });
   assert.equal(res.settled, false);
   await sweepDelegateJobs(w.deps);
-  assert.equal(w.job("aaaa1111").error, "timed out after 30 minutes");
+  assert.equal(w.job("aaaa1111").error, "reached its time limit of 4 hours");
   assert.equal(w.calls.synth.length, 1, "still exactly one result");
   assert.deepEqual(aborted, ["ses_child"], "interrupted once");
 });
@@ -1369,7 +1346,7 @@ test("timeout: a failing interrupt is logged, not thrown — the job still fails
     throw netErr();
   };
   w.deps.sessionExists = async () => true;
-  w.setNow(T0 + 31 * 60_000);
+  w.setNow(T0 + 4 * 60 * 60_000 + 60_000);
   await sweepDelegateJobs(w.deps);
   assert.equal(w.job("aaaa1111").status, "failed");
   assert.equal(w.calls.synth.length, 1);
@@ -1384,7 +1361,7 @@ test("timeout: opencode-owned V2 jobs (adopted subagents / native background com
   const aborted = [];
   w.deps.abortSession = async (sid) => aborted.push(sid);
   w.deps.sessionExists = async () => true;
-  w.setNow(T0 + 3 * 60 * 60_000);
+  w.setNow(T0 + 5 * 60 * 60_000);
   await sweepDelegateJobs(w.deps);
   assert.equal(w.job("oc000001").status, "running");
   assert.equal(aborted.length, 0);

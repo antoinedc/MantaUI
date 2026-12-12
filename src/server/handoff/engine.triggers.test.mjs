@@ -69,7 +69,7 @@ test("suggest mode makes a ready card and never starts; off mode does nothing", 
   assert.equal(o.generateCalls.length, 0);
 });
 
-test("a window is required to take over in auto mode; a CTO conversation is never handed off", async () => {
+test("a window is required to take over in auto mode; an excluded session is never handed off", async () => {
   const w = createWorld();
   w.addSession("ses_p");
   w.engine = w.build();
@@ -96,6 +96,37 @@ test("a running background job's own session: the armed trigger never applies to
   await turn(adopted.engine, "ses_p");
   assert.equal(records(adopted)[0]?.state, "ready", "an adopted (opencode-owned) session: suggest still offers a card");
 });
+
+test("a routine run's session (metadata manta.routineId) never auto-hands off, even over budget in auto mode", async () => {
+  const w = createWorld();
+  w.addSession("ses_p", { metadata: { manta: { internal: true, routineId: "ab12cd34", runId: "0123456789" } } });
+  w.addWindow("proj", 3, "work", "ses_p");
+  w.engine = w.build();
+  await turn(w.engine, "ses_p");
+  assert.equal(records(w).length, 0);
+  assert.equal(w.generateCalls.length, 0, "no full-history generation was paid for");
+  // an ordinary session next to it still hands off
+  const x = standardWorld();
+  x.addSession("ses_q", { metadata: { manta: { internal: true } } });
+  await turn(x.engine, "ses_p");
+  assert.equal(records(x).length, 1);
+});
+
+for (const [label, manta] of [
+  ["knowledgeTrial", { internal: true, knowledgeTrial: "ses_trial" }],
+  ["knowledgeCurator", { internal: true, knowledgeCurator: "batch_1" }],
+  ["agentTrial", { internal: true, agentTrial: "tr_0123456789ab" }],
+]) {
+  test(`a knowledge or trial session (metadata manta.${label}) never auto-hands off`, async () => {
+    const w = createWorld();
+    w.addSession("ses_p", { metadata: { manta } });
+    w.addWindow("proj", 3, "work", "ses_p");
+    w.engine = w.build();
+    await turn(w.engine, "ses_p");
+    assert.equal(records(w).length, 0);
+    assert.equal(w.generateCalls.length, 0, "no full-history generation was paid for");
+  });
+}
 
 test("cooldown: a session created by a handoff is not handed off again for 30 minutes", async () => {
   const w = standardWorld();
@@ -204,7 +235,7 @@ test("the user kept working while the handoff was being written: the automatic s
 
 test("a compaction (or any other operation) owning the session blocks the automatic trigger", async () => {
   const w = standardWorld();
-  assert.equal(w.engine.acquireOperation("ses_p", "compaction"), true);
+  assert.ok(w.engine.acquireOperation("ses_p", "compaction"));
   await turn(w.engine, "ses_p");
   assert.equal(records(w).length, 0);
 });
@@ -216,18 +247,19 @@ test("context measurement falls back to the transcript when no step was seen (e.
   assert.equal(records(w).length, 1);
 });
 
-test("with a known window the budget is 60% of it for every family; with an unknown window small models get the smaller ceiling", async () => {
+test("with a known window the budget is 60% of it for every model; with no known window there is no automatic handoff, whatever the model is called", async () => {
   const known = standardWorld(); // window 400k → 240k
   await turn(known.engine, "ses_p", { ctx: 120_000, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } });
-  assert.equal(records(known).length, 0, "no family ceiling when the window is known");
-  const small = standardWorld();
-  small.engine = small.build({ contextLimitFor: () => null });
-  await turn(small.engine, "ses_p", { ctx: 120_000, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } });
-  assert.equal(records(small).length, 1, "unknown window: haiku ceiling 100k");
-  const big = standardWorld();
-  big.engine = big.build({ contextLimitFor: () => null });
-  await turn(big.engine, "ses_p", { ctx: 120_000 });
-  assert.equal(records(big).length, 0, "unknown window: opus ceiling 200k");
+  assert.equal(records(known).length, 0, "120k is under 60% of a 400k window, whatever the model is called");
+  const unknown = standardWorld();
+  unknown.engine = unknown.build({ contextLimitFor: () => null });
+  await turn(unknown.engine, "ses_p", { ctx: 250_000, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } });
+  assert.equal(records(unknown).length, 0, "unknown window: no budget, so no automatic trigger (a small-sounding name is no budget)");
+  const opus = standardWorld();
+  opus.engine = opus.build({ contextLimitFor: () => null });
+  await turn(opus.engine, "ses_p", { ctx: 250_000 });
+  assert.equal(records(opus).length, 0, "…and a frontier-sounding one is none either");
+  assert.equal(await opus.engine.policyFor("ses_p"), null, "the plugin is told there is no budget");
 });
 
 test("the automatic handoff carries the labelled facts into the successor's first message", async () => {

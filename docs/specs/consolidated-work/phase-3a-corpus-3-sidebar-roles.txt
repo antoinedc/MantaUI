@@ -1,0 +1,30 @@
+# node scripts/sidebar-roles-report.mjs --topics <scratch>/topics/state.sqlite   (the applied scratch store of run 2 above, after owner review round 2)
+Sidebar rows before → after, per workspace (read-only report, 2026-12-11T01:44:27.086Z)
+
+workspace               before  after  left the sidebar
+----------------------  ------  -----  ----------------
+envie                       24      1  21 job, 1 topicSource, 1 subagent
+Leasebot                    13      1  6 routineRun, 3 topicSource, 3 job
+manta                       10      4  6 job
+cantina                      9      1  6 job, 1 topicSource, 1 subagent
+Capo                         6      4  2 subagent
+vcto                         5      3  2 subagent
+chevigne                     3      3  
+crypto-otc                   3      2  1 subagent
+plugin-builder               3      1  1 topicSource, 1 routineRun
+ronda                        3      1  2 routineRun
+azcat                        2      2  
+bannerman-web-plugins        2      0  1 empty chat, 1 routineRun
+misc                         2      1  1 topicSource
+projects_ethernal-main       2      2  
+
+total (rail workspaces only): 87 rows → 26 rows over 14 workspaces
+with the migration applied: 41 conversation(s) became the history of a project's topics and are not rows; project chats: cantina-01a7ff7912 → ses_a8754074a3494fab9368a0e9f4ad2c0f, envie-e62e8dd2a3 → ses_8a07f962cdff4143ae96e6eb9caa9ae2, leasebot-1386489c9a → ses_d9fde0bf7ffenGG3iCEoaTmMgw, misc-b74f18e13a → ses_dccbe9a19ffe4kvbX8u1J6tOxi, plugin-builder-d874132f06 → ses_de6fd9675ffeNpUAeK33Pak1FK, ronda-d1ab1bd8bd → ses_d9f4e1260ffeCWXXnwPlGhmBR6
+
+manta-agents — the agents' workspace, never drawn in the rail, so not in the totals above: 43 windows (20 chat, 10 job, 7 agentConversation, 4 topicSource, 1 routineRun, 1 subagent).
+  Manta's chats outside any project, still listed under the Manta row of the Agents section: 38 (every top-level session in its home folder, windowed or not).
+  Specialists' conversations, readable from their profiles only (no list in the sidebar, none can be started): 7 (dev 1, seo 1, product-designer 1, outbound 1, delivery-lead 1, tech-lead 1, data-analyst 1).
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): owner-review-round-2-3b-pr → "Understood. I'll title this session and"
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): 3a-fix-round-pr-1890-turn → "Understood. I'll title this session and"
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): 3c-rebase-onto-3a-wire-the → "Understood. I'll title this session and"
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): consolidated-work-4b-live-progre → "Understood. I'll title this session and"

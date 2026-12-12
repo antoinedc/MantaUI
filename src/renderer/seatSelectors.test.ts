@@ -3,7 +3,6 @@ import {
   combinedSeatWindows,
   usageDialState,
   describeSeatLine,
-  formatLastMove,
   hasSeatChoice,
   isMoveComing,
   isSameOrgMove,
@@ -15,7 +14,6 @@ import {
   seatBarWindows,
   seatDialSnapshot,
   seatLoad,
-  seatResetHint,
   selectConversationSeat,
   selectProviderView,
   findSeat,
@@ -86,9 +84,39 @@ describe("nextSeatHint", () => {
       ],
       { activeSeatId: v.activeSeatId },
     )?.seatId;
-    expect(nextSeatHint(v, "s1")).toBe(expected);
-    expect(nextSeatHint(v, "s1")).toBe("s2");
-    expect(nextSeatHint(threeSeatView({ nextSeatId: "s1" }), "s1")).toBe("s2");
+    expect(nextSeatHint(v, "s1", NOW)).toBe(expected);
+    expect(nextSeatHint(v, "s1", NOW)).toBe("s2");
+    expect(nextSeatHint(threeSeatView({ nextSeatId: "s1" }), "s1", NOW)).toBe("s2");
+  });
+  it("without a server hint, ranks by the earliest weekly reset — not by least load", () => {
+    const H = 3_600_000;
+    const v = threeSeatView({ nextSeatId: null });
+    // s2: lightly loaded, weekly resets in 3 days. s3: busier, weekly resets in 1 hour (its headroom expires first).
+    v.accounts[0].seats[1].windows = [win("session", 20, { resetsAt: NOW + 3 * H }), win("weekly", 15, { resetsAt: NOW + 72 * H })];
+    v.accounts[1].seats[0].windows = [win("session", 55, { resetsAt: NOW + 3 * H }), win("weekly", 30, { resetsAt: NOW + H })];
+    expect(leastLoadedSeat(v.accounts.flatMap((a) => a.seats).filter((s) => s.id !== "s1").map((s) => ({ seatId: s.id, windows: s.windows })), { activeSeatId: "s1" })?.seatId).toBe("s2");
+    expect(nextSeatHint(v, "s1", NOW)).toBe("s3");
+  });
+  describe("without a server hint it mirrors R1: seats with room first", () => {
+    const H = 3_600_000;
+    // s2 resets its weekly first; s3 later. Only the tier decides between them in these cases.
+    const withSeats = (s2: [number, number, number], s3: [number, number, number]) => {
+      const v = threeSeatView({ nextSeatId: null });
+      const mk = (x: [number, number, number], weeklyIn: number) => [win("session", x[0], { resetsAt: NOW + 3 * H }), win("weekly", x[1], { resetsAt: NOW + weeklyIn * H })];
+      v.accounts[0].seats[1].windows = mk(s2, s2[2]);
+      v.accounts[1].seats[0].windows = mk(s3, s3[2]);
+      return v;
+    };
+    it("a full seat (weekly 100 %) with the earliest deadline is not named", () => {
+      expect(nextSeatHint(withSeats([20, 100, 1], [20, 20, 72]), "s1", NOW)).toBe("s3");
+    });
+    it("a seat whose 5h window is at 97 % with the earlier deadline loses to one with room", () => {
+      expect(nextSeatHint(withSeats([97, 30, 1], [20, 20, 72]), "s1", NOW)).toBe("s3");
+    });
+    it("when every other seat is full or past 95 it still names one (room first, then least loaded)", () => {
+      expect(nextSeatHint(withSeats([97, 30, 1], [96, 20, 72]), "s1", NOW)).toBe("s2");
+      expect(nextSeatHint(withSeats([100, 100, 1], [100, 100, 72]), "s1", NOW)).not.toBeNull();
+    });
   });
   it("skips a signed-out seat and is null with nowhere to go", () => {
     const v = threeSeatView({ nextSeatId: "s2" });
@@ -174,46 +202,11 @@ describe("isSameOrgMove", () => {
   });
 });
 
-describe("formatLastMove", () => {
-  it("names the origin, reason and age; hides after 5h", () => {
-    // The words are the box's (`line`, `resentText`); the client adds only the age + the 5h window.
-    const m = { from: "s1", fromLabel: "Seat 1", at: NOW - 2 * 3_600_000, reason: "load", line: "Moved from Seat 1 · to balance load" };
-    expect(formatLastMove(m, NOW)?.line).toBe("Moved from Seat 1 · to balance load · 2h ago");
-    expect(formatLastMove({ ...m, at: NOW - 6 * 3_600_000 }, NOW)).toBeNull();
-    expect(formatLastMove(null, NOW)).toBeNull();
-  });
-  it("shows the box's re-sent figure for a cross-org move, and nothing for an older box with no wording", () => {
-    const r = formatLastMove(
-      { from: "s1", fromLabel: "Seat 1", at: NOW - 60_000, reason: "full", line: "Moved from Seat 1", resentText: "history re-sent: 128k" },
-      NOW,
-    );
-    expect(r?.resent).toBe("history re-sent: 128k");
-    expect(r?.line).toBe("Moved from Seat 1 · 1m ago");
-    expect(formatLastMove({ from: "s1", fromLabel: "Seat 1", at: NOW - 60_000, reason: "full" }, NOW)).toBeNull();
-  });
-});
-
 describe("misc", () => {
   it("seatBarWindows: session + unscoped weekly", () => {
     expect(seatBarWindows([win("weekly", 5), win("session", 9)]).map((w) => w.kind)).toEqual(["session", "weekly"]);
     expect(seatBarWindows([win("session", 9)])).toHaveLength(1);
     expect(seatBarWindows([])).toEqual([]);
-  });
-  it("seatResetHint shows the time remaining, with the local date/time only when not today", () => {
-    const base = new Date(2026, 9, 9, 10, 0, 0).getTime(); // local 10:00
-    const at = (ms: number) => seat("a", "A", 96, 10, {
-      windows: [{ kind: "session", label: "5h", pct: 96, resetsAt: base + ms }, { kind: "weekly", label: "7d", pct: 10, resetsAt: null }],
-    } as never);
-    expect(seatResetHint(at(2 * 3_600_000 + 10 * 60_000), base)).toBe("resets in 2h10m");
-    expect(seatResetHint(at(45 * 60_000), base)).toBe("resets in 45m");
-    // Tomorrow (local): the remaining time plus the local anchor.
-    expect(seatResetHint(at(20 * 3_600_000), base)).toMatch(/^resets in 20h0?m? \(.+\)$/);
-    expect(seatResetHint(at(-1000), base)).toBe("resetting…");
-  });
-
-  it("seatResetHint only at/over the move line", () => {
-    expect(seatResetHint(seat("a", "A", 50), NOW)).toBeNull();
-    expect(seatResetHint(seat("a", "A", 95), NOW)).toMatch(/^resets in \d/);
   });
   it("describeSeatLine prefers the live view's names", () => {
     const v = threeSeatView();

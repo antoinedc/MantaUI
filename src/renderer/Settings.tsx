@@ -6,15 +6,16 @@ import {
   Terminal,
   KeyRound,
   Key,
+  BookOpen,
+  Library,
   Sparkles,
+  Gauge,
   GitBranch,
   Folder,
   Plug,
   Mic,
-  PhoneCall,
 } from "lucide-react";
 import { useStore } from "./store";
-import type { AppConfig } from "../shared/types.js";
 import { ConfirmModal } from "./ConfirmModal";
 import { useFocusTrap } from "./useFocusTrap";
 import { Checkbox } from "./Checkbox";
@@ -26,6 +27,12 @@ import { ModelsWeCouldntIdentify } from "./ModelsWeCouldntIdentify";
 import { ModelsCard } from "./ModelsCard";
 import { ModelLedgerCard } from "./ModelLedgerCard";
 import { OptimizerCard } from "./OptimizerCard";
+import { SummaryModelCard } from "./SummaryModelCard";
+import { KnowledgeCard } from "./settings/KnowledgeCard";
+import { ResearchSourcesCard } from "./settings/ResearchSourcesCard";
+import { BackgroundWorkCard } from "./settings/BackgroundWorkCard";
+import { AutonomyCard } from "./settings/AutonomyCard";
+import { openBackgroundWorkSettings } from "./useBackgroundStatus";
 import { AddPhonePanel } from "./AddPhonePanel";
 import { ReclaimRow } from "./ReclaimRow";
 import { SecretsSettings } from "./SecretsSettings";
@@ -40,7 +47,7 @@ import { useApplySetting } from "./settingsApply";
 import { SettingsRow } from "./SettingsRow";
 import { BANNER_BTN } from "./Toast";
 import { errorDisclosure } from "./settingsError";
-import { voiceUi } from "./chatUtils";
+import { isUnknownChannelError } from "./chatUtils";
 import { describeUpdateTarget } from "../shared/updateTargets.mjs";
 import { UpdateBoxNote } from "./components/UpdateBoxNote";
 import { refreshUpdateTargets } from "./updateCheck";
@@ -58,7 +65,7 @@ import type {
   OpencodeReference,
   UpdateTarget,
 } from "../shared/types";
-import type { TopologyRestorePreview } from "../shared/api";
+import type { ChangelogEntry, TopologyRestorePreview } from "../shared/api";
 import {
   SETTINGS,
   SETTING_SECTIONS,
@@ -74,14 +81,6 @@ import {
 } from "../shared/settingsSchema";
 
 const PLATFORM = "desktop" as const;
-
-// BET-1191: the on-call CTO section + fields are hidden unless the build-time
-// voice flag is on. `voiceUi` is the SINGLE predicate — it feeds both the nav
-// (section list) and the search (which bypasses the section list and reads the
-// schema directly), so the two surfaces can never disagree. Everything else in
-// Settings is untouched.
-const VOICE_SECTIONS = voiceUi ? SETTING_SECTIONS : SETTING_SECTIONS.filter((s) => s.id !== "cto");
-const VOICE_SETTINGS = voiceUi ? SETTINGS : SETTINGS.filter((e) => e.section !== "cto");
 
 // Render a millisecond timeout as "5s" or "30m".
 function formatTimeout(ms: number): string {
@@ -242,12 +241,14 @@ const SECTION_ICONS: Record<SettingSectionId, typeof SettingsIcon> = {
   box: Terminal,
   accounts: KeyRound,
   models: Sparkles,
+  background: Gauge,
   sessions: GitBranch,
+  knowledge: BookOpen,
+  research: Library,
   files: Folder,
   extensions: Plug,
   secrets: Key,
   voice: Mic,
-  cto: PhoneCall,
 };
 
 // A --card surface with a micro-caps group heading (BET-461 §4). The chrome
@@ -430,6 +431,7 @@ export function Settings({
   onCliUpdate,
   onDesktopUpdate,
   desktopRestarting = false,
+  onShowWhatsNew,
 }: {
   onClose: () => void;
   /** Section to land on when the modal mounts (e.g. the `manta-open-settings`
@@ -463,13 +465,15 @@ export function Settings({
    *  Manta Desktop…" instead of a download percent the download no longer talks
    *  about. */
   desktopRestarting?: boolean;
+  /** About → "What's new": App closes Settings and opens the "What's new"
+   *  window for this entry. Absent → the link is not offered. */
+  onShowWhatsNew?: (entry: ChangelogEntry) => void;
 }) {
   // BET-730: per-field selectors, never a bare useStore() — a no-selector
   // destructure re-renders the whole Settings tree on every store write.
   const cacheTtl = useStore((s) => s.cacheTtl);
   const groqApiKey = useStore((s) => s.groqApiKey);
   const voiceTranscriptionModel = useStore((s) => s.voiceTranscriptionModel);
-  const openaiApiKey = useStore((s) => s.openaiApiKey);
   const allowAgentPush = useStore((s) => s.allowAgentPush);
   const downloadsDir = useStore((s) => s.downloadsDir);
   const worktreePerSession = useStore((s) => s.worktreePerSession);
@@ -480,7 +484,6 @@ export function Settings({
   const alwaysShowUsage = useStore((s) => s.alwaysShowUsage);
   const optimizerEnabled = useStore((s) => s.optimizerEnabled);
   const theme = useStore((s) => s.theme);
-  const cto = useStore((s) => s.cto);
   const skillRegistryUrls = useStore((s) => s.skillRegistryUrls);
   const updatePrompt = useStore((s) => s.updatePrompt);
   const updateTargets = useStore((s) => s.updateTargets);
@@ -513,17 +516,30 @@ export function Settings({
 
   // Active tab + search — declared early so the plugins effect below can read
   // activeTab without a TDZ violation.
+  // Research sources → "Add it in Secrets": the secret name Secrets opens its add form on (cleared once used)
+  const [secretsAddKey, setSecretsAddKey] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SettingSectionId>(
-    initialSection && VOICE_SECTIONS.some((s) => s.id === initialSection) ? initialSection : "general",
+    initialSection && SETTING_SECTIONS.some((s) => s.id === initialSection) ? initialSection : "general",
   );
   const [query, setQuery] = useState("");
   // A section request that lands while the modal is already open re-targets
   // it, rather than only applying on mount.
   useEffect(() => {
-    if (initialSection && VOICE_SECTIONS.some((s) => s.id === initialSection)) setActiveTab(initialSection);
+    if (initialSection && SETTING_SECTIONS.some((s) => s.id === initialSection)) setActiveTab(initialSection);
   }, [initialSection]);
+  // The same request while the modal is open on ANOTHER tab (e.g. Knowledge's "Change" link): App's
+  // section state may already equal the requested one, so retarget from the event itself.
+  useEffect(() => {
+    const onOpen = (ev: Event) => {
+      const section = (ev as CustomEvent<{ section?: string }>).detail?.section;
+      const match = section ? SETTING_SECTIONS.find((s) => s.id === section) : undefined;
+      if (match) setActiveTab(match.id);
+    };
+    window.addEventListener("manta-open-settings", onOpen);
+    return () => window.removeEventListener("manta-open-settings", onOpen);
+  }, []);
   const inSearch = query.trim().length > 0;
-  const searchHits = useMemo(() => searchSettings(VOICE_SETTINGS, query, PLATFORM), [query]);
+  const searchHits = useMemo(() => searchSettings(SETTINGS, query, PLATFORM), [query]);
 
   // Current config values for schema-driven fields, read directly from the
   // store (NO local field state → no stomping bug).
@@ -532,7 +548,6 @@ export function Settings({
       cacheTtl,
       groqApiKey,
       voiceTranscriptionModel,
-      openaiApiKey,
       allowAgentPush,
       downloadsDir,
       worktreePerSession,
@@ -543,12 +558,8 @@ export function Settings({
       autoRenameSessions,
       alwaysShowUsage,
       optimizerEnabled,
-      "cto.enabled": cto?.enabled ?? false,
-      "cto.model": cto?.model ?? "",
-      "cto.voice": cto?.voice ?? "",
-      "cto.alwaysListening": cto?.alwaysListening ?? false,
     }),
-    [cacheTtl, groqApiKey, voiceTranscriptionModel, openaiApiKey, allowAgentPush, downloadsDir, worktreePerSession, worktreeCleanOnClose, uploadCleanupHours, voiceNoteTtlHours, theme, autoRenameSessions, alwaysShowUsage, optimizerEnabled, cto],
+    [cacheTtl, groqApiKey, voiceTranscriptionModel, allowAgentPush, downloadsDir, worktreePerSession, worktreeCleanOnClose, uploadCleanupHours, voiceNoteTtlHours, theme, autoRenameSessions, alwaysShowUsage, optimizerEnabled],
   );
 
   const commitKey = async (entry: SettingEntry, nextValue: unknown) => {
@@ -584,6 +595,39 @@ export function Settings({
   // inside it: a failure of one leg still reports the other.
   const [checking, setChecking] = useState(false);
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
+
+  // About → "What's new": fetch the server's changelog and open the window for the
+  // newest entry. Every outcome is reported (never a silent no-op); an error is
+  // a human literal, never the raw failure text. Stored acknowledgements are not
+  // touched — only the automatic window records them.
+  const [whatsNewBusy, setWhatsNewBusy] = useState(false);
+  const openWhatsNew = async () => {
+    if (whatsNewBusy || !onShowWhatsNew) return;
+    setWhatsNewBusy(true);
+    try {
+      let res: Awaited<ReturnType<typeof window.api.serverChangelog>> | undefined;
+      try {
+        res = await window.api.serverChangelog();
+      } catch (e) {
+        // An older server has no such channel: that is "no notes", not a failure.
+        if (isUnknownChannelError(e instanceof Error ? e.message : String(e))) {
+          push({ id: `whatsnew-${Date.now()}`, message: "This server has no release notes yet." });
+          return;
+        }
+        console.warn("[whats-new] changelog fetch failed:", e);
+        push({ id: `err-whatsnew-${Date.now()}`, tone: "error", message: "Couldn't load release notes from the server — try again." });
+        return;
+      }
+      const newest = res && !res.unavailable && Array.isArray(res.entries) ? res.entries[0] : undefined;
+      if (!newest) {
+        push({ id: `whatsnew-${Date.now()}`, message: "This server has no release notes yet." });
+        return;
+      }
+      onShowWhatsNew(newest);
+    } finally {
+      setWhatsNewBusy(false);
+    }
+  };
 
   // BET-1160 never-stuck invariant: a fresh Settings open (re)mount resets the
   // transient in-flight update state to idle — no stale spinner, no button left
@@ -977,9 +1021,9 @@ export function Settings({
   const onRailKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
     e.preventDefault();
-    const idx = VOICE_SECTIONS.findIndex((s) => s.id === activeTab);
+    const idx = SETTING_SECTIONS.findIndex((s) => s.id === activeTab);
     const dir = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
-    const next = VOICE_SECTIONS[(idx + dir + VOICE_SECTIONS.length) % VOICE_SECTIONS.length];
+    const next = SETTING_SECTIONS[(idx + dir + SETTING_SECTIONS.length) % SETTING_SECTIONS.length];
     setActiveTab(next.id);
     railRefs.current[next.id]?.focus();
   };
@@ -1004,6 +1048,22 @@ export function Settings({
       return (
         <SettingsRow name={entry.label} help={entry.help}>
           <Button tone="default" onClick={() => { setQuery(""); setActiveTab("secrets"); }}>Open Secrets</Button>
+        </SettingsRow>
+      );
+    }
+    if (entry.id === "researchSourcesCard") {
+      // Search hit for the Research sources section (a `custom` entry): jump to it.
+      return (
+        <SettingsRow name={entry.label} help={entry.help}>
+          <Button tone="default" onClick={() => { setQuery(""); setActiveTab("research"); }}>Open Research sources</Button>
+        </SettingsRow>
+      );
+    }
+    if (entry.id === "backgroundWorkCard") {
+      // Search hit for the Background work section (a `custom` entry): jump to it.
+      return (
+        <SettingsRow name={entry.label} help={entry.help}>
+          <Button tone="default" onClick={() => { setQuery(""); setActiveTab("background"); openBackgroundWorkSettings(); }}>Open Background work</Button>
         </SettingsRow>
       );
     }
@@ -1058,6 +1118,11 @@ export function Settings({
                 <span className="text-meta text-text-faint">
                   Checked {new Date(checkedAt).toLocaleTimeString()}
                 </span>
+              )}
+              {onShowWhatsNew && (
+                <Button onClick={() => void openWhatsNew()} loading={whatsNewBusy} tone="ghost">
+                  What's new
+                </Button>
               )}
             </div>
 
@@ -1213,12 +1278,21 @@ export function Settings({
           <ModelsWeCouldntIdentify />
           <GroupCard title="Models">
             <ModelsCard />
+            <SummaryModelCard />
             <ModelLedgerCard />
             <OptimizerCard />
           </GroupCard>
         </>
       );
     }
+    if (section === "background") {
+      return (
+        <GroupCard>
+          <BackgroundWorkCard />
+        </GroupCard>
+      );
+    }
+    if (section === "sessions") return <AutonomyCard />;
     if (section === "extensions") {
       return (
         <>
@@ -1389,43 +1463,21 @@ export function Settings({
         </>
       );
     }
-    if (section === "cto") {
+    if (section === "knowledge") {
       return (
-        <>
-          {!cto?.enabled && (
-            <GroupCard title="First call">
-              <div className="text-body text-text">
-                Set up the on-call CTO: toggle <strong>On-call CTO enabled</strong> above, pick its model + voice so it can answer, then add tools to <strong>Trusted actions</strong> to let it run them without asking for a go-ahead. Untrusted tools pause and ask you first during a call.
-              </div>
-            </GroupCard>
-          )}
-          <GroupCard title="Trusted actions (allowlist)">
-            <div className="text-body text-text-faint">
-              Tool names the CTO may run without pausing for your spoken go-ahead. One per line. Empty = ask before every gated tool.
-            </div>
-            <textarea
-              id="cto-trusted-actions"
-              rows={6}
-              spellCheck={false}
-              className="w-full border border-border rounded-xs bg-bg-soft px-3 py-2 text-body text-text font-mono mt-2"
-              placeholder={"e.g.\nlist_sessions\nlist_projects"}
-              defaultValue={((cto?.trustedActions) ?? []).join("\n")}
-              onBlur={(e) => {
-                const ids = e.target.value
-                  .split(/\n|,/)
-                  .map((s) => s.trim())
-                  .filter(Boolean);
-                useStore.setState({ cto: { ...(cto ?? {}), trustedActions: ids } });
-                void window.api
-                  .configUpdate({ "cto.trustedActions": ids } as Partial<AppConfig>)
-                  .catch(() => {});
-              }}
-            />
-          </GroupCard>
-        </>
+        <GroupCard title="Shared knowledge">
+          <KnowledgeCard onNavigated={onClose} />
+        </GroupCard>
       );
     }
-    if (section === "secrets") return <SecretsSettings onNavigated={onClose} />;
+    if (section === "research") {
+      return (
+        <GroupCard title="Research sources">
+          <ResearchSourcesCard onOpenSecrets={(name) => { setSecretsAddKey(name ?? null); setActiveTab("secrets"); }} />
+        </GroupCard>
+      );
+    }
+    if (section === "secrets") return <SecretsSettings onNavigated={onClose} addKey={secretsAddKey ?? undefined} onAddKeyUsed={() => setSecretsAddKey(null)} />;
     return null;
   };
 
@@ -1435,7 +1487,6 @@ export function Settings({
   // content (About/danger-zone, Box, Accounts, plugin registry, ...) renders
   // after — grouped cards first, custom after.
   const renderSection = (section: SettingSectionId): ReactNode => {
-    if (section === "cto" && !voiceUi) return null; // BET-1191: hidden unless the build flag is on
     const grouped: { title: string; entries: SettingEntry[] }[] = [];
     for (const e of simpleEntries) {
       const tail = grouped[grouped.length - 1];
@@ -1465,7 +1516,7 @@ export function Settings({
           <h2 id="settings-title" tabIndex={-1} className="text-title font-semibold">Settings</h2>
         </div>
         <nav className="flex-1 py-2 px-2 overflow-y-auto" role="tablist" aria-label="Settings sections">
-          {VOICE_SECTIONS.map((tab, i) => {
+          {SETTING_SECTIONS.map((tab, i) => {
             const modified = sectionIsModified(SETTINGS, tab.id, PLATFORM, values);
             const prev = i > 0 ? SETTING_SECTIONS[i - 1] : null;
             const showGroup = tab.group && (!prev || prev.group !== tab.group);
@@ -1499,7 +1550,7 @@ export function Settings({
 
       {/* Main content area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <div className="titlebar-drag h-10 shrink-0" />
+        <div className="titlebar-drag h-11 shrink-0" />
         <div className="flex items-center gap-3 p-4 border-b border-border">
           <div className="flex-1">
             <div className="max-w-sm">
@@ -1507,7 +1558,6 @@ export function Settings({
             </div>
           </div>
           <button onClick={onClose} className="text-text-muted hover:text-text text-body px-3 py-2 rounded-xs hover:bg-bg-elev transition-colors inline-flex items-center" aria-label="Close settings"><X size={16} aria-hidden="true" /></button>
-          <div className="titlebar-inset-right" />
         </div>
 
         <div className="flex-1 overflow-y-auto p-6">

@@ -97,6 +97,24 @@ test("normalizeWindow: derives pct from used + limit", () => {
   assert.equal(w.limit, 200);
 });
 
+test("normalizeWindow: `models` derives from `scope`; explicit `models` wins; unscoped windows carry none", () => {
+  const fromScope = normalizeWindow({ kind: "weekly_scoped:fable", pct: 10, scope: "Fable" });
+  assert.deepEqual(fromScope.models, ["fable"]);
+  assert.equal(fromScope.scope, "Fable", "scope kept as is");
+  assert.equal(fromScope.kind, "weekly_scoped:fable", "kind kept as is");
+  assert.deepEqual(normalizeWindow({ pct: 1, scope: "Sonnet 4.5" }).models, ["sonnet45"]);
+  // explicit models wins over scope; tokens are normalised and de-duplicated
+  assert.deepEqual(normalizeWindow({ pct: 1, scope: "Fable", models: ["Opus", "OPUS", "Claude-Sonnet"] }).models, ["opus", "claudesonnet"]);
+  assert.deepEqual(normalizeWindow({ pct: 1, models: ["Opus"] }).models, ["opus"]);
+  // empty / unnormalisable / non-string models ⇒ falls back to scope, else absent
+  assert.deepEqual(normalizeWindow({ pct: 1, scope: "Fable", models: [] }).models, ["fable"]);
+  assert.deepEqual(normalizeWindow({ pct: 1, scope: "Fable", models: ["—", 3] }).models, ["fable"]);
+  assert.equal("models" in normalizeWindow({ pct: 1, models: ["—"] }), false);
+  assert.equal("models" in normalizeWindow({ pct: 1, scope: "—" }), false);
+  assert.equal("models" in normalizeWindow({ kind: "weekly", pct: 1 }), false);
+  assert.equal("models" in normalizeWindow({ kind: "session", pct: 1, models: "fable" }), false);
+});
+
 test("normalizeWindow: derives used from remaining + limit, then pct", () => {
   const w = normalizeWindow({ remaining: 61, limit: 200 });
   assert.equal(w.used, 139);
@@ -795,6 +813,40 @@ test("codex adapter: a window with no limit_window_seconds still yields a usable
   assert.ok(session, "a pct with no duration still produces a window");
   assert.equal(session.label, "");
   assert.equal(session.pct, 5);
+});
+
+test("codex adapter: spanMs comes from limit_window_seconds (a 7-day primary window is 7 d long and stays kind session); absent seconds → no spanMs", async () => {
+  const get = async (sample) =>
+    (await codexAdapter.fetch({ fetchImpl: async () => fakeResponse(200, sample), readToken: async () => "tok", now: () => 1_700_000_000_000 })).windows;
+  const [primary, secondary] = await get({
+    rate_limit: {
+      primary_window: { used_percent: 47, limit_window_seconds: 604800, reset_at: 1735700000000 },
+      secondary_window: { used_percent: 10, limit_window_seconds: 18000, reset_at: 1735700000000 },
+    },
+  });
+  assert.deepEqual([primary.kind, primary.label, primary.spanMs], ["session", "7d", 7 * 86_400_000]);
+  assert.equal(secondary.spanMs, 5 * 3_600_000);
+  const [bare] = await get({ rate_limit: { primary_window: { used_percent: 5, reset_at: 1735700000000 } } });
+  assert.equal("spanMs" in bare, false);
+});
+
+test("claude adapter: session windows are 5 h, weekly (and model-scoped weekly) windows 7 d", async () => {
+  const sample = {
+    five_hour: { utilization: 58, resets_at: "2026-08-13T14:20:00+00:00" },
+    seven_day: { utilization: 64, resets_at: "2026-08-13T22:00:00+00:00" },
+    limits: [{ group: "weekly", percent: 12, resets_at: "2026-08-13T22:00:00+00:00", scope: { model: { display_name: "Fable" } } }],
+  };
+  const snap = await claudeAdapter.fetch({ fetchImpl: async () => fakeResponse(200, sample), readCredentials: async () => ({ accessToken: "tok" }) });
+  const by = (k) => snap.windows.find((w) => w.kind === k);
+  assert.equal(by("session").spanMs, 5 * 3_600_000);
+  assert.equal(by("weekly").spanMs, 7 * 86_400_000);
+  assert.equal(by("weekly_scoped:fable").spanMs, 7 * 86_400_000);
+});
+
+test("normalizeWindow: spanMs passes through only when a positive number", () => {
+  assert.equal(normalizeWindow({ pct: 5, spanMs: 18_000_000 }).spanMs, 18_000_000);
+  assert.equal(normalizeWindow({ pct: 5, spanMs: "604800000" }).spanMs, 604_800_000);
+  for (const bad of [0, -1, NaN, "x", null, undefined]) assert.equal("spanMs" in normalizeWindow({ pct: 5, spanMs: bad }), false, String(bad));
 });
 
 test("codex adapter: detect() requires a non-empty token", async () => {

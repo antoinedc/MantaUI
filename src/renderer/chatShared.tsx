@@ -43,6 +43,21 @@ export type Attachment = {
   asPathRef?: boolean;
 };
 
+// The chips a send actually carries: every ready chip with a remote path
+// (`sent`, what the composer removes and restores) and, of those, the media
+// chips that become multimodal FileParts (`media`; path-ref chips were already
+// folded into the message text).
+export function splitSendableAttachments(attachments: Attachment[]): {
+  sent: Attachment[];
+  media: Array<{ remotePath: string; mime: string; filename: string }>;
+} {
+  const sent = attachments.filter((a) => a.status === "ready" && a.remotePath);
+  const media = sent
+    .filter((a) => !a.asPathRef)
+    .map((a) => ({ remotePath: a.remotePath!, mime: a.mime, filename: a.filename }));
+  return { sent, media };
+}
+
 // Agent mention emitted by @-mention typeahead. We track the inserted slice
 // of the textarea so we can compute {value, start, end} for the wire format
 // at submit time, after the user may have edited around it.
@@ -69,9 +84,8 @@ export type ResolvedAgentMention = {
  * dropped: the user removed it, and sending a stale offset would mis-slice the
  * message server-side.
  *
- * Shared deliberately — both the session composer and the CTO conversation
- * submit through it, so the two surfaces can never drift on what "@agent"
- * means on the wire.
+ * Shared deliberately — every composer submits through it, so surfaces can
+ * never drift on what "@agent" means on the wire.
  */
 export function resolveAgentMentions(
   text: string,
@@ -118,6 +132,8 @@ export type TypeaheadRow = {
   key: string;
   primary: string;            // user-visible label, e.g. "@src/foo" or "/init"
   secondary?: string;         // dim caption: command description / agent description
+  // A package agent's row (agent screens §2.3): its badge colour and the seat pill ("seated here" / "adds to Site").
+  agent?: { name: string; slug: string; color: string | null; pill: string | null };
 };
 
 
@@ -594,13 +610,10 @@ export function MetaBadge({
 
 // ===== Permission / question card reply glue =====
 //
-// The two chat surfaces — ChatPanel's session view and CtoChat's CTO
-// conversation — render the SAME PermissionCard/QuestionCard over the SAME
-// useSseBus accessors, so their reply handlers were line-identical except for
-// how each surface reaches those accessors. One implementation here; each
-// surface binds its own accessors once via these factories. (Kept OUT of
-// useSseBus: the CTO surface passes its OWN setSendError, not the bus's, and
-// the handlers are card glue, not SSE state.)
+// ChatPanel's session view renders the PermissionCard/QuestionCard over the
+// useSseBus accessors; the reply handlers live here as factories that bind
+// those accessors once. (Kept OUT of useSseBus: the handlers are card glue,
+// not SSE state.)
 //
 // Behaviour contract preserved verbatim from the handlers this replaces — do
 // not "simplify" any step away:

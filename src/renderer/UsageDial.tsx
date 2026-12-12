@@ -11,13 +11,12 @@
 // placement — the whole point is that the two meters can never be confused.
 // Never share code, colours, or thresholds between them.
 
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { ProviderView, SeatProviderId, SeatView, UsageWindow } from "../shared/types";
 import {
   combinedSeatWindows,
   cssVar,
   findSeat,
-  formatLastMove,
   formatUpdatedAgo,
   formatWindowReset,
   hasSeatChoice,
@@ -25,21 +24,25 @@ import {
   isSameOrgMove,
   nextSeatHint,
   orderOtherSeats,
-  seatBarWindows,
   seatDialSnapshot,
-  seatResetHint,
   seatStateText,
   selectConversationSeat,
   selectProviderView,
   selectUsageSnapshot,
   usageDialState,
   usageStale,
-  usageWindowBlocker,
+  usageColumnHeader,
+  usagePopoverMinWidth,
+  usageTableColumns,
+  windowProgress,
+  seatCellDisabled,
+  windowResetState,
   type UsageDialTone,
 } from "./chatUtils";
 import { useStore } from "./store";
 import { Popover } from "./Popover";
 import { Pill } from "./Pill";
+import { ResetTimer } from "./ResetTimer";
 import { openAccountsSettings, refreshAccounts, refreshSessionSeat } from "./accountsData";
 import { CROSS_ORG_CONFIRM_COPY, useSeatSwitch } from "./hooks/useSeatSwitch";
 
@@ -131,7 +134,7 @@ export const UsageDial = memo(function UsageDial({ providerID, sessionId = null 
     snapshot && combined
       ? usageDialState({ ...snapshot, windows: combined.windows }, alwaysShow, { applyBlocking: false })
       : popoverState;
-  const moveComing = isMoveComing(view, current);
+  const moveComing = isMoveComing(view, current, nowMs);
 
   // Learn which seat this conversation is on (cached in the store; kept
   // current by `accounts.moved`, and re-read whenever the popover opens).
@@ -157,6 +160,18 @@ export const UsageDial = memo(function UsageDial({ providerID, sessionId = null 
 
   // (A sign-in in progress outlives the dial's own visibility.)
   if (!snapshot || !state.visible) return resignModal;
+
+  // No assignment yet (a brand-new conversation): the windows are the aggregate —
+  // the seat a new conversation would start on. The seat the table leads with is
+  // this conversation's, or where a new one starts.
+  const startsOn =
+    multi && !current && view ? findSeat(view, view.mode === "manual" ? view.activeSeatId : view.nextSeatId) : null;
+  const headerSeat = current ?? startsOn;
+  const groups = multi ? orderOtherSeats(view, headerSeat?.seat.id ?? null) : [];
+  const columns = usageTableColumns(snapshot.windows, [
+    headerSeat?.seat.windows,
+    ...groups.flatMap((g) => g.seats.map((s) => s.windows)),
+  ]);
 
   const ringColor = toneRingColor(state.tone);
   const trackColor = cssVar("--border-subtle");
@@ -287,6 +302,8 @@ export const UsageDial = memo(function UsageDial({ providerID, sessionId = null 
         // card taller than the window, so the footer and a seat-switch confirm
         // stay reachable instead of being clipped off-screen.
         surfaceClassName="w-max min-w-[420px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] overflow-y-auto overflow-x-hidden p-4"
+        // A third window column needs room: 110px more for each one past two.
+        surfaceStyle={columns.length > 2 ? { minWidth: `min(${usagePopoverMinWidth(columns.length)}px, calc(100vw - 16px))` } : undefined}
       >
         <UsagePopoverBody
           snapshot={snapshot}
@@ -295,7 +312,9 @@ export const UsageDial = memo(function UsageDial({ providerID, sessionId = null 
           view={view}
           multi={multi}
           current={current}
-          sessionSeat={sessionSeat}
+          headerSeat={headerSeat}
+          groups={groups}
+          columns={columns}
           nowMs={nowMs}
           onNavigate={() => setOpen(false)}
           onResign={(target) => {
@@ -318,7 +337,9 @@ function UsagePopoverBody({
   view,
   multi,
   current,
-  sessionSeat,
+  headerSeat,
+  groups,
+  columns,
   nowMs,
   onNavigate,
   onResign,
@@ -329,29 +350,44 @@ function UsagePopoverBody({
   view: ProviderView | null;
   multi: boolean;
   current: ReturnType<typeof selectConversationSeat>;
-  sessionSeat: import("../shared/types").SessionSeat | null;
+  headerSeat: ReturnType<typeof selectConversationSeat>;
+  groups: ReturnType<typeof orderOtherSeats>;
+  columns: UsageWindow[];
   nowMs: number;
   onNavigate: () => void;
   onResign: (target: ResignTarget) => void;
 }) {
   const switcher = useSeatSwitch(view);
-  const lastMove = formatLastMove(sessionSeat?.lastMove, nowMs);
-  const groups = multi ? orderOtherSeats(view, current?.seat.id ?? null) : [];
-  const otherCount = groups.reduce((n, g) => n + g.seats.length, 0);
-  const nextId = view && view.mode === "auto" ? nextSeatHint(view, current?.seat.id ?? null) : null;
-  // No assignment yet (a brand-new conversation): the windows above are the
-  // aggregate — the seat a new conversation would start on. Say so.
-  const startsOn =
-    multi && !current && view ? findSeat(view, view.mode === "manual" ? view.activeSeatId : view.nextSeatId) : null;
-
-  // The seat the header names: this conversation's, or where a new one starts.
-  const headerSeat = current ?? startsOn;
+  const nextId = view && view.mode === "auto" ? nextSeatHint(view, current?.seat.id ?? null, nowMs) : null;
 
   const seatName = (c: { seat: SeatView; account: { label: string; seats: SeatView[] } }) =>
     c.account.seats.length > 1 ? `${c.account.label} · ${c.seat.label}` : c.account.label;
 
   const resignTarget = (seat: SeatView, accountLabel: string): ResignTarget | null =>
     view ? { provider: view.provider, seat, accountLabel } : null;
+
+  // The leading, highlighted row: this conversation's seat (or where a new one
+  // starts); with no seat choice, the subscription itself, from the snapshot.
+  const firstRow: SeatTableFirst | null = headerSeat
+    ? {
+        seat: headerSeat.seat,
+        name: seatName(headerSeat),
+        sub: current ? "this conversation" : "new conversations start here",
+        windows: headerSeat.seat.windows,
+        onResign: () => {
+          const t = resignTarget(headerSeat.seat, headerSeat.account.label);
+          if (t) onResign(t);
+        },
+      }
+    : multi
+      ? null
+      : {
+          seat: null,
+          name: view?.accounts[0]?.label ?? snapshot.planLabel ?? label,
+          sub: "this conversation",
+          windows: snapshot.windows,
+          onResign: null,
+        };
 
   const manage = (provider?: ProviderView["provider"]) => {
     onNavigate();
@@ -383,40 +419,25 @@ function UsagePopoverBody({
         </span>
       </div>
 
-      {multi && (current || startsOn) && (
-        <div className="mb-3 flex items-baseline justify-between gap-2 text-meta" data-testid="usage-conversation-seat">
-          <span className="min-w-0 truncate font-medium text-text">
-            {current ? seatName(current) : startsOn ? seatName(startsOn) : ""}
-          </span>
-          {!current && startsOn && <span className="shrink-0 text-text-faint">new conversations start here</span>}
-          {headerSeat && seatStateText(headerSeat.seat.status) && (
-            <LoggedOutBadge
-              seat={headerSeat.seat}
-              onClick={() => {
-                const t = resignTarget(headerSeat.seat, headerSeat.account.label);
-                if (t) onResign(t);
-              }}
-            />
-          )}
-        </div>
-      )}
-
       {state.awaitingReset && (
         <div className="mb-3 w-0 min-w-full break-words text-meta text-text-faint">
           Quota is being reset. Usage numbers might look off for a few minutes.
         </div>
       )}
 
-      <div className="flex flex-col gap-3">
-        {snapshot.windows.map((w) => (
-          <UsageWindowRow
-            key={w.kind}
-            usageWindow={w}
-            nowMs={nowMs}
-            blockedBy={usageWindowBlocker(snapshot.windows, w)}
-          />
-        ))}
-      </div>
+      <SeatTable
+        view={multi ? view : null}
+        columns={columns}
+        first={firstRow}
+        groups={groups}
+        nextId={nextId}
+        nowMs={nowMs}
+        switcher={switcher}
+        onResign={(seat, accountLabel) => {
+          const t = resignTarget(seat, accountLabel);
+          if (t) onResign(t);
+        }}
+      />
       {snapshot.windows.some((w) => w.tone == null) && (
         <div className="mt-2 w-0 min-w-full break-words text-meta text-text-faint">Update your box to see usage colours.</div>
       )}
@@ -431,45 +452,6 @@ function UsagePopoverBody({
           ))}
         </div>
       )}
-
-      {lastMove && (
-        <div className="mt-3 pt-3 w-0 min-w-full break-words border-t border-border-subtle text-meta text-text-muted" data-testid="usage-last-move">
-          <div>{lastMove.line}</div>
-          {lastMove.resent && <div className="text-text-faint">{lastMove.resent}</div>}
-        </div>
-      )}
-
-      {otherCount > 0 && view && (
-        <div className="mt-3 pt-3 border-t border-border-subtle" data-testid="usage-other-seats">
-          <div className="mb-1 text-label font-medium text-text-faint">Other seats</div>
-          {/* Every seat is listed in full — the popover grows to fit rather
-              than scrolling a nested list. */}
-          <div className="manta-seat-list flex flex-col gap-2">
-            {groups.map((g) => (
-              <div key={g.accountId} className="flex flex-col gap-2">
-                {g.showHeading && (
-                  <div className="text-label text-text-faint truncate">{g.label}</div>
-                )}
-                {g.seats.map((seat) => (
-                  <OtherSeatRow
-                    key={seat.id}
-                    seat={seat}
-                    view={view}
-                    isNext={nextId === seat.id}
-                    nowMs={nowMs}
-                    switcher={switcher}
-                    onResign={() => {
-                      const t = resignTarget(seat, g.label);
-                      if (t) onResign(t);
-                    }}
-                  />
-                ))}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
 
       <div className="mt-3 pt-3 border-t border-border-subtle flex items-center justify-between gap-2">
         {multi ? (
@@ -516,128 +498,288 @@ function LoggedOutBadge({ seat, onClick }: { seat: SeatView; onClick: () => void
 
 type UsageSnapshotLike = NonNullable<ReturnType<typeof selectUsageSnapshot>>;
 
-// One compact "Other seats" row: label (+ the "next" tag in automatic mode),
-// a second line of facts, two thin bars, and — in manual mode — the Use button.
-function OtherSeatRow({
-  seat,
+const clampPct = (n: number) => Math.max(0, Math.min(100, n));
+
+// A usage bar: the coloured fill is how much of the quota is used, the small
+// white dot is how far through its window "now" is (fill ahead of the dot =
+// burning faster than the window). No dot when the position isn't known.
+export function WindowBar({ w, nowMs }: { w: UsageWindow; nowMs: number }) {
+  const empty = windowResetState(w, nowMs) === "resetting";
+  const progress = windowProgress(w, nowMs);
+  return (
+    <span
+      className="relative block h-[3px] w-full rounded-full bg-fill-active"
+      title={progress != null ? `${Math.round(progress * 100)}% of the way through this window` : undefined}
+    >
+      <span
+        className="absolute inset-y-0 left-0 rounded-full"
+        style={{
+          width: `${empty ? 0 : clampPct(w.pct)}%`,
+          backgroundColor: toneRingColor(empty ? "under" : w.tone),
+        }}
+      />
+      {progress != null && (
+        // Painted as a gradient on a full-size overlay rather than as a small
+        // positioned element: its centre is then exactly the bar's centre line at
+        // any row offset, instead of snapping to a different pixel than the bar.
+        // White core 1px in radius, ring out to 1.5px, soft edge.
+        <span
+          data-window-dot="true"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-full"
+          style={{
+            backgroundImage: `radial-gradient(circle at ${Math.max(4, Math.min(96, progress * 100))}% 50%, var(--usage-dot) 1px, var(--usage-dot-ring) 1.2px 1.5px, transparent 1.8px)`,
+          }}
+        />
+      )}
+    </span>
+  );
+}
+
+type SeatTableFirst = {
+  /** The seat behind the row; null for a subscription with no seat choice. */
+  seat: SeatView | null;
+  name: string;
+  sub: string;
+  windows: UsageWindow[];
+  onResign: (() => void) | null;
+};
+
+// The usage table: one row per seat, each with its 5-hour and weekly window as a
+// figure + countdown + bar. The conversation's seat (or the one a new
+// conversation starts on) leads, highlighted; the rest follow in the box's
+// order. A subscription with no seat choice is the same table with one row.
+function SeatTable({
   view,
-  isNext,
+  columns,
+  first,
+  groups,
+  nextId,
   nowMs,
   switcher,
   onResign,
 }: {
-  seat: SeatView;
-  view: ProviderView;
-  isNext: boolean;
+  view: ProviderView | null;
+  columns: UsageWindow[];
+  first: SeatTableFirst | null;
+  groups: ReturnType<typeof orderOtherSeats>;
+  nextId: string | null;
   nowMs: number;
   switcher: ReturnType<typeof useSeatSwitch>;
-  onResign: () => void;
+  onResign: (seat: SeatView, accountLabel: string) => void;
 }) {
-  const broken = seatStateText(seat.status);
-  const facts = [
-    seatResetHint(seat, nowMs),
-  ].filter(Boolean) as string[];
-  const confirming = switcher.confirmId === seat.id;
-  const busy = switcher.busyId === seat.id;
-  const crossOrg = !isSameOrgMove(view, view.activeSeatId, seat.id);
+  if (columns.length === 0) return null;
+  const span = columns.length + 1;
   return (
-    <div data-seat-id={seat.id} className="flex flex-col gap-1">
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1 text-meta text-text min-w-0">
-            <span className="truncate">{seat.label}</span>
-            {broken && <LoggedOutBadge seat={seat} onClick={onResign} />}
+    <div className="w-0 min-w-full" data-testid="usage-seat-table">
+      <table className="manta-seat-list w-full table-fixed border-collapse text-label">
+        <colgroup>
+          <col />
+          {columns.map((c) => (
+            <col key={c.kind} style={{ width: 118 }} />
+          ))}
+        </colgroup>
+        <thead>
+          <tr>
+            <th className="pb-[6px] pl-2 text-left text-micro font-medium uppercase text-text-faint">Seat</th>
+            {columns.map((c) => {
+              const head = usageColumnHeader(c);
+              return (
+                <th key={c.kind} title={head.title} className="pb-[6px] pl-[14px] text-left text-micro font-medium uppercase text-text-faint">
+                  {head.text}
+                </th>
+              );
+            })}
+          </tr>
+        </thead>
+        <tbody>
+          {first && (
+            <SeatRow
+              seat={first.seat}
+              name={first.name}
+              sub={first.sub}
+              windows={first.windows}
+              highlighted
+              isNext={false}
+              columns={columns}
+              view={view}
+              nowMs={nowMs}
+              switcher={switcher}
+              onResign={first.onResign}
+              span={span}
+            />
+          )}
+          {groups.map((g) => (
+            <Fragment key={g.accountId}>
+              {g.showHeading && (
+                <tr>
+                  <td colSpan={span} className="truncate pl-2 pt-2 text-meta text-text-faint">
+                    {g.label}
+                  </td>
+                </tr>
+              )}
+              {g.seats.map((seat) => (
+                <SeatRow
+                  key={seat.id}
+                  seat={seat}
+                  name={seat.label}
+                  sub={null}
+                  windows={seat.windows}
+                  highlighted={false}
+                  isNext={nextId === seat.id}
+                  columns={columns}
+                  view={view}
+                  nowMs={nowMs}
+                  switcher={switcher}
+                  onResign={() => onResign(seat, g.label)}
+                  span={span}
+                />
+              ))}
+            </Fragment>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function SeatRow({
+  seat,
+  name,
+  sub,
+  windows,
+  highlighted,
+  isNext,
+  columns,
+  view,
+  nowMs,
+  switcher,
+  onResign,
+  span,
+}: {
+  seat: SeatView | null;
+  name: string;
+  sub: string | null;
+  windows: UsageWindow[];
+  highlighted: boolean;
+  isNext: boolean;
+  columns: UsageWindow[];
+  view: ProviderView | null;
+  nowMs: number;
+  switcher: ReturnType<typeof useSeatSwitch>;
+  onResign: (() => void) | null;
+  span: number;
+}) {
+  const broken = seat ? seatStateText(seat.status) : null;
+  const confirming = seat != null && switcher.confirmId === seat.id;
+  const busy = seat != null && switcher.busyId === seat.id;
+  const crossOrg = seat != null && view != null && !isSameOrgMove(view, view.activeSeatId, seat.id);
+  const cell = "border-t border-border-subtle pt-2 pb-[9px] align-top" + (highlighted ? " bg-accent-bg" : "");
+  return (
+    <>
+      <tr data-seat-id={seat?.id} data-current={highlighted ? "true" : undefined}>
+        <td
+          className={`${cell} pl-2 break-words`}
+          style={highlighted ? { boxShadow: "inset 2px 0 0 var(--accent)" } : undefined}
+        >
+          <div className="flex flex-wrap items-center gap-x-1 text-text">
+            <span className="min-w-0 break-words">{name}</span>
+            {seat && broken && onResign && <LoggedOutBadge seat={seat} onClick={onResign} />}
             {isNext && (
               <span
-                className="manta-seat-next shrink-0 rounded-xs px-1 text-label bg-accent-bg text-accent"
+                className="manta-seat-next shrink-0 rounded-xs px-1 text-meta bg-accent-bg text-accent"
                 title="Where a move would go"
               >
                 next
               </span>
             )}
           </div>
-          {facts.length > 0 && <div className="text-label text-text-faint truncate">{facts.join(" · ")}</div>}
-        </div>
-        <SeatMiniBars seat={seat} nowMs={nowMs} />
-        {view.mode === "manual" && (
-          <button
-            type="button"
-            onClick={() => switcher.request(seat)}
-            disabled={switcher.busyId !== null || broken !== null}
-            title={broken ? `${seat.label} is ${broken} — sign it back in first` : `Use ${seat.label} for every conversation`}
-            className="shrink-0 px-2 py-1 text-meta bg-bg-soft border border-border rounded-xs text-text-muted hover:text-text disabled:opacity-40"
-          >
-            {busy ? "…" : "Use"}
-          </button>
-        )}
-      </div>
-      {confirming && (
-        <div role="alert" className="w-0 min-w-full break-words rounded-xs border border-border bg-bg px-2 py-1 text-label text-text-muted">
-          <div>{crossOrg ? CROSS_ORG_CONFIRM_COPY : ""} Switch every conversation to {seat.label}?</div>
-          <div className="mt-1 flex items-center gap-2">
+          {sub && <div className="text-meta text-text-faint">{sub}</div>}
+          {seat && !highlighted && view?.mode === "manual" && (
             <button
               type="button"
-              onClick={() => void switcher.apply(seat)}
-              disabled={busy}
-              className="px-2 py-1 text-meta bg-bg-soft border border-border rounded-xs text-text hover:text-text disabled:opacity-40"
+              onClick={() => switcher.request(seat)}
+              disabled={switcher.busyId !== null || broken !== null}
+              title={broken ? `${seat.label} is ${broken} — sign it back in first` : `Use ${seat.label} for every conversation`}
+              className="text-meta text-text-muted underline decoration-dotted hover:text-text disabled:opacity-40"
             >
-              {busy ? "…" : "Switch"}
+              {busy ? "…" : "Use this seat"}
             </button>
-            <button
-              type="button"
-              onClick={switcher.cancel}
-              disabled={busy}
-              className="px-2 py-1 text-meta text-text-faint hover:text-text disabled:opacity-40"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
+          )}
+        </td>
+        {columns.map((c, i) => (
+          <td key={c.kind} className={`${cell} whitespace-nowrap pl-[14px] ${i === columns.length - 1 ? "pr-2" : ""}`}>
+            <SeatWindowCell windows={windows} reference={c} nowMs={nowMs} />
+          </td>
+        ))}
+      </tr>
+      {seat && confirming && (
+        <tr>
+          <td colSpan={span} className="pb-2 pl-2 pr-2">
+            <div role="alert" className="w-0 min-w-full break-words rounded-xs border border-border bg-bg px-2 py-1 text-label text-text-muted">
+              <div>{crossOrg ? CROSS_ORG_CONFIRM_COPY : ""} Switch every conversation to {seat.label}?</div>
+              <div className="mt-1 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void switcher.apply(seat)}
+                  disabled={busy}
+                  className="px-2 py-1 text-meta bg-bg-soft border border-border rounded-xs text-text hover:text-text disabled:opacity-40"
+                >
+                  {busy ? "…" : "Switch"}
+                </button>
+                <button
+                  type="button"
+                  onClick={switcher.cancel}
+                  disabled={busy}
+                  className="px-2 py-1 text-meta text-text-faint hover:text-text disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </td>
+        </tr>
       )}
-    </div>
+    </>
   );
 }
 
-// The compact seat meter: the 5h and weekly windows as two thin bars with
-// their percentages. Shares the popover's colour ladder (toneRingColor) so a
-// seat can never read green here and red in the ring.
-export function SeatMiniBars({ seat, nowMs: _nowMs }: { seat: SeatView; nowMs: number }) {
-  const windows = seatBarWindows(seat.windows);
-  if (windows.length === 0) {
-    return <span className="shrink-0 w-[104px] text-label text-text-faint text-right">no reading yet</span>;
-  }
+// One row's reading for one column: the figure, the countdown only (never a
+// date — the tooltip carries that), and the bar. Shares the popover's colour
+// ladder (toneRingColor) so a seat can never read green here and red in the ring.
+function SeatWindowCell({ windows, reference, nowMs }: { windows: UsageWindow[]; reference: UsageWindow; nowMs: number }) {
+  if (windows.length === 0) return <span className="text-meta text-text-faint">no reading</span>;
+  const w = windows.find((b) => b.kind === reference.kind);
+  if (!w) return <span className="text-meta text-text-faint">—</span>;
+  const state = windowResetState(w, nowMs);
+  const { disabled, reason } = seatCellDisabled(windows, w, nowMs);
+  const hot = state !== "resetting" && (w.tone === "warn" || w.tone === "danger" || w.tone === "over");
   return (
-    <div className="shrink-0 w-[104px] flex flex-col gap-[3px]" data-testid="seat-mini-bars">
-      {windows.map((w) => {
-        const awaiting = w.stale === true;
-        const pct = awaiting ? 0 : Math.max(0, Math.min(100, w.pct));
-        const blockedBy = usageWindowBlocker(seat.windows, w);
-        return (
-          <div
-            key={w.kind}
-            className={"flex items-center gap-1" + (blockedBy ? " opacity-40" : "")}
-            data-window-kind={w.kind}
-            data-blocked={blockedBy ? "true" : undefined}
-            title={blockedBy ? `Not usable until the ${blockedBy.label} limit resets` : undefined}
-          >
-            <span className="w-5 truncate text-label text-text-faint">{w.label}</span>
-            <span className="flex-1 h-[3px] rounded-xs bg-fill-active overflow-hidden">
-              <span
-                className="block h-full"
-                style={{ width: `${pct}%`, backgroundColor: toneRingColor(awaiting ? "under" : w.tone) }}
-              />
-            </span>
-            <span className="w-7 text-right font-mono text-label tabular-nums text-text-muted">
-              {awaiting ? "—" : `${Math.round(w.pct)}%`}
-            </span>
-          </div>
-        );
-      })}
+    <div
+      data-window-kind={w.kind}
+      data-blocked={disabled ? "true" : undefined}
+      className={disabled ? "opacity-40" : undefined}
+      title={reason ?? undefined}
+    >
+      <div className="mb-[5px] flex items-baseline justify-between gap-2">
+        <span
+          className={"font-mono font-medium tabular-nums" + (hot ? "" : " text-text")}
+          style={hot ? { color: toneRingColor(w.tone) } : undefined}
+        >
+          {state === "resetting" ? "—" : `${Math.round(clampPct(w.pct))}%`}
+        </span>
+        {state === "scheduled" ? (
+          <ResetTimer resetsAt={w.resetsAt as number} startedAt={w.startedAt} nowMs={nowMs} className="text-meta text-text-muted" />
+        ) : state === "resetting" ? (
+          <span className="text-meta text-text-faint">resetting…</span>
+        ) : null}
+      </div>
+      <WindowBar w={w} nowMs={nowMs} />
     </div>
   );
 }
 
-// One window's row in the popover: label, right-aligned value, a 7px track
+// One window's row (Settings → Accounts): label, right-aligned value, a 7px track
 // + fill, and a reset line. The component iterates `snapshot.windows` — it
 // never hardcodes "session"/"weekly" so a provider with a third window (or a
 // daily one) renders with zero changes here.

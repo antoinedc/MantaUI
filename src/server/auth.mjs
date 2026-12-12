@@ -31,7 +31,7 @@
 // the mobile QR scanner (M3) are separate issues; they consume /auth/pair +
 // /auth/claim built here.
 
-import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomInt, timingSafeEqual, createHash } from "node:crypto";
 import { statePath } from "../shared/paths.mjs";
 import { readJsonSync, writeJsonAtomic, createMutex } from "./jsonStore.mjs";
 import { createDeviceRegistry, DEVICES_STORE_PATH, DEVICE_IDLE_TTL_MS, saveDevicesRaw } from "./devices.mjs";
@@ -149,7 +149,7 @@ export function isExemptPath(path) {
 // Local-only gate for minting pairing codes
 // ---------------------------------------------------------------------------
 //
-// GET /auth/pair must be callable ONLY from the box itself (the `manta pair` CLI,
+// POST /auth/pair must be callable ONLY from the box itself (the `manta pair` CLI,
 // or any other channel that terminates on the box).
 // A bare loopback check is NOT enough: cloudflared runs on this box and proxies
 // PUBLIC traffic to 127.0.0.1:8787, so tunnel requests also arrive with a
@@ -190,6 +190,20 @@ export function isLocalDirectRequest({ remoteAddress, headers } = {}) {
   return true;
 }
 
+// Minting a code is `POST /auth/pair` with this header. A GET could be sent by any page (an <img>, a navigation) a browser on the
+// box opens; a POST with a custom header needs a CORS preflight, which index.mjs refuses for this route, and a browser always adds
+// `Origin` to a cross-origin request, which is refused here. The `manta pair` CLI sends the header and no Origin.
+export const PAIR_HEADER = "x-manta-pair";
+
+/** `null` when the request may mint a code (the loopback check is separate), else `{ status, error, allow? }`. */
+export function pairMintRefusal({ method, headers } = {}) {
+  const h = headers && typeof headers === "object" ? headers : {};
+  if (method !== "POST") return { status: 405, error: "use POST with the X-Manta-Pair: 1 header", allow: "POST" };
+  if (h[PAIR_HEADER] !== "1") return { status: 403, error: "use POST with the X-Manta-Pair: 1 header" };
+  if (h.origin != null) return { status: 403, error: "pairing codes can't be minted from a web page" };
+  return null;
+}
+
 // Static SPA-shell / PWA asset paths that must load WITHOUT a token, so the
 // pairing UI can render before the client holds a box_token. These carry no
 // user data — the actual data flows through the gated /api, /rpc, /events, /pty
@@ -227,7 +241,7 @@ export function isPublicAssetPath(path) {
 // authorize(). The header always wins when present (non-browser clients keep
 // using it); the query token is honored only as a fallback and only on the
 // allowlisted stream paths (/events, /pty).
-export const QUERY_TOKEN_PATHS = new Set(["/events", "/pty", "/call"]);
+export const QUERY_TOKEN_PATHS = new Set(["/events", "/pty"]);
 
 export function queryTokenAllowedForPath(path) {
   return QUERY_TOKEN_PATHS.has(path);
@@ -336,10 +350,8 @@ export function createPairingRegistry({ ttlMs = PAIRING_TTL_MS, now = () => Date
     return { code: active.code, expiresAt: active.expiresAt };
   }
 
-  // Try to consume `code`. Returns true only if it matches the single active,
-  // unexpired code — and clears it so it's strictly one-time. Constant-time
-  // digit compare to avoid leaking how many leading digits matched.
-  function consume(code) {
+  // The shared gate: a well-formed `code` that matches the single active, unexpired code (an expired one is dropped).
+  function matchesActive(code) {
     if (!isValidPairingCode(code)) return false;
     if (!active) return false;
     if (now() > active.expiresAt) {
@@ -348,7 +360,14 @@ export function createPairingRegistry({ ttlMs = PAIRING_TTL_MS, now = () => Date
     }
     const a = Buffer.from(active.code, "utf-8");
     const b = Buffer.from(String(code), "utf-8");
-    const ok = a.length === b.length && timingSafeEqual(a, b);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  // Try to consume `code`. Returns true only if it matches the single active,
+  // unexpired code — and clears it so it's strictly one-time. Constant-time
+  // digit compare to avoid leaking how many leading digits matched.
+  function consume(code) {
+    const ok = matchesActive(code);
     if (ok) active = null; // one-time
     return ok;
   }
@@ -361,15 +380,7 @@ export function createPairingRegistry({ ttlMs = PAIRING_TTL_MS, now = () => Date
   // distinguish "wrong code" from "expired" — like `claim`, a guesser learns
   // only "no".
   function check(code) {
-    if (!isValidPairingCode(code)) return false;
-    if (!active) return false;
-    if (now() > active.expiresAt) {
-      active = null;
-      return false;
-    }
-    const a = Buffer.from(active.code, "utf-8");
-    const b = Buffer.from(String(code), "utf-8");
-    return a.length === b.length && timingSafeEqual(a, b);
+    return matchesActive(code);
   }
 
   function clear() {
@@ -480,7 +491,7 @@ export function createAuthEngine({
     return { ok: false, status: 401, error: "unauthorized" };
   }
 
-  // Handle GET /auth/pair — mint a one-time pairing code. Rate-limiting is
+  // Handle POST /auth/pair — mint a one-time pairing code. Rate-limiting is
   // applied by the caller (index.mjs) via the shared limiter; here we just
   // issue. Returns the code + box_id so the caller can render it / a QR.
   function pair() {
@@ -645,6 +656,22 @@ export function createAuthEngine({
     return devices.listDevices(currentToken);
   }
 
+  // Private resource capabilities retain only a credential hash and the
+  // existing device reference. No bearer token escapes this auth owner.
+  const epochOf = (device) => device && !device.revoked
+    ? createHash("sha256").update(device.token).digest("hex") : null;
+  function principalFor(authorization) {
+    const token = parseBearer(authorization);
+    const device = token && devices.authorize(token);
+    if (!device) return null;
+    maybePersistDevices();
+    return { principalId: device.device_id, epoch: epochOf(device) };
+  }
+  function credentialEpoch(principalId) {
+    if (devices.sweepIdleExpired().length) maybePersistDevices(true);
+    return epochOf(devices.getDevice(principalId));
+  }
+
   return {
     box_id: auth.box_id,
     enforce,
@@ -654,6 +681,8 @@ export function createAuthEngine({
     check,
     revoke,
     listDevices,
+    principalFor,
+    credentialEpoch,
     // exposed for /auth/status and tests
     hasActivePairing: () => pairing.hasActive(),
     clearPairing: () => pairing.clear(),

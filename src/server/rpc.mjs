@@ -2,7 +2,13 @@
 // Mirrors Electron ipcMain.handle semantics.
 
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
+import { buildRequestHandlers } from "./requests/routes.mjs";
+import { RequestError } from "./requests/errors.mjs";
+import { buildTopicChannels } from "./topics/channels.mjs";
+import { respondSafe500 } from "./safeApiError.mjs";
+import { buildKnowledgeChannels } from "./knowledge/routes.mjs";
 import { describeInboxCancel, describeInboxSetDelivery } from "./inboxCopy.mjs";
+import { settingsOf as autonomySettingsOf, validateAutonomyInput, SETTINGS_UNREADABLE } from "./autonomy.mjs";
 import { backgroundCommandNames as defaultBackgroundCommandNames } from "./commandBackground.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +18,7 @@ import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import { transcribeAudio } from "../shared/groq.mjs";
 import { expandTilde } from "../shared/paths.mjs";
+import { conversationKindOf, effectiveCacheTtl, explicitCacheTtl } from "../shared/cacheTtlPolicy.mjs";
 import {
   selectLatestTokenUsage,
   selectLastAssistantCompletion,
@@ -21,6 +28,7 @@ import {
 import { buildContextPayload } from "./sessionContext.mjs";
 import { forgeCredentialSecondary, updateTargetsView } from "./settingsViews.mjs";
 import { previewClose, closeSession } from "./sessionClose.mjs";
+import { materializeSession, promoteViewWindows } from "./sessionMaterialize.mjs";
 import { createSessionUnderAllocator, listChildDirNames, proposeProjectName, proposeScratchName, sharedNameAllocator, validateSessionName, tmuxSafeName, nameTaken } from "./sessionNaming.mjs";
 import { formatEndpointStateLine, formatNoHealthyEndpointCopy, providerLinesFor } from "./accountsCopy.mjs";
 import { buildAccountRowStates } from "./accountsRowState.mjs";
@@ -39,8 +47,6 @@ import { listHooks as webhookListHooks, deleteHook as webhookDeleteHook } from "
 import { listPages as servePageListStore } from "./servePage.mjs";
 import { listOutbox } from "./outbox.mjs";import { publicBaseUrl } from "./gatewayRegister.mjs";
 import { createArtifactsService } from "./artifacts.mjs";
-import { ledgerStore } from "./ctoStores.mjs";
-import { tierChangeLedgerEntry } from "./ctoTier.mjs";
 import {
   listSecrets as secretsListStore,
   setSecret as secretsSetStore,
@@ -85,11 +91,19 @@ import { withSummaryView, withSeriesView } from "./optimizer/view.mjs";
 import { createModelsPricing, withUnpricedGroups } from "./modelsPricing.mjs";
 import { createUsageResumeView } from "./usageResumeView.mjs";
 import { MIN_CLIENT } from "./version.mjs";
+import { loadChangelog } from "./changelog.mjs";
+import { loadAuth } from "./auth.mjs";
 import { forgeDiffForCwd, forgeStatus, pullRequestForCwd, shipPullRequest, shipPreview, mergePullRequest, draftGetForCwd, draftCommentForCwd, draftSubmitForCwd, replyThreadForCwd, forgeInbox, forgeDeviceStart, forgeDevicePoll, forgeDeviceCancel, forgeListRepos, forgeCloneStart, forgeCloneStatus, forgeCloneCancel } from "./forge/index.mjs";
 import { listRules as forgeListRules, formatIssueRef, parseIssueRef } from "./forgeRules.mjs";
 import { clearStoredToken } from "./forge/auth.mjs";
 import { parseRules as parseForgeRules } from "../shared/forgeRules.mjs";
 import { resolveProjectCwd as sharedResolveProjectCwd } from "./projectCwd.mjs";
+import { createFiles } from "./files.mjs";
+import { validateAndMergeBackgroundWork } from "./backgroundBudget.mjs";
+
+// the renderer sends `{id}`; a bare id string is accepted too
+const changeIdOf = (input) => (input && typeof input === "object" ? input.id : input);
+const slugOf = (input) => (input && typeof input === "object" ? input.slug : input);
 
 // The number of rules (event entries) in a repo's rules YAML — shown in
 // Settings [G1] so a valid repo reads "3 rules".
@@ -198,11 +212,6 @@ function notifyOauthLanded(evt) {
   }
 }
 
-/** The attempt id of the device wait currently tracked for a provider id. */
-export function oauthEpochFor(id) {
-  return _oauthCallbacks.get(id)?.epoch;
-}
-
 /** Test-only: peek the in-flight device-flow callbacks. */
 export function _getOauthCallbacks() {
   return new Map(_oauthCallbacks);
@@ -261,6 +270,7 @@ function startOauthCallback(oc, id, methodIndex) {
       settle({ state: "error", error: "unreachable" }, "unreachable");
       console.warn(`[provider-auth] ${id}: oauth callback threw:`, e?.message ?? e);
     });
+  return epoch;
 }
 
 /**
@@ -363,9 +373,11 @@ export function cancelClaudeLogin(sessionKey, { force = false } = {}) {
  * "start" action): resolve the auth method, start opencode's OAuth, and answer
  * with the connect SHAPE the renderer drives (`claude-login`, `oauth-auto`,
  * `oauth-code`, `api-key`). Extracted so the multi-account "add a Codex seat"
- * flow starts the SAME flow rather than a copy of it.
+ * flow starts the SAME flow rather than a copy of it. `onOauthEpoch(epoch)` is
+ * told the attempt id of the device wait THIS call started (so a caller can own
+ * it without reading the provider's newest attempt afterwards).
  */
-export async function providerAuthStart(oc, id) {
+export async function providerAuthStart(oc, id, { onOauthEpoch } = {}) {
   const entry = subscriptionProviders.findSubscriptionProvider(id);
   if (!entry) {
     console.warn(
@@ -436,7 +448,10 @@ export async function providerAuthStart(oc, id) {
   // oauth-auto (Codex headless): opencode's callback blocks until the
   // user approves on the device page. Fire it detached and let the
   // renderer poll the outcome via `oauth-status`.
-  if (shape === "oauth-auto") startOauthCallback(oc, id, resolved.index);
+  if (shape === "oauth-auto") {
+    const epoch = startOauthCallback(oc, id, resolved.index);
+    onOauthEpoch?.(epoch);
+  }
   return {
     action: "start",
     shape,
@@ -520,6 +535,31 @@ async function knownOpencodeSessionIds(oc) {
   } catch { return null; }
 }
 
+// File explorer channels (fs:resolve-paths / fs:list / fs:git-status); real fs + git.
+const explorerFiles = createFiles();
+
+// Retired settings: a config write of these is ignored (an older desktop may still send them), and any stored copy is
+// dropped on the next config write of any kind.
+//   - the per-subsystem budget caps, retired by the single background budget (spec 2026-11-17 §9);
+//   - the retired CTO feature's settings (spec 2026-12-04-remove-cto): the `cto` block, the top-level `cto*` keys and
+//     `openaiApiKey` (the key of the CTO's voice call; nothing else read it).
+const RETIRED_CONFIG_KEYS = [
+  "ctoAmbientCap",
+  "ctoAmbientCapUsd",
+  "ctoNightCapUsd",
+  "cto",
+  "ctoEnabled",
+  "ctoTier",
+  "ctoDigestPush",
+  "ctoAutonomyThreshold",
+  "ctoStyle",
+  "ctoHouseRules",
+  "ctoOvernight",
+  "openaiApiKey",
+];
+// A dotted write into the retired `cto` block (e.g. "cto.enabled") is retired with it.
+const isRetiredConfigKey = (k) => RETIRED_CONFIG_KEYS.includes(k) || k.startsWith("cto.");
+
 export function buildHandlers({
   tmux,
   oc,
@@ -531,6 +571,11 @@ export function buildHandlers({
   push,
   serverVersion,
   opencodeVersion,
+  // "What's new" window: the parsed CHANGELOG.md and the box identity the desktop
+  // keys its acknowledgements on. Injectable so tests never read the real
+  // CHANGELOG.md or ~/.manta/auth.json.
+  loadChangelog: loadChangelogImpl = loadChangelog,
+  loadBoxAuth = () => loadAuth(),
   runServerSelfUpdate,
   // BET-1319: injectable so the disconnect restart is testable without a live
   // systemd unit. Defaults to the real module import (the `opencode:restart`
@@ -553,9 +598,22 @@ export function buildHandlers({
   // error:"no upgrade path"}` rather than throwing.
   upgradeCli = null,
   delegate,
+  // Routines engine (src/server/routines.mjs). Null when not wired (tests): every
+  // `routines:*` channel then answers a plain sentence instead of throwing a TypeError.
+  routines = null,
+  // Shared-knowledge engine (src/server/knowledge/engine.mjs). Null when not wired (tests): every
+  // `knowledge:*` channel then answers 503.
+  knowledge = null,
   // WS02 (SF-4): the box's reading of background-job records (read-only refusal,
   // job view, list labels, approve rule check). Null when not wired (tests).
   delegateView = null,
+  // Agents engine (src/server/agents.mjs). Null when not wired (tests): the `agents:*` channels then answer a sentence.
+  agents = null,
+  requests = null,
+  // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
+  topics = null,
+  // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
+  researchSources = null,
   progress,
   voiceNotes,
   contextLimitFor = () => null,
@@ -591,6 +649,9 @@ export function buildHandlers({
   // `windows` is empty, matching the pre-P1.4 placeholder.
   usageSnapshots = () => [],
   usageHistory = () => ({}),
+  // Seat-placement K calibration store (src/server/usageCalibration.mjs). Null
+  // when not wired (tests) → `usage:calibration` answers an empty provider map.
+  usageCalibration = null,
   // BET-1343: the shared memoized `optimizer:summary` read model, hoisted to
   // index.mjs. Null when not injected → this builds its own (tests / fallback).
   optimizerSummary = null,
@@ -610,25 +671,19 @@ export function buildHandlers({
   // alert engine are injectable so tests never touch a live opencode.jsonc.
   setModelCostDetailed = providers.setModelCostDetailed,
   syncSubagentsDetailed = providers.syncSubagentsDetailed,
+  // The prompt-cache TTL reader / writer behind `config:get` / `config:update` (injectable for the same reason).
+  readCacheTtl = providers.readCacheTtl,
+  syncCacheTtl = providers.syncCacheTtl,
   // WS11 D4: the custom endpoints behind `opencode:get-providers` (injectable for tests).
   getProviderEndpoints = providers.getProviderEndpoints,
+  // `opencode:set-providers` writer (injectable so a test never edits a live opencode.jsonc).
+  setProviders = providers.setProviders,
   // WS11 D5: the one session-name allocator (injectable so a test gets a fresh one).
   nameAllocator = sharedNameAllocator,
   getUsageAlerts = getUsageAlertsImpl,
-  // BET-P3a3: the composed CTO conversation service (createCtoConversationService
-  // over ONE ctoBinding + ONE ctoAdmission instance, wired in index.mjs).
-  // Null when not wired (older boxes / tests that don't exercise it) → the
-  // cto:conversation-* channels answer a clear actionable error instead of a
-  // TypeError, and the opencode:prompt / opencode:run-command seams fall
-  // through byte-identically to the raw oc routes.
-  ctoConversation = null,
-  // The doctrine restart manager (providers.createCtoDoctrineRestarter, wired
-  // in index.mjs with the shared busy view + a tick poller). A ctoStyle /
-  // ctoHouseRules edit defers its opencode restart until the box is idle
-  // instead of killing in-flight turns invisibly, and reports the deferred
-  // state on the config responses. Null when not wired → config:update keeps
-  // the pre-fix immediate restart via providers.refreshCtoDoctrine.
-  doctrineRestart = null,
+  // The background work budget (src/server/backgroundBudget.mjs). Null when not wired (tests) →
+  // `background:status` answers 503.
+  backgroundBudget = null,
   // Multi-account phase 3: the `accounts:list` / `accounts:set-mode` / … surface
   // (src/server/accountsManager.mjs). Null when not wired (tests that do not
   // exercise it) → those channels are simply absent.
@@ -653,20 +708,25 @@ export function buildHandlers({
   // (tests) → admissions take the raw route and the handoff:* channels answer
   // an actionable error.
   handoff = null,
+  // The Summary model setting (src/server/summaryModel.mjs `createSummaryModel`).
+  // Null when not wired (tests) → the summary-model:* channels answer an
+  // actionable error, titles are skipped (never an opencode-chosen model), and
+  // provider connect/disconnect has no reconciler to nudge.
+  summaryModel = null,
 }) {
-  // The cto:conversation-* channels require the composed runtime. Answer with
-  // an actionable message rather than an opaque crash when it isn't wired.
-  function requireCtoConversation() {
-    if (!ctoConversation) {
-      throw new Error("cto conversation APIs are not wired on this box");
-    }
-    return ctoConversation;
-  }
-
   function requireHandoff() {
     if (!handoff) throw Object.assign(new Error("auto-handoff isn't available on this box"), { code: "unavailable", name: "HandoffError" });
     return handoff;
   }
+  function requireSummaryModel() {
+    if (!summaryModel) throw Object.assign(new Error("The summary model setting isn't available on this box."), { rpcStatus: 503 });
+    return summaryModel;
+  }
+  // A provider connected / disconnected: the Summary model may need a new pick.
+  // Detached — the connect response must not wait on (or fail with) the reconciler.
+  const nudgeSummaryModel = () => {
+    void Promise.resolve(summaryModel?.reconcile?.()).catch((e) => console.warn("[summary-model] reconcile after a provider change failed:", e?.message ?? e));
+  };
   function handoffExpired() {
     return Object.assign(new Error("This handoff has expired."), { code: "expired", name: "HandoffError" });
   }
@@ -677,11 +737,50 @@ export function buildHandlers({
     if (d === undefined || d === null) return;
     if (d !== "steer" && d !== "queue") throw new Error(`invalid delivery "${String(d)}" (expected "steer" or "queue")`);
   }
-  // CTO conversation sessions are ordered by the admission engine: a caller's
-  // `delivery` is dropped before it reaches admission (K1).
-  function withoutDelivery(input) {
-    const { delivery: _dropped, ...rest } = input;
-    return rest;
+  // Shared knowledge §3.1/§9.2: pin the session to the project of the directory it has NOW. Fire-and-forget (the
+  // caller never awaits it); `force` lets this authoritative pin win over a parent-/move-sourced mapping. The session
+  // pinned is the one the message actually reached (`deliveredTo`, after handoff admission). A session that already
+  // holds a forced pin from here is not asked again (in-memory, bounded): the mapping only changes while nothing is
+  // captured, and every send would otherwise cost a session read.
+  const knowledgePinned = new Set();
+  function pinForKnowledge(sessionId) {
+    if (!knowledge?.pinSession || typeof sessionId !== "string" || !sessionId || knowledgePinned.has(sessionId)) return;
+    void (async () => {
+      let directory = null;
+      try {
+        const r = await oc.readSession?.(sessionId);
+        directory = r?.state === "found" ? (r.session?.directory ?? null) : null;
+      } catch {
+        directory = null;
+      }
+      directory ??= oc.cachedSessionDirectory?.(sessionId) ?? null;
+      if (!directory) return;
+      const mapped = await knowledge.pinSession({ sessionID: sessionId, directory, force: true });
+      if (mapped) {
+        knowledgePinned.add(sessionId);
+        if (knowledgePinned.size > 2000) knowledgePinned.delete(knowledgePinned.values().next().value);
+      }
+    })().catch((e) => console.warn("[knowledge] pin at the first prompt failed:", e?.message ?? e));
+  }
+  // The user's own send into a session: a viewer window showing it (any member of its handoff chain) becomes
+  // the user's, so the box never closes it. Awaited before the send goes out; never blocks it. Ordered like
+  // sessions:materialize (chain exclusion, then the session lock, live window stamps).
+  async function keepViewWindowsOpen(sessionId) {
+    if (typeof sessionId !== "string" || !sessionId) return;
+    if (typeof tmux?.listProjects !== "function" || typeof tmux?.stampOwner !== "function") return;
+    try {
+      const promoted = await promoteViewWindows(sessionId, {
+        listProjects: () => tmux.listProjects(),
+        stampOwner: (...a) => tmux.stampOwner(...a),
+        chainOf: (sid) => handoff?.chainOf?.(sid) ?? [],
+        canonicalSessionOf: (sid) => sessionStatus?.canonicalSessionOf?.(sid) ?? sid,
+        withChainExclusive: handoff?.withChainExclusive ? (sid, fn) => handoff.withChainExclusive(sid, fn) : undefined,
+        refresh: () => syncState?.refreshNow?.(),
+      });
+      if (promoted > 0) await Promise.resolve(syncState?.refreshNow?.()).catch(() => {});
+    } catch (e) {
+      console.warn("[sessions] viewer-window promotion before a send failed:", e?.message ?? e);
+    }
   }
   function withoutBackground(input) {
     const { background: _dropped, ...rest } = input;
@@ -714,7 +813,7 @@ export function buildHandlers({
     const entry = (await oc.listCommands({ directory })).find((c) => c.name === command);
     return entry ? entry.source !== "skill" : true;
   }
-  // N2 `background:true` (never for the CTO conversation — refused by the caller).
+  // N2 `background:true`.
   async function runBackgroundCommand(input) {
     if (!delegate) throw new Error("background runs aren't available on this box");
     const command = typeof input.command === "string" ? input.command.trim() : "";
@@ -743,9 +842,6 @@ export function buildHandlers({
   async function requireInbox(sessionId) {
     if (!streamInterp) throw new Error("the pending-message list is not available on this box");
     if (typeof sessionId !== "string" || !sessionId) throw new Error("sessionId is required");
-    if (ctoConversation && (await ctoConversation.isConversationSession(sessionId))) {
-      throw new Error("not available for the CTO conversation");
-    }
   }
 
   // The sole resolver for project cwd — no longer mirrored to a desktop-main
@@ -895,6 +991,52 @@ export function buildHandlers({
     return buildContextPayload(found.tokens, resolved ?? null, limit);
   }
 
+  const needRoutines = () => {
+    if (!routines) throw Object.assign(new Error("Routines aren't available on this box yet."), { rpcStatus: 503 });
+    return routines;
+  };
+
+  // Agents: a refusal that already carries an HTTP status (an AgentError, a read-only job) passes through; anything
+  // else is logged and answered with a safe sentence — an fs error here would put a file path on the user's screen.
+  const needAgents = () => {
+    if (!agents) throw Object.assign(new Error("Agents aren't available on this box yet."), { rpcStatus: 503 });
+    return agents;
+  };
+  const agentsCall = async (route, fn) => {
+    try {
+      return await fn(needAgents());
+    } catch (e) {
+      if (typeof e?.rpcStatus === "number") throw e;
+      console.warn(`[agents] ${route} failed:`, e?.message ?? e);
+      throw Object.assign(new Error("Something went wrong on the box — try again."), { rpcStatus: 500 });
+    }
+  };
+
+  // Research sources (research layer spec §6.6): a validation refusal is RETURNED as `{ ok:false, error }`; a store that can't be read carries
+  // its own safe sentence and status; anything else is logged and answered with a safe literal (an fs error would put a path on the screen).
+  const researchCall = async (route, fn) => {
+    if (!researchSources) throw Object.assign(new Error("Research sources aren't available on this box yet."), { rpcStatus: 503 });
+    try {
+      return await fn(researchSources);
+    } catch (e) {
+      if (typeof e?.rpcStatus === "number") throw e;
+      console.warn(`[research] sources ${route} failed:`, e?.message ?? e);
+      throw Object.assign(new Error("Something went wrong on the box — try again."), { rpcStatus: 500 });
+    }
+  };
+
+  // Autonomy settings (Agents Phase 3): the user's own answers, read strictly from disk and written through the one
+  // config writer. A refusal with a status passes through; anything else is a safe sentence (no path on the screen).
+  const autonomyCall = async (route, fn) => {
+    try {
+      return await fn();
+    } catch (e) {
+      if (typeof e?.rpcStatus === "number") throw e;
+      console.warn(`[agents] autonomy ${route} failed:`, e?.message ?? e);
+      throw Object.assign(new Error(SETTINGS_UNREADABLE), { rpcStatus: 500 });
+    }
+  };
+
   const handlers = {
     // ---- local channels (config/git/fs/clipboard/transport/tmux-config) ----
 
@@ -916,31 +1058,26 @@ export function buildHandlers({
     // stored mirror is used unchanged rather than showing the user a guess.
     "config:get": async () => {
       const cfg = await local.configGet();
-      // Deferred doctrine restart (review fix): the pending flag rides EVERY
-      // config:get — always a boolean when the manager is wired (false =
-      // nothing pending) — so a reload re-renders the "applies when the box
-      // is idle" note. Unwired → the response is byte-identical to before.
-      const doctrineFlag = doctrineRestart
-        ? { ctoDoctrineRestartPending: doctrineRestart.isPending() === true }
-        : {};
       try {
-        const live = await providers.readCacheTtl();
-        if (live && live !== cfg.cacheTtl) {
+        const live = await readCacheTtl();
+        // opencode's unset state reads "5m" too, so a never-chosen mirror (absent) agrees with it: writing "5m" here would
+        // turn "never chosen" into a choice and switch the per-kind default off (src/shared/cacheTtlPolicy.mjs).
+        if (live && live !== (explicitCacheTtl(cfg) ?? "5m")) {
           if (cfg.cacheTtl === "1h") {
-            const applied = await providers.syncCacheTtl({ ttl: "1h" });
+            const applied = await syncCacheTtl({ ttl: "1h" });
             if (applied.ok) {
               console.log("[config] applied stored cacheTtl=1h to opencode");
-              return { ...cfg, ...doctrineFlag };
+              return { ...cfg };
             }
             console.warn("[config] could not apply stored cacheTtl:", applied.error);
           }
           await local.configUpdate({ cacheTtl: live });
-          return { ...cfg, cacheTtl: live, ...doctrineFlag };
+          return { ...cfg, cacheTtl: live };
         }
       } catch (e) {
         console.warn("[config] cacheTtl reconcile skipped:", e instanceof Error ? e.message : e);
       }
-      return { ...cfg, ...doctrineFlag };
+      return { ...cfg };
     },
 
     // preload: ipcRenderer.invoke(IPC.configUpdate, patch)  → args[0] = patch (Partial<AppConfig>)
@@ -966,7 +1103,42 @@ export function buildHandlers({
     // a TTL change that can't reach opencode fails loudly instead of leaving
     // the mirror claiming something the box does not do. Both directions are a
     // config-file edit + live reload (V2): nothing restarts, no turn ends.
-    "config:update": async (patch) => {
+    "config:update": async (rawPatch) => {
+      // The Summary model's stored choice is written only by summaryModel.mjs
+      // (summary-model:set / the reconciler): a generic config write can never
+      // set or clobber it.
+      let patch = rawPatch;
+      if (patch && typeof patch === "object" && ("summaryModel" in patch || "summaryModelOptOut" in patch)) {
+        const { summaryModel: _s, summaryModelOptOut: _o, ...rest } = patch;
+        patch = rest;
+      }
+      // The Knowledge settings are written only by `knowledge:settings-set` (validated, sole
+      // writer): a generic config write can never set them. Dotted `knowledge.*` keys too.
+      if (patch && typeof patch === "object" && Object.keys(patch).some((k) => k === "knowledge" || k.startsWith("knowledge."))) {
+        patch = Object.fromEntries(Object.entries(patch).filter(([k]) => k !== "knowledge" && !k.startsWith("knowledge.")));
+      }
+      // The old per-subsystem caps are retired (one background budget now): a write from an older desktop is
+      // ignored, not an error — an error would fail that desktop's whole config save.
+      if (patch && typeof patch === "object" && Object.keys(patch).some(isRetiredConfigKey)) {
+        patch = Object.fromEntries(Object.entries(patch).filter(([k]) => !isRetiredConfigKey(k)));
+      }
+      // `backgroundWork` is validated and MERGED (a partial write — only `level`, or the dotted
+      // `backgroundWork.level` — must not drop the stored `dailyCapUsd`, which configUpdate's shallow replace would).
+      if (patch && typeof patch === "object" && Object.keys(patch).some((k) => k === "backgroundWork" || k.startsWith("backgroundWork."))) {
+        const part = {};
+        const rest = {};
+        let bad = null;
+        for (const [k, v] of Object.entries(patch)) {
+          if (k === "backgroundWork") {
+            if (v !== null && typeof v === "object" && !Array.isArray(v)) Object.assign(part, v);
+            else bad = "Background work settings must be an object.";
+          } else if (k.startsWith("backgroundWork.")) part[k.slice("backgroundWork.".length)] = v;
+          else rest[k] = v;
+        }
+        const merged = bad ? { ok: false, error: bad } : validateAndMergeBackgroundWork((await local.configGet())?.backgroundWork, part);
+        if (!merged.ok) throw Object.assign(new Error(merged.error), { rpcStatus: 400 });
+        patch = { ...rest, backgroundWork: merged.value };
+      }
       if (patch?.handoffMode !== undefined && !["auto", "suggest", "off"].includes(patch.handoffMode)) {
         throw new Error('handoffMode must be "auto", "suggest" or "off"');
       }
@@ -974,65 +1146,21 @@ export function buildHandlers({
         const applied = await providers.setSkillRegistryUrls(patch.skillRegistryUrls);
         if (!applied.ok) throw new Error(applied.error);
       }
-      if (patch?.cacheTtl === "5m" || patch?.cacheTtl === "1h") {
-        const applied = await providers.syncCacheTtl({ ttl: patch.cacheTtl });
+      // `cacheTtl: null` = back to "never chosen" (Settings' reset): opencode's key is removed like for "5m".
+      if (patch?.cacheTtl === "5m" || patch?.cacheTtl === "1h" || patch?.cacheTtl === null) {
+        const applied = await syncCacheTtl({ ttl: patch.cacheTtl ?? "5m" });
         if (!applied.ok) throw new Error(applied.error);
       }
-      const prev = await local.configGet();
-      const next = await local.configUpdate(patch);
+      // The retired settings are also dropped from the stored config here: the next write of any kind cleans them.
+      const next = await local.configUpdate(patch, { remove: RETIRED_CONFIG_KEYS });
       // WS11 D2: a changed cache TTL / default model re-measures live sessions
       // without a restart.
-      if (patch?.cacheTtl === "5m" || patch?.cacheTtl === "1h") streamInterp?.setCacheTtlLabel(patch.cacheTtl);
+      if (patch?.cacheTtl === "5m" || patch?.cacheTtl === "1h" || patch?.cacheTtl === null) streamInterp?.setCacheTtlLabel(patch.cacheTtl);
       if (patch && "defaultModel" in patch && contextModels?.setDefaultModel(next?.defaultModel)) {
         streamInterp?.reemitAllContext();
       }
-      // BET-1386 §10.5 card 1: the effort dial is a real, persisted selection
-      // AND ledgered on change — only an ACTUAL Low/Med/High switch appends an
-      // Activity-ledger row (pure decision in ctoTier.mjs, tested) so the A12
-      // ledger is the audit trail of the user's effort. Best-effort: a failed
-      // append must not fail the save.
-      const tierEntry = tierChangeLedgerEntry({ prev, next });
-      if (tierEntry) {
-        try {
-          await ledgerStore.append({ ...tierEntry, ts: Date.now() });
-        } catch {
-          /* best-effort audit trail */
-        }
-      }
-      // CTO operating-doctrine work: a preset or house-rules change must take
-      // effect without the user restarting anything manually. The doctrine
-      // FILE is re-materialized immediately; the opencode RESTART is owned by
-      // `doctrineRestart` (providers.createCtoDoctrineRestarter, wired in
-      // index.mjs with the shared busy view): applied at once when the box is
-      // idle, DEFERRED while any opencode session is mid-turn. The old
-      // synchronous restart here killed every in-flight turn box-wide as an
-      // invisible side effect of a style CLICK or a house-rules BLUR.
-      // Gated on `cto.enabled` (the on-call CTO agent actually being
-      // installed) so an unrelated box never eats a disruptive opencode
-      // restart for a setting nothing reads yet. Best-effort: never fails the
-      // config save itself.
-      if ((patch?.ctoStyle !== undefined || patch?.ctoHouseRules !== undefined) && next?.cto?.enabled) {
-        try {
-          // The EFFECTIVE doctrine inputs: what the patch set, else what was
-          // stored before the save (never assume configUpdate's merge shape).
-          const doctrineStyle = patch?.ctoStyle ?? prev?.ctoStyle ?? next?.ctoStyle;
-          const doctrineHouseRules = patch?.ctoHouseRules ?? prev?.ctoHouseRules ?? next?.ctoHouseRules;
-          if (doctrineRestart) {
-            await doctrineRestart.refresh({ style: doctrineStyle, houseRules: doctrineHouseRules });
-          } else {
-            // Not wired (older boxes / some tests): the pre-fix immediate path.
-            await providers.refreshCtoDoctrine({ style: doctrineStyle, houseRules: doctrineHouseRules });
-          }
-        } catch (e) {
-          console.warn("[cto-doctrine] refresh after config change failed:", e instanceof Error ? e.message : e);
-        }
-      }
       syncState.applyConfig(next);
-      // The transient pending flag rides the RESPONSE, never the synced
-      // config delta above (it is a live manager state, not a persisted
-      // setting). Unwired → the response shape is unchanged.
-      if (!doctrineRestart) return next;
-      return { ...next, ctoDoctrineRestartPending: doctrineRestart.isPending() === true };
+      return next;
     },
 
     // preload: ipcRenderer.invoke(IPC.projectMetaDelete, tmuxSession)  → args[0] = tmuxSession (string)
@@ -1056,6 +1184,15 @@ export function buildHandlers({
 
     // preload: ipcRenderer.invoke(IPC.fsListDirs, partial)  → args[0] = partial (string)
     "fs:list-dirs": (partial) => local.fsListDirs(partial),
+
+    // File explorer (docs/superpowers/specs/2026-11-02-file-explorer.md). All three
+    // read through the shared file-access policy; expected outcomes are returned, not thrown.
+    // preload: IPC.fsResolvePaths → args[0] = { base, paths }
+    "fs:resolve-paths": (i) => explorerFiles.resolvePaths(i),
+    // preload: IPC.fsList → args[0] = { dir, limit? }
+    "fs:list": (i) => explorerFiles.listDir(i),
+    // preload: IPC.fsGitStatus → args[0] = { root }
+    "fs:git-status": (i) => explorerFiles.gitStatus(i),
 
     // BET-1091: create an empty, git-initialised scratch project directory.
     // Returns the real absolute path for stage 4 to feed into the existing
@@ -1460,6 +1597,10 @@ export function buildHandlers({
     },
     // WS11 D7 (S14): every windowed session's `windowStatus` payload — a FULL replacement for the client.
     "sessions:window-status": async () => sessionStatus?.windowStatusMap() ?? {},
+    "sessions:materialize": (input) => materializeSession(input, {
+      handoff, sessionStatus, tmux, readSession: (sid) => oc.readSession(sid),
+      configGet: () => local.configGet(), refresh: () => syncState.refreshNow(),
+    }),
     // WS11 D6 (S10): the close flow — confirm copy, then worktree removal → kill → metadata → refresh — on the box.
     "sessions:close-preview": async (i) =>
       previewClose({
@@ -1542,16 +1683,19 @@ export function buildHandlers({
       const lastCompleted = selectLastAssistantCompletion(messages);
       if (lastCompleted == null) return null;
       const found = selectLatestTokenUsage(messages);
-      let label = null;
+      // The TTL this session's requests ask for: the user's choice, else 1 hour for a conversation and 5 minutes for
+      // background work (src/shared/cacheTtlPolicy.mjs). Not known (the setting or the session can't be read) → 5m.
+      let chosen = null;
       try {
-        label = await providers.readCacheTtl();
+        chosen = explicitCacheTtl(await local.configGet());
       } catch {
-        /* non-fatal: the 5m default */
+        /* non-fatal: read as never chosen */
       }
+      const conversation = chosen ? null : await conversationKindOf((id) => oc.readSession(id), sessionId);
       return computeStaleCache({
         lastCompleted,
         now: Date.now(),
-        ttlMs: selectCacheTtlMs(label ?? "5m"),
+        ttlMs: selectCacheTtlMs(effectiveCacheTtl({ chosen, conversation })),
         cachedTokens: (found?.tokens?.cache?.read ?? 0) + (found?.tokens?.cache?.write ?? 0),
         running: streamInterp?.getState(sessionId)?.running === true,
       });
@@ -1563,48 +1707,41 @@ export function buildHandlers({
 
     // preload: ipcRenderer.invoke(IPC.opencodePrompt, { sessionId, text, model, attachments, mentions })
     // → args[0] = that object; opencode.mjs sendPrompt expects the same shape
-    // P3a3 (spec §8.3, full-parity widening): a direct send aimed at the CTO
-    // role session must NOT bypass the durable admission queue. EVERY send —
-    // plain text, file attachments, resolved @agent mentions — is routed
-    // through the same seam (stable id: the composer's messageID when
-    // present) via admitDirect, which also gates the caller's `agent` field
-    // through a closed plan-mode allowlist (see ctoConversation.mjs
-    // resolveAgent — the caller still can never pick an arbitrary agent).
-    // Ordinary project sessions take the byte-identical raw path.
     "opencode:prompt": async (input) => {
       await delegateView?.assertWritable(input?.sessionId);
       checkDelivery(input);
-      if (input && ctoConversation && (await ctoConversation.isConversationSession(input.sessionId))) {
-        return ctoConversation.admitDirect(withoutDelivery(input));
-      }
+      await keepViewWindowsOpen(input?.sessionId);
+      // Prompt origin (shared-knowledge §9.2): this handler is the ONLY place a
+      // prompt is stamped `user`. The field is set here, after the spread, so a
+      // client-supplied `origin` can never survive; every other caller of the
+      // prompt path leaves it unset (recorded as "unknown"). A client may only
+      // LOWER the origin: `appGenerated: true` (text the app composed, e.g.
+      // "Build here" re-sending the plan agent's plan) records "unknown".
+      // The flag itself never travels on.
+      const { appGenerated, ...clientInput } = input ?? {};
+      const userInput = input && { ...clientInput, origin: appGenerated === true ? "unknown" : "user" };
+      // A send into a topic names one of THIS chat's topics, or nothing is posted (consolidated work, phase 3a).
+      if (userInput?.topicId) topics?.live?.validateSend(userInput);
+      if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
       // Auto-handoff §6.1: the admission resolver runs before anything else — a
       // replaced conversation's message goes to its successor, a fenced one is
       // held. The result carries `deliveredTo`.
-      if (handoff && input) return handoff.admitPrompt(input);
-      return oc.sendPrompt(input);
+      const result = handoff && userInput ? await handoff.admitPrompt(userInput) : await oc.sendPrompt(userInput);
+      // Shared knowledge §3.1: a session is pinned to its project at its first user prompt, from the directory it
+      // has NOW (a background job was created under its parent and moved into its worktree), for the session the
+      // message reached. Fire-and-forget: it can never delay or fail the send.
+      if (userInput) pinForKnowledge(result?.deliveredTo ?? userInput.sessionId);
+      return result;
     },
 
     // preload: ipcRenderer.invoke(IPC.opencodeAbort, sessionId)
     // → args[0] = sessionId (string)
-    // P3a3 parent decision: the abort seam is DELIBERATELY DEFERRED to its
-    // own PR (design settled first). A session-wide abort of the role
-    // session is inherently unsafe once the admission barrier can release —
-    // a stray abort can land on the NEXT admitted turn (admission invariant
-    // 7's exact exclusion) — and every seam variant either lied to the user
-    // (silent no-op on a marker) or cancelled the wrong turn (raw fallback).
-    // Main's plain raw abort is exactly what this PR ships; nothing consumes
-    // the admission engine's interrupt yet.
-    //
     // K5: this channel is the USER's Stop. On an ordinary session it resumes
     // pending STEERING input afterwards (interrupt?resume=true; queued prompts
     // stay parked) — matching the old "Stop, then the queued message goes out".
-    // The CTO conversation session keeps the plain resume=false interrupt: its
-    // inbox is owned by the admission engine, and a resumed admitted turn would
-    // be exactly the stray-turn hazard described above.
     "opencode:abort": async (sessionId) => {
       await delegateView?.assertWritable(sessionId);
-      const cto = ctoConversation && (await ctoConversation.isConversationSession(sessionId));
-      return oc.interruptSession(sessionId, { resume: !cto });
+      return oc.interruptSession(sessionId, { resume: true });
     },
 
     // K4: the session's pending user messages — the interpreter's snapshot
@@ -1627,6 +1764,7 @@ export function buildHandlers({
         deleteItem: () => oc.cancelInboxItem(sessionId, id),
         getMessage: () => oc.getMessage(sessionId, id),
       });
+      requests?.cancel({ sessionId, id, outcome: r.outcome });
       // WS02 (SF-5): the box writes the outcome sentence and decides what may be restored.
       return { ...r, ...describeInboxCancel(r, { restore: input?.restore === true }) };
     },
@@ -1709,7 +1847,7 @@ export function buildHandlers({
     // {model, usable, reason, resetsAt}; omitted candidates → the routable
     // catalogue. Same checks as the router's hard exclusions.
     "routing:usable-models": async (input) => {
-      const { usableModelsNow } = await import("./ctoSessions.mjs");
+      const { usableModelsNow } = await import("./backgroundModelRunner.mjs");
       const candidates = Array.isArray(input?.candidates) ? input.candidates : undefined;
       return usableModelsNow({ candidates, configGet: () => local.configGet() });
     },
@@ -2118,7 +2256,7 @@ export function buildHandlers({
     // which is exactly what the Settings ProvidersCard form consumes. This must
     // NOT return the raw /provider HTTP shape { all, connected, default } — that
     // object has no rows for the card to map over, so custom providers (e.g.
-    // "Voska AI") would never be prefilled (BET-114).
+    // "My provider") would never be prefilled (BET-114).
     "opencode:get-providers": () => getProviderEndpoints(),
 
     // discover-models: query an OpenAI-compatible endpoint's /models.
@@ -2134,7 +2272,7 @@ export function buildHandlers({
     // set-providers: apply upsert/remove mutations to opencode.jsonc.
     // Args: { upsert?: ProviderInput[], remove?: string[] }
     "opencode:set-providers": (input) =>
-      providers.setProviders(input ?? {}).then((res) => {
+      setProviders(input ?? {}).then((res) => {
         // W8 #2 (BET-1536): a provider configuration change clears the
         // affected keys — config churn is not evidence either way (a new key
         // or baseURL invalidates the old failures) — and the endpoints
@@ -2150,6 +2288,8 @@ export function buildHandlers({
         } catch (e) {
           console.warn("[provider-health] config-change clear failed:", e?.message ?? e);
         }
+        // Custom endpoints changed: the Summary model may need a new pick.
+        if (res?.ok) nudgeSummaryModel();
         return res;
       }),
 
@@ -2342,20 +2482,10 @@ export function buildHandlers({
 
     // preload: ipcRenderer.invoke(IPC.opencodeRunCommand, { sessionId, command, arguments, model?, attachments? })
     // → args[0] = that object; opencode.mjs runCommand expects same shape
-    // P3a3 (spec §8.3, full-parity widening): a slash command aimed at the
-    // CTO role session is routed through the SAME durable admission queue as
-    // a direct send — admitCommand persists a `kind:"command"` record that
-    // admission dispatches via sendCommand (a different opencode endpoint
-    // than a prompt), never bypassing the queue. Ordinary project sessions
-    // take the byte-identical raw route.
     "opencode:run-command": async (input) => {
       await delegateView?.assertWritable(input?.sessionId);
       checkDelivery(input);
-      if (input && ctoConversation && (await ctoConversation.isConversationSession(input.sessionId))) {
-        // N2: the CTO conversation never runs a command in the background.
-        if (input.background === true) throw new Error("Background runs aren't available for the CTO conversation");
-        return ctoConversation.admitCommand(withoutBackground(withoutDelivery(input)));
-      }
+      await keepViewWindowsOpen(input?.sessionId);
       // Auto-handoff §6.1: a command is never held — refused while a handoff owns
       // the session, otherwise sent to the live end of the replacement chain.
       if (handoff && input) input = { ...input, sessionId: handoff.guardCommand(input.sessionId).target };
@@ -2378,25 +2508,13 @@ export function buildHandlers({
     },
     "handoff:start": async (input) => ({ handoff: await requireHandoff().start(input?.id, input ?? {}) }),
     "handoff:retry": async (input) => ({ handoff: await requireHandoff().retry(input?.id) }),
+    "handoff:rewrite": async (input) => ({ handoff: await requireHandoff().rewrite(input?.id) }),
     "handoff:dismiss": async (input) => ({ handoff: await requireHandoff().dismiss(input?.id) }),
     "handoff:set-mode": async (input) => ({ mode: await requireHandoff().setMode(input?.sessionId, input?.mode) }),
     "handoff:draft-consumed": async (input) => {
       await requireHandoff().draftConsumed(input?.id, input?.draftRevision);
       return undefined;
     },
-
-    // ---- cto: the conversation channels (P3a3, spec §8.3) ----
-    // All four are authenticated RPCs over the composed runtime (ONE binding +
-    // ONE admission instance). Open LAZILY creates the role session on first
-    // call (no model invocation, singleflight under concurrency); state is a
-    // pure store read (safe to poll, never creates); submit is the durable,
-    // dedup-by-id human turn (server-owned origin + agent); interrupt is the
-    // EXPLICIT interruption op. Errors are actionable (at-cap, stale
-    // generation, duplicate id, binding unavailable) — never fake success.
-    "cto:conversation-open": () => requireCtoConversation().open(),
-    "cto:conversation-state": () => requireCtoConversation().state(),
-    "cto:conversation-submit": (input) => requireCtoConversation().submit(input),
-    "cto:conversation-interrupt": (input) => requireCtoConversation().interrupt(input),
 
     // ---- opencode: composite operations (mirror src/main/index.ts behavior) ----
 
@@ -2479,8 +2597,19 @@ export function buildHandlers({
     // opencode:generate-title
     // Auto-rename: throwaway-session title generation. Mirror of desktop
     // IPC.opencodeGenerateTitle. Returns the RAW model reply (caller sanitizes).
-    "opencode:generate-title": ({ directory, instruction }) =>
-      oc.generateSessionTitle({ directory, instruction }),
+    // The writer is the Summary model, else the conversation's own last-used
+    // model; with neither the title is skipped ("") so the renderer retries on
+    // the next turn — opencode is never left to pick a model.
+    "opencode:generate-title": async ({ directory, instruction, sessionId }) => {
+      const writer = await summaryModel?.resolveCheapWriter(sessionId);
+      if (!writer) return "";
+      return oc.generateSessionTitle({ directory, instruction, model: { providerID: writer.providerID, modelID: writer.modelID } });
+    },
+
+    // ---- the Summary model setting (cold-cache handoff spec, A2) ----
+    "summary-model:status": () => requireSummaryModel().status(),
+    "summary-model:search": (input) => requireSummaryModel().search({ query: input?.query }),
+    "summary-model:set": (input) => requireSummaryModel().set(input ?? {}),
 
     // ---- subscription provider auth (BET-308 / BET-309) ----
     // Single discriminated channel: status / start / code / key / disconnect.
@@ -2511,7 +2640,10 @@ export function buildHandlers({
           return { action: "code", ok: false, error: "bad_response" };
         }
         const r = await oc.completeProviderOauth(id, methodIndex, code);
-        if (r?.ok) notifyOauthLanded({ id, epoch: undefined });
+        if (r?.ok) {
+          notifyOauthLanded({ id, epoch: undefined });
+          nudgeSummaryModel();
+        }
         return { action: "code", ok: !!r?.ok, error: r?.ok ? undefined : r?.error };
       }
       if (action === "oauth-status") {
@@ -2549,6 +2681,7 @@ export function buildHandlers({
           return { action: "key", ok: false, error: "bad_response" };
         }
         const r = await oc.setProviderApiKey(id, key);
+        if (r?.ok) nudgeSummaryModel();
         return { action: "key", ok: !!r?.ok, error: r?.ok ? undefined : r?.error };
       }
       if (action === "disconnect") {
@@ -2577,6 +2710,7 @@ export function buildHandlers({
             error: restart?.error,
           };
         }
+        nudgeSummaryModel();
         return { action: "disconnect", ok: true };
       }
       // BET-354: Claude login status check. The renderer's connect card
@@ -2613,6 +2747,7 @@ export function buildHandlers({
           // which is a correct no-op rather than an error.
           backupPath: entry?.backupPath ?? null,
         });
+        if (progress?.state === "completed" && progress.connected) nudgeSummaryModel();
         return { action: "claude-status", ok: true, progress };
       }
       // Unknown action — surface as a generic failure so the renderer's
@@ -2637,7 +2772,10 @@ export function buildHandlers({
     // loop live in src/server/schedule.mjs; these just read/mutate it. Delete
     // publishes schedule.updated so the ScheduledTasksCard refetches live.
     // preload: ipcRenderer.invoke(IPC.scheduleList, sessionId)  → args[0] = sessionId?
-    "schedule:list": (sessionId) => scheduleListJobs(sessionId || undefined),
+    // A session's list includes the jobs of its whole auto-handoff replacement chain:
+    // the jobs keep the creating session's id and fire into the live successor.
+    "schedule:list": (sessionId) =>
+      scheduleListJobs(sessionId && handoff?.chainOf ? handoff.chainOf(sessionId) : sessionId || undefined),
     // preload: ipcRenderer.invoke(IPC.scheduleDelete, id)  → args[0] = id
     "schedule:delete": (id) =>
       scheduleDeleteJob(id, { publish: (evt) => bus.publish(evt) }),
@@ -2646,6 +2784,122 @@ export function buildHandlers({
     // same poller, same ⏰ card. Returns { ok, job?, error? }.
     "schedule:create": (input) =>
       scheduleCreateJob(input || {}, { publish: (evt) => bus.publish(evt) }),
+
+    // ---- shared knowledge (src/server/knowledge/; spec docs/superpowers/specs/2026-11-16-shared-knowledge.md §11.6) ----
+    ...buildKnowledgeChannels(knowledge),
+    ...buildRequestHandlers(requests),
+
+    // ---- topics (consolidated work, phase 3a): the project chat's topics, a message's membership, moving a message, what was seen ----
+    ...buildTopicChannels(topics?.live ?? null),
+
+    // ---- sorting of old conversations into topics (consolidated work, phase 2): the latest plan and its report. Nothing here changes anything. ----
+    "topics:migration": async (input) => {
+      if (!topics) throw Object.assign(new Error("Sorting isn't available on this box yet."), { rpcStatus: 503 });
+      try {
+        return topics.migration(input ?? {});
+      } catch (e) {
+        console.warn("[topics] couldn't read the sorting report:", e?.message ?? e);
+        throw Object.assign(new Error("Couldn't read the sorting report"), { rpcStatus: 500 });
+      }
+    },
+
+    // ---- research sources (research layer; src/server/researchSources.mjs): the box-wide list agents search ----
+    "research:sources-list": () => researchCall("list", (r) => r.list()),
+    "research:sources-save": (input) => researchCall("save", (r) => r.save(input)),
+    "research:sources-test": (input) => researchCall("test", (r) => r.test(input)),
+
+    // ---- agents, Phase 1 (src/server/agents.mjs; wire types AgentInfo & co in src/shared/types.ts) ----
+    "agents:list": () => agentsCall("list", (a) => a.list()),
+    "agents:create": (input) => agentsCall("create", (a) => a.create(input)),
+    "agents:dispatch": (input) =>
+      agentsCall("dispatch", async (a) => {
+        // the chat's own folder when the client did not send it
+        const directory = input?.directory || (await sessionDirectoryOrUndefined(input?.sessionId)) || "";
+        return a.dispatch({ ...input, directory });
+      }),
+    "agents:open-chat": (input) => agentsCall("open-chat", (a) => a.openChat(input)),
+    // Needs you: a question Manta holds opens the project's most recent chat with Manta (else a new one there)
+    "agents:open-project-chat": (input) => agentsCall("open-project-chat", (a) => a.openProjectChat(input)),
+    // profile redesign: Settings saved through the change flow, Clear conversation, which session is whose (the Team rows)
+    "agents:settings-set": (input) => agentsCall("settings-set", (a) => a.settingsSet(input)),
+    "agents:clear-chat": (input) => agentsCall("clear-chat", (a) => a.clearChat(input)),
+    "agents:chats": () => agentsCall("chats", (a) => a.chats()),
+    // every conversation of every agent (the sidebar rows, the profile's Conversations tab, the Conversations page); `lines` adds each one's last line
+    // delete a whole conversation (its live part and every earlier part of its handoff chain); a part that can't go is named in `failed`
+    "agents:delete-conversation": (input) => agentsCall("delete-conversation", (a) => a.deleteConversation(input)),
+    "agents:conversations": (input) => agentsCall("conversations", (a) => a.conversations({ lines: input?.lines === true })),
+    "agents:approved-models": () => agentsCall("approved-models", (a) => a.approvedModels()),
+    // Phase 4 (Manta creates and edits agents): the card's lookup and its three buttons. A refusal is a sentence (AgentError).
+    "agents:change-for": (input) => agentsCall("change-for", (a) => a.forCall(input)),
+    // Phase 5A: the records an Architect job proposed — by the delegate job id shown on the result card
+    "agents:changes-for-job": (input) => agentsCall("changes-for-job", (a) => a.changesForJob(input)),
+    "agents:change-apply": (input) => agentsCall("change-apply", (a) => a.apply(changeIdOf(input))),
+    "agents:change-discard": (input) => agentsCall("change-discard", (a) => a.discard(changeIdOf(input))),
+    "agents:change-undo": (input) => agentsCall("change-undo", (a) => a.undo(changeIdOf(input))),
+    // Agent screens (docs/superpowers/specs/2026-11-26-agents-screens.md §6.2). Every channel takes ONE object; a refusal is an
+    // AgentError sentence (HTTP 400), anything unexpected a safe literal — all through agentsCall.
+    "agents:questions": (input) => agentsCall("questions", (a) => a.questions(input)),
+    "agents:question-answer": (input) => agentsCall("question-answer", (a) => a.questionAnswer(input)),
+    "agents:question-dismiss": (input) => agentsCall("question-dismiss", (a) => a.questionDismiss(input)),
+    "agents:needs-you": () => agentsCall("needs-you", (a) => a.needsYou()),
+    // Fleet redesign (2026-11-28): the Fleet page's one read — running / paused-by-you tasks and today's ended ones
+    "agents:tasks": () => agentsCall("tasks", (a) => a.fleetTasks()),
+    // the Projects page's refresh icon: rewrite one project's summary now; resolves when the write has settled ({ok} or {ok:false, error})
+    "agents:project-summary-refresh": (input) => agentsCall("project-summary-refresh", (a) => a.refreshProjectSummary(input)),
+    "agents:review-done": (input) => agentsCall("review-done", (a) => a.reviewDone(input && typeof input === "object" ? input.jobId : input)),
+    "agents:fleet": () => agentsCall("fleet", (a) => a.fleet()),
+    "agents:fleet-seen": () => agentsCall("fleet-seen", (a) => a.fleetSeen()),
+    "agents:profile": (input) => agentsCall("profile", (a) => a.profile(slugOf(input))),
+    "agents:history": (input) => agentsCall("history", (a) => a.history(slugOf(input))),
+    "agents:change-restore": (input) => agentsCall("change-restore", (a) => a.restore(changeIdOf(input))),
+    "agents:seat-add": (input) => agentsCall("seat-add", (a) => a.seatAdd(input)),
+    "agents:seat-set": (input) => agentsCall("seat-set", (a) => a.seatSet(input)),
+    "agents:seat-remove": (input) => agentsCall("seat-remove", (a) => a.seatRemove(input)),
+    "agents:refresh-set": (input) => agentsCall("refresh-set", (a) => a.refreshSet(input)),
+    "agents:task-research": (input) => agentsCall("task-research", (a) => a.taskResearch(input)),
+    "agents:projects": () => agentsCall("projects", (a) => a.projects()),
+    // Architect v2 Stage 1: a trial run of a drafted agent (cases and what they did) and one case's transcript, a window at a time
+    "agents:trial": (input) => agentsCall("trial", (a) => a.trial(input)),
+    "agents:trial-transcript": (input) => agentsCall("trial-transcript", (a) => a.trialTranscript(input)),
+    // Architect v2 Stage 2: one file of a change record, before and after, from its snapshots (the card opens each skill file)
+    "agents:change-file": (input) => agentsCall("change-file", (a) => a.changeFile(input)),
+    // Architect v2 Stage 3: the Learned tab's Undo — one learned rule removed (its own change record); a refusal is a sentence
+    "agents:learned-undo": (input) => agentsCall("learned-undo", (a) => a.learnedUndo(input)),
+    // Phase 3: the existence of these channels is the renderer's capability check (an older box: "unknown rpc channel")
+    "agents:autonomy-get": () => autonomyCall("get", async () => autonomySettingsOf(await local.readAgentAutonomyStrict())),
+    "agents:autonomy-set": (input) =>
+      autonomyCall("set", async () => {
+        const block = validateAutonomyInput(input);
+        const cfg = await local.configUpdate({ agentAutonomy: block });
+        return autonomySettingsOf(cfg?.agentAutonomy);
+      }),
+
+    // ---- routines (manta-server owned; src/server/routines.mjs, spec §5.1) ----
+    // Args/returns are the pinned wire contract in src/shared/routines.ts. A refusal is a
+    // RoutineError: a human sentence carrying its HTTP status (rpcStatus), never a path/stack.
+    "routines:summary": () => needRoutines().summary(),
+    "routines:get": (id, opts) => needRoutines().get(id, opts ?? {}),
+    "routines:create": (input) => needRoutines().create(input),
+    "routines:update": (id, patch) => needRoutines().update(id, patch),
+    "routines:delete": (id) => needRoutines().remove(id),
+    // the optional second argument is the team check-up's one-off lookback (`{ windowDays }`, 7 to 35); nothing else of it is passed on
+    "routines:run-now": (id, opts) => needRoutines().runNow(id, ...(opts?.windowDays === undefined ? [] : [{ windowDays: opts.windowDays }])),
+    "routines:run-get": (runId) => needRoutines().runGet(runId),
+    "routines:mark-read": (runIds) => needRoutines().markRead(runIds),
+    "routines:memory-set": (id, text) => needRoutines().memorySet(id, text),
+    "routines:keep-in-sidebar": (runId) => needRoutines().keepInSidebar(runId),
+    "routines:convert-preview": (followupId) => needRoutines().convertPreview(followupId),
+    "routines:convert-commit": (followupId, input) => needRoutines().convertCommit(followupId, input),
+    "routines:move-to-chat": (id, target) => needRoutines().moveToChat(id, target),
+    "routines:move-to-routines": (id) => needRoutines().moveBack(id),
+
+    // ---- background work budget (src/server/backgroundBudget.mjs; spec 2026-11-17) ----
+    // The Settings → Models card and the Knowledge card read the same BudgetStatus. Settings are
+    // written through `config:update` (`backgroundWork`). Unwired box → 503, never a TypeError.
+    "background:status": () => {
+      if (!backgroundBudget) throw Object.assign(new Error("Background work isn't available on this box yet."), { rpcStatus: 503 });
+      return backgroundBudget.status();
+    },
 
     // ---- subscription plan usage (manta-server owned; BET-737) ----
     // Read-only: returns the current UsageSnapshot[] cache maintained by the
@@ -2660,6 +2914,9 @@ export function buildHandlers({
     // aggregates shape; this is the separate read for the seat detail.
     // Empty on a box without seats.
     "usage:list-seats": () => usageListSeatSnapshots(),
+    // Seat placement (spec 2026-11-03 §5.6): the measured/default K per provider
+    // and kind, with the spread and sample count the guards were judged on.
+    "usage:calibration": () => usageCalibration?.snapshot() ?? { providers: {} },
 
     // ---- usage-stop record (manta-server owned; BET-1047 stage 1) ----
     // Durable box-side record of conversations stopped by a plan-usage limit.
@@ -2760,7 +3017,7 @@ export function buildHandlers({
       return delegateView ? delegateView.decorateList(list) : list;
     },
     // WS02 (SF-4): is this session a read-only background job, and the bar's
-    // copy for it. `{readOnly:false}` for every ordinary session and CTO work worker.
+    // copy for it. `{readOnly:false}` for every ordinary session.
     "delegate:job-for-session": async (input) => {
       const sessionId = typeof input === "object" && input !== null ? input.sessionId : input;
       if (typeof sessionId !== "string" || !sessionId) throw new Error("sessionId is required");
@@ -2769,10 +3026,23 @@ export function buildHandlers({
     },
     // preload: ipcRenderer.invoke(IPC.delegateStop, id) → args[0] = id
     "delegate:stop": (id) => (delegate ? delegate.stopJob(id) : { ok: false, error: "no engine" }),
+    // A task the user paused starts again (same worktree and branch). A full box refuses with the cap sentence; the task stays paused.
+    "delegate:resume": (id) => (delegate ? delegate.resumeJob(id) : { ok: false, error: "no engine" }),
     // P6: where a job's chat window is (re-created, stamped with the child
     // session id, when it was closed) → { ok, tmuxSession, windowIndex } | { ok:false, error }.
-    "delegate:open-session": (input) =>
-      delegate ? delegate.openSession(input?.jobId) : { ok: false, error: "no engine" },
+    // Opening a specialist task's session also counts as looking at it: the agents engine drops it from Needs you.
+    "delegate:open-session": async (input) => {
+      if (!delegate) return { ok: false, error: "no engine" };
+      const res = await delegate.openSession(input?.jobId);
+      if (res?.ok && agents?.openedTask) {
+        try {
+          await agents.openedTask(input?.jobId);
+        } catch (e) {
+          console.warn(`[rpc] couldn't record an opened task: ${e?.message ?? e}`);
+        }
+      }
+      return res;
+    },
     // preload: ipcRenderer.invoke(IPC.delegateDelete, id) → args[0] = id
     "delegate:delete": (id) => (delegate ? delegate.deleteJob(id) : { ok: false, error: "no engine" }),
     // preload: ipcRenderer.invoke(IPC.delegateStart, input) → args[0] = { prompt, sessionID, directory, model? }
@@ -2890,7 +3160,7 @@ export function buildHandlers({
 
     // ---- auth pairing code mint (BET-161) ----
     // Mint a one-time mobile pairing code. Runs in-process on the box, so it
-    // satisfies the loopback-only minting invariant that the GET /auth/pair
+    // satisfies the loopback-only minting invariant that the POST /auth/pair
     // HTTP endpoint enforces (a remote httpApi caller can't hit that endpoint
     // — it 403s non-loopback). authEngine.pair() returns snake_case;
     // translate to the camelCase AuthPairResult the renderer expects.
@@ -2921,6 +3191,20 @@ export function buildHandlers({
     // The JSON-RPC envelope wraps the body as
     // { result: { version, minClient, opencodeVersion } }.
     "server:version": () => ({ version: serverVersion, minClient: MIN_CLIENT, opencodeVersion, capabilities: [...BOX_CAPABILITIES] }),
+
+    // The server's newest release notes (CHANGELOG.md) plus its own id, which the
+    // desktop uses to remember what it has already shown. Never throws: a missing
+    // or broken file is `unavailable`, an absent identity is `serverId: null`.
+    "server:changelog": async () => {
+      let serverId = null;
+      try {
+        serverId = loadBoxAuth()?.box_id ?? null;
+      } catch (e) {
+        console.warn(`[changelog] could not read the server id: ${String(e?.message ?? e)}`);
+      }
+      const { entries, unavailable } = await loadChangelogImpl();
+      return unavailable ? { serverId, entries: [], unavailable: true } : { serverId, entries };
+    },
 
     // ---- plugins (BET-189 / BET-190) ----
     // Read the current plugin registry the Mac executor has published.
@@ -3054,7 +3338,7 @@ export async function handleRpcRequest(handlers, channel, req, res) {
   }
 
   req.on("error", (err) => {
-    sendJson(400, { error: String(err) });
+    sendJson(400, channel.startsWith("requests:") ? { v: 1, ok: false, code: "invalid_input", error: "Invalid request input", retryable: false } : { error: String(err) });
   });
 
   req.on("data", (c) => (body += c));
@@ -3065,6 +3349,17 @@ export async function handleRpcRequest(handlers, channel, req, res) {
       const result = await dispatch(handlers, channel, args);
       sendJson(200, { result: result ?? null });
     } catch (e) {
+      if (channel.startsWith("requests:")) {
+        if (e instanceof SyntaxError) {
+          sendJson(400, { v: 1, ok: false, code: "invalid_input", error: "Invalid request input", retryable: false });
+        } else if (e instanceof RequestError) {
+          sendJson(e.status, { v: 1, ok: false, code: e.code, error: e.message, retryable: e.status >= 500 });
+        } else {
+          responded = true;
+          respondSafe500(res, channel, "Couldn't load requests. Try again", e, { v: 1, ok: false, code: "tracking_unavailable", retryable: true });
+        }
+        return;
+      }
       // A handler may refuse with a specific HTTP status (WS02: read_only_job → 409).
       // The body's `error` is the human sentence, so an older client shows it as-is.
       if (typeof e?.rpcStatus === "number") {

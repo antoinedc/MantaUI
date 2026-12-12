@@ -31,6 +31,7 @@ function pausedAt(w, name) {
 test("replacement + send: the successor is created with the predecessor's settings and receives the handoff as its first turn", async () => {
   const w = createWorld();
   w.addSession("ses_p", { parentID: "ses_root", agent: "plan" });
+  w.jobs = [{ childSessionID: "ses_p", completionOwner: "manta" }]; // a delegate job's child: a child by parentage, but Manta repoints it
   w.addWindow("proj", 3, "work", "ses_p");
   const engine = w.build();
   const r = await readyRecord(w, { engine });
@@ -208,6 +209,23 @@ test("fence check-and-set is atomic with the admission reservation: an admission
 
 // ---- held admissions: order and target -----------------------------------------------
 
+test("held while fenced: a background prompt keeps its origin and sourceRef in the journal and when it is released", async () => {
+  const w = standardWorld();
+  const r = await readyRecord(w);
+  const p = pausedAt(w, "create");
+  const start = p.engine.start(r.id, START_SEND);
+  await p.reached;
+  await p.engine.admitPrompt({ sessionId: "ses_p", text: "scheduled tick", messageID: "msg_bg", origin: "schedule", sourceRef: "job_7" });
+  const journalled = JSON.parse(w.disk.json).held.ses_p[0].args;
+  assert.equal(journalled.origin, "schedule");
+  assert.equal(journalled.sourceRef, "job_7");
+  p.release();
+  const out = await start;
+  const post = w.posts.find((x) => x.target === out.successorId && x.id === "msg_bg");
+  assert.equal(post.args.origin, "schedule");
+  assert.equal(post.args.sourceRef, "job_7");
+});
+
 test("held while fenced → released IN ORDER to the successor after the accepted send (commit)", async () => {
   const w = standardWorld();
   const r = await readyRecord(w);
@@ -230,6 +248,28 @@ test("held while fenced → released IN ORDER to the successor after the accepte
   assert.equal(w.accepted("ses_p").length, 0, "nothing reached the predecessor");
   assert.deepEqual(p.engine._state.held, {}, "journal drained");
   assert.equal(p.engine._runtime.releasing.size, 0);
+});
+
+test("prompt origin rides every admit path: posted straight, journalled while held, and delivered after the hold", async () => {
+  const w = standardWorld();
+  const direct = await w.engine.admitPrompt({ sessionId: "ses_p", text: "typed", messageID: "msg_direct", origin: "user" });
+  assert.equal(direct.held, undefined);
+  assert.equal(w.posts.find((x) => x.id === "msg_direct").args.origin, "user", "the ordinary path forwards it to the prompt call");
+
+  const r = await readyRecord(w);
+  const p = pausedAt(w, "create");
+  const start = p.engine.start(r.id, START_SEND);
+  await p.reached;
+  await p.engine.admitPrompt({ sessionId: "ses_p", text: "held user", messageID: "msg_hu", origin: "user" });
+  await p.engine.admitPrompt({ sessionId: "ses_p", text: "held bg", messageID: "msg_hb" });
+  const journal = JSON.parse(w.disk.json).held.ses_p;
+  assert.equal(journal.find((x) => x.id === "msg_hu").args.origin, "user", "persisted with the held prompt");
+  assert.equal("origin" in journal.find((x) => x.id === "msg_hb").args, false, "a caller that sets none stays unset");
+  p.release();
+  const out = await start;
+  const sent = w.posts.filter((x) => x.target === out.successorId);
+  assert.equal(sent.find((x) => x.id === "msg_hu").args.origin, "user", "survives the hold and the redirect to the successor");
+  assert.equal(sent.find((x) => x.id === "msg_hb").args.origin, undefined);
 });
 
 test("held while fenced → released IN ORDER to the PREDECESSOR on rollback; the record fails with Retry", async () => {
@@ -608,14 +648,17 @@ test("create validates its input", async () => {
 
 test("operation registry: a compaction (or another handoff phase) blocks generation and start; user admissions are never blocked", async () => {
   const w = standardWorld();
-  assert.equal(w.engine.acquireOperation("ses_p", "compaction"), true);
-  assert.equal(w.engine.acquireOperation("ses_p", "handoff-generate"), false);
+  const compaction = w.engine.acquireOperation("ses_p", "compaction");
+  assert.match(compaction, /^op_/);
+  assert.equal(w.engine.acquireOperation("ses_p", "handoff-generate"), null);
   await assert.rejects(w.engine.create({ sessionId: "ses_p", trigger: "user" }), (e) => e.code === "busy");
   const r = await readyRecord(w);
   await assert.rejects(w.engine.start(r.id, START_SEND), (e) => e.code === "busy");
   assert.deepEqual(await w.engine.admitPrompt({ sessionId: "ses_p", text: "still fine" }), { deliveredTo: "ses_p" });
-  w.engine.releaseOperation("ses_p", "compaction");
-  assert.equal(w.engine.acquireOperation("ses_p", "handoff-generate"), true);
+  w.engine.releaseOperation("ses_p", "not-the-token");
+  assert.equal(w.engine.acquireOperation("ses_p", "handoff-generate"), null, "a foreign token frees nothing");
+  w.engine.releaseOperation("ses_p", compaction);
+  assert.match(w.engine.acquireOperation("ses_p", "handoff-generate"), /^op_/);
 });
 
 // ---- misc --------------------------------------------------------------------------------------
@@ -775,7 +818,7 @@ test("an automatic record carries the context size that tripped the budget", asy
 
 test("error codes are exactly the pinned set (+ no_window, unavailable, generation_failed, dismissed)", async () => {
   const { ERROR_STATUS } = await import("./engine.mjs");
-  assert.deepEqual(ERROR_STATUS, { invalid: 400, expired: 404, already_started: 409, busy: 409, dismissed: 409, not_ready: 422, no_window: 422, generation_failed: 502, unavailable: 503 });
+  assert.deepEqual(ERROR_STATUS, { invalid: 400, expired: 404, already_started: 409, busy: 409, dismissed: 409, subagent: 409, not_ready: 422, no_window: 422, generation_failed: 502, unavailable: 503 });
   const w = standardWorld();
   await assert.rejects(w.engine.create({}), (e) => e.code === "invalid");
 });
@@ -788,4 +831,35 @@ test("a failed generation leaves a human sentence as the reason", async () => {
   const r = w.engine.get(rec.id);
   assert.equal(r.state, "failed");
   assert.match(r.reason, /^The model couldn't write the handoff prompt\. Try again\.$/);
+});
+
+// ---- summariesFor (the knowledge capture's read of delivered handoff text) -------------------------
+
+test("summariesFor: committed records only, delivered text (the user's edit wins), predecessor and successor sides", async () => {
+  const w = standardWorld();
+  const r = await readyRecord(w);
+  assert.deepEqual(w.engine.summariesFor("ses_p"), { asPredecessor: [], asSuccessor: null }, "nothing is committed yet");
+  const out = await w.engine.start(r.id, { how: "clear", disposition: "send", text: "edited handoff text" });
+  const succ = out.successorId;
+  const pred = w.engine.summariesFor("ses_p");
+  assert.equal(pred.asSuccessor, null);
+  assert.equal(pred.asPredecessor.length, 1);
+  assert.deepEqual(
+    { ...pred.asPredecessor[0], createdAt: typeof pred.asPredecessor[0].createdAt },
+    { recordId: r.id, createdAt: "number", text: "edited handoff text", successorId: succ, disposition: "send", messageId: out.messageId },
+  );
+  const s = w.engine.summariesFor(succ);
+  assert.deepEqual(s.asPredecessor, []);
+  assert.deepEqual([s.asSuccessor.recordId, s.asSuccessor.fromSessionId, s.asSuccessor.text, s.asSuccessor.disposition, s.asSuccessor.messageId], [r.id, "ses_p", "edited handoff text", "send", out.messageId]);
+  assert.deepEqual(w.engine.summariesFor("ses_other"), { asPredecessor: [], asSuccessor: null });
+});
+
+test("summariesFor: without an edit the record's own text is the delivered text; a draft carries no message id", async () => {
+  const w = standardWorld();
+  const r = await readyRecord(w);
+  const out = await w.engine.start(r.id, { how: "new-session", disposition: "draft" });
+  const s = w.engine.summariesFor(out.successorId).asSuccessor;
+  assert.equal(s.text, w.engine.get(r.id).text);
+  assert.equal(s.disposition, "draft");
+  assert.equal(s.messageId, undefined);
 });

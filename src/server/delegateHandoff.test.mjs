@@ -58,6 +58,25 @@ test("repointJobSessions: parent jobs follow the successor; a replaced job sessi
   assert.equal(byId.j2.childSessionID, "ses_new");
 });
 
+test("repointJobSessions: an adopted record's parent follows the successor, is published once, idempotent; a retired displayParentID is ignored", async () => {
+  const s = store([
+    job({ id: "d1", parentSessionID: "ses_old", displayParentID: "ses_old" }),
+    job({ id: "d2", parentSessionID: "ses_else", displayParentID: "ses_old" }),
+  ]);
+  const published = [];
+  const deps = { load: s.load, save: s.save, publish: (e) => published.push(e.payload.id) };
+  assert.equal(await repointJobSessions({ fromSessionId: "ses_old", toSessionId: "ses_new", parent: false }, deps), 0, "parent: false leaves the record alone");
+  assert.equal(await repointJobSessions({ fromSessionId: "ses_old", toSessionId: "ses_new" }, deps), 1, "only d1's parentSessionID moves");
+  const byId = Object.fromEntries(s.get().map((j) => [j.id, j]));
+  assert.equal(byId.d1.parentSessionID, "ses_new");
+  assert.equal(byId.d2.parentSessionID, "ses_else");
+  assert.equal(byId.d1.displayParentID, "ses_old", "the retired field is neither read nor rewritten");
+  assert.deepEqual(published, ["d1"], "each changed record is published exactly once");
+  assert.equal(await repointJobSessions({ fromSessionId: "ses_old", toSessionId: "ses_new" }, deps), 0, "second run changes nothing");
+  const listed = await listJobs({}, { load: s.load, readProgress: async () => null });
+  assert.ok(listed.every((j) => !("displayParentID" in j)), "a stored displayParentID never reaches the wire");
+});
+
 test("listJobs: a set of session ids covers the whole replacement chain; the single-id form is unchanged", async () => {
   const s = store([job({ id: "j1", parentSessionID: "a" }), job({ id: "j2", parentSessionID: "b" }), job({ id: "j3", parentSessionID: "c" })]);
   const deps = { load: s.load, readProgress: async () => null };
@@ -143,7 +162,7 @@ test("the sweeper does not time out a job that has a send handoff pending — an
     await sweepDelegateJobs({
       load: s.load,
       save: s.save,
-      now: () => started + 31 * 60_000,
+      now: () => started + 4 * 60 * 60_000 + 60_000,
       publish: () => {},
       postSynthetic: async () => {},
       deferSettlement: (sid) => pending && sid === "ses_child",

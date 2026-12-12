@@ -181,7 +181,7 @@ it with the `schedule` tool (schedule a check, and in that scheduled turn call
 
 ```bash
 cp <repo>/docs/opencode-tools/notify.ts ~/.config/opencode/tools/notify.ts
-cat <repo>/docs/opencode-tools/AGENTS.md >> ~/.config/opencode/AGENTS.md   # already includes notify guidance
+cat <repo>/docs/opencode-tools/GUIDANCE.md >> ~/.config/opencode/AGENTS.md   # already includes notify guidance
 systemctl --user restart opencode-serve
 ```
 
@@ -199,7 +199,7 @@ Server-owned core (testable first, no device wiring):
 | Desktop sink injection (`setDesktopSink(fn)` → `bus.publish({kind:"desktopNotify"})`) | `src/server/push.mjs` + wired in `src/server/index.mjs` |
 | `POST /api/notify` endpoint | `src/server/index.mjs` |
 | `notify` opencode tool | `docs/opencode-tools/notify.ts` |
-| Tool guidance | `docs/opencode-tools/AGENTS.md` |
+| Tool guidance | `docs/opencode-tools/GUIDANCE.md` |
 | Tests (router matrix + deferred flush/cancel) | `src/server/push.test.mjs` |
 
 Desktop leg:

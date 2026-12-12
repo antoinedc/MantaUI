@@ -11,7 +11,7 @@
 # tarball natively (no QEMU, no cross-compile — node-pty's native binding
 # cannot be cross-compiled), then publishes BOTH tarballs + the combined
 # manifest in a single deploy. BET-275 adds darwin-arm64 (Apple Silicon) as
-# a third arch for the macOS box path; the darwin build runs on a macos-14
+# a third arch for the macOS box path; the darwin build runs on a macos-15
 # runner (native Mach-O binding for node-pty).
 #
 # WHAT IT DEPLOYS
@@ -23,7 +23,7 @@
 #
 # BUILD HOST CHOICE
 #   GitHub-hosted ubuntu-latest (x64) + ubuntu-24.04-arm (linux-arm64) +
-#   macos-14 (darwin-arm64) runners, one pack.mjs invocation per arch.
+#   macos-15 (darwin-arm64) runners, one pack.mjs invocation per arch.
 #   node-pty's prebuilt .node binding compiles natively for its runner's ABI
 #   — no QEMU, no cross-compile (BET-262 design constraint; the darwin Node
 #   is macOS-only and the node-pty binding MUST be a Mach-O arm64 binary).
@@ -158,7 +158,7 @@ jobs:
       matrix:
         arch: [x64, arm64, darwin-arm64]
     runs-on: >-
-      ${{ matrix.arch == 'darwin-arm64' && 'macos-14'
+      ${{ matrix.arch == 'darwin-arm64' && 'macos-15'
           || matrix.arch == 'arm64' && 'ubuntu-24.04-arm'
           || 'ubuntu-latest' }}
     timeout-minutes: 30
@@ -271,6 +271,16 @@ jobs:
           SCP="scp -i $SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 
           $SSH "$PROD_HOST" "mkdir -p $RELEASES_DIR"
+
+          # Disk guard: refuse to start an upload that won't fit (2026-11-19 the
+          # web box filled up mid-release). Tarballs are never pruned — a box
+          # rolling back an upgrade re-installs its previous release. The script
+          # is streamed over ssh; the box has no checkout.
+          need=0
+          for f in "dist/manta-${VERSION}-linux-x64.tar.gz" "dist/manta-${VERSION}-linux-arm64.tar.gz" "dist/manta-${VERSION}-darwin-arm64.tar.gz" "dist/manta-${VERSION}.txt"; do
+            need=$((need + $(wc -c < "$f")))
+          done
+          $SSH "$PROD_HOST" bash -s -- guard "$need" "$RELEASES_DIR" < scripts/release/prod-disk.sh
 
           for arch in linux-x64 linux-arm64 darwin-arm64; do
             tarball="dist/manta-${VERSION}-${arch}.tar.gz"

@@ -34,6 +34,9 @@ import { useModelsPicker } from "./modelsPicker";
 import { flashMessageRow } from "./messageFlash";
 import {
   allTodosTerminal,
+  OPTIMISTIC_COMMAND_PREFIX,
+  buildOptimisticUserMessage,
+  hideCardPendingRows,
   selectActiveTodos,
   turnInfoFromView,
   computeLiveTurn,
@@ -48,8 +51,8 @@ import {
   type ContextBreakdown,
   type PendingScrollWin,
   scrollElementToTail,
-  MANTA_BUILTIN_COMMANDS,
   MANTA_BUILTIN_NAMES,
+  offeredBuiltinCommands,
   progressAttentionKind,
   titleCase,
   providersFromExcludedKeys,
@@ -67,6 +70,7 @@ import {
   writeSavedDelegateModel,
   resolveActiveModel,
   resolveAgentMentions,
+  splitSendableAttachments,
   type Attachment,
   type ModelSelection,
   type SessionMode,
@@ -95,27 +99,50 @@ import { CardStack, type PinnedCardRender } from "./components/CardStack";
 import { useSessionResources } from "./hooks/useSessionResources";
 import { useComposerController } from "./hooks/useComposerController";
 import { useTranscriptState } from "./hooks/useTranscriptState";
+import { useCatchUp } from "./hooks/useCatchUp";
+import { CatchUpPill } from "./CatchUpPill";
 import { opencodeMessagesTracked } from "./runEpoch";
 import { useTranscriptSelection } from "./hooks/useTranscriptSelection";
 import { useSseBus } from "./hooks/useSseBus";
 import { VoicePlaybackProvider } from "./hooks/useVoicePlayback";
 import { Transcript } from "./Transcript";
+import { ExplorerOwnerProvider } from "./explorer/ownerContext";
+import type { ExplorerOwner } from "./explorer/types";
 import { QuoteToolbar } from "./QuoteToolbar";
 import { Composer } from "./Composer";
+import { RoutineRunContext, type RoutineRunBinding, type RoutineRunContextValue } from "./routineRunContext";
+import { RoutineReportCard, RoutineRunBar, routineHeaderChrome } from "./RoutineRunParts";
+import { hasReportView } from "./routinesData";
 import { SessionHeader } from "./SessionHeader";
+import { ConvertToRoutineModal, followupFromJob } from "./ConvertToRoutineModal";
 import { Modal } from "./Modal";
 import { ConnectGithubPanel } from "./ConnectGithub";
-import { buildVoiceNoteMap, concatUserMessageText } from "./chatUtils";
+import { buildVoiceNoteMap, concatUserMessageText, uncertainChatSendCopy } from "./chatUtils";
+import { FOCUS_COMPOSER_EVENT, type FocusComposerDetail } from "./composerFocus";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import { UPDATE_BOX_NOTE_TEXT } from "./components/UpdateBoxNote";
 import type { RowLocation } from "./toolActivity";
-import type { OpencodeInboxItem, VoiceNoteRecord } from "../shared/types";
+import type { OpencodeInboxItem, ScheduledJob, VoiceNoteRecord } from "../shared/types";
 import { planBusySend, shouldClearDraft } from "./inboxState";
+import { sendWithRetry, transientSendFailureCopy } from "./sendRetry";
+import { pickAgentDispatch } from "./agentDispatch";
+import { usePackageAgents } from "./packageAgents";
+import { useAgentConversation } from "./useAgentConversation";
+import { agentModelSelection } from "./teamView";
+import { isTaskQuestionId, openQuestionCounts, taskQuestionRequest } from "./agentDispatch";
+import { OpenQuestionsByJobContext } from "./BackgroundCards";
+import { PendingApprovalContext } from "./ChatTaskCards";
+import { useTaskQuestions } from "./hooks/useTaskQuestions";
 import { PendingMessagesCard, type PendingCardItem } from "./PendingMessagesCard";
+import { useProjectTopics } from "./topics/useProjectTopics";
+import { jobInFocus, pendingJobKeysFor } from "./topics/focus";
+import type { TopicSummary } from "../shared/topicsWire";
 import { useHandoffPanel } from "./hooks/useHandoffPanel";
+import { useAgentConversations } from "./agents/useAgentConversations";
 import {
   CarriedContextBlock,
   DeletedSessionNotice,
+  EarlierPartFold,
   HandoffTailCards,
   PreviousSessionBar,
 } from "./HandoffParts";
@@ -125,6 +152,8 @@ import {
   collectFinishedKeys,
   deriveBackgroundCards,
   isCardCandidate,
+  withPendingAgentCards,
+  type PendingAgentTask,
   parseSlashToken,
   sameBackgroundCards,
   splitSlashText,
@@ -139,10 +168,10 @@ import type { PendingVoiceNote } from "./VoiceNote";
 // MANTA_BUILTIN_NAMES), shared with useTypeahead so execution and completion
 // never diverge.
 
-function buildHelpText(): string {
+function buildHelpText(canStartNew: boolean): string {
   const lines = [
     "Slash commands (manta-local):",
-    ...MANTA_BUILTIN_COMMANDS.map((c) => `  /${c.name.padEnd(8)} — ${c.description}`),
+    ...offeredBuiltinCommands(canStartNew).map((c) => `  /${c.name.padEnd(8)} — ${c.description}`),
     "",
     "Shortcuts:",
     "  ⏎               send",
@@ -207,6 +236,9 @@ type Props = {
   // by the "Back to current" bar; no card, menu or send exists. Set only by the
   // parent panel's own previous-session view.
   readOnlyView?: { label: string; onBack: () => void };
+  // Mounted on a routine run's session (spec §6.5): header crumb + Keep in sidebar,
+  // the run bar, the instruction block and the report card. Replies stay with the run.
+  routineRun?: RoutineRunBinding;
 };
 
 /** How long an idle send's transient inbox item may stay out of the pending card. */
@@ -239,12 +271,30 @@ export function ChatPanel({
   unregisterModelControl,
   seedPrompt,
   readOnlyView,
+  routineRun,
 }: Props) {
   // chatAutoAllow / setChatAutoAllow / optInModels / optInModel are subscribed
   // INSIDE useComposerController now (they feed the composer's trust toggle +
   // model picker). ChatPanel keeps only what its OWN (non-composer) paths read.
   const autoRenameSessions = useStore((s) => s.autoRenameSessions);
   const pushAppToast = useStore((s) => s.pushAppToast);
+  // Path links in this transcript belong to this session's Explorer. Only a
+  // real chat window has one: a read-only previous-session view, a routine run
+  // or a pane whose window is gone gets no owner, so no path links render.
+  // An AGENT's conversation (profile v5): the ordinary chat with what doesn't apply taken away (branch chip, Explorer, fork, delete,
+  // plan mode, trust toggle, schedules / secrets / webhooks) and the model picker kept, starting on the agent's own model.
+  const agentChat = useAgentConversation(sessionId, tmuxSession, cwd);
+  const { agents: agentList } = usePackageAgents();
+  const agentModelId = agentChat ? agentList?.find((a) => a.slug === agentChat.slug)?.model : null;
+  // Only the lead (Manta) can start a new conversation of its own; a specialist's existing ones stay readable and nothing here starts another
+  // (the box refuses it too).
+  const canStartNew = !agentChat || agentList?.find((a) => a.slug === agentChat.slug)?.role === "lead";
+  const agentDefaultModel = useMemo(() => agentModelSelection(agentModelId), [agentModelId]);
+  const hasExplorer = tmuxSession != null && windowIndex != null && !readOnlyView && !routineRun && !agentChat && !!cwd;
+  const explorerOwner = useMemo<ExplorerOwner | null>(
+    () => (hasExplorer ? { sessionId, cwd } : null),
+    [hasExplorer, sessionId, cwd],
+  );
   const configDefaultModel = useStore((s) => s.defaultModel);
   // BET-1274 10d: the routing preset drives the Auto row's display label; the
   // value lives on the same store block Settings writes (modelRouting.preset).
@@ -292,7 +342,7 @@ export function ChatPanel({
   // state, refresh callbacks, poll effects, session resets, and the mobile
   // `manta-open-*` window-event bridges. Extracted to a self-contained hook
   // (BET-63) because none of it touches the SSE / pin-to-bottom / message core.
-  const resources = useSessionResources(sessionId, isActive);
+  const resources = useSessionResources(sessionId, isActive, { pollWebhooks: !!agentChat });
   const {
     openPanel,
     togglePanel,
@@ -371,8 +421,7 @@ export function ChatPanel({
 
   // BET-418 §D: is THIS session a background job's child? A job session is
   // read-only (no composer, no cards, no model picker/fork/compact/clear); the
-  // composer is replaced by ReadOnlyJobBar. The BOX decides (a CTO work worker
-  // is a normal, writable session) and writes the bar's copy — WS02 server-first,
+  // composer is replaced by ReadOnlyJobBar. The BOX decides and writes the bar's copy — WS02 server-first,
   // `delegate:job-for-session`. Re-read on mount and on every `delegate.updated`.
   // A transient failure keeps the last answer. An older box (no `chat-cards-1`)
   // has no bar to show: the session simply opens as an ordinary one.
@@ -426,7 +475,7 @@ export function ChatPanel({
     for (const t of childRefetchTimers.current.values()) clearTimeout(t);
     childRefetchTimers.current.clear();
   }, []);
-  // Forward-declared setSendError bridge (BET — CTO full composer). The composer
+  // Forward-declared setSendError bridge. The composer
   // controller (useComposerController) is constructed BEFORE useSseBus — it
   // produces `submitRef`/`input`/`providerID` that useSseBus needs — yet the
   // send-error setter is OWNED by useSseBus (it is tied 1:1 with the auth-
@@ -480,6 +529,9 @@ export function ChatPanel({
     wantQuestionScroll,
     applyStreamFlush,
     scheduleRefetch,
+    catchUpStatus,
+    catchUp,
+    resetCatchUp,
     spliceMessage,
     loadEarlierChildTranscript,
     toggleTaskExpand,
@@ -489,19 +541,23 @@ export function ChatPanel({
     loadingChildEarlier,
   } = useTranscriptState({ sessionId, isActive, motionStateRef });
 
-  // ===== Composer controller (BET — CTO full composer) =====
+  // ===== Composer controller =====
   // The ONE reusable composer container — input + prompt history, typeahead,
   // voice, attachments (upload lifecycle / drop / paste / screenshots), model
   // selection / override / routing / effort / Auto, plan mode, and the trust
-  // toggle. The SAME hook the CTO conversation renders, so the two surfaces can
-  // never drift. This owns the composer's INPUT half; ChatPanel keeps its own
+  // toggle. This owns the composer's INPUT half; ChatPanel keeps its own
   // send path (`submit`, below — entangled with routing / optimistic transcript /
   // compaction, none of which is composer state) and reads the controller's
   // returned state (attachments, agent mentions, the resolved model, plan). The
   // controller is constructed HERE, before useSseBus, because it produces the
   // `submitRef` / `input` / `providerID` useSseBus needs; its send-error setter
   // rides the forward-declared bridge above (assigned right after useSseBus).
+  // The hold-aware submit the voice flows (take → send, voice-note retry) go
+  // through; assigned from the catch-up controller below. `submitRef` stays RAW
+  // for the programmatic bridges (/clear, auto-submit, quotes), which are never held.
+  const voiceSubmitRef = useRef<() => void>(() => {});
   const composer = useComposerController({
+    voiceSubmitRef,
     sessionId,
     messages,
     // Session history is keyed by the owning tmux window (survives /clear).
@@ -529,7 +585,8 @@ export function ChatPanel({
     presetLabel: routingPreset
       ? `${titleCase(routingPreset)}${routingEco >= 1 ? " · eco" : ""}`
       : undefined,
-    configDefaultModel,
+    configDefaultModel: agentDefaultModel ?? configDefaultModel,
+    canStartNew,
   });
   // Destructure the pieces ChatPanel's own send path + wiring read. The
   // composer-input state now lives in the controller; these aliases keep the
@@ -667,7 +724,7 @@ export function ChatPanel({
   // ===== Boundary-routing refs (submit reads these; owned by ChatPanel) =====
   // The per-session model override, Auto flag, routed pill state, applyRouted,
   // routedModelRef and pendingAutoUserRef now live in useComposerController
-  // (above) — they are composer state shared with the CTO surface. The refs
+  // (above) — they are composer state. The refs
   // BELOW are ChatPanel's OWN routing bookkeeping (boundary detection facts fed
   // into routingBoundary.mjs); they are NOT composer state and stay here.
   //
@@ -807,7 +864,6 @@ export function ChatPanel({
   // session) shows history only: no cards, no composer, no session menu.
   const viewOnly = !!jobOwnership || !!readOnlyView;
 
-
   // ===== Pending messages (V2 inbox) =====
   // Two client-side adjustments to the box's list, both about messages THIS
   // panel sent:
@@ -821,6 +877,15 @@ export function ChatPanel({
   //     card (no "pending" flash on an ordinary send).
   const [localPending, setLocalPending] = useState<Array<PendingCardItem & { settledAt?: number }>>([]);
   const [idleHiddenIds, setIdleHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
+  // The timers that drop a settled "sending…" row; cleared with the panel so none fires into an unmounted tree.
+  const lingerTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  useEffect(() => {
+    const timers = lingerTimersRef.current;
+    return () => {
+      for (const id of timers) clearTimeout(id);
+      timers.clear();
+    };
+  }, []);
   const idleSendWindowRef = useRef<{ known: Set<string>; until: number } | null>(null);
   const inboxItemsRef = useRef<OpencodeInboxItem[]>([]);
   const localPendingRef = useRef(localPending);
@@ -868,6 +933,40 @@ export function ChatPanel({
       ...localPending.filter((l) => !realIds.has(l.id)).map(({ settledAt: _s, ...l }) => l),
     ];
   }, [inboxItems, idleHiddenIds, localPending]);
+  // A message shows in the transcript OR in the card, never both: the
+  // transcript drops the user rows the card is displaying (an optimistic row
+  // carries its message's final id; a canonical row of a still-pending message
+  // is listed by the box too). While an idle send's item is hidden from the
+  // card the transcript keeps showing it.
+  const shownMessages = useMemo(
+    () => hideCardPendingRows(messages, new Set(cardItems.map((i) => i.id))),
+    [messages, cardItems],
+  );
+  // Topics in the project chat (consolidated work, phase 3). Inert — nothing drawn, nothing sent — on a box without topics and in any chat
+  // that is not a project chat. "Earlier, in …" opens that older conversation in the same read-only view as an earlier handoff part.
+  const [topicSourceView, setTopicSourceView] = useState<{ id: string; label: string } | null>(null);
+  useEffect(() => setTopicSourceView(null), [sessionId]);
+  const openTopicSource = useCallback(async (source: NonNullable<TopicSummary["source"]>): Promise<string | null> => {
+    try {
+      await window.api.opencodeMessages(source.sessionId, { limit: 1 });
+      setTopicSourceView({ id: source.sessionId, label: source.title });
+      return null;
+    } catch {
+      return "Couldn't open the earlier conversation — it may have been deleted.";
+    }
+  }, []);
+  const topics = useProjectTopics({
+    sessionId,
+    isActive,
+    messages: shownMessages ?? messages,
+    enabled: !routineRun && !agentChat && !jobOwnership,
+    scrollerElRef,
+    followingRef,
+    scrollToMessage,
+    scrollToTail,
+    openSource: openTopicSource,
+  });
+  const { replyTopicIdRef, noteSent: noteTopicSent, focusJobKeys, selectedTopicId } = topics;
   // One action in flight per row: cancel (×, ↑ edit last) and the delivery
   // change (Send now / Wait) share the busy set, so a row's controls are all
   // disabled while any of them is awaiting the box.
@@ -1413,6 +1512,23 @@ export function ChatPanel({
     return () => window.removeEventListener("manta-forge-comment", onForgeComment);
   }, [sessionId, setInput]);
 
+  // Sidebar → composer: ⌘T on a workspace that has one conversation opens it and asks for the cursor in its message box (live feedback, phase 3).
+  // The activation focus below does not fire for a panel that is already the active one; this does.
+  useEffect(() => {
+    let raf = 0;
+    const onFocusComposer = (e: Event) => {
+      if ((e as CustomEvent<FocusComposerDetail>).detail?.sessionId !== sessionId) return;
+      cancelAnimationFrame(raf);
+      // after the active-panel flip has committed (focusing a hidden element is a no-op)
+      raf = requestAnimationFrame(() => inputRef.current?.focus());
+    };
+    window.addEventListener(FOCUS_COMPOSER_EVENT, onFocusComposer);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener(FOCUS_COMPOSER_EVENT, onFocusComposer);
+    };
+  }, [sessionId]);
+
   // (manta-open-schedules / -secrets / -webhooks mobile bridges moved to
   // useSessionResources.)
 
@@ -1500,21 +1616,40 @@ export function ChatPanel({
     requestAnimationFrame(() => requestAnimationFrame(() => scrollElementToTail(el)));
   }, [isActive, setFollowing]);
 
-  // Catch-up refetch on reactivation. While inactive, scheduleRefetch and the
-  // delta buffer are suppressed (see the gating refs near refetchTimer) so we
-  // don't re-render a transcript the user can't see. On reactivation, pull the
-  // canonical transcript (if any refetch/delta was dropped while hidden) plus
-  // the pending questions/permissions — their .asked events can be missed while
+  // Catch-up on reactivation. While inactive, scheduleRefetch and the delta
+  // buffer are suppressed (see the gating refs near refetchTimer) so we don't
+  // re-render a transcript the user can't see. On reactivation, pull the
+  // canonical transcript NOW (if any refetch/delta was dropped while hidden)
+  // through the catch-up path: the pill says so while it runs and a message the
+  // user sends meanwhile is held until it lands (spec 2026-10-30-session-catch-up).
+  // `catchUpSendRef` / `catchUpHasDraftRef` are filled below, once `submit` exists.
+  const catchUpSendRef = useRef<
+    ((textOverride?: string, attachmentsOverride?: Attachment[], delivery?: "steer" | "queue") => void) | null
+  >(null);
+  const catchUpHasDraftRef = useRef(false);
+  const catchUpCtl = useCatchUp({
+    sessionId,
+    isActive,
+    status: catchUpStatus,
+    catchUp,
+    resetCatchUp,
+    sendRef: catchUpSendRef,
+    hasDraftRef: catchUpHasDraftRef,
+    setSendError,
+  });
+  voiceSubmitRef.current = catchUpCtl.submit;
+  const runCatchUp = catchUpCtl.run;
+  useEffect(() => {
+    if (!isActive) return;
+    if (refetchOwedWhileInactive.current) void runCatchUp();
+  }, [isActive, sessionId, runCatchUp]);
+  // The pending questions/permissions: their .asked events can be missed while
   // the panel is hidden and there is no delta/owed mechanism to replay them.
   useEffect(() => {
     if (!isActive) return;
-    if (refetchOwedWhileInactive.current) {
-      refetchOwedWhileInactive.current = false;
-      scheduleRefetch();
-    }
     refreshQuestions();
     refreshPermissions();
-  }, [isActive, scheduleRefetch, refreshQuestions, refreshPermissions]);
+  }, [isActive, refreshQuestions, refreshPermissions]);
 
   // Why a set of attachments can't go to the active model, or null when they can.
   // Refuse only what the model positively declares it cannot take. A file
@@ -1552,6 +1687,14 @@ export function ChatPanel({
   // order the user sent them), but none waits for the previous one's round
   // trip before showing: each appears in the pending card at once.
   const busyChainRef = useRef<Promise<void>>(Promise.resolve());
+  // The box's agent packages, read at submit time (via the ref, so submit does not
+  // re-rotate when the list refreshes), and one "@agent" dispatch in flight at a time.
+  const { agents: packageAgents } = usePackageAgents();
+  const packageAgentsRef = useRef(packageAgents);
+  packageAgentsRef.current = packageAgents;
+  // "@agent" requests sent from this panel whose job the store doesn't list yet (shown as "starting" cards).
+  const [pendingAgentTasks, setPendingAgentTasks] = useState<PendingAgentTask[]>([]);
+  const pendingAgentSeqRef = useRef(0);
   const sendWhileBusy = useCallback(async (args: {
     text: string;
     /** The composer text being submitted; null when the text came from an override (voice, /clear bridge), so there is no composer draft to clear. */
@@ -1568,10 +1711,7 @@ export function ChatPanel({
     }
     // Only media chips become multimodal FileParts; path-ref chips were
     // already folded into `text`.
-    const sentAttachments = submitAttachments.filter((a) => a.status === "ready" && a.remotePath);
-    const readyAttachments = sentAttachments
-      .filter((a) => !a.asPathRef)
-      .map((a) => ({ remotePath: a.remotePath!, mime: a.mime, filename: a.filename }));
+    const { sent: sentAttachments, media: readyAttachments } = splitSendableAttachments(submitAttachments);
     const unsupported = unsupportedAttachmentsMessage(readyAttachments);
     if (unsupported) {
       setSendError(unsupported);
@@ -1586,6 +1726,9 @@ export function ChatPanel({
     // local id; a prompt carries the id it will have, so the box's own row
     // replaces it exactly.
     const rowId = plan.kind === "command" ? `local-${mintMessageId()}` : mintMessageId();
+    // the selected topic chip (consolidated work, phase 3): the message belongs to it from the moment it is sent
+    const busyTopicId = plan.kind === "command" ? null : replyTopicIdRef.current;
+    if (busyTopicId) noteTopicSent(rowId, busyTopicId);
     setLocalPending((prev) => [
       ...prev,
       { id: rowId, text, delivery, createdAt: Date.now(), attachmentCount: readyAttachments.length, sending: true },
@@ -1604,11 +1747,13 @@ export function ChatPanel({
     setHistoryEpoch((e) => e + 1);
 
     const send = async () => {
+      let posting = false;
       try {
         // A pending question blocks the turn: dismiss it first (awaited). On a
         // failure nothing is sent.
         const dismissed = await rejectPendingQuestions();
         if (!dismissed.ok) throw new Error(dismissed.error ?? "Couldn't dismiss the pending question");
+        posting = true;
         if (plan.kind === "command") {
           await window.api.opencodeRunCommand({
             sessionId,
@@ -1618,37 +1763,47 @@ export function ChatPanel({
             delivery,
           });
         } else {
-          await window.api.opencodePrompt(
+          // Same `messageID` on every attempt: a retry after a request that did
+          // reach the box never makes a second message (see sendRetry.ts).
+          await sendWithRetry(() => window.api.opencodePrompt(
             sessionId,
             text,
             undefined,
             readyAttachments,
             resolvedMentions.length > 0 ? resolvedMentions : undefined,
             undefined,
-            { delivery, messageID: rowId },
-          );
+            { delivery, messageID: rowId, ...(busyTopicId ? { topicId: busyTopicId } : {}) },
+          ));
         }
         // Accepted. The row stays (now settled) until the box's list shows the
         // message, or briefly if it was delivered before ever being listed.
         setLocalPending((prev) => prev.map((l) => (l.id === rowId ? { ...l, settledAt: Date.now() } : l)));
-        setTimeout(() => setLocalPending((prev) => prev.filter((l) => l.id !== rowId)), SENT_ROW_LINGER_MS);
+        const lingerTimers = lingerTimersRef.current;
+        const lingerId = setTimeout(() => {
+          lingerTimers.delete(lingerId);
+          setLocalPending((prev) => prev.filter((l) => l.id !== rowId));
+        }, SENT_ROW_LINGER_MS);
+        lingerTimers.add(lingerId);
         refreshInbox();
       } catch (e) {
         // Not sent: the row goes, and the message comes back into the composer
         // (if the user hasn't started a new one) with its attachments.
         setLocalPending((prev) => prev.filter((l) => l.id !== rowId));
         if (sentAttachments.length > 0) setAttachments((prev) => [...sentAttachments, ...prev]);
-        if (clearedDraft && draft !== null && (inputRef.current?.value ?? "") === "") {
+        const restored = clearedDraft && draft !== null && (inputRef.current?.value ?? "") === "";
+        if (restored) {
           setInput(draft);
           setAgentMentions(sentMentions);
         }
-        setSendError(`Couldn't send the message: ${String((e as Error)?.message ?? e)}`);
+        setSendError(
+          (posting ? uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored) : null) ?? `Couldn't send the message: ${String((e as Error)?.message ?? e)}`,
+        );
       }
     };
     const run = busyChainRef.current.then(send);
     busyChainRef.current = run;
     await run;
-  }, [sessionId, tmuxSession, windowIndex, agentMentions, unsupportedAttachmentsMessage, rejectPendingQuestions, refreshInbox, setAttachments, setInput, setAgentMentions, setSendError, inputRef]);
+  }, [sessionId, tmuxSession, windowIndex, agentMentions, unsupportedAttachmentsMessage, rejectPendingQuestions, refreshInbox, setAttachments, setInput, setAgentMentions, setSendError, inputRef, replyTopicIdRef, noteTopicSent]);
 
   // A background run (v2-next B-behaviour 3). Its own path, like sendWhileBusy:
   // it never steers or touches the running turn (so NEVER a `delivery`), adds
@@ -1665,10 +1820,7 @@ export function ChatPanel({
     const { text, draft, submitAttachments, agent } = args;
     const slashText = splitSlashText(text);
     if (!slashText) return;
-    const sentAttachments = submitAttachments.filter((a) => a.status === "ready" && a.remotePath);
-    const readyAttachments = sentAttachments
-      .filter((a) => !a.asPathRef)
-      .map((a) => ({ remotePath: a.remotePath!, mime: a.mime, filename: a.filename }));
+    const { sent: sentAttachments, media: readyAttachments } = splitSendableAttachments(submitAttachments);
     const unsupported = unsupportedAttachmentsMessage(readyAttachments);
     if (unsupported) {
       setSendError(unsupported);
@@ -1727,6 +1879,48 @@ export function ChatPanel({
     const typed = (textOverride ?? input).trim();
     const text = pathRefText ? (typed ? `${typed} ${pathRefText}` : pathRefText) : typed;
     if (!text) return;
+    // "@agent …" (Agents Phase 1): the request becomes a task for that agent,
+    // NOT a prompt to this chat's model. Decided before the busy branch and
+    // before any optimistic row, so none of those paths ever sees it. Slash
+    // commands keep their own paths.
+    if (!splitSlashText(text)) {
+      const pick = pickAgentDispatch(text, agentMentions, packageAgentsRef.current);
+      if (pick && "error" in pick) {
+        setSendError(pick.error);
+        return;
+      }
+      if (pick) {
+        // Instant feedback: the card shows and the composer clears now; the box
+        // takes a few seconds to set the task up. A refusal puts the text back.
+        const agentName = packageAgentsRef.current?.find((a) => a.slug === pick.slug)?.name || pick.slug;
+        const key = `pending-agent-${++pendingAgentSeqRef.current}`;
+        const mentionsAtSend = agentMentions;
+        const clearDraft = textOverride === undefined;
+        setSendError(null);
+        setPendingAgentTasks((list) => [...list, { key, agentName, request: text, createdAt: Date.now(), topicId: replyTopicIdRef.current }]);
+        if (clearDraft) {
+          setInput("");
+          setAgentMentions([]);
+        }
+        appendPromptHistory(tmuxSession, windowIndex, text);
+        setHistoryEpoch((e) => e + 1);
+        try {
+          const { jobId } = await window.api.agentsDispatch({ sessionId, directory: cwd ?? "", slug: pick.slug, text });
+          setPendingAgentTasks((list) => list.map((p) => (p.key === key ? { ...p, jobId } : p)));
+          // Backstop: never leave a "starting" card if the job never reaches the store.
+          setTimeout(() => setPendingAgentTasks((list) => list.filter((p) => p.key !== key)), 15_000);
+        } catch (e) {
+          setPendingAgentTasks((list) => list.filter((p) => p.key !== key));
+          // Not started: the text goes back if the composer is still empty, the reason is shown.
+          if (clearDraft) {
+            setInput((cur) => (cur === "" ? text : cur));
+            setAgentMentions((cur) => (cur.length === 0 ? mentionsAtSend : cur));
+          }
+          setSendError(`Couldn't start the task: ${String((e as Error)?.message ?? e)}`);
+        }
+        return;
+      }
+    }
     // Resolve the agent at SUBMIT time (not queue time) — a mode flipped
     // mid-turn must apply to the turn that actually runs (BET-949). Only send
     // it when plan is genuinely available AND on.
@@ -1769,35 +1963,37 @@ export function ChatPanel({
     // Optimistic transcript append — show the user's message NOW. The next
     // message-refetch (triggered by SSE) will overwrite `messages` entirely
     // with the canonical state.
-    const optimisticUserId = `optimistic-user-${Date.now()}`;
-    setMessages((prev) => [
-      ...(prev ?? []),
-      {
-        info: {
-          id: optimisticUserId,
-          sessionID: sessionId,
-          role: "user",
-          time: { created: Date.now() },
-        },
-        parts: [
-          {
-            id: `${optimisticUserId}-text`,
-            messageID: optimisticUserId,
-            type: "text",
-            text,
-          },
-        ],
-      },
-    ]);
+    //
+    // A prompt's row carries the id the message is sent with, so the box's
+    // canonical message replaces it exactly and the card/transcript can tell
+    // they are the same message. A slash command's id is minted by the box, so
+    // its placeholder keeps the prefix id and goes with the first user message.
+    // Only media chips become multimodal FileParts; path-ref chips were already
+    // folded into `text` above.
+    const { media: readyAttachments } = splitSendableAttachments(submitAttachments);
+    const slashMatch = text.match(/^\/(\S+)(?:\s+([\s\S]*))?$/);
+    const cmdName = slashMatch ? slashMatch[1] : null;
+    const knownCommand =
+      cmdName && commandsRef.current ? commandsRef.current.find((c) => c.name === cmdName) : null;
+    const optimisticUserId =
+      knownCommand && slashMatch ? `${OPTIMISTIC_COMMAND_PREFIX}${Date.now()}` : mintMessageId();
+    // the selected topic chip (consolidated work, phase 3): the message belongs to it from the moment it is sent
+    const idleTopicId = knownCommand && slashMatch ? null : replyTopicIdRef.current;
+    if (idleTopicId) noteTopicSent(optimisticUserId, idleTopicId);
+    const optimisticRow = buildOptimisticUserMessage({
+      id: optimisticUserId,
+      sessionId,
+      text,
+      attachments: readyAttachments,
+      now: Date.now(),
+    });
+    setMessages((prev) => [...(prev ?? []), optimisticRow]);
     // Force-pin to the tail. The scroll is deferred to the force-tail effect
     // because the optimistic row above has not been committed yet — scrolling
     // here would land on the previous last message.
     forceTailRef.current = true;
 
     // Slash-command path: manta-local builtins → opencode commands → normal prompt.
-    const slashMatch = text.match(/^\/(\S+)(?:\s+([\s\S]*))?$/);
-    const cmdName = slashMatch ? slashMatch[1] : null;
-
     if (cmdName && MANTA_BUILTIN_NAMES.has(cmdName)) {
       setRunning(false);
       // manta builtins are renderer-only — no prompt actually sent, so strip
@@ -1813,7 +2009,7 @@ export function ChatPanel({
         } else if (cmdName === "compact") {
           await compactSessionRef.current();
         } else if (cmdName === "help") {
-          setSystemNotice(buildHelpText());
+          setSystemNotice(buildHelpText(canStartNew));
         } else if (cmdName === "handoff") {
           // Always lands a ready card, whatever the mode (spec §4.1); the hook
           // reports a failure through the send-error card.
@@ -1824,19 +2020,6 @@ export function ChatPanel({
       }
       return;
     }
-
-    const knownCommand =
-      cmdName && commandsRef.current ? commandsRef.current.find((c) => c.name === cmdName) : null;
-
-    // Only media chips become multimodal FileParts; path-ref chips were
-    // already folded into `text` above.
-    const readyAttachments = submitAttachments
-      .filter((a) => a.status === "ready" && a.remotePath && !a.asPathRef)
-      .map((a) => ({
-        remotePath: a.remotePath!,
-        mime: a.mime,
-        filename: a.filename,
-      }));
 
     // Refuse only what the model positively declares it cannot take. A file
     // that maps to no media mode ("other") is refused on its own — that is a
@@ -1993,22 +2176,33 @@ export function ChatPanel({
         });
       } else {
         // Resolve agent mentions to {value, start, end} offsets against the
-        // text actually being submitted — shared with the CTO conversation so
-        // the two surfaces cannot drift on the wire shape.
+        // text actually being submitted.
         const resolvedMentions = resolveAgentMentions(text, agentMentions);
-        await window.api.opencodePrompt(
+        // Same `messageID` on every attempt: a retry after a request that did
+        // reach the box never makes a second message (see sendRetry.ts).
+        await sendWithRetry(() => window.api.opencodePrompt(
           sessionId,
           text,
           sendModel ?? undefined,
           readyAttachments,
           resolvedMentions.length > 0 ? resolvedMentions : undefined,
           planAgent,
-        );
+          { messageID: optimisticUserId, ...(idleTopicId ? { topicId: idleTopicId } : {}) },
+        ));
       }
       setAttachments([]);
       setAgentMentions([]);
     } catch (e) {
-      setSendError(String((e as Error)?.message ?? e));
+      // The composer was cleared above: put the message back unless the user has
+      // already started a new one. Attachments were never cleared (only a
+      // success clears them), so they are still on the composer.
+      // (A fast failure can land before the clear has rendered, so the box still
+      // showing the sent text counts as "nothing newer typed".)
+      const sentText = textOverride ?? input;
+      const shown = inputRef.current?.value ?? "";
+      const restored = shown === "" || shown === sentText;
+      if (restored) setInput(sentText);
+      setSendError(uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored) ?? String((e as Error)?.message ?? e));
       setRunning(false);
       // Strip the optimistic user entry so the transcript doesn't show a
       // message that never reached the server.
@@ -2023,19 +2217,22 @@ export function ChatPanel({
     // (clear/fork/compact) are read via their ref mirror below (declared after
     // submit in this file — the established commandsRef pattern) so submit
     // always sees their current value without them re-rotating this callback.
-  }, [input, running, sessionId, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, unsupportedAttachmentsMessage]);
+  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, unsupportedAttachmentsMessage, canStartNew, replyTopicIdRef, noteTopicSent]);
 
   // Always-current ref to submit — lets the queued-message effect call the
   // latest version without adding submit to the effect's dependency array
   // (which would re-arm the effect on every keystroke).
   submitRef.current = submit;
 
-  // ⌥Enter / Alt+Enter: "After this turn". While the agent runs it is the same
-  // busy send with delivery:"queue"; idle it is an ordinary send (submit
-  // ignores `delivery` outside the busy branch), identical to Enter.
-  const submitAfterTurn = useCallback(() => {
-    void submit(undefined, undefined, { delivery: "queue" });
-  }, [submit]);
+  // The raw send behind the composer's hold-aware wrappers (useCatchUp), and the
+  // draft check its release uses. ⌥Enter / Alt+Enter is "After this turn": while
+  // the agent runs it is the same busy send with delivery:"queue"; idle it is an
+  // ordinary send (submit ignores `delivery` outside the busy branch).
+  catchUpSendRef.current = (textOverride, attachmentsOverride, delivery) => {
+    void submit(textOverride, attachmentsOverride, delivery ? { delivery } : undefined);
+  };
+  catchUpHasDraftRef.current =
+    !!input.trim() || attachments.some((a) => a.status === "ready" && !!a.remotePath && a.asPathRef);
 
   // Post-commit half of submit()'s force-pin. Runs once per submit (the ref
   // gate), after React has committed the optimistic user row and after the
@@ -2138,8 +2335,7 @@ export function ChatPanel({
 
   // Permissions/questions replies — the ONE shared implementation
   // (makePermissionReplyHandler / makeQuestionReplyHandler in chatShared),
-  // bound here to this surface's bus accessors so the two chat surfaces
-  // (this and CtoChat) cannot drift apart. The factory is re-invoked per
+  // bound here to this surface's bus accessors. The factory is re-invoked per
   // render (cheap) and useCallback keeps the last identity until a dep moves.
   const replyPermission = useCallback(
     makePermissionReplyHandler({
@@ -2178,10 +2374,44 @@ export function ChatPanel({
     [refreshQuestions],
   );
 
+  // Questions from the agent tasks this chat started (agent screens spec §4.4). The task keeps working while one waits:
+  // the card is the unchanged QuestionCard, merged with the session's own questions, and its buttons are routed by the
+  // id prefix to the agents channels. Both calls are awaited; a refusal goes on the same send-error line as every other
+  // chat failure, and the card stays until the box's hint refetch no longer lists it.
+  const { questions: taskQuestions, refresh: refreshTaskQuestions } = useTaskQuestions(sessionId);
+  const taskQuestionRequests = useMemo(() => taskQuestions.map(taskQuestionRequest), [taskQuestions]);
+  const openQuestionsByJob = useMemo(() => openQuestionCounts(taskQuestions), [taskQuestions]);
+
+  const answerAnyQuestion = useCallback(
+    async (q: QuestionRequest, answers: string[][]) => {
+      if (!isTaskQuestionId(q.id)) return replyQuestion(q, answers);
+      try {
+        await window.api.agentsQuestionAnswer({ id: q.id, answers });
+      } catch (e) {
+        setSendError(String((e as Error)?.message ?? e));
+      }
+      void refreshTaskQuestions();
+    },
+    [replyQuestion, setSendError, refreshTaskQuestions],
+  );
+
+  const dismissAnyQuestion = useCallback(
+    async (q: QuestionRequest) => {
+      if (!isTaskQuestionId(q.id)) return rejectQuestion(q);
+      try {
+        await window.api.agentsQuestionDismiss({ id: q.id });
+      } catch (e) {
+        setSendError(String((e as Error)?.message ?? e));
+      }
+      void refreshTaskQuestions();
+    },
+    [rejectQuestion, setSendError, refreshTaskQuestions],
+  );
+
   // The active model, model-picker callbacks (selectModel / onSelectAuto /
   // onSelectEffort / undoRouted), the typeahead, the "model not in list" reset,
   // and ensureModels ALL live in useComposerController now — they are composer
-  // state shared with the CTO surface. `activeModel` is read from the controller
+  // state. `activeModel` is read from the controller
   // (destructured above) for ChatPanel's send-time capability + context checks.
 
   // App-control (BET-840/841): expose this panel's `selectModel` to App so the
@@ -2202,6 +2432,10 @@ export function ChatPanel({
   const forkSession = useCallback(
     async (seedText?: string) => {
       if (!tmuxSession) return;
+      if (agentChat) {
+        setSendError(canStartNew ? `A conversation with ${agentChat.name} can't be forked. Use New conversation to start another.` : `A conversation with ${agentChat.name} can't be forked.`);
+        return;
+      }
       setSendError(null);
       try {
         const baseName = windowIndex != null ? `fork-${windowIndex}` : "fork";
@@ -2230,7 +2464,7 @@ export function ChatPanel({
         setSendError(String((e as Error)?.message ?? e));
       }
     },
-    [sessionId, tmuxSession, windowIndex, cwd, refresh, activateWindow],
+    [agentChat, canStartNew, sessionId, tmuxSession, windowIndex, cwd, refresh, activateWindow],
   );
 
   const compactSession = useCallback(async () => {
@@ -2249,6 +2483,25 @@ export function ChatPanel({
   // opencodeClearSession swaps in a new session id; the model override is
   // carried forward so the user doesn't re-pick after every clear.
   const clearSession = useCallback(async () => {
+    if (agentChat && !canStartNew) {
+      // A specialist's conversation: nothing starts another (the box refuses it too). A typed /clear says so instead of doing nothing.
+      setSendError(`${agentChat.name} has no new conversations: ask Manta in a project chat`);
+      return;
+    }
+    if (agentChat) {
+      // The lead's conversation: "New conversation" — a new session for the AGENT (its own key, its home) through its own channel; the
+      // generic clear makes a session with no agent. This window carries the new one; the old stays listed and nothing is refused.
+      // What the agent learned and each project's notes are untouched.
+      setSendError(null);
+      try {
+        const cleared = await window.api.agentsClearChat({ slug: agentChat.slug, fromSessionId: sessionId });
+        setSessionChoice(cleared.sessionId, sessionChoice);
+        await refresh();
+      } catch (e) {
+        setSendError(String((e as Error)?.message ?? e));
+      }
+      return;
+    }
     if (!tmuxSession || windowIndex == null) {
       setSendError("Can't clear — no owning tmux window.");
       return;
@@ -2276,7 +2529,7 @@ export function ChatPanel({
     } catch (e) {
       setSendError(String((e as Error)?.message ?? e));
     }
-  }, [tmuxSession, windowIndex, cwd, planOn, refresh, sessionChoice]);
+  }, [agentChat, canStartNew, sessionId, tmuxSession, windowIndex, cwd, planOn, refresh, sessionChoice]);
 
   // Current-value ref mirrors for `submit` — declared AFTER submit in this file
   // (the established commandsRef pattern), so submit reads these instead of
@@ -2329,7 +2582,41 @@ export function ChatPanel({
     },
     [sessionId, tmuxSession, windowIndex, refresh, closeCapability, pushAppToast],
   );
-  const deleteSession = useCallback(() => runDelete(), [runDelete]);
+  // An agent's conversation is deleted WHOLE: its live part and every earlier part of its handoff chain, through the agent's own
+  // channel (their windows are closed, this one included). Ordinary sessions keep the flow above. What couldn't be deleted is said
+  // in a toast (this panel's window may be gone) and stays listed.
+  const agentConversations = useAgentConversations({ enabled: !!agentChat });
+  // The number of earlier parts, or null while it isn't known (list not read yet, the read failed, or this conversation isn't in it):
+  // the confirmation keeps Delete disabled until it is — it never assumes "none".
+  const thisConversation = agentConversations.data?.find((c) => c.id === sessionId);
+  const earlierParts: number | null = thisConversation ? thisConversation.earlierIds.length : null;
+  const partsProblem = agentConversations.data
+    ? thisConversation
+      ? null
+      : "this conversation isn't in the list yet"
+    : agentConversations.unsupported
+      ? "update the box"
+      : agentConversations.error;
+  const deleteAgentConversation = useCallback(async () => {
+    if (!agentChat) return;
+    if (earlierParts == null) {
+      setSendError("Couldn't check this conversation's earlier parts, so nothing was deleted. Try again.");
+      return;
+    }
+    setSendError(null);
+    try {
+      const res = await window.api.agentsDeleteConversation({ slug: agentChat.slug, sessionId, earlierParts });
+      if (res.failed.length > 0) {
+        const left = res.failed.map((f) => `${f.live ? "this conversation" : `an earlier part${f.title ? ` (“${f.title}”)` : ""}`}: ${f.error}`).join("; ");
+        pushAppToast({ tone: "error", message: `Couldn't delete all of ${agentChat.name}'s conversation. Still there and listed — ${left}. Try again from its list.` });
+      }
+      await refresh();
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      setSendError(isUnknownChannelError(msg) ? UPDATE_BOX_NOTE_TEXT : msg);
+    }
+  }, [agentChat, sessionId, earlierParts, refresh, pushAppToast]);
+  const deleteSession = useCallback(() => (agentChat ? deleteAgentConversation() : runDelete()), [agentChat, deleteAgentConversation, runDelete]);
 
   // Session deletion lives in the session header menu and the sidebar (both through `sessions:close`).
 
@@ -2423,6 +2710,7 @@ export function ChatPanel({
           const raw = await window.api.opencodeGenerateTitle({
             directory: cwd ?? "",
             instruction: buildTitleInstruction(buildTitlePromptInput(messages)),
+            sessionId,
           });
           if (await renameWindow(raw)) lastAutoRenamedTurnRef.current = turns;
         } catch {
@@ -2446,6 +2734,7 @@ export function ChatPanel({
         const raw = await window.api.opencodeGenerateTitle({
           directory: cwd ?? "",
           instruction: buildTitleInstruction(input),
+          sessionId,
         });
         await renameWindow(raw);
       } catch {
@@ -2869,7 +3158,7 @@ export function ChatPanel({
           const text = res.transcript.trim();
           if (!text) return;
           setInput((prev) => (prev ? `${prev}\n${text}` : text));
-          setTimeout(() => submitRef.current?.(), 0);
+          setTimeout(() => voiceSubmitRef.current?.(), 0);
           return;
         }
         setPendingVoiceNote({ ...prev, noteId, error: res.ok ? "Transcription failed" : res.error });
@@ -2983,14 +3272,14 @@ export function ChatPanel({
     () => readSavedDelegateModel(delegateProjectKey),
     [delegateProjectKey],
   );
-  // Hard cap of five concurrent background jobs, box-wide (MAX_RUNNING_JOBS in
+  // Hard cap of ten concurrent background jobs, box-wide (MAX_RUNNING_JOBS in
   // src/server/delegate.mjs). At the cap the split control is disabled with a
   // title saying so, rather than accepting the click and failing after.
   const runningDelegates = useMemo(
     () => Object.values(jobs).filter((j) => j.status === "running").length,
     [jobs],
   );
-  const atDelegateCap = runningDelegates >= 5;
+  const atDelegateCap = runningDelegates >= 10;
 
   const rememberDelegateModel = useCallback(
     (m: ModelSelection | null) => writeSavedDelegateModel(delegateProjectKey, m),
@@ -3010,20 +3299,16 @@ export function ChatPanel({
     async (q: QuestionRequest, feedback: string) => {
       // Answer "Yes" so opencode switches to the build agent...
       await replyQuestion(q, [["Yes"]]);
-      // ...then re-send the plan text ourselves with the user's feedback
-      // appended. This is a resubmit (not a toggle) so the feedback text lands
-      // in the build turn with the session's one model.
+      // ...then re-send the plan text ourselves, with the user's feedback appended, as ONE message (a resubmit,
+      // not a toggle, so the build turn runs with the session's one model and the feedback lands in it).
+      // The text is mostly the plan the plan AGENT wrote, so it goes out `appGenerated`: the box never records
+      // it as user-authored evidence (shared-knowledge §9.2) — the feedback riding in it doesn't count either.
       setPlanOn(false);
       writePlanSaved(sessionId, false);
       try {
-        await window.api.opencodePrompt(
-          sessionId,
-          buildPlanPrompt(q, feedback),
-          sessionModel ?? undefined,
-          [],
-          undefined,
-          undefined,
-        );
+        await window.api.opencodePrompt(sessionId, buildPlanPrompt(q, feedback), sessionModel ?? undefined, [], undefined, undefined, {
+          appGenerated: true,
+        });
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
       }
@@ -3076,6 +3361,21 @@ export function ChatPanel({
   // (Build here / Delegate / Send feedback) while their async call is in
   // flight — SQL no loading state existed before.
   const [pendingAction, setPendingAction] = useState<"build" | "delegate" | "feedback" | null>(null);
+  // "Make it a routine" from the ⏰ card (routines spec §8.1): the follow-up being converted.
+  const [convertJob, setConvertJob] = useState<ScheduledJob | null>(null);
+  const convertWindowName = useStore(
+    (s) => s.projects.find((p) => p.tmuxSession === tmuxSession)?.windows.find((w) => w.index === windowIndex)?.name ?? null,
+  );
+  // Routine run (spec §6.5): the context the transcript rows read. Its report is
+  // always pinned as the transcript's tail card (see planCard below).
+  const routineFirstUserId = useMemo(
+    () => (routineRun ? messages?.find((m) => m.info.role === "user")?.info.id ?? null : null),
+    [routineRun, messages],
+  );
+  const routineCtx = useMemo<RoutineRunContextValue | null>(
+    () => (routineRun ? { ...routineRun, firstUserMessageId: routineFirstUserId } : null),
+    [routineRun, routineFirstUserId],
+  );
   const planCard = useMemo(() => {
     for (const q of planQuestions) {
       const data = planDataByQuestion.get(q.id);
@@ -3121,12 +3421,17 @@ export function ChatPanel({
   // while it is unchanged, so streaming deltas never re-render the tail.
   const backgroundCardsRef = useRef<BackgroundCard[]>([]);
   const backgroundCards = useMemo<BackgroundCard[]>(() => {
-    const mine = jobOwnership ? [] : Object.values(jobs).filter((j) => isCardCandidate(j, sessionId));
-    const next = mine.length === 0 ? [] : deriveBackgroundCards(mine, sessionId, collectFinishedKeys(messages));
+    // A selected topic shows only the cards of its own jobs (a job in no topic is hidden, like a message in no topic).
+    // A job this panel just started under the selected topic counts as in it at once: the box links jobs to topics later than it lists them.
+    const justStarted = focusJobKeys && selectedTopicId ? pendingJobKeysFor(pendingAgentTasks, selectedTopicId) : null;
+    const inFocus = (j: (typeof jobs)[string]) => !focusJobKeys || jobInFocus(j, focusJobKeys) || !!justStarted?.has(j.id);
+    const mine = jobOwnership ? [] : Object.values(jobs).filter((j) => isCardCandidate(j, sessionId) && inFocus(j));
+    const derived = mine.length === 0 ? [] : deriveBackgroundCards(mine, sessionId, collectFinishedKeys(messages));
+    const next = withPendingAgentCards(derived, pendingAgentTasks, new Set(Object.values(jobs).map((j) => j.id)));
     if (sameBackgroundCards(backgroundCardsRef.current, next)) return backgroundCardsRef.current;
     backgroundCardsRef.current = next;
     return next;
-  }, [jobs, sessionId, messages, jobOwnership]);
+  }, [jobs, sessionId, messages, jobOwnership, pendingAgentTasks, focusJobKeys, selectedTopicId]);
 
   // Server-path handoff cards live in the transcript tail (after the todos), not
   // the pinned stack; memoized on the records so streaming never re-renders them.
@@ -3250,6 +3555,7 @@ export function ChatPanel({
             jobs={schedules}
             error={scheduleError}
             onClose={closePanel}
+            onConvert={setConvertJob}
             onDelete={(id) => {
               setSchedules((prev) => prev.filter((j) => j.id !== id));
               window.api.scheduleDelete(id).then(() => refreshSchedules()).catch((e: unknown) => {
@@ -3265,7 +3571,6 @@ export function ChatPanel({
             secrets={secrets}
             error={secretError}
             sessionId={sessionId}
-            prefillKey={resources.secretKeyHint}
             onClose={closePanel}
             onSave={(input) => window.api.secretsSet(input).then((r) => {
               if (r && r.ok === false) { setSecretError(r.error || "save failed"); return false; }
@@ -3303,20 +3608,25 @@ export function ChatPanel({
         </div>));
     }
     return list;
-  }, [viewOnly, permissions, pendingApproval, approvalError, decideApproval, retryInfo, compactionState, compactionNotice, sendError, authReconnect, verdictReset, verdictResetBusy, resetVerdictHealth, running, cardItems, inboxBusyIds, inboxActionsEnabled, inboxGateNote, sendInboxNow, waitInboxItem, cancelInboxRow, editLastInboxItem, openPanel, schedules, scheduleError, secretError, secrets, webhooks, webhookError, closePanel, setSchedules, refreshSchedules, setScheduleError, setSendError, setPendingApproval, setSecrets, refreshSecrets, setSecretError, setWebhooks, refreshWebhooks, setWebhookError, sessionId, replyPermission, shipProposal, shipBusy, shipError, liveProgress]);
+  }, [viewOnly, permissions, pendingApproval, approvalError, decideApproval, retryInfo, compactionState, compactionNotice, sendError, authReconnect, verdictReset, verdictResetBusy, resetVerdictHealth, running, cardItems, inboxBusyIds, inboxActionsEnabled, inboxGateNote, sendInboxNow, waitInboxItem, cancelInboxRow, editLastInboxItem, openPanel, schedules, scheduleError, setConvertJob, secretError, secrets, webhooks, webhookError, closePanel, setSchedules, refreshSchedules, setScheduleError, setSendError, setPendingApproval, setSecrets, refreshSecrets, setSecretError, setWebhooks, refreshWebhooks, setWebhookError, sessionId, replyPermission, shipProposal, shipBusy, shipError, liveProgress]);
 
 
   // Previous sessions (spec §9): the chosen older session shown read-only in THIS
   // pane. A deleted one keeps its id in the links, so say it is gone instead of
   // failing to load. Everything below is the live session, left mounted.
-  if (handoff.previousView) {
-    const pv = handoff.previousView;
+  const pvShown = handoff.previousView ?? (topicSourceView ? { ...topicSourceView, deleted: false } : null);
+  if (pvShown) {
+    const pv = pvShown;
+    const closePv = () => {
+      handoff.closePrevious();
+      setTopicSourceView(null);
+    };
     return (
       <div className="h-full w-full flex flex-col bg-bg font-sans text-prose relative">
         {pv.deleted ? (
           <>
             <DeletedSessionNotice />
-            <PreviousSessionBar label={pv.label} deleted onBack={handoff.closePrevious} />
+            <PreviousSessionBar label={pv.label} deleted onBack={closePv} />
           </>
         ) : (
           <ChatPanel
@@ -3327,7 +3637,7 @@ export function ChatPanel({
             isActive={isActive}
             projectName={projectName}
             winName={pv.label}
-            readOnlyView={{ label: pv.label, onBack: handoff.closePrevious }}
+            readOnlyView={{ label: pv.label, onBack: closePv }}
           />
         )}
       </div>
@@ -3367,6 +3677,7 @@ export function ChatPanel({
 
 
   return (
+    <RoutineRunContext.Provider value={routineCtx}>
     <div
       className="h-full w-full flex flex-col bg-bg font-sans text-prose relative"
       onDragEnter={onPanelDragEnter}
@@ -3422,7 +3733,8 @@ export function ChatPanel({
         staleCache={staleCache}
         modelName={contextModelLabel(models ?? [], contextPayload?.model, contextPayload?.basis, activeModel ? activeModel.name : null)}
         hasSession={!!tmuxSession && windowIndex != null}
-        readOnly={viewOnly}
+        readOnly={viewOnly || !!routineRun}
+        routineChrome={routineRun ? routineHeaderChrome(routineRun) : undefined}
         handoff={{
           previous: handoff.previous,
           onOpenPrevious: handoff.openPrevious,
@@ -3433,11 +3745,18 @@ export function ChatPanel({
         onClear={() => void clearSession()}
         onDelete={() => void deleteSession()}
         breadcrumb={projectName ? { project: projectName, window: winName } : null}
+        agentConversation={
+          agentChat
+            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), ...(canStartNew ? { onNew: () => void clearSession() } : {}), earlierParts, partsProblem, onRetryParts: () => void agentConversations.reload() }
+            : undefined
+        }
         mode={mode}
         onModeChange={onModeChange}
         availableLaunchers={availableLaunchers}
         artifactsOpen={artifactsOpen}
-        onToggleArtifacts={onToggleArtifacts}
+        // A routine run has no artifacts panel (it is mounted by the chat pane only), so no dead toggle.
+        onToggleArtifacts={routineRun ? undefined : onToggleArtifacts}
+        allTopics={topics.allTopicsButton ?? undefined}
         hiddenStatusItems={hiddenStatusItems}
         pr={forge.pr}
         checks={forge.checks}
@@ -3467,11 +3786,12 @@ export function ChatPanel({
         onCreatePr={() => void confirmShip()}
         onEnsureShipPreview={() => void ensureShipPreview()}
       />
+      {routineRun && <RoutineRunBar binding={routineRun} />}
 
       {/* The transcript region owns its own positioning context so the
           jump-to-latest button floats at the BOTTOM OF THE TRANSCRIPT — above
           the card stack and the composer, both of which change height. */}
-      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div className="relative flex-1 min-h-0 flex flex-col" onKeyDown={topics.onKeyDown}>
         <QuoteToolbar
           quote={quote}
           toolbarRef={quoteToolbarRef}
@@ -3479,8 +3799,11 @@ export function ChatPanel({
           onQuoteNewSession={quoteNewSessionNow}
         />
         <VoicePlaybackProvider active={isActive}>
+          <ExplorerOwnerProvider owner={explorerOwner}>
+          <OpenQuestionsByJobContext.Provider value={openQuestionsByJob}>
+          <PendingApprovalContext.Provider value={!!pendingApproval}>
           <Transcript
-            messages={messages}
+            messages={shownMessages ?? messages}
             virtuosoRef={virtuosoRef}
             sessionId={sessionId}
             setMessages={setMessages}
@@ -3496,7 +3819,7 @@ export function ChatPanel({
             // BET-418 §D: a job session is read-only — never show its (anyway
             // impossible) question cards. Defensive: a job's pre-flight ruleset
             // means it never generates asks.
-            questions={viewOnly ? [] : questions.filter((q) => q.plan == null)}
+            questions={viewOnly ? [] : [...questions.filter((q) => q.plan == null), ...taskQuestionRequests]}
             turnInfo={turnInfo}
             finishByMessageId={finishByMessageId}
             userCommandInfo={userCommandInfo}
@@ -3505,24 +3828,31 @@ export function ChatPanel({
             widgetsByMessageId={widgetsByMessageId}
             pendingVoiceNote={pendingVoiceNote}
             onRetryVoiceNote={retryVoiceNote}
-            onReplyQuestion={replyQuestion}
-            onRejectQuestion={rejectQuestion}
-            planCard={planCard}
+            onReplyQuestion={answerAnyQuestion}
+            onRejectQuestion={dismissAnyQuestion}
+            planCard={routineRun && hasReportView(routineRun.run) ? <RoutineReportCard /> : planCard}
             backgroundCards={backgroundCards}
             handoffCards={handoffCardsNode}
+            earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
+            topics={topics.transcript}
             scrollerElRef={scrollerElRef}
             followingRef={followingRef}
             onFollowingChange={setFollowing}
             motionStateRef={motionStateRef}
             rowLocatorRef={rowLocatorRef}
           />
+          </PendingApprovalContext.Provider>
+          </OpenQuestionsByJobContext.Provider>
+          </ExplorerOwnerProvider>
         </VoicePlaybackProvider>
+        {/* The catch-up pill takes the jump button's place while it is shown. */}
+        {catchUpCtl.pill && <CatchUpPill {...catchUpCtl.pill} />}
         <button
           type="button"
           className="manta-jump-latest"
-          data-shown={!following}
-          aria-hidden={following}
-          tabIndex={following ? -1 : 0}
+          data-shown={!following && !catchUpCtl.pill}
+          aria-hidden={following || !!catchUpCtl.pill}
+          tabIndex={following || catchUpCtl.pill ? -1 : 0}
           aria-label="Jump to latest"
           title="Jump to latest"
           onClick={scrollToTail}
@@ -3566,21 +3896,34 @@ export function ChatPanel({
           }}
         />
       ) : (
+      <>
+      {/* The topic chips (consolidated work, phase 3): one toggle per active topic; the selected one is the reply target. */}
+      {topics.chips && (
+        <div className="shrink-0">
+          <MeasureColumn>{topics.chips}</MeasureColumn>
+        </div>
+      )}
       <Composer
         {...composer.composerProps}
-        showHandoffMode
+        showHandoffMode={!routineRun && !agentChat}
+        agentChat={!!agentChat}
+        webhookCount={webhooks.length}
+        metaHint={routineRun ? "Replies stay with this run · “Keep in sidebar” makes it a normal session" : undefined}
         // The send transport is ChatPanel's own — its `submit` is entangled with
         // routing / optimistic transcript / compaction and is NOT composer state,
         // so it is spread on top of the controller's ready-to-render bundle. The
         // pop-last gesture (onQueuePop) is already wired in the controller
         // config to ChatPanel's pending-message inbox via queuePopRef.
-        submit={submit}
-        onSubmitAfterTurn={submitAfterTurn}
+        submit={catchUpCtl.submit}
+        onSubmitAfterTurn={catchUpCtl.submitAfterTurn}
+        sendHeld={catchUpCtl.sendHeld}
+        onCancelHeldSend={catchUpCtl.cancelHold}
         sendBusy={busySending}
         slash={{ token: slashToken, background: runInBackground, onBackgroundChange: setRunInBackground }}
         abort={abort}
         running={running}
       />
+      </>
       )}
 
       {/* BET-943: "Connect GitHub" device-code modal, opened from the session
@@ -3602,6 +3945,23 @@ export function ChatPanel({
           onCancel={() => setConnectGithubOpen(false)}
         />
       </Modal>
+      <ConvertToRoutineModal
+        // The job may be stored under a session this chat replaced (auto-handoff), so the folder
+        // and the "runs inside" name come from THIS chat.
+        followup={convertJob && sessionId ? { ...followupFromJob(convertJob), sessionID: sessionId, sessionName: convertWindowName } : null}
+        onClose={() => setConvertJob(null)}
+        onConverted={(r) => {
+          setConvertJob(null);
+          void refreshSchedules();
+          window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: r.id } }));
+        }}
+        onTestRun={(_r, runId) => {
+          setConvertJob(null);
+          void refreshSchedules();
+          window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { runId } }));
+        }}
+      />
     </div>
+    </RoutineRunContext.Provider>
   );
 }

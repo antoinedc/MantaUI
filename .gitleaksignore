@@ -1,3 +1,36 @@
 # Dummy credential value (not a secret) in an OpenCode V2 spike note, audited 2026-10-16; since replaced in the file.
 0a3ce85a33001357d72ba5424c4db8bff14b8fc1:docs/opencode-v2/spikes/round1-c.md:generic-api-key:93
 0a3ce85a33001357d72ba5424c4db8bff14b8fc1:docs/opencode-v2/spikes/round1-c.md:generic-api-key:94
+
+# Dummy test fixtures (fake sk-/AKIA values used to test Manta's secret redaction) and one prose false positive in the shared-knowledge spec, audited 2026-11-17.
+1e21cb15e8a66ca4a3c147b12f319e043ee6ce19:src/server/knowledge/capture.test.mjs:generic-api-key:316
+1e21cb15e8a66ca4a3c147b12f319e043ee6ce19:src/server/knowledge/corrections.test.mjs:generic-api-key:276
+3165204666b4517902e96954c5e23c6c28da6cc1:src/server/knowledge/search.test.mjs:generic-api-key:187
+3165204666b4517902e96954c5e23c6c28da6cc1:src/server/knowledge/search.test.mjs:generic-api-key:194
+46b8f1e779732897df2ca6696935a0409ec6acc6:docs/superpowers/specs/2026-11-16-shared-knowledge.md:generic-api-key:560
+d6037181d76826e38a387ce480979f0f1cc57978:src/server/knowledge/search.test.mjs:generic-api-key:242
+ec59fcb90deb3b76d4552f7550ea42a6cdf3ab61:src/server/knowledge/secretScan.test.mjs:aws-access-token:17
+ec59fcb90deb3b76d4552f7550ea42a6cdf3ab61:src/server/knowledge/secretScan.test.mjs:aws-access-token:25
+
+# The same dummy fixtures as above, at their line numbers in the squash commit of PR #1688 (squash-merging gave them a new commit id), audited 2026-11-17.
+75e9961f6c0ef53476319adb6eec24731f08e7f5:docs/superpowers/specs/2026-11-16-shared-knowledge.md:generic-api-key:727
+75e9961f6c0ef53476319adb6eec24731f08e7f5:src/server/knowledge/capture.test.mjs:generic-api-key:316
+75e9961f6c0ef53476319adb6eec24731f08e7f5:src/server/knowledge/corrections.test.mjs:generic-api-key:288
+75e9961f6c0ef53476319adb6eec24731f08e7f5:src/server/knowledge/search.test.mjs:generic-api-key:187
+75e9961f6c0ef53476319adb6eec24731f08e7f5:src/server/knowledge/search.test.mjs:generic-api-key:194
+75e9961f6c0ef53476319adb6eec24731f08e7f5:src/server/knowledge/search.test.mjs:generic-api-key:242
+75e9961f6c0ef53476319adb6eec24731f08e7f5:src/server/knowledge/secretScan.test.mjs:aws-access-token:17
+75e9961f6c0ef53476319adb6eec24731f08e7f5:src/server/knowledge/secretScan.test.mjs:aws-access-token:25
+6695517c89809bf6ea1cdb4cebbb92a817559aea:src/server/research/outsideQuery.test.mjs:github-pat:52
+6695517c89809bf6ea1cdb4cebbb92a817559aea:src/server/research/outsideQuery.test.mjs:github-pat:54
+6695517c89809bf6ea1cdb4cebbb92a817559aea:src/server/research/outsideQuery.test.mjs:generic-api-key:8
+421c7947f2e76adcd7c31a4b6356969cc64ee557:src/server/researchSources.test.mjs:github-pat:275
+4260fb51291a89e220b5a3a6147074c531d3e9a7:scripts/opencode-v2/web-guard.e2e.mjs:generic-api-key:46
+bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:scripts/opencode-v2/web-guard.e2e.mjs:generic-api-key:49
+bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/researchSources.test.mjs:github-pat:275
+bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/research/outsideQuery.test.mjs:generic-api-key:8
+bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/research/outsideQuery.test.mjs:github-pat:53
+bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/research/outsideQuery.test.mjs:github-pat:55
+b9e89d86d1e73ee47b7282c5e1279cf6d8cbf98e:src/server/agentsCheckup.test.mjs:github-pat:335
+b9e89d86d1e73ee47b7282c5e1279cf6d8cbf98e:src/server/handoffClusters.test.mjs:generic-api-key:225
+eac10a0bca1e28d70150705df2d6ef466ca1b0e7:src/server/agentsCheckup.test.mjs:github-pat:334

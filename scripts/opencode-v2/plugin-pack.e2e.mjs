@@ -11,7 +11,7 @@
 //   3. installs docs/opencode-plugins-v2/manta as a global plugin
 //   4. drives live Haiku turns that call schedule_list, notify, todo_write,
 //      secrets_list / schedule_create (directory-dependent), and a failing tool
-//   5. asserts the plugin loaded, all 45 tools registered, and that the right
+//   5. asserts the plugin loaded, all 47 tools registered, and that the right
 //      sessionID / directory reached the fake server for sessions created in
 //      different directories (this is the directory-resolution proof).
 //
@@ -27,6 +27,7 @@ import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startFakeMantaServer } from "./fake-manta-server.mjs";
 import { parseV1Inventory } from "./v1-tools.mjs";
+import { createChecker } from "./smoke-check.mjs";
 import { OPENCODE_V2_VERSION } from "./version.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -42,11 +43,7 @@ if (!process.env.ANTHROPIC_API_KEY) {
 }
 
 // ---------------------------------------------------------------- reporting
-const results = [];
-function check(name, ok, detail = "") {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${detail}` : ""}`);
-}
+const { results, check } = createChecker();
 const j = (v) => JSON.stringify(v) ?? "undefined";
 
 // -------------------------------------------------------------- API helpers
@@ -139,7 +136,7 @@ try {
   console.log("\n[turn 1] session A — schedule_list, notify, todo_write, secrets_list");
   const msgsA = await runTurn(
     sidA,
-    "Call these four tools, one after another, each exactly once (each is its own tool — do NOT go through the cto tool or any gateway), then reply with the single word done:\n" +
+    "Call these four tools, one after another, each exactly once (each is its own tool — do NOT go through the box_read tool or any gateway), then reply with the single word done:\n" +
       "1. schedule_list (no arguments)\n" +
       '2. notify with message "harness ping"\n' +
       '3. todo_write with exactly two todos: {content:"first", status:"in_progress", priority:"high"} and {content:"second", status:"pending", priority:"low"}\n' +
@@ -191,7 +188,7 @@ try {
   fake.reset();
   await runTurn(
     sidB,
-    "Call these two tools, each exactly once (each is its own tool — do NOT go through the cto tool), then reply done:\n" +
+    "Call these two tools, each exactly once (each is its own tool — do NOT go through the box_read tool), then reply done:\n" +
       "1. secrets_list (no arguments)\n" +
       '2. schedule_create with cron "0 9 * * 1-5", prompt "standup", recurring true',
   );
@@ -209,7 +206,7 @@ try {
   // ---- turn 3 (git subdirectory): directory is the exact cwd, not the repo root
   console.log("\n[turn 3] session C (git repo subdirectory) — secrets_list");
   fake.reset();
-  await runTurn(sidC, "Call the secrets_list tool (no arguments) exactly once — it is its own tool, not part of cto — then reply done.");
+  await runTurn(sidC, "Call the secrets_list tool (no arguments) exactly once — it is its own tool, not part of box_read — then reply done.");
   const secC = fake.requests.find((r) => r.pathname === "/api/secrets");
   check(
     "C: directory is the session's exact cwd (repo subdirectory), not the repo root",
@@ -222,7 +219,7 @@ try {
   fake.reset();
   const msgsErr = await runTurn(
     sidB,
-    'Call the delegate_stop tool with id "boom0000" exactly once (its own tool, not part of cto), then tell me the exact error text you got.',
+    'Call the delegate_stop tool with id "boom0000" exactly once (its own tool, not part of box_read), then tell me the exact error text you got.',
   );
   const stopPart = toolParts(msgsErr).find((p) => p.name === "delegate_stop");
   const stop = fake.requests.find((r) => r.pathname === "/api/delegate/boom0000/stop");
@@ -236,12 +233,12 @@ try {
   // ---- registration: plugin loaded, all tools present in every location
   console.log("\n[registration]");
   const expected = [...(await parseV1Inventory()).map((i) => i.name), "todo_write"].sort();
-  check("expected tool set is 45 V1 + todo_write = 46", expected.length === 46);
+  check("expected tool set is 46 V1 + todo_write = 47", expected.length === 47);
   const probes = readFileSync(probeFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   for (const dir of [dirA, dirB, sub]) {
     const p = probes.find((x) => x.directory === dir);
     const missing = p ? expected.filter((n) => !p.tools.includes(n)) : expected;
-    check(`all 46 manta tools registered in location ${dir.replace(sb.root, "…")}`, p && missing.length === 0, `missing: ${j(missing)}`);
+    check(`all 47 manta tools registered in location ${dir.replace(sb.root, "…")}`, p && missing.length === 0, `missing: ${j(missing)}`);
   }
   const pluginList = await api("GET", `/api/plugin?location[directory]=${encodeURIComponent(dirA)}`);
   const mantaPlugin = (pluginList.data ?? []).find((x) => x.id === "manta");

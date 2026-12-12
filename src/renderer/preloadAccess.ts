@@ -34,16 +34,6 @@ export type { InstallerEvent, InstallerState, InstallerStageSnapshotRow, Preflig
  * HTTP — those are NOT OS-integration and must not live here.
  */
 export interface MantaPreload {
-  // On-call CTO floating window (BET-1166). The call window's renderer uses
-  // these to show/park/hang the window and to fetch the {serverUrl, boxToken}
-  // it needs to open its /call WebSocket. Exposed by src/preload/index.ts
-  // under `__mantaPreload.call`.
-  call: {
-    show(): Promise<void>;
-    park(): Promise<void>;
-    hangup(): Promise<void>;
-    getConfig(): Promise<{ serverUrl: string; boxToken: string }>;
-  };
   onScreenshotDetected(
     cb: (ev: { source: "clipboard" | "file" | "unavailable"; path?: string; reason?: string }) => void,
   ): () => void;
@@ -69,6 +59,10 @@ export interface MantaPreload {
   readLocalFile(path: string): Promise<ArrayBuffer>;
   openExternal(url: string): Promise<void>;
   revealInFolder(localPath: string): Promise<void>;
+  // Windows: recolour the OS caption buttons (`#RRGGBB` both) so they follow
+  // the theme and the header under them. Main no-ops off win32 and refuses
+  // anything but `#RRGGBB`.
+  setTitleBarOverlay(colors: { color: string; symbolColor: string }): Promise<void>;
   // BET-1156: the one desktop download-to-downloads path. Main fetches
   // `/api/download?path=<remotePath>` with the box token and writes the bytes
   // to `downloadsDir` (default `~/Downloads`), deduping a name collision.

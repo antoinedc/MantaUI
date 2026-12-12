@@ -24,6 +24,7 @@ import {
   CAP_ERROR,
 } from "./delegate.mjs";
 import { withInternalMarker, isMarkedInternal } from "./internalSessionMarker.mjs";
+import { jobStoreFakes, listProjectsFake, windowFakes, sessionReadFakes, sayAndFinish } from "./fixtures/delegateWorldFakes.mjs";
 
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
@@ -52,13 +53,9 @@ function world({ jobs: seed = [], paths = [] } = {}) {
   const warnings = [];
 
   const deps = {
-    load: async () => jobs.map((j) => structuredClone(j)),
-    save: async (next) => {
-      jobs.splice(0, jobs.length, ...next.map((j) => structuredClone(j)));
-    },
-    publish: () => {},
-    now: () => state.now,
-    listProjects: async () => [{ tmuxSession: "proj", defaultCwd: REPO, windows: windows.map((x) => ({ ...x })) }],
+    getWindowOption: async () => "job", // seeded and launched holders model job ownership
+    ...jobStoreFakes({ jobs, state }),
+    listProjects: listProjectsFake({ windows, cwd: REPO }),
     newWindow: async (i) => {
       calls.window.push(i);
       if (fail.window) throw fail.window;
@@ -66,12 +63,7 @@ function world({ jobs: seed = [], paths = [] } = {}) {
       windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
       return { sessionId: i.existingSessionId, windowIndex: idx };
     },
-    stampOwner: async (...a) => calls.stamp.push(a),
-    killWindow: async (i) => {
-      calls.kill.push(i);
-      const at = windows.findIndex((x) => x.index === i.windowIndex);
-      if (at !== -1) windows.splice(at, 1);
-    },
+    ...windowFakes({ calls, windows }),
     gitRun: async (args) => {
       calls.git.push(args);
       if (args.includes("add")) {
@@ -87,16 +79,7 @@ function world({ jobs: seed = [], paths = [] } = {}) {
       return { removed: true };
     },
     pathExists: (p) => existing.has(p),
-    readSession: async (sid) => {
-      if (fail.readSession) throw fail.readSession;
-      const s = sessions.get(sid);
-      return s ? { state: "found", session: structuredClone(s) } : { state: "missing" };
-    },
-    listActiveIds: async () => {
-      if (fail.listActive) throw fail.listActive;
-      return [...active];
-    },
-    listChildSessions: async (sid) => [...sessions.values()].filter((s) => s.parentID === sid).map((s) => structuredClone(s)),
+    ...sessionReadFakes({ sessions, active, fail }),
     listRawTimeline: async (sid, { type } = {}) => {
       if (fail.listTimeline) throw fail.listTimeline;
       return (timelines.get(sid) ?? []).filter((r) => !type || r.type === type);
@@ -118,8 +101,6 @@ function world({ jobs: seed = [], paths = [] } = {}) {
     postSynthetic: async (sid, body) => {
       calls.synth.push({ sid, body });
     },
-    deliver: async () => ({ delivered: true }),
-    isCtoConversationSession: async () => false,
     listMessages: async (sid) => messages.get(sid) ?? [],
     clearProgress: async () => {},
     openCommandWindows: () => [],
@@ -144,15 +125,7 @@ function world({ jobs: seed = [], paths = [] } = {}) {
       return jobs;
     },
     job: (id) => jobs.find((j) => j.id === id),
-    say(sid, text) {
-      messages.set(sid, [{ info: { role: "assistant" }, parts: [{ type: "text", text }] }]);
-    },
-    finish(sid, outcome, idleAt = state.now) {
-      const s = sessions.get(sid);
-      s.outcome = outcome;
-      s.time = { ...(s.time ?? {}), idle: idleAt };
-      active.delete(sid);
-    },
+    ...sayAndFinish({ messages, sessions, active, state }),
   };
 }
 
@@ -210,6 +183,39 @@ function finishedWorld(over = {}, worldOpts = {}) {
 }
 
 const send = (w, id = "aaaa1111", extra = {}) => continueJob(id, { prompt: "Now fix the review comments", sessionID: PARENT, ...extra }, w.deps);
+
+// ---------------------------------------------------------------------------
+// the store slims finished records: continuing one still works (a finished round keeps what its continuation reads)
+// ---------------------------------------------------------------------------
+
+test("send: a finished record the sweep has slimmed is continued like any other, and the round after it too", async () => {
+  const w = finishedWorld({ permission: [{ permission: "bash", pattern: "*", action: "allow" }], basePermission: [{ permission: "bash", pattern: "*", action: "allow" }], projectPatterns: ["/x/**"], launch: { text: "Fix the bug\n\n---\nfooter", model: null, messageId: "msg_open" } });
+  await sweepDelegateJobs(w.deps);
+  const slim = w.job("aaaa1111");
+  assert.equal(slim.permission, undefined, "the sweep slimmed it");
+  assert.equal(slim.launch.text, undefined);
+  assert.ok(slim.basePermission && slim.projectPatterns, "what a continuation inherits stays");
+  const res = await send(w);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const next = w.job(res.job.id);
+  assert.equal(next.supersededBy, undefined);
+  assert.equal(w.job("aaaa1111").supersededBy, next.id);
+  assert.deepEqual(next.basePermission, [{ permission: "bash", pattern: "*", action: "allow" }], "the round inherited them");
+  assert.deepEqual(next.projectPatterns, ["/x/**"]);
+  assert.equal(next.launch.text, "Now fix the review comments");
+  assert.equal(w.calls.send[0].text, "Now fix the review comments", "the prompt is the new round's own, not the old record's opening");
+  // the round ends and is slimmed too; the first one — now history — drops the rest
+  w.job(next.id).status = "done";
+  w.job(next.id).finishedAt = T0 + 200;
+  w.job(next.id).completionDelivery = "delivered";
+  await sweepDelegateJobs(w.deps);
+  assert.equal(w.job("aaaa1111").projectPatterns, undefined);
+  assert.equal(w.job(next.id).permission, undefined);
+  w.active.delete(CHILD); // the round ran and ended
+  const again = await send(w, next.id, { prompt: "One more thing" });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.deepEqual(w.job(again.job.id).projectPatterns, ["/x/**"]);
+});
 
 // ---------------------------------------------------------------------------
 // delegate_send — success
@@ -388,7 +394,7 @@ test("send: recovery failure ends the record `failed` (one result) without deadl
 // delegate_send — refusals, in order
 // ---------------------------------------------------------------------------
 
-test("send refusals: 404 / 400 / 403 / 403 CTO", async () => {
+test("send refusals: 404 / 400 / 403", async () => {
   const w = finishedWorld();
   const r404 = await continueJob("deadbeef", { prompt: "x", sessionID: PARENT }, w.deps);
   assert.deepEqual([r404.status, r404.error], [404, "that background job no longer exists"]);
@@ -396,9 +402,6 @@ test("send refusals: 404 / 400 / 403 / 403 CTO", async () => {
   assert.deepEqual([r400.status, r400.error], [400, "prompt is required"]);
   const r403 = await send(w, "aaaa1111", { sessionID: "ses_somebody_else" });
   assert.deepEqual([r403.status, r403.error], [403, "that job belongs to another session"]);
-  const cto = finishedWorld({ correlation: { kind: "work", id: "w1" } });
-  const rCto = await send(cto);
-  assert.deepEqual([rCto.status, rCto.error], [403, "that job is managed by the CTO"]);
   assert.equal(w.jobs.length, 1);
 });
 
@@ -667,7 +670,7 @@ test("observed: never counts toward the cap or the nesting rule", async () => {
   w.deps.createChildSession = async (i) => { w.sessions.set(i.id, { id: i.id, directory: REPO }); return { id: i.id, directory: REPO }; };
   w.deps.moveSession = async () => {};
   w.deps.gitAddWorktree = noWorktree;
-  const ok = await startJob({ prompt: "do the thing", name: "thing", parentSessionID: PARENT, parentDirectory: REPO, actor: "cto" }, w.deps);
+  const ok = await startJob({ prompt: "do the thing", name: "thing", parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w.deps);
   assert.equal(ok.ok, true, JSON.stringify(ok));
 
   // a caller that IS an observed session may start a job (it is not a background job)
@@ -675,7 +678,7 @@ test("observed: never counts toward the cap or the nesting rule", async () => {
   w2.deps.createChildSession = async (i) => ({ id: i.id, directory: REPO });
   w2.deps.moveSession = async () => {};
   w2.deps.gitAddWorktree = noWorktree;
-  const nested = await startJob({ prompt: "x", name: "x", parentSessionID: PARENT, parentDirectory: REPO, actor: "cto" }, w2.deps);
+  const nested = await startJob({ prompt: "x", name: "x", parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w2.deps);
   assert.equal(nested.ok, true, JSON.stringify(nested));
 });
 
@@ -750,7 +753,7 @@ test("freshness: a resumed session's PREVIOUS outcome cannot finish its new reco
 const adoptInput = (over = {}) => ({
   childSessionID: "ses_adopted",
   owner: { tmuxSession: "proj" },
-  displayParentID: PARENT,
+  parentSessionID: PARENT,
   sessionParentID: PARENT,
   cwd: REPO,
   name: "explore",
@@ -800,13 +803,13 @@ test("resolveSessionOwner: nearest windowed ancestor, else the directory's proje
   w.sessions.set("ses_x", { id: "ses_x", parentID: "ses_p", directory: "/elsewhere" });
   const viaAncestor = await resolveSessionOwner("ses_x", w.deps);
   assert.equal(viaAncestor.status, "ok");
-  assert.equal(viaAncestor.displayParentID, PARENT);
+  assert.equal(viaAncestor.parentSessionID, PARENT);
   assert.equal(viaAncestor.owner.tmuxSession, "proj");
 
   w.sessions.set("ses_y", { id: "ses_y", directory: "/repo/sub/dir" });
   const viaDir = await resolveSessionOwner("ses_y", w.deps);
   assert.equal(viaDir.status, "ok");
-  assert.equal(viaDir.displayParentID, null);
+  assert.equal(viaDir.parentSessionID, null);
   assert.equal(viaDir.owner.tmuxSession, "proj");
 
   w.sessions.set("ses_z", { id: "ses_z", directory: "/nowhere" });
@@ -841,7 +844,7 @@ test("observeEvent: a background task whose parent has NO window is adopted unde
   assert.equal(j.origin, "subagent");
   assert.equal(j.completionOwner, "opencode");
   assert.equal(j.runStartedAt, T0 + 5, "the task part's own start");
-  assert.equal(w.calls.window.length, 1);
+  assert.equal(w.calls.window.length, 0, "adoption records the child without creating a holder");
 });
 
 test("observeEvent: a windowless parent with no windowed ancestor lands in the directory's workspace; an owner-less one warns ONCE", async () => {
@@ -919,32 +922,17 @@ const quietly = async (fn) => {
   return warns;
 };
 
-test("reconciler: a windowless busy untracked session is adopted on the 2nd tick (observed, track-only), not the 1st", async () => {
+test("reconciler: a windowless API-driven session is never adopted (the tree owns its row)", async () => {
   const { w, tick } = recWorld();
   busy(w, "ses_script", { directory: "/repo/sub" });
   await tick();
   assert.equal(w.jobs.length, 0);
-  const firstSeen = w.state.now;
-  await tick();
-  assert.equal(w.jobs.length, 1);
-  const j = w.jobs[0];
-  assert.equal(j.origin, "observed");
-  assert.equal(j.completionOwner, "opencode");
-  assert.equal(j.status, "running");
-  assert.equal(j.attempt, 1);
-  assert.equal(j.continues, null);
-  assert.equal(j.runStartedAt, firstSeen, "the first tick the session was seen busy");
-  assert.equal(j.name, "Some script run");
-  assert.equal(w.calls.window.length, 1);
-  assert.equal(w.calls.window[0].existingSessionId, "ses_script");
-  assert.equal(w.calls.window[0].cwd, "/repo/sub");
-  assert.equal(countsTowardCap(j), false);
-  // idempotent
-  await tick(3);
-  assert.equal(w.jobs.length, 1);
+  await tick(6);
+  assert.equal(w.jobs.length, 0);
+  assert.equal(w.calls.window.length, 0);
 });
 
-test("reconciler: a child with no `task` block in its parent's timeline needs a 3rd tick; a background block needs 2; a foreground block never", async () => {
+test("reconciler: only a background task block is adopted after 2 ticks; missing and foreground blocks never", async () => {
   const mk = () => {
     const r = recWorld();
     r.w.sessions.set("ses_p", { id: "ses_p", directory: REPO });
@@ -955,13 +943,16 @@ test("reconciler: a child with no `task` block in its parent's timeline needs a 
   await none.tick(2);
   assert.equal(none.w.jobs.length, 0);
   await none.tick();
-  assert.equal(none.w.jobs.length, 1);
+  assert.equal(none.w.jobs.length, 0);
 
   const block = (background) => [{ type: "assistant", content: [{ type: "tool", state: { input: { background }, metadata: { sessionID: "ses_kid" } } }] }];
   const bg = mk();
   bg.w.timelines.set("ses_p", block(true));
   await bg.tick(2);
   assert.equal(bg.w.jobs.length, 1);
+  assert.equal(bg.w.jobs[0].origin, "subagent");
+  assert.equal(bg.w.jobs[0].windowIndex, null);
+  assert.equal(bg.w.calls.window.length, 0);
 
   const fg = mk();
   fg.w.timelines.set("ses_p", block(false));
@@ -972,6 +963,8 @@ test("reconciler: a child with no `task` block in its parent's timeline needs a 
 test("reconciler: the debounce is dropped when the session leaves `active`", async () => {
   const { w, tick, engine } = recWorld();
   busy(w, "ses_blip", {});
+  w.sessions.get("ses_blip").parentID = PARENT;
+  w.timelines.set(PARENT, [{ type: "assistant", content: [{ type: "tool", state: { input: { background: true }, metadata: { sessionID: "ses_blip" } } }] }]);
   await tick();
   w.active.delete("ses_blip");
   await tick();
@@ -994,13 +987,11 @@ test("reconciler: skips a session with a live record, anything below a live job,
   busy(w, "ses_marked", { metadata: withInternalMarker({ role: "x" }) });
   busy(w, "ses_title", { agent: "title" });
   busy(w, "ses_comp", { agent: "compaction" });
-  busy(w, "ses_cto_eph", {});
-  busy(w, "ses_cto_conv", {});
+  busy(w, "ses_helper", {});
   busy(w, "ses_userwin", {});
   w.windows.push({ index: 2, opencodeSessionId: "ses_userwin", paneCurrentPath: REPO });
   busy(w, "ses_handoff", {});
-  w.deps.isInternalSession = async (sid) => sid === "ses_cto_eph";
-  w.deps.isCtoConversationSession = async (sid) => sid === "ses_cto_conv";
+  w.deps.isInternalSession = async (sid) => sid === "ses_helper";
   w.deps.deferSettlement = (sid) => sid === "ses_handoff";
   const { engine } = { engine: createDelegateEngine(w.deps) };
   for (let i = 0; i < 4; i++) await engine.reconcileActiveSessions();
@@ -1019,9 +1010,9 @@ test("reconciler: a windowless parent → its nearest windowed ancestor; no ance
   const warns = await quietly(() => tick(6));
   const byChild = (c) => w.jobs.find((j) => j.childSessionID === c);
   assert.equal(byChild("ses_viaancestor").parentSessionID, PARENT);
-  assert.equal(byChild("ses_viadir").parentSessionID, null);
+  assert.equal(byChild("ses_viadir"), undefined, "API-driven roots are not adopted");
   assert.equal(byChild("ses_noowner"), undefined);
-  assert.equal(warns.filter((m) => m.includes("ses_noowner")).length, 1);
+  assert.equal(warns.filter((m) => m.includes("ses_noowner")).length, 0, "API-driven roots need no job-owner resolution");
 });
 
 test("reconciler: unreadable reads skip the session without a warning; a failing listActiveIds is a no-op tick", async () => {
@@ -1065,6 +1056,8 @@ test("reconciler: a windowed session is never adopted, even when its only record
 test("reconciler: a session the handoff engine flags as an uncommitted successor is skipped", async () => {
   const { w } = recWorld();
   busy(w, "ses_succ", {});
+  w.sessions.get("ses_succ").parentID = PARENT;
+  w.timelines.set(PARENT, [{ type: "assistant", content: [{ type: "tool", state: { input: { background: true }, metadata: { sessionID: "ses_succ" } } }] }]);
   let flagged = true;
   w.deps.isHandoffSuccessor = (sid) => flagged && sid === "ses_succ";
   const engine = createDelegateEngine(w.deps);
@@ -1082,9 +1075,11 @@ test("reconciler: a session the handoff engine flags as an uncommitted successor
   assert.equal(w.jobs.length, 1, "adopted once the predicate no longer flags it");
 });
 
-test("reconciler: an observed record picked up here later settles on its own and posts nothing", async () => {
+test("reconciler: a background subagent picked up here later settles on its own without a window or result", async () => {
   const { w, tick, engine } = recWorld();
   busy(w, "ses_script", {});
+  w.sessions.get("ses_script").parentID = PARENT;
+  w.timelines.set(PARENT, [{ type: "assistant", content: [{ type: "tool", state: { input: { background: true }, metadata: { sessionID: "ses_script" } } }] }]);
   await tick(2);
   assert.equal(w.jobs.length, 1);
   w.say("ses_script", "script finished");
@@ -1093,7 +1088,7 @@ test("reconciler: an observed record picked up here later settles on its own and
   await engine.sweep();
   assert.equal(w.jobs[0].status, "done");
   assert.equal(w.calls.synth.length, 0);
-  assert.equal(w.calls.kill.length, 1);
+  assert.equal(w.calls.kill.length, 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -1101,10 +1096,10 @@ test("reconciler: an observed record picked up here later settles on its own and
 // ---------------------------------------------------------------------------
 
 test("withInternalMarker merges into existing metadata and never mutates it; isMarkedInternal reads the marker and the housekeeping agents", () => {
-  const identity = { role: "cto_conversation", bindingOperation: "op-1", manta: { other: 1 } };
+  const identity = { role: "helper", operation: "op-1", manta: { other: 1 } };
   const marked = withInternalMarker(identity);
-  assert.deepEqual(marked, { role: "cto_conversation", bindingOperation: "op-1", manta: { other: 1, internal: true } });
-  assert.deepEqual(identity, { role: "cto_conversation", bindingOperation: "op-1", manta: { other: 1 } });
+  assert.deepEqual(marked, { role: "helper", operation: "op-1", manta: { other: 1, internal: true } });
+  assert.deepEqual(identity, { role: "helper", operation: "op-1", manta: { other: 1 } });
   assert.deepEqual(withInternalMarker(), { manta: { internal: true } });
   assert.equal(isMarkedInternal({ metadata: marked }), true);
   assert.equal(isMarkedInternal({ agent: "title" }), true);

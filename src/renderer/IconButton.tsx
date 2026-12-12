@@ -32,7 +32,8 @@ const CHROME_BASE =
 // Padding + radius vary by size; everything else is shared. `xl` widens the
 // hit area to 32px with `--r-md` so it sits correctly beside the 29px chips in
 // a standalone control row.
-const SIZE_CHROME: Record<"md" | "xl", string> = {
+const SIZE_CHROME: Record<"sm" | "md" | "xl", string> = {
+  sm: "rounded-xs p-1",
   md: "rounded-xs p-1",
   xl: "rounded-md p-2",
 };
@@ -56,8 +57,8 @@ export function IconButton({
   onClick?: () => void;
   /** Native `title` tooltip; defaults to `label`. */
   title?: string;
-  /** md = 16px icon on a 24px hit area (default), xl = 16px icon on a 32px hit area + `--r-md` radius, for a control row beside the 29px chips. */
-  size?: "md" | "xl";
+  /** sm = 12px icon (the size of 12px meta text) on a 20px hit area, for a control inside a line of text; md = 16px icon on a 24px hit area (default), xl = 16px icon on a 32px hit area + `--r-md` radius, for a control row beside the 29px chips. */
+  size?: "sm" | "md" | "xl";
   /** Menu/popover semantics for a trigger-style icon button. */
   ariaHaspopup?: "menu" | "dialog" | "listbox" | "grid" | "tree" | "true" | "false";
   ariaExpanded?: boolean;
@@ -74,7 +75,7 @@ export function IconButton({
    *  focus-restoration target, e.g. the session ⋯ menu's trigger, BET-865). */
   buttonRef?: RefObject<HTMLButtonElement>;
 }) {
-  const iconSize = 16;
+  const iconSize = size === "sm" ? 12 : 16;
   // Disabled-only classes are appended by the primitive itself (a disabled
   // icon button stays flat: no hover fill/foreground, not-allowed cursor) —
   // never by a caller, so the standing-decision-3 escape hatch still holds.

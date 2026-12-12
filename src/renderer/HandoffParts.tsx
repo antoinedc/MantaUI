@@ -20,13 +20,15 @@ import { Card } from "./Card";
 import { Pill } from "./Pill";
 import { renderMarkdown } from "./MarkdownBody";
 import { ClampedMarkdown } from "./ClampedMarkdown";
-import { normalizeHandoffMode } from "./handoff";
+import { normalizeHandoffMode, type EarlierPartView } from "./handoff";
+import { describeHandoffWriter, describeRewriteButton } from "./chatUtils";
 import { useHandoffRecord, useHandoffSession } from "./handoffStore";
 import {
   copyHandoffText,
   dismissHandoff,
   openSessionWindow,
   retryHandoff,
+  rewriteHandoff,
   setSessionHandoffMode,
   startHandoff,
 } from "./handoffActions";
@@ -42,7 +44,7 @@ import {
 } from "./handoff";
 
 type Notice = { tone: "ok" | "error"; text: string };
-type Busy = "copy" | "dismiss" | "clear" | "new-session" | "edit-clear" | "edit-new-session" | "retry" | "open" | null;
+type Busy = "copy" | "dismiss" | "clear" | "new-session" | "edit-clear" | "edit-new-session" | "retry" | "rewrite" | "open" | null;
 
 const NOTICE_CLS = { ok: "text-ok", error: "text-danger" } as const;
 
@@ -97,6 +99,23 @@ export const HandoffCardView = memo(function HandoffCardView({ record }: { recor
     });
 
   const anyBusy = busy !== null;
+  // Rewrite is the box's call (`canRewrite`, derived); the card never infers it.
+  const canRewrite = record.canRewrite === true;
+  const est = record.rewriteEstimate;
+  const rewriteLabel = est ? describeRewriteButton(est) : "Rewrite";
+  const writerLine = ready ? describeHandoffWriter(record.writer) : null;
+  const rewriteButton = canRewrite ? (
+    <Button
+      tone="default"
+      loading={busy === "rewrite"}
+      disabled={anyBusy}
+      title="Write this handoff again in the conversation itself, re-reading its whole history on its own model"
+      onClick={() => void run("rewrite", () => rewriteHandoff(record.id))}
+    >
+      {busy === "rewrite" ? "Rewriting…" : rewriteLabel}
+    </Button>
+  ) : null;
+
   const off = !ready || anyBusy;
   const offTitle = ready ? undefined : "Available once the handoff is ready";
 
@@ -147,9 +166,12 @@ export const HandoffCardView = memo(function HandoffCardView({ record }: { recor
           record.state === "requested" || record.state === "generating" ? undefined : (
             <>
               {failed ? (
-                <Button tone="default" loading={busy === "retry"} disabled={anyBusy} onClick={() => void run("retry", () => retryHandoff(record.id))}>
-                  {busy === "retry" ? "Retrying…" : "Retry"}
-                </Button>
+                <>
+                  <Button tone="default" loading={busy === "retry"} disabled={anyBusy} onClick={() => void run("retry", () => retryHandoff(record.id))}>
+                    {busy === "retry" ? "Retrying…" : "Retry"}
+                  </Button>
+                  {rewriteButton}
+                </>
               ) : (
                 <>
                   <Button
@@ -189,6 +211,7 @@ export const HandoffCardView = memo(function HandoffCardView({ record }: { recor
                   >
                     {busy === "new-session" ? "Starting…" : "Start in new session"}
                   </Button>
+                  {rewriteButton}
                   <button
                     type="button"
                     disabled={off}
@@ -228,6 +251,16 @@ export const HandoffCardView = memo(function HandoffCardView({ record }: { recor
           ) : (
             <div className="text-text-faint">
               {record.state === "requested" || record.state === "generating" ? "Writing the handoff…" : "No text."}
+            </div>
+          )}
+          {writerLine && (
+            <div className="mt-2 text-text-faint" data-testid="handoff-writer">
+              {writerLine}
+            </div>
+          )}
+          {!failed && record.state === "ready" && record.writer?.path === "condensed" && record.reason && (
+            <div className="mt-2 text-warn break-words" role="status" data-testid="handoff-reason">
+              {record.reason}
             </div>
           )}
           {failed && record.reason && (
@@ -340,6 +373,48 @@ export const CarriedContextBlock = memo(function CarriedContextBlock({ preamble 
         )}
       </div>
     </div>
+  );
+});
+
+const dayMonth = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+
+/**
+ * A continued conversation's "Earlier part" (docs/screens/agents/conversations-combined-v2.html `.cont`): one quiet line at the top of
+ * the transcript, ruled on both sides, that opens (a native `<details>`: find-in-page, keyboard and screen readers come with it) to
+ * the summary that was carried over, with the way to READ the earlier part itself — the ordinary read-only "previous session" view
+ * with its Back to current bar — and any parts older still.
+ */
+export const EarlierPartFold = memo(function EarlierPartFold({ earlier, onOpen }: { earlier: EarlierPartView; onOpen: (id: string) => void }) {
+  const when = dayMonth(earlier.at);
+  return (
+    <details className="group/fold text-meta text-text-faint" data-testid="earlier-part">
+      <summary className="flex cursor-pointer list-none items-center gap-3 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="h-px flex-1 bg-border-subtle group-open/fold:bg-accent" />
+        <span>
+          Earlier part · until {when} ·{" "}
+          <span className="underline underline-offset-2 group-open/fold:no-underline" data-testid="earlier-part-toggle">
+            Show summary
+          </span>
+        </span>
+        <span aria-hidden="true" className="h-px flex-1 bg-border-subtle group-open/fold:bg-accent" />
+      </summary>
+      <div className="mt-2 rounded-md bg-bg-elev p-3 text-label text-text-muted" data-testid="earlier-part-body">
+        <p className="m-0 mb-1 text-meta text-text-faint">
+          This conversation filled up on {when} and continued in a fresh session.{earlier.summary ? " Summary of the earlier part:" : ""}
+        </p>
+        {earlier.summary && <div className="break-words">{renderMarkdown(earlier.summary)}</div>}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button tone="default" onClick={() => onOpen(earlier.nearest.id)} title="Reads the earlier part here, read-only">
+            Open earlier part
+          </Button>
+          {earlier.older.map((p) => (
+            <Button key={p.id} tone="ghost" onClick={() => onOpen(p.id)} title={p.title ? `Reads “${p.title}” here, read-only` : "Reads this older part here, read-only"}>
+              Open an older part · {dayMonth(p.at)}
+            </Button>
+          ))}
+        </div>
+      </div>
+    </details>
   );
 });
 

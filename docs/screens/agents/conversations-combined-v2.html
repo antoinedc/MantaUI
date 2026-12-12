@@ -1,0 +1,726 @@
+<!doctype html>
+<!-- THROWAWAY MOCKUP — agent conversations, combined design v2. v1 (conversations-combined.html) stays as it was.
+     Notes: docs/screens/agents/conversations-combined-v2-decisions.md.
+     v2: no archiving; the project label is derived from the tasks a conversation started (nothing stored); the composer is the real
+     InputArea / ComposerParts / ModelPicker / UsageDial one, with each button judged for an agent conversation; NEW concepts are marked.
+     Mock behaviour: nothing reaches a box. URL: ?m=browse|new|handoff|noproj|sched|profile|hub|hubempty&team=5|8&theme=light|dark -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent conversations: combined design v2 (mockup)</title>
+<style>
+:root{
+  --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:20px;--sp-6:24px;--sp-8:32px;--sp-10:40px;
+  --r-xs:4px;--r-sm:6px;--r-md:8px;--r-lg:12px;--r-full:999px;
+  --font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-mono:"JetBrains Mono Variable","JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --motion-fast:120ms;--ease-out:cubic-bezier(0.22,1,0.36,1);
+  --row-h:26px;--row-px:8px;--row-py:4px;
+}
+[data-theme="dark"]{
+  color-scheme:dark;
+  --canvas:#0B1020;--panel:#0F1526;--card:#151C33;--raised:#1C2440;
+  --border-subtle:#222C49;--border:#33406B;--border-strong:#5E6C9B;
+  --tx1:#E3E8F2;--tx2:#BDC7DB;--tx3:#939FB8;--tx4:#6B7690;
+  --accent:#5A88FF;--accent-tx:#7BA0FF;--accent-solid:#5A88FF;--on-accent:#0B1020;
+  --ok:#3DD9A4;--warn:#FACC15;--danger:#FF6B7A;--danger-bg:#FF6B7A1f;--ok-bg:#3DD9A41f;--warn-bg:#FACC151f;--accent-bg:#5A88FF1f;
+  --fill:rgba(255,255,255,.04);--fill-hover:rgba(255,255,255,.07);--fill-active:rgba(255,255,255,.10);
+  --shadow-sm:0 1px 2px rgb(0 0 0 / .4);
+}
+[data-theme="light"]{
+  color-scheme:light;
+  --canvas:#FAF9F7;--panel:#F2F0EC;--card:#FFFFFF;--raised:#EAE7E1;
+  --border-subtle:#E8E4DD;--border:#DAD5CC;--border-strong:#857C6E;
+  --tx1:#33302B;--tx2:#48433C;--tx3:#665F55;--tx4:#8A8275;
+  --accent:#2E6BFF;--accent-tx:#1F55D6;--accent-solid:#1F55D6;--on-accent:#FFFFFF;
+  --ok:#0A7A53;--warn:#6E6200;--danger:#BE2F3C;--danger-bg:#BE2F3C14;--ok-bg:#0A7A5314;--warn-bg:#6E620014;--accent-bg:#2E6BFF14;
+  --fill:rgba(26,24,21,.035);--fill-hover:rgba(26,24,21,.06);--fill-active:rgba(26,24,21,.09);
+  --shadow-sm:0 1px 2px rgb(26 24 21 / .06);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--canvas);color:var(--tx1);font-family:var(--font-sans);-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-xs)}
+svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+svg.i.s14{width:14px;height:14px}svg.i.s12{width:12px;height:12px}
+.tx2{color:var(--tx2)}.tx3{color:var(--tx3)}.tx4{color:var(--tx4)}
+.t-meta{font-size:12px;line-height:1.4}.t-label{font-size:13px;line-height:1.4}.t-body{font-size:14px;line-height:1.5}
+.semi{font-weight:600}
+
+/* ---------- demo chrome (outside the app frame) ---------- */
+.demo{position:sticky;top:0;z-index:30;display:flex;flex-wrap:wrap;gap:var(--sp-3) var(--sp-5);align-items:center;padding:var(--sp-2) var(--sp-4);background:var(--raised);border-bottom:1px solid var(--border);font-size:12px;color:var(--tx2)}
+.demo b{font-weight:600;color:var(--tx1)}
+.demo .grp{display:flex;align-items:center;gap:var(--sp-2)}
+.seg{display:inline-flex;background:var(--fill-active);border-radius:var(--r-sm);padding:2px;font-size:12px}
+.seg button{border:0;background:none;border-radius:var(--r-xs);padding:3px var(--sp-3);color:var(--tx3);white-space:nowrap}
+.seg button[aria-pressed="true"]{background:var(--card);color:var(--tx1);font-weight:500;box-shadow:var(--shadow-sm)}
+.seg.big{font-size:13px}.seg.big button{padding:5px var(--sp-3)}
+.intro{max-width:1280px;margin:var(--sp-5) auto 0;padding:0 var(--sp-4)}
+.intro h1{font-size:20px;margin:0 0 var(--sp-1)}
+.intro p{margin:0;font-size:14px;line-height:1.5;color:var(--tx2);max-width:90ch}
+.stage{padding:var(--sp-4);display:flex;justify-content:center}
+.app{container:app/inline-size;width:1280px;max-width:100%;height:780px;display:grid;grid-template-columns:252px minmax(0,1fr);background:var(--canvas);border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden;box-shadow:0 8px 30px rgb(0 0 0 / .12);position:relative}
+
+/* ---------- sidebar (SessionRow vocabulary) ---------- */
+.sb{border-right:1px solid var(--border);background:var(--panel);padding:var(--sp-3) var(--sp-2) var(--sp-3) var(--sp-3);font-size:13px;overflow-y:auto;display:flex;flex-direction:column}
+.sb-h{display:flex;align-items:center;justify-content:space-between;padding:var(--sp-3) 4px 4px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--tx4)}
+.sb-h:first-child{padding-top:0}
+.sb-p{display:flex;align-items:center;gap:6px;padding:6px 4px 4px;font-size:12px;font-weight:600;color:var(--tx3)}
+.srow{position:relative;display:flex;align-items:center;gap:var(--sp-2);width:100%;min-height:var(--row-h);padding:var(--row-py) var(--row-px);margin-bottom:2px;border:0;background:none;border-radius:var(--r-md);text-align:left;color:inherit}
+.srow:hover{background:var(--fill-hover)}
+.srow.on{background:var(--raised)}
+.srow.on::before{content:"";position:absolute;left:-8px;top:50%;transform:translateY(-50%);height:16px;width:3px;border-radius:0 3px 3px 0;background:var(--accent)}
+.st{width:7px;height:7px;border-radius:50%;flex-shrink:0;background:var(--tx4)}
+.st.run{background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg);animation:pulse 1.6s ease-in-out infinite}
+.st.att{background:var(--danger);box-shadow:0 0 0 3px var(--danger-bg);animation:pulse 1.2s ease-in-out infinite}
+.st.ok{background:var(--ok)}
+.st.none{visibility:hidden}
+@keyframes pulse{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.st{animation:none !important}}
+.srow .t{flex:1;min-width:0;font:500 13px/1.4 var(--font-sans);color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow.on .t{color:var(--tx1);font-weight:600}
+.srow.muted .t{color:var(--tx3)}
+.srow .age{font:500 11px/1 var(--font-mono);color:var(--tx4);flex-shrink:0;min-width:20px;text-align:right;font-variant-numeric:tabular-nums}
+.srow.kid{padding-left:28px}
+.srow.kid::after{content:"";position:absolute;left:14px;top:0;bottom:-2px;border-left:1px solid var(--border-subtle)}
+.srow.create .t{color:var(--tx3);font-weight:500}
+.srow.create:hover .t{color:var(--tx1)}
+.nav .ic{color:var(--tx4);display:flex}
+.nav.on .ic{color:var(--accent-tx)}
+.badge{border-radius:var(--r-full);background:var(--danger);color:#fff;padding:0 6px;font:600 11px/18px var(--font-sans)}
+.count{font-size:12px;color:var(--tx4);font-variant-numeric:tabular-nums}
+.av{display:inline-grid;place-items:center;flex:none;font-weight:600;color:#fff;border-radius:4px}
+.av.xs{width:14px;height:14px;font-size:8px;border-radius:3px}
+.av.sm{width:18px;height:18px;font-size:9px}
+.av.md{width:28px;height:28px;font-size:11px;border-radius:6px}
+.av.lg{width:44px;height:44px;font-size:15px;border-radius:var(--r-md)}
+.tag{font-size:11px;line-height:16px;padding:0 6px;border-radius:var(--r-full);color:var(--tx3);box-shadow:inset 0 0 0 1px var(--border);white-space:nowrap}
+.tag.accent{color:var(--accent-tx);background:var(--accent-bg);box-shadow:none}
+/* agent row with disclosure (option A) */
+.arow{display:flex;align-items:center;gap:2px;margin-bottom:2px}
+.arow .srow{margin-bottom:0}
+.chev{width:20px;height:24px;flex:none;display:grid;place-items:center;border:0;background:none;border-radius:var(--r-sm);color:var(--tx4);margin-left:-6px}
+.chev:hover{background:var(--fill-hover);color:var(--tx1)}
+.chev svg{transition:transform var(--motion-fast) var(--ease-out)}
+.chev[aria-expanded="true"] svg{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){.chev svg{transition:none}}
+.sbnote{margin:2px 0 6px 28px;font-size:12px;color:var(--tx3);line-height:1.4}
+.sbnote.err{color:var(--danger)}
+.linkbtn{border:0;background:none;padding:0;font-size:12px;font-weight:500;color:var(--accent-tx)}
+.linkbtn:hover{text-decoration:underline}
+.sbfoot{margin-top:auto;padding-top:var(--sp-3);border-top:1px solid var(--border-subtle)}
+
+/* ---------- main pane ---------- */
+.main{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
+.shead{height:44px;flex:none;display:flex;align-items:center;gap:var(--sp-2);padding:0 var(--sp-3) 0 var(--sp-4);border-bottom:1px solid var(--border)}
+.crumb{display:flex;align-items:center;gap:7px;font:500 13px/1 var(--font-sans);color:var(--tx1);min-width:0;white-space:nowrap;overflow:hidden}
+.crumb .mut{color:var(--tx3)}.crumb .slash{color:var(--tx4)}
+.crumb .last{overflow:hidden;text-overflow:ellipsis}
+.shead .sp{margin-left:auto;display:flex;align-items:center;gap:var(--sp-2);flex:none}
+.ctxpill{display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 9px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--fill)}
+.ctxpill .track{width:44px;height:5px;border-radius:3px;background:var(--fill-active);overflow:hidden;display:flex}
+.ctxpill .track i{display:block;height:100%}
+.ctxpill .pct{font:600 11.5px/1 var(--font-mono);color:var(--ok)}
+.ibtn{width:28px;height:28px;display:grid;place-items:center;border:0;background:none;border-radius:var(--r-sm);color:var(--tx3)}
+.ibtn:hover{background:var(--fill-hover);color:var(--tx1)}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 var(--sp-3);border-radius:var(--r-sm);border:1px solid var(--border);background:var(--card);font-size:13px;font-weight:500;box-shadow:var(--shadow-sm);white-space:nowrap}
+.btn:hover{background:var(--fill-hover)}
+.btn.primary{background:var(--accent-solid);border-color:transparent;color:var(--on-accent)}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.ghost{background:transparent;border-color:transparent;box-shadow:none;color:var(--tx2)}.btn.ghost:hover{background:var(--fill-hover)}
+.btn.sm{height:28px;padding:0 var(--sp-2);font-size:12px}
+.withchip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px 0 4px;border-radius:var(--r-full);background:var(--fill-active);font-size:12px;color:var(--tx2)}
+.pchip{display:inline-flex;align-items:center;gap:3px;border-radius:var(--r-full);padding:0 6px;background:var(--fill-active);color:var(--tx2);font-size:12px;line-height:18px;white-space:nowrap}
+.msgs{flex:1;min-height:0;overflow-y:auto}
+.msgs-in{max-width:760px;margin:0 auto;padding:var(--sp-5) var(--sp-4);display:flex;flex-direction:column;gap:var(--sp-5)}
+.uwrap{display:flex;justify-content:flex-end}
+.umsg{background:var(--fill);border:1px solid var(--border-subtle);border-radius:var(--r-lg);padding:11px var(--sp-4);font:400 15px/1.55 var(--font-sans);max-width:min(88%,64ch)}
+.amsg{font:400 15px/1.6 var(--font-sans)}
+.amsg code{font-family:var(--font-mono);font-size:13px;background:var(--fill-active);border-radius:var(--r-xs);padding:1px 4px}
+.runcard{display:flex;align-items:center;gap:var(--sp-3);border:1px solid var(--border-subtle);background:var(--panel);border-radius:var(--r-md);padding:var(--sp-2) var(--sp-3)}
+.runcard .st{margin:0 2px}
+.rc-t{font-size:13px;font-weight:600}
+.rc-m{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:12px;color:var(--tx3);margin-top:2px}
+.ask{border:1px solid var(--border);border-radius:var(--r-lg);background:var(--card);box-shadow:var(--shadow-sm);padding:var(--sp-4)}
+.ask h5{font:600 14px/1.35 var(--font-sans);margin:0 0 2px}
+.ask .sub{font-size:13px;line-height:1.45;color:var(--tx3);margin:0 0 var(--sp-3)}
+.opt{display:block;width:100%;margin:0 0 var(--sp-2);padding:10px var(--sp-3);text-align:left;border:1px solid var(--border);border-radius:var(--r-md);background:var(--canvas);font:500 13px/1.4 var(--font-sans)}
+.opt:hover{border-color:var(--accent)}
+/* handoff continuation fold */
+.cont>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:var(--sp-3);font-size:12px;color:var(--tx3)}
+.cont>summary::-webkit-details-marker{display:none}
+.cont>summary .line{flex:1;height:1px;background:var(--border-subtle)}
+.cont>summary u{text-underline-offset:2px}
+.cont[open]>summary u{text-decoration:none}
+.cont .body{margin-top:var(--sp-2);background:var(--panel);border-radius:var(--r-md);padding:var(--sp-3);font-size:13px;line-height:1.5}
+.cont.hi>summary{color:var(--accent-tx)}
+.cont.hi>summary .line{background:var(--accent)}
+.cempty{margin:auto;text-align:center;display:flex;flex-direction:column;align-items:center;padding:var(--sp-10) var(--sp-4);max-width:56ch}
+.cempty p{margin:0}
+/* composer = InputArea */
+.composer{padding:0 0 var(--sp-3)}
+.comp-in{max-width:760px;margin:0 auto;padding:0 var(--sp-4)}
+.cbox{border:1px solid var(--border-subtle);border-radius:var(--r-lg);background:var(--card);padding:var(--sp-3) var(--sp-4);display:flex;align-items:flex-end;gap:var(--sp-2);box-shadow:var(--shadow-sm)}
+.cbox:focus-within{border-color:var(--accent)}
+.cbox textarea{flex:1;border:0;background:none;resize:none;font:400 15px/1.55 var(--font-sans);min-height:24px;max-height:120px;outline:none;padding:0}
+.cbox textarea::placeholder{color:var(--tx3)}
+.send{width:28px;height:28px;border-radius:var(--r-sm);border:0;display:grid;place-items:center;flex-shrink:0;background:var(--accent);color:var(--on-accent)}
+.send:disabled{background:var(--fill-active);color:var(--tx4)}
+.metarow{display:flex;align-items:center;gap:var(--sp-2);margin-top:var(--sp-1)}
+.mbtn{display:inline-flex;align-items:center;gap:5px;height:27px;padding:0 8px;border-radius:var(--r-sm);border:0;background:transparent;color:var(--tx3);font-size:12px}
+.mbtn:hover:not(:disabled){background:var(--fill-hover);color:var(--tx1)}
+.mbtn:disabled{opacity:.55}
+.spacer{margin-left:auto}
+/* popovers + dialog */
+.pop{inset:auto;margin:0;position:fixed;position-area:block-end span-inline-end;position-try-fallbacks:flip-block,flip-inline;margin-top:6px;width:248px;padding:4px;border:1px solid var(--border);background:var(--card);border-radius:var(--r-md);box-shadow:0 8px 24px rgb(0 0 0 / .18);color:var(--tx1)}
+.pop.above{position-area:block-start span-inline-end;margin:0 0 6px}
+.pop .pk-h{font-size:12px;font-weight:600;color:var(--tx3);padding:6px 8px 4px}
+.pop button{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:6px 8px;border:0;background:none;border-radius:var(--r-sm);font-size:13px;text-align:left}
+.pop button:hover,.pop button:focus-visible{background:var(--fill-hover)}
+.pop .grow{flex:1;min-width:0}
+dialog{border:1px solid var(--border);border-radius:var(--r-lg);background:var(--card);color:var(--tx1);padding:var(--sp-5);width:420px;box-shadow:0 16px 48px rgb(0 0 0 / .25)}
+dialog::backdrop{background:rgb(0 0 0 / .35)}
+dialog h2{font-size:16px;margin:0 0 var(--sp-2)}
+dialog p{margin:0 0 var(--sp-4);font-size:14px;line-height:1.5;color:var(--tx2)}
+dialog .acts{display:flex;justify-content:flex-end;gap:var(--sp-2)}
+.toast{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);background:var(--tx1);color:var(--canvas);border-radius:var(--r-md);padding:8px 14px;font-size:13px;box-shadow:0 8px 24px rgb(0 0 0 / .2);z-index:5;max-width:80%}
+/* profile stub + pages */
+.page{flex:1;min-height:0;overflow-y:auto}
+.col{max-width:880px;margin:0 auto;padding:var(--sp-8) var(--sp-6) var(--sp-10);display:flex;flex-direction:column;gap:var(--sp-5)}
+.hero{display:flex;gap:var(--sp-4);align-items:flex-start}
+.hero h1{margin:0;font-size:24px;line-height:1.25}
+.hero .acts{margin-left:auto;display:flex;gap:var(--sp-2)}
+.tabs{display:flex;gap:var(--sp-5);border-bottom:1px solid var(--border);font-size:13px}
+.tab{position:relative;padding:var(--sp-2) 0;border:0;background:none;color:var(--tx3);white-space:nowrap}
+.tab:disabled{opacity:.7}
+.tab .n{margin-left:4px;color:var(--tx3)}
+.tab[aria-selected="true"]{color:var(--tx1);font-weight:500}
+.tab[aria-selected="true"]::after{content:"";position:absolute;inset:auto 0 0 0;border-bottom:2px solid var(--accent)}
+.rows{list-style:none;margin:0;padding:0;border-top:1px solid var(--border-subtle)}
+.rows>li{border-bottom:1px solid var(--border-subtle)}
+.crow{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:var(--sp-3);align-items:center;width:100%;padding:var(--sp-3) var(--sp-2);border:0;background:none;text-align:left;border-radius:var(--r-sm)}
+.crow:hover{background:var(--fill-hover)}
+.crow .ttl{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crow .snip{font-size:13px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.crow .meta{display:flex;align-items:center;gap:var(--sp-2);font-size:12px;color:var(--tx3);white-space:nowrap}
+.grp-h{font-size:12px;font-weight:600;color:var(--tx3);margin:var(--sp-4) 0 var(--sp-1)}
+.filters{display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center}
+.fchip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px 0 6px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);font-size:12px;color:var(--tx2)}
+.fchip[aria-pressed="true"]{background:var(--accent-bg);border-color:transparent;color:var(--accent-tx);font-weight:500}
+.fchip.all{padding-left:10px}
+.search{height:32px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--card);padding:0 var(--sp-3);font-size:13px;width:220px}
+.pin{width:28px;height:28px;display:grid;place-items:center;border:0;background:none;border-radius:var(--r-sm);color:var(--tx4)}
+.pin:hover{background:var(--fill-active);color:var(--tx1)}
+.pin[aria-pressed="true"]{color:var(--accent-tx)}
+.placeholder{margin:auto;text-align:center;color:var(--tx3);font-size:14px;max-width:46ch;line-height:1.5}
+
+/* ---------- notes under the frame ---------- */
+.notes{max-width:1280px;margin:0 auto;padding:0 var(--sp-4) var(--sp-6);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--sp-4)}
+.note{background:var(--panel);border-radius:var(--r-lg);padding:var(--sp-4)}
+.note h3{margin:0 0 var(--sp-2);font-size:13px;font-weight:600;color:var(--tx2)}
+.note p,.note li{margin:0;font-size:14px;line-height:1.5}
+.note ul{margin:0;padding-left:18px}.note li+li{margin-top:4px}
+.note.wide{grid-column:span 2}
+.momentnote{max-width:1280px;margin:var(--sp-3) auto 0;padding:0 var(--sp-4);font-size:13px;color:var(--tx2)}
+.momentnote b{color:var(--tx1)}
+.cmp{max-width:1280px;margin:0 auto;padding:var(--sp-4) var(--sp-4) var(--sp-10)}
+.cmp h2{font-size:17px;margin:0 0 var(--sp-3)}
+table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.45}
+th,td{text-align:left;vertical-align:top;padding:var(--sp-2) var(--sp-3);border-bottom:1px solid var(--border-subtle)}
+thead th{font-size:12px;color:var(--tx3);font-weight:600}
+tbody th{font-weight:600;color:var(--tx2);width:220px}
+td .w{font-weight:600}
+td .w.good{color:var(--ok)}td .w.mid{color:var(--warn)}td .w.bad{color:var(--danger)}
+.rec{margin-top:var(--sp-5);background:var(--accent-bg);border-radius:var(--r-lg);padding:var(--sp-4);font-size:14px;line-height:1.55}
+.rec h3{margin:0 0 var(--sp-2);font-size:14px}
+.rec ul{margin:0;padding-left:18px}
+@media (max-width:1100px){.notes{grid-template-columns:1fr 1fr}.note.wide{grid-column:span 2}}
+</style>
+<style>
+/* ---------- combined design additions ---------- */
+.srow .ws{flex-shrink:0;max-width:72px;font:500 11px/1 var(--font-sans);color:var(--tx4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
+.srow.on .ws{color:var(--tx3)}
+/* aligned tables (hub + profile) */
+.ctable{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
+.ctable th{font-size:12px;font-weight:600;color:var(--tx3);text-align:left;padding:6px var(--sp-2);border-bottom:1px solid var(--border)}
+.ctable td{padding:10px var(--sp-2);border-bottom:1px solid var(--border-subtle);vertical-align:middle;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctable tbody tr{cursor:pointer}
+.ctable tbody tr:hover td{background:var(--fill-hover)}
+.ctable .ttlbtn{display:block;width:100%;border:0;background:none;padding:0;text-align:left;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctable .snip{font-size:12.5px;color:var(--tx3);overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.ctable .agentc{display:flex;align-items:center;gap:8px;font-weight:500;color:var(--tx2)}
+.ctable .st{display:inline-block;vertical-align:middle}
+.ctable .wscol{color:var(--tx2)}
+.ctable .wscol.none{color:var(--tx4)}
+.ctable .stc{display:flex;align-items:center;gap:8px;color:var(--tx2)}
+.ctable .num{font-family:var(--font-mono);font-size:12px;color:var(--tx3);text-align:right}
+.ctable th.num{text-align:right;font-family:var(--font-sans)}
+.toolbar{display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center}
+.emptyrow{padding:var(--sp-6) var(--sp-2);text-align:center;color:var(--tx3);font-size:14px}
+</style>
+<style>
+/* ---------- v2: the real composer (InputArea + ComposerParts + ModelPicker's SplitChip + UsageDial) ---------- */
+.rcomp{flex:none;padding:0 0 0}
+.rcomp .measure{max-width:760px;margin:0 auto;padding:0 var(--sp-4)}
+.rbox{margin-bottom:8px;border:1px solid var(--border-subtle);border-radius:var(--r-lg);background:var(--card);padding:12px 16px;display:flex;align-items:flex-start;gap:8px;min-height:28px;box-shadow:var(--shadow-sm)}
+.rbox:focus-within{border-color:var(--accent)}
+.rbox textarea{flex:1;align-self:center;border:0;background:none;resize:none;outline:none;padding:0;font:400 15px/1.5 var(--font-sans);max-height:140px;min-width:0}
+.rbox textarea::placeholder{color:var(--tx4)}
+.rsend{width:28px;height:28px;border-radius:var(--r-sm);border:0;display:grid;place-items:center;flex-shrink:0;background:var(--accent);color:var(--on-accent)}
+.rsend[hidden]{display:none}
+.rmeta{padding:4px 0;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.rmeta .l,.rmeta .r{display:flex;align-items:center;gap:12px;min-width:0}
+.rmeta .r{gap:8px}
+.split{display:inline-flex;align-items:center;height:29px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--card);overflow:hidden;font-size:12px;color:var(--tx2)}
+.split button{display:inline-flex;align-items:center;gap:6px;height:100%;padding:0 11px;border:0;background:none;color:inherit;font-size:12px}
+.split button+button{border-left:1px solid var(--border)}
+.split button:hover{background:var(--fill-hover);color:var(--tx1)}
+.split .spark{color:var(--accent-tx)}
+.mb{display:inline-flex;align-items:center;gap:6px;height:27px;padding:0 8px;border-radius:var(--r-sm);border:0;background:none;color:var(--tx4)}
+.mb:hover{background:var(--fill-hover);color:var(--tx1)}
+.mb .cnum{font:600 11px/1 var(--font-mono);color:var(--tx3)}
+.disc{width:16px;height:16px;display:grid;place-items:center}
+.disc i{display:block;width:14px;height:14px;border-radius:50%;background:conic-gradient(var(--ok) 0 41%, var(--fill-active) 41% 100%);-webkit-mask:radial-gradient(circle,transparent 4.5px,#000 5px);mask:radial-gradient(circle,transparent 4.5px,#000 5px)}
+.trust-gone{height:12px}
+/* ScheduledTasksCard (PanelCards), pinned above the composer */
+.schedcard{margin:0 0 8px;border:1px solid var(--border);border-radius:var(--r-lg);background:var(--card);box-shadow:var(--shadow-sm);font-size:12px}
+.schedcard .hd{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border-subtle)}
+.schedcard .hd b{font-weight:600;color:var(--tx1);font-size:13px}
+.schedcard .row{display:flex;align-items:center;gap:12px;padding:8px 12px}
+.schedcard .row .p{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--tx1);font-size:13px}
+.schedcard .row .n{color:var(--tx3);white-space:nowrap}
+.schedcard .empty{padding:10px 12px;color:var(--tx3)}
+/* verdict table + NEW badges */
+.verd{max-width:1280px;margin:0 auto;padding:var(--sp-2) var(--sp-4) var(--sp-6)}
+.verd h2,.newlist h2{font-size:17px;margin:0 0 var(--sp-1)}
+.verd>p,.newlist>p{margin:0 0 var(--sp-3);font-size:14px;color:var(--tx2);max-width:92ch;line-height:1.5}
+.v{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:var(--r-full);white-space:nowrap}
+.v.keep{background:var(--ok-bg);color:var(--ok)}.v.hide{background:var(--fill-active);color:var(--tx2)}.v.chg{background:var(--accent-bg);color:var(--accent-tx)}
+.newb{display:inline-block;font:700 10px/16px var(--font-sans);letter-spacing:.05em;padding:0 6px;border-radius:var(--r-full);background:var(--warn-bg);color:var(--warn);vertical-align:1px}
+.newlist{max-width:1280px;margin:0 auto;padding:var(--sp-2) var(--sp-4) var(--sp-10)}
+.dropped{color:var(--tx3)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-chevd" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v4"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76V6h6v4.76a2 2 0 0 0 1.11 1.79l1.78.9A2 2 0 0 1 19 15.24V17H5v-1.76a2 2 0 0 1 1.11-1.79l1.78-.9A2 2 0 0 0 9 10.76Z"/><path d="M8 2h8"/></symbol>
+  <symbol id="i-cto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+</svg>
+<div class="demo" role="toolbar" aria-label="Mockup controls">
+  <div class="grp"><b>Moment</b><div class="seg" id="d-m"></div></div>
+  <div class="grp"><b>Team</b><div class="seg" id="d-team"><button type="button" data-v="5">5 agents</button><button type="button" data-v="8">8 agents</button></div></div>
+  <div class="grp"><b>Theme</b><div class="seg" id="d-theme"><button type="button" data-v="light">Light</button><button type="button" data-v="dark">Dark</button></div></div>
+</div>
+
+<header class="intro">
+  <h1>Agent conversations: combined design, v2</h1>
+  <p>Changes from v1: no archiving. The sidebar shows a conversation’s project only as a label taken from the tasks it started, and there is no way to set it by hand. The composer is the one the app already has, button by button. Anything the product doesn’t have today is marked <span class="newb">NEW</span> below.</p>
+</header>
+<p class="momentnote" id="moment-note"></p>
+<div class="stage"><div class="app" id="app"></div></div>
+
+<section class="verd" aria-labelledby="verd-h">
+  <h2 id="verd-h">The composer in an agent conversation, button by button</h2>
+  <p>Checked against the code on main (<code>InputArea.tsx</code>, <code>ComposerParts.tsx</code>, <code>ModelPicker.tsx</code>, <code>UsageDial.tsx</code>, <code>PanelCards.tsx</code>). An agent conversation runs in the agent’s home folder, belongs to no project, and is a normal OpenCode session. “Today” is what an agent conversation already shows (InputArea’s <code>agentChat</code> flag).</p>
+  <table>
+    <thead><tr><th scope="col">Control</th><th scope="col">What it does in an agent conversation</th><th scope="col">Today</th><th scope="col">v2</th><th scope="col">Why</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Model picker (model · effort · fast)</th><td>Picks the model for this conversation; it starts on the agent’s own model.</td><td>Shown</td><td><span class="v keep">Kept</span></td><td>You may want a bigger or cheaper model for one topic; the agent’s setting stays the default.</td></tr>
+      <tr><th scope="row">Mic</th><td>Voice to text into the box (only when a Groq key is set).</td><td>Shown</td><td><span class="v keep">Kept</span></td><td>It’s how you compose, the same as anywhere else.</td></tr>
+      <tr><th scope="row">Attach</th><td>Uploads files to the box and adds them to the message. The agent can read them from its home folder.</td><td>Shown</td><td><span class="v keep">Kept</span></td><td>Screenshots and docs are a common way to brief an agent.</td></tr>
+      <tr><th scope="row">Usage dial</th><td>Shows the plan quota every conversation shares.</td><td>Shown</td><td><span class="v keep">Kept</span></td><td>Agent conversations spend the same quota.</td></tr>
+      <tr><th scope="row">⏰ Schedules</th><td>Lists and cancels follow-ups that fire a prompt into <em>this</em> conversation. It can’t create one; only the agent can, with <code>schedule_create</code>, which isn’t blocked in agent conversations (only in trials).</td><td>Hidden</td><td><span class="v chg">Changed</span>: shown only while this conversation has a follow-up, with its count</td><td>You won’t schedule an agent conversation yourself (routines exist for that), but a follow-up the agent made must be visible and cancellable. Hidden, it would fire with no way to stop it from here.</td></tr>
+      <tr><th scope="row">🔑 Secrets</th><td>Adds secrets for this session. The tasks this conversation starts are separate sessions and only get shared secrets and their own, so a secret added here would never reach them.</td><td>Hidden</td><td><span class="v hide">Hidden</span></td><td>It would look like a way to hand a key to the agent and wouldn’t be. Shared secrets are in Settings → Secrets.</td></tr>
+      <tr><th scope="row">🪝 Webhooks</th><td>Lists and revokes outside events that wake <em>this</em> session. Like schedules, only the agent can create one (<code>webhook_create</code>).</td><td>Hidden</td><td><span class="v chg">Changed</span>: same rule as schedules, shown only while one exists</td><td>Waking an agent conversation from outside is rare, but if the agent set one up you need to be able to revoke it.</td></tr>
+      <tr><th scope="row">Trust toggle (“Permissions on — click to bypass”)</th><td>Flips <code>chatAutoAllow</code>, a box-wide setting, not a per-conversation one.</td><td>Hidden</td><td><span class="v hide">Hidden</span></td><td>What an agent may do is set by your autonomy settings. A bypass here would contradict them and change every chat.</td></tr>
+      <tr><th scope="row">Plan chip · Hand-off mode</th><td>Plan mode blocks edits; hand-off mode moves a full session to a fresh one.</td><td>Hidden</td><td><span class="v hide">Hidden</span></td><td>The conversation doesn’t edit files (its tasks do), and handoffs happen automatically.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="newlist" aria-labelledby="new-h">
+  <h2 id="new-h">What’s new in this design</h2>
+  <p>Every state, action, field, page or count in v2 that the product doesn’t have today, with its value and rough cost. Items I dropped as not clearly worth it are at the end.</p>
+  <table>
+    <thead><tr><th scope="col">NEW</th><th scope="col">Value</th><th scope="col">Rough cost</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><span class="newb">NEW</span> Several conversations per agent, listed under the agent in the sidebar (three newest, then “All N conversations”)</th><td>Fixes the hidden conversations; matches how you use agents. The data exists: every session in the agent’s home folder.</td><td>~1.5 days: list sessions by folder, sidebar disclosure, Team block merged in.</td></tr>
+      <tr><th scope="row"><span class="newb">NEW</span> One status dot per agent, rolling up its conversations</th><td>A closed agent still shows red when one of its conversations is asking you.</td><td>Hours: the most urgent of the existing session dots.</td></tr>
+      <tr><th scope="row"><span class="newb">NEW</span> A project label on a conversation, taken from its tasks (with “+1”)</th><td>Shows what a conversation is about without asking you or storing anything.</td><td>~0.5 day: read the conversation’s tasks (task records already carry the project and the conversation they came from).</td></tr>
+      <tr><th scope="row"><span class="newb">NEW</span> A continued conversation shown as one entry, with “Earlier part” folded at the top</th><td>Without it, every handoff adds a second row with the same title.</td><td>~1 day: the handoff engine already records the chain from old session to new; this only reads it.</td></tr>
+      <tr><th scope="row"><span class="newb">NEW</span> A Conversations tab on the agent’s profile</th><td>Where every conversation with an agent lives; “All N conversations” lands here.</td><td>~0.5 day: a list on an existing page.</td></tr>
+      <tr><th scope="row"><span class="newb">NEW</span> The Conversations page, a sidebar row under Fleet with no number</th><td>Everything across agents in one place, in aligned columns.</td><td>~1.5 days: one table page reusing the same list.</td></tr>
+      <tr><th scope="row"><span class="newb">NEW</span> “Ongoing” view on that page: working, asking you, or done and not yet opened</th><td>What you asked for (“all the ongoing agents”). It combines three states the sidebar dots already show (blue, red, green); no new state.</td><td>Hours: a filter.</td></tr>
+      <tr><th scope="row"><span class="newb">NEW</span> ⏰ / 🪝 shown in an agent conversation only while one exists</th><td>A follow-up or webhook the agent set up can be seen and cancelled.</td><td>Hours: a condition on the existing buttons.</td></tr>
+      <tr><th scope="row">Renamed, not new: “New conversation” instead of “Clear conversation”</th><td>Same action as today (a fresh session; the old one stays in OpenCode), but the old one is now listed, so nothing looks lost.</td><td>Copy change. Its confirm dialog and “Stop the agent first” refusal go: nothing is lost any more.</td></tr>
+    </tbody>
+  </table>
+  <p style="margin-top:12px" class="dropped"><b>Dropped from v1:</b> archiving and the Archived list (not a product concept); setting a conversation’s project by hand (a conversation has no stored project); the number on the Conversations row (Fleet and Needs you already count; a third number was noise); search on the page (not asked for; the agent filter covers it); “not listed until the first message” (the existing session title does the job).</p>
+</section>
+
+<script>
+const qs = new URLSearchParams(location.search);
+const AG = [
+  {slug:'manta', name:'Manta', ini:'M', color:'#1E9C86', lead:true, desc:'Leads every chat and hands work to the other agents.'},
+  {slug:'dev', name:'Dev', ini:'D', color:'#3D6FE0', desc:'Writes and fixes code in your projects.'},
+  {slug:'pd', name:'Product Designer', ini:'PD', color:'#9B4DD6', desc:'Designs features, screens and flows.'},
+  {slug:'reviewer', name:'Reviewer', ini:'R', color:'#C8456F', desc:'Reviews pull requests before they merge.'},
+  {slug:'seo', name:'SEO & Content', ini:'S', color:'#3E8E3A', desc:'Writes site pages and articles.'},
+  {slug:'qa', name:'QA', ini:'Q', color:'#C2611F', extra:true, desc:'Tests builds before release.'},
+  {slug:'data', name:'Data Analyst', ini:'DA', color:'#1F86A0', extra:true, desc:'Answers questions from your numbers.'},
+  {slug:'support', name:'Support', ini:'SU', color:'#6F5BB5', extra:true, desc:'Drafts replies to users.'},
+];
+const ARCH = {slug:'architect', name:'Architect', ini:'A', color:'#A8741A'};
+// tasks = the projects of the tasks this conversation started, newest first (job.project of jobs whose parent is this conversation). Nothing else is stored.
+const SEED = [
+  {id:'m1', ag:'manta', title:'Rethinking agent conversations', st:'run', age:'now', tasks:['MantaUI'], last:'I’ve asked Product Designer for a v2 of the mockup.'},
+  {id:'m2', ag:'manta', title:'LLM orchestration layer architecture', st:'ok', age:'2h', tasks:[], parts:2, last:'The layer owns retries; adapters report typed failures.'},
+  {id:'m6', ag:'manta', title:'Fix CI cache misses', st:'', age:'5h', tasks:['Ronda','MantaUI'], last:'Handed to Dev in both projects; MantaUI merged, Ronda in review.'},
+  {id:'m3', ag:'manta', title:'Architect agent Bookface research integration', st:'', age:'1d', tasks:['MantaUI'], last:'I’ll check on Friday whether the trial passed.', sched:[{p:'Check whether the Architect’s Bookface trial passed and tell me', when:'Fri 09:00', rec:'once'}]},
+  {id:'m4', ag:'manta', title:'Bookface agent source location', st:'', age:'2d', tasks:[], last:'The source lives in the shared tools folder, not in the agent.'},
+  {id:'m5', ag:'manta', title:'Release notes for 0.0.41', st:'', age:'4d', tasks:['MantaUI'], last:'Draft is in CHANGELOG.md.'},
+  {id:'d1', ag:'dev', title:'Fix the flaky upload test', st:'att', age:'5m', tasks:['Ronda'], last:'The upload test also fails on main. Fix it there too?'},
+  {id:'d2', ag:'dev', title:'Explain the session graph', st:'', age:'3d', tasks:[], last:'Nesting comes only from task records, parent ids and explicit links.'},
+  {id:'d3', ag:'dev', title:'Speed up search results', st:'', age:'4d', tasks:['Ronda'], last:'Added an index; search is 6× faster.'},
+  {id:'d4', ag:'dev', title:'Upgrade the iOS build to Xcode 17', st:'', age:'6d', tasks:['MantaUI'], last:'Merged in #1781.'},
+  {id:'p1', ag:'pd', title:'Agent conversation options', st:'run', age:'now', tasks:['MantaUI'], last:'Working on v2.'},
+  {id:'p2', ag:'pd', title:'Agent profile v5', st:'', age:'2d', tasks:['MantaUI'], last:'Decisions are in profile-v5-decisions.md.'},
+  {id:'r1', ag:'reviewer', title:'Review PR #1815', st:'ok', age:'6h', tasks:['MantaUI'], last:'Two findings, both fixed. Ready to merge.'},
+  {id:'q1', ag:'qa', title:'Smoke test the 0.0.42 build', st:'', age:'1d', tasks:['MantaUI'], last:'All 14 checks passed on macOS.'},
+  {id:'a1', ag:'data', title:'Weekly usage numbers', st:'', age:'3d', tasks:[], last:'Active boxes up 12% week on week.'},
+  {id:'a2', ag:'data', title:'Signup funnel drop-off', st:'', age:'5d', tasks:['Ronda'], last:'Most people stop at the phone step.'},
+  {id:'u1', ag:'support', title:'Reply drafts for beta testers', st:'ok', age:'1h', tasks:['mantaui.com website'], last:'Five drafts ready for you to send.'},
+];
+const PROJECTS = [
+  {name:'MantaUI', sessions:[['main','','3m'],['fix-ci','ok','1h'],['release notes','','2d']]},
+  {name:'Ronda', sessions:[['main','','5h']]},
+];
+const MODELS = ['Opus 5.5','Sonnet 5.5','Haiku 5.5'];
+const EFFORTS = ['Low','Medium','High','Max'];
+const AGENT_MODEL = {manta:'Opus 5.5', dev:'Sonnet 5.5', pd:'Opus 5.5', reviewer:'Opus 5.5', seo:'Sonnet 5.5', qa:'Haiku 5.5', data:'Sonnet 5.5', support:'Haiku 5.5'};
+const MOMENTS = [['browse','Talking to Manta'],['new','New conversation'],['handoff','After a handoff'],['noproj','No project'],['sched','A follow-up the agent set'],['profile','Agent’s Conversations tab'],['hub','Conversations page'],['hubempty','Page: nothing ongoing']];
+const MOMENT_NOTES = {
+  browse:'<b>Look at:</b> the agent rows <span class="newb">NEW</span>. Manta is open, with its three newest conversations. The muted label <span class="newb">NEW</span> is the project of the newest task each one started; “Ronda +1” started tasks in two. Closed agents show one roll-up dot <span class="newb">NEW</span>. The composer is the existing one, with no ⏰ 🔑 🪝 or trust toggle (this conversation has no follow-up).',
+  new:'<b>Look at:</b> “New conversation” makes a fresh session at once, the same thing Clear does today, and lists it at the top as “New conversation”. The old one stays listed. The existing auto-rename gives it a real title after the first turn. Try sending.',
+  handoff:'<b>Look at:</b> “LLM orchestration layer architecture” filled up and continued in a fresh session. It is one row <span class="newb">NEW</span>, read from the handoff chain the engine already records; the earlier part is folded at the top.',
+  noproj:'<b>Look at:</b> Dev’s “Explain the session graph” started no task, so there is no label in the sidebar. The page and the profile say “No project”.',
+  sched:'<b>Look at:</b> Manta scheduled a follow-up in this conversation, so the ⏰ button shows, with its count <span class="newb">NEW</span>. It opens the existing Scheduled card. Cancel the follow-up and the button goes away.',
+  profile:'<b>Look at:</b> the Conversations tab <span class="newb">NEW</span> on Manta’s profile, where “All 6 conversations” lands. The workspace is its own column, taken from tasks; “No project” when none was started.',
+  hub:'<b>Look at:</b> the Conversations page <span class="newb">NEW</span>, from the row under Fleet (no number). “Ongoing” <span class="newb">NEW</span> means working, asking you, or done and not yet opened: the three sidebar dots, no new state. The workspace is its own column, so rows line up.',
+  hubempty:'<b>Look at:</b> nothing is ongoing; the page says so and offers “All”.',
+};
+
+const state = {
+  m: MOMENTS.some(([k])=>k===qs.get('m')) ? qs.get('m') : 'browse',
+  theme: qs.get('theme')==='dark' ? 'dark' : 'light',
+  team: qs.get('team')==='8' ? 8 : 5,
+  sel:null, expanded:new Set(), convs:[], hubScope:'ongoing', filter:'all', toast:null, model:{}, effort:{}, fast:{}, schedOpen:false, n:0,
+};
+function reset(){
+  state.convs = SEED.map(c=>({...c, sched:c.sched?c.sched.map(s=>({...s})):[]}));
+  state.expanded = new Set(['manta']); state.hubScope='ongoing'; state.filter='all'; state.toast=null; state.schedOpen=false;
+  state.sel = {browse:'m1', new:'m1', handoff:'m2', noproj:'d2', sched:'m3', profile:'profile:manta', hub:'hub', hubempty:'hub'}[state.m];
+  if (state.m==='noproj') state.expanded.add('dev');
+  if (state.m==='hubempty') state.convs.forEach(c=>{ c.st=''; });
+  if (state.m==='new') newConversation('manta', true);
+  if (state.m==='sched') state.schedOpen = true;
+}
+const agents = () => AG.filter(a=>state.team===8 || !a.extra);
+const agentOf = (slug) => AG.find(a=>a.slug===slug) || ARCH;
+const live = () => state.convs.filter(c=>agents().some(a=>a.slug===c.ag));
+const convsOf = (slug) => live().filter(c=>c.ag===slug);
+const conv = (id) => state.convs.find(c=>c.id===id);
+const RANK = {att:3, run:2, ok:1, '':0};
+const rollup = (list) => list.reduce((b,c)=>RANK[c.st]>RANK[b]?c.st:b,'');
+const DOT_TITLE = {run:'Working', att:'Asking you something — click to answer', ok:'Done — click to view', '':'Idle', none:''};
+const ST_WORD = {run:'Working', att:'Asking you', ok:'Done', '':'Idle'};
+const ongoing = (c) => !!c.st;
+const projLabel = (c) => c.tasks.length ? c.tasks[0] + (c.tasks.length>1 ? ' +' + (c.tasks.length-1) : '') : '';
+const projTitle = (c) => c.tasks.length ? 'Tasks started here ran in ' + c.tasks.join(', ') : 'No task started here: no project';
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const icon = (id, cls='') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+const av = (a, size='xs') => `<span class="av ${size}" style="background:${a.color}" aria-hidden="true">${a.ini}</span>`;
+const dot = (st) => `<span class="st ${st||''}" role="img" aria-label="${DOT_TITLE[st||'']}"></span>`;
+
+function newConversation(slug, quiet){
+  const id = 'n' + (++state.n);
+  state.convs.unshift({id, ag:slug, title:'New conversation', st:'', age:'now', tasks:[], last:'No messages yet.', msgs:[], fresh:true, sched:[]});
+  state.sel = id; state.expanded.add(slug);
+  if (!quiet) render();
+}
+
+/* ================= sidebar ================= */
+function convRow(c){
+  const on = state.sel===c.id, lbl = projLabel(c);
+  return `<button type="button" class="srow kid${on?' on':''}" data-go="${c.id}" title="${esc(c.title)} · ${esc(projTitle(c))} · ${c.age}${c.parts?' · continued after a handoff':''}">${dot(c.st)}<span class="t">${esc(c.title)}</span><span class="ws">${esc(lbl)}</span></button>`;
+}
+function agentBlock(a){
+  const list = convsOf(a.slug), open = state.expanded.has(a.slug);
+  const inAgent = list.some(c=>c.id===state.sel) || state.sel==='profile:'+a.slug;
+  let kids = '';
+  if (open){
+    if (!list.length) kids += `<p class="sbnote">No conversations yet.</p>`;
+    kids += list.slice(0,3).map(convRow).join('');
+    if (list.length>3) kids += `<button type="button" class="srow kid muted" data-go="profile:${a.slug}"><span class="st none"></span><span class="t">All ${list.length} conversations</span></button>`;
+    kids += `<button type="button" class="srow kid create" data-new="${a.slug}"><span class="st none"></span><span class="t">${icon('plus','s12')} New conversation</span></button>`;
+  }
+  return `<div class="arow">
+      <button type="button" class="chev" aria-expanded="${open}" aria-label="${open?'Hide':'Show'} ${esc(a.name)}’s conversations" data-toggle="${a.slug}">${icon('chev','s12')}</button>
+      <button type="button" class="srow${inAgent&&!open?' on':''}" data-agent="${a.slug}" title="${esc(a.name)} · opens the newest conversation">${av(a)}<span class="t">${esc(a.name)}</span>${a.lead?'<span class="tag accent">lead</span>':''}${dot(open?'none':rollup(list))}</button>
+    </div>${kids}`;
+}
+function sidebar(){
+  const top = `
+    <button type="button" class="srow nav" data-toast="CTO (unchanged)"><span class="ic">${icon('cto','s14')}</span><span class="t">CTO</span></button>
+    <button type="button" class="srow nav" data-toast="Routines (unchanged)"><span class="ic">${icon('cal','s14')}</span><span class="t">Routines</span></button>
+    <button type="button" class="srow nav" data-toast="Needs you (unchanged)" aria-label="Needs you, 1 decision waiting"><span class="ic">${icon('inbox','s14')}</span><span class="t">Needs you</span><span class="badge" aria-hidden="true">1</span></button>
+    <button type="button" class="srow nav" data-toast="Fleet (unchanged)" aria-label="Fleet, 2 in progress"><span class="ic">${icon('grid','s14')}</span><span class="t">Fleet</span><span class="count" aria-hidden="true">2</span></button>
+    <button type="button" class="srow nav${state.sel==='hub'?' on':''}" data-go="hub" title="Every agent conversation"><span class="ic">${icon('msg','s14')}</span><span class="t">Conversations</span></button>`;
+  const agentsH = `<div class="sb-h"><span>Agents</span><button type="button" class="linkbtn" data-toast="Opens a chat with Manta to describe the new agent (existing)">+ New agent</button></div>`;
+  const arch = `<div class="arow"><span class="chev" aria-hidden="true"></span><button type="button" class="srow${state.sel==='profile:architect'?' on':''}" data-go="profile:architect" title="Works through tasks Manta hands it">${av(ARCH)}<span class="t">Architect</span><span class="tag">via Manta</span></button></div>`;
+  const ws = `<div class="sb-h">Workspace</div>` + PROJECTS.map(p=>`
+    <div class="sb-p">${icon('chevd','s12 tx4')}<span>${p.name}</span></div>
+    ${p.sessions.map(([n,st,age])=>`<button type="button" class="srow" data-toast="Project session (unchanged)">${dot(st)}<span class="t">${n}</span><span class="age">${age}</span></button>`).join('')}`).join('');
+  const foot = `<div class="sbfoot"><button type="button" class="srow muted" data-toast="Settings (unchanged)"><span class="ic tx4">${icon('gear','s14')}</span><span class="t">Settings</span></button></div>`;
+  return `<nav class="sb" aria-label="Sidebar">${top}${agentsH}${agents().map(agentBlock).join('')}${arch}${ws}${foot}</nav>`;
+}
+
+/* ================= conversation ================= */
+function defaultMsgs(c){
+  if (c.id==='m1') return [
+    ['you','Make a v2: no archiving, project label only from tasks, and use the composer we already have.'],
+    ['agent','Handing it to Product Designer.'],
+    ['task','Agent conversations, v2','MantaUI','run','Product Designer · Working · 2/5']];
+  if (c.id==='m2') return [
+    ['you','Picking up: should the orchestration layer own retries, or leave them to each provider adapter?'],
+    ['agent','The layer should own them. Adapters report a typed failure (rate limit, overloaded, signed out) and the layer decides: wait, switch seat, or give up.']];
+  if (c.id==='m3') return [
+    ['you','Did the Architect get Bookface as a research source?'],
+    ['task','Add Bookface to the Architect’s sources','MantaUI','ok','Architect · Done'],
+    ['agent','Yes. Its trial is still running; I’ve set a follow-up for Friday 09:00 to check whether it passed and tell you here.']];
+  if (c.id==='m6') return [
+    ['you','CI cache misses again, in both projects.'],
+    ['task','Fix CI cache misses','MantaUI','ok','Dev · Merged'],
+    ['task','Fix CI cache misses','Ronda','run','Dev · In review']];
+  if (c.id==='d1') return [
+    ['you','The upload test is failing again on Ronda. Fix it.'],
+    ['task','Fix the flaky upload test','Ronda','att','Dev · Waiting on you'],
+    ['ask','The upload test also fails on main. Fix it there too, or only on Ronda’s branch?',['Fix it on both','Only Ronda’s branch']]];
+  if (c.id==='d2') return [
+    ['you','How does the sidebar decide what nests under what?'],
+    ['agent','Only from three facts: a background task’s own record, the parent id a subagent carries, and links set on purpose. Nothing is guessed from names or folders.']];
+  return [['you','About “'+c.title+'”'],['agent',esc(c.last)]];
+}
+function transcript(c){
+  if (!c.msgs) c.msgs = defaultMsgs(c);
+  const a = agentOf(c.ag);
+  if (!c.msgs.length) return `<div class="cempty">${av(a,'md')}<p class="t-body semi" style="margin:10px 0 4px">New conversation with ${esc(a.name)}</p><p class="t-label tx3">${esc(a.name)} still knows its instructions, what it learned from your corrections and each project’s notes. Your earlier conversations stay listed under ${esc(a.name)}.</p></div>`;
+  const fold = c.parts ? `<details class="cont${state.m==='handoff'?' hi':''}"><summary><span class="line"></span><span>Earlier part · 214 messages, 27 Nov – 1 Dec · <u>Show summary</u></span><span class="line"></span></summary>
+    <div class="body"><p class="t-meta tx3" style="margin:0 0 4px">This conversation filled up on 1 Dec and continued in a fresh session. Summary of the earlier part:</p>
+    We compared a thin router with a full orchestration layer and settled on the layer. Open question carried over: who owns retries.
+    <div style="margin-top:8px"><button type="button" class="btn sm" data-toast="Opens the earlier session, read-only (mock)">Open earlier part</button></div></div></details>` : '';
+  return `<div class="msgs-in">` + fold + c.msgs.map(m=>{
+    if (m[0]==='you') return `<div class="uwrap"><div class="umsg">${esc(m[1])}</div></div>`;
+    if (m[0]==='agent') return `<div class="amsg">${m[1]}</div>`;
+    if (m[0]==='task') return `<div class="runcard">${dot(m[3])}<div style="min-width:0;flex:1"><div class="rc-t">${esc(m[1])}</div><div class="rc-m"><span class="pchip">${icon('folder','s12')}${esc(m[2])}</span><span>${esc(m[4])}</span></div></div><button class="btn sm" type="button" data-toast="Opens the task’s session (existing)">Open</button></div>`;
+    if (m[0]==='ask') return `<div class="ask"><h5>${esc(a.name)} asks you</h5><p class="sub">${esc(m[1])}</p>${m[2].map(o=>`<button class="opt" type="button" data-answer="${esc(o)}">${esc(o)}</button>`).join('')}</div>`;
+    return '';
+  }).join('') + `</div>`;
+}
+function composer(c, a){
+  const model = state.model[c.id] || AGENT_MODEL[a.slug];
+  const effort = state.effort[c.id] || 'High';
+  const fast = !!state.fast[c.id];
+  const running = c.st==='run';
+  const card = state.schedOpen ? `<div class="schedcard" role="region" aria-label="Scheduled"><div class="hd">${icon('cto','s14 tx3')}<b>Scheduled</b><span class="spacer"></span><button type="button" class="ibtn" data-schedclose aria-label="Close" title="Close">×</button></div>
+      ${c.sched.length ? c.sched.map((s,i)=>`<div class="row"><span class="p" title="${esc(s.p)}">${esc(s.p)}</span><span class="n" title="Next run">${esc(s.when)} · ${esc(s.rec)}</span><button type="button" class="btn sm" data-schedcancel="${i}">Cancel</button></div>`).join('') : `<div class="empty">No scheduled tasks in this session.</div>`}</div>` : '';
+  const sched = c.sched.length ? `<button type="button" class="mb" data-sched title="View / cancel scheduled tasks" aria-label="schedules">${icon('cto','s14')}<span class="cnum" aria-hidden="true">${c.sched.length}</span></button>` : '';
+  return `<div class="rcomp"><div class="measure">${card}
+    <form class="rbox" id="cform">
+      <textarea id="cin" rows="1" placeholder="Reply, or describe the next task…" aria-label="Message ${esc(a.name)}"></textarea>
+      <button type="submit" class="rsend" id="csend" hidden aria-label="Send message" title="Send (Enter)">${icon('send','s14')}</button>
+      ${running?`<button type="button" class="rsend" data-toast="Stopped (mock)" aria-label="Stop the running turn" title="Stop (Esc)"><span style="width:10px;height:10px;background:currentColor;border-radius:2px;display:block"></span></button>`:''}
+    </form>
+    <div class="rmeta">
+      <span class="l">
+        <span class="split">
+          <button type="button" popovertarget="modelpop" style="anchor-name:--mdl" title="Starts on ${esc(a.name)}’s own model; pick another for this conversation"><span class="spark">✦</span>${esc(model)}${icon('chevd','s12')}</button>
+          <button type="button" popovertarget="effpop" style="anchor-name:--eff" title="Effort">${effort}${icon('chevd','s12')}</button>
+          <button type="button" data-fast aria-pressed="${fast}" title="${fast?'Fast mode on':'Fast mode off'}">${fast?'⚡︎':'<span class="tx4">⚡︎</span>'}</button>
+        </span>
+        <div popover id="modelpop" class="pop above" style="position-anchor:--mdl;width:230px"><div class="pk-h">Model for this conversation</div>${MODELS.map(m=>`<button type="button" data-model="${m}"><span class="grow">${m}</span>${m===AGENT_MODEL[a.slug]?'<span class="t-meta tx3">'+esc(a.name)+'’s</span>':''}</button>`).join('')}</div>
+        <div popover id="effpop" class="pop above" style="position-anchor:--eff;width:160px"><div class="pk-h">Effort</div>${EFFORTS.map(e=>`<button type="button" data-effort="${e}"><span class="grow">${e}</span></button>`).join('')}</div>
+        <span class="l" style="gap:12px">
+          <button type="button" class="mb" data-toast="Recording… (mock; shown when a Groq key is set)" aria-label="Voice (⇧⌘M)" title="Voice (⇧⌘M)">${icon('mic','s14')}</button>
+          <button type="button" class="mb" data-toast="Opens the file picker (mock)" aria-label="Attach files" title="Attach files">${icon('clip','s14')}</button>
+        </span>
+      </span>
+      <span class="r">
+        <button type="button" class="mb" data-toast="Plan usage: 41% of this 5-hour window" aria-label="plan usage" title="Plan usage: 41% of this 5-hour window"><span class="disc"><i></i></span></button>
+        ${sched}
+      </span>
+    </div>
+    <div class="trust-gone" aria-hidden="true"></div>
+  </div></div>`;
+}
+function convView(){
+  const c = conv(state.sel), a = agentOf(c.ag);
+  const head = `<div class="shead"><span class="crumb"><span class="mut">${esc(a.name)}</span><span class="slash">/</span><span class="last">${esc(c.title)}</span></span>
+    <span class="sp">
+      ${c.fresh?'':`<button type="button" class="ctxpill" data-toast="Context: 38% of the window · earlier messages are summarized automatically"><span class="track"><i style="width:22%;background:var(--ok)"></i><i style="width:10%;background:#0ea5a4"></i><i style="width:6%;background:#f59e0b"></i></span><span class="pct">38%</span></button>`}
+      <button type="button" class="ibtn" data-toast="Artifacts (existing)" aria-label="Artifacts">${icon('book','s14')}</button>
+      <button type="button" class="btn ghost sm" data-new="${a.slug}" title="Starts a fresh conversation; this one stays listed">${icon('plus','s14')}New conversation</button>
+      <button type="button" class="btn ghost sm" data-go="profile:${a.slug}">Profile</button>
+      <button type="button" class="ibtn" popovertarget="cmenu" style="anchor-name:--cm" aria-label="Conversation actions">⋯</button>
+      <div popover id="cmenu" class="pop" style="position-anchor:--cm;position-area:block-end span-inline-start;width:260px" role="menu">
+        <button type="button" data-toast="Summarized (mock; the existing compact)"><span class="grow">Summarize earlier messages now</span></button></div>
+    </span></div>`;
+  return `<div class="main">${head}<div class="msgs" id="msgs">${transcript(c)}</div>${composer(c, a)}${toastHtml()}</div>`;
+}
+
+/* ================= aligned list (profile tab + page) ================= */
+function ctable(list, withAgent){
+  const cols = withAgent
+    ? `<colgroup><col style="width:170px"><col><col style="width:170px"><col style="width:130px"><col style="width:84px"></colgroup>`
+    : `<colgroup><col style="width:28px"><col><col style="width:170px"><col style="width:84px"></colgroup>`;
+  const head = withAgent
+    ? `<thead><tr><th scope="col">Agent</th><th scope="col">Conversation</th><th scope="col">Workspace</th><th scope="col">Status</th><th scope="col" class="num">Updated</th></tr></thead>`
+    : `<thead><tr><th scope="col"><span style="position:absolute;width:1px;height:1px;overflow:hidden">Status</span></th><th scope="col">Conversation</th><th scope="col">Workspace</th><th scope="col" class="num">Updated</th></tr></thead>`;
+  const rows = list.map(c=>{
+    const a = agentOf(c.ag), w = projLabel(c);
+    const ttl = `<td><button type="button" class="ttlbtn" data-go="${c.id}">${esc(c.title)}${c.parts?' <span class="tag">continued</span>':''}</button><div class="snip">${esc(c.last)}</div></td>`;
+    const wsc = `<td class="wscol${w?'':' none'}" title="${esc(projTitle(c))}">${esc(w||'No project')}</td>`;
+    return withAgent
+      ? `<tr data-row="${c.id}"><td><span class="agentc">${av(a,'sm')}${esc(a.name)}</span></td>${ttl}${wsc}<td><span class="stc">${dot(c.st)}${ST_WORD[c.st]}</span></td><td class="num">${c.age}</td></tr>`
+      : `<tr data-row="${c.id}"><td>${dot(c.st)}</td>${ttl}${wsc}<td class="num">${c.age}</td></tr>`;
+  }).join('');
+  return `<table class="ctable">${cols}${head}<tbody>${rows}</tbody></table>`;
+}
+function profileView(slug){
+  const a = agentOf(slug);
+  if (slug==='architect') return `<div class="main"><div class="shead"><span class="crumb"><span class="mut">Agents</span><span class="slash">/</span>Architect</span></div><div class="page"><div class="col"><div class="hero">${av(ARCH,'lg')}<div><h1>Architect</h1><p class="t-label tx3" style="margin:4px 0 0">Builds and improves agents. It has no conversations of its own: ask Manta, and it runs as a task.</p></div></div></div></div>${toastHtml()}</div>`;
+  const list = convsOf(slug);
+  return `<div class="main"><div class="shead"><span class="crumb"><span class="mut">Agents</span><span class="slash">/</span>${esc(a.name)}</span></div>
+    <div class="page"><div class="col">
+      <div class="hero">${av(a,'lg')}<div style="min-width:0"><h1>${esc(a.name)}</h1><p class="t-label tx3" style="margin:4px 0 0">${esc(a.desc)}</p></div>
+        <div class="acts"><button type="button" class="btn primary" data-new="${slug}">New conversation</button></div></div>
+      <div class="tabs" role="tablist" aria-label="${esc(a.name)}">
+        <button class="tab" role="tab" type="button" aria-selected="false" disabled title="Unchanged; not part of this design">Overview</button>
+        <button class="tab" role="tab" type="button" aria-selected="true">Conversations<span class="n">${list.length}</span></button>
+        <button class="tab" role="tab" type="button" aria-selected="false" disabled title="Changes to the agent; unchanged">History</button>
+        <button class="tab" role="tab" type="button" aria-selected="false" disabled title="Unchanged; not part of this design">Settings</button>
+      </div>
+      <p class="t-meta tx3" style="margin:0">Newest first; the sidebar shows the three newest. Workspace = where the tasks started from that conversation ran.</p>
+      ${list.length ? ctable(list, false) : `<p class="emptyrow">No conversations yet. Start one with “New conversation”.</p>`}
+    </div></div>${toastHtml()}</div>`;
+}
+function hubView(){
+  const all = live();
+  const scoped = state.hubScope==='ongoing' ? all.filter(ongoing) : all;
+  const counts = {}; scoped.forEach(c=>counts[c.ag]=(counts[c.ag]||0)+1);
+  const list = scoped.filter(c=>state.filter==='all'||c.ag===state.filter).sort((x,y)=>RANK[y.st]-RANK[x.st]);
+  const nOn = all.filter(ongoing).length;
+  const empty = state.hubScope==='ongoing' && !scoped.length
+    ? `<p class="emptyrow">Nothing is ongoing: no agent is working, asking you, or done with something you haven’t opened. <button type="button" class="linkbtn" data-scope="all" style="font-size:14px">Show all ${all.length} conversations</button></p>`
+    : `<p class="emptyrow">No conversation for this agent here. <button type="button" class="linkbtn" data-filter="all" style="font-size:14px">Show all agents</button></p>`;
+  return `<div class="main"><div class="shead"><span class="crumb">Conversations</span><span class="sp">
+      <button type="button" class="btn primary sm" popovertarget="hubnew" style="anchor-name:--hn">${icon('plus','s14')}New conversation</button>
+      <div popover id="hubnew" class="pop" style="position-anchor:--hn;position-area:block-end span-inline-start"><div class="pk-h">Who do you want to talk to?</div>${agents().map(a=>`<button type="button" data-new="${a.slug}">${av(a,'sm')}<span class="grow">${esc(a.name)}</span></button>`).join('')}</div>
+    </span></div>
+    <div class="page"><div class="col" style="max-width:1000px;gap:14px">
+      <div class="toolbar">
+        <div class="seg" role="group" aria-label="Which conversations"><button type="button" data-scope="ongoing" aria-pressed="${state.hubScope==='ongoing'}">Ongoing · ${nOn}</button><button type="button" data-scope="all" aria-pressed="${state.hubScope==='all'}">All · ${all.length}</button></div>
+        <div class="filters" role="group" aria-label="Filter by agent" style="margin-left:8px">
+          <button type="button" class="fchip all" data-filter="all" aria-pressed="${state.filter==='all'}">All agents</button>
+          ${agents().filter(a=>counts[a.slug]).map(a=>`<button type="button" class="fchip" data-filter="${a.slug}" aria-pressed="${state.filter===a.slug}">${av(a)}${esc(a.name)} · ${counts[a.slug]}</button>`).join('')}
+        </div>
+      </div>
+      ${list.length ? ctable(list, true) : empty}
+      <p class="t-meta tx3" style="margin:0">Ongoing = working, asking you, or done and not yet opened (the blue, red and green sidebar dots). Everything else is under “All” and on each agent’s profile.</p>
+    </div></div>${toastHtml()}</div>`;
+}
+const toastHtml = () => state.toast ? `<div class="toast" role="status">${esc(state.toast)}</div>` : '';
+
+/* ================= render + wiring ================= */
+function render(){
+  document.documentElement.dataset.theme = state.theme;
+  document.getElementById('d-m').innerHTML = MOMENTS.map(([k,l])=>`<button type="button" data-v="${k}" aria-pressed="${k===state.m}">${l}</button>`).join('');
+  for (const [id,key] of [['d-team','team'],['d-theme','theme']]) document.querySelectorAll(`#${id} button`).forEach(b=>b.setAttribute('aria-pressed', String(b.dataset.v===String(state[key]))));
+  document.getElementById('moment-note').innerHTML = MOMENT_NOTES[state.m] || '';
+  const s = String(state.sel);
+  const main = s==='hub' ? hubView() : s.startsWith('profile:') ? profileView(s.slice(8)) : convView();
+  document.getElementById('app').innerHTML = sidebar() + main;
+  wire();
+}
+function toast(msg){ state.toast = msg; render(); clearTimeout(toast.t); toast.t = setTimeout(()=>{ state.toast=null; render(); }, 2600); }
+function go(target){
+  state.toast = null; state.schedOpen = false;
+  state.sel = target;
+  const c = conv(target); if (c){ state.expanded.add(c.ag); if (c.st==='ok') c.st=''; }
+  render();
+}
+function send(text){
+  const c = conv(state.sel); if (!c) return;
+  c.msgs = c.msgs || defaultMsgs(c);
+  c.msgs.push(['you', text]);
+  if (c.fresh){
+    c.fresh = false;
+    c.title = text.replace(/\s+/g,' ').split(' ').slice(0,6).join(' ').replace(/[.?!,]$/,''); c.title = c.title.charAt(0).toUpperCase()+c.title.slice(1);
+    c.msgs.push(['agent','<span class="tx3">(Mock: the agent replies here. The title above came from the existing auto-rename after this first turn. No task has started, so no project label yet.)</span>']);
+  }
+  c.age='now'; c.last=text;
+  state.convs = [c, ...state.convs.filter(x=>x!==c)];
+  render(); const m = document.getElementById('msgs'); if (m) m.scrollTop = m.scrollHeight;
+}
+function wire(){
+  const app = document.getElementById('app');
+  const hide = (b)=>{ const p=b.closest('[popover]'); if (p) p.hidePopover(); };
+  app.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click', (e)=>{ e.stopPropagation(); hide(b); go(b.dataset.go); }));
+  app.querySelectorAll('[data-new]').forEach(b=>b.addEventListener('click', ()=>{ hide(b); state.schedOpen=false; newConversation(b.dataset.new); }));
+  app.querySelectorAll('tr[data-row]').forEach(r=>r.addEventListener('click', ()=>go(r.dataset.row)));
+  app.querySelectorAll('[data-agent]').forEach(b=>b.addEventListener('click', ()=>{ const slug=b.dataset.agent, c=convsOf(slug)[0]; if (c) go(c.id); else newConversation(slug); }));
+  app.querySelectorAll('[data-toggle]').forEach(b=>b.addEventListener('click', ()=>{ const s=b.dataset.toggle; state.expanded.has(s)?state.expanded.delete(s):state.expanded.add(s); render(); app.querySelector(`[data-toggle="${s}"]`)?.focus(); }));
+  app.querySelectorAll('[data-toast]').forEach(b=>b.addEventListener('click', ()=>{ hide(b); toast(b.dataset.toast); }));
+  app.querySelectorAll('[data-answer]').forEach(b=>b.addEventListener('click', ()=>{ const c=conv(state.sel); c.msgs = c.msgs.filter(m=>m[0]!=='ask'); c.msgs.push(['you', b.dataset.answer]); c.st='run'; render(); }));
+  app.querySelectorAll('[data-model]').forEach(b=>b.addEventListener('click', ()=>{ hide(b); state.model[state.sel]=b.dataset.model; render(); }));
+  app.querySelectorAll('[data-effort]').forEach(b=>b.addEventListener('click', ()=>{ hide(b); state.effort[state.sel]=b.dataset.effort; render(); }));
+  app.querySelectorAll('[data-fast]').forEach(b=>b.addEventListener('click', ()=>{ state.fast[state.sel]=!state.fast[state.sel]; render(); }));
+  app.querySelectorAll('[data-sched]').forEach(b=>b.addEventListener('click', ()=>{ state.schedOpen=!state.schedOpen; render(); }));
+  app.querySelectorAll('[data-schedclose]').forEach(b=>b.addEventListener('click', ()=>{ state.schedOpen=false; render(); }));
+  app.querySelectorAll('[data-schedcancel]').forEach(b=>b.addEventListener('click', ()=>{ const c=conv(state.sel); c.sched.splice(+b.dataset.schedcancel,1); if(!c.sched.length) state.schedOpen=false; toast('Follow-up cancelled. Nothing is scheduled in this conversation now.'); }));
+  app.querySelectorAll('[data-scope]').forEach(b=>b.addEventListener('click', ()=>{ state.hubScope=b.dataset.scope; state.filter='all'; render(); }));
+  app.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click', ()=>{ state.filter=b.dataset.filter; render(); }));
+  const f = document.getElementById('cform'), ta = document.getElementById('cin'), sb = document.getElementById('csend');
+  if (f){
+    ta.addEventListener('input', ()=>{ sb.hidden = !ta.value.trim(); ta.style.height='auto'; ta.style.height=Math.min(ta.scrollHeight,140)+'px'; });
+    ta.addEventListener('keydown', (e)=>{ if (e.key==='Enter' && !e.shiftKey){ e.preventDefault(); if (ta.value.trim()) send(ta.value.trim()); } });
+    f.addEventListener('submit', (e)=>{ e.preventDefault(); if (ta.value.trim()) send(ta.value.trim()); });
+    if (conv(state.sel)?.fresh) ta.focus({preventScroll:true});
+  }
+}
+function bindDemo(id, fn){ document.getElementById(id).addEventListener('click', (e)=>{ const b=e.target.closest('button[data-v]'); if(b) fn(b.dataset.v); }); }
+bindDemo('d-m', v=>{ state.m=v; reset(); render(); });
+bindDemo('d-team', v=>{ state.team=+v; if (!agents().some(a=>a.slug===(conv(state.sel)?.ag)) && !String(state.sel).match(/^(hub|profile:)/)) reset(); render(); });
+bindDemo('d-theme', v=>{ state.theme=v; render(); });
+reset(); render();
+</script>
+</body>
+</html>

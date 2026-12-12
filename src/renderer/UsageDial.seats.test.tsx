@@ -2,7 +2,7 @@
 //
 // The multi-account usage dial + popover (spec §7a): one seat is unchanged,
 // several seats add the seat sections, auto shows "next" + the ↷ badge, manual
-// shows a working "Use" button that reports its result.
+// shows a working "Use this seat" link that reports its result.
 
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { act } from "react";
@@ -57,10 +57,12 @@ describe("UsageDial — one seat (unchanged)", () => {
     const { popover } = await open([oneSeatView()], { seatId: "s1" });
     expect(popover).toBeTruthy();
     expect(popover.textContent).toContain("Claude");
-    expect(popover.textContent).toContain("5h");
-    expect(popover.textContent).toContain("7d");
     expect(popover.textContent).toMatch(/updated/i);
     expect(popover.textContent).not.toContain("Other seats");
+    // one seat: the same table with a single highlighted row, and no cards
+    expect(popover.querySelector('[data-testid="usage-reset-cards"]')).toBeNull();
+    expect(popover.querySelectorAll('[data-testid="usage-seat-table"] tbody tr')).toHaveLength(1);
+    expect(Array.from(popover.querySelectorAll("th")).map((t) => t.textContent)).toEqual(["Seat", "5-hour", "Weekly"]);
     expect(popover.textContent).not.toContain("Manage seats");
     expect(popover.textContent).not.toContain("Automatic");
     expect(popover.querySelector('[data-testid="usage-conversation-seat"]')).toBeNull();
@@ -69,7 +71,7 @@ describe("UsageDial — one seat (unchanged)", () => {
 
   it("no seat info at all (older box): same classic popover", async () => {
     const { popover } = await open([], { seatId: null });
-    expect(popover.textContent).toContain("5h");
+    expect(popover.querySelectorAll('[data-testid="usage-seat-table"] tbody tr')).toHaveLength(1);
     expect(popover.textContent).not.toContain("Other seats");
   });
 });
@@ -90,10 +92,15 @@ describe("UsageDial — three seats, automatic", () => {
     expect(popover.textContent).toContain("96%");
     expect(popover.textContent).not.toContain("58%");
     expect(popover.textContent).toContain("Automatic");
-    expect(popover.querySelector('[data-testid="usage-conversation-seat"]')?.textContent).toContain("Work · Seat 1");
-    expect(popover.textContent).toContain("Other seats");
-    // grouped under their accounts, current seat excluded
-    expect(popover.querySelector('[data-seat-id="s1"]')).toBeNull();
+    // the separate seat line is gone: the highlighted first row names the seat
+    expect(popover.querySelector('[data-testid="usage-conversation-seat"]')).toBeNull();
+    expect(popover.querySelector('[data-testid="usage-reset-cards"]')).toBeNull();
+    // one table: this conversation's seat leads (highlighted), the others follow grouped under their accounts
+    expect(popover.querySelector('[data-testid="usage-seat-table"]')).toBeTruthy();
+    const s1 = popover.querySelector('[data-seat-id="s1"]') as HTMLElement;
+    expect(s1.getAttribute("data-current")).toBe("true");
+    expect(s1.textContent).toContain("this conversation");
+    expect(s1.textContent).not.toContain("next");
     const s2 = popover.querySelector('[data-seat-id="s2"]') as HTMLElement;
     const s3 = popover.querySelector('[data-seat-id="s3"]') as HTMLElement;
     expect(s2.textContent).toContain("next");
@@ -101,7 +108,7 @@ describe("UsageDial — three seats, automatic", () => {
     expect(popover.textContent).toContain("Personal");
     expect(popover.textContent).toContain("Manage seats");
     // auto mode: no Use buttons
-    expect(Array.from(popover.querySelectorAll("button")).some((b) => b.textContent === "Use")).toBe(false);
+    expect(Array.from(popover.querySelectorAll("button")).some((b) => b.textContent === "Use this seat")).toBe(false);
   });
 
   it("every seat mid-reset: the ring is an empty pulsing track and the tooltip says so", async () => {
@@ -123,16 +130,17 @@ describe("UsageDial — three seats, automatic", () => {
     expect(trigger.getAttribute("title")).toContain("Claude · 97% of the 5h across 3 seats");
     const s2bars = popover.querySelector('[data-seat-id="s2"]') as HTMLElement;
     expect(s2bars.querySelector('[data-window-kind="session"]')?.getAttribute("data-blocked")).toBe("true");
-    expect(s2bars.querySelector('[data-window-kind="weekly"]')?.getAttribute("data-blocked")).toBeNull();
+    expect(s2bars.querySelector('[data-window-kind="weekly"]')?.getAttribute("data-blocked")).toBe("true"); // the whole seat is unusable
   });
 
-  it("on the blocked seat itself, the popover's 5h row is greyed and says why", async () => {
+  it("on the blocked seat itself, its 5h cell in the highlighted first row is greyed and says why", async () => {
     const v = threeSeatView();
     v.accounts[0].seats[1] = seat("s2", "Seat 2", 20, 100);
     const { popover } = await open([v], { seatId: "s2" });
-    expect(popover.querySelector('[data-blocked="true"]')?.textContent).toContain(
-      "not usable until the 7d limit resets",
-    );
+    const blocked = popover.querySelector('[data-current="true"] [data-blocked="true"]') as HTMLElement;
+    expect(blocked.getAttribute("data-window-kind")).toBe("session");
+    expect(blocked.className).toContain("opacity-40");
+    expect(blocked.getAttribute("title")).toBe("Seat not usable until its weekly limit resets");
   });
 
   it("manual mode on a seat whose 7d is used up: the ring reads full, not 20%", async () => {
@@ -171,14 +179,14 @@ describe("UsageDial — three seats, automatic", () => {
     expect(h!.container.querySelector('[data-move-coming="true"]')).toBeTruthy();
   });
 
-  it("shows the last move (and the re-sent history for a cross-org move)", async () => {
+  it("no last-move block, even when the box reports a move", async () => {
     const { popover } = await open([threeSeatView()], {
       seatId: "s2",
       lastMove: { from: "s1", fromLabel: "Seat 1", at: NOW - 2 * 3_600_000, reason: "load", crossOrg: true, line: "Moved from Seat 1 · to balance load", resentText: "history re-sent: 128k" },
     });
-    const lm = popover.querySelector('[data-testid="usage-last-move"]') as HTMLElement;
-    expect(lm.textContent).toContain("Moved from Seat 1 · to balance load · 2h ago");
-    expect(lm.textContent).toContain("history re-sent: 128k");
+    expect(popover.querySelector('[data-testid="usage-last-move"]')).toBeNull();
+    expect(popover.textContent).not.toContain("Moved from");
+    expect(popover.textContent).not.toContain("history re-sent");
   });
 
   it("shows only the current provider (no other subscriptions) and 'Manage seats' opens Settings → Accounts", async () => {
@@ -188,7 +196,6 @@ describe("UsageDial — three seats, automatic", () => {
     const { popover } = await open([threeSeatView(), codex], { seatId: "s1", usage: [claudeSnapshot, codexSnapshot] });
     expect(popover.querySelector('[data-testid="usage-other-subscriptions"]')).toBeNull();
     expect(popover.textContent).not.toContain("OpenAI");
-    expect(popover.textContent).not.toContain("this conversation");
     expect(popover.textContent).not.toMatch(/\d+ chats?\b/);
     const manage = Array.from(popover.querySelectorAll("button")).find((b) => b.textContent === "Manage seats")!;
     await act(async () => {
@@ -205,7 +212,7 @@ describe("UsageDial — three seats, automatic", () => {
     v.accounts[1].seats = Array.from({ length: 6 }, (_, i) => seat(`x${i}`, `Extra ${i}`, 10 + i));
     const { popover } = await open([v], { seatId: "s1" });
     const list = popover.querySelector(".manta-seat-list") as HTMLElement;
-    expect(list.querySelectorAll("[data-seat-id]").length).toBe(7); // 6 extras + the other personal seat
+    expect(list.querySelectorAll("[data-seat-id]:not([data-current])").length).toBe(7); // 6 extras + the other personal seat
     expect(list.style.maxHeight).toBe("");
     // The list itself never scrolls…
     expect(list.className).not.toMatch(/overflow-(y-|x-)?(auto|scroll)|max-h-/);
@@ -237,8 +244,9 @@ describe("UsageDial — manual mode", () => {
     expect(h!.container.querySelector("[data-move-coming]")).toBeNull();
     expect(popover.textContent).toContain("Manual");
     expect(popover.querySelector(".manta-seat-next")).toBeNull();
-    const uses = Array.from(popover.querySelectorAll("button")).filter((b) => b.textContent === "Use");
+    const uses = Array.from(popover.querySelectorAll("button")).filter((b) => b.textContent === "Use this seat");
     expect(uses).toHaveLength(2);
+    expect(popover.querySelector('[data-seat-id="s1"] button')).toBeNull(); // the conversation's own seat has none
   });
 
   it("Use on a same-org seat calls set-active at once and reports the result", async () => {
@@ -246,7 +254,7 @@ describe("UsageDial — manual mode", () => {
     const setActive = vi.fn(() => Promise.resolve(after));
     const { api, popover } = await open([manual()], { seatId: "s1", extraApi: { accountsSetActive: setActive } });
     const use = popover.querySelector('[data-seat-id="s2"] button') as HTMLButtonElement;
-    expect(use.textContent).toBe("Use");
+    expect(use.textContent).toBe("Use this seat");
     await act(async () => {
       use.click();
     });

@@ -17,9 +17,9 @@
 //     already uses). Without this fallback a drop in HTTP mode silently dropped
 //     every file.
 //
-// `uploadProjectName === null` (a surface with no tmux project, e.g. the CTO
-// conversation today) makes every path early-return, so a chip is never
-// stranded "uploading" against a target that cannot receive it.
+// `uploadProjectName === null` (a surface with no tmux project) makes every
+// path early-return, so a chip is never stranded "uploading" against a target
+// that cannot receive it.
 
 import { useCallback } from "react";
 import type { PendingScreenshot } from "../store";

@@ -15,6 +15,7 @@ import {
   firePush,
   setDesktopPresence,
   setDesktopSink,
+  setRequestAttachmentReader,
   cancelDeferredMobileForSession,
   cancelAllDeferredMobile,
   _deferredMobileTags,
@@ -570,6 +571,30 @@ test("buildSessionLabel → null for unknown / missing sessionID", () => {
   assert.equal(buildSessionLabel(null, "ses_a"), null);
 });
 
+test("buildSessionLabel attributes virtual descendants at any depth to their root window", () => {
+  const leaf = { sessionId: "leaf", title: "Investigate", kind: "virtual", children: [] };
+  const root = { sessionId: "root", title: "Release", kind: "window", children: [{ sessionId: "mid", title: "Coordinator", kind: "virtual", children: [leaf] }] };
+  const projects = [{ tmuxSession: "manta", windows: [], tree: [root] }];
+  assert.equal(buildSessionLabel(projects, "leaf"), "manta / Release › Investigate");
+  assert.equal(buildSessionLabel(projects, "mid"), "manta / Release › Coordinator");
+  assert.equal(buildSessionLabel(projects, "missing"), null);
+});
+
+test("buildSessionLabel always prefers a stamped window, even in a later project", () => {
+  const projects = [
+    { tmuxSession: "old", windows: [], tree: [{ sessionId: "child", title: "Old title", kind: "virtual", children: [] }] },
+    { tmuxSession: "live", windows: [{ opencodeSessionId: "child", name: "Opened" }] },
+  ];
+  assert.equal(buildSessionLabel(projects, "child"), "live / Opened");
+});
+
+test("buildSessionLabel handles virtual roots without a root window and preserves old-box fallback", () => {
+  const tree = [{ sessionId: "root", title: "Outside driver", kind: "virtual", children: [{ sessionId: "child", title: "Worker", kind: "virtual", children: [] }] }];
+  assert.equal(buildSessionLabel([{ tmuxSession: "p", tree }], "root"), "p / Outside driver");
+  assert.equal(buildSessionLabel([{ tmuxSession: "p", tree }], "child"), "p / Outside driver › Worker");
+  assert.equal(buildSessionLabel([{ tmuxSession: "p", windows: [] }], "child"), null);
+});
+
 // --- Desktop presence — away calculation + state (BET-1044) ----------------
 
 const NOW = 1_000_000_000;
@@ -804,25 +829,24 @@ test("deferred: desktop present parks the mobile push; going away flushes it", a
   _resetPushState();
 });
 
-test("deferred: a lower idle heartbeat (user returns) cancels ALL parked deliveries", async () => {
+async function parkTwoMobileDeliveries() {
   _resetPushState();
   setDesktopSink(() => {});
   setDesktopPresence({ idleSeconds: 5, lockedSeconds: null }); // present
   await fireNotify({ message: "x", sessionID: "ses_a" });
   await fireNotify({ message: "y", sessionID: "ses_b" });
   assert.equal(_deferredMobileTags().length, 2);
+}
+
+test("deferred: a lower idle heartbeat (user returns) cancels ALL parked deliveries", async () => {
+  await parkTwoMobileDeliveries();
   setDesktopPresence({ idleSeconds: 0, lockedSeconds: null }); // fresh input
   assert.deepEqual(_deferredMobileTags(), []);
   _resetPushState();
 });
 
 test("deferred: answering one session cancels only its parked delivery", async () => {
-  _resetPushState();
-  setDesktopSink(() => {});
-  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null }); // present
-  await fireNotify({ message: "x", sessionID: "ses_a" });
-  await fireNotify({ message: "y", sessionID: "ses_b" });
-  assert.equal(_deferredMobileTags().length, 2);
+  await parkTwoMobileDeliveries();
   cancelDeferredMobileForSession("ses_a");
   assert.deepEqual(_deferredMobileTags(), ["notify-ses_b"]);
   _resetPushState();
@@ -840,7 +864,7 @@ test("deferred: re-notify same tag supersedes (no stack)", async () => {
 });
 
 // BET-1465 review (Block 2): a caller with no real session to attribute a
-// notify to (e.g. a background CTO suggestion) must be able to get a distinct
+// notify to (e.g. a background suggestion) must be able to get a distinct
 // tag WITHOUT synthesizing a sessionID — sessionID travels to the phone and
 // deep-links a tap, so a fake one opens a session that doesn't exist.
 test("fireNotify: an explicit tag overrides the default; sessionId stays null when sessionID isn't passed", async () => {
@@ -848,9 +872,9 @@ test("fireNotify: an explicit tag overrides the default; sessionId stays null wh
   const seen = [];
   setDesktopSink((payload) => seen.push(payload));
   setDesktopPresence({ idleSeconds: 5, lockedSeconds: null }); // present → desktop sink fires synchronously
-  await fireNotify({ message: "consider X", title: "CTO suggestion", tag: "cto-suggest:abc123" });
+  await fireNotify({ message: "consider X", title: "A suggestion", tag: "suggest:abc123" });
   assert.equal(seen.length, 1);
-  assert.equal(seen[0].tag, "cto-suggest:abc123");
+  assert.equal(seen[0].tag, "suggest:abc123");
   assert.equal(seen[0].sessionId, null); // never synthesized just to drive the tag
   _resetPushState();
 });
@@ -1448,6 +1472,26 @@ function primeDelegateJob(childId) {
   return jobsPath;
 }
 
+test("request attachment suppression reads only informational done, never blocking asks/errors", async () => {
+  const jobsPath = primeDelegateJob("ses_request_bound");
+  _resetPushState();
+  let attachmentReads = 0;
+  const seen = [];
+  setDesktopSink((payload) => seen.push(payload));
+  setRequestAttachmentReader(() => { attachmentReads++; return true; });
+  try {
+    await firePush({ type: "session.status", properties: { sessionID: "ses_request_bound", status: { type: "busy" } } });
+    await firePush({ type: "session.idle", properties: { sessionID: "ses_request_bound" } });
+    assert.equal(attachmentReads, 1);
+    await firePush({ type: "permission.asked", properties: { sessionID: "ses_request_bound", id: "permission" } });
+    await firePush({ type: "session.error", properties: { sessionID: "ses_request_bound", error: { name: "ApiError", message: "synthetic failure" } } });
+    assert.equal(attachmentReads, 1);
+    // The existing router already suppresses background-job errors; B must
+    // leave that policy alone, while still delivering the blocking permission.
+    assert.deepEqual(seen.map((payload) => payload.kind), ["permission"]);
+  } finally { setRequestAttachmentReader(null); rmSync(jobsPath, { force: true }); _resetPushState(); }
+});
+
 test("firePush REGRESSION: firing the same event twice → ONE notification (BET-1044)", async () => {
   const jobsPath = primeDelegateJob("ses_dup1");
   _resetPushState();
@@ -1497,4 +1541,20 @@ test("firePush: an event with no id is not dropped", async () => {
     rmSync(jobsPath, { force: true });
     _resetPushState();
   }
+});
+
+test("fireNotify carries routineRunId into the desktop payload; a routine notification has no sessionId and keeps its tag", async () => {
+  _resetPushState();
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
+  await fireNotify({ message: "Signups up 18%", title: "Digest · findings", tag: "routine-ab12cd34", routineRunId: "0123456789" });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].routineRunId, "0123456789");
+  assert.equal(seen[0].sessionId, null);
+  assert.equal(seen[0].tag, "routine-ab12cd34");
+  assert.equal(seen[0].title, "Digest · findings");
+  await fireNotify({ message: "plain", sessionID: "ses_n" });
+  assert.equal("routineRunId" in seen[1], false, "absent for every other caller");
+  _resetPushState();
 });

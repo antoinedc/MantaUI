@@ -16,9 +16,10 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import { formatTokenCount } from "../shared/formatTokens.mjs";
-import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Terminal, Bot, MessageSquare, Clock, PanelRight, Loader2, History, ArrowRightLeft } from "lucide-react";
+import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Terminal, Bot, MessageSquare, Clock, PanelRight, FolderTree, Loader2, History, ArrowRightLeft, Plus } from "lucide-react";
 import {
   ctxStageColor,
   cssVar,
@@ -44,14 +45,17 @@ import { Callout } from "./Callout";
 import { ForgeMark, hasForgeMark } from "./ForgeMark";
 import { Dropdown, MenuItem } from "./MenuItem";
 import { Popover } from "./Popover";
-import { useStore } from "./store";
+import { useStore, resolveSessionOwner } from "./store";
+import { MOD_KEY } from "./platform";
+import { toggleExplorer, useExplorerExpanded, useExplorerOpen, useShownRightPanel } from "./explorer/explorerStore";
+import { SidebarRevealButton } from "./SidebarToggle";
 import { MarqueeLabel } from "./MarqueeLabel";
 import { ConfirmModal } from "./ConfirmModal";
 import { previousEntryLabel, type PreviousSessionEntry } from "./handoff";
 
 // Auto-handoff wiring for the header (spec §9): the "Hand off" button in the
 // context popover and the "Previous sessions" group in the ⋯ menu. Optional so
-// callers that have no handoff (tests, the CTO surface) render byte-identically.
+// callers that have no handoff (tests) render byte-identically.
 export interface SessionHeaderHandoff {
   previous: PreviousSessionEntry[];
   onOpenPrevious: (id: string) => void;
@@ -94,6 +98,7 @@ export function SessionHeader({
   availableLaunchers,
   artifactsOpen,
   onToggleArtifacts,
+  allTopics,
   hiddenStatusItems,
   pr,
   checks,
@@ -120,6 +125,8 @@ export function SessionHeader({
   aheadCount,
   onCreatePr,
   onEnsureShipPreview,
+  routineChrome,
+  agentConversation,
 }: {
   // The conversation this header belongs to — the context popover names its
   // seat (multi-account). Absent: no seat line.
@@ -159,6 +166,8 @@ export function SessionHeader({
   // harnesses / non-desktop callers that don't own the panel omit them.
   artifactsOpen?: boolean;
   onToggleArtifacts?: () => void;
+  // The project chat's "All topics" button (consolidated work, phase 3): present only when something is not shown by the chips.
+  allTopics?: { count: number; open: boolean; onToggle: () => void };
   // BET-782: ids of registry items the user has permanently hidden (see
   // AppConfig.hiddenStatusItems). An id in this list is never rendered, in the
   // bar or the overflow. Optional so the prop doesn't break callers that
@@ -223,6 +232,17 @@ export function SessionHeader({
   // tests stay byte-identical.
   onCreatePr?: () => void;
   onEnsureShipPreview?: () => void;
+  // A routine run (spec §6.5): the crumb, the read-only/branch tag and a lead
+  // button (Keep in sidebar) replace the workspace crumb and the branch chip;
+  // the session menu and the stale-cache "Clear session" are not offered
+  // (a run has no window to clear or delete).
+  routineChrome?: { crumb: ReactNode; tag: ReactNode; lead: ReactNode };
+  // An AGENT's conversation: the crumb reads "<Name> / <conversation>"; there is no branch chip, forge item, Explorer toggle or
+  // hand-off (it runs from the agent's home folder, and a conversation is summarized in place); a Profile button goes to the agent and,
+  // for the LEAD only (`onNew` given), a New conversation button starts another (nothing to confirm: this one stays listed; a specialist has
+  // none, consolidated work phase 1); the session menu holds only "Summarize earlier messages now" and the ordinary "Delete session"
+  // (with its confirmation).
+  agentConversation?: { name: string; onOpenProfile: () => void; onNew?: () => void; earlierParts: number | null; partsProblem?: string | null; onRetryParts?: () => void };
 }) {
   const { pct, hasLimit, segments, freshInput, cacheRead, cacheWrite, totalInput } =
     ctxBreakdown;
@@ -232,19 +252,42 @@ export function SessionHeader({
   const artifactsToggle = onToggleArtifacts
     ? { isOpen: artifactsOpen === true, toggle: onToggleArtifacts }
     : null;
-  const crumb = breadcrumb
+  const explorerOpen = useExplorerOpen(sessionId ?? null);
+  const hasOwnerWindow = useStore((s) => (sessionId ? resolveSessionOwner(s.projects, sessionId) !== null : false));
+  // The header that touches the window's right edge reserves the OS caption
+  // buttons' strip (Windows). When a right-hand panel is shown it is that
+  // panel's header that does (Explorer top bar / Artifacts title row), so this
+  // one gives the strip back. A host with no panel toggle never has one; an
+  // Explorer with no owning window is not rendered.
+  const rightPanel = useShownRightPanel(sessionId ?? null);
+  const panelOwnsRightEdge =
+    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || rightPanel === "topics" || (rightPanel === "explorer" && hasOwnerWindow));
+  // The Explorer's Expanded mode folds this header away; its top bar then
+  // carries the sidebar restore button instead, so exactly one copy shows.
+  const explorerExpanded = useExplorerExpanded(sessionId ?? null) && hasOwnerWindow;
+  const crumb = agentConversation
+    ? breadcrumb?.window && breadcrumb.window !== agentConversation.name
+      ? `${agentConversation.name} / ${breadcrumb.window}`
+      : agentConversation.name
+    : breadcrumb
     ? breadcrumb.window
       ? `${breadcrumb.project} / ${breadcrumb.window}`
       : breadcrumb.project
     : "";
   // BET-724 §D7: the confirm dialogs for Delete/Clear name the session — the
   // window name reads better than the full "project / window" breadcrumb.
-  const sessionName = breadcrumb?.window ?? breadcrumb?.project ?? "this session";
+  // An agent's conversation is named by its own name when it has one (the window carries it), else the agent's.
+  const sessionName = agentConversation ? (breadcrumb?.window || agentConversation.name) : breadcrumb?.window ?? breadcrumb?.project ?? "this session";
   // BET-968: the single confirm-dialog state. Clear has TWO triggers (the
   // context pill's stale-cache block and the ⋯ menu) and Delete has one — both
   // dialogs are hoisted here so SessionMenu stops owning dialog state and the
   // stale-cache "Clear session" path (previously instant) now confirms.
   const [confirm, setConfirm] = useState<"clear" | "delete" | null>(null);
+  // A continued agent conversation is deleted whole: the confirmation says how many earlier parts go with it.
+  // `null` = not known (still reading the list, or the read failed): Delete stays disabled, it never falls back to "no earlier parts"
+  const earlierParts = agentConversation?.earlierParts ?? 0;
+  const partsUnknown = !!agentConversation && agentConversation.earlierParts == null;
+  const partsPhrase = `${earlierParts} earlier part${earlierParts === 1 ? "" : "s"}`;
 
   // BET-789: the checks chip is the ONE new status item, registered only when
   // there is a PR with checks and a non-empty rollup. No PR / no checks / forge
@@ -252,13 +295,13 @@ export function SessionHeader({
   // connecting GitHub adds no chrome by itself.
   // The chip itself is the box's (`view.checks.chip`); only its registry
   // priority — layout — lives here (red is pinned, green/yellow overflow first).
-  const boxChip = view?.checks.chip ?? null;
+  const boxChip = agentConversation ? null : view?.checks.chip ?? null;
   const checksDesc = boxChip
     ? { label: boxChip.label, tone: boxChip.tone as ChecksChipTone, priority: boxChip.tone === "danger" ? 90 : 40 }
     : null;
   // The one-line connect offer — only in a forge-origin session while the
   // forge is disconnected and the offer has not been permanently dismissed.
-  const offerConnect = shouldOfferForgeConnect({
+  const offerConnect = !agentConversation && shouldOfferForgeConnect({
     connected: forgeConnected ?? false,
     forgeKind: forgeKind ?? null,
     dismissed: forgeConnectOfferDismissed ?? false,
@@ -267,7 +310,7 @@ export function SessionHeader({
   // BET-867: the one decision driving the branch chip — plain non-interactive
   // Tag (no branch / no forge) vs. the interactive branch popover in its
   // no-PR or PR state.
-  const branchState = view?.panel ?? "none";
+  const branchState = routineChrome || agentConversation ? "none" : view?.panel ?? "none";
 
   // ===== Status-item registry (BET-782) =====
   // The right group is a REGISTRY, not hand-ordered JSX. Each entry is a
@@ -345,9 +388,47 @@ export function SessionHeader({
           cacheWrite={cacheWrite}
           modelName={modelName}
           staleCache={staleCache}
-          onRequestClear={() => setConfirm("clear")}
-          onHandOff={readOnly || !handoff ? undefined : handoff.onHandOff}
+          onRequestClear={routineChrome ? undefined : agentConversation ? agentConversation.onNew : () => setConfirm("clear")}
+          clearLabel={agentConversation ? "New conversation" : undefined}
+          onHandOff={readOnly || !handoff || agentConversation ? undefined : handoff.onHandOff}
         />
+      ),
+    });
+  }
+  // File explorer toggle — immediately BEFORE the Artifacts entry (the registry
+  // keeps insertion order). Chat sessions only: it needs an owning window to
+  // resolve the session folder from. 81 so it is never auto-hidden (≥ 80) and
+  // is not id-tie-sorted behind "artifacts" (selectStatusItems).
+  if (artifactsToggle && sessionId && hasOwnerWindow && !agentConversation) {
+    registry.push({
+      id: "explorer",
+      priority: 81,
+      render: () => (
+        <IconButton
+          icon={<FolderTree className={explorerOpen ? "text-[var(--accent-tx)]" : undefined} />}
+          label={explorerOpen ? "Hide file explorer" : "Show file explorer"}
+          title={`${explorerOpen ? "Hide file explorer" : "Show file explorer"} (${MOD_KEY}E)`}
+          hook="manta-explorer-toggle"
+          onClick={() => toggleExplorer(sessionId)}
+        />
+      ),
+    });
+  }
+  if (allTopics) {
+    registry.push({
+      id: "all-topics",
+      priority: 82,
+      render: () => (
+        <button
+          type="button"
+          data-testid="all-topics-button"
+          aria-expanded={allTopics.open}
+          onClick={allTopics.onToggle}
+          title={allTopics.open ? "Hide all topics" : "Show all topics"}
+          className="inline-flex h-7 items-center gap-2 rounded-sm border border-transparent bg-transparent px-2 text-label font-medium text-text-muted outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent aria-expanded:bg-bg-elev aria-expanded:text-text"
+        >
+          All topics<span className="ml-1 tabular-nums text-text-quiet">{allTopics.count}</span>
+        </button>
       ),
     });
   }
@@ -375,6 +456,7 @@ export function SessionHeader({
       priority: 100,
       render: () => (
         <SessionMenu
+          agentConversation={!!agentConversation}
           mode={mode}
           onModeChange={onModeChange}
           availableLaunchers={availableLaunchers}
@@ -399,14 +481,22 @@ export function SessionHeader({
     <>
       <div
         ref={headerRef}
-        className="manta-session-header flex items-center gap-2 h-11 pl-3 pr-[calc(var(--sp-3)+var(--titlebar-inset-right))] border-b border-border shrink-0 min-w-0"
-        style={{ WebkitAppRegion: "drag" } as CSSProperties}
+        className={`manta-session-header flex items-center gap-2 h-11 ${
+          panelOwnsRightEdge ? "pr-3" : "pr-[calc(var(--sp-3)+var(--titlebar-inset-right))]"
+        } border-b border-border shrink-0 min-w-0`}
+        style={{ paddingLeft: "max(var(--sp-3), var(--pane-inset-x, 0px))", WebkitAppRegion: "drag" } as CSSProperties}
       >
+      {!explorerExpanded && <SidebarRevealButton />}
       {/* Breadcrumb — workspace / session. This names WHERE YOU ARE, and it is
             the header's primary job: one window shows many sessions across
             many workspaces, and the branch alone does not identify one. It is
             not decoration, and nothing else in the desktop chrome carries it. */}
-      {crumb && (
+      {routineChrome ? (
+        <>
+          {routineChrome.crumb}
+          {routineChrome.tag}
+        </>
+      ) : crumb && (
         <MarqueeLabel
           className="text-label text-text-faint shrink-0 max-w-[200px]"
           title={crumb}
@@ -444,7 +534,7 @@ export function SessionHeader({
           onOpenExternal={onOpenExternal}
           onReviewChanges={onReviewChanges}
         />
-      ) : branch ? (
+      ) : branch && !routineChrome && !agentConversation ? (
         <Tag
           size="sm"
           icon={<GitBranch size={11} aria-hidden="true" className="shrink-0" />}
@@ -456,7 +546,7 @@ export function SessionHeader({
 
       {/* An older box sends no `view`: the branch stays a plain tag and this
             says why, only when GitHub is connected (nothing else to explain). */}
-      {forgeViewOutdated && forgeConnected && (
+      {forgeViewOutdated && forgeConnected && !agentConversation && (
         <span className="shrink-0 text-[11px] text-text-quiet" data-testid="forge-view-outdated">
           Update your box to see pull requests and checks here.
         </span>
@@ -471,6 +561,20 @@ export function SessionHeader({
         className="ml-auto flex items-center gap-2"
         style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
       >
+        {routineChrome?.lead}
+        {agentConversation && (
+          <>
+            {agentConversation.onNew && (
+              <Button tone="ghost" onClick={agentConversation.onNew} title={`Starts a fresh conversation with ${agentConversation.name}; this one stays listed`}>
+                <Plus size={14} aria-hidden="true" />
+                New conversation
+              </Button>
+            )}
+            <Button tone="ghost" onClick={agentConversation.onOpenProfile} title={`Open ${agentConversation.name}'s profile`}>
+              Profile
+            </Button>
+          </>
+        )}
         {visible.map((it) => (
           <Fragment key={it.id}>{it.render()}</Fragment>
         ))}
@@ -487,8 +591,31 @@ export function SessionHeader({
       )}
       <ConfirmModal
         open={confirm === "delete"}
-        title="Delete this session?"
-        body={`“${sessionName}” and its tmux window will be killed on the server. This can't be undone.`}
+        title={partsUnknown ? "Delete this conversation?" : earlierParts > 0 ? `Delete this conversation and its ${partsPhrase}?` : "Delete this session?"}
+        confirmDisabled={partsUnknown}
+        body={
+          partsUnknown ? (
+            <div data-testid="delete-parts-unknown" className="space-y-2">
+              <p className="m-0">“{sessionName}” may have earlier parts, and deleting removes every part for good.</p>
+              {agentConversation?.partsProblem ? (
+                <p role="alert" className="m-0 text-danger">
+                  Couldn't check the earlier parts: {agentConversation.partsProblem}{" "}
+                  <button type="button" onClick={agentConversation.onRetryParts} className="border-0 bg-transparent p-0 text-accent-tx underline">
+                    Try again
+                  </button>
+                </p>
+              ) : (
+                <p role="status" className="m-0 text-text-faint">
+                  Checking earlier parts…
+                </p>
+              )}
+            </div>
+          ) : earlierParts > 0 ? (
+            `“${sessionName}”, its ${partsPhrase} and their windows will be deleted on the server. This can't be undone.`
+          ) : (
+            `“${sessionName}” and its tmux window will be killed on the server. This can't be undone.`
+          )
+        }
         confirmLabel="Delete session"
         onConfirm={() => {
           setConfirm(null);
@@ -614,6 +741,7 @@ function ContextPill({
   modelName,
   staleCache,
   onRequestClear,
+  clearLabel,
   onHandOff,
 }: {
   sessionId: string | null;
@@ -629,7 +757,9 @@ function ContextPill({
   cacheWrite: number;
   modelName: string | null;
   staleCache: StaleCacheResult;
-  onRequestClear: () => void;
+  onRequestClear?: () => void;
+  /** The stale-cache action's label (the lead's conversation says "New conversation"). */
+  clearLabel?: string;
   onHandOff?: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
@@ -822,7 +952,7 @@ function ContextPill({
           {/* Stale-cache warning — only when actually stale. The amber tint on
               the pill is the peripheral cue; this is the detail plus the one
               action that resolves it. */}
-          {stale && (
+          {stale && onRequestClear && (
             <div className="mt-4 pt-3 border-t border-border-subtle">
               <div className="flex items-center gap-2">
                 <span
@@ -849,7 +979,7 @@ function ContextPill({
                     onRequestClear();
                   }}
                 >
-                  Clear session
+                  {clearLabel ?? "Clear session"}
                 </Button>
               </div>
             </div>
@@ -904,6 +1034,7 @@ const GROUP_LABEL =
   "px-2 pb-2 text-micro font-semibold uppercase text-text-faint select-none";
 
 function SessionMenu({
+  agentConversation = false,
   mode,
   onModeChange,
   availableLaunchers,
@@ -914,6 +1045,8 @@ function SessionMenu({
   previous,
   onOpenPrevious,
 }: {
+  /** An agent's conversation: Summarize and Delete session (nothing to fork, move or switch; a new conversation is its own button). */
+  agentConversation?: boolean;
   mode?: SessionMode;
   onModeChange?: (m: SessionMode) => void;
   availableLaunchers?: AvailableLauncher[];
@@ -1076,6 +1209,14 @@ function SessionMenu({
         panelRef={panelRef}
         onKeyDown={onMenuKeyDown}
       >
+        {agentConversation ? (
+          <>
+            {item(<Minimize2 size={14} aria-hidden="true" />, "Summarize earlier messages now", onCompact)}
+            <div className="my-1 border-t border-border-subtle" role="separator" />
+            {item(<Trash2 size={14} aria-hidden="true" />, "Delete session", onRequestDelete, true)}
+          </>
+        ) : (
+        <>
         {hasMode && (
           <>
             <div className={`${GROUP_LABEL} pt-1`} role="presentation">
@@ -1135,6 +1276,8 @@ function SessionMenu({
           "Delete session",
           onRequestDelete,
           true,
+        )}
+        </>
         )}
       </Dropdown>
     </>

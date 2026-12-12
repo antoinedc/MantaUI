@@ -63,8 +63,6 @@ function sameModel(a, b) {
  * @param {object} deps
  * @param {(args:{sessionId:string, text:string, model?:{providerID:string, modelID:string, variant?:string}})=>Promise<unknown>} deps.sendPrompt
  *        The underlying opencode prompt injector (oc.sendPrompt).
- * @param {((args:object)=>Promise<{result:object}|null>)|null} [deps.redirect]
- *        CTO admission redirect; runs first in deliver().
  * @param {((sessionId:string)=>{target:string, fenced?:boolean})|null} [deps.resolveTarget]
  *        Auto-handoff admission resolver (§6.1): follows replacement links to the
  *        live session. SYNCHRONOUS; queues, busy tracking and receipts are keyed
@@ -78,11 +76,10 @@ function sameModel(a, b) {
  * @param {number} [deps.startTimeoutMs] How long to wait for a drained send to start a turn.
  * @param {number} [deps.staleAfterMs] Silence after which a busy session is re-checked.
  * @param {number} [deps.sweepIntervalMs] Stale sweep cadence.
- * @returns {{deliver: Function, observeEvent:(evt:unknown)=>void, isBusy:(sessionId:string)=>boolean, anyBusy:()=>boolean, startStaleSweep:()=>{stop:()=>void}, sweepStale:()=>Promise<void>}}
+ * @returns {{deliver: Function, observeEvent:(evt:unknown)=>void, isBusy:(sessionId:string)=>boolean, startStaleSweep:()=>{stop:()=>void}, sweepStale:()=>Promise<void>}}
  */
 export function createPromptDelivery({
   sendPrompt,
-  redirect = null,
   resolveTarget = null,
   getSessionStatus = null,
   now = Date.now,
@@ -105,8 +102,16 @@ export function createPromptDelivery({
 
   // Build the sendPrompt argument, including `model` only when one was given —
   // an omitted model must leave the call byte-identical to the pre-model engine.
-  function withModel(sessionId, text, model) {
-    return model ? { sessionId, text, model } : { sessionId, text };
+  // `origin` / `sourceRef` (who sent it, and which of that sender's things) ride the
+  // same way: only when given, so an unlabelled delivery is unchanged.
+  function withModel(sessionId, text, model, origin, sourceRef) {
+    return {
+      sessionId,
+      text,
+      ...(model ? { model } : {}),
+      ...(origin ? { origin } : {}),
+      ...(sourceRef ? { sourceRef } : {}),
+    };
   }
 
   // Upper bound on deferred prompts per session (BET-772). Chosen well above
@@ -127,12 +132,6 @@ export function createPromptDelivery({
   // next item goes out. Everything that decides "this call owns the send" runs
   // synchronously before the first await, so concurrent drain calls (opencode
   // emits status-idle + session.idle for one boundary) send exactly one item.
-  //
-  // P3a3 note: the drain flushes RAW (sendPrompt), bypassing the cto
-  // redirect. That is safe by construction — a conversation-targeted
-  // delivery is redirected BEFORE the busy check in deliver and never enters
-  // this queue; only ordinary deliveries (and a delivery that slipped in
-  // while the binding was unreadable) reach this degraded flush path.
   async function drain(sessionId) {
     for (;;) {
       if (busy.has(sessionId) || awaitingStart.has(sessionId)) return;
@@ -151,7 +150,7 @@ export function createPromptDelivery({
         return;
       }
       const item = queue.shift();
-      const { text, model } = item;
+      const { text, model, origin, sourceRef } = item;
       if (queue.length === 0) pending.delete(sessionId);
       busy.add(sessionId);
       lastEventAt.set(sessionId, now());
@@ -159,7 +158,7 @@ export function createPromptDelivery({
       awaitingStart.set(sessionId, mark);
       let sent;
       try {
-        sent = await sendPrompt(withModel(sessionId, text, model));
+        sent = await sendPrompt(withModel(sessionId, text, model, origin, sourceRef));
       } catch (e) {
         // Warn and move on: one wedged delivery must not strand the rest of
         // the queued prompts behind it.
@@ -200,7 +199,7 @@ export function createPromptDelivery({
   }
 
   // A deleted session can never go idle: drop every trace of it so the sweep
-  // stops polling it and anyBusy() stops blocking the restart manager.
+  // stops polling it.
   function forget(sid) {
     clearAwaiting(sid);
     busy.delete(sid);
@@ -303,39 +302,11 @@ export function createPromptDelivery({
     return busy.has(sessionId);
   }
 
-  // Box-level idle view for consumers that need "ANY opencode turn in
-  // flight?" (the doctrine restart manager): the same firehose-derived set
-  // the per-session gate trusts. claude-TUI/shell panes are not opencode
-  // sessions and never appear here.
-  function anyBusy() {
-    return busy.size > 0;
-  }
-
-  async function deliver({ sessionId: requestedId, text, model, ctoKey, coalesceKey }) {
-    // Auto-handoff §6.1: the resolver runs FIRST (before the redirect and the
+  async function deliver({ sessionId: requestedId, text, model, coalesceKey, origin, sourceRef }) {
+    // Auto-handoff §6.1: the resolver runs FIRST (before the
     // busy check), so everything below is keyed by the live session id.
     const sessionId = resolveTarget ? resolveTarget(requestedId).target : requestedId;
     const redirected = sessionId !== requestedId ? { deliveredTo: sessionId } : {};
-    // P3a3 (spec §8.3): every writer to the CTO role session goes through the
-    // durable admission queue — including this engine's background senders.
-    // The redirect runs FIRST so a conversation-targeted delivery never
-    // enters the in-memory defer queue below. `ctoKey` is the caller's
-    // stable delivery identity (schedule job+minute, capability job+status)
-    // that becomes the admission dedupe id; senders without one omit it and
-    // each delivery mints a fresh unique id. The redirect never throws (its
-    // own contract); the guard keeps even a buggy redirect from breaking
-    // ordinary delivery — it degrades to the historical path with a warn.
-    if (redirect) {
-      try {
-        const r = await redirect({ sessionId, text, model, ctoKey });
-        if (r) return r.result;
-      } catch (e) {
-        console.warn(
-          `[promptDelivery] cto redirect failed for ${sessionId}; delivering ordinarily:`,
-          e?.message ?? e,
-        );
-      }
-    }
     // Idle and busy sessions share ONE path: enqueue (coalesce / cap rules),
     // then drain. drain claims the session (busy + awaiting-start) before its
     // first await, so a second delivery a few ms later sees busy and queues or
@@ -350,6 +321,8 @@ export function createPromptDelivery({
     if (same) {
       same.text = text;
       same.model = model;
+      same.origin = origin;
+      same.sourceRef = sourceRef;
       void drain(sessionId);
       return { delivered: false, queued: true, coalesced: true, ...redirected };
     }
@@ -374,7 +347,7 @@ export function createPromptDelivery({
       );
       return { delivered: false, queued: false, rejected: true, ...redirected };
     }
-    const item = { text, model, ...(coalesceKey ? { coalesceKey } : {}) };
+    const item = { text, model, ...(origin ? { origin } : {}), ...(sourceRef ? { sourceRef } : {}), ...(coalesceKey ? { coalesceKey } : {}) };
     q.push(item);
     pending.set(sessionId, q);
     // drain never rejects (sendPrompt failures are caught inside it).
@@ -387,5 +360,5 @@ export function createPromptDelivery({
     return { delivered: false, queued: true, ...redirected };
   }
 
-  return { deliver, observeEvent, isBusy, anyBusy, startStaleSweep, sweepStale };
+  return { deliver, observeEvent, isBusy, startStaleSweep, sweepStale };
 }

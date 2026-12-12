@@ -58,55 +58,6 @@ beforeEach(() => {
 const HEX32 = "0123456789abcdef0123456789abcdef";
 
 // ---------------------------------------------------------------------------
-// CTO drill-down reads throw on failure (BET-1483)
-// ---------------------------------------------------------------------------
-//
-// ctoProfileGet / ctoFactsGet / ctoToolsGet used to swallow a failed read and
-// resolve with an all-empty render (compiledAt 0), which callers could only
-// detect by sniffing that sentinel. They now throw like ctoStateGet, so the
-// views' existing catch paths render the actual failure. These tests pin the
-// explicit contract: success resolves with the parsed body; 401 throws
-// AuthRequiredError; other HTTP errors and network failures reject.
-
-describe("httpApi CTO drill-down reads — explicit failure contract (BET-1483)", () => {
-  beforeEach(() => {
-    mockLocalStorage["manta_server"] = "https://example.com";
-    mockLocalStorage["manta_token"] = HEX32;
-  });
-
-  const drillDowns = [
-    { name: "ctoProfileGet", call: () => httpApi.ctoProfileGet(), path: "/api/cto/profile", okBody: { compiledAt: 42, skills: [] } },
-    { name: "ctoFactsGet", call: () => httpApi.ctoFactsGet({ project: "p" }), path: "/api/cto/facts?project=p", okBody: { compiledAt: 42, project: "p", active: [] } },
-    { name: "ctoToolsGet", call: () => httpApi.ctoToolsGet(), path: "/api/cto/tools", okBody: { compiledAt: 42, tools: [], never: [] } },
-  ] as const;
-
-  for (const d of drillDowns) {
-    it(`${d.name} resolves with the parsed body on success`, async () => {
-      stubFetch().mockImplementation(async () => new Response(JSON.stringify(d.okBody), { status: 200, headers: { "content-type": "application/json" } }));
-      const body = (await d.call()) as { compiledAt: number };
-      expect(body.compiledAt).toBe(42);
-    });
-
-    it(`${d.name} throws on an HTTP error instead of an empty render`, async () => {
-      stubFetch().mockImplementation(async () => new Response(JSON.stringify({ error: "no" }), { status: 503 }));
-      await expect(d.call()).rejects.toThrow("HTTP 503");
-    });
-
-    it(`${d.name} throws AuthRequiredError on 401`, async () => {
-      stubFetch().mockImplementation(async () => new Response("{}", { status: 401 }));
-      await expect(d.call()).rejects.toBeInstanceOf(AuthRequiredError);
-    });
-
-    it(`${d.name} rejects on a network failure (no empty render)`, async () => {
-      const fetchMock = stubFetch().mockImplementation(async () => { throw new Error("fetch failed"); });
-      await expect(d.call()).rejects.toThrow("fetch failed");
-      expect((fetchMock.mock.calls[0][0] as string).includes(d.path)).toBe(true);
-    });
-  }
-});
-
-
-// ---------------------------------------------------------------------------
 // authHeaders — attach Bearer when a token is present
 // ---------------------------------------------------------------------------
 
@@ -595,6 +546,14 @@ describe("httpApi background-run calls use the shared channel names", () => {
 
   const bodyOf = (init?: RequestInit) => JSON.parse(String(init?.body ?? "null"));
 
+  it("delegateResume → the shared IPC channel, returning the box's answer untouched", async () => {
+    const fetchMock = stubFetch().mockImplementation(async () => jsonResponse({ ok: false, error: "full", retriable: true }));
+    const res = await httpApi.delegateResume("job1");
+    expect(res).toEqual({ ok: false, error: "full", retriable: true });
+    expect(fetchMock.mock.calls[0][0]).toContain(`/rpc/${encodeURIComponent(IPC.delegateResume)}`);
+    expect(IPC.delegateResume).toBe("delegate:resume");
+  });
+
   it("delegateOpenSession → the shared IPC channel, returning the box's answer untouched", async () => {
     const fetchMock = stubFetch().mockImplementation(async () => jsonResponse({ ok: true, tmuxSession: "proj", windowIndex: 4 }));
     const res = await httpApi.delegateOpenSession({ jobId: "job1" });
@@ -807,5 +766,164 @@ describe("dispatchFrame records the run epoch (WS11 D11)", () => {
     onRunConnection();
     dispatchFrame(JSON.stringify({ kind: "runningSet", payload: { sessions: [] } }));
     expect(useStore.getState().runEpoch.epoch).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Agents Phase 4: the agent-change channels and the `agentChange` bus kind
+// ---------------------------------------------------------------------------
+
+type ChannelCall = { name: string; call: () => Promise<unknown>; channel: string; args: unknown[] };
+
+/** One test pair per channel: it posts `{args}` to /rpc/<channel> and resolves with the answer; a refusal throws the box's sentence. */
+function channelTable(calls: ChannelCall[], answerFor: (c: ChannelCall) => unknown, refusal: string) {
+  beforeEach(() => {
+    mockLocalStorage["manta_server"] = "https://example.com";
+    mockLocalStorage["manta_token"] = HEX32;
+  });
+  for (const c of calls) {
+    it(`${c.name} posts to ${c.channel} and resolves with the answer`, async () => {
+      const answer = answerFor(c);
+      const fetchMock = stubFetch().mockImplementation(
+        async () => new Response(JSON.stringify({ result: answer }), { status: 200, headers: { "content-type": "application/json" } }),
+      );
+      await expect(c.call()).resolves.toEqual(answer);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe(`https://example.com/rpc/${encodeURIComponent(c.channel)}`);
+      expect(JSON.parse(String(init.body))).toEqual({ args: c.args });
+    });
+
+    it(`${c.name} throws the box's sentence on a refusal`, async () => {
+      stubFetch().mockImplementation(async () => new Response(JSON.stringify({ error: refusal }), { status: 400 }));
+      await expect(c.call()).rejects.toThrow(refusal);
+    });
+  }
+}
+
+describe("httpApi agent-change channels", () => {
+  const ok = (result: unknown) => async () =>
+    new Response(JSON.stringify({ result }), { status: 200, headers: { "content-type": "application/json" } });
+
+  const calls: ChannelCall[] = [
+    {
+      name: "agentsChangeFor",
+      call: () => httpApi.agentsChangeFor({ sessionID: "ses_1", messageID: "msg_1", callID: "call_1" }),
+      channel: "agents:change-for",
+      args: [{ sessionID: "ses_1", messageID: "msg_1", callID: "call_1" }],
+    },
+    { name: "agentsChangeApply", call: () => httpApi.agentsChangeApply("ach_1"), channel: "agents:change-apply", args: [{ id: "ach_1" }] },
+    { name: "agentsChangeDiscard", call: () => httpApi.agentsChangeDiscard("ach_1"), channel: "agents:change-discard", args: [{ id: "ach_1" }] },
+    { name: "agentsChangeUndo", call: () => httpApi.agentsChangeUndo("ach_1"), channel: "agents:change-undo", args: [{ id: "ach_1" }] },
+    { name: "agentsChangesForJob", call: () => httpApi.agentsChangesForJob("job_1"), channel: "agents:changes-for-job", args: [{ jobId: "job_1" }] },
+  ];
+
+  channelTable(calls, () => ({ id: "ach_1", state: "applied" }), "Changing agents is turned off in your autonomy settings");
+
+  it("agentsChangeFor passes a missing record through as null", async () => {
+    stubFetch().mockImplementation(ok(null));
+    await expect(httpApi.agentsChangeFor({ sessionID: "s", messageID: "m", callID: "c" })).resolves.toBeNull();
+  });
+
+  it("onAgentChange delivers an agentChange frame's payload and stops after unsubscribe", () => {
+    const cb = vi.fn();
+    const unsub = httpApi.onAgentChange(cb);
+    const frame = JSON.stringify({ kind: "agentChange", payload: { id: "ach_1", sessionID: "ses_1", slug: "reviewer", origin: { kind: "job", jobId: "j1", rootJobId: "j1", attempt: 1 } } });
+    dispatchFrame(frame);
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(cb.mock.calls[0][0]).toEqual({ id: "ach_1", sessionID: "ses_1", slug: "reviewer", origin: { kind: "job", jobId: "j1", rootJobId: "j1", attempt: 1 } });
+    unsub();
+    dispatchFrame(frame);
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Agent screens (spec docs/superpowers/specs/2026-11-26-agents-screens.md §6.2): one channel per Api member
+// ---------------------------------------------------------------------------
+
+describe("httpApi agent-screens channels", () => {
+  const calls: ChannelCall[] = [
+    { name: "agentsQuestions", call: () => httpApi.agentsQuestions({ sessionID: "ses_1" }), channel: "agents:questions", args: [{ sessionID: "ses_1" }] },
+    { name: "agentsQuestions (all)", call: () => httpApi.agentsQuestions(), channel: "agents:questions", args: [{}] },
+    {
+      name: "agentsQuestionAnswer",
+      call: () => httpApi.agentsQuestionAnswer({ id: "tq_1", answers: [["A"]] }),
+      channel: "agents:question-answer",
+      args: [{ id: "tq_1", answers: [["A"]] }],
+    },
+    { name: "agentsQuestionDismiss", call: () => httpApi.agentsQuestionDismiss({ id: "tq_1" }), channel: "agents:question-dismiss", args: [{ id: "tq_1" }] },
+    { name: "agentsNeedsYou", call: () => httpApi.agentsNeedsYou(), channel: "agents:needs-you", args: [] },
+    { name: "agentsTasks", call: () => httpApi.agentsTasks(), channel: "agents:tasks", args: [] },
+    { name: "agentsProjectSummaryRefresh", call: () => httpApi.agentsProjectSummaryRefresh({ slug: "ronda-d1ab1bd8bd" }), channel: "agents:project-summary-refresh", args: [{ slug: "ronda-d1ab1bd8bd" }] },
+    { name: "agentsReviewDone", call: () => httpApi.agentsReviewDone({ jobId: "j1" }), channel: "agents:review-done", args: [{ jobId: "j1" }] },
+    { name: "agentsFleet", call: () => httpApi.agentsFleet(), channel: "agents:fleet", args: [] },
+    { name: "agentsFleetSeen", call: () => httpApi.agentsFleetSeen(), channel: "agents:fleet-seen", args: [] },
+    { name: "agentsProfile", call: () => httpApi.agentsProfile({ slug: "seo" }), channel: "agents:profile", args: [{ slug: "seo" }] },
+    { name: "agentsHistory", call: () => httpApi.agentsHistory({ slug: "seo" }), channel: "agents:history", args: [{ slug: "seo" }] },
+    { name: "agentsSettingsSet", call: () => httpApi.agentsSettingsSet({ slug: "seo", field: "name", value: "SEO" }), channel: "agents:settings-set", args: [{ slug: "seo", field: "name", value: "SEO" }] },
+    { name: "agentsClearChat", call: () => httpApi.agentsClearChat({ slug: "seo" }), channel: "agents:clear-chat", args: [{ slug: "seo" }] },
+    { name: "agentsApprovedModels", call: () => httpApi.agentsApprovedModels(), channel: "agents:approved-models", args: [] },
+    { name: "agentsChats", call: () => httpApi.agentsChats(), channel: "agents:chats", args: [] },
+    { name: "agentsDeleteConversation", call: () => httpApi.agentsDeleteConversation({ slug: "dev", sessionId: "ses_1", earlierParts: 2 }), channel: "agents:delete-conversation", args: [{ slug: "dev", sessionId: "ses_1", earlierParts: 2 }] },
+    { name: "agentsConversations", call: () => httpApi.agentsConversations({ lines: true }), channel: "agents:conversations", args: [{ lines: true }] },
+    { name: "agentsChangeRestore", call: () => httpApi.agentsChangeRestore({ id: "ach_1" }), channel: "agents:change-restore", args: [{ id: "ach_1" }] },
+    {
+      name: "agentsSeatAdd",
+      call: () => httpApi.agentsSeatAdd({ slug: "seo", project: "site-aaaaaaaaaa", brief: "b" }),
+      channel: "agents:seat-add",
+      args: [{ slug: "seo", project: "site-aaaaaaaaaa", brief: "b" }],
+    },
+    {
+      name: "agentsSeatSet",
+      call: () => httpApi.agentsSeatSet({ slug: "seo", project: "site-aaaaaaaaaa", brief: "b2" }),
+      channel: "agents:seat-set",
+      args: [{ slug: "seo", project: "site-aaaaaaaaaa", brief: "b2" }],
+    },
+    {
+      name: "agentsSeatRemove",
+      call: () => httpApi.agentsSeatRemove({ slug: "seo", project: "site-aaaaaaaaaa" }),
+      channel: "agents:seat-remove",
+      args: [{ slug: "seo", project: "site-aaaaaaaaaa" }],
+    },
+    { name: "agentsRefreshSet", call: () => httpApi.agentsRefreshSet({ slug: "seo", enabled: false }), channel: "agents:refresh-set", args: [{ slug: "seo", enabled: false }] },
+    { name: "agentsTaskResearch", call: () => httpApi.agentsTaskResearch({ jobId: "j1" }), channel: "agents:task-research", args: [{ jobId: "j1" }] },
+    { name: "agentsProjects", call: () => httpApi.agentsProjects(), channel: "agents:projects", args: [] },
+    { name: "agentsTrial", call: () => httpApi.agentsTrial({ id: "tr_1" }), channel: "agents:trial", args: [{ id: "tr_1" }] },
+    {
+      name: "agentsTrialTranscript",
+      call: () => httpApi.agentsTrialTranscript({ id: "tr_1", case: "main", offset: 20000 }),
+      channel: "agents:trial-transcript",
+      args: [{ id: "tr_1", case: "main", offset: 20000 }],
+    },
+    { name: "agentsChangeFile", call: () => httpApi.agentsChangeFile({ id: "ach_1", path: "skills/a/run.sh" }), channel: "agents:change-file", args: [{ id: "ach_1", path: "skills/a/run.sh" }] },
+    { name: "agentsLearnedUndo", call: () => httpApi.agentsLearnedUndo({ slug: "seo", id: "lr_00000001" }), channel: "agents:learned-undo", args: [{ slug: "seo", id: "lr_00000001" }] },
+    { name: "researchSourcesList", call: () => httpApi.researchSourcesList(), channel: "research:sources-list", args: [] },
+    { name: "researchSourcesSave", call: () => httpApi.researchSourcesSave({ sources: [{ id: "web", enabled: false }] }), channel: "research:sources-save", args: [{ sources: [{ id: "web", enabled: false }] }] },
+    { name: "researchSourcesTest", call: () => httpApi.researchSourcesTest({ id: "hn", query: "agents" }), channel: "research:sources-test", args: [{ id: "hn", query: "agents" }] },
+  ];
+
+  channelTable(calls, (c) => ({ marker: c.name }), "Already sending your answer");
+
+  it("onTaskQuestion delivers a taskQuestion frame's payload and stops after unsubscribe", () => {
+    const cb = vi.fn();
+    const unsub = httpApi.onTaskQuestion(cb);
+    const frame = JSON.stringify({ kind: "taskQuestion", payload: { id: "tq_1", parentSessionID: "ses_1", rootJobId: "j1", state: "open" } });
+    dispatchFrame(frame);
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(cb.mock.calls[0][0]).toEqual({ id: "tq_1", parentSessionID: "ses_1", rootJobId: "j1", state: "open" });
+    unsub();
+    dispatchFrame(frame);
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  it("onAgentFleet delivers an agentFleet hint and stops after unsubscribe", () => {
+    const cb = vi.fn();
+    const unsub = httpApi.onAgentFleet(cb);
+    const frame = JSON.stringify({ kind: "agentFleet", payload: {} });
+    dispatchFrame(frame);
+    expect(cb).toHaveBeenCalledTimes(1);
+    unsub();
+    dispatchFrame(frame);
+    expect(cb).toHaveBeenCalledTimes(1);
   });
 });

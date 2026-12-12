@@ -881,9 +881,8 @@ describe("ChatPanel composer submit", () => {
 
   it("while running with NOTHING pending, ArrowUp still recalls prompt history (fall-through, never a swallowed keypress)", async () => {
     // The pop-last branch (running + empty composer) must fall through to
-    // prompt history when there is no pending message to pop — the CTO surface
-    // (no inbox at all) and the session surface (inbox currently empty) both
-    // inherit this from the shared InputArea.
+    // prompt history when there is no pending message to pop — the session
+    // surface (inbox currently empty) inherits this from the shared InputArea.
     const transcript = [
       {
         info: { id: "msg_u1", sessionID: "ses_test", role: "user" as const },
@@ -1670,6 +1669,8 @@ describe("ChatPanel auto-rename first-turn fallback (BET-1100 follow-up)", () =>
     expect(JSON.stringify(genCalls[0][0])).toContain(
       "I'm just checking the manta setup",
     );
+    // The box picks the title's model from the chat window's session id.
+    expect((genCalls[0][0] as { sessionId?: string }).sessionId).toBe("ses_test");
     const renames = api.calls.tmuxRenameWindow ?? [];
     expect(renames.length).toBe(1);
     expect(renames[0][0]).toEqual({
@@ -1821,6 +1822,7 @@ describe("ChatPanel attachment auto-submit (BET-1124)", () => {
 // (an older box, or an ordinary question) is an ordinary question card whose options still answer it.
 describe("ChatPanel plan question (box-decided)", () => {
   let h: Harness | null = null;
+  let promptCalls: unknown[][] = [];
   afterEach(() => {
     h?.unmount();
     h = null;
@@ -1839,11 +1841,27 @@ describe("ChatPanel plan question (box-decided)", () => {
   });
 
   async function open(q: ReturnType<typeof question>) {
-    const { bus } = installMockApi({ opencodeMessages: () => Promise.resolve(transcript) });
+    promptCalls = [];
+    const { bus } = installMockApi({
+      opencodeMessages: () => Promise.resolve(transcript),
+      opencodePrompt: (...a: unknown[]) => {
+        promptCalls.push(a);
+        return Promise.resolve();
+      },
+      opencodeQuestionReply: () => Promise.resolve(),
+    });
     resetStore();
     h = mount(<ChatPanel {...PROPS} />);
     await h.flush();
     await emitStreamAndFlush(bus, h, { sub: "questions", sessionId: "ses_test", payload: { questions: [q] } });
+  }
+
+  async function clickBuildHere() {
+    const build = Array.from(h!.container.querySelectorAll("button")).find((b) => (b.textContent ?? "").trim() === "Build here") as HTMLButtonElement;
+    await act(async () => {
+      build.click();
+    });
+    await h!.flush();
   }
 
   it("a question with `plan` renders the plan card (title, counts, page link) and not the ordinary card", async () => {
@@ -1853,6 +1871,25 @@ describe("ChatPanel plan question (box-decided)", () => {
     expect(h!.text()).toContain("2 files");
     expect(h!.text()).toContain("Build here");
     expect(h!.text()).not.toContain("Switch?");
+  });
+
+  it("Build here re-sends plan + typed feedback as ONE message, flagged app-generated (never user-authored evidence)", async () => {
+    await open(question({ title: "Ship login", text: "# Ship login\n- step", steps: 1, files: 0, path: null, pageUrl: "https://b.example/pages/plan-x" }));
+    const input = h!.container.querySelector("input[type=text], input:not([type])") as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, "also add tests");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await clickBuildHere();
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0][1]).toBe("# Ship login\n- step\n\nalso add tests");
+    expect((promptCalls[0][6] as { appGenerated?: boolean }).appGenerated).toBe(true);
+  });
+
+  it("Build here without feedback sends just the plan, app-generated", async () => {
+    await open(question({ title: "Ship login", text: "# Ship login\n- step", steps: 1, files: 0, path: null, pageUrl: "https://b.example/pages/plan-x" }));
+    await clickBuildHere();
+    expect(promptCalls.map((c) => [c[1], (c[6] as { appGenerated?: boolean }).appGenerated])).toEqual([["# Ship login\n- step", true]]);
   });
 
   it("the same question WITHOUT `plan` is an ordinary question card (its options still answer it)", async () => {

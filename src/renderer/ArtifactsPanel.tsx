@@ -55,6 +55,7 @@ import { saveToDownloads } from "./downloadFeedback";
 import { IconButton } from "./IconButton";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { ReviewPane } from "./ReviewPane";
+import { Segmented } from "./Segmented";
 import { authHeaders, clientToken, serverBase } from "./api/httpApi";
 import { getMantaPreload } from "./preloadAccess";
 import { UpdateBoxNote } from "./components/UpdateBoxNote";
@@ -892,9 +893,12 @@ export function ArtifactsPanel({
 
         {/* Header: title + actions, then the tab bar. Compact and borderless to
             match the design's `.phead`/`.ptop` rhythm (sp-3 top, sp-3 gap to
-            the tabs) — not a 44px titlebar with a divider. */}
+            the tabs) — not a 44px titlebar with a divider. This panel touches
+            the window's right edge while open, so its title row (not the session
+            header beside it) reserves the OS caption buttons' strip — 0 off
+            Windows. */}
         <div className="shrink-0 px-3 pt-3">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex items-center justify-between pr-[var(--titlebar-inset-right)]">
             <span className="min-w-0 truncate text-label font-semibold text-text">
               Artifacts
             </span>
@@ -923,29 +927,14 @@ export function ArtifactsPanel({
               its own two-segment switch above the kind tabs — not a fifth
               labelled+counted slice. Segmented-toggle precedent: the Settings
               segmented rows (aria-pressed + raised active segment). */}
-          <div
-            className="mb-2 flex p-1 bg-inset border border-border-subtle rounded-md"
-            role="group"
-            aria-label="Artifacts panel mode"
-          >
-            {(Object.keys(MODE_LABEL) as PanelMode[]).map((m) => {
-              const active = mode === m;
-              return (
-                <button
-                  key={m}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setMode(m)}
-                  className={
-                    "relative z-10 flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-sm text-meta font-medium " +
-                    "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent " +
-                    (active ? "bg-raised shadow-sm text-text" : "text-text-faint hover:text-text")
-                  }
-                >
-                  {MODE_LABEL[m]}
-                </button>
-              );
-            })}
+          <div className="mb-2">
+            <Segmented
+              label="Artifacts panel mode"
+              options={(Object.keys(MODE_LABEL) as PanelMode[]).map((m) => ({ id: m, label: MODE_LABEL[m] }))}
+              value={mode}
+              onChange={setMode}
+              fill
+            />
           </div>
 
           {/* Tab bar: Links / Images / Files / Plans with counts, Links always

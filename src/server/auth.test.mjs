@@ -145,13 +145,12 @@ test("isPublicAssetPath only exempts the favicon (web/PWA client retired, BET-55
 // query-param token fallback — /events + /pty (BET-51; /pty re-added in BET-158)
 // ----------------------------------------------------------------------------
 
-test("queryTokenAllowedForPath allows /events, /pty and /call", () => {
+test("queryTokenAllowedForPath allows /events and /pty only", () => {
   assert.equal(queryTokenAllowedForPath("/events"), true);
   // BET-158: /pty is back (binary-safe terminal WS that the relay bridges).
   assert.equal(queryTokenAllowedForPath("/pty"), true);
-  // BET-1166: /call is the on-call CTO voice window WS (browser WS cannot set an
-  // Authorization header, so it uses the ?token= fallback like /events + /pty).
-  assert.equal(queryTokenAllowedForPath("/call"), true);
+  // the retired voice-call WS no longer takes a query token
+  assert.equal(queryTokenAllowedForPath("/call"), false);
   // every other route must present a real Bearer header
   assert.equal(queryTokenAllowedForPath("/api/projects"), false);
   assert.equal(queryTokenAllowedForPath("/rpc/tmux"), false);
@@ -159,7 +158,7 @@ test("queryTokenAllowedForPath allows /events, /pty and /call", () => {
   assert.equal(queryTokenAllowedForPath("/"), false);
   assert.equal(queryTokenAllowedForPath("/events/../api/projects"), false);
   // exactly the three paths, nothing more
-  assert.deepEqual([...QUERY_TOKEN_PATHS].sort(), ["/call", "/events", "/pty"]);
+  assert.deepEqual([...QUERY_TOKEN_PATHS].sort(), ["/events", "/pty"]);
 });
 
 test("authorizationForRequest: header always wins on any route", () => {
@@ -907,4 +906,29 @@ test("BET-493: a distinct-device claim leaves the primary (desktop) and existing
   const asJoiner = eng.listDevices({ currentToken: c.box_token });
   assert.deepEqual(asJoiner.filter((d) => d.current).map((d) => d.device_id), [c.device_id]);
   assert.equal(eng.listDevices().some((d) => d.current), false);
+});
+
+// ----------------------------------------------------------------------------
+// Minting a pairing code takes a POST with a custom header (a browser page on the box can't send one cross-origin
+// without a preflight, and the preflight is refused), and never an Origin
+// ----------------------------------------------------------------------------
+
+test("pairMintRefusal: POST with X-Manta-Pair: 1 and no Origin is allowed; anything else is refused with its status", async () => {
+  const { pairMintRefusal, PAIR_HEADER } = await import("./auth.mjs");
+  assert.equal(PAIR_HEADER, "x-manta-pair");
+  const ok = { method: "POST", headers: { "x-manta-pair": "1" } };
+  assert.equal(pairMintRefusal(ok), null);
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", "user-agent": "curl/8" } }), null);
+  // a GET (the old form, and what a page's <img>/fetch could send) is 405
+  assert.deepEqual(pairMintRefusal({ method: "GET", headers: { "x-manta-pair": "1" } }), { status: 405, error: "use POST with the X-Manta-Pair: 1 header", allow: "POST" });
+  assert.equal(pairMintRefusal({ method: "GET", headers: {} }).status, 405);
+  assert.equal(pairMintRefusal({ method: "DELETE", headers: { "x-manta-pair": "1" } }).status, 405);
+  // a POST without the header (a plain form post from a web page) is refused
+  assert.equal(pairMintRefusal({ method: "POST", headers: {} }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "0" } }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "yes" } }).status, 403);
+  // a browser always sends Origin on a cross-origin request; the CLI never does
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", origin: "https://evil.example" } }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", origin: "null" } }).status, 403);
+  assert.deepEqual(pairMintRefusal(), pairMintRefusal({}));
 });

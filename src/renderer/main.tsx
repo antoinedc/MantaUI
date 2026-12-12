@@ -79,7 +79,10 @@ async function bootDemo(): Promise<void> {
   // Real transports leave it null and `nowMs()` falls back to `Date.now()`.
   // It also just makes the demo read correctly: "14m", not "990d".
   const { DEMO_T0 } = await import("./api/demoFixture");
-  pinDemoClock(DEMO_T0);
+  // The Routines fixture is drawn against Thu 30 Oct 2025 10:01 (the mockup's weekday labels).
+  const demoParams = new URLSearchParams(window.location.search);
+  const { ROUTINES_T0 } = await import("./api/demoRoutines");
+  pinDemoClock(demoParams.get("state")?.startsWith("routines") ? ROUTINES_T0 : DEMO_T0);
   // Initialize renderer logging AFTER window.api is wired so configGet
   // works. The demo branch makes logging a no-op (no real token), but we
   // still call it for parity with the real boot path so future log-target
@@ -93,6 +96,15 @@ async function bootDemo(): Promise<void> {
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode><App /></React.StrictMode>,
   );
+  // The "research" fixture state IS the Settings page (docs/screens/research): open Settings on it through the same bridge the
+  // composer menus use, retrying until App has mounted the listener (it mounts after the first reads settle).
+  if (demoParams.get("state") === "research") {
+    let tries = 0;
+    const open = window.setInterval(() => {
+      if (document.getElementById("settings-title") || ++tries > 50) return window.clearInterval(open);
+      window.dispatchEvent(new CustomEvent("manta-open-settings", { detail: { section: "research" } }));
+    }, 200);
+  }
 }
 
 async function chooseDesktopTransport(realPreload: PreloadApi): Promise<void> {

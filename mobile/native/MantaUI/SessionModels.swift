@@ -74,8 +74,30 @@ struct MantaProject: Codable, Equatable, Sendable, Identifiable {
     var windows: [MantaWindow]
     var attached: Bool
     var mantaOwned: Bool?
+    /// The project's rows as the box decided them (session tree, stage (b)): roots in display order, each with its
+    /// descendants. Absent on an older box — the list then renders `windows` + `job.parentWindowIndex` as before.
+    var tree: [SessionTreeNode]? = nil
 
     var id: String { tmuxSession }
+
+    fileprivate enum CodingKeys: String, CodingKey {
+        case tmuxSession, defaultCwd, windows, attached, mantaOwned, tree
+    }
+}
+
+extension MantaProject {
+    // In an extension so the synthesized memberwise initializer survives. Decoding is what it always was, plus
+    // `tree`, which is tolerant: a malformed node is skipped, and a `tree` that is not an array reads as absent — a
+    // bad tree must never fail the whole project list.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tmuxSession = try c.decode(String.self, forKey: .tmuxSession)
+        defaultCwd = try c.decode(String.self, forKey: .defaultCwd)
+        windows = try c.decode([MantaWindow].self, forKey: .windows)
+        attached = try c.decode(Bool.self, forKey: .attached)
+        mantaOwned = try c.decodeIfPresent(Bool.self, forKey: .mantaOwned)
+        tree = ((try? c.decodeIfPresent(LenientSessionTree.self, forKey: .tree)) ?? nil)?.nodes
+    }
 }
 
 struct MantaWorktree: Codable, Equatable, Sendable {
@@ -122,12 +144,16 @@ struct DelegateJob: Codable, Equatable, Sendable, Identifiable {
     var statusLabel: String? = nil
     /// The box's one-line outcome for a finished job (`delegate:list` `summary`).
     var summary: String? = nil
+    /// The box's progress for the job (spec 2026-11-14 §5.3). nil on an older
+    /// box, and when the box's view is malformed or of a kind this build does
+    /// not know — rows then look as they did before.
+    var view: DelegateJobProgressView? = nil
 
     fileprivate enum CodingKeys: String, CodingKey {
         case id, parentSessionID, childSessionID, status
         case name, origin, branch, activity
         case createdAt, startedAt, finishedAt
-        case statusLabel, summary
+        case statusLabel, summary, view
     }
 
     /// Whether the job is still live. `done`/`failed`/`stopped` are terminal;
@@ -160,6 +186,7 @@ extension DelegateJob {
         finishedAt = Self.lenientMillis(c, .finishedAt)
         statusLabel = Self.lenientString(c, .statusLabel)
         summary = Self.lenientString(c, .summary)
+        view = DelegateJobProgressView(json: (try? c.decodeIfPresent(JSONValue.self, forKey: .view)) ?? nil)
     }
 
     private static func lenientString(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> String? {

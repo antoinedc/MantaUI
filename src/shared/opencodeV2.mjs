@@ -18,6 +18,8 @@
 //     filePath); subagent input `agent` (was subagent_type);
 //   * errors are `{type, message, status?}`, not V1's `{name, data}`.
 
+import { ACTION_KINDS } from "./autonomyShared.mjs";
+
 // ===== tool names / inputs =====
 
 const TOOL_NAME_FROM_V2 = { shell: "bash", subagent: "task" };
@@ -328,7 +330,7 @@ function mapUser(m, { sessionID }) {
  * back raw), so the envelope is peeled by exact prefix/suffix, never by
  * parsing. A missing or unrecognised envelope yields the raw text.
  */
-function backgroundResultText(raw, { childID, state, description }) {
+export function backgroundResultText(raw, { childID, state, description }) {
   const text = typeof raw === "string" ? raw : "";
   if (!text.startsWith("<subagent")) return text;
   const attrs = (d) => `<subagent sessionID="${childID}" state="${state}"${d === undefined ? "" : ` description="${d}"`}>`;
@@ -368,6 +370,29 @@ function envelopeAttr(text, name) {
   return m ? m[1] : undefined;
 }
 
+/** A "provider/model" string, else undefined. */
+function modelKey(v) {
+  return typeof v === "string" && v.indexOf("/") > 0 && v.indexOf("/") < v.length - 1 ? v : undefined;
+}
+
+// A specialist task's told / blocked / exceeded actions (Agents Phase 3 §5, Phase 3c): `{ kind, level?, summary, source? }`, at most
+// 10. `kind` is an action kind or "protected"; `source` is kept only when it is "agent"; `needLevel` (the exceeded list) drops an
+// entry without a valid ask / never level. Anything else is dropped.
+function actionList(v, { needLevel = false } = {}) {
+  if (!Array.isArray(v)) return undefined;
+  const out = v
+    .filter((a) => a && typeof a === "object" && typeof a.summary === "string" && (a.kind === "protected" || ACTION_KINDS.includes(a.kind)))
+    .filter((a) => !needLevel || a.level === "ask" || a.level === "never")
+    .slice(0, 10)
+    .map((a) => ({
+      kind: a.kind,
+      ...(a.level === "ask" || a.level === "never" ? { level: a.level } : {}),
+      summary: a.summary,
+      ...(a.source === "agent" ? { source: "agent" } : {}),
+    }));
+  return out.length > 0 ? out : undefined;
+}
+
 function mapBackgroundResult(m, { sessionID }) {
   const md = m.metadata;
   const childSessionId =
@@ -384,7 +409,7 @@ function mapBackgroundResult(m, { sessionID }) {
   if (jobId) text = stripMantaResultHeader(text);
   return {
     // `completed` is stamped too: several readers (isAssistantTurnInProgress,
-    // peers' classifyChatStatus, the CTO run outcome) read an assistant message
+    // peers' classifyChatStatus, the run outcome) read an assistant message
     // without it as a turn still running — and a result is by nature finished.
     info: {
       id: m.id,
@@ -404,9 +429,37 @@ function mapBackgroundResult(m, { sessionID }) {
         state,
         name,
         agent: typeof md.agent === "string" && md.agent ? md.agent : undefined,
+        // the model the task ran on ("provider/model"): the card names it without the job record, which the store prunes
+        model: modelKey(manta.model),
+        // a task an agent started from its own conversation (agent chat tasks): where it ran and how, for its card
+        startedFrom: manta.startedFrom === "agent-chat" ? "agent-chat" : undefined,
+        project: manta.startedFrom === "agent-chat" && typeof manta.project?.slug === "string" && manta.project.slug && typeof manta.project?.name === "string" && manta.project.name ? { slug: manta.project.slug, name: manta.project.name } : undefined,
+        branch: manta.startedFrom === "agent-chat" && typeof manta.branch === "string" && manta.branch ? manta.branch : undefined,
+        isolation: manta.startedFrom === "agent-chat" && (manta.isolation === "worktree" || manta.isolation === "none") ? manta.isolation : undefined,
+        // the job ended while waiting on a decision (spec 2026-11-14 A5); absent means false
+        endedBlocked: manta.endedBlocked === true ? true : undefined,
+        // Agents Phase 3: what the user asked to be told about, and what the autonomy settings blocked (absent = none)
+        toldActions: actionList(manta.toldActions),
+        blockedActions: actionList(manta.blockedActions),
+        exceededActions: actionList(manta.exceededActions, { needLevel: true }),
         text,
       }),
     ],
+  };
+}
+
+/**
+ * A topic's outcome card (consolidated work, phase 3a): a synthetic the box posted when a topic was closed (`metadata.source "manta"`,
+ * `metadata.manta.kind "topic-outcome"`). The part carries the topic's id only; the card is drawn from `topics:thread`, so it can change without a new
+ * message. Like a background result it is stamped `completed`, so turn readers treat it as finished.
+ */
+function mapTopicOutcome(m, { sessionID }) {
+  const manta = m.metadata?.manta;
+  if (manta?.kind !== "topic-outcome" || typeof manta.topicId !== "string" || !manta.topicId) return null;
+  return {
+    // `background: true` like a background result: a card posted days later must not stretch the previous turn's span ("Reflected for …")
+    info: { id: m.id, sessionID, role: "assistant", time: { created: m.time?.created, completed: m.time?.created }, background: true },
+    parts: [{ id: `${m.id}:topic`, messageID: m.id, sessionID, type: "topic-outcome", topicId: manta.topicId }],
   };
 }
 
@@ -431,6 +484,9 @@ export function mapTimeline(items, { sessionID, directory } = {}) {
       out.push(mapAssistant(m, { sessionID, parentID: lastUser, directory }));
     } else if (m.type === "synthetic" && m.metadata?.source === "subagent") {
       const mapped = mapBackgroundResult(m, { sessionID });
+      if (mapped) out.push(mapped);
+    } else if (m.type === "synthetic" && m.metadata?.source === "manta") {
+      const mapped = mapTopicOutcome(m, { sessionID });
       if (mapped) out.push(mapped);
     } else if (m.type === "compaction" && m.status === "completed") {
       out.push({
@@ -536,8 +592,7 @@ export function formAnswerFromAnswers(form, answers) {
 // ===== lifecycle adapter (for the server modules that watch session state) =====
 //
 // The stream interpreter consumes raw V2 events. The OTHER server modules that
-// observe the firehose (promptDelivery, delegate, push, the CTO admission /
-// segments / evidence, seat-retry, usage-resume, …) only need a handful of
+// observe the firehose (promptDelivery, delegate, push, seat-retry, usage-resume, …) only need a handful of
 // lifecycle facts (busy / idle / error / retry / a tool finished / ask raised
 // or answered / session created). `createLifecycleAdapter()` derives exactly
 // those, in the small V1-shaped vocabulary those modules already speak, so each

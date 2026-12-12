@@ -9,6 +9,7 @@
 
 import { proposedRoot } from "./sessionNaming.mjs";
 import { run } from "./tmux.mjs";
+import { gitRun } from "./gitExec.mjs";
 import { spawn as nodeSpawn } from "node:child_process";
 import { readdir, readFile, stat, realpath, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -20,7 +21,7 @@ import { slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs
 import { detectForge, repoKey } from "../shared/forge.mjs";
 import { runLoginShell } from "./launchers.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
-import { migrateCacheTtlDefault, migrateHandoffModeDefault } from "../shared/configMigration.mjs";
+import { migrateCacheTtlChoice, migrateCacheTtlDefault, migrateHandoffModeDefault } from "../shared/configMigration.mjs";
 
 // ============================================================
 // Config persistence (real implementation — renderer depends on it)
@@ -55,6 +56,10 @@ const DEFAULT_CONFIG = {
   // choice is never reset by migrateHandoffModeDefault.
   handoffMode: "suggest",
   handoffModeDefaultMigrated: true,
+  // `cacheTtl` is deliberately NOT a default: absent means "never chosen" (conversations 1 hour, background work 5 minutes).
+  // The marker makes a fresh config count as already migrated, so a later deliberate "5m" is never dropped by
+  // migrateCacheTtlChoice.
+  cacheTtlChoiceMigrated: true,
   // BET-246: per-session worktree defaults (settings-only — read via the
   // generic configGet/configUpdate channel like every other AppConfig field).
   worktreePerSession: false,
@@ -67,20 +72,6 @@ const DEFAULT_CONFIG = {
   // sweep deletes the file (transcript + waveform are kept forever). 0 = keep
   // forever. Default 168 (7 days).
   voiceNoteTtlHours: 168,
-  // OpenAI API key for the on-call CTO voice transport (BET-1166). Stored on
-  // the box like groqApiKey; the renderer never sees it.
-  openaiApiKey: "",
-  // "On-call CTO" feature (BET-1164..1166). Server-side defaults mirror
-  // src/shared/types.ts AppConfig#cto. `enabled` off (false) until shipped;
-  // with it off the box never registers the cto agent nor wires the engine.
-  cto: {
-    enabled: false,
-    transport: "realtime",
-    model: "",
-    voice: "",
-    trustedActions: [],
-    alwaysListening: false,
-  },
   // BET-799: user-configured self-hosted forge hosts — `[{ host, kind, apiBase? }]`.
   // Lets a self-hosted GitHub/GitLab instance (which `detectForge` deliberately
   // rejects) resolve to its forge + API root. `kind` is "github" | "gitlab".
@@ -91,42 +82,11 @@ const DEFAULT_CONFIG = {
   modelRouting: {
     preset: "balanced",
   },
-  // Adaptive CTO (BET-1376). Top-level master switch for the background
-  // engine; DISTINCT from the nested on-call CTO `cto.enabled` above (that
-  // gates the voice call window / read belt). Default false until the system
-  // ships. With it off the engine reports `disabled` and starts no work.
-  ctoEnabled: false,
-  // Adaptive CTO (BET-1386): the §12.1 / D12 user effort dial — Low / Medium /
-  // High. Defaults to Low. Enforcement rides the engine in a later
-  // effort-routing issue; the setting persists here.
-  ctoTier: "low",
-  // Adaptive CTO (BET-1386): hard daily ambient cap in $ (D12 — independent of
-  // the effort dial; the B1 metering that enforces it ships in the economics
-  // issue). The Behavior-card editor + Health "ambient spend today / cap" row
-  // read this.
-  ctoAmbientCap: 2.5,
-  // Adaptive CTO (BET-1386): push the pre-generated digest to the phone (§5.5
-  // notify). Off by default.
-  ctoDigestPush: false,
-  // Adaptive CTO (BET-1521, §9.3/§9.4): the autonomy threshold τ — the gate
-  // acts on its own when a candidate's confidence clears this bar; per-class
-  // calibration (§9.5) modulates the effective bar around it. 0.7 = the spec
-  // default. The Settings τ control writes it; the Health card shows the τ in
-  // effect at decision time.
-  ctoAutonomyThreshold: 0.7,
-  // On-call CTO operating doctrine (BET-1164 follow-up): the preset that
-  // governs the CTO agent's TONE, INITIATIVE and REPORTING — never its
-  // read-only guardrails (see docs/opencode/skills/cto/prompt.md +
-  // src/server/ctoDoctrine.mjs). "executive" (report outcomes, decide over
-  // asking, no staged plans) is the default per the product requirement —
-  // see ctoDoctrine.mjs's CTO_STYLE_DOCTRINES for the full text of all three
-  // presets.
-  ctoStyle: "executive",
-  // Free-text "house rules" appended verbatim, last, on top of the preset —
-  // they can refine the doctrine (ask for more or less of something) but can
-  // never remove a guardrail (see ctoDoctrine.mjs's composeCtoPrompt). Empty
-  // by default.
-  ctoHouseRules: "",
+  // Background work budget (spec 2026-11-17): ONE budget for shared knowledge.
+  // `level` (off | light | normal) is the share of a subscription plan's quota windows it may use;
+  // `dailyCapUsd` is the cap per local day on pay-per-token keys. Written only through
+  // `config:update`'s validate-and-merge (backgroundBudget.mjs); a partial stored value reads as its defaults.
+  backgroundWork: { level: "normal", dailyCapUsd: 5, runWhenBusy: false },
   // The desktop's IANA timezone, adopted by the box (src/server/boxTimeZone.mjs).
   // null until a desktop has reported one.
   boxTimeZone: null,
@@ -149,15 +109,15 @@ async function getConfig() {
     // measurably requests 5m). Pure logic + rationale live in
     // shared/configMigration.mjs; it is idempotent and self-marking, so it is
     // safe to run on every load and a later deliberate "1h" pick sticks.
-    const migrated = migrateHandoffModeDefault(migrateCacheTtlDefault(parsed));
+    const migrated = migrateCacheTtlChoice(migrateHandoffModeDefault(migrateCacheTtlDefault(parsed)));
     _config = { ...DEFAULT_CONFIG, ...migrated };
-    // One-time handoff default switch (auto → suggest): write the marker and the
-    // value together, so the migration can never run twice and undo a later pick.
-    if (parsed.handoffModeDefaultMigrated !== true) {
+    // One-time migrations (handoff default auto → suggest; "5m" cache TTL → never chosen): write the marker and the
+    // value together, so a migration can never run twice and undo a later pick.
+    if (parsed.handoffModeDefaultMigrated !== true || parsed.cacheTtlChoiceMigrated !== true) {
       try {
         await writeJsonAtomic(CONFIG_PATH, JSON.stringify(migrated, null, 2));
       } catch (e) {
-        console.warn("[config] couldn't persist the handoff mode migration:", e?.message ?? e);
+        console.warn("[config] couldn't persist the config migrations:", e?.message ?? e);
       }
     }
   } else {
@@ -175,14 +135,34 @@ export async function configGet() {
   return getConfig();
 }
 
+/**
+ * The user's autonomy settings (`agentAutonomy`) read STRICTLY from disk for an enforcement decision (Agents Phase 3 §2):
+ * never the in-memory cache, which falls back to defaults when the file is bad. A missing file, or a file without the
+ * key, is `undefined` (Balanced); a file that can't be read or parsed THROWS, so the caller refuses instead of guessing.
+ */
+export async function readAgentAutonomyStrict(path = CONFIG_PATH) {
+  let text;
+  try {
+    text = await readFile(path, "utf-8");
+  } catch (e) {
+    if (e?.code === "ENOENT") return undefined;
+    throw e;
+  }
+  const parsed = JSON.parse(text);
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("config.json is not an object");
+  return parsed.agentAutonomy;
+}
+
 // configUpdate(patch) — merge patch, persist, return full config. Dotted keys
-// (e.g. "cto.enabled") are written as nested paths so the schemas that address
-// nested config (`cto.*`) land where the server reads them. Flat keys merge as
-// before. Deep objects are merged one level (enough for the cto block).
+// (e.g. "knowledge.enabled") are written as nested paths so the schemas that address
+// nested config land where the server reads them. Flat keys merge as
+// before. Deep objects are merged one level.
 // preload: ipcRenderer.invoke(IPC.configUpdate, patch) → args[0] = patch
-export async function configUpdate(patch) {
+export async function configUpdate(patch, { remove = [] } = {}) {
   const current = await getConfig();
   const next = { ...current };
+  // `remove`: stored keys to drop (retired settings); applied before the patch, so a patch may still set one.
+  for (const key of Array.isArray(remove) ? remove : []) delete next[key];
   for (const [key, value] of Object.entries(patch ?? {})) {
     if (typeof key === "string" && key.includes(".")) {
       const [head, ...rest] = key.split(".");
@@ -224,7 +204,7 @@ export async function projectMetaDelete(tmuxSession) {
 }
 
 // projectIdentityPersist({ upserts, removes }) — the §4.1 durable-key write
-// path (docs/cto-implementation-map.md §4.1): upserts REPLACE records by
+// path (§4.1): upserts REPLACE records by
 // tmuxSession, removes drop by name, applied in ONE read-modify-write so a
 // rebind (move a record's name, keep its minted projectId) can never strand
 // two records carrying the same id. Same discipline as projectMetaUpsert:
@@ -282,7 +262,7 @@ export function parseWorktrees(porcelain) {
 // preload: ipcRenderer.invoke(IPC.gitListWorktrees, cwd) → args[0] = cwd
 export async function gitListWorktrees(cwd) {
   if (!cwd || !cwd.trim()) return [];
-  const { stdout } = await run("git", ["-C", cwd, "worktree", "list", "--porcelain"])
+  const { stdout } = await gitRun(["-C", cwd, "worktree", "list", "--porcelain"])
     .catch(() => ({ stdout: "" }));
   return parseWorktrees(stdout);
 }
@@ -295,17 +275,22 @@ export async function gitListWorktrees(cwd) {
 // propagate (fail-closed) so the renderer's createSession can surface them
 // without falling back to the shared dir. Pure naming + collision logic
 // lives in src/shared/worktree.mjs — keep all string-shape work there.
-export async function gitAddWorktree({ cwd, name }) {
+// Git runs through `gitRun` (60 s default), NOT tmux's 10 s helper: checking out a large tree on a loaded box takes longer than
+// 10 s, and the launch was refused with "git timed out after 10s". `worktree add` gets WORKTREE_ADD_TIMEOUT_MS. `git` is an
+// injection seam for tests.
+export const WORKTREE_ADD_TIMEOUT_MS = 120_000;
+
+export async function gitAddWorktree({ cwd, name }, { git = gitRun } = {}) {
   if (!cwd || !cwd.trim()) throw new Error("cwd is required");
   if (!name || !name.trim()) throw new Error("name is required");
-  const { stdout: repoRootRaw } = await run("git", [
+  const { stdout: repoRootRaw } = await git([
     "-C", cwd, "rev-parse", "--show-toplevel",
   ]);
   const repoRoot = (repoRootRaw ?? "").trim();
   if (!repoRoot) throw new Error("not a git repository");
   // Pre-resolve the full branch set so deriveWorktree's collision check
   // matches reality in a single pass (avoids a per-candidate git fork).
-  const { stdout: branchesRaw } = await run("git", [
+  const { stdout: branchesRaw } = await git([
     "-C", repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/heads",
   ]);
   const branchSet = new Set(
@@ -318,7 +303,7 @@ export async function gitAddWorktree({ cwd, name }) {
     branchExists: (b) => branchSet.has(b),
   });
   try {
-    await run("git", ["-C", repoRoot, "worktree", "add", "-b", branch, path]);
+    await git(["-C", repoRoot, "worktree", "add", "-b", branch, path], { timeoutMs: WORKTREE_ADD_TIMEOUT_MS });
   } catch (err) {
     // Re-throw with the git stderr in the message so the renderer can show
     // it without having to inspect the raw error object.
@@ -335,7 +320,7 @@ export async function gitAddWorktree({ cwd, name }) {
 // retrying with --force. Any OTHER error rethrows so the renderer can show
 // it verbatim. The renderer MUST NOT string-match git output — all of it
 // lives in isWorktreeDirtyError (src/shared/worktree.mjs).
-export async function gitRemoveWorktree({ path: wtPath, force }) {
+export async function gitRemoveWorktree({ path: wtPath, force }, { git = gitRun } = {}) {
   if (!wtPath || !wtPath.trim()) throw new Error("path is required");
   // Resolve branch BEFORE removal: after `worktree remove` the worktree
   // directory is gone and `git -C <wt>` would fail. Best-effort branch
@@ -345,11 +330,11 @@ export async function gitRemoveWorktree({ path: wtPath, force }) {
   let branch = "";
   let parentRepo = "";
   try {
-    const { stdout } = await run("git", [
+    const { stdout } = await git([
       "-C", wtPath, "rev-parse", "--abbrev-ref", "HEAD",
     ]);
     branch = (stdout ?? "").trim();
-    const { stdout: commonDir } = await run("git", [
+    const { stdout: commonDir } = await git([
       "-C", wtPath, "rev-parse", "--path-format=absolute", "--git-common-dir",
     ]);
     // git-common-dir is the shared .git dir; the repo root for branch
@@ -361,12 +346,12 @@ export async function gitRemoveWorktree({ path: wtPath, force }) {
   let removeErr = null;
   try {
     const args = ["worktree", "remove", ...(force ? ["--force"] : []), wtPath];
-    await run("git", ["-C", wtPath, ...args]);
+    await git(["-C", wtPath, ...args]);
   } catch (err) {
     removeErr = err;
   }
   if (removeErr) {
-    // run()'s rejection message already embeds the stderr ("<cmd> exited N: <stderr>"),
+    // gitRun's rejection message already embeds the stderr ("git exited N: <stderr>"),
     // so feed err.message straight into the classifier — no separate stderr field.
     const msg = removeErr instanceof Error ? removeErr.message : String(removeErr);
     if (!force && isWorktreeDirtyError(msg)) {
@@ -376,7 +361,7 @@ export async function gitRemoveWorktree({ path: wtPath, force }) {
   }
   if (branch && parentRepo) {
     try {
-      await run("git", [
+      await git([
         "-C", parentRepo, "branch", force ? "-D" : "-d", branch,
       ]);
     } catch {
@@ -426,7 +411,7 @@ export async function createScratchProject({ root, name }) {
   await mkdir(path, { recursive: true });
   // NON-FATAL: a box without git still gets a usable directory.
   try {
-    await run("git", ["-C", path, "init", "-b", "main"]);
+    await gitRun(["-C", path, "init"]);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`createScratchProject: git init failed (non-fatal): ${msg}`);
@@ -593,7 +578,7 @@ function escapeRegex(s) {
 // (no remote, not a repo, git missing). Never throws.
 export async function gitRemoteOrigin(cwd) {
   try {
-    const { stdout } = await run("git", ["-C", cwd, "remote", "get-url", "origin"]);
+    const { stdout } = await gitRun(["-C", cwd, "remote", "get-url", "origin"]);
     const url = (stdout ?? "").trim();
     return url || null;
   } catch {

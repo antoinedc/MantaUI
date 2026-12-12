@@ -10,6 +10,7 @@ import {
   observeEvent,
   listJobs,
   sweepDelegateJobs,
+  slimJobRecord,
   deleteJob,
   cleanupTerminalJob,
   stopJob,
@@ -30,13 +31,14 @@ import {
   finishV2Job,
 } from "./delegate.mjs";
 import { familyKey } from "../shared/modelGuide.mjs";
+import { createJobLiveness } from "./jobLiveness.mjs";
 
-// Every job — the CTO's workers included — runs on the V2 engine. This file covers
+// Every job runs on the V2 engine. This file covers
 // the engine's shared plumbing (model routing at spawn, the cap, retention, cleanup,
 // approvals, the activity poller …) through a harness whose V2 launch calls are
-// fakes; the launch itself, completion and the CTO's own jobs are in
+// fakes; the launch itself, completion is in
 // delegateV2Jobs.test.mjs. These inputs say who they are.
-const startJob = (input, deps) => startJobEngine({ actor: "cto", ...input }, deps);
+const startJob = (input, deps) => startJobEngine({ actor: "agent", ...input }, deps);
 
 // Shared routing-test fixtures (BET-1535 Block 3: one factory, no per-file
 // re-derivations for the duplication gate to flag).
@@ -65,6 +67,7 @@ function jobStoreCore({ jobs, published, deliver, now }) {
     publish: (evt) => published.push(evt),
     deliver,
     listMessages: async () => [],
+    getWindowOption: async () => "job", // fixtures below model job-owned launch windows
     gitRun: async () => ({ stdout: "" }),
     now: typeof now === "function" ? now : () => 1_700_000_000_000,
   };
@@ -110,7 +113,7 @@ function harness(initialJobs = [], fixedNow = 1_700_000_000_000) {
 }
 
 const CAP_ERROR =
-  "too many background jobs running (5). Do not retry — either wait for one to finish, or do this work yourself.";
+  "too many background jobs running (10). Do not retry — either wait for one to finish, or do this work yourself.";
 
 // BET-1236: the router gated a candidate on description completeness
 // (autoEligibility). The routing-era tests must feed it the routing context
@@ -118,7 +121,7 @@ const CAP_ERROR =
 // {providerID, id, status} fixtures are eligible, exactly as the box's wiring
 // will when it lands. Without these the router honestly reports "no usable
 // endpoint" and returns the incumbent. The factory lives in
-// fixtures/routingTestFixtures.mjs (shared with ctoSessions.test.mjs).
+// fixtures/routingTestFixtures.mjs (shared with backgroundModelRunner.runs.test.mjs).
 
 // ----------------------------------------------------------------------------
 // 1. buildJobPrompt — with and without a worktree
@@ -148,31 +151,7 @@ test("buildJobPrompt omits the git paragraph when there is no worktree", () => {
   assert.match(out, /^Summarize the docs\n\n---\n/);
   assert.ok(out.includes("You are running as a background job."));
   assert.ok(!out.includes("git worktree"));
-  assert.ok(!out.includes("Commit your work"));
-  assert.ok(out.includes("When you are done, end with a short summary"));
-});
-
-test("buildJobPrompt is unchanged-by-default (no facts injected)", () => {
-  const base = buildJobPrompt({ prompt: "Fix it", worktree: "/wt", branch: "b" });
-  const noFacts = buildJobPrompt({ prompt: "Fix it", worktree: "/wt", branch: "b", facts: undefined });
-  const emptyFacts = buildJobPrompt({ prompt: "Fix it", worktree: "/wt", branch: "b", facts: "" });
-  assert.equal(noFacts, base);
-  assert.equal(emptyFacts, base);
-  assert.ok(!base.includes("CTO blackboard"));
-});
-
-test("buildJobPrompt appends the facts section when the caller supplies one", () => {
-  const expected = "- [blocker] build is red (2h)\n- [decision] moved to postgres (5h)";
-  const out = buildJobPrompt({
-    prompt: "Investigate the deploy",
-    worktree: "/wt",
-    branch: "b",
-    facts: expected,
-  });
-  assert.ok(out.includes("Relevant project context (from the CTO blackboard):"));
-  assert.ok(out.includes(expected));
-  // the git/background contract paragraph is untouched
-  assert.ok(out.includes("never merge"));
+  assert.ok(!out.includes("Commit your work to that branch"));
   assert.ok(out.includes("When you are done, end with a short summary"));
 });
 
@@ -186,12 +165,20 @@ test("buildCompletionText done with a worktree", () => {
     worktree: "/repo/wt-login", filesChanged: 3, result: "fixed it",
   });
   assert.equal(text, [
-    '[background job "fix-login" done]',
+    '[background job "fix-login" ended]',
     "Branch: fix-login (3 files changed)",
     "Worktree: /repo/wt-login",
     "",
     "fixed it",
   ].join("\n"));
+});
+
+test("buildCompletionText appends the Architect's outcome lines after the result", () => {
+  const done = buildCompletionText({ name: "t", status: "done", result: "proposed it", architectOutcome: ["Outcome: @cro was created and is live (your setting: Tell me). Undo is on the card."] });
+  assert.equal(done, ['[background job "t" ended]', "", "proposed it", "", "Outcome: @cro was created and is live (your setting: Tell me). Undo is on the card."].join("\n"));
+  const stopped = buildCompletionText({ name: "t", status: "stopped", error: "stopped by user", architectOutcome: ["Outcome: a", "Outcome: b"] });
+  assert.ok(stopped.endsWith("Error: stopped by user\n\nOutcome: a\nOutcome: b"));
+  assert.equal(buildCompletionText({ name: "t", status: "done", result: "x", architectOutcome: [] }), buildCompletionText({ name: "t", status: "done", result: "x" }));
 });
 
 test("buildCompletionText failed replaces result with Error", () => {
@@ -220,7 +207,7 @@ test("buildCompletionText no-worktree done omits Branch/Worktree lines", () => {
     name: "sum", status: "done", worktree: null, result: "done summary",
   });
   assert.equal(text, [
-    '[background job "sum" done]',
+    '[background job "sum" ended]',
     "",
     "done summary",
   ].join("\n"));
@@ -307,15 +294,10 @@ test("resolveOwner finds the tmux session owning a session id", () => {
 
 function runningJob(i) {
   return {
-    id: `r${i}`, name: `job${i}`, prompt: "p", model: null,
-    parentSessionID: `parent${i}`, parentDirectory: "/repo",
-    childSessionID: `child${i}`, tmuxSession: "s", windowIndex: i,
-    worktree: null, branch: null, baseSha: null,
-    status: "running", activity: null,
-    createdAt: 1, startedAt: 1, finishedAt: null,
-    result: null, error: null, filesChanged: null,
-    engine: "v2", completionOwner: "manta", attempt: 1, launchState: "running", submittedAt: 1,
-    completionMessageId: "msg_fixture", completionDelivery: null,
+    ...runningObserverJob(),
+    id: `r${i}`, name: `job${i}`,
+    parentSessionID: `parent${i}`,
+    childSessionID: `child${i}`, windowIndex: i,
   };
 }
 
@@ -344,6 +326,7 @@ function cleanupHarness(owned) {
   return {
     killWindowCalls,
     removeCalls,
+    getWindowOption: async () => "job",
     ...(owned
       ? {
           listProjects: async () =>
@@ -477,6 +460,130 @@ test("sweep does not prune a terminal dirty-kept job (cleanedUp false)", async (
   assert.ok(!ids.includes("clean"), "cleaned-up record is pruned normally");
 });
 
+// A chain of rounds of one session as the store keeps it: `prefix-0 … prefix-(n-1)` superseded one by the next, and the live round last.
+function roundChain(prefix, childSessionID, n, finishedAt, over = {}) {
+  const rec = (i, extra) => terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: `${prefix}-${i}`, childSessionID, status: "done", launchState: "running", finishedAt: finishedAt + i, ...over, ...extra });
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(rec(i, { supersededBy: `${prefix}-${i + 1}` }));
+  out.push(rec(n, { supersededBy: undefined }));
+  return out;
+}
+
+test("retention: superseded records don't count toward the 50-record cap, and one survives per session", async () => {
+  const now = 1_700_000_000_000;
+  const jobs = [];
+  for (let i = 0; i < 49; i++) jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: `live-${i}`, childSessionID: `ses_c${i}`, status: "done", finishedAt: now - 1000 - i }));
+  // One long-lived session with many resumed turns, all newer than every other record: 40 superseded rounds and its live one.
+  jobs.push(...roundChain("old", "ses_long", 40, now - 500));
+  const h = harness(jobs, now);
+  await sweepDelegateJobs(h.deps);
+  const ids = new Set(h.jobs.map((j) => j.id));
+  for (let i = 0; i < 49; i++) assert.ok(ids.has(`live-${i}`), `live-${i} kept: the superseded records are not part of the cap`);
+  assert.deepEqual(h.jobs.filter((j) => j.childSessionID === "ses_long").map((j) => j.id).sort(), ["old-39", "old-40"], "the live round and the one superseded round before it");
+});
+
+test("retention: one superseded record per session survives, and a pending delivery is never pruned", async () => {
+  const now = 1_700_000_000_000;
+  const jobs = [...roundChain("a", "ses_a", 6, now - 100), ...roundChain("b", "ses_b", 3, now - 100)];
+  jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: "a-pending", childSessionID: "ses_a", status: "done", finishedAt: now - 5000, supersededBy: "a-6", completionDelivery: "pending", completionMessageId: "msg_pending" }));
+  const h = harness(jobs, now);
+  h.deps.postSynthetic = async () => { throw new Error("parent unreachable"); };
+  await sweepDelegateJobs(h.deps);
+  assert.deepEqual(h.jobs.map((j) => j.id).sort(), ["a-5", "a-6", "a-pending", "b-2", "b-3"]);
+});
+
+test("retention: a superseded record whose successor is gone is pruned with it in the SAME pass, so a second sweep changes nothing", async () => {
+  const now = 1_700_000_000_000;
+  // 51 live records: the cap prunes the oldest, which is the successor of `chain-0`
+  const jobs = [];
+  for (let i = 0; i < 50; i++) jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: `live-${i}`, childSessionID: `ses_c${i}`, status: "done", launchState: "running", finishedAt: now - 1000 + i }));
+  jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: "chain-0", childSessionID: "ses_chain", status: "done", launchState: "running", finishedAt: now - 5000, supersededBy: "chain-1" }));
+  jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: "chain-1", childSessionID: "ses_chain", status: "done", launchState: "running", finishedAt: now - 4000 }));
+  const h = harness(jobs, now);
+  await sweepDelegateJobs(h.deps);
+  assert.ok(!h.jobs.some((j) => j.id === "chain-1"), "the cap pruned the oldest live record");
+  assert.ok(!h.jobs.some((j) => j.id === "chain-0"), "its predecessor is a leftover nothing links to");
+  const after = JSON.stringify(h.jobs);
+  await sweepDelegateJobs(h.deps);
+  assert.equal(JSON.stringify(h.jobs), after, "idempotent");
+});
+
+test("retention: one pass settles the whole store — a chain whose live end is gone goes entirely, and the kept predecessor is the live round's whatever order the rounds finished in", async () => {
+  const now = 1_700_000_000_000;
+  const mk = (id, session, over) => terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id, childSessionID: session, status: "done", launchState: "running", ...over });
+  const jobs = [
+    // `gone`: three superseded rounds whose live round was pruned long ago — each one's successor is itself a leftover
+    mk("g0", "ses_gone", { finishedAt: now - 300, supersededBy: "g1" }),
+    mk("g1", "ses_gone", { finishedAt: now - 200, supersededBy: "g2" }),
+    mk("g2", "ses_gone", { finishedAt: now - 100, supersededBy: "g-live" }),
+    // `odd`: the FIRST round finished last (an adopted record can carry any time) — the one to keep is still the live round's predecessor
+    mk("o0", "ses_odd", { finishedAt: now - 10, supersededBy: "o1" }),
+    mk("o1", "ses_odd", { finishedAt: now - 500, supersededBy: "o-live" }),
+    mk("o-live", "ses_odd", { finishedAt: now - 400 }),
+  ];
+  const h = harness(jobs, now);
+  await sweepDelegateJobs(h.deps);
+  assert.deepEqual(h.jobs.map((j) => j.id).sort(), ["o-live", "o1"]);
+  const after = JSON.stringify(h.jobs);
+  await sweepDelegateJobs(h.deps);
+  assert.equal(JSON.stringify(h.jobs), after, "a second sweep changes nothing");
+});
+
+// What a finished record no longer needs (the store kept ~11 KB of rules and the opening prompt on every one of them).
+const heavy = () => ({
+  permission: [{ permission: "bash", pattern: "*", action: "allow" }],
+  basePermission: [{ permission: "bash", pattern: "*", action: "allow" }],
+  projectPatterns: ["/home/dev/projects/x/**"],
+  autonomyPolicy: { edit_code: "auto" },
+  autonomyKey: "k",
+  activity: "reading",
+  prompt: "Fix the bug",
+  result: "all done",
+  launch: { text: "Fix the bug\n\n---\nfooter", messageId: "msg_1", model: { providerID: "anthropic", modelID: "m" }, continuation: true },
+});
+
+test("slimJobRecord: a finished, confirmed record drops the child's creation rules and the opening prompt; the rest of what a continuation or a resume reads stays", () => {
+  const rec = terminalJob({ launchState: "running", ...heavy() });
+  const slim = slimJobRecord(rec);
+  assert.equal(slim.permission, undefined);
+  assert.deepEqual(slim.launch, { messageId: "msg_1", model: { providerID: "anthropic", modelID: "m" }, continuation: true }, "which message belongs to which round stays");
+  for (const k of ["basePermission", "projectPatterns", "autonomyPolicy", "autonomyKey", "activity", "prompt", "result"]) assert.deepEqual(slim[k], rec[k], `${k} stays on a record a continuation can still start from`);
+  assert.equal(slimJobRecord(slim), slim, "nothing left to drop: the same object");
+  assert.equal(rec.permission.length, 1, "the input is not changed");
+});
+
+test("slimJobRecord: a record that is not finished and confirmed is never touched; a superseded one also drops what only its own round could use", () => {
+  for (const over of [{ status: "running" }, { status: "paused" }, { launchState: "creating" }, { launchState: "uncertain" }, { launchState: "submitting" }]) {
+    const rec = terminalJob({ ...heavy(), launchState: "running", ...over });
+    assert.equal(slimJobRecord(rec), rec, JSON.stringify(over));
+    assert.equal(slimJobRecord(rec, true), rec, `${JSON.stringify(over)} (superseded)`);
+  }
+  const old = slimJobRecord(terminalJob({ launchState: "running", ...heavy() }), true);
+  for (const k of ["permission", "basePermission", "projectPatterns", "autonomyPolicy", "activity"]) assert.equal(old[k], undefined, k);
+  assert.equal(old.prompt, "Fix the bug");
+  assert.equal(old.result, "all done");
+  assert.equal(old.autonomyKey, "k");
+  assert.equal(old.launch.text, undefined);
+  assert.equal(old.launch.messageId, "msg_1");
+});
+
+test("the sweep slims finished records; a superseded one drops the rest only once its successor has confirmed its launch", async () => {
+  const now = 1_700_000_000_000;
+  const mk = (id, extra) => terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id, childSessionID: "ses_s", status: "done", launchState: "running", finishedAt: now - 100, ...heavy(), ...extra });
+  const h = harness([mk("r1", { supersededBy: "r2" }), mk("r2", { launchState: "submitting" })], now);
+  await sweepDelegateJobs(h.deps);
+  const r1 = () => h.jobs.find((j) => j.id === "r1");
+  assert.equal(r1().permission, undefined, "a finished record drops the creation rules at once");
+  assert.ok(r1().basePermission && r1().projectPatterns && r1().autonomyPolicy, "its successor's launch is unconfirmed: a rollback would hand r1 back to be continued, so it keeps what a continuation reads");
+  assert.ok(h.jobs.find((j) => j.id === "r2").permission, "an unconfirmed record is not touched");
+  h.jobs.find((j) => j.id === "r2").launchState = "running"; // the launch is confirmed
+  await sweepDelegateJobs(h.deps);
+  assert.equal(r1().basePermission, undefined);
+  assert.equal(r1().projectPatterns, undefined);
+  assert.equal(h.jobs.find((j) => j.id === "r2").permission, undefined, "the confirmed successor is slimmed too");
+  assert.ok(h.jobs.find((j) => j.id === "r2").basePermission, "…but keeps what ITS continuation or resume reads");
+});
+
 // ----------------------------------------------------------------------------
 // Parent-gone detection in the sweeper (BET-418 §B)
 // ----------------------------------------------------------------------------
@@ -557,7 +664,7 @@ test("startJob leaves the link null when none is provided", async () => {
 
 // BET-1377: @manta-owner. startJob stamps the created window's owner as "job"
 // (absent ⇒ "user"), so listProjects can tell a delegate job's window from a
-// user's window for the CTO digest. Best-effort — a stamp failure must not
+// user's window. Best-effort — a stamp failure must not
 // fail the job start.
 test("startJob stamps the new window's owner as job (BET-1377)", async () => {
   const h = startHarness("child_owner", 4);
@@ -571,6 +678,33 @@ test("startJob stamps the new window's owner as job (BET-1377)", async () => {
   );
   assert.equal(res.ok, true);
   assert.deepEqual(stamps, [{ sessionName: "s", windowIndex: 4, owner: "job" }]);
+});
+
+test("startJob pins the child to its WORKTREE (forced) after the move and before the opening prompt; a failing pin never fails the launch (shared-knowledge §3.1)", async () => {
+  const h = startHarness("child_pin", 3);
+  h.deps.gitAddWorktree = async ({ name }) => ({ path: `/repo/wt-${name}`, branch: name });
+  const order = [];
+  const pins = [];
+  const move = h.deps.moveSession;
+  h.deps.moveSession = async (sid, directory) => { order.push(`move:${directory}`); return move(sid, directory); };
+  const send = h.deps.sendChildPrompt;
+  h.deps.sendChildPrompt = async (a) => { order.push("prompt"); return send(a); };
+  h.deps.pinKnowledgeSession = async (a) => { order.push("pin"); pins.push(a); };
+  const res = await startJob({ prompt: "delegate work", parentSessionID: "parent", parentDirectory: "/repo" }, h.deps);
+  assert.equal(res.ok, true);
+  assert.equal(pins.length, 1);
+  assert.equal(pins[0].sessionID, res.job.childSessionID);
+  assert.equal(pins[0].force, true);
+  assert.match(pins[0].directory, /^\/repo\/wt-/, "the worktree the child was moved into, not the parent's directory");
+  assert.deepEqual(order.map((x) => x.split(":")[0]), ["move", "pin", "prompt"]);
+
+  const bad = startHarness("child_pin_bad", 3);
+  bad.deps.pinKnowledgeSession = async () => { throw new Error("knowledge exploded"); };
+  const r2 = await startJob({ prompt: "delegate work", parentSessionID: "parent", parentDirectory: "/repo" }, bad.deps);
+  assert.equal(r2.ok, true);
+  const sync = startHarness("child_pin_sync", 3);
+  sync.deps.pinKnowledgeSession = () => { throw new Error("sync throw"); };
+  assert.equal((await startJob({ prompt: "delegate work", parentSessionID: "parent", parentDirectory: "/repo" }, sync.deps)).ok, true);
 });
 
 test("startJob still succeeds when the owner stamp fails (best-effort)", async () => {
@@ -998,6 +1132,47 @@ test("chooseSubagentModel still returns the incumbent on a routing exception (ne
     services,
   });
   assert.deepEqual(chosen, { providerID: "anthropic", modelID: "claude-sonnet-4" });
+});
+
+test("chooseSubagentModel withTrace returns { model, trace }; without it the bare model (shared knowledge §6.2)", () => {
+  const catalog = [normalize("anthropic", "claude-opus-4", rawProviderModel({ id: "claude-opus-4" }))];
+  const args = {
+    incumbent: null,
+    catalog,
+    policy: { perAgent: { "bg:t": "deep" } },
+    agent: "bg:t",
+    nowMs: 1_700_000_000_000,
+    services: routingServicesFor(catalog),
+  };
+  const bare = chooseSubagentModel(args);
+  assert.deepEqual(bare, { providerID: "anthropic", modelID: "claude-opus-4" });
+  const traced = chooseSubagentModel({ ...args, withTrace: true });
+  assert.deepEqual(traced.model, bare);
+  assert.equal(traced.trace.target.tier, "deep");
+  assert.equal(traced.trace.target.widened, false);
+  assert.equal(traced.trace.winner.quality.known, true);
+});
+
+test("chooseSubagentModel withTrace: an empty target band widens and says so; a routing exception yields a null trace", () => {
+  const catalog = [normalize("anthropic", "claude-haiku-4", rawProviderModel({ id: "claude-haiku-4" }))];
+  const widened = chooseSubagentModel({
+    incumbent: null,
+    catalog,
+    policy: { perAgent: { "bg:t": "deep" } },
+    agent: "bg:t",
+    nowMs: 1_700_000_000_000,
+    services: routingServicesFor(catalog),
+    withTrace: true,
+  });
+  assert.equal(widened.model.modelID, "claude-haiku-4");
+  assert.equal(widened.trace.target.widened, true);
+
+  const services = routingServicesFor(catalog);
+  Object.defineProperty(services, "health", { get() { throw new Error("health reader down"); } });
+  const broke = chooseSubagentModel({
+    incumbent: null, catalog, policy: { preset: "balanced" }, agent: "general", nowMs: 1_700_000_000_000, services, withTrace: true,
+  });
+  assert.deepEqual(broke, { model: null, trace: null });
 });
 
 // BET-1535 (S3): a no-healthy-endpoint verdict FAILS the spawn with the typed
@@ -1539,12 +1714,12 @@ const ADOPT_INPUT = {
   model: { providerID: "anthropic", modelID: "claude-sonnet-4-6" },
 };
 
-test("adoptSubagentJob adopts a window with existingSessionId, no worktree, origin subagent", async () => {
+test("adoptSubagentJob records a window-less child, no worktree, origin subagent", async () => {
   const a = adoptHarness();
   const res = await adoptSubagentJob(ADOPT_INPUT, a.deps);
   assert.equal(res.ok, true);
-  assert.equal(a.newWindowCalls.length, 1);
-  assert.equal(a.newWindowCalls[0].existingSessionId, "ses_child");
+  assert.equal(a.newWindowCalls.length, 0);
+  assert.equal(res.job.windowIndex, null);
   assert.equal(a.gitAddWorktreeCalls, 0, "no worktree is created");
   const stored = a.jobs[0];
   assert.equal(stored.childSessionID, "ses_child");
@@ -1568,7 +1743,7 @@ test("adoptSubagentJob is idempotent for the same childSessionID", async () => {
   const second = await adoptSubagentJob(ADOPT_INPUT, a.deps);
   assert.equal(second.ok, true);
   assert.equal(second.alreadyAdopted, true);
-  assert.equal(a.newWindowCalls.length, 1, "newWindow called only once");
+  assert.equal(a.newWindowCalls.length, 0, "adoption creates no windows");
   assert.equal(a.jobs.length, 1);
 });
 
@@ -1628,7 +1803,7 @@ test("observeEvent adopts a running background:true subagent from a message.part
   assert.equal(a.jobs[0].childSessionID, "ses_child");
   assert.equal(a.jobs[0].origin, "subagent");
   assert.equal(a.jobs[0].status, "running");
-  assert.equal(a.newWindowCalls[0].existingSessionId, "ses_child");
+  assert.equal(a.newWindowCalls.length, 0);
   assert.equal(
     a.jobs[0].model,
     "anthropic/claude-haiku-4-5",
@@ -1725,13 +1900,13 @@ test("tickActivity does NOT publish when neither activity nor model changed", as
 // so they exercise the serialising wrapper, not the raw observeEvent.
 // ----------------------------------------------------------------------------
 
-test("BET-773: two identical adoption events produce exactly one window + one record", async () => {
+test("BET-773: two identical adoption events produce no window and exactly one record", async () => {
   const a = adoptHarness();
   const engine = createDelegateEngine(a.deps);
   const evt = { type: "message.part.updated", properties: { sessionID: "ses_parent", part: backgroundPart() } };
   // Fire both without awaiting the first — the overlapping case.
   await Promise.all([engine.observeEvent(evt), engine.observeEvent(evt)]);
-  assert.equal(a.newWindowCalls.length, 1, "newWindow called exactly once");
+  assert.equal(a.newWindowCalls.length, 0, "adoption creates no windows");
   assert.equal(a.jobs.length, 1, "store holds exactly one record");
   assert.equal(a.jobs[0].origin, "subagent");
 });
@@ -1782,26 +1957,35 @@ test("finishV2Job does not report a job opencode owns (an adopted subagent), but
 // 9. Sweeper marks a 31-minute-old running job failed, leaves worktree intact
 // ----------------------------------------------------------------------------
 
-test("sweeper marks a 31-minute-old running job failed with the timeout error", async () => {
+test("sweeper leaves a 31-minute-old running job running: the old fixed 30-minute timeout is gone", async () => {
+  const started = 1_700_000_000_000;
+  const h = harness([{ ...runningObserverJob(), id: "old", startedAt: started }], started + 31 * 60_000);
+  await sweepDelegateJobs(h.deps);
+  assert.equal(h.jobs[0].status, "running");
+  assert.equal(h.delivered.length, 0);
+});
+
+test("sweeper ends a running job past its 4 hour default ceiling: failed, endReason time-limit, one result", async () => {
   const started = 1_700_000_000_000;
   const h = harness([{
     ...runningObserverJob(),
     id: "old", startedAt: started, worktree: "/repo/wt-old", branch: "old",
     baseSha: "abc",
-  }], started + 31 * 60_000); // 31 minutes later
+  }], started + 4 * 60 * 60_000 + 1000);
   h.deps.gitRun = async () => ({ stdout: "" });
   await sweepDelegateJobs(h.deps);
   assert.equal(h.jobs[0].status, "failed");
-  assert.equal(h.jobs[0].error, "timed out after 30 minutes");
+  assert.equal(h.jobs[0].error, "reached its time limit of 4 hours");
+  assert.equal(h.jobs[0].endReason, "time-limit");
   // worktree field left intact (sweeper NEVER removes the worktree)
   assert.equal(h.jobs[0].worktree, "/repo/wt-old");
   assert.equal(h.jobs[0].branch, "old");
   // completion delivered to parent
   assert.equal(h.delivered.length, 1);
-  assert.match(h.delivered[0].text, /timed out after 30 minutes/);
+  assert.match(h.delivered[0].text, /Reason: reached its time limit of 4 hours/);
 });
 
-test("sweeper leaves a job younger than 30 minutes running", async () => {
+test("sweeper leaves a job younger than its ceiling running", async () => {
   const started = 1_700_000_000_000;
   const h = harness([{
     ...runningObserverJob(), id: "young", startedAt: started,
@@ -1907,7 +2091,7 @@ test("startJob happy path (non-git cwd) persists a running job and delivers the 
 // finishV2Job filesChanged counts committed + uncommitted (with a worktree)
 // ----------------------------------------------------------------------------
 
-test("finishV2Job counts committed + uncommitted files when a worktree exists", async () => {
+test("finishV2Job counts the unique changed paths (base diff + untracked) when a worktree exists", async () => {
   const job = {
     ...runningObserverJob(), id: "fc", worktree: "/repo/wt", branch: "b", baseSha: "sha1",
   };
@@ -1923,8 +2107,66 @@ test("finishV2Job counts committed + uncommitted files when a worktree exists", 
   await finishV2Job(job, "done", null, h.deps);
   assert.equal(h.jobs[0].status, "done");
   assert.equal(h.jobs[0].result, "done");
-  assert.equal(h.jobs[0].filesChanged, 4);
+  // unique paths against the base: the committed a.ts, b.ts and the untracked d.ts (the tracked c.ts edit is part of the base diff)
+  assert.equal(h.jobs[0].filesChanged, 3);
 });
+
+test("finishV2Job records the branch head at the end of each round (endHead); no worktree or a failing git leaves it out and never fails the job", async () => {
+  const job = { ...runningObserverJob(), id: "eh", worktree: "/repo/wt", branch: "b", baseSha: "sha1" };
+  const h = harness([job]);
+  h.deps.listMessages = async () => [{ info: { role: "assistant" }, parts: [{ type: "text", text: "done" }] }];
+  const seen = [];
+  h.deps.gitRun = async (args) => {
+    seen.push(args);
+    if (args.includes("rev-parse")) return { stdout: "0123456789abcdef0123456789abcdef01234567\n" };
+    return { stdout: "" };
+  };
+  await finishV2Job(job, "done", null, h.deps);
+  assert.equal(h.jobs[0].endHead, "0123456789abcdef0123456789abcdef01234567");
+  assert.deepEqual(seen.find((a) => a.includes("rev-parse")), ["-C", "/repo/wt", "rev-parse", "HEAD"]);
+  // a failed round has a head too; a second round overwrites the first's
+  const second = { ...runningObserverJob(), id: "eh2", worktree: "/repo/wt", branch: "b", baseSha: "sha1", endHead: "old" };
+  const h2 = harness([second]);
+  h2.deps.listMessages = async () => [];
+  h2.deps.gitRun = async (args) => (args.includes("rev-parse") ? { stdout: "fedcba9876543210fedcba9876543210fedcba98\n" } : { stdout: "" });
+  await finishV2Job(second, "failed", "boom", h2.deps);
+  assert.equal(h2.jobs[0].endHead, "fedcba9876543210fedcba9876543210fedcba98");
+  const plain = { ...runningObserverJob(), id: "eh3" };
+  const h3 = harness([plain]);
+  h3.deps.listMessages = async () => [];
+  h3.deps.gitRun = async () => {
+    throw new Error("git is gone");
+  };
+  await finishV2Job(plain, "done", null, h3.deps);
+  assert.equal(h3.jobs[0].status, "done");
+  assert.equal(h3.jobs[0].endHead, undefined);
+  const broken = { ...runningObserverJob(), id: "eh4", worktree: "/repo/wt", branch: "b", baseSha: "sha1" };
+  const h4 = harness([broken]);
+  h4.deps.listMessages = async () => [];
+  h4.deps.gitRun = async (args) => (args.includes("rev-parse") ? { stdout: "not a sha" } : { stdout: "" });
+  await finishV2Job(broken, "done", null, h4.deps);
+  assert.equal(h4.jobs[0].endHead, undefined, "only a real commit id is kept");
+});
+
+test("finishV2Job: a task that began in a folder with no commit records that folder's head (its first commit) as its end head; one that began in a repository does not read the folder", async () => {
+  const bare = { ...runningObserverJob(), id: "eh5", startedBare: true, worktree: null, executionDirectory: "/repo", parentDirectory: "/repo" };
+  const h = harness([bare]);
+  h.deps.listMessages = async () => [];
+  const seen = [];
+  h.deps.gitRun = async (args) => { seen.push(args); return args.includes("rev-parse") ? { stdout: "0123456789abcdef0123456789abcdef01234567\n" } : { stdout: "" }; };
+  await finishV2Job(bare, "done", null, h.deps);
+  assert.equal(h.jobs[0].endHead, "0123456789abcdef0123456789abcdef01234567");
+  assert.deepEqual(seen.find((a) => a.includes("rev-parse")), ["-C", "/repo", "rev-parse", "HEAD"]);
+  const inPlace = { ...runningObserverJob(), id: "eh6", worktree: null, executionDirectory: "/repo", parentDirectory: "/repo" };
+  const h2 = harness([inPlace]);
+  h2.deps.listMessages = async () => [];
+  const asked = [];
+  h2.deps.gitRun = async (args) => { asked.push(args); return { stdout: "" }; };
+  await finishV2Job(inPlace, "done", null, h2.deps);
+  assert.equal(h2.jobs[0].endHead, undefined);
+  assert.equal(asked.some((a) => a.includes("rev-parse")), false, "a task not known to have started bare has no head to read");
+});
+
 
 test("finishV2Job is idempotent for an already-terminal job", async () => {
   const job = { ...runningObserverJob(), id: "idem", status: "done", finishedAt: 9 };
@@ -2168,7 +2410,7 @@ function approvalInput(over = {}) {
     parentSessionID: "ses_p",
     parentDirectory: "/proj",
     tools: [{ permission: "bash", pattern: "pytest *" }],
-    actor: "cto",
+    actor: "agent",
     ...over,
   };
 }
@@ -2180,11 +2422,17 @@ test("startJobWithApproval auto-approves (no card) when trust mode is on", async
   assert.equal(h.published.find((e) => e.kind === "delegate.approval.requested"), undefined, "no approval requested in trust mode");
 });
 
+// The duplicate look before the card reads the task list first, so the card is published a tick after the call.
+async function startAwaitingCard(h) {
+  const p = h.engine.startJobWithApproval({ ...approvalInput(), trustMode: false });
+  await new Promise((r) => setImmediate(r));
+  return { p, req: h.published.find((e) => e.kind === "delegate.approval.requested") };
+}
+
 test("startJobWithApproval requests approval + declines when the user says Not now", async () => {
   const h = approvalEngineHarness([]);
-  const p = h.engine.startJobWithApproval({ ...approvalInput(), trustMode: false });
   // The approval request was published.
-  const req = h.published.find((e) => e.kind === "delegate.approval.requested");
+  const { p, req } = await startAwaitingCard(h);
   assert.ok(req, "approval requested");
   // User declines.
   assert.ok(h.engine.decline(req.payload.id));
@@ -2195,8 +2443,7 @@ test("startJobWithApproval requests approval + declines when the user says Not n
 
 test("startJobWithApproval starts the job on approve and forwards the ruleset", async () => {
   const h = approvalEngineHarness([]);
-  const p = h.engine.startJobWithApproval({ ...approvalInput(), trustMode: false });
-  const req = h.published.find((e) => e.kind === "delegate.approval.requested");
+  const { p, req } = await startAwaitingCard(h);
   // User approves with edited tools.
   assert.ok(h.engine.approve(req.payload.id, [{ permission: "bash", pattern: "pytest * -x" }]));
   const res = await p;
@@ -2207,7 +2454,8 @@ test("startJobWithApproval starts the job on approve and forwards the ruleset", 
   const perm = h.createCalls[0]?.permission;
   assert.ok(Array.isArray(perm));
   assert.deepEqual(perm[0], { permission: "*", pattern: "**", action: "deny" });
-  assert.deepEqual(perm.at(-1), { permission: "bash", pattern: "pytest * -x", action: "allow" }, "the EDITED grant is forwarded");
+  assert.deepEqual(perm.at(-2), { permission: "bash", pattern: "pytest * -x", action: "allow" }, "the EDITED grant is forwarded");
+  assert.deepEqual(perm.at(-1), { permission: "question", pattern: "*", action: "deny" }, "a job can never wait on a person");
 });
 
 // ----------------------------------------------------------------------------
@@ -2230,7 +2478,7 @@ test("§A4: a job omitting bash receives the catch-all deny at the session-creat
     parentSessionID: "ses_p",
     parentDirectory: "/proj",
     tools: [{ permission: "write", pattern: "**/*.md" }], // NO bash-allow
-    actor: "cto",
+    actor: "agent",
     trustMode: true, // skip the card; we are testing the ruleset, not approval
   });
   assert.equal(res.ok, true);
@@ -2461,14 +2709,14 @@ test("resumeJob starts a fresh session in the SAME worktree with resume context"
   assert.ok(h.delivered[0].text.includes("step 3 of 5"));
 });
 
-test("resumeJob reuses the persisted target workspace when the parent CTO session is windowless", async () => {
+test("resumeJob reuses the persisted target workspace when the parent session is windowless", async () => {
   const job = {
-    ...runningObserverJob(), id: "paused-cto", status: "paused", pausedAt: 1,
-    parentSessionID: "windowless-cto", tmuxSession: "target-project",
+    ...runningObserverJob(), id: "paused-wl", status: "paused", pausedAt: 1,
+    parentSessionID: "windowless-parent", tmuxSession: "target-project",
     worktree: "/repo/tracked-work", branch: "tracked-work",
   };
   const h = harness([job]);
-  // no window anywhere belongs to the CTO conversation
+  // no window anywhere belongs to the parent session
   h.deps.listProjects = async () => [{ tmuxSession: "target-project", windows: [{ index: 1, opencodeSessionId: "child" }] }];
   const newWindows = [];
   h.deps.newWindow = async (input) => {
@@ -2476,19 +2724,19 @@ test("resumeJob reuses the persisted target workspace when the parent CTO sessio
     return { sessionId: input.existingSessionId, windowIndex: 7 };
   };
 
-  const res = await resumeJob("paused-cto", h.deps);
+  const res = await resumeJob("paused-wl", h.deps);
 
   assert.equal(res.ok, true, JSON.stringify(res));
-  assert.equal(newWindows[0].sessionName, "target-project", "the workspace the job was dispatched into, not a lookup of the CTO's own window");
+  assert.equal(newWindows[0].sessionName, "target-project", "the workspace the job was dispatched into, not a lookup of the parent's own window");
   assert.equal(newWindows[0].cwd, "/repo/tracked-work");
   assert.equal(res.job.tmuxSession, "target-project");
   assert.equal(res.job.status, "running");
 });
 
-test("sweeper uses the job's sweepAllowanceMs (CTO overnight), not the 30-min default", async () => {
+test("sweeper uses the job's sweepAllowanceMs, not the 30-min default", async () => {
   const started = 1_700_000_000_000;
   const h = harness([{
-    ...runningObserverJob(), id: "cto", startedAt: started, actor: "cto",
+    ...runningObserverJob(), id: "allowed", startedAt: started, actor: "agent",
     sweepAllowanceMs: 24 * 60 * 60_000,
   }], started + 31 * 60_000);
   h.deps.gitRun = async () => ({ stdout: "" });
@@ -2500,13 +2748,13 @@ test("sweeper uses the job's sweepAllowanceMs (CTO overnight), not the 30-min de
 test("sweeper fails a job past its sweepAllowanceMs with an allowance-accurate message", async () => {
   const started = 1_700_000_000_000;
   const h = harness([{
-    ...runningObserverJob(), id: "cto2", startedAt: started, actor: "cto",
+    ...runningObserverJob(), id: "allowed2", startedAt: started, actor: "agent",
     sweepAllowanceMs: 5 * 60_000,
   }], started + 10 * 60_000);
   h.deps.gitRun = async () => ({ stdout: "" });
   await sweepDelegateJobs(h.deps);
   assert.equal(h.jobs[0].status, "failed");
-  assert.equal(h.jobs[0].error, "timed out after 5 minutes");
+  assert.equal(h.jobs[0].error, "reached its time limit of 5 minutes");
 });
 
 test("sweeper stops a paused job older than 7 days", async () => {
@@ -2569,6 +2817,37 @@ test("observeEvent: token-stream events return before loading the job store", as
     await observeEvent({ type, properties: { sessionID: "ses_x" } }, { load });
   }
   assert.equal(loads, 0);
+  // a streamed part that is not a finished tool can never be a pause boundary: no read either
   await observeEvent({ type: "message.part.updated", properties: { sessionID: "ses_x", part: { type: "text", text: "x" } } }, { load });
-  assert.equal(loads, 1);
+  await observeEvent({ type: "message.part.updated", properties: { sessionID: "ses_x", part: { type: "tool", state: { status: "running" } } } }, { load });
+  assert.equal(loads, 0);
+});
+
+test("a raw execution event is decided from the live indexes: a session no running job owns costs no store read", async () => {
+  let loads = 0;
+  const h = harness([{ ...runningObserverJob(), id: "jx", childSessionID: "ses_job" }]);
+  const load = async () => { loads++; return h.jobs.map((j) => ({ ...j })); };
+  const engine = createDelegateEngine({ ...h.deps, load, listRawTimeline: async () => [] });
+  await new Promise((r) => setImmediate(r)); // the engine's own start-up read primes the live index
+  loads = 0;
+  for (let i = 0; i < 30; i++) await engine.observeRaw({ type: "session.execution.succeeded", data: { sessionID: `ses_other${i}` } });
+  await engine.observeRaw({ type: "session.execution.started", data: { sessionID: "ses_other" } });
+  assert.equal(loads, 0, "thirty-one events of sessions that are no job's: not one read");
+  await engine.observeRaw({ type: "session.execution.started", data: { sessionID: "ses_job" } });
+  assert.ok(loads >= 1, "the running job's own session is looked up");
+});
+
+test("observeEvent: a finished tool of a session no running job owns is decided from the live index, with no store read", async () => {
+  const done = { type: "tool", tool: "bash", state: { status: "completed" } };
+  let loads = 0;
+  const load = async () => { loads++; return [{ ...runningObserverJob(), id: "p3", childSessionID: "ses_job", pauseRequested: true }]; };
+  const liveness = createJobLiveness();
+  liveness.syncRoots([{ ...runningObserverJob(), id: "p3", childSessionID: "ses_job" }]);
+  const aborts = [];
+  const deps = { load, liveness, abortSession: async (sid) => aborts.push(sid) };
+  for (let i = 0; i < 50; i++) await observeEvent({ type: "message.part.updated", properties: { sessionID: "ses_chat", part: done } }, deps);
+  assert.equal(loads, 0, "fifty tool results of an ordinary chat: not one store read");
+  await observeEvent({ type: "message.part.updated", properties: { sessionID: "ses_job", part: done } }, deps);
+  assert.equal(loads, 1, "the running job's own session still looks the job up");
+  assert.deepEqual(aborts, ["ses_job"], "and a pausing job is still interrupted at its tool boundary");
 });

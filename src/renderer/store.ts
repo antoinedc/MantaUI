@@ -20,7 +20,9 @@ import { clientToken } from "./api/httpApi";
 import { isAssistantTurnInProgress, runWithConcurrency, type MediaEntry, type WidgetEntry } from "./chatUtils";
 import { applyTheme, type ThemePref } from "./theme";
 import { refreshModelCatalog } from "./modelCatalog";
+import { windowsInRailOrder } from "./sessionTree";
 import type { ToastItem } from "./Toast";
+import { mergeJobList, patchJobFromEvent, type DelegateUpdatedPayload, type JobSkews } from "./jobProgress";
 import {
   type Attachment,
   type ModelSelection,
@@ -399,21 +401,16 @@ type State = {
   optInModels: string[];
   // User-added skill registry URLs (written to remote opencode.jsonc on save).
   skillRegistryUrls: string[];
-  // Anthropic prompt cache TTL — drives the "/clear to save Nk tokens"
-  // pill in ChatPanel's footer. Display-only (manta doesn't set the actual
-  // cache_control.ttl on requests — opencode does); must match opencode's
-  // setting. Defaults to "1h".
-  cacheTtl: "5m" | "1h";
+  // Anthropic prompt cache TTL the user chose; null = never chosen (conversations 1 hour, background work 5 minutes —
+  // src/shared/cacheTtlPolicy.mjs). The real TTL is set on the request by the box; the stale-cache pill is
+  // predicted there per session. Used here for the Settings control and the sidebar's age tint.
+  cacheTtl: "5m" | "1h" | null;
   // Voice / Groq STT. `groqApiKey` is the gating signal — empty string
   // means voice features are unavailable and the mic button stays hidden.
   // The transcription model defaults to "" so the main/server picks the
   // built-in default (whisper-large-v3-turbo).
   groqApiKey: string;
   voiceTranscriptionModel: string;
-  openaiApiKey: string;
-  // On-call CTO feature (BET-1166). Nested block mirrors AppConfig#cto; the
-  // call window + settings read it off the store.
-  cto: AppConfig["cto"];
   // Model routing (BET-1215). Nested block mirrors AppConfig#modelRouting;
   // Settings reads it off the store (config-only — no wiring yet).
   modelRouting: AppConfig["modelRouting"];
@@ -447,6 +444,11 @@ type State = {
   // view is a real session. Mutually exclusive with the session active state in
   // the sense that navigating to a real session (setActive) clears it.
   activeDraftId: string | null;
+  // Bumped on every user navigation to a session or a draft (setActive / createDraft /
+  // setActiveDraft) — even onto the one already active — so full-pane views
+  // (Routines, Agents) can step aside. Selection state alone can't say "the user clicked the
+  // session that was already selected".
+  navSeq: number;
   drafts: NewSessionDraft[];
   // A one-shot prompt for a freshly-created chat session to auto-submit on its
   // first mount (draft → new-session flow). Consumed (cleared) by the panel
@@ -460,14 +462,15 @@ type State = {
   // sessionName -> windowIndex -> status
   status: Record<string, Record<number, WindowStatusUI>>;
   // opencode sessionId -> accumulated cost (USD), read off the same
-  // `opencodeListSessions` response as the `lastMessageAt` backfill. Feeds the
-  // CTO panel's Now-rail `project · cost · elapsed` line (§10.4). Absent when
-  // the box hasn't reported a cost yet — the renderer omits the segment.
-  sessionCost: Record<string, number | undefined>;
+  // `opencodeListSessions` response as the `lastMessageAt` backfill. Absent when
+  // the box hasn't reported a cost yet.
   // Background-delegation jobs keyed by childSessionID (BET-381). Drives the
   // sidebar's per-row activity second line (desktop + mobile). Fed by the
   // single app-level 10s poll — see JobRow comment above.
   jobs: Record<string, DelegateJob>;
+  // Per job id: `view.asOf - localNow`, taken when that job's progress `view`
+  // was accepted (spec 2026-11-14 §5.3 client clock). Client-only.
+  jobSkew: JobSkews;
   // Every opencode session currently running a turn, keyed by session id —
   // INCLUDING sessions with no sidebar window of their own (an inline or
   // backgrounded `task` subagent). `status[...]` can only hold sessions that
@@ -695,6 +698,11 @@ type State = {
   // DelegateJob[] from delegateList() and keys the full objects by
   // childSessionID (ChatPanel + the sidebar both read the full job).
   setJobs: (jobs: DelegateJob[]) => void;
+  // Apply one `delegate.updated` event in place (spec 2026-11-14 §B4): patches
+  // the job's `view` / activity under the rev rule. Returns true when the
+  // caller must refetch the list (unknown id, a status change, or an event with
+  // no usable view — an older box).
+  applyJobUpdate: (payload: DelegateUpdatedPayload) => boolean;
   // Replace the usage slice (BET-738) from window.api.usageList() or the
   // `usage.updated` bus payload. Both hand over the full current array —
   // this is a straight replace, not a merge (the poller's contract is "the
@@ -724,6 +732,10 @@ type State = {
   // edge was missed while disconnected, and lights a turn that was already
   // underway when the app connected.
   reconcileRunningSet: (sessionIds: string[]) => void;
+  // The box's connect replay starts with `runningSet`: every session's question / permission badge (red ? / !) is
+  // dropped here, and the `attention` frames that follow re-latch the ones still pending. Without it a badge whose
+  // answer event was missed while disconnected survived every reconnect. "idle" (done) and "blocked" are untouched.
+  clearBlockingAttention: () => void;
   // Chat-mode attention signals driven by opencode SSE. `question.asked`
   // (AI is blocked waiting for the user to pick an answer) and
   // `permission.asked` (AI is blocked waiting for tool-use approval)
@@ -860,11 +872,9 @@ export const useStore = create<State>((set, get) => ({
   deactivatedMainModels: [],
   optInModels: [],
   skillRegistryUrls: [],
-  cacheTtl: "5m",
+  cacheTtl: null,
   groqApiKey: "",
   voiceTranscriptionModel: "",
-  openaiApiKey: "",
-  cto: undefined,
   modelRouting: undefined,
   shareAnalytics: true,
   theme: "system",
@@ -872,14 +882,15 @@ export const useStore = create<State>((set, get) => ({
   recentWindows: [],
   projects: [],
   activeProjectName: null,
+  navSeq: 0,
   activeWindowByProject: {},
   activeDraftId: null,
   drafts: [],
   autoSubmitPrompt: null,
   seedPrompt: null,
   status: {},
-  sessionCost: {},
   jobs: {},
+  jobSkew: {},
   liveRunning: {},
   windowStatusBySession: {},
   usage: [],
@@ -966,6 +977,7 @@ export const useStore = create<State>((set, get) => ({
         activeDraftId: null,
         status,
         recentWindows,
+        navSeq: prev.navSeq + 1,
       };
     });
   },
@@ -1005,6 +1017,7 @@ export const useStore = create<State>((set, get) => ({
         },
       ],
       activeDraftId: id,
+      navSeq: prev.navSeq + 1,
     }));
     return id;
   },
@@ -1026,7 +1039,7 @@ export const useStore = create<State>((set, get) => ({
       }
       return { drafts, activeDraftId };
     }),
-  setActiveDraft: (id) => set({ activeDraftId: id }),
+  setActiveDraft: (id) => set((prev) => ({ activeDraftId: id, navSeq: prev.navSeq + 1 })),
   setAutoSubmitPrompt: (p) => set({ autoSubmitPrompt: p }),
   setSeedPrompt: (p) => set({ seedPrompt: p }),
 
@@ -1148,13 +1161,10 @@ export const useStore = create<State>((set, get) => ({
       deactivatedMainModels: c.deactivatedMainModels ?? [],
       optInModels: Array.isArray(c.optInModels) ? c.optInModels : [],
       skillRegistryUrls: c.skillRegistryUrls ?? [],
-      // Absent/unknown → "5m": opencode always requests Anthropic's default
-      // 5-minute TTL (see AppConfig.cacheTtl), so 5m is the honest fallback.
-      cacheTtl: c.cacheTtl === "1h" ? "1h" : "5m",
+      // Only a stored "5m" / "1h" is a choice; absent/unknown → null = never chosen (see AppConfig.cacheTtl).
+      cacheTtl: c.cacheTtl === "1h" || c.cacheTtl === "5m" ? c.cacheTtl : null,
       groqApiKey: c.groqApiKey ?? "",
       voiceTranscriptionModel: c.voiceTranscriptionModel ?? "",
-      openaiApiKey: c.openaiApiKey ?? "",
-      cto: c.cto ? { ...c.cto } : undefined,
       modelRouting: c.modelRouting ? { ...c.modelRouting } : undefined,
       shareAnalytics: c.shareAnalytics ?? true,
       pinnedWindows: Array.isArray(c.pinnedWindows) ? c.pinnedWindows : [],
@@ -1307,15 +1317,20 @@ export const useStore = create<State>((set, get) => ({
       return { status: next };
     }),
 
+  // A late list answer must not roll a job's progress `view` back (rev rule).
   setJobs: (jobs) =>
-    set(() => {
-      const next: Record<string, DelegateJob> = {};
-      for (const j of jobs) {
-        if (!j.childSessionID || j.supersededBy) continue;
-        next[j.childSessionID] = j;
-      }
-      return { jobs: next };
+    set((prev) => {
+      const merged = mergeJobList({ jobs: prev.jobs, skews: prev.jobSkew }, jobs, prev.videoRenderNow ?? Date.now());
+      return { jobs: merged.jobs, jobSkew: merged.skews };
     }),
+
+  applyJobUpdate: (payload) => {
+    const st = get();
+    const r = patchJobFromEvent({ jobs: st.jobs, skews: st.jobSkew }, payload, st.videoRenderNow ?? Date.now());
+    if (r.kind === "refetch") return true;
+    if (r.kind === "patched") set({ jobs: r.state.jobs, jobSkew: r.state.skews });
+    return false;
+  },
 
   setUsage: (usage) => set({ usage }),
   setAccounts: (accounts) => set({ accounts: Array.isArray(accounts) ? accounts : [] }),
@@ -1446,6 +1461,25 @@ export const useStore = create<State>((set, get) => ({
     }
     for (const sid of want) setChatRunning(sid, true);
   },
+
+  clearBlockingAttention: () =>
+    set((prev) => {
+      let changed = false;
+      const status: typeof prev.status = {};
+      for (const [session, windows] of Object.entries(prev.status)) {
+        const next: typeof windows = {};
+        for (const [idx, w] of Object.entries(windows)) {
+          if (w.attention && (w.attentionKind === "question" || w.attentionKind === "permission")) {
+            next[Number(idx)] = { ...w, attention: false, attentionKind: undefined };
+            changed = true;
+          } else {
+            next[Number(idx)] = w;
+          }
+        }
+        status[session] = next;
+      }
+      return changed ? { status } : prev;
+    }),
 
   setChatAttention: (sessionId, kind) =>
     set((prev) => {
@@ -1642,7 +1676,6 @@ export const useStore = create<State>((set, get) => ({
     if (dirs.size === 0) return;
     if (!window.api.opencodeListSessions) return;
     const updatedBySessionId = new Map<string, number>();
-    const costBySessionId = new Map<string, number | undefined>();
     await runWithConcurrency(
       [...dirs],
       OPENCODE_FANOUT_CONCURRENCY,
@@ -1654,16 +1687,13 @@ export const useStore = create<State>((set, get) => ({
             if (typeof updated === "number" && updated > 0) {
               updatedBySessionId.set(s.id, updated);
             }
-            if (typeof s.cost === "number" && Number.isFinite(s.cost)) {
-              costBySessionId.set(s.id, s.cost);
-            }
           }
         } catch {
           // Per-directory failure is non-fatal — best-effort backfill.
         }
       },
     );
-    if (updatedBySessionId.size === 0 && costBySessionId.size === 0) return;
+    if (updatedBySessionId.size === 0) return;
     set((prev) => {
       let changed = false;
       const next: Record<string, Record<number, WindowStatusUI>> = {
@@ -1691,12 +1721,7 @@ export const useStore = create<State>((set, get) => ({
           changed = true;
         }
       }
-      const sessionCost = costBySessionId.size
-        ? { ...prev.sessionCost, ...Object.fromEntries(costBySessionId) }
-        : prev.sessionCost;
-      const costChanged = costBySessionId.size > 0;
-      changed = changed || costChanged;
-      return changed ? { status: next, ...(costChanged ? { sessionCost } : {}) } : prev;
+      return changed ? { status: next } : prev;
     });
   },
 
@@ -1769,13 +1794,21 @@ export const useStore = create<State>((set, get) => ({
     }),
 }));
 
-// Convenience hook: flat list of all (project, window) tuples for Cmd+1..9
-export function flatSessions(projects: Project[]): Array<{
+// Convenience hook: flat list of all (project, window) tuples for Cmd+1..9. Window rows only, in the order the
+// sidebar shows them (the box's session tree when it sent one); window-less (virtual) rows have no tuple.
+export function flatSessions(
+  projects: Project[],
+  open?: { project: string | null; windowIndex: number | undefined; now?: number },
+): Array<{
   project: Project;
   window: TmuxWindow;
 }> {
   const out: Array<{ project: Project; window: TmuxWindow }> = [];
-  for (const p of projects) for (const w of p.windows) out.push({ project: p, window: w });
+  for (const p of projects) {
+    // With `open` (the keyboard paths) only the rows the sidebar draws are listed, the open one included; without it, every window.
+    const ctx = open ? { openWindowIndex: open.project === p.tmuxSession ? open.windowIndex : null, now: open.now ?? Date.now() } : undefined;
+    for (const w of windowsInRailOrder(p, ctx)) out.push({ project: p, window: w });
+  }
   return out;
 }
 

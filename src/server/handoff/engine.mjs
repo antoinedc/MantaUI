@@ -16,10 +16,14 @@
 //   • Nothing talks to opencode or tmux except through the injected `oc` /
 //     `tmux` objects, so the whole protocol is unit-testable with a fake world.
 
-import { randomUUID } from "node:crypto";
-import { COOLDOWN_MS, DEFAULT_HANDOFF_MODE, HANDOFF_MODES, decideAutoTrigger, entryPlan, handoffBudget, normalizeMode } from "./policy.mjs";
-import { buildGeneratePrompt, composeHandoffText, factLines, missingHeadings } from "./text.mjs";
-import { continuationUnconsumed, emptyState, mintRecordId, normalizeState, pruneLinks, pruneRecords, publicEvent, publicRecord } from "./state.mjs";
+import { createHash, randomUUID } from "node:crypto";
+import { isTaskChild, jobCompletionOwner, SUBAGENT_HANDOFF_MESSAGE } from "./taskChild.mjs";
+import { COOLDOWN_MS, DEFAULT_HANDOFF_MODE, HANDOFF_MODES, chooseWriter, decideAutoTrigger, entryPlan, estimateRewriteCostUsd, handoffBudget, normalizeMode } from "./policy.mjs";
+import { buildCondensedPrompt, buildGeneratePrompt, buildReminder, composeHandoffText, estimateTokens, factGroups, missingHeadings } from "./text.mjs";
+import { condenseBudget, condenseTranscript, inputBudget, lastAssistantCompletedAt } from "./condense.mjs";
+import { continuationUnconsumed, emptyState, mintRecordId, normalizeState, pruneLinks, pruneRecords, pruneRelays, publicEvent, publicRecord, relayUnresolved, rewriteBlockedReason } from "./state.mjs";
+import { priceForPrompt } from "../optimizer/prices.mjs";
+import { createMutex } from "../jsonStore.mjs";
 
 export class HandoffError extends Error {
   /** @param {string} code @param {string} message @param {{ handoff?: object }} [extra] */
@@ -37,6 +41,7 @@ export const ERROR_STATUS = Object.freeze({
   already_started: 409,
   busy: 409,
   dismissed: 409,
+  subagent: 409,
   not_ready: 422,
   no_window: 422,
   generation_failed: 502,
@@ -50,6 +55,9 @@ const PREAMBLE_SEP = "\n\n---\n\n";
 const OP_GENERATE = "handoff-generate";
 const OP_START = "handoff-start";
 const MAX_POST_ATTEMPTS = 4;
+/** A cheap summary write gets this long before it is abandoned (spec B3). */
+const CONDENSED_TIMEOUT_MS = 60_000;
+const DEFAULT_CACHE_TTL_MS = 300_000;
 const MAX_CHAIN = 50;
 const isDefinite = (e) => typeof e?.status === "number" && e.status >= 400 && e.status < 500;
 const sleepReal = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -79,6 +87,42 @@ export function applyPreamble(kind, args, preamble) {
  * @param {object} deps  see the field comments below
  */
 export function createHandoffEngine(deps = {}) {
+  const chainLocks = new Map();
+  /** The lock key of `sid`'s replacement chain: its oldest member (an uncommitted successor belongs to its predecessor's chain). */
+  function chainLockKey(sid) {
+    const pending = Object.values(state.records).find((r) => r.successorId === sid && r.state === "starting");
+    let oldest = pending?.fromSessionId ?? sid;
+    const seen = new Set();
+    while (state.links[oldest]?.replaces && !seen.has(oldest)) {
+      seen.add(oldest);
+      oldest = state.links[oldest].replaces;
+    }
+    return oldest;
+  }
+  const CHAIN_LOCK_RETRY = Symbol("rekey");
+  const CHAIN_LOCK_MAX_REKEYS = 5;
+  /**
+   * Run `fn` exclusively for `sid`'s replacement chain. The key is chosen BEFORE waiting, and the chain can change shape while
+   * we wait (a link cut splits it: the sessions below the cut now form their own chain, whose callers lock a different key).
+   * So after acquiring, the key is recomputed; when it moved, the lock is released and the wait restarts on the new key —
+   * otherwise a waiter queued under the old key would run concurrently with callers of the new one. Bounded: after
+   * CHAIN_LOCK_MAX_REKEYS moves it runs under the key it holds (a chain re-shaping that often is not a real workload).
+   */
+  function withChainExclusive(sid, fn, attempt = 0) {
+    const key = chainLockKey(sid);
+    let entry = chainLocks.get(key);
+    if (!entry) chainLocks.set(key, entry = { lock: createMutex(), pending: 0 });
+    entry.pending++;
+    return entry.lock
+      .runExclusive(async () => {
+        if (attempt < CHAIN_LOCK_MAX_REKEYS && chainLockKey(sid) !== key) return CHAIN_LOCK_RETRY;
+        return fn();
+      })
+      .finally(() => {
+        if (--entry.pending === 0 && chainLocks.get(key) === entry) chainLocks.delete(key);
+      })
+      .then((r) => (r === CHAIN_LOCK_RETRY ? withChainExclusive(sid, fn, attempt + 1) : r));
+  }
   const {
     load = () => emptyState(),
     save = async () => {},
@@ -108,9 +152,60 @@ export function createHandoffEngine(deps = {}) {
     quietDelayMs = 500,
     cooldownMs = COOLDOWN_MS,
     lookupTimeoutMs = 2000,
+    // ---- cold-cache handoff (spec B1/B5): all injected, all with safe defaults ----
+    cacheTtlMs = async () => DEFAULT_CACHE_TTL_MS, // effective prompt-cache TTL, ms
+    summaryModel = async () => null, // the Summary model iff its status is ok, else null — NEVER the session's own model
+    generateCheap = async () => {
+      throw new Error("no summary writer is wired");
+    }, // (model, instruction, { signal }) => Promise<string>; strict: throws with err.status
+    listPrice = async () => null, // ({ providerID, modelID }) => { listPrice, oneHour, subscription } | null — see wiring.mjs
+    log = (...a) => console.log(...a),
+    condensedTimeoutMs = CONDENSED_TIMEOUT_MS,
+    // the delegate job records (to tell a `task` child from a delegate / wrapped-command child); throws when unreadable
+    loadJobs = async () => [],
+    // The same store read STRICTLY (throws when it can't be read or parsed): the repair's evidence. Defaults to loadJobs.
+    loadJobsStrict = loadJobs,
+    // How long a cancel waits for opencode's own evidence (`inbox.cancelled` / `inbox.delivered`) before it is "unknown".
+    cancelWaitMs = 1500,
+    // a replacement link was cut: the session graph must re-read its conversation nodes
+    onLinksChanged = () => {},
   } = deps;
 
   const isJobSession = deps.isJobSession ?? (async (sid) => (await runningJobOwner(sid)) !== null);
+  // A routine run's session carries `manta.routineId`: it is headless and reported on, so it must
+  // never hand off into a successor session (routines spec §6.6). The same holds for the knowledge
+  // system's own headless sessions (`manta.knowledgeTrial` / `manta.knowledgeCurator`, shared-knowledge
+  // spec §6.6), and an Architect trial case's session (`manta.agentTrial`, Architect v2). Unreadable = not one of them.
+  const isRoutineSession =
+    deps.isRoutineSession ??
+    (async (sid) => {
+      try {
+        const rs = await oc.readSession?.(sid);
+        const manta = rs?.session?.metadata?.manta;
+        return typeof manta?.routineId === "string" || Boolean(manta?.knowledgeTrial) || Boolean(manta?.knowledgeCurator) || Boolean(manta?.agentTrial);
+      } catch {
+        return false;
+      }
+    });
+  /**
+   * Is `sid` a `task` subagent's session (see taskChild.mjs)? `true` / `false`, or `null` when it can't be told
+   * (unreadable session or job store). The live policy treats null as "no" (today's behaviour); the repair skips.
+   */
+  async function taskChildState(sid, { getJobs = loadJobs } = {}) {
+    try {
+      const rs = await oc.readSession?.(sid);
+      if (rs?.state === "missing") return false; // gone: nothing to protect
+      if (rs?.state !== "found") return null;
+      const parentID = rs.session?.parentID;
+      if (typeof parentID !== "string" || !parentID) return false; // no opencode parent: no job store read needed
+      return isTaskChild({ session: { ...rs.session, id: sid }, jobs: await getJobs() });
+    } catch {
+      return null;
+    }
+  }
+  // A session Manta made as a handoff successor copies its predecessor's parent but is never addressed by it, so it relies
+  // on handoffs like any conversation (a long-running monitor session may itself be a successor): exempt from the policy.
+  const isTaskChildSession = async (sid) => !state.successors[sid] && (await taskChildState(sid)) === true;
   const mintSessionId = deps.mintSessionId ?? (() => `ses_${randomUUID().replaceAll("-", "")}`);
   const mintMessageId = deps.mintMessageId ?? (() => `msg_${randomUUID().replaceAll("-", "")}`);
   const mintId = deps.mintRecordId ?? mintRecordId;
@@ -118,10 +213,38 @@ export function createHandoffEngine(deps = {}) {
   const state = normalizeState(load());
   for (const r of Object.values(state.records)) r.internal ??= {};
 
+  /**
+   * Durable provenance: every session Manta made as a handoff successor. Written at commit (writeLinks); backfilled here,
+   * synchronously at every start, from the links and committed records that exist now (state written before the set existed).
+   * Idempotent, and never pruned with the records. @returns {boolean} whether anything was added
+   */
+  function backfillSuccessors() {
+    let changed = false;
+    const mark = (sid) => {
+      if (typeof sid === "string" && sid && !state.successors[sid]) {
+        state.successors[sid] = true;
+        changed = true;
+      }
+    };
+    for (const [sid, l] of Object.entries(state.links)) {
+      if (l?.replaces || l?.branchedFrom) mark(sid);
+    }
+    for (const r of Object.values(state.records)) if (r?.state === "committed") mark(r.successorId);
+    return changed;
+  }
+  let successorsBackfilled = backfillSuccessors(); // true until a persist carries it
+
+  // PAUSED (the box's upgrade is migrating opencode, so nothing may be posted, cancelled, interrupted or re-linked on its
+  // behalf): the background work — relays, their suppression, the retry driver, the repair and its watch list — defers instead
+  // (relays record themselves durably, the rest simply waits); `setPaused(false)` picks the deferred work up again.
+  let paused = false;
+  const isPaused = () => paused || Boolean(deps.isPaused?.());
+
   // ---- in-memory runtime state (starts empty on every boot) -----------------
   const reservations = new Map(); // target session -> admissions in flight
   const userRev = new Map(); // target session -> accepted admissions so far
-  const ops = new Map(); // session -> "handoff-generate" | "handoff-start" | "compaction"
+  const ops = new Map(); // session -> { kind: "handoff-generate" | "handoff-start" | "compaction", token }
+  const startTokens = new Map(); // record id -> the operation token its start holds (released with the run)
   const releasing = new Set(); // targets whose held queue must drain before anything posts directly
   const draining = new Set();
   const running = new Set(); // record ids with a runStart in flight
@@ -141,17 +264,40 @@ export function createHandoffEngine(deps = {}) {
   };
 
   // ---- persistence ----------------------------------------------------------
+  // Saves run one at a time. Each save deep-clones the whole store (13 MB on a box that has been used for months), so the
+  // clones must not pile up: a save that has to wait behind another is shared — every persist() made while it waits joins
+  // it, and it clones the state only when it starts, so it covers all of those changes at once. (Before, every call queued
+  // its own clone; ~500 hidden one-shot sessions created and deleted in 30 minutes outran the writer and the queue grew
+  // to 4 GB.) When nothing is running the snapshot is still taken at call time, exactly as before.
   let saveTail = Promise.resolve();
+  let activeSaves = 0; // created and not finished (queued or running)
+  let queuedSave = null; // a save waiting behind another one, that later calls join
+  const cloneState = () => JSON.parse(JSON.stringify(state));
   function persist() {
-    const snapshot = JSON.parse(JSON.stringify(state));
-    const p = saveTail.then(() => save(snapshot));
-    saveTail = p.catch(() => {});
-    return p;
+    successorsBackfilled = false;
+    if (queuedSave) return queuedSave.promise;
+    const eager = activeSaves === 0 ? cloneState() : null;
+    const entry = { promise: null };
+    activeSaves++;
+    if (activeSaves > 1) queuedSave = entry;
+    entry.promise = saveTail.then(async () => {
+      if (queuedSave === entry) queuedSave = null;
+      try {
+        return await save(eager ?? cloneState());
+      } finally {
+        activeSaves--;
+      }
+    });
+    saveTail = entry.promise.catch(() => {});
+    return entry.promise;
   }
+  const replacedAt = (rec) => Boolean(state.links[rec?.fromSessionId]?.replacedBy);
+  /** The ONLY way a record leaves the engine: the public view, with whether its source session was replaced. */
+  const present = (rec) => publicRecord(rec, { replaced: replacedAt(rec) });
   function touch(rec) {
     rec.updatedAt = now();
     try {
-      publish({ kind: "handoff", payload: publicEvent(rec) });
+      publish({ kind: "handoff", payload: publicEvent(rec, { replaced: replacedAt(rec) }) });
     } catch (e) {
       warn("[handoff] publish failed:", e?.message ?? e);
     }
@@ -178,14 +324,33 @@ export function createHandoffEngine(deps = {}) {
   }
 
   // ---- §6.2 one maintenance operation per session -----------------------------
-  function acquireOperation(sessionId, op) {
+  // The registry holds { kind, token }. A release frees only the lock its own token took, so a stale or
+  // foreign release can never free someone else's operation.
+  /**
+   * @returns {string|null} a fresh token, or null when any operation holds the session. `reentrant: true`
+   * succeeds when the held kind equals `kind` and returns the HELD token (a start / resume / recovery re-enters).
+   */
+  function acquireOperation(sessionId, kind, { reentrant = false } = {}) {
     const cur = ops.get(sessionId);
-    if (cur && cur !== op) return false;
-    ops.set(sessionId, op);
-    return true;
+    if (cur) return reentrant && cur.kind === kind ? cur.token : null;
+    const token = `op_${randomUUID().replaceAll("-", "")}`;
+    ops.set(sessionId, { kind, token });
+    return token;
   }
-  function releaseOperation(sessionId, op) {
-    if (ops.get(sessionId) === op) ops.delete(sessionId);
+  function releaseOperation(sessionId, token) {
+    if (token && ops.get(sessionId)?.token === token) ops.delete(sessionId);
+  }
+  const opKind = (sessionId) => ops.get(sessionId)?.kind ?? null;
+  /** Recovery only: take the session's lock whoever holds it. The previous holder's token no longer releases anything. */
+  function takeOperation(sessionId, kind) {
+    const token = `op_${randomUUID().replaceAll("-", "")}`;
+    ops.set(sessionId, { kind, token });
+    return token;
+  }
+  /** Release the lock a start holds, then forget its token. */
+  function releaseStart(rec) {
+    releaseOperation(rec.fromSessionId, startTokens.get(rec.id));
+    startTokens.delete(rec.id);
   }
 
   // ---- §6.1 the resolver -------------------------------------------------------
@@ -228,13 +393,21 @@ export function createHandoffEngine(deps = {}) {
     await persist();
   }
 
-  /** The message is in the session's inbox or history. true / false / "unknown". */
+  /**
+   * The message is in the session's inbox or history. TRI-STATE: true / false / "unknown". `false` needs the inbox to be
+   * readable AND a strict message read that says 404 (`oc.readMessage`, which tells a miss from a failure; `getMessage`
+   * answers null for both, so it is only the fallback for a caller that doesn't supply the strict read).
+   */
   async function reconcile(target, id) {
     try {
       const inbox = await oc.listInbox(target);
       if (Array.isArray(inbox) && inbox.some((i) => i?.id === id)) return true;
-      if (await oc.getMessage(target, id)) return true;
-      return false;
+      if (typeof oc.readMessage === "function") {
+        const r = await oc.readMessage(target, id);
+        if (r?.state === "found") return true;
+        return r?.state === "missing" ? false : "unknown";
+      }
+      return (await oc.getMessage(target, id)) ? true : false;
     } catch {
       return "unknown";
     }
@@ -244,8 +417,9 @@ export function createHandoffEngine(deps = {}) {
    * Post with the idempotent-id discipline of §5.3 step 3: a definitive refusal
    * of the FIRST attempt is a refusal; anything uncertain is reconciled by id
    * (inbox + history), and an absent message is re-posted with the same id.
-   * `st.uncertain` carries across calls (and restarts, via `attempted`).
-   * @returns {Promise<{ outcome: "accepted"|"refused"|"pending", error?: any }>}
+   * `st.uncertain` carries across calls (and restarts, via `attempted`). `st.guardPause` (held admissions) makes every POST
+   * wait while the box is paused for its opencode upgrade: `paused` means nothing was posted and nothing was decided.
+   * @returns {Promise<{ outcome: "accepted"|"refused"|"pending"|"paused", error?: any }>}
    */
   async function postReconcile(target, kind, args, id, st) {
     for (let attempt = 0; attempt < MAX_POST_ATTEMPTS; attempt++) {
@@ -253,7 +427,9 @@ export function createHandoffEngine(deps = {}) {
       if (st.uncertain) {
         const found = await reconcile(target, id);
         if (found === true) return { outcome: "accepted" };
+        if (found === "unknown") continue; // can't tell whether the earlier attempt landed: asking again, never posting blind
       }
+      if (st.guardPause && isPaused()) return { outcome: "paused" }; // immediately before the POST
       reservations.set(target, (reservations.get(target) ?? 0) + 1);
       try {
         await rawPost(kind, target, args);
@@ -297,7 +473,7 @@ export function createHandoffEngine(deps = {}) {
       item.attempted = true;
       await persist();
     }
-    const res = await postReconcile(target, item.kind, args, item.id, { uncertain: wasAttempted });
+    const res = await postReconcile(target, item.kind, args, item.id, { uncertain: wasAttempted, guardPause: true });
     if (claiming) {
       if (res.outcome === "accepted") {
         delete cont.preamble;
@@ -322,7 +498,9 @@ export function createHandoffEngine(deps = {}) {
         const q = state.held[target];
         if (!q || q.length === 0) break;
         const item = q[0];
+        if (isPaused()) return pauseHeld(target, item); // checked again, right before the POST, inside postReconcile
         const res = await postHeldItem(target, item);
+        if (res.outcome === "paused") return pauseHeld(target, item);
         if (res.outcome === "pending") {
           scheduleRetry(`drain:${target}`, () => drainHeld(target));
           const w = waiters.get(item.id);
@@ -356,6 +534,19 @@ export function createHandoffEngine(deps = {}) {
       await persist();
     } finally {
       draining.delete(target);
+    }
+  }
+
+  /**
+   * The box is paused for its opencode upgrade: leave the held queue exactly as it is (the item stays at the head, its claim and
+   * `attempted` mark untouched, the hold stays in force) and start no retry timer — `setPaused(false)` restarts the drain. A
+   * caller waiting on its own admission is told the delivery is deferred (the item still goes out on resume).
+   */
+  function pauseHeld(target, item) {
+    const w = waiters.get(item.id);
+    if (w) {
+      waiters.delete(item.id);
+      w.reject(Object.assign(new Error("delivery is deferred while the box upgrades opencode"), { uncertain: true }));
     }
   }
 
@@ -492,13 +683,25 @@ export function createHandoffEngine(deps = {}) {
     return Object.values(state.records).some((r) => r.successorId === sessionId && r.state === "starting");
   }
 
-  async function gatherFactLines(sessionId) {
+  /** The fact lines, split into the ones the size cap may never drop and the rest. `messages` = the transcript already read. */
+  async function gatherFacts(sessionId, messages) {
     try {
-      const raw = await gather.facts?.(sessionId);
-      return raw ? factLines(raw) : [];
+      const raw = await gather.facts?.(sessionId, { messages: messages ?? undefined });
+      return raw ? factGroups(raw) : { protectedFacts: [], facts: [] };
     } catch (e) {
       warn("[handoff] gathering facts failed:", e?.message ?? e);
-      return [];
+      return { protectedFacts: [], facts: [] };
+    }
+  }
+
+  /** The transcript, read ONCE per produced text (null when it can't be read). */
+  async function readTranscript(sessionId) {
+    try {
+      const m = await gather.messages?.(sessionId);
+      return Array.isArray(m) ? m : null;
+    } catch (e) {
+      warn("[handoff] reading the transcript failed:", e?.message ?? e);
+      return null;
     }
   }
 
@@ -545,53 +748,266 @@ export function createHandoffEngine(deps = {}) {
     throw lastErr ?? new Error("generation failed");
   }
 
+  const modelName = (m) => m?.name || `${m?.providerID}/${m?.modelID}`;
+
+  /** A person-readable cause from a failed model call (spec B3). */
+  function describeCause(e) {
+    if (e?.name === "TimeoutError" || e?.name === "AbortError" || /timed? ?out/i.test(String(e?.message ?? ""))) return "it timed out";
+    if (e?.status === 429) return "it is rate limited";
+    if (e?.status === 402 || /credit|quota|billing/i.test(String(e?.message ?? ""))) return "it is out of credit";
+    if (e?.status === 401 || e?.status === 403) return "it isn't authorised";
+    const m = String(e?.message ?? "").replace(/\s+/g, " ").trim();
+    return m ? m.slice(0, 120) : "it returned an error";
+  }
+
+  /** The model a Rewrite would bill: the session's own (settings first, then what its last step used). */
+  async function sessionModelOf(sid, messages) {
+    try {
+      const rs = await oc.readSession(sid);
+      const m = rs?.state === "found" ? settingsOf(rs.session).model : undefined;
+      if (m?.providerID && m?.modelID) return { providerID: m.providerID, modelID: m.modelID };
+    } catch {
+      /* fall through */
+    }
+    const seen = stepCtx.get(sid);
+    if (seen?.providerID && seen?.modelID) return { providerID: seen.providerID, modelID: seen.modelID };
+    for (const m of [...(messages ?? [])].reverse()) {
+      if (m?.info?.role === "assistant" && m.info.providerID && m.info.modelID) return { providerID: m.info.providerID, modelID: m.info.modelID };
+    }
+    return null;
+  }
+
+  /** What a Rewrite is expected to cost (spec B5); null when the session's model is unknown. Never throws, never NaN. */
+  async function buildRewriteEstimate(rec, messages) {
+    const estTokens = rec.contextTokens;
+    if (typeof estTokens !== "number" || !Number.isFinite(estTokens)) return null;
+    const model = await sessionModelOf(rec.fromSessionId, messages);
+    if (!model) return null;
+    let lp = null;
+    try {
+      lp = await listPrice(model);
+    } catch (e) {
+      warn("[handoff] pricing the rewrite failed:", e?.message ?? e);
+    }
+    const oneHour = lp?.oneHour === true;
+    const rates = priceForPrompt(lp?.listPrice ?? null, estTokens);
+    return { providerID: model.providerID, modelID: model.modelID, estTokens, estCostUsd: estimateRewriteCostUsd({ rates, oneHour, estTokens }), subscription: lp?.subscription === true };
+  }
+
+  /** The Summary model writes a handoff from a condensed transcript. Throws Error(reason sentence). */
+  async function writeCondensed({ summary, goal, messages }) {
+    const limit = summary.limit?.context;
+    const overhead = estimateTokens(buildCondensedPrompt({ goal, transcript: "" }));
+    const cond = condenseTranscript(messages, { maxTokens: condenseBudget({ contextLimit: limit, promptOverhead: overhead }) });
+    const prompt = buildCondensedPrompt({ goal, transcript: cond.text });
+    const inputTokens = estimateTokens(prompt);
+    if (inputTokens > inputBudget(limit)) throw Object.assign(new Error(`The conversation is too large for ${modelName(summary)}.`), { settled: true });
+    const model = { providerID: summary.providerID, modelID: summary.modelID };
+    let instruction = prompt;
+    let cause = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let text;
+      try {
+        text = await generateCheap(model, instruction, { signal: AbortSignal.timeout(condensedTimeoutMs) });
+      } catch (e) {
+        warn("[handoff] the summary model failed:", e?.message ?? e);
+        throw Object.assign(new Error(`${modelName(summary)} couldn't write the handoff: ${describeCause(e)}.`), { settled: true });
+      }
+      const body = typeof text === "string" ? text.trim() : "";
+      const missing = body ? missingHeadings(body) : [];
+      if (body && missing.length === 0) return { body, inputTokens };
+      cause = body ? `it left out ${missing.join(", ")}` : "it returned nothing";
+      instruction = `${prompt}${buildReminder(body ? missing : [])}`;
+    }
+    throw Object.assign(new Error(`${modelName(summary)} couldn't write the handoff: ${cause}.`), { settled: true });
+  }
+
   /**
    * Fill `rec.text` and move it to `ready` (or `failed`). The agent's own body is
-   * used when it carries every template heading; otherwise the server generates.
+   * used when it carries every template heading (no model call, no attempt);
+   * otherwise the server generates — with the session's own model, or, for a
+   * long-idle session, the Summary model over a condensed transcript (B1). A run
+   * launched by `launchGeneration` arrives with its lock `token` and its attempt;
+   * one that starts here (a record that waited for its turn to end) takes both
+   * itself. The lock is held until the FINAL state is persisted.
    * @returns {Promise<boolean>} whether the record is now `ready`
    */
-  async function produceText(rec) {
+  async function produceText(rec, { token = null } = {}) {
     const j = rec.internal;
     const sid = rec.fromSessionId;
+    let held = token;
+    let attemptId = j.attempt?.id ?? null;
+    let writer = null; // "session" | "condensed", once decided
+    let why = null;
+    let transcript = null;
+    let model = null;
+    let inputTokens;
+    let idleMs = null;
+    let ttl = null;
+    // The result is written only while this very run still owns the record.
+    const live = () =>
+      state.records[rec.id] === rec &&
+      (attemptId ? rec.state === "generating" && j.attempt?.id === attemptId : rec.state !== "cancelled" && rec.state !== "dismissed");
+    const logLine = (outcome) => {
+      if (!writer) return;
+      try {
+        log(`[handoff] writer=${writer} reason=${why} ctx=${rec.contextTokens ?? "?"} idle=${idleMs === null ? "?" : Math.round(idleMs / 1000)}s ttl=${ttl === null ? "?" : Math.round(ttl / 1000)}s model=${model ? `${model.providerID}/${model.modelID}` : "session"} in=${inputTokens ?? "-"} outcome=${outcome}`);
+      } catch {
+        /* a log line must never fail a handoff */
+      }
+    };
     const fail = async (reason) => {
-      if (rec.state === "cancelled") return false; // stopped / paused meanwhile: nothing to report
-      rec.state = "failed";
+      if (!live()) return false;
+      const est = writer === "condensed" ? await buildRewriteEstimate(rec, transcript) : undefined;
+      if (!live()) return false;
+      const prev = j.attempt?.prev;
+      if (prev?.state === "ready") {
+        // A failed rewrite gives the ready card back, with every field it had.
+        rec.state = "ready";
+        rec.text = prev.text;
+        rec.writer = prev.writer;
+        rec.rewriteEstimate = prev.rewriteEstimate;
+        j.textReady = prev.textReady;
+      } else {
+        rec.state = "failed";
+        if (est) rec.rewriteEstimate = est;
+      }
       rec.reason = reason;
+      if (writer) {
+        j.lastWriter = writer;
+        j.lastKind = j.attempt?.kind;
+      }
+      j.attempt = undefined;
+      j.forceWriter = undefined;
       touch(rec);
       await persist();
       if (j.plan?.disposition === "send") onPendingSendCleared(sid);
+      logLine("failed");
       return false;
     };
-    let body = j.body && missingHeadings(j.body).length === 0 ? j.body : null;
-    if (!body) {
-      if (!acquireOperation(sid, OP_GENERATE)) return fail("Another operation is running on this conversation. Try again in a moment.");
-      try {
-        if (rec.state === "cancelled") return false;
-        rec.state = "generating";
-        rec.reason = undefined;
-        j.baselineRevision ??= userRev.get(followReplacement(sid)) ?? 0;
-        touch(rec);
-        await persist();
-        if (!(await sessionQuiet(sid))) return fail("The conversation wasn't idle, so the handoff prompt couldn't be written. Try again when it is.");
-        try {
-          body = await generateText(sid, j.goal);
-        } catch (e) {
-          warn("[handoff] generation failed:", e?.message ?? e);
-          return fail("The model couldn't write the handoff prompt. Try again.");
+    try {
+      let body = j.body && missingHeadings(j.body).length === 0 ? j.body : null;
+      if (!body) {
+        if (!held) {
+          held = acquireOperation(sid, OP_GENERATE);
+          if (!held) return fail("Another operation is running on this conversation. Try again in a moment.");
+          if (rec.state === "cancelled") return false; // stopped / paused meanwhile: nothing to report
+          attemptId = `att_${randomUUID().replaceAll("-", "")}`;
+          j.attempt = { id: attemptId, kind: "auto" };
+          rec.state = "generating";
+          rec.reason = undefined;
+          j.baselineRevision ??= userRev.get(followReplacement(sid)) ?? 0;
+          touch(rec);
+          await persist();
         }
-      } finally {
-        releaseOperation(sid, OP_GENERATE);
+        const forced = j.forceWriter ?? null;
+        j.forceWriter = undefined; // one-shot
+        if (!(await sessionQuiet(sid))) {
+          if (forced) writer = forced; // a sticky attempt stays sticky across an early failure
+          return fail("The conversation wasn't idle, so the handoff prompt couldn't be written. Try again when it is.");
+        }
+        transcript = await readTranscript(sid);
+        const completedAt = lastAssistantCompletedAt(transcript);
+        idleMs = completedAt === null ? null : Math.max(0, now() - completedAt);
+        try {
+          ttl = Number(await cacheTtlMs());
+          if (!(ttl > 0)) ttl = DEFAULT_CACHE_TTL_MS;
+        } catch {
+          ttl = DEFAULT_CACHE_TTL_MS;
+        }
+        let summary = null;
+        try {
+          summary = (await summaryModel()) ?? null;
+        } catch (e) {
+          warn("[handoff] the summary model lookup failed:", e?.message ?? e);
+        }
+        ({ writer, reason: why } = chooseWriter({ disposition: j.plan?.disposition ?? null, contextTokens: rec.contextTokens, idleMs, cacheTtlMs: ttl, summaryModel: summary, forced }));
+        if (writer === "condensed") {
+          if (!summary) return fail("No summary model is available.");
+          model = { providerID: summary.providerID, modelID: summary.modelID };
+          if (!transcript) return fail(`${modelName(summary)} couldn't write the handoff: the conversation couldn't be read.`);
+          try {
+            ({ body, inputTokens } = await writeCondensed({ summary, goal: j.goal, messages: transcript }));
+          } catch (e) {
+            if (!e?.settled) warn("[handoff] the condensed write failed:", e?.message ?? e);
+            return fail(e?.settled ? e.message : `${modelName(summary)} couldn't write the handoff: ${describeCause(e)}.`);
+          }
+        } else {
+          try {
+            body = await generateText(sid, j.goal);
+          } catch (e) {
+            warn("[handoff] generation failed:", e?.message ?? e);
+            return fail("The model couldn't write the handoff prompt. Try again.");
+          }
+        }
       }
+      const { protectedFacts, facts } = await gatherFacts(sid, transcript);
+      const est = writer === "condensed" ? await buildRewriteEstimate(rec, transcript) : undefined;
+      if (!live()) return false;
+      rec.text = composeHandoffText({ body, facts, protectedFacts }).text;
+      j.textReady = true;
+      rec.state = "ready";
+      rec.reason = undefined;
+      rec.writer = writer === "condensed" ? { path: "condensed", providerID: model.providerID, modelID: model.modelID, ...(inputTokens !== undefined ? { inputTokens } : {}) } : { path: "session" };
+      if (est) rec.rewriteEstimate = est;
+      else delete rec.rewriteEstimate; // present only while the last attempt was condensed
+      if (writer) {
+        j.lastWriter = writer;
+        j.lastKind = j.attempt?.kind;
+      }
+      j.attempt = undefined;
+      j.forceWriter = undefined;
+      touch(rec);
+      await persist();
+      logLine("ready");
+      return true;
+    } catch (e) {
+      if (e?.crash) throw e;
+      // Something unexpected (a failed save, a throwing dependency): the run ends visibly, never stuck on `generating`.
+      warn("[handoff] producing the text failed:", e?.message ?? e);
+      try {
+        return await fail("The handoff couldn't be finished. Try again.");
+      } catch {
+        return false;
+      }
+    } finally {
+      releaseOperation(sid, held);
     }
-    const lines = await gatherFactLines(sid);
-    if (rec.state === "cancelled") return false;
-    rec.text = composeHandoffText({ body, facts: lines }).text;
-    j.textReady = true;
-    rec.state = "ready";
-    rec.reason = undefined;
-    touch(rec);
-    await persist();
-    return true;
+  }
+
+  /**
+   * The ONE way a run that GENERATES starts (create's server path, retry, rewrite):
+   * take the lock → set the attempt and `generating` → persist → dispatch
+   * `produceText` with the token. Any failure before the dispatch restores the
+   * record, releases the lock and rethrows.
+   * @param {any} rec
+   * @param {{ kind: "create"|"retry"|"rewrite", prev?: any, forceWriter?: "session"|"condensed"|null }} o
+   */
+  async function launchGeneration(rec, { kind, prev = null, forceWriter = null }) {
+    const j = rec.internal;
+    const sid = rec.fromSessionId;
+    const token = acquireOperation(sid, OP_GENERATE);
+    if (!token) throw new HandoffError("busy", "Another operation is running on this conversation.", { handoff: present(rec) });
+    const before = { state: rec.state, reason: rec.reason, attempt: j.attempt, forceWriter: j.forceWriter, baseline: j.baselineRevision };
+    try {
+      j.attempt = { id: `att_${randomUUID().replaceAll("-", "")}`, kind, ...(prev ? { prev } : {}) };
+      j.forceWriter = forceWriter ?? undefined;
+      j.baselineRevision ??= userRev.get(followReplacement(sid)) ?? 0;
+      rec.state = "generating";
+      rec.reason = undefined;
+      touch(rec);
+      await persist();
+    } catch (e) {
+      rec.state = before.state;
+      rec.reason = before.reason;
+      j.attempt = before.attempt;
+      j.forceWriter = before.forceWriter;
+      j.baselineRevision = before.baseline;
+      releaseOperation(sid, token);
+      touch(rec);
+      throw e;
+    }
+    detach(`${kind} generate`, () => produceText(rec, { token }));
   }
 
   // ---- create (the routes' / the tool's entry) ------------------------------------
@@ -608,6 +1024,9 @@ export function createHandoffEngine(deps = {}) {
     if (trigger === "agent" && isDismissed(sid)) {
       throw new HandoffError("dismissed", "The user dismissed handoff suggestions in this conversation. Do not suggest a handoff again unless the user asks.");
     }
+    // A subagent is addressed by its session id: a handoff by IT would orphan the successor. An explicit user /
+    // button press is the user's own decision and stays allowed.
+    if (trigger === "agent" && (await isTaskChildSession(sid))) throw new HandoffError("subagent", SUBAGENT_HANDOFF_MESSAGE);
     const resolved = await resolveMode(sid);
     const plan = entryPlan({ mode: resolved.mode, trigger, action, unattended: resolved.unattended });
     const rec = newRecord({
@@ -632,7 +1051,7 @@ export function createHandoffEngine(deps = {}) {
         touch(rec);
         await persist();
       }
-      return publicRecord(rec);
+      return present(rec);
     }
     // /handoff and the button.
     let active = false;
@@ -645,18 +1064,21 @@ export function createHandoffEngine(deps = {}) {
       touch(rec);
       await persist();
     } else {
-      if (ops.has(sid)) {
+      if (opKind(sid)) {
         delete state.records[rec.id];
         throw new HandoffError("busy", "Another operation is running on this conversation.");
       }
-      rec.state = "generating";
-      touch(rec);
-      await persist();
-      detach("generate", async () => {
-        if (await produceText(rec)) return;
-      });
+      try {
+        await launchGeneration(rec, { kind: "create" });
+      } catch (e) {
+        // Nothing was handed to the writer: the card never existed.
+        rec.state = "cancelled";
+        touch(rec);
+        delete state.records[rec.id];
+        throw e;
+      }
     }
-    return publicRecord(rec);
+    return present(rec);
   }
 
   // ---- turn end --------------------------------------------------------------------
@@ -701,7 +1123,7 @@ export function createHandoffEngine(deps = {}) {
     if (mode === "suggest" && recordsFor(sid).some((r) => r.trigger === "auto" && r.state === "ready")) return;
     // A failed automatic attempt costs a full-history generation: don't loop on it.
     if (recordsFor(sid).some((r) => r.trigger === "auto" && r.state === "failed" && now() - r.updatedAt < cooldownMs)) return;
-    if (ops.has(sid)) return; // another maintenance operation owns the session (§6.2)
+    if (opKind(sid)) return; // another maintenance operation owns the session (§6.2)
     // The cheap decision first (budget vs the last measured context); only a
     // session that is actually over budget pays for the lookups below.
     let ctx = stepCtx.get(sid) ?? null;
@@ -713,7 +1135,7 @@ export function createHandoffEngine(deps = {}) {
       }
     }
     const successor = Object.values(state.records).find((r) => r.successorId === sid && r.internal.successorCreatedAt);
-    const budget = ctx ? handoffBudget({ providerID: ctx.providerID, modelID: ctx.modelID, contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) }) : null;
+    const budget = ctx ? handoffBudget({ contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) }) : null;
     const decision = decideAutoTrigger({
       mode,
       turnSucceeded: success,
@@ -725,6 +1147,8 @@ export function createHandoffEngine(deps = {}) {
     });
     if (!decision.fire) return;
     if (await isExcluded(sid)) return;
+    if (await isRoutineSession(sid)) return;
+    if (await isTaskChildSession(sid)) return; // its parent addresses it by this id: a successor would be orphaned
     if (mode === "auto" && (await isJobSession(sid))) return; // a job's turn end is its completion signal (§6.3)
     if (mode === "auto" && !(await tmux.findWindow?.(sid))) return; // nothing to take over
     const plan = entryPlan({ mode, trigger: "auto" });
@@ -766,15 +1190,23 @@ export function createHandoffEngine(deps = {}) {
     if (type === "session.deleted") {
       stepCtx.delete(sid);
       turns.delete(sid);
-      delete state.dismissedSessions[sid];
-      delete state.sessionModes[sid];
+      // Only a deletion that changes something is written: every session of every kind passes through here, and most
+      // (hidden one-shots, titles, routine runs) are none of the engine's business.
+      let changed = false;
+      for (const section of [state.dismissedSessions, state.sessionModes, state.successors, state.arrivals]) {
+        if (Object.hasOwn(section, sid)) {
+          delete section[sid];
+          changed = true;
+        }
+      }
       for (const r of recordsFor(sid)) {
         if (["requested", "generating", "ready"].includes(r.state)) {
           r.state = "cancelled";
           touch(r);
+          changed = true;
         }
       }
-      void persist().catch(() => {});
+      if (changed) void persist().catch(() => {});
       return;
     }
     if (type === "session.next.step.ended") {
@@ -826,14 +1258,14 @@ export function createHandoffEngine(deps = {}) {
     if (!allowed.includes(disposition)) throw new HandoffError("invalid", "disposition must be send or draft");
     if (text !== undefined && typeof text !== "string") throw new HandoffError("invalid", "text must be a string");
     if (rec.state === "starting" || rec.state === "committed") {
-      throw new HandoffError("already_started", "This handoff was already started.", { handoff: publicRecord(rec) });
+      throw new HandoffError("already_started", "This handoff was already started.", { handoff: present(rec) });
     }
-    if (rec.state !== "ready") throw new HandoffError("not_ready", "This handoff isn't ready yet.", { handoff: publicRecord(rec) });
+    if (rec.state !== "ready") throw new HandoffError("not_ready", "This handoff isn't ready yet.", { handoff: present(rec) });
     const pred = rec.fromSessionId;
     if (how === "clear" && state.links[pred]?.replacedBy) {
       // Another card for this conversation already replaced it: starting a second
       // replacement from a stale conversation would fork the chain.
-      throw new HandoffError("already_started", "This conversation was already handed off.", { handoff: publicRecord(rec) });
+      throw new HandoffError("already_started", "This conversation was already handed off.", { handoff: present(rec) });
     }
     // A stop / pause flagged this planned start while it was waiting: it never takes the fence. An explicit press
     // by the user is a new decision and clears the flag.
@@ -844,23 +1276,23 @@ export function createHandoffEngine(deps = {}) {
       touch(rec);
       await persist();
       if (isSendRecord(rec)) onPendingSendCleared(pred);
-      return publicRecord(rec);
+      return present(rec);
     }
     let branchWindow = null;
     if (how === "new-session") {
       // A branch needs a project to put its window in.
       const w = await tmux.findWindow?.(pred);
-      if (!w) throw new HandoffError("no_window", "There is no window to place a new session next to.", { handoff: publicRecord(rec) });
+      if (!w) throw new HandoffError("no_window", "There is no window to place a new session next to.", { handoff: present(rec) });
       branchWindow = { sessionName: w.sessionName, name: w.name, cwd: w.cwd };
     }
     // ---- synchronous check-and-set from here to the first await ----
     if (rec.state !== "ready") {
-      throw new HandoffError("already_started", "This handoff was already started.", { handoff: publicRecord(rec) });
+      throw new HandoffError("already_started", "This handoff was already started.", { handoff: present(rec) });
     }
-    const cur = ops.get(pred);
-    if (cur && cur !== OP_START) throw new HandoffError("busy", "Another operation is running on this conversation.", { handoff: publicRecord(rec) });
-    if (state.fences[pred]) throw new HandoffError("busy", "Another handoff is starting on this conversation.", { handoff: publicRecord(rec) });
-    ops.set(pred, OP_START);
+    const cur = opKind(pred);
+    if (cur && cur !== OP_START) throw new HandoffError("busy", "Another operation is running on this conversation.", { handoff: present(rec) });
+    if (state.fences[pred]) throw new HandoffError("busy", "Another handoff is starting on this conversation.", { handoff: present(rec) });
+    startTokens.set(rec.id, acquireOperation(pred, OP_START, { reentrant: true }));
     const j = rec.internal;
     if (origin === "user") j.baselineRevision = userRev.get(pred) ?? 0; // an explicit press: only what is in flight now matters
     j.textOverride = text !== undefined && text.trim() ? text : undefined;
@@ -887,7 +1319,7 @@ export function createHandoffEngine(deps = {}) {
       rec.successorId = undefined;
       rec.messageId = undefined;
       rec.step = undefined;
-      releaseOperation(pred, OP_START);
+      releaseStart(rec);
       throw e;
     }
     running.add(rec.id);
@@ -897,16 +1329,16 @@ export function createHandoffEngine(deps = {}) {
       running.delete(rec.id);
     }
     if (rec.state === "ready" && rec.reason) {
-      throw new HandoffError("busy", "The conversation changed while the handoff was starting, so nothing was changed.", { handoff: publicRecord(rec) });
+      throw new HandoffError("busy", "The conversation changed while the handoff was starting, so nothing was changed.", { handoff: present(rec) });
     }
-    return publicRecord(rec);
+    return present(rec);
   }
 
   function tryFence(rec, { recovering }) {
     const sid = rec.fromSessionId;
     if ((reservations.get(sid) ?? 0) !== 0) return "you kept working";
     if (!recovering && (userRev.get(sid) ?? 0) !== rec.internal.baselineRevision) return "you kept working";
-    const other = ops.get(sid);
+    const other = opKind(sid);
     if (other && other !== OP_START) return "another operation is running on this conversation";
     if (state.fences[sid] && state.fences[sid].recordId !== rec.id) return "another handoff is starting on this conversation";
     state.fences[sid] = { successorId: rec.successorId, recordId: rec.id };
@@ -916,7 +1348,10 @@ export function createHandoffEngine(deps = {}) {
   async function abortToReady(rec, reason) {
     if (rec.internal.cancelled) return await cancelStart(rec); // a stop/pause flagged this start: it ends cancelled, not as a card on a stopped job
     const sid = rec.fromSessionId;
-    if (state.fences[sid]?.recordId === rec.id) delete state.fences[sid];
+    if (state.fences[sid]?.recordId === rec.id) {
+      delete state.fences[sid];
+      delete state.arrivals[sid]; // the predecessor stays live and already has what arrived
+    }
     rec.state = "ready";
     rec.reason = reason;
     rec.step = undefined;
@@ -924,7 +1359,7 @@ export function createHandoffEngine(deps = {}) {
     rec.disposition = undefined;
     rec.successorId = undefined;
     rec.messageId = undefined;
-    releaseOperation(sid, OP_START);
+    releaseStart(rec);
     touch(rec);
     await persist();
     if (rec.internal.plan?.disposition === "send") onPendingSendCleared(sid);
@@ -944,7 +1379,10 @@ export function createHandoffEngine(deps = {}) {
       delete state.continuations[succ];
       releasing.delete(succ);
     }
-    if (state.fences[pred]?.recordId === rec.id) delete state.fences[pred];
+    if (state.fences[pred]?.recordId === rec.id) {
+      delete state.fences[pred];
+      delete state.arrivals[pred]; // the predecessor stays live and already has what arrived
+    }
     rec.state = cancelled ? "cancelled" : "failed";
     rec.reason = reason;
     rec.step = undefined;
@@ -952,7 +1390,7 @@ export function createHandoffEngine(deps = {}) {
     rec.messageId = undefined;
     rec.internal.created = false;
     rec.internal.commit = undefined;
-    releaseOperation(pred, OP_START);
+    releaseStart(rec);
     touch(rec);
     await persist();
     if (rec.internal.plan?.disposition === "send" || rec.disposition === "send") onPendingSendCleared(pred);
@@ -1176,9 +1614,12 @@ export function createHandoffEngine(deps = {}) {
     const succ = rec.successorId;
     const lp = (state.links[pred] ??= { branches: [] });
     const ls = (state.links[succ] ??= { branches: [] });
+    state.successors[succ] = true; // durable provenance, written with the link
     if (rec.how === "clear") {
       lp.replacedBy = succ;
       ls.replaces = pred;
+      // The replaced conversation's cards can no longer be rewritten: republish them.
+      for (const other of recordsFor(pred)) if (other !== rec && (other.state === "ready" || other.state === "failed")) touch(other);
       if (state.fences[pred]?.recordId === rec.id) delete state.fences[pred]; // the fence becomes the permanent link
       const moved = state.held[pred];
       if (moved?.length) {
@@ -1272,22 +1713,32 @@ export function createHandoffEngine(deps = {}) {
       c.modeInherited = true;
       await persist();
     }
-    if (!c.attached) {
-      await attachWindow(rec);
-      await hook("attach");
-      c.attached = true;
-      await persist();
-    }
-    if (!c.linkWritten) {
-      writeLinks(rec);
-      c.linkWritten = true;
-      await hook("link");
-      await persist();
-    }
-    if (!c.ownership) {
-      if (rec.how === "clear") await ownership.repoint(pred, succ);
-      await hook("ownership");
-      c.ownership = true;
+    await withChainExclusive(pred, async () => {
+      if (!c.attached) {
+        await attachWindow(rec);
+        await hook("attach");
+        c.attached = true;
+        await persist();
+      }
+      if (!c.linkWritten) {
+        writeLinks(rec);
+        c.linkWritten = true;
+        await hook("link");
+        await persist();
+      }
+      if (!c.ownership) {
+        if (rec.how === "clear") await ownership.repoint(pred, succ);
+        await hook("ownership");
+        c.ownership = true;
+        await persist();
+      }
+    });
+    if (!c.arrivalsFlushed) {
+      // Results that landed on the predecessor during the transition (it was fenced, so nothing relayed them): a
+      // replacement relays each to the successor now; a branch left the predecessor live, which already has them.
+      if (rec.how === "clear") await flushArrivals(pred);
+      else delete state.arrivals[pred];
+      c.arrivalsFlushed = true;
       await persist();
     }
     if (!c.stopChecked) {
@@ -1297,7 +1748,7 @@ export function createHandoffEngine(deps = {}) {
     }
     rec.state = "committed";
     rec.step = undefined;
-    releaseOperation(pred, OP_START);
+    releaseStart(rec);
     touch(rec);
     await hook("committed");
     await persist();
@@ -1307,7 +1758,8 @@ export function createHandoffEngine(deps = {}) {
     const rec = state.records[id];
     if (!rec || rec.state !== "starting" || running.has(id)) return;
     running.add(id);
-    ops.set(rec.fromSessionId, OP_START);
+    // Recovery goes forward whatever holds the session: re-enter a start's lock, or take it over (the old token stops mattering).
+    startTokens.set(id, acquireOperation(rec.fromSessionId, OP_START, { reentrant: true }) ?? takeOperation(rec.fromSessionId, OP_START));
     try {
       await runStart(rec, { recovering: true });
     } finally {
@@ -1319,26 +1771,42 @@ export function createHandoffEngine(deps = {}) {
   async function retry(id) {
     const rec = state.records[id];
     if (!rec) throw new HandoffError("expired", "This handoff has expired.");
-    if (rec.state !== "failed") throw new HandoffError("not_ready", "Only a failed handoff can be retried.", { handoff: publicRecord(rec) });
+    if (rec.state !== "failed") throw new HandoffError("not_ready", "Only a failed handoff can be retried.", { handoff: present(rec) });
     const j = rec.internal;
     j.created = false;
     j.commit = undefined;
     j.settings = undefined;
     rec.how = undefined;
     rec.disposition = undefined;
-    rec.reason = undefined;
     j.baselineRevision = userRev.get(followReplacement(rec.fromSessionId)) ?? 0;
     if (j.textReady) {
+      rec.reason = undefined;
       rec.state = "ready";
       touch(rec);
       await persist();
     } else {
-      rec.state = "generating";
-      touch(rec);
-      await persist();
-      detach("retry generate", () => produceText(rec));
+      // A failed condensed attempt retries condensed (even if the cache has warmed since); a failed rewrite stays on the
+      // session's own model. Only a Rewrite ever moves a handoff from the cheap path to the expensive one.
+      const forceWriter = j.lastWriter === "condensed" ? "condensed" : j.lastKind === "rewrite" ? "session" : null;
+      await launchGeneration(rec, { kind: "retry", forceWriter });
     }
-    return publicRecord(rec);
+    return present(rec);
+  }
+
+  /**
+   * Write the handoff again from the FULL history on the session's own model — the
+   * one route from a condensed card to the expensive path. The check-and-set is
+   * synchronous up to the persist; the work runs detached.
+   */
+  async function rewrite(id) {
+    const rec = state.records[id];
+    if (!rec) throw new HandoffError("expired", "This handoff has expired.");
+    const blocked = rewriteBlockedReason(rec, { replaced: replacedAt(rec) });
+    if (blocked) throw new HandoffError("not_ready", blocked, { handoff: present(rec) });
+    const j = rec.internal;
+    const prev = { state: rec.state, text: rec.text, writer: rec.writer, reason: rec.reason, rewriteEstimate: rec.rewriteEstimate, textReady: j.textReady };
+    await launchGeneration(rec, { kind: "rewrite", prev, forceWriter: "session" });
+    return present(rec);
   }
 
   /** Hide a `ready`/`failed` card and stop proposing handoffs in its session (explicit /handoff and the button still work). */
@@ -1346,13 +1814,13 @@ export function createHandoffEngine(deps = {}) {
     const rec = state.records[id];
     if (!rec) throw new HandoffError("expired", "This handoff has expired.");
     if (rec.state !== "ready" && rec.state !== "failed") {
-      throw new HandoffError("not_ready", "This handoff can no longer be dismissed.", { handoff: publicRecord(rec) });
+      throw new HandoffError("not_ready", "This handoff can no longer be dismissed.", { handoff: present(rec) });
     }
     rec.state = "dismissed";
     state.dismissedSessions[rec.fromSessionId] = now();
     touch(rec);
     await persist();
-    return publicRecord(rec);
+    return present(rec);
   }
 
   async function setMode(sessionId, mode) {
@@ -1437,7 +1905,7 @@ export function createHandoffEngine(deps = {}) {
     const records = Object.values(state.records)
       .filter((r) => r.fromSessionId === sessionId || r.successorId === sessionId)
       .sort((a, b) => b.createdAt - a.createdAt)
-      .map(publicRecord);
+      .map((r) => present(r));
     const preds = predecessorIds(sessionId);
     const looked = await Promise.all(preds.map((p) => lookupSession(p.id)));
     const predecessors = preds.map((p, i) => ({ ...p, ...looked[i] }));
@@ -1463,16 +1931,701 @@ export function createHandoffEngine(deps = {}) {
 
   function get(id) {
     const rec = state.records[id];
-    return rec ? publicRecord(rec) : null;
+    return rec ? present(rec) : null;
+  }
+
+  /**
+   * The delivered handoff text of the COMMITTED records a session took part in (synchronous, no I/O) — what the knowledge
+   * capture reads instead of a long raw span. `text` is what was delivered (`internal.textOverride` when the user edited it).
+   * `asPredecessor`: records that replaced / branched this session, oldest first; `asSuccessor`: the newest record that
+   * started this session. A record that was pruned is simply absent.
+   * @returns {{ asPredecessor: {recordId:string, createdAt:number, text:string, successorId:string, disposition:string|undefined, messageId:string|undefined}[],
+   *             asSuccessor: {recordId:string, fromSessionId:string, createdAt:number, text:string, disposition:string|undefined, messageId:string|undefined} | null }}
+   */
+  function summariesFor(sessionId) {
+    const delivered = (r) => {
+      if (r?.state !== "committed") return "";
+      const t = r.internal?.textOverride ?? r.text;
+      return typeof t === "string" && t.trim() ? t : "";
+    };
+    const all = Object.values(state.records);
+    const asPredecessor = all
+      .filter((r) => r.fromSessionId === sessionId && delivered(r))
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((r) => ({ recordId: r.id, createdAt: r.createdAt, text: delivered(r), successorId: r.successorId, disposition: r.disposition, messageId: r.messageId }));
+    const succ = all.filter((r) => r.successorId === sessionId && delivered(r)).sort((a, b) => b.createdAt - a.createdAt)[0];
+    const asSuccessor = succ ? { recordId: succ.id, fromSessionId: succ.fromSessionId, createdAt: succ.createdAt, text: delivered(succ), disposition: succ.disposition, messageId: succ.messageId } : null;
+    return { asPredecessor, asSuccessor };
   }
 
   /** §15: the plugin's budget policy. Authoritative per session only — null when this session has no measurement. */
   async function policyFor(sessionId) {
     const ctx = stepCtx.get(sessionId);
     if (!ctx) return null;
-    const budget = handoffBudget({ providerID: ctx.providerID, modelID: ctx.modelID, contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) });
+    const budget = handoffBudget({ contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) });
     if (budget === null) return null;
     return { contextTokens: ctx.tokens, budget, measuredAt: ctx.at, mode: isDismissed(sessionId) ? "off" : await modeFor(sessionId) };
+  }
+
+  // ---- a background result that lands on a retired session ------------------------------------------
+  // opencode posts a background `task` subagent's result to the session id that launched it. After a handoff that is
+  // the retired predecessor: it would wake and answer on stale context while the live successor never hears of it.
+  // The result is re-admitted at the live end and the retired session is kept from acting on its copy.
+  //
+  // Two things are tracked SEPARATELY and durably per relay id (`state.relays`): `admitted` (the copy is at the live end)
+  // and `suppressed` (the retired session was kept from acting — null until that is settled, retried by a later detection
+  // without reposting). A relay id is deterministic, and before posting after a restart the destination is asked whether
+  // it already has the id.
+  const relaying = new Map(); // relay id -> the in-flight relay
+  /** Deterministic, so a retry — or the event and the backstop both seeing the result — admits once. */
+  const relayMessageId = (sid, originalId) => `msg_${createHash("sha256").update(`${sid}\n${originalId}`).digest("hex").slice(0, 32)}`;
+  const isBackgroundResult = (r) => r?.type === "synthetic" && r.metadata?.source === "subagent";
+
+  /**
+   * Was the session's CURRENT execution started by this result? True only when the result arrived on an idle session
+   * (the record before it — skipping other background results, which join the same wake — is the `idle` that ended
+   * the previous execution) and no execution has ended since. Anything else means somebody else is driving it.
+   * PURE over the raw timeline (chronological).
+   */
+  function startedByResult(timeline, id) {
+    if (!Array.isArray(timeline)) return false;
+    const i = timeline.findIndex((r) => r?.id === id);
+    if (i < 0) return false;
+    if (timeline.slice(i + 1).some((r) => r?.type === "idle")) return false;
+    let j = i - 1;
+    while (j >= 0 && isBackgroundResult(timeline[j])) j--;
+    return j >= 0 && timeline[j]?.type === "idle";
+  }
+
+  // opencode's own evidence for an inbox action arrives on the raw stream (the same rule the stream interpreter's
+  // cancelInbox applies: `V2's DELETE is a 204 no-op for an item that is no longer pending`, so "absent afterwards" proves nothing).
+  const inboxWatch = new Map(); // `${sid}\0${inboxId}` -> { result: "cancelled" | "delivered" | null }
+  function noteInboxEvent(raw) {
+    if (raw?.type !== "session.inbox.cancelled" && raw?.type !== "session.inbox.delivered") return;
+    const w = inboxWatch.get(`${raw.data?.sessionID}\0${raw.data?.inboxID}`);
+    if (w && !w.result) w.result = raw.type === "session.inbox.cancelled" ? "cancelled" : "delivered";
+  }
+
+  /** The message exists in the session (it was delivered): its own record, or the raw timeline. */
+  async function deliveredEvidence(sid, id) {
+    try {
+      if (await oc.getMessage?.(sid, id)) return true;
+    } catch {
+      /* fall through to the timeline */
+    }
+    try {
+      const tl = await oc.listRawTimeline?.(sid, { maxPages: 1 });
+      return Array.isArray(tl) && tl.some((r) => r?.id === id);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Cancel a pending item and decide the outcome from authoritative evidence only. @returns {Promise<"cancelled"|"delivered"|"unknown"|"live">} */
+  async function cancelWithEvidence(sid, id) {
+    const key = `${sid}\0${id}`;
+    const w = { result: null };
+    inboxWatch.set(key, w); // registered BEFORE the action: an event that lands while the request is in flight counts
+    try {
+      if (!successorOf(sid)) return "live"; // right before the cancel: a link cut meanwhile makes the original live again
+      if (isPaused()) return "unknown"; // (the unsettled outcome the retry driver picks up after the pause)
+      await oc.cancelInboxItem(sid, id);
+      if (!w.result && (await deliveredEvidence(sid, id))) w.result ??= "delivered";
+      for (let waited = 0; !w.result && waited < cancelWaitMs; waited += 100) await sleep(100);
+      if (!w.result && (await deliveredEvidence(sid, id))) w.result = "delivered";
+      return w.result ?? "unknown";
+    } finally {
+      inboxWatch.delete(key);
+    }
+  }
+
+  /** One read of "is the session running, and is the result still the wake it is running". Active first, then the timeline. */
+  async function readWake(sid, id) {
+    const active = await oc.listActive();
+    if (!Array.isArray(active) || !active.includes(sid)) return { active: false, woken: false };
+    return { active: true, woken: startedByResult(await oc.listRawTimeline(sid, { maxPages: 1 }), id) };
+  }
+
+  /**
+   * Interrupt the retired session's execution ONLY if it is still the one this result started. The evidence is read twice
+   * (the second read immediately before the interrupt, so execution turnover in between is seen); an ambiguous second read
+   * leaves the session alone, and so does a link cut meanwhile (the original is live again).
+   *
+   * ACCEPTED RESIDUAL RACE: opencode 2.0.30 has no conditional interrupt — `POST /session/{id}/interrupt` takes no execution
+   * id and no precondition. So between the second read's response and opencode handling the interrupt request (a few
+   * milliseconds, one loopback round trip) an execution that ends and a new one that starts would be interrupted. It needs a
+   * turn change inside that window on a session that is not supposed to be driven; it is accepted, and revisited if opencode
+   * ever offers a conditional interrupt.
+   * @returns {Promise<"interrupted"|"idle"|"left"|"live"|null>} null = paused: nothing was done and nothing is settled
+   */
+  async function interruptIfWoken(sid, id) {
+    const first = await readWake(sid, id);
+    if (!first.active) return "idle";
+    if (!first.woken) return "left";
+    const again = await readWake(sid, id);
+    if (!again.active) return "idle";
+    if (!again.woken) return "left";
+    if (!successorOf(sid)) return "live";
+    if (isPaused()) return null; // never interrupt during a pause: unsettled, the retry driver comes back to it
+    await oc.interrupt(sid);
+    return "interrupted";
+  }
+
+  /**
+   * Keep the retired session from acting on its copy. @returns {Promise<"cancelled"|"interrupted"|"idle"|"left"|"live"|null>}
+   * null = not settled (a failure, or a cancel nothing confirmed): the retry driver and later detections retry it. `live` = the
+   * link was cut meanwhile, so the session is live again and was left alone. Never throws.
+   */
+  async function suppressRetired(sid, id) {
+    try {
+      if (!successorOf(sid)) return "live";
+      if (isPaused()) return null;
+      const inbox = await oc.listInbox(sid);
+      if (Array.isArray(inbox) && inbox.some((i) => i?.id === id)) {
+        const outcome = await cancelWithEvidence(sid, id);
+        if (outcome === "live") return "live";
+        if (outcome === "cancelled") return "cancelled";
+        if (outcome === "unknown") return null; // may or may not be delivered: don't guess
+        // delivered while we were cancelling: it may have woken the session — the execution check decides
+      }
+      return await interruptIfWoken(sid, id);
+    } catch (e) {
+      warn(`[handoff] keeping ${sid} from acting on a relayed background result failed:`, e?.message ?? e);
+      return null;
+    }
+  }
+
+  /**
+   * Does the destination already have this relay id? TRI-STATE, asked before (re)posting: `present` (held for it, in its inbox,
+   * its message read says so, or it is in the newest timeline page), `absent` (every source answered and none has it — the
+   * strict message read said 404), or `unknown` (a source failed and nothing says present). Only `absent` authorizes a POST.
+   * @returns {Promise<"present"|"absent"|"unknown">}
+   */
+  async function relayPresence(target, id) {
+    if (state.held[target]?.some((i) => i.id === id)) return "present";
+    const known = await reconcile(target, id); // inbox + the strict message read
+    if (known === true) return "present";
+    let timeline = null;
+    try {
+      const tl = await oc.listRawTimeline?.(target, { maxPages: 1 });
+      if (Array.isArray(tl)) timeline = tl;
+    } catch {
+      /* unreadable: stays null */
+    }
+    if (timeline?.some((r) => r?.id === id)) return "present";
+    return known === false && timeline !== null ? "absent" : "unknown";
+  }
+
+  const RELAY_RETRY_BASE_MS = 30_000;
+  const RELAY_RETRY_MAX_MS = 10 * 60_000;
+  const relayBackoff = (tries) => Math.min(RELAY_RETRY_MAX_MS, RELAY_RETRY_BASE_MS * 2 ** Math.max(0, tries - 1));
+  const pruneRelayState = () =>
+    pruneRelays(state, now(), {
+      onExpire: (id, r) => {
+        try {
+          log(`[handoff] dropped unresolved relay ${id} (result ${r.original ?? "?"} from ${r.from ?? "?"}): not completed within 7 days (${r.admitted ? "the retired session was never confirmed quiet" : "never admitted at the live end"})`);
+        } catch {
+          /* a log line must never fail a prune */
+        }
+      },
+    });
+
+  /**
+   * Record that a relay is not finished (the destination couldn't be asked, or the post failed): durable, with what it takes to
+   * retry it, so the retry driver (`maintain`) completes it later — admission by presence check, never by a blind repost.
+   */
+  async function deferRelay(id, sid, rec, why, reason, { pause = false } = {}) {
+    const prev = state.relays[id];
+    const tries = pause ? (prev?.tries ?? 0) : (prev?.tries ?? 0) + 1; // a pause is not a failed attempt: no backoff
+    state.relays[id] = {
+      admitted: false,
+      suppressed: null,
+      at: prev?.at ?? now(),
+      from: sid,
+      original: rec.id,
+      rec: { id: rec.id, ...(typeof rec.text === "string" ? { text: rec.text } : {}), ...(typeof rec.description === "string" ? { description: rec.description } : {}), metadata: rec.metadata ?? {} },
+      tries,
+      nextAt: pause ? 0 : now() + relayBackoff(tries),
+    };
+    try {
+      log(`[handoff] relay of background result ${rec.id} from ${sid} deferred (attempt ${tries}): ${why}`);
+    } catch {
+      /* a log line must never fail a relay */
+    }
+    await persist().catch((e) => warn("[handoff] saving the relay state failed:", e?.message ?? e));
+    return { relayed: false, reason };
+  }
+
+  /** @param {string} sid the retired session  @param {{ id: string, text?: string, description?: string, metadata?: object }} rec its copy */
+  function relayResult(sid, rec) {
+    if (!successorOf(sid)) return Promise.resolve({ relayed: false, reason: "live" });
+    const id = relayMessageId(sid, rec.id);
+    const known = state.relays[id];
+    if (known?.admitted && known.suppressed != null) return Promise.resolve({ relayed: true, reason: "already" });
+    const inFlight = relaying.get(id);
+    if (inFlight) return inFlight;
+    const run = (async () => {
+      let entry = state.relays[id];
+      if (!entry?.admitted) {
+        if (isPaused()) return await deferRelay(id, sid, rec, "paused (the box is upgrading opencode)", "paused", { pause: true });
+        const presence = await relayPresence(followReplacement(sid), id);
+        if (presence === "unknown") return await deferRelay(id, sid, rec, "the destination couldn't be read, so it isn't known whether the copy is already there", "deferred");
+        if (presence === "absent") {
+          // Re-checked in the same synchronous step as the admission (which resolves its target on entry): a link cut while we
+          // were reading means the original is live again and must not get a second copy of its own result.
+          if (!successorOf(sid)) return { relayed: false, reason: "live" };
+          if (isPaused()) return await deferRelay(id, sid, rec, "paused (the box is upgrading opencode)", "paused", { pause: true });
+          const body = {
+            id,
+            text: typeof rec.text === "string" ? rec.text : "",
+            ...(typeof rec.description === "string" ? { description: rec.description } : {}),
+            metadata: { ...rec.metadata, relayedFrom: sid, relayedMessageId: rec.id },
+            delivery: "queue",
+            resume: true,
+          };
+          try {
+            await admit("synthetic", sid, body); // resolves to the live end; held while a handoff is in flight
+          } catch (e) {
+            warn(`[handoff] relaying a background result (${rec.id}) off ${sid} failed:`, e?.message ?? e);
+            // the POST may or may not have landed: the retry asks the destination before posting again
+            return await deferRelay(id, sid, rec, `the post failed (${e?.message ?? e})`, "error");
+          }
+        }
+        entry = state.relays[id] = { admitted: true, suppressed: null, at: entry?.at ?? now(), from: sid, original: rec.id };
+        pruneRelayState();
+        await persist().catch((e) => warn("[handoff] saving the relay state failed:", e?.message ?? e));
+      }
+      if (entry.suppressed == null && !isPaused()) {
+        const kept = await suppressRetired(sid, rec.id);
+        if (kept === "live") {
+          // the link was cut meanwhile: the original is live again — nothing to suppress; the admitted copy stays
+          entry.suppressed = "left";
+          delete entry.tries;
+          delete entry.nextAt;
+        } else if (kept) {
+          entry.suppressed = kept;
+          delete entry.tries;
+          delete entry.nextAt;
+        } else {
+          entry.tries = (entry.tries ?? 0) + 1;
+          entry.nextAt = now() + relayBackoff(entry.tries);
+        }
+        await persist().catch((e) => warn("[handoff] saving the relay state failed:", e?.message ?? e));
+        try {
+          log(`[handoff] relayed background result ${rec.id} from retired ${sid} to ${followReplacement(sid)} (retired session: ${kept === "live" ? "live again, left alone" : (kept ?? "unconfirmed, will retry")})`);
+        } catch {
+          /* a log line must never fail a relay */
+        }
+      }
+      return { relayed: true };
+    })().finally(() => relaying.delete(id));
+    relaying.set(id, run);
+    return run;
+  }
+
+  const MAX_ARRIVALS = 50;
+  /** A result landed on a session whose handoff is in flight: remember it (durably) for the commit to relay. */
+  function recordArrival(sid, rec) {
+    const list = (state.arrivals[sid] ??= []);
+    if (list.some((a) => a.id === rec.id)) return;
+    list.push({ id: rec.id, ...(typeof rec.text === "string" ? { text: rec.text } : {}), ...(typeof rec.description === "string" ? { description: rec.description } : {}), metadata: rec.metadata ?? {}, at: now() });
+    if (list.length > MAX_ARRIVALS) list.splice(0, list.length - MAX_ARRIVALS);
+    void persist().catch((e) => warn("[handoff] saving an arrival failed:", e?.message ?? e));
+  }
+
+  /**
+   * The link exists now: relay what arrived during the transition (the normal relay path). Whatever a relay could not finish is
+   * owned by its durable relay record from then on (the retry driver), so the arrivals are consumed either way; the relay
+   * records themselves are never touched here.
+   */
+  async function flushArrivals(pred) {
+    const list = state.arrivals[pred];
+    if (!list?.length) {
+      delete state.arrivals[pred];
+      return;
+    }
+    for (const a of [...list]) await relayResult(pred, a);
+    delete state.arrivals[pred];
+    await persist();
+  }
+
+  /**
+   * Relay the oldest arrival of up to `limit` items across the sessions whose link now exists — fair (round-robin from where the
+   * last pass stopped, one item per session per round), so a busy session can't starve the others and one pass never does
+   * unbounded work. What is not reached stays in `state.arrivals` for the next pass; each relayed item is removed (whatever a
+   * relay could not finish is owned by its durable relay record from then on).
+   */
+  let arrivalCursor = "";
+  async function drainArrivals({ limit = 10 } = {}) {
+    let budget = limit;
+    let worked = false;
+    while (budget > 0) {
+      const preds = Object.keys(state.arrivals)
+        .filter((p) => successorOf(p) && state.arrivals[p]?.length)
+        .sort();
+      if (preds.length === 0) break;
+      const from = preds.findIndex((p) => p > arrivalCursor);
+      const order = from < 0 ? preds : [...preds.slice(from), ...preds.slice(0, from)];
+      for (const pred of order) {
+        if (budget <= 0) break;
+        const item = state.arrivals[pred]?.[0];
+        if (!item) continue;
+        await relayResult(pred, item);
+        const list = state.arrivals[pred];
+        if (list) {
+          const at = list.findIndex((a) => a.id === item.id);
+          if (at >= 0) list.splice(at, 1);
+          if (list.length === 0) delete state.arrivals[pred];
+        }
+        arrivalCursor = pred;
+        budget--;
+        worked = true;
+      }
+    }
+    if (worked) await persist().catch((e) => warn("[handoff] saving the arrivals failed:", e?.message ?? e));
+  }
+
+  /** Feed every RAW opencode event here: a background result arriving on a retired session is relayed. Never throws. */
+  function observeRaw(raw) {
+    try {
+      noteInboxEvent(raw);
+      if (raw?.type !== "session.inbox.enqueued") return;
+      const sid = raw.data?.sessionID;
+      const item = raw.data?.item;
+      const inboxID = raw.data?.inboxID ?? item?.id;
+      if (typeof sid !== "string" || typeof inboxID !== "string" || item?.type !== "synthetic") return;
+      const p = item.payload && typeof item.payload === "object" ? item.payload : item; // V2 nests the body under `payload`
+      if (p.metadata?.source !== "subagent") return;
+      const rec = { id: inboxID, text: p.text, description: p.description, metadata: p.metadata };
+      if (state.fences[sid]) return recordArrival(sid, rec); // its handoff is in flight: the commit relays it
+      if (!successorOf(sid)) return; // a live session takes its own results
+      void detach("background relay", () => relayResult(sid, rec));
+    } catch (e) {
+      warn("[handoff] observing a raw event failed:", e?.message ?? e);
+    }
+  }
+
+  /**
+   * The backstop for a missed or failed relay: find the newest result `childSessionId` posted to `sessionId` and relay it.
+   * A session whose handoff is in flight (fenced) takes the SAME path as a live enqueue event: the result is recorded as an
+   * arrival, which the commit relays and a rollback drops. A session that was never replaced is a no-op.
+   * @returns {Promise<{ relayed: boolean, reason?: string }>}
+   */
+  async function relayBackgroundResult({ sessionId, childSessionId } = {}) {
+    if (typeof sessionId !== "string" || !sessionId || typeof childSessionId !== "string" || !childSessionId) return { relayed: false, reason: "invalid" };
+    if (!successorOf(sessionId) && !state.fences[sessionId]) return { relayed: false, reason: "live" };
+    let rows;
+    try {
+      rows = await oc.listRawTimeline(sessionId, { type: "synthetic" });
+    } catch (e) {
+      warn(`[handoff] reading ${sessionId}'s results failed:`, e?.message ?? e);
+      return { relayed: false, reason: "unreadable" };
+    }
+    const rec = [...(Array.isArray(rows) ? rows : [])].reverse().find((r) => r?.metadata?.childID === childSessionId && typeof r.id === "string");
+    if (!rec) return { relayed: false, reason: "none" };
+    // the state may have moved while we were reading: decide on it now, synchronously
+    if (successorOf(sessionId)) return relayResult(sessionId, rec);
+    if (state.fences[sessionId]) {
+      recordArrival(sessionId, rec);
+      return { relayed: false, reason: "fenced" };
+    }
+    return { relayed: false, reason: "live" };
+  }
+
+  /**
+   * Finish unresolved relay work, a bounded number per pass and with backoff (`nextAt`): admission when the destination
+   * answers (present ⇒ recorded without a post; absent ⇒ one post), suppression without ever reposting. An entry whose link was
+   * cut meanwhile (the original is live again) is closed: an admitted copy stays as a receipt, an unadmitted one is dropped.
+   */
+  async function retryUnresolvedRelays({ limit = 10 } = {}) {
+    const due = Object.entries(state.relays)
+      .filter(([, e]) => relayUnresolved(e) && (e.nextAt ?? 0) <= now())
+      .sort(([, a], [, b]) => a.at - b.at)
+      .slice(0, limit);
+    let changed = false;
+    for (const [id, e] of due) {
+      const from = e.from;
+      if (typeof from !== "string" || (!e.admitted && !e.rec)) {
+        delete state.relays[id]; // nothing to retry it with
+        changed = true;
+        continue;
+      }
+      if (!successorOf(from)) {
+        if (e.admitted) {
+          e.suppressed = "left";
+          delete e.tries;
+          delete e.nextAt;
+        } else delete state.relays[id];
+        changed = true;
+        continue;
+      }
+      await relayResult(from, e.rec ?? { id: e.original });
+    }
+    if (changed) await persist().catch((err) => warn("[handoff] saving the relay state failed:", err?.message ?? err));
+  }
+
+  // ---- repair: handoff links made FROM a `task` subagent ---------------------------------------------
+  // Before the policy existed a subagent's own handoff replaced it, while its parent kept resuming the original id.
+  // Cutting such a link makes the original its own conversation node again — but a cut is only right when the evidence
+  // says the parent really kept driving the original. A delegate job's `childSessionID` is repointed to the successor at
+  // commit, so "no job names the predecessor" proves nothing. A link `pred → succ` is cut only when ALL hold:
+  //   a. `pred` is an ORIGINAL (not a Manta-made successor, and nothing replaced into it);
+  //   b. `pred` has an opencode parent;
+  //   c. no Manta-owned job record names ANY session of `pred`'s replacement chain as its child;
+  //   d. `pred` has a `user` timeline record created AFTER the successor was created — the parent resuming it through `task`
+  //      posts user input; a background result is `synthetic` and does not count.
+  // Anything that can't be read (the session, the successor, the STRICT job store, the timeline) skips that link and leaves the
+  // marker unset. A link that meets a–c but not (yet) d is remembered in `state.repairs.pendingTaskLinks` — the initial scan sees
+  // only the past, so a parent that resumes the original LATER is caught by the periodic re-check (`maintain`), which cuts under
+  // the chain's exclusion with everything revalidated. The marker means "initial scan done".
+  // Versioned: `taskChildLinks` (the first build of this repair, which had no watch list) does not count — a store carrying only
+  // that marker is scanned once more under the current rules, which also fills the watch list.
+  const REPAIR_TASK_LINKS = "taskChildLinks@2";
+  const PENDING_TASK_LINKS_MAX = 500;
+  const PENDING_TASK_LINKS_TTL_MS = 7 * 24 * 3600_000;
+  const linkIsEmpty = (l) => !l || (!l.replacedBy && !l.replaces && !l.branchedFrom && !(l.branches?.length));
+  /** @returns {Promise<"cut"|"keep"|"pending"|"failed">} */
+  async function repairVerdict({ pred, succ }, getJobs) {
+    if (state.successors[pred] || state.links[pred]?.replaces) return "keep"; // a. Manta-made
+    let rs;
+    try {
+      rs = await oc.readSession(pred);
+    } catch {
+      return "failed";
+    }
+    if (rs?.state === "missing") return "keep";
+    if (rs?.state !== "found") return "failed";
+    const parentID = rs.session?.parentID;
+    if (typeof parentID !== "string" || !parentID) return "keep"; // b.
+    let jobs;
+    try {
+      jobs = await getJobs();
+    } catch {
+      return "failed"; // c. needs the job store: no evidence, no cut
+    }
+    const chain = new Set(chainOf(pred));
+    if ((Array.isArray(jobs) ? jobs : []).some((j) => chain.has(j?.childSessionID) && jobCompletionOwner(j) === "manta")) return "keep";
+    // d.
+    let createdAt = Object.values(state.records).find((r) => r.successorId === succ && typeof r.internal?.successorCreatedAt === "number")?.internal.successorCreatedAt;
+    if (typeof createdAt !== "number") {
+      let ss;
+      try {
+        ss = await oc.readSession(succ);
+      } catch {
+        return "failed";
+      }
+      if (ss?.state === "missing") return "keep";
+      if (ss?.state !== "found") return "failed";
+      createdAt = ss.session?.time?.created;
+    }
+    if (typeof createdAt !== "number") return "failed";
+    let users;
+    try {
+      users = await oc.listRawTimeline(pred, { type: "user", maxPages: 1 }); // the newest user records: the newest decides
+    } catch {
+      return "failed";
+    }
+    if (!Array.isArray(users)) return "failed";
+    return users.some((r) => typeof r?.time?.created === "number" && r.time.created > createdAt) ? "cut" : "pending";
+  }
+
+  const pendingLinks = () => (state.repairs.pendingTaskLinks ??= {});
+  const dropPendingIfEmpty = () => {
+    if (state.repairs.pendingTaskLinks && Object.keys(state.repairs.pendingTaskLinks).length === 0) delete state.repairs.pendingTaskLinks;
+  };
+  const rememberPending = (pred, succ) => {
+    const p = pendingLinks();
+    if (p[pred]?.succ === succ) return;
+    p[pred] = { succ, since: now() };
+    const keys = Object.keys(p);
+    if (keys.length > PENDING_TASK_LINKS_MAX) for (const k of keys.sort((a, b) => p[a].since - p[b].since).slice(0, keys.length - PENDING_TASK_LINKS_MAX)) delete p[k];
+  };
+
+  /** Is anything of the chain mid-handoff? A fence on ANY member, or a record that is requested / generating / starting. */
+  const chainBusy = (chain) =>
+    [...chain].some((m) => state.fences[m]) ||
+    Object.values(state.records).some((r) => IN_FLIGHT_STATES.includes(r.state) && (chain.has(r.fromSessionId) || chain.has(r.successorId)));
+
+  /**
+   * Cut `pred → succ` — under the chain's exclusion (the same one a commit takes), with the link revalidated after acquiring it,
+   * no handoff of the chain in flight, a–d judged again from fresh reads, and — at the mutation point — the chain's in-flight
+   * state and the ownership (a fresh strict job-store read) checked once more. Never touches records or provenance.
+   * @returns {Promise<"cut"|"gone"|"busy"|"keep"|"pending"|"failed"|"paused">}
+   */
+  function tryCutLink({ pred, succ }, getJobs) {
+    return withChainExclusive(pred, async () => {
+      if (isPaused()) return "paused";
+      const l = state.links[pred];
+      if (l?.replacedBy !== succ || state.fences[pred]) return "gone";
+      if (chainBusy(new Set(chainOf(pred)))) return "busy";
+      const verdict = await repairVerdict({ pred, succ }, getJobs);
+      if (verdict !== "cut") return verdict;
+      // The evidence reads above took time, and the state they judged can have moved. At the point of the mutation, with no
+      // await between the last check and the cut: ownership is re-read FRESH (the verdict used a cached read), and the whole
+      // chain's in-flight state is looked at again.
+      let fresh;
+      try {
+        fresh = await loadJobsStrict();
+      } catch {
+        return "failed";
+      }
+      if (isPaused()) return "paused";
+      const cur = state.links[pred];
+      if (cur?.replacedBy !== succ || state.fences[pred]) return "gone"; // a start slipped in during the reads
+      const chain = new Set(chainOf(pred));
+      if (chainBusy(chain)) return "busy";
+      if ((Array.isArray(fresh) ? fresh : []).some((j) => chain.has(j?.childSessionID) && jobCompletionOwner(j) === "manta")) return "keep";
+      delete cur.replacedBy;
+      const s = state.links[succ];
+      if (s?.replaces === pred) {
+        delete s.replaces;
+        if (linkIsEmpty(s)) delete state.links[succ];
+      }
+      if (linkIsEmpty(cur)) delete state.links[pred];
+      if (state.repairs.pendingTaskLinks) delete state.repairs.pendingTaskLinks[pred];
+      dropPendingIfEmpty();
+      return "cut";
+    });
+  }
+
+  let repairing = null;
+  function repairTaskChildLinks({ concurrency = 4 } = {}) {
+    if (state.repairs[REPAIR_TASK_LINKS]) return Promise.resolve({ skipped: true, split: 0, failed: 0 });
+    if (isPaused()) return Promise.resolve({ paused: true, split: 0, failed: 0 }); // resume runs it again
+    repairing ??= (async () => {
+      const candidates = Object.entries(state.links)
+        .filter(([pred, l]) => l?.replacedBy && !state.fences[pred])
+        .map(([pred, l]) => ({ pred, succ: l.replacedBy }));
+      let jobsRead = null;
+      const getJobs = () => (jobsRead ??= loadJobsStrict());
+      let split = 0;
+      let failed = 0;
+      let next = 0;
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, candidates.length) }, async () => {
+          for (;;) {
+            const c = candidates[next++];
+            if (!c) return;
+            let verdict = await repairVerdict(c, getJobs);
+            if (verdict === "cut") verdict = await tryCutLink(c, getJobs); // judged again under the chain's exclusion
+            if (verdict === "cut") split++;
+            else if (verdict === "failed" || verdict === "paused") failed++; // no evidence / no permission yet: the marker stays unset
+            else if (verdict === "pending" || verdict === "busy") rememberPending(c.pred, c.succ);
+          }
+        }),
+      );
+      if (failed === 0) state.repairs[REPAIR_TASK_LINKS] = new Date(now()).toISOString();
+      if (split > 0 || failed === 0 || successorsBackfilled) await persist();
+      if (split > 0) {
+        try {
+          onLinksChanged();
+        } catch (e) {
+          warn("[handoff] repair: refreshing the session graph failed:", e?.message ?? e);
+        }
+      }
+      try {
+        const pending = Object.keys(state.repairs.pendingTaskLinks ?? {}).length;
+        log(`[handoff] repair: split ${split} subagent handoff link(s)${pending ? `, ${pending} watched for a later resume` : ""}${failed ? ` (${failed} without evidence, retrying at the next start)` : ""}`);
+      } catch {
+        /* a log line must never fail the repair */
+      }
+      return { split, failed };
+    })().finally(() => {
+      repairing = null;
+    });
+    return repairing;
+  }
+
+  const pendingCheckedAt = new Map(); // pred -> when this boot last re-checked it (rotation, so a pass of N never starves the rest)
+  /** The periodic re-check of the links the initial scan could not yet judge. Bounded per pass. */
+  async function recheckPendingTaskLinks({ limit = 10, concurrency = 2 } = {}) {
+    const p = state.repairs.pendingTaskLinks;
+    if (!p || isPaused()) return { split: 0 };
+    let changed = false;
+    for (const [pred, e] of Object.entries(p)) {
+      if (now() - e.since > PENDING_TASK_LINKS_TTL_MS) {
+        delete p[pred];
+        changed = true;
+      } else if (state.links[pred]?.replacedBy !== e.succ) {
+        delete p[pred]; // the link is gone or points elsewhere: nothing to watch
+        changed = true;
+      }
+    }
+    const batch = Object.entries(p)
+      .sort(([a], [b]) => (pendingCheckedAt.get(a) ?? 0) - (pendingCheckedAt.get(b) ?? 0))
+      .slice(0, limit);
+    let jobsRead = null;
+    const getJobs = () => (jobsRead ??= loadJobsStrict());
+    let split = 0;
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, batch.length) }, async () => {
+        for (;;) {
+          const entry = batch[next++];
+          if (!entry) return;
+          const [pred, e] = entry;
+          pendingCheckedAt.set(pred, now());
+          const verdict = await tryCutLink({ pred, succ: e.succ }, getJobs);
+          if (verdict === "cut") {
+            split++;
+            changed = true;
+            pendingCheckedAt.delete(pred);
+          } else if (verdict === "gone" || verdict === "keep") {
+            delete p[pred]; // no longer a candidate (a–c fail now, or the link changed)
+            changed = true;
+          } // pending / busy / failed: stays, re-checked on a later pass
+        }
+      }),
+    );
+    dropPendingIfEmpty();
+    if (changed) await persist();
+    if (split > 0) {
+      try {
+        onLinksChanged();
+      } catch (e) {
+        warn("[handoff] repair: refreshing the session graph failed:", e?.message ?? e);
+      }
+      try {
+        log(`[handoff] repair: split ${split} subagent handoff link(s) after the parent resumed the original`);
+      } catch {
+        /* a log line must never fail the repair */
+      }
+    }
+    return { split };
+  }
+
+  /**
+   * The engine's periodic maintenance (the box runs it every minute, and boot recovery starts it): finish unresolved relay work,
+   * re-check watched subagent links, relay leftover arrivals whose link now exists, expire what is too old. Bounded per pass.
+   */
+  /** Pause / resume the engine's background work (the box's opencode upgrade). Resuming runs what was deferred. */
+  function setPaused(value) {
+    const was = paused;
+    paused = Boolean(value);
+    if (was && !paused) {
+      // held messages first: they are somebody's words waiting for opencode (a fenced target is drained by its own commit)
+      for (const target of Object.keys(state.held)) if (state.held[target]?.length > 0 && !state.fences[target]) detach(`resume: drain ${target}`, () => drainHeld(target));
+      detach("resume: repair", () => repairTaskChildLinks());
+      detach("resume: maintenance", () => maintain());
+    }
+  }
+
+  let maintaining = null;
+  function maintain({ limit = 10 } = {}) {
+    maintaining ??= (async () => {
+      try {
+        if (isPaused()) return; // deferred, not dropped: setPaused(false) runs it again
+        if (pruneRelayState() > 0) await persist();
+        await drainArrivals({ limit });
+        await retryUnresolvedRelays({ limit });
+        await recheckPendingTaskLinks({ limit });
+      } catch (e) {
+        warn("[handoff] maintenance failed:", e?.message ?? e);
+      }
+    })().finally(() => {
+      maintaining = null;
+    });
+    return maintaining;
   }
 
   // ---- boot recovery (§5.5) ---------------------------------------------------------------------
@@ -1480,8 +2633,21 @@ export function createHandoffEngine(deps = {}) {
     let changed = false;
     for (const rec of Object.values(state.records)) {
       if (rec.state === "generating") {
-        rec.state = "failed";
-        rec.reason = "interrupted by a restart";
+        const a = rec.internal.attempt;
+        if (a?.kind === "rewrite" && a.prev?.state === "ready") {
+          // An interrupted rewrite gives the card it started from back.
+          rec.state = "ready";
+          rec.text = a.prev.text;
+          rec.writer = a.prev.writer;
+          rec.rewriteEstimate = a.prev.rewriteEstimate;
+          rec.internal.textReady = a.prev.textReady;
+          rec.reason = "The rewrite was interrupted by a restart.";
+        } else {
+          rec.state = "failed";
+          rec.reason = "interrupted by a restart";
+        }
+        rec.internal.attempt = undefined;
+        rec.internal.forceWriter = undefined;
         touch(rec);
         changed = true;
       }
@@ -1498,12 +2664,18 @@ export function createHandoffEngine(deps = {}) {
       }
     }
     for (const target of Object.keys(state.held)) if (!state.fences[target]) jobs.push(drainHeld(target));
+    // Arrivals recorded during a transition: those of a handoff that never committed are dropped here; those whose link now
+    // exists are relayed by the (bounded, paced) maintenance pass below.
+    for (const pred of Object.keys(state.arrivals)) if (!successorOf(pred) && !state.fences[pred]) delete state.arrivals[pred];
+    // Unresolved relays, arrivals and watched subagent links: finished in the background, never blocking recovery.
+    detach("maintenance", () => maintain());
     await Promise.allSettled(jobs);
   }
 
   /** Drop links while neither end exists; callers pass a definitive-absence probe. */
   async function sweep(exists) {
     pruneRecords(state, now());
+    pruneRelayState();
     if (typeof exists === "function") await pruneLinks(state, exists);
     await persist();
   }
@@ -1519,11 +2691,18 @@ export function createHandoffEngine(deps = {}) {
     releaseOperation,
     // triggers
     observeEvent,
+    observeRaw,
     onTurnEnd,
+    relayBackgroundResult,
+    repairTaskChildLinks,
+    maintain,
+    setPaused,
+    isPaused,
     // routes
     create,
     start: startRecord,
     retry,
+    rewrite,
     dismiss,
     setMode,
     modeFor,
@@ -1534,10 +2713,12 @@ export function createHandoffEngine(deps = {}) {
     get,
     // ownership / listings
     hasPendingSend,
+    withChainExclusive,
     isSuccessor,
     chainOf,
     successorOf,
     policyFor,
+    summariesFor,
     // lifecycle
     recover,
     sweep,

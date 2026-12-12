@@ -5,23 +5,72 @@
 //               (R2: the body is read ONCE from a clone and the Request is
 //               rebuilt) → remember what was sent
 //   onResponse  recover (401 refresh+retry, short 429/529 backoff, long-context
-//               beta exclusion, 429 → seat switch + retry) → un-prefix (R1)
+//               beta exclusion, 401/429 → ONE resend on another seat) → un-prefix (R1)
 //
-// Everything fails OPEN: any throw leaves the request/response exactly as the
-// hook received it. Tokens are never logged (sha12 at most).
+// A box WITH Claude seats never sends a request signed by OpenCode's own stored
+// Anthropic key or by a dead live login. When no identity can be found the hook
+// still NEVER THROWS (OpenCode wraps promise hooks in `Effect.promise`, so a
+// rejection would be an unhandled defect): it strips `authorization` + `x-api-key`
+// (marking the request "unsigned"), and `onResponse` makes one more lookup — a
+// seat found → the request is resent signed; none → the response is replaced by a
+// synthetic Anthropic-shaped error (529 retryable / 401 final).
+//   Why 529 and not another 5xx: in OpenCode 2.0.30 `classifyProviderFailure`
+//   (ai/src/provider-error.ts) turns any status >= 500 into ProviderInternal and
+//   `isRetryable` (same file) is true for it; the executor reads `retry-after`
+//   into `retryAfterMs` (ai/src/route/executor.ts) and the runner's schedule
+//   (core/src/session/runner/retry.ts) honours it, 10 tries at most. A 401 is
+//   `Authentication`, which `isRetryable` refuses.
+// A box with NO seats (an API-key user, or one login) fails OPEN as before: any
+// throw leaves the request/response exactly as the hook received it.
+// Tokens are never logged (sha12 at most).
 
 import { createHash } from "node:crypto";
 import { LONG_CONTEXT_BETAS, isLongContextError } from "./config.ts";
+import type { CacheTtl } from "./cachePolicy.ts";
 import { claudeHeaders, normalizeCacheControlBody, transformBody, withBetaParam } from "./body.ts";
-import { codexHeaders } from "./codex.ts";
+import {
+  CODEX_INSTRUCTIONS_STUB,
+  DEFAULT_SYSTEM_AS_DEVELOPER_API,
+  codexHeaders,
+  decodeBody,
+  encodeBody,
+  rewriteResponsesBody,
+  systemAsDeveloperApplies,
+  systemAsDeveloperRules,
+} from "./codex.ts";
+import type { FingerprintInput } from "./fingerprint.ts";
 import { expiresSoon, type CredentialReader, type Provider, type SeatCredentials } from "./creds.ts";
-import type { RequestIds, Resolved, SeatResolver } from "./seats.ts";
+import { LATE_RESOLVE_BUDGET_MS, RESOLVE_TIMEOUT_MS, type LimitReason, type RequestIds, type Resolved, type SeatResolver } from "./seats.ts";
 import { unprefixResponse } from "./sse.ts";
 
 /** V1 `fetchWithRetry`: a retry-after beyond this is a quota reset, not a blip. */
 export const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
 const TRANSIENT_RETRIES = 2;
 const MAX_PARENT_CACHE = 500;
+const MAX_DEAD_LIVE_TOKENS = 32;
+
+/** What the user sees when a request is refused instead of sent. Fixed strings: never a token. */
+export type FailClosed = "seat-service-unavailable" | "no-usable-seat";
+export const FAIL_CLOSED_MESSAGES: Record<FailClosed, string> = {
+  "seat-service-unavailable": "Manta could not reach its seat service to pick a Claude seat for this conversation; retrying.",
+  "no-usable-seat":
+    "Manta has no usable Claude seat right now (all seats are signed out or failing). Open Settings → Accounts.",
+};
+
+/** The Anthropic-shaped error replacing the response of a request we refused to sign. */
+export function syntheticErrorResponse(kind: FailClosed): Response {
+  const retryable = kind === "seat-service-unavailable";
+  return new Response(
+    JSON.stringify({
+      type: "error",
+      error: { type: retryable ? "overloaded_error" : "authentication_error", message: FAIL_CLOSED_MESSAGES[kind] },
+    }),
+    {
+      status: retryable ? 529 : 401,
+      headers: { "content-type": "application/json", ...(retryable ? { "retry-after": "3" } : {}) },
+    },
+  );
+}
 
 export const sha12 = (token: string): string => createHash("sha256").update(token).digest("hex").slice(0, 12);
 
@@ -41,6 +90,16 @@ export function matchTarget(rawUrl: string, method: string): Provider | null {
   return null;
 }
 
+/** The OpenAI API (API-key) Responses endpoint: not a seat target, only the R2 body rewrite applies. */
+export function isOpenAIResponses(rawUrl: string, method: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === "https:" && u.hostname === "api.openai.com" && u.pathname === "/v1/responses" && method.toUpperCase() === "POST";
+  } catch {
+    return false;
+  }
+}
+
 interface Identity {
   kind: "seat" | "live";
   seatId: string | null;
@@ -50,21 +109,40 @@ interface Identity {
   creds: SeatCredentials | null;
 }
 
-/** What went out, so the response hook can replay it under another identity. */
-interface Sent {
+/** What a request was, so the response hook can replay it under another identity. */
+interface Base {
   provider: Provider;
   ids: RequestIds;
   url: string;
   method: string;
   /** Headers as OpenCode built them (before the identity was applied). */
   incoming: Headers;
-  /** The final body text (already rewritten), or null. */
-  body: string | null;
+  /** The final body (already rewritten), or null. Bytes for Codex: OpenCode sends that body zstd-compressed. */
+  body: string | Uint8Array | null;
   signal: AbortSignal;
   model: string;
   nameMap: Map<string, string>;
-  identity: Identity;
   excluded: Set<string>;
+  /** Does the box have Claude seats? (decided at request time) */
+  seatsExist: boolean;
+}
+
+/** What went out. */
+interface Sent extends Base {
+  identity: Identity;
+}
+
+/** A request sent WITHOUT credentials, awaiting its response hook. */
+interface Unsigned {
+  base: Base;
+  kind: FailClosed;
+}
+
+interface Decision {
+  identity: Identity | null;
+  /** No identity and seats exist: refuse rather than send OpenCode's own credential. */
+  closed?: FailClosed;
+  seatsExist: boolean;
 }
 
 export interface ExchangeDeps {
@@ -72,12 +150,19 @@ export interface ExchangeDeps {
   credentials: CredentialReader;
   /** The parent session id of `sessionID`, or null. Never throws. */
   parentOf(sessionID: string): Promise<string | null>;
+  /**
+   * The cache lifetime to impose on `sessionID`'s Anthropic requests (every breakpoint gets it), or null = leave the request
+   * as OpenCode built it (see cachePolicy.ts). Never throws. Absent = never imposes anything.
+   */
+  cacheTtlFor?(sessionID: string): Promise<CacheTtl | null>;
   /** Sends a REPLAYED request (the real fetch in production). */
   send(request: Request): Promise<Response>;
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   env?: Record<string, string | undefined>;
   log?: (tag: string, fields: Record<string, unknown>) => void;
+  /** Called once per request that has a session, with what OpenCode built and what is sent (lib/fingerprint.ts). Diagnostics only. */
+  fingerprint?: (request: FingerprintInput) => void;
 }
 
 /** Abort-aware sleep. */
@@ -132,6 +217,7 @@ export function createExchange(deps: ExchangeDeps) {
   // Keyed by the Request OpenCode hands the response hook (verified identical to
   // the one this plugin set on the request event).
   const sent = new WeakMap<Request, Sent>();
+  const unsigned = new WeakMap<Request, Unsigned>();
 
   // ---- identity ----------------------------------------------------------
 
@@ -152,7 +238,26 @@ export function createExchange(deps: ExchangeDeps) {
     return { kind: "seat", seatId: seat.seatId, file, creds };
   }
 
-  /** The single login. Claude reads its file; Codex keeps OpenCode's own auth. */
+  /** Remember a live token Anthropic rejected (by sha12; a token never leaves this plugin instance). */
+  const deadLive = new Set<string>();
+  function markDead(token: string): void {
+    deadLive.add(sha12(token));
+    if (deadLive.size > MAX_DEAD_LIVE_TOKENS) deadLive.delete(deadLive.values().next().value as string);
+  }
+
+  /** A live token we may still send: not actually expired, not one that already got a 401. */
+  function liveUsable(creds: SeatCredentials | null): creds is SeatCredentials {
+    if (!creds) return false; // an empty / unreadable login is absent
+    if (typeof creds.expiresAt === "number" && creds.expiresAt <= now()) return false;
+    return !deadLive.has(sha12(creds.accessToken));
+  }
+
+  /**
+   * The single login. Claude reads its file; Codex keeps OpenCode's own auth.
+   * Soon-to-expire is NOT a reason to refuse (a single-login box would then have
+   * nothing): the server is asked to refresh first, then the file is re-read and
+   * only an expired or known-dead token is refused.
+   */
   async function liveIdentity(provider: Provider, seatId: string | null): Promise<Identity | null> {
     if (provider === "codex") return { kind: "live", seatId, creds: null };
     let creds = credentials.readLive();
@@ -160,62 +265,126 @@ export function createExchange(deps: ExchangeDeps) {
       // The server never refreshes the live login (the `claude` CLI owns it); asking
       // keeps the contract uniform and the re-read picks up a CLI-side refresh.
       await resolver.refresh(provider, seatId);
-      creds = credentials.readLive() ?? creds;
+      creds = credentials.readLive();
     }
-    return creds ? { kind: "live", seatId, creds } : null;
+    return liveUsable(creds) ? { kind: "live", seatId, creds } : null;
   }
 
-  async function pickIdentity(provider: Provider, ids: RequestIds): Promise<Identity | null> {
-    const seat = await resolver.seatFor(provider, ids);
-    if (seat && !seat.live && seat.seatId) {
-      const id = await seatIdentity(provider, seat);
-      if (id) return id;
+  /** Do seats exist, going by what the server answered (older servers send no reason: scan the directory). */
+  function seatsExistFor(answer: Resolved): boolean {
+    if (answer.reason === "no-seats") return false;
+    if (answer.reason === "no-usable-seat" || answer.seatId !== null) return true;
+    return credentials.hasSeats("claude");
+  }
+
+  async function pickDecision(provider: Provider, ids: RequestIds, budgetMs?: number): Promise<Decision> {
+    if (provider === "codex") {
+      // Codex behaves exactly as before seat routing hardened Claude.
+      const look = await resolver.seatFor(provider, ids, { budgetMs: budgetMs ?? RESOLVE_TIMEOUT_MS });
+      const seat = look.ok ? look.result : null;
+      if (seat && !seat.live && seat.seatId) {
+        const id = await seatIdentity(provider, seat);
+        if (id) return { identity: id, seatsExist: false };
+      }
+      return { identity: await liveIdentity(provider, seat?.seatId ?? null), seatsExist: false };
     }
-    return liveIdentity(provider, seat?.seatId ?? null);
+
+    const look = await resolver.seatFor(provider, ids, budgetMs === undefined ? undefined : { budgetMs });
+    if (!look.ok) {
+      // Server unreachable / slow / warming, and no earlier answer for this conversation.
+      if (credentials.hasSeats(provider)) return { identity: null, closed: "seat-service-unavailable", seatsExist: true };
+      const live = await liveIdentity(provider, null);
+      return { identity: live, seatsExist: false };
+    }
+    const answer = look.result;
+    if (answer.reason === "no-usable-seat") return { identity: null, closed: "no-usable-seat", seatsExist: true };
+    const seatsExist = seatsExistFor(answer);
+    if (!answer.live && answer.seatId) {
+      const id = await seatIdentity(provider, answer);
+      if (id) return { identity: id, seatsExist };
+    }
+    const live = await liveIdentity(provider, answer.seatId);
+    if (live) return { identity: live, seatsExist };
+    // The server DID answer, so this is not "unreachable": a seat that cannot sign will not heal by retrying.
+    return seatsExist ? { identity: null, closed: "no-usable-seat", seatsExist } : { identity: null, seatsExist };
   }
 
   /** The identity for a seat answer (limit / refresh), or null when unusable. */
   async function identityFor(provider: Provider, answer: Resolved): Promise<Identity | null> {
+    if (answer.reason === "no-usable-seat") return null;
     if (!answer.live && answer.seatId) return seatIdentity(provider, answer);
     return liveIdentity(provider, answer.seatId);
   }
 
   // ---- building the outgoing request ------------------------------------
 
-  function headersFor(s: Sent, identity: Identity): Headers {
+  function headersFor(s: Base, identity: Identity): Headers {
     if (s.provider === "codex") return identity.creds ? codexHeaders(s.incoming, identity.creds) : new Headers(s.incoming);
     // claude: an identity without credentials cannot exist (pickIdentity returns null)
     return claudeHeaders(s.incoming, identity.creds!.accessToken, s.model, s.excluded, env);
   }
 
-  function build(s: Sent, identity: Identity): Request {
+  function build(s: Base, identity: Identity): Request {
     return new Request(s.url, {
       method: s.method,
       headers: headersFor(s, identity),
-      body: s.body ?? undefined,
+      body: (s.body ?? undefined) as BodyInit | undefined, // bytes for Codex: a Uint8Array is a valid body at runtime
       signal: s.signal,
     });
   }
 
   // ---- request hook ------------------------------------------------------
 
+  /**
+   * Fail closed WITHOUT throwing: send the request with its credentials removed (so
+   * a stored key can never leave) and let `onResponse` decide — resend signed if a
+   * seat turned up, else substitute a synthetic error. The body keeps the
+   * cache_control fix.
+   */
+  function refuse(event: any, req: Request, text: string | null, base: Base, kind: FailClosed, ttl: CacheTtl | null = null): void {
+    const headers = new Headers(req.headers);
+    headers.delete("authorization");
+    headers.delete("x-api-key");
+    let body = text;
+    if (base.provider === "claude" && text !== null) {
+      const n = normalizeCacheControlBody(text, ttl);
+      if (n.changed) {
+        body = n.body;
+        headers.delete("content-length"); // the body length changed
+      }
+    }
+    const next = new Request(req.url, { method: req.method, headers, body: body ?? undefined, signal: req.signal });
+    unsigned.set(next, { base, kind });
+    event.request = next;
+    log("unsigned", { provider: base.provider, sessionID: base.ids.sessionID, kind, seatsExist: base.seatsExist });
+  }
+
   async function onRequest(event: any): Promise<void> {
     try {
       const req: Request = event.request;
       const provider = matchTarget(req.url, req.method);
-      if (!provider) return;
+      if (!provider) return await systemAsDeveloperForApiKey(event, req);
 
       // R2: a Request body is a one-shot stream. Read it ONCE, from a clone.
       let text: string | null = null;
-      if (req.method !== "GET" && req.method !== "HEAD" && req.body) text = await req.clone().text();
+      // Codex: the body OpenCode built, exactly as it will go out (zstd-compressed), so a replay can never alter it.
+      let wire: Uint8Array | null = null;
+      const hasBody = req.method !== "GET" && req.method !== "HEAD" && !!req.body;
+      // Codex text is needed by the R2 rewrite (allow-list non-empty) and by the fingerprint log (R3, wired in production), so it
+      // is decoded only when one of them exists. Without text a seat still gets the original bytes and the model comes from the event.
+      const developerRules = systemAsDeveloperRules(env);
+      if (hasBody && provider === "codex") {
+        wire = new Uint8Array(await req.clone().arrayBuffer());
+        if (developerRules.length || deps.fingerprint) text = await decodeBody(wire, req.headers.get("content-encoding"));
+      } else if (hasBody) text = await req.clone().text();
 
       // Every Anthropic request gets the cache_control fix, whatever happens next:
       // a request with no session, or one we sign for no identity (API-key auth,
       // where the plugin deliberately leaves headers and the rest of the body alone),
       // is still sent with the cache normalisation applied.
-      const cacheOnly = () => {
+      const cacheOnly = (ttl: CacheTtl | null = null) => {
         if (provider !== "claude" || text === null) return;
-        const n = normalizeCacheControlBody(text);
+        const n = normalizeCacheControlBody(text, ttl);
         if (!n.changed) return;
         const headers = new Headers(req.headers);
         headers.delete("content-length"); // the body length changed
@@ -225,14 +394,29 @@ export function createExchange(deps: ExchangeDeps) {
 
       if (typeof event.sessionID !== "string" || !event.sessionID) return cacheOnly();
 
+      // The session's cache lifetime (null = leave OpenCode's own). Anthropic only; a failed lookup changes nothing.
+      let cacheTtl: CacheTtl | null = null;
+      if (provider === "claude" && deps.cacheTtlFor) {
+        try {
+          cacheTtl = await deps.cacheTtlFor(event.sessionID);
+        } catch (e) {
+          log("cache_ttl_error", { msg: String((e as any)?.message ?? e) });
+        }
+        if (cacheTtl) log("cache_ttl", { sessionID: event.sessionID, ttl: cacheTtl }); // MANTA_CLAUDE_MAX_DEBUG=1 only
+      }
+
       let model = typeof event.model?.id === "string" ? event.model.id : "";
-      let body = text;
+      let body: string | Uint8Array | null = provider === "codex" ? wire : text;
+      // The body as TEXT, as it goes out (the fingerprint reads strings; Codex `body` is bytes). null when it could not be decoded.
+      let outgoingText: string | null = text;
       let nameMap = new Map<string, string>();
       let url = req.url;
+      const incoming = new Headers(req.headers);
       if (provider === "claude" && text !== null) {
-        const tb = transformBody(text, env);
+        const tb = transformBody(text, env, cacheTtl);
         if (tb.rewritten) {
           body = tb.body;
+          outgoingText = tb.body;
           nameMap = tb.nameMap;
         }
         if (tb.model) model = tb.model;
@@ -244,6 +428,17 @@ export function createExchange(deps: ExchangeDeps) {
           /* model unknown — resolve still works without it */
         }
       }
+      let developerSystem = false;
+      if (provider === "codex" && text !== null && systemAsDeveloperApplies(model, developerRules)) {
+        const rw = rewriteResponsesBody(text, CODEX_INSTRUCTIONS_STUB);
+        const bytes = rw.changed ? await encodeBody(rw.body, req.headers.get("content-encoding")) : null;
+        if (bytes) {
+          body = bytes;
+          outgoingText = rw.body;
+          incoming.delete("content-length"); // the body length changed
+          developerSystem = true;
+        }
+      }
       if (provider === "claude") url = withBetaParam(url);
 
       const ids: RequestIds = {
@@ -251,23 +446,50 @@ export function createExchange(deps: ExchangeDeps) {
         parentSessionID: await parentOf(event.sessionID),
         model: model || null,
       };
-      const identity = await pickIdentity(provider, ids);
-      if (!identity) return cacheOnly(); // fail open: send what OpenCode built (cache fix aside)
-      if (provider === "codex" && !identity.creds) return; // live Codex login: untouched
-
-      const s: Sent = {
+      let decision: Decision;
+      try {
+        decision = await pickDecision(provider, ids);
+      } catch (e) {
+        // An unexpected failure must not hand OpenCode's own key to Anthropic on a box with seats.
+        log("pick_error", { msg: String((e as any)?.message ?? e) });
+        const seats = provider === "claude" && credentials.hasSeats(provider);
+        decision = { identity: null, seatsExist: seats, ...(seats ? { closed: "seat-service-unavailable" as const } : {}) };
+      }
+      try {
+        const via = decision.identity;
+        deps.fingerprint?.({ sessionID: event.sessionID, kind: event.kind ?? null, provider, model, seat: !via ? "none" : via.kind === "seat" ? (via.seatId ?? "seat") : "live", incoming: text, outgoing: outgoingText });
+      } catch (e) {
+        log("fingerprint_error", { msg: String((e as any)?.message ?? e) }); // diagnostics must never touch the request
+      }
+      const base: Base = {
         provider,
         ids,
         url,
         method: req.method,
-        incoming: new Headers(req.headers),
+        incoming,
         body,
         signal: req.signal,
         model,
         nameMap,
-        identity,
         excluded: new Set(),
+        seatsExist: decision.seatsExist,
       };
+      const identity = decision.identity;
+      if (!identity) {
+        // The box has seats but none can sign this request: never let OpenCode's own key go out.
+        if (decision.closed && provider === "claude") return refuse(event, req, text, base, decision.closed, cacheTtl);
+        return cacheOnly(cacheTtl); // fail open: send what OpenCode built (cache fix and lifetime aside)
+      }
+      if (provider === "codex" && !identity.creds) {
+        // live Codex login: untouched, unless the system prompt was moved (the identity stays OpenCode's own)
+        if (developerSystem) {
+          event.request = build({ ...base, identity } as Sent, identity);
+          log("system_as_developer", { provider, sessionID: event.sessionID, model, via: "live" });
+        }
+        return;
+      }
+
+      const s: Sent = { ...base, identity };
       const next = build(s, identity);
       sent.set(next, s);
       event.request = next;
@@ -280,9 +502,67 @@ export function createExchange(deps: ExchangeDeps) {
         tokenSha12: identity.creds ? sha12(identity.creds.accessToken) : null,
         model,
         rewritten: provider === "claude" && body !== text,
+        systemAsDeveloper: developerSystem,
       });
     } catch (e) {
       log("http_request_error", { msg: String((e as any)?.message ?? e) });
+      stripStoredCredentials(event);
+    }
+  }
+
+  /**
+   * R2 for the OpenAI API (an API key, api.openai.com): no seat, no identity — the system prompt moves
+   * into a leading developer message and `instructions` is dropped (the field is optional there). With
+   * an empty allow-list (the default for this path) the request is not even read.
+   */
+  async function systemAsDeveloperForApiKey(event: any, req: Request): Promise<void> {
+    const rules = systemAsDeveloperRules(env, DEFAULT_SYSTEM_AS_DEVELOPER_API);
+    if (!rules.length || !isOpenAIResponses(req.url, req.method) || !req.body) return;
+    if (typeof event.sessionID !== "string" || !event.sessionID) return;
+    const text = await decodeBody(new Uint8Array(await req.clone().arrayBuffer()), req.headers.get("content-encoding"));
+    if (text === null) return;
+    let model = typeof event.model?.id === "string" ? event.model.id : "";
+    try {
+      const m = JSON.parse(text)?.model;
+      if (typeof m === "string" && m) model = m;
+    } catch {
+      return; // not JSON: nothing to move
+    }
+    if (!systemAsDeveloperApplies(model, rules)) return;
+    const rw = rewriteResponsesBody(text, null);
+    if (!rw.changed) return;
+    const encoding = req.headers.get("content-encoding");
+    const bytes = await encodeBody(rw.body, encoding);
+    if (!bytes) return;
+    const headers = new Headers(req.headers);
+    headers.delete("content-length"); // the body length changed
+    event.request = new Request(req.url, { method: req.method, headers, body: bytes as BodyInit, signal: req.signal });
+    log("system_as_developer", { provider: "openai-api", sessionID: event.sessionID, model });
+  }
+
+  /**
+   * Last resort after an unexpected throw in `onRequest`: on a box with Claude seats,
+   * OpenCode's own `authorization` / `x-api-key` must not go out. Best effort, never
+   * throws, and the body is left alone. Not registered as unsigned (there may be too
+   * little state to resend), so Anthropic's own 401 is what passes through.
+   */
+  function stripStoredCredentials(event: any): void {
+    try {
+      const req: Request | undefined = event?.request;
+      if (!req || sent.has(req) || unsigned.has(req)) return; // already ours
+      if (matchTarget(req.url, req.method) !== "claude" || !credentials.hasSeats("claude")) return;
+      try {
+        req.headers.delete("authorization");
+        req.headers.delete("x-api-key");
+      } catch {
+        const headers = new Headers(req.headers);
+        headers.delete("authorization");
+        headers.delete("x-api-key");
+        event.request = new Request(req, { headers });
+      }
+      log("unsigned_after_error", { sessionID: typeof event.sessionID === "string" ? event.sessionID : null });
+    } catch {
+      /* nothing more can be done without throwing */
     }
   }
 
@@ -304,16 +584,19 @@ export function createExchange(deps: ExchangeDeps) {
     if (cur.kind === "live" && s.provider === "claude") {
       if (cur.seatId) await resolver.refresh(s.provider, cur.seatId);
       const creds = credentials.readLive();
-      return creds && creds.accessToken !== before ? { kind: "live", seatId: cur.seatId, creds } : null;
+      return liveUsable(creds) && creds.accessToken !== before ? { kind: "live", seatId: cur.seatId, creds } : null;
     }
     return null;
   }
 
-  /** A 429: report it, and return the identity of a DIFFERENT seat when it moved. */
-  async function switchSeat(s: Sent): Promise<Identity | null> {
+  /**
+   * A 429 ("limit") or a seat that rejected its credentials ("auth"): report it, and
+   * return the identity of a DIFFERENT seat when the conversation moved.
+   */
+  async function switchSeat(s: Sent, reason: LimitReason): Promise<Identity | null> {
     let answer: Resolved | null = null;
     try {
-      answer = await resolver.limit(s.provider, s.ids);
+      answer = await resolver.limit(s.provider, s.ids, reason);
     } catch {
       answer = null;
     }
@@ -326,6 +609,23 @@ export function createExchange(deps: ExchangeDeps) {
     return identity;
   }
 
+  /**
+   * A 401 that a refresh did not cure: the identity of a DIFFERENT seat to resend on,
+   * or null. A seat is reported to the server (`/limit {reason:"auth"}`); a dead live
+   * login with seats on the box is re-placed on a seat instead.
+   */
+  async function anotherSeatAfterAuth(s: Sent): Promise<Identity | null> {
+    if (s.provider !== "claude") return null;
+    if (s.identity.kind === "seat") return switchSeat(s, "auth");
+    if (s.identity.kind === "live" && s.seatsExist) {
+      resolver.forget(s.provider, s.ids);
+      const look = await resolver.seatFor(s.provider, s.ids, { budgetMs: LATE_RESOLVE_BUDGET_MS });
+      if (!look.ok || look.result.reason || look.result.live || !look.result.seatId) return null;
+      return seatIdentity(s.provider, look.result);
+    }
+    return null;
+  }
+
   async function replay(s: Sent, identity: Identity): Promise<Response> {
     return deps.send(build(s, identity));
   }
@@ -333,7 +633,8 @@ export function createExchange(deps: ExchangeDeps) {
   /** The recovery ladder. Returns the response to hand on (maybe the original). */
   async function recover(s: Sent, first: Response): Promise<Response> {
     let res = first;
-    const used = { auth: 0, transient: 0, beta: 0, seat: 0 };
+    // `resend`: at most ONE resend on another seat per original request, whichever path asks for it.
+    const used = { auth: 0, transient: 0, beta: 0, resend: 0 };
     const maxDelay = maxRetryDelayMs(env);
 
     /** Swap in a retried response; the first one is discarded only once the retry exists. */
@@ -348,16 +649,33 @@ export function createExchange(deps: ExchangeDeps) {
 
     try {
     for (let step = 0; step < 8; step++) {
-      // 1. rejected token → refresh server-side, re-read, retry once
-      if (res.status === 401 && used.auth < 1) {
-        used.auth++;
-        const identity = await reauth(s);
-        if (!identity) break;
-        const next = await replay(s, identity);
-        s.identity = identity;
-        await adopt(next);
-        log("auth_retry", { provider: s.provider, status: next.status });
-        continue;
+      // 1. rejected token → refresh server-side, re-read, retry once; if that does not
+      //    cure it, move to another seat (once)
+      if (res.status === 401) {
+        if (s.provider === "claude" && s.identity.kind === "live" && s.identity.creds) markDead(s.identity.creds.accessToken);
+        if (used.auth < 1) {
+          used.auth++;
+          const identity = await reauth(s);
+          if (identity) {
+            const next = await replay(s, identity);
+            s.identity = identity;
+            await adopt(next);
+            log("auth_retry", { provider: s.provider, status: next.status });
+            continue;
+          }
+        }
+        if (used.resend < 1 && s.provider === "claude") {
+          used.resend++;
+          const identity = await anotherSeatAfterAuth(s);
+          if (identity) {
+            const next = await replay(s, identity);
+            s.identity = identity;
+            await adopt(next);
+            log("seat_switched", { provider: s.provider, seatId: identity.seatId, status: next.status, why: "auth" });
+            continue;
+          }
+        }
+        break;
       }
 
       // 2. a blip: honour a SHORT retry-after ourselves (V1 fetchWithRetry)
@@ -388,14 +706,14 @@ export function createExchange(deps: ExchangeDeps) {
       }
 
       // 4. the seat hit its usage limit → report, retry ONCE if the seat moved
-      if (res.status === 429 && used.seat < 1) {
-        used.seat++;
-        const identity = await switchSeat(s);
+      if (res.status === 429 && used.resend < 1) {
+        used.resend++;
+        const identity = await switchSeat(s, "limit");
         if (identity) {
           const next = await replay(s, identity);
           s.identity = identity;
           await adopt(next);
-          log("seat_switched", { provider: s.provider, seatId: identity.seatId, status: next.status });
+          log("seat_switched", { provider: s.provider, seatId: identity.seatId, status: next.status, why: "limit" });
           continue;
         }
       }
@@ -422,8 +740,37 @@ export function createExchange(deps: ExchangeDeps) {
     return res;
   }
 
+  /** An unsigned request's response: resend signed if a seat turns up, else answer with a synthetic error. */
+  async function onUnsignedResponse(event: any, u: Unsigned): Promise<void> {
+    try {
+      await event.response?.body?.cancel();
+    } catch {
+      /* the credential-less response is discarded either way */
+    }
+    let kind = u.kind;
+    try {
+      const again = await pickDecision(u.base.provider, u.base.ids, LATE_RESOLVE_BUDGET_MS);
+      if (again.identity && !u.base.signal.aborted) {
+        const s: Sent = { ...u.base, seatsExist: again.seatsExist, identity: again.identity };
+        log("unsigned_resent", { provider: s.provider, sessionID: s.ids.sessionID, via: again.identity.kind, seatId: again.identity.seatId });
+        event.response = finalize(s, await recover(s, await replay(s, again.identity)));
+        return;
+      }
+      if (again.closed) kind = again.closed;
+    } catch (e) {
+      log("http_response_error", { msg: String((e as any)?.message ?? e) });
+    }
+    event.response = syntheticErrorResponse(kind);
+    log("unsigned_refused", { sessionID: u.base.ids.sessionID, kind });
+  }
+
   async function onResponse(event: any): Promise<void> {
     try {
+      const u = unsigned.get(event.request);
+      if (u) {
+        unsigned.delete(event.request);
+        return await onUnsignedResponse(event, u);
+      }
       const s = sent.get(event.request);
       if (!s) return;
       sent.delete(event.request);

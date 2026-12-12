@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { restartOpencode } from "./opencodeAdmin.mjs";
@@ -12,15 +12,20 @@ import {
   createSseFramer,
   createSession,
   sendPrompt,
+  setPromptOrigins,
+  setRequestObserver,
+  setTopicSendHook,
   getAndClearSessionRefusal,
   getSessionAgent,
   getSessionDirectory,
   readSession,
   listMessages,
+  listMessagesSince,
   RUN_LOOKBACK,
   listMessagesForRebuild,
   REBUILD_WINDOW,
   getMessage,
+  readMessageStrict,
   slimTranscript,
   stripDuplicateToolOutput,
   runCommand,
@@ -32,6 +37,7 @@ import {
   listSessionStatuses,
   listActiveSessionIds,
   readShellOutput,
+  listRunningShells,
   knownSessionDirectories,
   cachedSessionDirectory,
   listSessions,
@@ -51,6 +57,7 @@ import {
   _resetSessionDirectoryCache,
   _setOcTransport,
   _setEventStreamTransport,
+  createStallMonitor,
   _getOcAgent,
   listReferences,
   findFiles,
@@ -61,6 +68,7 @@ import {
   moveSession,
   listAgents,
   _pooledOcRequest,
+  _reuseResetStats,
   discardBody,
   getProviders,
   invalidateProvidersCache,
@@ -71,7 +79,8 @@ import {
   getDefaultModel,
   generateSessionTitle,
   generateText,
-  pickCheapModel,
+  generateTextStrict,
+  lastUsedModel,
   runThrowawayAgent,
   estimateMessageListTokens,
   listModels,
@@ -89,8 +98,15 @@ import {
   readLiveCodexEntry,
   codexEntryFromCredential,
 } from "./opencode.mjs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequestsEngine } from "./requests/engine.mjs";
+import { createRequestStore } from "./requests/store.mjs";
+import { createScopeResolver } from "./requests/scope.mjs";
+import { createPromptOrigins } from "./promptOrigins.mjs";
+import { buildHandlers } from "./rpc.mjs";
+import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
+import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 
 // ---------------------------------------------------------------------------
 // A tiny V2 router: `routes` maps "METHOD /path" (exact pathname) to a handler
@@ -98,31 +114,7 @@ import { join } from "node:path";
 // an unexpected request fails the test loudly. Every request is recorded.
 // ---------------------------------------------------------------------------
 
-const json = (body, status = 200, headers = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
-
-async function withV2(routes, fn) {
-  const calls = [];
-  _setOcTransport(async (url, init = {}) => {
-    const u = new URL(String(url));
-    const method = init.method ?? "GET";
-    const body = init.body ? JSON.parse(init.body) : undefined;
-    const call = { method, path: u.pathname, query: Object.fromEntries(u.searchParams), body, headers: init.headers ?? {}, signal: init.signal };
-    calls.push(call);
-    const h = routes[`${method} ${u.pathname}`];
-    if (h === undefined) return new Response(`unexpected ${method} ${u.pathname}`, { status: 599 });
-    const out = typeof h === "function" ? await h(call) : h;
-    if (out instanceof Response) return out;
-    return out === undefined || out === null ? new Response(null, { status: 204 }) : json(out);
-  });
-  try {
-    await fn(calls);
-  } finally {
-    _setOcTransport(null);
-    _resetSessionDirectoryCache();
-  }
-  return calls;
-}
+const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
 const withMockFetch = (handler, fn) => {
   _setOcTransport(handler);
   return fn().finally(() => _setOcTransport(null));
@@ -335,12 +327,12 @@ test("createSession leaves an already-absolute directory untouched", async () =>
 });
 
 test("createSession forwards the metadata marker and rejects a non-object one", async () => {
-  const calls = await withV2({ "POST /api/session": { data: SESSION({ metadata: { role: "cto" } }) } }, async () => {
-    const s = await createSession({ directory: "/w", metadata: { role: "cto" } });
-    assert.deepEqual(s.metadata, { role: "cto" });
+  const calls = await withV2({ "POST /api/session": { data: SESSION({ metadata: { role: "probe" } }) } }, async () => {
+    const s = await createSession({ directory: "/w", metadata: { role: "probe" } });
+    assert.deepEqual(s.metadata, { role: "probe" });
     await assert.rejects(createSession({ directory: "/w", metadata: [1] }), /plain object/);
   });
-  assert.deepEqual(calls[0].body.metadata, { role: "cto" });
+  assert.deepEqual(calls[0].body.metadata, { role: "probe" });
 });
 
 test("createSession translates the Manta permission ruleset to V2 rules (catch-all deny FIRST, bash→shell)", async () => {
@@ -520,6 +512,82 @@ test("subscribeEvents calls onDisconnect when an established stream drops", asyn
   assert.deepEqual(events.slice(0, 3), ["connect", "event", "disconnect"]);
 });
 
+test("createStallMonitor: unarmed until a heartbeat is seen; threshold = max(90 s, 3 x longest heartbeat gap)", () => {
+  let t = 1_000;
+  const m = createStallMonitor({ now: () => t });
+  t += 10 * 60_000;
+  assert.equal(m.stalled(), false, "no heartbeat seen: an opencode that is silent while idle never stalls");
+  m.onText(": heartbeat\n\n");
+  assert.equal(m.armed(), true);
+  assert.equal(m.thresholdMs(), 90_000);
+  t += 15_000;
+  m.onText(": heartbeat\n\n");
+  t += 89_000;
+  assert.equal(m.stalled(), false);
+  t += 2_000;
+  assert.equal(m.stalled(), true, "91 s of silence after a heartbeat");
+  m.onText('data: {"type":"x"}\n\n');
+  assert.equal(m.stalled(), false, "any byte resets the clock");
+  // A slower heartbeat raises the limit: 40 s gaps -> 120 s.
+  const slow = createStallMonitor({ now: () => t });
+  slow.onText(": heartbeat\n\n");
+  t += 40_000;
+  slow.onText(": heartbeat\n\n");
+  assert.equal(slow.thresholdMs(), 120_000);
+  t += 119_000;
+  assert.equal(slow.stalled(), false);
+  t += 2_000;
+  assert.equal(slow.stalled(), true);
+});
+
+test("subscribeEvents aborts a stream that goes silent after a heartbeat and reconnects (resync path)", async () => {
+  const enc = new TextEncoder();
+  const log = [];
+  let n = 0;
+  _setEventStreamTransport(async (_url, init) => {
+    n++;
+    if (n === 1) {
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(enc.encode(": heartbeat\n\n"));
+            init.signal.addEventListener("abort", () => { try { c.error(new Error("aborted")); } catch { /* closed */ } });
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Promise(() => {});
+  });
+  const stop = subscribeEvents(() => {}, {
+    reconnectMs: 5,
+    stall: { minMs: 40, checkMs: 10 },
+    onConnect: ({ reconnect }) => log.push(`connect:${reconnect}`),
+    onDisconnect: () => log.push("disconnect"),
+  });
+  try {
+    await new Promise((r) => setTimeout(r, 400));
+  } finally {
+    stop();
+    _setEventStreamTransport(null);
+  }
+  assert.deepEqual(log, ["connect:false", "disconnect"]);
+  assert.ok(n >= 2, "a second connection was attempted");
+});
+
+test("subscribeEvents leaves a quiet stream alone when no heartbeat was ever seen", async () => {
+  const log = [];
+  _setEventStreamTransport(async () => new Response(new ReadableStream({ start() {} }), { status: 200 }));
+  const stop = subscribeEvents(() => {}, { reconnectMs: 5, stall: { minMs: 20, checkMs: 5 }, onDisconnect: () => log.push("disconnect") });
+  try {
+    await new Promise((r) => setTimeout(r, 150));
+  } finally {
+    stop();
+    _setEventStreamTransport(null);
+  }
+  assert.deepEqual(log, []);
+});
+
 // ---------------------------------------------------------------------------
 // prompts
 // ---------------------------------------------------------------------------
@@ -570,6 +638,29 @@ test("sendPrompt registers its id as ours BEFORE the POST; a definitive 4xx drop
   assert.equal(c.isOurPromptId("ses_a", "msg_ok"), true, "stays until its enqueue is observed");
   assert.equal(c.isOurPromptId("ses_a", "msg_bad"), false, "a definitive refusal never reached the inbox");
   assert.equal(c.isOurPromptId("ses_a", "msg_5xx"), true, "a 5xx might have been accepted");
+});
+
+test("sendPrompt: a retry after a connection reset that DID reach opencode re-posts the same id, so opencode keeps ONE message", async () => {
+  // opencode answers a repeated prompt id with the original message (docs/opencode-v2/spikes/round1-b.md B2).
+  const stored = new Map();
+  let posts = 0;
+  await withV2(
+    {
+      "GET /api/session/ses_a": { data: SESSION() },
+      "POST /api/session/ses_a/prompt": (call) => {
+        posts += 1;
+        if (!stored.has(call.body.id)) stored.set(call.body.id, call.body.text);
+        if (posts === 1) throw new Error("read ECONNRESET"); // accepted, but the answer never came back
+        return { data: {} };
+      },
+    },
+    async () => {
+      await assert.rejects(sendPrompt({ sessionId: "ses_a", text: "hello", messageID: "msg_client" }), /ECONNRESET/);
+      await sendPrompt({ sessionId: "ses_a", text: "hello", messageID: "msg_client" });
+    },
+  );
+  assert.equal(posts, 2);
+  assert.deepEqual([...stored], [["msg_client", "hello"]]);
 });
 
 test("sendPrompt: attachments → files, mentions → agents, messageID → id, delivery passed through", async () => {
@@ -745,6 +836,377 @@ test("runCommand on a skill sends `/<skill> <args>` as a prompt with the skill a
   });
 });
 
+// ---- prompt origins (shared-knowledge §9.2): recorded at the one chokepoint ----
+
+function originRecorder() {
+  const rows = [];
+  return { rows, record: (r) => { rows.push(r); return true; } };
+}
+
+test("ordinary chat RPC through the real V2 sender and canonical timeline tracks its first ask and retains an answer without any job", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "requests-v2-")), timeline = [];
+  const origins = createPromptOrigins({ path: join(dir, "origins.sqlite") });
+  const store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now: () => 1000 });
+  const ask = "Tell me the category with the most rows", finding = "Alpha has two rows, more than Beta.";
+  const engine = createRequestsEngine({ store, origins, oc: { listMessagesSince, getMessage }, resolveScope: async () => ({ tracked: true, projectSlug: "pilot-0123456789" }), classifySession: async () => "led", resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), now: () => 1000,
+    generate: async ({ instruction }) => {
+      const p = JSON.parse(instruction.split("PACKET=")[1]);
+      return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, requestId: null, title: "Category finding", reason: "Synthetic expected attribution", resolvesIntakeId: null }] } : { v: 1, answers: [{ request: p.requests[0].request, requestRevision: 1, findings: [{ partId: p.source.parts[0].partId, start: 0, end: finding.length, quote: finding }], receiptIds: [], coverage: "answer" }], unassignedReceiptIds: [] });
+    },
+  });
+  setPromptOrigins(origins); setRequestObserver(engine);
+  const handlers = buildHandlers(stubRpcDeps({ oc: { sendPrompt }, requests: engine }));
+  try {
+    await withV2({
+      "GET /api/session/ses_a": { data: SESSION() },
+      "GET /api/session/ses_a/message/msg_real": new Response("missing", { status: 404 }),
+      "GET /api/session/ses_a/message/msg_fault": new Response("missing", { status: 404 }),
+      "GET /api/session/ses_a/message": () => ({ data: [...timeline].reverse(), cursor: { next: null } }),
+      "POST /api/session/ses_a/prompt": ({ body }) => { assert.ok(["msg_real", "msg_fault"].includes(body.id)); timeline.push({ id: body.id, type: "user", text: body.text, time: { created: body.id === "msg_real" ? 1100 : 1500 } }); return { data: {} }; },
+    }, async (calls) => {
+      await handlers["opencode:prompt"]({ sessionId: "ses_a", text: ask, messageID: "msg_real", delivery: "steer" });
+      await engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: "ses_a", inboxID: "msg_real" } });
+      timeline.push({ id: "msg_report", type: "assistant", agent: "build", time: { created: 1200, completed: 1300 }, content: [{ type: "text", id: "part_report", text: finding }] });
+      timeline.push({ id: "idle_real", type: "idle", outcome: "succeeded", time: { created: 1400 } });
+      await engine.observeRaw({ type: "session.execution.succeeded", data: { sessionID: "ses_a" } });
+      const view = await handlers["requests:conversation"]({ sessionId: "ses_a" });
+      assert.equal(view.tracking.state, "current");
+      assert.equal(view.requests.length, 1);
+      assert.equal(view.requests[0].source.span.quote, ask);
+      assert.equal(view.requests[0].currentAnswer.finding, finding);
+      assert.equal(view.requests[0].attempts.count, 0);
+      assert.equal(calls.filter((c) => c.method === "POST").length, 1, "bookkeeping launches no child or extra prompt");
+      const reserve = store.reserveHuman, tracking = store.setTracking;
+      try {
+        store.reserveHuman = () => { throw new Error("SQLITE_FULL /private/path"); };
+        store.setTracking = () => { throw new Error("SQLITE_FULL /private/path"); };
+        await handlers["opencode:prompt"]({ sessionId: "ses_a", text: "A second ordinary ask", messageID: "msg_fault" });
+        assert.equal(calls.filter((c) => c.method === "POST").length, 2, "metadata disk failure must not block chat acceptance");
+        const stale = await handlers["requests:conversation"]({ sessionId: "ses_a" });
+        assert.equal(stale.tracking.state, "error", "a failed tracking write must not leave the old current label");
+        assert.equal(stale.tracking.message, "Couldn't refresh — showing the last report");
+        assert.equal(stale.requests[0].currentAnswer.finding, finding);
+      } finally { store.reserveHuman = reserve; store.setTracking = tracking; }
+    });
+  } finally { await engine.idle(); engine.stop(); setRequestObserver(null); setPromptOrigins(null); store.close(); origins.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- automatic request tracking through the real ingress: rpc `opencode:prompt` → the real V2 sender → the
+// real prompt-origin store → the real timeline reader → the real `requests:*` handlers. Only opencode's HTTP wire is scripted. ----
+
+const SLUGS = { "/work/proj": "proj-0123456789", "/agents/dev/home": "box-0123456789" };
+function trackingIngress(sessions) {
+  const dir = mkdtempSync(join(tmpdir(), "requests-ingress-"));
+  const w = { dir, clock: 1000, calls: 0, identifyFails: false, timeline: {}, kinds: {}, directories: {} };
+  for (const [sid, [kind, directory]] of Object.entries(sessions)) { w.kinds[sid] = kind; w.directories[sid] = directory; w.timeline[sid] = []; }
+  w.origins = createPromptOrigins({ path: join(dir, "origins.sqlite") });
+  w.routes = {};
+  for (const sid of Object.keys(sessions)) {
+    w.routes[`GET /api/session/${sid}`] = { data: SESSION({ id: sid }) };
+    w.routes[`GET /api/session/${sid}/message`] = () => ({ data: [...w.timeline[sid]].reverse(), cursor: { next: null } });
+    w.routes[`POST /api/session/${sid}/prompt`] = ({ body }) => { w.timeline[sid].push({ id: body.id, type: "user", text: body.text, time: { created: w.clock + 100 } }); return { data: {} }; };
+  }
+  w.expect = (sid, id) => { w.routes[`GET /api/session/${sid}/message/${id}`] = new Response("missing", { status: 404 }); };
+  w.open = () => {
+    w.store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now: () => w.clock });
+    w.engine = createRequestsEngine({ store: w.store, origins: w.origins, oc: { listMessagesSince, getMessage }, now: () => w.clock,
+      resolveScope: createScopeResolver({ conversationKind: async (sid) => w.kinds[sid] ?? "machine", readSession: async (sid) => ({ state: "found", session: { directory: w.directories[sid] } }),
+        identify: async (d) => { if (w.identifyFails) throw new Error("registry unavailable /private/path"); return SLUGS[d] ? { slug: SLUGS[d] } : null; }, warn: () => {} }),
+      classifySession: async (sid) => (w.kinds[sid] === "human" ? "led" : "not-led"), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
+      generate: async ({ instruction }) => { w.calls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null }] } : { v: 1, answers: [], unassignedReceiptIds: [] }); } });
+    setRequestObserver(w.engine);
+    w.handlers = buildHandlers(stubRpcDeps({ oc: { sendPrompt }, requests: w.engine }));
+  };
+  w.restart = async () => { await w.engine.idle(); w.engine.stop(); w.store.close(); w.open(); };
+  w.read = (sid) => w.handlers["requests:conversation"]({ sessionId: sid });
+  w.close = async () => { await w.engine.idle(); w.engine.stop(); setRequestObserver(null); setPromptOrigins(null); w.store.close(); w.origins.close(); rmSync(dir, { recursive: true, force: true }); };
+  setPromptOrigins(w.origins); w.open();
+  return w;
+}
+
+test("real ingress: a person's ask is tracked in an agent's own conversation and a lead chat, each in its own scope; machine events and delegated work are not requests", async () => {
+  const w = trackingIngress({ ses_lead: ["human", "/work/proj"], ses_dev: ["human", "/agents/dev/home"], ses_job: ["machine", "/work/proj"] });
+  try {
+    const asks = { ses_lead: "Add dark mode to the settings page", ses_dev: "Dev, please review the pricing copy", ses_job: "Typed into a live background task" };
+    for (const sid of Object.keys(asks)) w.expect(sid, `msg_${sid}`);
+    w.expect("ses_dev", "msg_machine");
+    await withV2(w.routes, async (calls) => {
+      // The desktop's send (the one `opencode:prompt` stamps `user`) into a lead chat, an agent's own conversation and a live job's session.
+      for (const sid of ["ses_lead", "ses_dev", "ses_job"]) await w.handlers["opencode:prompt"]({ sessionId: sid, text: asks[sid], messageID: `msg_${sid}`, delivery: "steer" });
+      // Machine-generated: a delegated task's result landing in the agent's conversation.
+      await sendPrompt({ sessionId: "ses_dev", text: "Task finished: the review is done", messageID: "msg_machine", delivery: "steer" });
+      for (const sid of Object.keys(asks)) await w.engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: sid, inboxID: `msg_${sid}` } });
+      await w.engine.reconnect(); await w.engine.idle();
+      assert.equal(calls.filter((c) => c.method === "POST").length, 4, "every message was sent; tracking never held or changed a send");
+    });
+    const slug = async (sid) => (await w.read(sid)).requests.map((r) => [r.request.projectSlug, r.source.span.quote]);
+    assert.deepEqual(await slug("ses_lead"), [[SLUGS["/work/proj"], asks.ses_lead]]);
+    assert.deepEqual(await slug("ses_dev"), [[SLUGS["/agents/dev/home"], asks.ses_dev]], "the specialist's conversation is personal scope, and only the person's ask is a request");
+    assert.equal(w.store.enrollment("ses_job"), null, "a live background task's session is never tracked");
+    assert.deepEqual(w.store.pendingScopes(), [], "nothing is left waiting: a machine session is settled as not tracked");
+    assert.equal(w.calls, 2, "one attribution per human ask; none for machine messages");
+    assert.equal((await w.handlers["requests:list"]({ projectSlug: null })).requests.length, 2);
+    assert.equal((await w.handlers["requests:list"]({ projectSlug: SLUGS["/work/proj"] })).requests.length, 1);
+  } finally { await w.close(); }
+});
+
+test("real ingress: an ask sent while the project can't be resolved is recovered once it can, exactly once, across restart, without another ask or old history", async () => {
+  const w = trackingIngress({ ses_a: ["human", "/work/proj"] });
+  try {
+    // A human message from before tracking existed: its origin is on record, but it is history and must stay history.
+    w.timeline.ses_a.push({ id: "msg_old", type: "user", text: "An ask from long before", time: { created: 500 } });
+    w.origins.record({ messageID: "msg_old", sessionID: "ses_a", origin: "user" });
+    w.expect("ses_a", "msg_first"); w.identifyFails = true;
+    await withV2(w.routes, async (calls) => {
+      await w.handlers["opencode:prompt"]({ sessionId: "ses_a", text: "Make the pricing page", messageID: "msg_first", delivery: "steer" });
+      await w.engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: "ses_a", inboxID: "msg_first" } }); await w.engine.idle();
+      assert.equal(calls.filter((c) => c.method === "POST").length, 1, "the ask was sent; chat was never blocked");
+      assert.equal(w.store.enrollment("ses_a"), null, "no guessed project");
+      assert.equal((await w.read("ses_a")).tracking.state, "error");
+      assert.equal(w.store.pendingScopes().length, 1);
+      // Still failing, including across a restart: still pending, nothing invented.
+      w.clock = 5000; await w.engine.reconnect(); await w.restart(); await w.engine.reconnect(); await w.engine.idle();
+      assert.equal(w.store.enrollment("ses_a"), null); assert.equal(w.store.pendingScopes().length, 1);
+      assert.equal((await w.read("ses_a")).tracking.state, "error", "the failure is shown again after a restart");
+      assert.equal(w.calls, 0);
+      // The project resolves. The sweep alone recovers the ask: nobody sends anything else.
+      w.identifyFails = false; await w.engine.reconnect(); await w.engine.idle();
+      const view = await w.read("ses_a");
+      assert.equal(w.store.enrollment("ses_a").project_slug, SLUGS["/work/proj"]);
+      assert.equal(w.store.enrollment("ses_a").since_at, 1000, "the boundary is the ask itself, not the moment the lookup recovered");
+      assert.deepEqual(view.requests.map((r) => r.source.span.quote), ["Make the pricing page"], "the earlier history was not imported");
+      assert.equal(view.tracking.state, "current");
+      assert.equal(w.store.pendingScopes().length, 0);
+      assert.equal(calls.filter((c) => c.method === "POST").length, 1, "recovery sent nothing");
+      // Exactly once: more sweeps and another restart add no request, scope or attribution.
+      const before = w.calls;
+      await w.engine.reconnect(); await w.restart(); await w.engine.reconnect(); await w.engine.reconnect(); await w.engine.idle();
+      assert.deepEqual((await w.read("ses_a")).requests.map((r) => r.source.span.quote), ["Make the pricing page"]);
+      assert.equal(w.store.sessions({ enabledOnly: false }).length, 1);
+      assert.equal(w.calls, before);
+    });
+  } finally { await w.close(); }
+});
+
+test("real ingress: a later ask after the lookup recovers keeps the first ask's boundary, so neither is lost", async () => {
+  const w = trackingIngress({ ses_a: ["human", "/work/proj"] });
+  try {
+    w.expect("ses_a", "msg_first"); w.expect("ses_a", "msg_second"); w.identifyFails = true;
+    await withV2(w.routes, async () => {
+      await w.handlers["opencode:prompt"]({ sessionId: "ses_a", text: "Make the pricing page", messageID: "msg_first", delivery: "steer" });
+      w.clock = 2000; w.identifyFails = false;
+      await w.handlers["opencode:prompt"]({ sessionId: "ses_a", text: "Also the contact page", messageID: "msg_second", delivery: "steer" });
+      await w.engine.idle();
+      for (const id of ["msg_first", "msg_second"]) await w.engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: "ses_a", inboxID: id } });
+      await w.engine.idle();
+      assert.deepEqual((await w.read("ses_a")).requests.map((r) => r.source.span.quote).sort(), ["Also the contact page", "Make the pricing page"]);
+      assert.equal(w.store.enrollment("ses_a").since_at, 1000);
+    });
+  } finally { await w.close(); }
+});
+
+test("the live V2 prompt chokepoint reserves request proof before POST and distinguishes accepted, refused and unknown", async () => {
+  const facts = [];
+  setPromptOrigins(originRecorder());
+  setRequestObserver({ beforePrompt: (f) => facts.push(["before", f]), afterPrompt: (f) => facts.push(["after", f]) });
+  try {
+    for (const [status, outcome] of [[200, "accepted"], [400, "refused"], [503, "unknown"]]) {
+      facts.length = 0;
+      await withV2({
+        "GET /api/session/ses_a": { data: SESSION() },
+        "GET /api/session/ses_a/message/msg_request": new Response("missing", { status: 404 }),
+        "POST /api/session/ses_a/prompt": () => {
+          assert.equal(facts[0]?.[0], "before");
+          assert.equal(facts[0][1].messageId, "msg_request");
+          assert.equal(facts[0][1].mayRecord, true);
+          return new Response("{}", { status });
+        },
+      }, async () => {
+        const send = sendPrompt({ sessionId: "ses_a", text: "ordinary ask", messageID: "msg_request", origin: "user", delivery: "steer" });
+        if (status === 200) await send; else await assert.rejects(send);
+      });
+      assert.equal(facts.at(-1)[1].outcome, outcome);
+      assert.equal(facts.at(-1)[1].text, "ordinary ask");
+    }
+  } finally { setRequestObserver(null); setPromptOrigins(null); }
+});
+
+test("topics: the topic hook records a person's message BEFORE the post, and a failing record for a named topic means nothing is posted", async () => {
+  const order = [];
+  setTopicSendHook(async (f) => { order.push(["record", f]); });
+  try {
+    await withV2({
+      "GET /api/session/ses_a": { data: SESSION() },
+      "POST /api/session/ses_a/prompt": () => { order.push(["post"]); return new Response("{}", { status: 200 }); },
+    }, async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "into a topic", messageID: "msg_t1", origin: "user", delivery: "steer", topicId: "top_1" });
+      await sendPrompt({ sessionId: "ses_a", text: "plain", messageID: "msg_t2", origin: "user", delivery: "steer" });
+      await sendPrompt({ sessionId: "ses_a", text: "background", messageID: "msg_t3", origin: "unknown", delivery: "steer", topicId: "top_1" });
+    });
+    assert.deepEqual(order.map((o) => o[0]), ["record", "post", "record", "post", "post"], "recorded first; a background message is not recorded");
+    assert.deepEqual(order[0][1], { sessionId: "ses_a", messageId: "msg_t1", topicId: "top_1", origin: "user" });
+    assert.equal(order[2][1].topicId, null);
+
+    order.length = 0;
+    setTopicSendHook(async () => { throw new Error("That topic isn't in this chat any more"); });
+    const calls = await withV2({
+      "GET /api/session/ses_a": { data: SESSION() },
+      "POST /api/session/ses_a/prompt": () => { order.push(["post"]); return new Response("{}", { status: 200 }); },
+    }, async () => {
+      await assert.rejects(sendPrompt({ sessionId: "ses_a", text: "x", messageID: "msg_t4", origin: "user", delivery: "steer", topicId: "top_bad" }), /isn't in this chat/);
+      // without a topic the same failure is only bookkeeping: the message still goes
+      await sendPrompt({ sessionId: "ses_a", text: "y", messageID: "msg_t5", origin: "user", delivery: "steer" });
+    });
+    assert.deepEqual(order, [["post"]], "only the message with no topic was posted");
+    assert.equal(only(calls, "POST", "/api/session/ses_a/prompt").length, 1);
+  } finally { setTopicSendHook(null); }
+});
+
+test("sendPrompt records the origin only AFTER opencode accepted the message; the default is unknown", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    let rowsDuringPost = null;
+    const calls = await withV2(
+      {
+        "GET /api/session/ses_a": { data: SESSION() },
+        "GET /api/session/ses_a/message/msg_mine": new Response("nope", { status: 404 }),
+        "POST /api/session/ses_a/prompt": () => {
+          rowsDuringPost ??= store.rows.length;
+          return { data: {} };
+        },
+      },
+      async () => {
+        await sendPrompt({ sessionId: "ses_a", text: "hi", origin: "user", messageID: "msg_mine" });
+        await sendPrompt({ sessionId: "ses_a", text: "bg" });
+      },
+    );
+    assert.equal(rowsDuringPost, 0, "nothing is written before the request is answered");
+    const bodies = only(calls, "POST", "/api/session/ses_a/prompt").map((c) => c.body);
+    assert.deepEqual(store.rows[0], { messageID: "msg_mine", sessionID: "ses_a", origin: "user" });
+    assert.equal(store.rows[1].messageID, bodies[1].id, "a minted id is what gets recorded");
+    assert.equal(store.rows[1].origin, "unknown");
+    assert.equal(only(calls, "GET", "/api/session/ses_a/message/msg_mine").length, 1, "a caller-chosen id is checked before the send");
+    assert.equal(calls.filter((c) => c.method === "GET" && c.path.includes("/message/")).length, 1, "a minted id is not looked up");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("the id check runs only for a user origin, and alongside the session-controls sync rather than after it", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    const events = [];
+    const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+    await withV2(
+      {
+        "GET /api/session/ses_a": async () => { events.push("session:start"); await sleepMs(40); events.push("session:end"); return { data: SESSION() }; },
+        "GET /api/session/ses_a/message/msg_mine": () => { events.push("check"); return new Response("nope", { status: 404 }); },
+        "POST /api/session/ses_a/prompt": () => { events.push("post"); return { data: {} }; },
+      },
+      async () => {
+        await sendPrompt({ sessionId: "ses_a", text: "hi", origin: "user", messageID: "msg_mine" });
+      },
+    );
+    assert.ok(events.indexOf("check") < events.indexOf("session:end"), `the check started before the sync finished: ${events}`);
+    assert.ok(events.indexOf("check") < events.indexOf("post"));
+    assert.equal(store.rows.length, 1);
+
+    // a non-user origin with a caller-chosen id: no lookup at all
+    const calls = await withV2(
+      { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
+      async () => {
+        await sendPrompt({ sessionId: "ses_a", text: "bg", origin: "schedule", messageID: "msg_sched" });
+      },
+    );
+    assert.equal(calls.filter((c) => c.path.includes("/message/")).length, 0);
+    assert.equal(store.rows.at(-1).messageID, "msg_sched");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("a message id that already exists in the session never gets an origin (re-posting an assistant id cannot make it user-authored)", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    for (const lookup of [{ data: { id: "msg_asst", type: "assistant" } }, new Response("busy", { status: 500 })]) {
+      const calls = await withV2(
+        {
+          "GET /api/session/ses_a": { data: SESSION() },
+          "GET /api/session/ses_a/message/msg_asst": lookup,
+          "POST /api/session/ses_a/prompt": { data: {} },
+        },
+        async () => {
+          await sendPrompt({ sessionId: "ses_a", text: "forged", origin: "user", messageID: "msg_asst" });
+        },
+      );
+      assert.equal(only(calls, "POST", "/api/session/ses_a/prompt").length, 1, "the message itself is still sent");
+    }
+    assert.deepEqual(store.rows, [], "existing id (or one that could not be checked) → no origin recorded");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("a refused prompt (4xx) leaves no origin row", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    await withV2(
+      {
+        "GET /api/session/ses_a": { data: SESSION() },
+        "GET /api/session/ses_a/message/msg_x": new Response("nope", { status: 404 }),
+        "POST /api/session/ses_a/prompt": new Response("bad", { status: 400 }),
+      },
+      async () => {
+        await assert.rejects(sendPrompt({ sessionId: "ses_a", text: "hi", origin: "user", messageID: "msg_x" }));
+        await assert.rejects(sendPrompt({ sessionId: "ses_a", text: "hi", origin: "user" }));
+      },
+    );
+    assert.deepEqual(store.rows, []);
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("a slash command that runs as a skill prompt is not user-authored", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    await withV2(
+      {
+        "GET /api/skill": { data: [{ id: "impeccable", name: "impeccable", path: "/s", content: "c" }] },
+        "GET /api/session/ses_a": { data: SESSION() },
+        "POST /api/session/ses_a/prompt": null,
+      },
+      async () => {
+        await runCommand({ sessionId: "ses_a", command: "impeccable", arguments: "init", origin: "user" });
+      },
+    );
+    assert.equal(store.rows.length, 1);
+    assert.equal(store.rows[0].origin, "unknown");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("a failing origin store never stops a prompt from being sent", async () => {
+  setPromptOrigins({ record: () => { throw new Error("disk full"); } });
+  try {
+    const calls = await withV2(
+      { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
+      async () => {
+        await sendPrompt({ sessionId: "ses_a", text: "hi", origin: "user" });
+      },
+    );
+    assert.equal(only(calls, "POST", "/api/session/ses_a/prompt").length, 1);
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
 test("listCommands appends skills, and a skill hides a same-named command wrapper", async () => {
   await withV2(
     {
@@ -806,6 +1268,28 @@ test("readShellOutput reads from a cursor; null once the shell is gone", async (
   assert.equal(calls[0].query.cursor, "0");
 });
 
+test("listRunningShells lists a folder's running commands with the session that started each; a failure or a non-list answer throws", async () => {
+  const entry = (over) => ({ status: "running", cwd: "/w", shell: "/usr/bin/bash", file: "/o/x.out", metadata: {}, time: { started: 1 }, ...over });
+  const calls = await withV2(
+    {
+      "GET /api/shell": ({ query }) =>
+        query["location[directory]"] === "/w"
+          ? { location: { directory: "/w" }, data: [entry({ id: "sh_1", command: "sleep 360", metadata: { sessionID: "ses_a" }, time: { started: 1234 } }), entry({ id: "sh_2", command: "orphan" })] }
+          : query["location[directory]"] === "/broken" ? new Response("no", { status: 500 }) : { location: { directory: "/odd" }, data: "not a list" },
+    },
+    async () => {
+      assert.deepEqual(await listRunningShells({ directory: "/w" }), [
+        { id: "sh_1", status: "running", command: "sleep 360", sessionID: "ses_a", startedAt: 1234 },
+        { id: "sh_2", status: "running", command: "orphan", sessionID: null, startedAt: 1 },
+      ]);
+      await assert.rejects(listRunningShells({ directory: "/broken" }), /listRunningShells 500/);
+      await assert.rejects(listRunningShells({ directory: "/odd" }), Error);
+      await assert.rejects(listRunningShells({ directory: "" }), /directory required/);
+    },
+  );
+  assert.equal(calls[0].query["location[directory]"], "/w");
+});
+
 // ---------------------------------------------------------------------------
 // transcript
 // ---------------------------------------------------------------------------
@@ -853,6 +1337,89 @@ test("listMessages {limit}: stops reading pages once enough conversation records
     },
   );
   assert.equal(calls.filter((c) => c.query.cursor).length, 1);
+});
+
+const UT = (id, text, created) => ({ id, type: "user", text, time: { created } });
+const AT = (id, text, created) => ({ id, type: "assistant", agent: "build", model: { id: "m", providerID: "p" }, time: { created, completed: created }, content: [{ type: "text", text }] });
+// A 6-record session, newest first in two pages: u1 a1 u2 a2 | u3 a3 (created 1..6).
+const SINCE_PAGES = {
+  first: [AT("a3", "3", 6), UT("u3", "3", 5), { id: "i1", type: "idle", outcome: "succeeded", time: { created: 5 } }],
+  second: [AT("a2", "2", 4), UT("u2", "2", 3), AT("a1", "1", 2), UT("u1", "1", 1)],
+};
+const sincePages = ({ query }) => (query.cursor ? { data: SINCE_PAGES.second, cursor: { next: null } } : { data: SINCE_PAGES.first, cursor: { next: "C1" } });
+
+test("listMessagesSince stops at the bookmark: only messages after it, oldest first", async () => {
+  let pages = 0;
+  await withV2({ "GET /api/session/ses_a/message": (r) => (pages++, sincePages(r)) }, async () => {
+    const out = await listMessagesSince("ses_a", { after: { at: 3, id: "u2" } });
+    assert.deepEqual(out.messages.map((m) => m.info.id), ["a2", "u3", "a3"]);
+    assert.deepEqual([out.hasMore, out.olderNotRead], [false, false]);
+    assert.equal(pages, 2);
+  });
+});
+
+test("request catch-up can opt into canonical user/assistant/idle boundaries without trusting mapped parent IDs", async () => {
+  await withV2({ "GET /api/session/ses_a/message": sincePages }, async () => {
+    const out = await listMessagesSince("ses_a", { after: { at: 3, id: "u2" }, includeRecords: true });
+    assert.deepEqual(out.records, [
+      { id: "a2", type: "assistant", createdAt: 4, toolCallIds: [] },
+      { id: "i1", type: "idle", createdAt: 5, toolCallIds: [] },
+      { id: "u3", type: "user", createdAt: 5, toolCallIds: [] },
+      { id: "a3", type: "assistant", createdAt: 6, toolCallIds: [] },
+    ]);
+    assert.equal(Object.hasOwn(await listMessagesSince("ses_a", { after: { at: 6, id: "a3" } }), "records"), false, "ordinary readers retain their original contract");
+  });
+});
+
+test("listMessagesSince: the bookmark inside the first page reads one page and never the older ones", async () => {
+  let pages = 0;
+  await withV2({ "GET /api/session/ses_a/message": (r) => (pages++, sincePages(r)) }, async () => {
+    const out = await listMessagesSince("ses_a", { after: { at: 5, id: "u3" } });
+    assert.deepEqual(out.messages.map((m) => m.info.id), ["a3"]);
+    assert.equal(pages, 1);
+  });
+});
+
+test("listMessagesSince keeps the OLDEST max messages after the bookmark (the newer ones are left for a later window)", async () => {
+  await withV2({ "GET /api/session/ses_a/message": sincePages }, async () => {
+    const out = await listMessagesSince("ses_a", { after: { at: 1, id: "u1" }, max: 3 });
+    assert.deepEqual(out.messages.map((m) => m.info.id), ["a1", "u2", "a2"]);
+    assert.deepEqual([out.hasMore, out.olderNotRead], [true, false]);
+    const none = await listMessagesSince("ses_a", { after: null, max: 2 });
+    assert.deepEqual(none.messages.map((m) => m.info.id), ["u1", "a1"]);
+    assert.equal(none.hasMore, true);
+  });
+});
+
+test("listMessagesSince: an id tie at the bookmark's time is ordered by id; a bookmark at the newest message returns nothing", async () => {
+  await withV2({ "GET /api/session/ses_a/message": sincePages }, async () => {
+    assert.deepEqual((await listMessagesSince("ses_a", { after: { at: 6, id: "a3" } })).messages, []);
+    assert.deepEqual((await listMessagesSince("ses_a", { after: { at: 5, id: "u2" } })).messages.map((m) => m.info.id), ["u3", "a3"], "same time, later id counts as after");
+  });
+});
+
+test("listMessagesSince reports olderNotRead only when the record ceiling is hit before the bookmark", async () => {
+  let n = 0;
+  await withV2(
+    {
+      "GET /api/session/ses_a/message": () => {
+        const base = 1_000_000 - n * 200;
+        n++;
+        return { data: Array.from({ length: 200 }, (_, i) => AT(`a${base - i}`, "x", base - i)), cursor: { next: `C${n}` } };
+      },
+    },
+    async () => {
+      const out = await listMessagesSince("ses_a", { after: { at: 1, id: "u0" }, max: 100 });
+      assert.equal(n, 50, "never more than the 10,000-record ceiling (50 pages)");
+      assert.deepEqual([out.olderNotRead, out.hasMore, out.messages.length], [true, true, 100]);
+    },
+  );
+});
+
+test("listMessagesSince non-2xx throws", async () => {
+  await withV2({ "GET /api/session/ses_a/message": () => new Response("x", { status: 500 }) }, async () => {
+    await assert.rejects(listMessagesSince("ses_a", { after: { at: 1, id: "u" } }), /listMessagesSince 500/);
+  });
 });
 
 test("listMessages non-2xx throws", async () => {
@@ -1076,6 +1643,26 @@ test("getMessage maps ONE record (the splice / receipt path); null on a miss or 
   _setOcTransport(async () => { throw new Error("down"); });
   assert.equal(await getMessage("ses_a", "msg_1"), null);
   _setOcTransport(null);
+});
+
+test("readMessageStrict tells a 404 from every failure: found / missing / unknown (getMessage answers null for all of them)", async () => {
+  await withV2(
+    {
+      "GET /api/session/ses_a/message/msg_1": { data: U("msg_1", "hi") },
+      "GET /api/session/ses_a/message/msg_nope": () => new Response("nf", { status: 404 }),
+      "GET /api/session/ses_a/message/msg_500": () => new Response("boom", { status: 500 }),
+    },
+    async () => {
+      assert.deepEqual(await readMessageStrict("ses_a", "msg_1"), { state: "found" });
+      assert.deepEqual(await readMessageStrict("ses_a", "msg_nope"), { state: "missing" });
+      assert.deepEqual(await readMessageStrict("ses_a", "msg_500"), { state: "unknown" });
+      assert.equal(await getMessage("ses_a", "msg_500"), null, "the lenient read can't tell");
+    },
+  );
+  _setOcTransport(async () => { throw new Error("down"); });
+  assert.deepEqual(await readMessageStrict("ses_a", "msg_1"), { state: "unknown" });
+  _setOcTransport(null);
+  assert.deepEqual(await readMessageStrict("", "msg_1"), { state: "unknown" });
 });
 
 // ---------------------------------------------------------------------------
@@ -1518,62 +2105,145 @@ test("listModels returns [] when nothing is connected and on a transport throw",
   _setOcTransport(null);
 });
 
-test("pickCheapModel prefers a small-model name on a real (non-free-tier) provider, cheapest first", async () => {
-  const models = [
-    { providerID: "opencode", id: "free", cost: { input: 0 } },
-    { providerID: "anthropic", id: "claude-opus-5-5", cost: { input: 5 } },
-    { providerID: "anthropic", id: "claude-haiku-5-5", cost: { input: 1 } },
-    { providerID: "openai", id: "gpt-mini", cost: { input: 0.5 } },
-    { providerID: "anthropic", id: "old-haiku", status: "deprecated", cost: { input: 0.1 } },
-  ];
-  assert.equal((await pickCheapModel(async () => models)).id, "gpt-mini");
-  assert.equal(await pickCheapModel(async () => []), null);
-  assert.equal(await pickCheapModel(async () => { throw new Error("x"); }), null);
-  assert.equal((await pickCheapModel(async () => [{ providerID: "a", id: "big", cost: { input: 3 } }, { providerID: "a", id: "bigger", cost: { input: 4 } }])).id, "big");
-});
-
 // ---------------------------------------------------------------------------
 // one-shot text (auto-rename / constraint extraction)
 // ---------------------------------------------------------------------------
 
-test("generateSessionTitle uses POST /api/experimental/generate on a cheap connected model — no session is created", async () => {
+test("generateSessionTitle uses POST /api/experimental/generate on the GIVEN model — no session is created", async () => {
   const calls = await withV2(
     { ...PROVIDER_ROUTES(), "POST /api/experimental/generate": { data: { text: "Fix login bug" } } },
     async () => {
-      assert.equal(await generateSessionTitle({ directory: "/w", instruction: "title this" }), "Fix login bug");
+      assert.equal(await generateSessionTitle({ directory: "/w", instruction: "title this", model: { providerID: "google", modelID: "gemini-flash" } }), "Fix login bug");
     },
   );
   const gen = only(calls, "POST", "/api/experimental/generate")[0];
   assert.equal(gen.body.prompt, "title this");
-  assert.deepEqual(gen.body.model, { providerID: "anthropic", id: "claude-haiku-4-5" });
+  assert.deepEqual(gen.body.model, { providerID: "google", id: "gemini-flash" });
   assert.equal(calls.some((c) => c.path === "/api/session"), false);
   assert.equal("format" in gen.body, false, "never a structured-output field");
 });
 
-test("generateText returns '' on any failure; an explicit model is used as given; runThrowawayAgent delegates", async () => {
+// Root cause of "project summaries never get written": POST /api/experimental/generate calls the model client directly, so the
+// manta-claude-max plugin's http.request hook (seat routing + Claude Code identity) never sees it and OpenCode signs with its OWN
+// stored Anthropic credential — which on a seat box is revoked ("OAuth access token has been revoked"). A session-scoped generate
+// goes through the same hooks as a chat turn, so an Anthropic one-shot runs on a hidden, tool-less, empty session.
+test("generateTextStrict on an Anthropic model runs through a hidden tool-less session (so the Claude plugin signs it), never the session-less endpoint", async () => {
+  const calls = await withV2(
+    {
+      "POST /api/session": () => ({ data: SESSION({ id: "ses_one" }) }),
+      "POST /api/session/ses_one/generate": () => ({ data: { text: "pong" } }),
+      "DELETE /api/session/ses_one": null,
+    },
+    async () => {
+      assert.equal(await generateTextStrict({ instruction: "say pong", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } }), "pong");
+    },
+  );
+  assert.equal(only(calls, "POST", "/api/experimental/generate").length, 0, "the session-less endpoint bypasses the plugin's hooks");
+  const create = only(calls, "POST", "/api/session")[0].body;
+  assert.deepEqual(create.model, { providerID: "anthropic", id: "claude-haiku-4-5" });
+  assert.equal(create.metadata?.manta?.internal, true, "marked internal so no job / window adopts it");
+  assert.deepEqual(create.permissions, [{ action: "*", resource: "*", effect: "deny" }], "tool-less");
+  assert.equal(only(calls, "POST", "/api/session/ses_one/generate")[0].body.prompt, "say pong");
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /api/session", "POST /api/session/ses_one/generate", "DELETE /api/session/ses_one"], "the hidden session is deleted");
+});
+
+test("generateTextStrict on an OpenAI model goes through the hidden session too — the Claude plugin hooks openai as well, so no session-less call", async () => {
+  const calls = await withV2(
+    {
+      "POST /api/session": () => ({ data: SESSION({ id: "ses_oa" }) }),
+      "POST /api/session/ses_oa/generate": () => ({ data: { text: "pong" } }),
+      "DELETE /api/session/ses_oa": null,
+    },
+    async () => {
+      assert.equal(await generateTextStrict({ instruction: "say pong", model: { providerID: "openai", modelID: "gpt-5-mini" } }), "pong");
+    },
+  );
+  assert.equal(only(calls, "POST", "/api/experimental/generate").length, 0);
+  assert.deepEqual(only(calls, "POST", "/api/session")[0].body.model, { providerID: "openai", id: "gpt-5-mini" });
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /api/session", "POST /api/session/ses_oa/generate", "DELETE /api/session/ses_oa"]);
+});
+
+test("generateTextStrict via a session: a refusal throws with its status and the hidden session is still deleted; generateText turns it into ''", async () => {
+  const refuse = () => json({ _tag: "ServiceUnavailableError", message: "OAuth access token has been revoked.", service: "anthropic" }, 503);
+  const routes = { "POST /api/session": () => ({ data: SESSION({ id: "ses_two" }) }), "POST /api/session/ses_two/generate": refuse, "DELETE /api/session/ses_two": null };
+  const model = { providerID: "anthropic", modelID: "claude-haiku-4-5" };
+  const calls = await withV2(routes, async () => {
+    await assert.rejects(
+      () => generateTextStrict({ instruction: "x", model }),
+      (e) => e.status === 503 && /OAuth access token has been revoked/.test(e.message),
+    );
+    assert.equal(await generateText({ instruction: "x", model }), "");
+  });
+  assert.equal(only(calls, "DELETE", "/api/session/ses_two").length, 2, "cleaned up after each failure");
+});
+
+test("generateTextStrict via a session: a session that cannot be created is a refusal, and nothing is generated", async () => {
+  const calls = await withV2({ "POST /api/session": () => new Response("no", { status: 400 }) }, async () => {
+    await assert.rejects(() => generateTextStrict({ instruction: "x", model: { providerID: "anthropic", modelID: "m" } }), (e) => e.status === 400);
+  });
+  assert.equal(calls.length, 1);
+});
+
+test("generateText without a model makes NO request and returns '' — opencode never chooses", async () => {
+  const calls = await withV2({ ...PROVIDER_ROUTES(), "POST /api/experimental/generate": { data: { text: "x" } } }, async () => {
+    assert.equal(await generateText({ instruction: "x" }), "");
+    assert.equal(await generateText({ instruction: "x", model: null }), "");
+    assert.equal(await generateSessionTitle({ directory: "/w", instruction: "x" }), "");
+  });
+  assert.equal(only(calls, "POST", "/api/experimental/generate").length, 0);
+});
+
+test("generateText returns '' on any failure; an explicit model is used as given; runThrowawayAgent delegates its model", async () => {
   await withV2({ "POST /api/experimental/generate": () => new Response("x", { status: 503 }) }, async () => {
     assert.equal(await generateText({ instruction: "x", model: { providerID: "p", id: "m" } }), "");
   });
   const calls = await withV2({ "POST /api/experimental/generate": { data: { text: "ok" } } }, async () => {
     assert.equal(await generateText({ instruction: "x", model: { providerID: "p", modelID: "m" } }), "ok");
-    assert.equal(await runThrowawayAgent({ directory: "/w", instruction: "y", agent: "title" }) !== undefined, true);
+    assert.equal(await runThrowawayAgent({ directory: "/w", instruction: "y", agent: "title", model: { providerID: "p", modelID: "m" } }), "ok");
   });
   assert.deepEqual(calls[0].body.model, { providerID: "p", id: "m" });
+  assert.deepEqual(calls[1].body.model, { providerID: "p", id: "m" });
+});
+
+test("generateTextStrict throws with the HTTP status instead of returning '', and refuses a call with no model", async () => {
+  await withV2({ "POST /api/experimental/generate": () => new Response("slow down", { status: 429 }) }, async () => {
+    await assert.rejects(() => generateTextStrict({ instruction: "x", model: { providerID: "p", modelID: "m" } }), (e) => e.status === 429);
+  });
+  await assert.rejects(() => generateTextStrict({ instruction: "x" }), (e) => e.status === 400);
+  await withV2({ "POST /api/experimental/generate": { data: { text: "fine" } } }, async () => {
+    assert.equal(await generateTextStrict({ instruction: "x", model: { providerID: "p", modelID: "m" } }), "fine");
+  });
+});
+
+test("lastUsedModel: the newest assistant message that names a model, else null", async () => {
+  const A2 = (id, model) => ({ ...A(id, [{ type: "text", text: "x" }]), model });
+  await withV2(
+    { "GET /api/session/ses_a/message": () => ({ data: [IDLE("msg_9"), A2("msg_8", { id: "new", providerID: "p" }), U("msg_6", "hi2"), A2("msg_3", { id: "old", providerID: "p" }), U("msg_1", "hi")], cursor: { next: null } }) },
+    async () => {
+      assert.deepEqual(await lastUsedModel("ses_a"), { providerID: "p", modelID: "new" });
+    },
+  );
+  await withV2({ "GET /api/session/ses_u/message": () => ({ data: [U("msg_1", "hi")], cursor: { next: null } }) }, async () => {
+    assert.equal(await lastUsedModel("ses_u"), null);
+  });
+  _setOcTransport(async () => { throw new Error("down"); });
+  assert.equal(await lastUsedModel("ses_a"), null);
+  _setOcTransport(null);
 });
 
 // ---------------------------------------------------------------------------
-// the throwaway SESSION primitive (still a real session: CTO ephemerals, health probes)
+// the throwaway SESSION primitive (still a real session: background runs, health probes)
 // ---------------------------------------------------------------------------
 
 test("headless primitive records provenance before prompt and returns safe structured errors", async () => {
   const { runSynchronousSession } = await import("./opencode.mjs");
-  const { resolvePipelineSession } = await import("./internalSessions.mjs");
+  const { isInternalSession } = await import("./internalSessions.mjs");
   let deleted = false;
   await withMockFetch(async (url, opts) => {
     const u = String(url);
     if (opts?.method === "DELETE") { deleted = true; return new Response(null, { status: 204 }); }
     if (u.endsWith("/prompt")) {
-      assert.equal((await resolvePipelineSession("internal-error", async () => [])).owner, "cto");
+      assert.equal(await isInternalSession("internal-error"), true);
       return new Response("SECRET provider response", { status: 503 });
     }
     if (opts?.method === "POST" && u.endsWith("/api/session")) return json({ data: { id: "internal-error" } });
@@ -1585,7 +2255,26 @@ test("headless primitive records provenance before prompt and returns safe struc
     assert.ok(!JSON.stringify(result).includes("SECRET"));
   });
   assert.equal(deleted, true);
-  assert.equal((await resolvePipelineSession("internal-error", async () => [])).owner, "cto");
+  assert.equal(await isInternalSession("internal-error"), true);
+});
+
+test("headless primitive: denyTools creates the session with every tool denied; without it the create body carries no ruleset", async () => {
+  const { runSynchronousSession } = await import("./opencode.mjs");
+  const created = [];
+  for (const denyTools of [true, false]) {
+    await withMockFetch(async (url, opts) => {
+      const u = String(url);
+      if (opts?.method === "DELETE") return new Response(null, { status: 204 });
+      if (u.endsWith("/prompt")) return new Response("no", { status: 503 });
+      if (opts?.method === "POST" && u.endsWith("/api/session")) created.push(JSON.parse(String(opts.body)));
+      return json({ data: { id: `deny-${denyTools}` } });
+    }, async () => {
+      await runSynchronousSession({ directory: "/work", instruction: "x", agent: "general", denyTools, pollIntervalMs: 0, maxAttempts: 1 });
+    });
+  }
+  assert.equal(created.length, 2);
+  assert.deepEqual(created[0].permissions, [{ action: "*", resource: "*", effect: "deny" }]);
+  assert.equal("permissions" in created[1], false);
 });
 
 for (const final of ["complete", "error"]) {
@@ -1680,19 +2369,91 @@ test("startProviderOauth resolves the method index to its id, returns url/mode; 
   assert.deepEqual(only(calls, "POST", "/api/integration/openai/connect/oauth/att_1/complete")[0].body, { code: "ABCD" });
 });
 
-test("completeProviderOauth omits code for an auto-mode flow; a 401 is `unauthorized`", async () => {
+test("completeProviderOauth for an auto-mode flow POLLS the attempt status (never calls complete) until it is complete", async () => {
+  const STATUS = "/api/integration/openai/connect/oauth/att_2";
+  const seq = ["pending", "pending", "complete"];
   const calls = await withV2(
     {
       "GET /api/integration/openai": { data: { id: "openai", methods: [{ id: "dev", type: "oauth" }] } },
-      "POST /api/integration/openai/connect/oauth": { data: { attemptID: "att_2", url: "u", instructions: "", mode: "auto" } },
-      "POST /api/integration/openai/connect/oauth/att_2/complete": null,
+      "POST /api/integration/openai/connect/oauth": { data: { attemptID: "att_2", url: "u", instructions: "", mode: "auto", time: { created: 0, expires: Date.now() + 60_000 } } },
+      [`GET ${STATUS}`]: () => ({ data: { status: seq.shift(), time: { created: 0, expires: 0 } } }),
     },
     async () => {
       assert.equal((await startProviderOauth("openai", 0)).method, "auto");
-      assert.deepEqual(await completeProviderOauth("openai", 0, ""), { ok: true });
+      assert.deepEqual(await completeProviderOauth("openai", 0, "", { pollMs: 1 }), { ok: true });
+      assert.equal((await completeProviderOauth("openai", 0, "", { pollMs: 1 })).ok, false, "the attempt is consumed");
     },
   );
-  assert.deepEqual(only(calls, "POST", "/api/integration/openai/connect/oauth/att_2/complete")[0].body, {});
+  assert.equal(only(calls, "GET", STATUS).length, 3);
+  assert.equal(only(calls, "POST", `${STATUS}/complete`).length, 0);
+});
+
+test("an auto-mode wait reports opencode's failed / expired outcomes and keeps polling through a transient error", async () => {
+  const STATUS = "/api/integration/openai/connect/oauth/att_4";
+  const routes = (statusFn) => ({
+    "GET /api/integration/openai": { data: { id: "openai", methods: [{ id: "dev", type: "oauth" }] } },
+    "POST /api/integration/openai/connect/oauth": { data: { attemptID: "att_4", url: "u", mode: "auto", time: { created: 0, expires: Date.now() + 60_000 } } },
+    [`GET ${STATUS}`]: statusFn,
+  });
+  let n = 0;
+  await withV2(
+    routes(() => (n++ === 0 ? new Response("boom", { status: 500 }) : { data: { status: "complete", time: {} } })),
+    async () => {
+      await startProviderOauth("openai", 0);
+      assert.deepEqual(await completeProviderOauth("openai", 0, "", { pollMs: 1 }), { ok: true }, "a 5xx status read is transient");
+    },
+  );
+  await withV2(
+    routes(() => new Response("gone", { status: 404 })),
+    async () => {
+      await startProviderOauth("openai", 0);
+      const r = await completeProviderOauth("openai", 0, "", { pollMs: 1 });
+      assert.equal(r.ok, false);
+      assert.equal(r.error, "bad_response", "an attempt opencode no longer knows ends the wait");
+    },
+  );
+  await withV2(
+    routes(() => ({ data: { status: "failed", message: "denied", time: {} } })),
+    async () => {
+      await startProviderOauth("openai", 0);
+      assert.deepEqual(await completeProviderOauth("openai", 0, "", { pollMs: 1 }), { ok: false, error: "failed", detail: "denied" });
+    },
+  );
+  await withV2(
+    routes(() => ({ data: { status: "expired", time: {} } })),
+    async () => {
+      await startProviderOauth("openai", 0);
+      assert.deepEqual(await completeProviderOauth("openai", 0, "", { pollMs: 1 }), { ok: false, error: "expired" });
+    },
+  );
+  let t = 0;
+  await withV2(
+    routes(() => {
+      if (t++ === 0) throw new Error("socket hang up");
+      return { data: { status: "complete", time: {} } };
+    }),
+    async () => {
+      await startProviderOauth("openai", 0);
+      assert.deepEqual(await completeProviderOauth("openai", 0, "", { pollMs: 1 }), { ok: true }, "a thrown read is transient");
+    },
+  );
+});
+
+test("an auto-mode wait gives up at the attempt's own expiry", async () => {
+  await withV2(
+    {
+      "GET /api/integration/openai": { data: { id: "openai", methods: [{ id: "dev", type: "oauth" }] } },
+      "POST /api/integration/openai/connect/oauth": { data: { attemptID: "att_5", url: "u", mode: "auto", time: { created: 0, expires: Date.now() - 1000 } } },
+      "GET /api/integration/openai/connect/oauth/att_5": { data: { status: "pending", time: {} } },
+    },
+    async () => {
+      await startProviderOauth("openai", 0);
+      assert.deepEqual(await completeProviderOauth("openai", 0, "", { pollMs: 1 }), { ok: false, error: "expired" });
+    },
+  );
+});
+
+test("a code-mode completeProviderOauth: a 401 is `unauthorized`", async () => {
   await withV2(
     {
       "GET /api/integration/openai": { data: { id: "openai", methods: [{ id: "dev", type: "oauth" }] } },
@@ -1911,6 +2672,97 @@ test("pooled ocFetch reuses one socket across sequential calls", async () => {
       `expected sequential calls to reuse ~1 socket, saw ${remotePorts.size}`,
     );
   } finally {
+    server.close();
+  }
+});
+
+
+// A server that answers a connection's first request and drops every later request on that same (now reused) connection
+// without a reply — what a pooled socket opencode has already closed looks like to the client.
+async function startDroppingServer({ dropFirst = false, onDrop } = {}) {
+  const { createServer } = await import("node:http");
+  const served = new WeakSet();
+  const hits = [];
+  const server = createServer((req, res) => {
+    hits.push(req.method);
+    const reused = served.has(req.socket);
+    if (dropFirst || reused) {
+      onDrop?.();
+      req.socket.destroy();
+      return;
+    }
+    served.add(req.socket);
+    res.end("ok");
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { server, hits, base: `http://127.0.0.1:${server.address().port}` };
+}
+
+test("pooled transport: a GET reset on a reused connection is retried once and succeeds", async () => {
+  const { server, hits, base } = await startDroppingServer();
+  const before = _reuseResetStats();
+  try {
+    await (await _pooledOcRequest(base + "/a")).text(); // opens the connection, now pooled
+    const res = await _pooledOcRequest(base + "/b"); // reused socket → dropped → retried on a new one
+    assert.equal(await res.text(), "ok");
+    assert.deepEqual(hits, ["GET", "GET", "GET"]);
+    assert.equal(_reuseResetStats().retried - before.retried, 1);
+    assert.equal(_reuseResetStats().failed - before.failed, 0);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: a POST reset on a reused connection is NOT retried", async () => {
+  const { server, hits, base } = await startDroppingServer();
+  try {
+    await (await _pooledOcRequest(base + "/a", { method: "POST", body: "{}" })).text();
+    await assert.rejects(_pooledOcRequest(base + "/b", { method: "POST", body: "{}" }), /socket hang up|ECONNRESET/);
+    assert.deepEqual(hits, ["POST", "POST"]);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: a reset on a fresh connection is NOT retried", async () => {
+  const { server, hits, base } = await startDroppingServer({ dropFirst: true });
+  try {
+    await assert.rejects(_pooledOcRequest(base + "/a"), /socket hang up|ECONNRESET/);
+    assert.deepEqual(hits, ["GET"]);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: a second reset after the retry surfaces, once, and is counted", async () => {
+  const { server, hits, base } = await startDroppingServer();
+  const before = _reuseResetStats();
+  try {
+    await (await _pooledOcRequest(base + "/a")).text();
+    // From now on every request is dropped, so the retry (on a fresh socket) is dropped too.
+    server.removeAllListeners("request");
+    server.on("request", (req) => { hits.push(req.method); req.socket.destroy(); });
+    await assert.rejects(_pooledOcRequest(base + "/b"), /socket hang up|ECONNRESET/);
+    assert.deepEqual(hits, ["GET", "GET", "GET"]); // first + one try + one retry, never a loop
+    assert.equal(_reuseResetStats().failed - before.failed, 1);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: an aborted request is not retried", async () => {
+  const ac = new AbortController();
+  const { server, hits, base } = await startDroppingServer({ onDrop: () => ac.abort() });
+  try {
+    await (await _pooledOcRequest(base + "/a")).text();
+    await assert.rejects(_pooledOcRequest(base + "/b", { signal: ac.signal }));
+    assert.deepEqual(hits, ["GET", "GET"]);
+  } finally {
+    server.closeAllConnections?.();
     server.close();
   }
 });
@@ -2273,6 +3125,18 @@ test("listRawTimeline returns the raw records chronologically, filters by type, 
   assert.equal(calls[1].query.type, "synthetic");
 });
 
+test("listRawTimeline { maxPages: 1 } reads only the newest page, still chronological", async () => {
+  const calls = await withV2(
+    { "GET /api/session/ses_a/message": () => ({ data: [{ id: "m3" }, { id: "m2" }], cursor: { next: "n" } }) },
+    async () => {
+      const rows = await listRawTimeline("ses_a", { maxPages: 1 });
+      assert.deepEqual(rows.map((r) => r.id), ["m2", "m3"]);
+    },
+  );
+  assert.equal(calls.length, 1, "no second page was asked for");
+  assert.equal(calls[0].query.order, "desc");
+});
+
 test("postSynthetic POSTs the body verbatim (explicit id, queue, resume) and carries err.status (404 = the parent is gone)", async () => {
   const body = { id: "msg_abc", text: "t", description: "/review", metadata: { source: "subagent" }, delivery: "queue", resume: true };
   const calls = await withV2({ "POST /api/session/ses_p/synthetic": null }, async () => {
@@ -2333,4 +3197,18 @@ test("runCommand with noSync leaves the session's agent and model alone (always-
   assert.equal(calls.filter((c) => c.method === "GET" && c.path === "/api/session/ses_a").length, 0, "no session read");
   assert.equal(calls.filter((c) => /\/(agent|model)$/.test(c.path)).length, 0, "no agent/model POST");
   assert.deepEqual(only(calls, "POST", "/api/session/ses_a/command")[0].body, { name: "bg", text: "x" });
+});
+
+test("sessionUsage sums what the assistant messages recorded (tokens by kind, opencode's cost); undefined without any", async () => {
+  const { sessionUsage } = await import("./opencode.mjs");
+  assert.equal(sessionUsage([]), undefined);
+  assert.equal(sessionUsage([{ info: { role: "user", tokens: { input: 5 } } }, { info: { role: "assistant" } }]), undefined);
+  assert.deepEqual(
+    sessionUsage([
+      { info: { role: "assistant", tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 1000, write: 50 } }, cost: 0.01 } },
+      { info: { role: "assistant", tokens: { input: 10, output: 2 }, cost: 0.002 } },
+    ]),
+    { input: 110, output: 22, reasoning: 5, cacheRead: 1000, cacheWrite: 50, usd: 0.012 },
+  );
+  assert.deepEqual(sessionUsage([{ info: { role: "assistant", tokens: { input: 1, output: 1 }, cost: 0 } }]), { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 });
 });

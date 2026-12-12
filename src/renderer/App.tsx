@@ -1,14 +1,46 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { launcherSpawnPayload } from "./launcherSpawn";
 import { MotionConfig } from "framer-motion";
-import { Bell, PhoneCall, Terminal as TerminalIcon, type LucideIcon } from "lucide-react";
+import { Bell, Terminal as TerminalIcon, type LucideIcon } from "lucide-react";
 import { Sidebar, type SidebarHandle } from "./Sidebar";
 import { Terminal } from "./Terminal";
 import { ChatPanel } from "./ChatPanel";
 import { ArtifactsPanel } from "./ArtifactsPanel";
+import { ArtifactPreview } from "./ArtifactPreview";
+import { SidebarRevealButton } from "./SidebarToggle";
+import { useTitleBarOverlaySync } from "./titleBarOverlay";
+import { IS_MAC } from "./platform";
+import { ExplorerSplit } from "./explorer/ExplorerPanel";
+import {
+  openFileFromTranscript,
+  setRightPanel,
+  shownRightPanel,
+  toggleArtifacts,
+  toggleExpanded,
+  toggleExplorer,
+  toggleSidebarHidden,
+  toggleTree,
+  useShownRightPanel,
+  useSidebarHidden,
+} from "./explorer/explorerStore";
+import { cornerInsetVars, TREE_TOO_NARROW_REASON } from "./explorer/layout";
+import { artifactForPath } from "./explorer/previewPath";
+import {
+  EXPLORER_OPEN_EVENT,
+  PREVIEW_PATH_EVENT,
+  type OpenFileRequest,
+} from "./explorer/types";
+import { saveToDownloads } from "./downloadFeedback";
 import { GlobalToasts } from "./GlobalToasts";
 import { Settings } from "./Settings";
-import { CtoPanel } from "./CtoPanel";
+import { RoutinesRoot, type RoutinesView } from "./RoutinesRoot";
+import { AgentsRoot } from "./agents/AgentsRoot";
+import type { AgentsView } from "./agents/agentsView";
+import { inProgressCount, sidebarNeeds } from "./agents/fleetView";
+import { useAgentsRead } from "./agents/useAgentsRead";
+import { TaskSidePanel } from "./TaskSidePanel";
+import { AllTopicsPanel } from "./topics/AllTopicsPanel";
+import { useRoutinesSummary } from "./routinesData";
 import { SearchPalette } from "./SearchPalette";
 import { SETTING_SECTIONS, type SettingSectionId } from "../shared/settingsSchema";
 import { Onboarding } from "./Onboarding";
@@ -24,8 +56,8 @@ import {
   writeSavedMode,
 } from "./chatShared";
 import { setSessionChoice } from "./modelPrefs";
-import type { SyncPayload, CtoState } from "../shared/api";
-import { chooseUpdateSkewVariant, isTransientUpdateNetworkError, isUnknownChannelError, pruneVisitedSessions, registerMountedTerminal, dispatchAppControl, dispatchMedia, applyMediaEvent, dispatchWidget, applyWidgetEvent, formatResetAt, formatWindowReset, voiceUi, boxUpgradeLanded, createSidebarFrameHandler, type AppControlHandlers, type MountedTerminal } from "./chatUtils";
+import type { SyncPayload } from "../shared/api";
+import { chooseUpdateSkewVariant, isTransientUpdateNetworkError, isUnknownChannelError, pruneVisitedSessions, registerMountedTerminal, dispatchAppControl, dispatchMedia, applyMediaEvent, dispatchWidget, applyWidgetEvent, formatResetAt, formatWindowReset, boxUpgradeLanded, createSidebarFrameHandler, type AppControlHandlers, type MountedTerminal } from "./chatUtils";
 import { useCompatibilityCard } from "./hooks/useCompatibilityCard";
 import { useUpgradeGate } from "./hooks/useUpgradeGate";
 import { refreshBoxCapabilities, resetBoxCapabilities, useBoxCapability } from "./hooks/useBoxCapabilities";
@@ -34,6 +66,8 @@ import { boxNeedsMajorUpgrade } from "./upgradeGateLogic";
 import { UpdateBar } from "./UpdateBar";
 import { ConfirmModal } from "./ConfirmModal";
 import { UsageResumeModal } from "./UsageResumeModal";
+import { WhatsNewModal } from "./WhatsNewModal";
+import { useWhatsNew } from "./useWhatsNew";
 import { ReconnectingBanner } from "./ReconnectingBanner";
 import { pickBanner, type BannerState } from "./bannerPriority";
 import {
@@ -73,16 +107,6 @@ const PAIR_PARSE_SCHEME = channelConfig(__MANTA_CHANNEL__).urlScheme;
 // the old 120s left almost no headroom and would flip the bar back to a
 // clickable state while the box was still updating.
 const BOX_UPGRADE_MAX_MS = 600_000;
-
-// BET-659: Artifacts panel open/closed — device-local, default CLOSED. Lazy
-// read with try/catch (repo convention — localStorage can throw).
-function loadArtifactsOpen(): boolean {
-  try {
-    return localStorage.getItem("manta:artifacts:open") === "1";
-  } catch {
-    return false;
-  }
-}
 
 // A toast body with a leading glyph. The two scheduled-at-reset confirmations
 // used a ⏰ EMOJI, which is the schedules card's glyph and the only emoji in
@@ -219,9 +243,6 @@ function Shell() {
   const projects = useStore((s) => s.projects);
   const activeProjectName = useStore((s) => s.activeProjectName);
   const activeWindowByProject = useStore((s) => s.activeWindowByProject);
-  // On-call CTO (BET-1166): whether the call window is available + a handler
-  // that opens it via the genuine preload bridge (window.api is httpApi here).
-  const ctoEnabled = useStore((s) => s.cto?.enabled === true);
   const setActive = useStore((s) => s.setActive);
   const refresh = useStore((s) => s.refresh);
   const applyStatusBatch = useStore((s) => s.applyStatusBatch);
@@ -259,13 +280,36 @@ function Shell() {
     return () => window.removeEventListener("manta-api-installed", bump);
   }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // BET-1384: the Adaptive CTO overview pane (replaces the active session
-  // panel in the main content area, mirroring how Settings opens from the
-  // sidebar). Selecting any session closes it again.
-  const [ctoOpen, setCtoOpen] = useState(false);
-  // Live CTO state, held here so the always-mounted Sidebar badge/dot and the
-  // CtoPanel share ONE subscription + initial GET (no per-consumer polling).
-  const [ctoState, setCtoState] = useState<CtoState | null>(null);
+  // Routines pane (spec §7): null = closed, else which page. Mutually exclusive with the Agents pane.
+  const [routinesView, setRoutinesViewRaw] = useState<RoutinesView>(null);
+  // Agent pages (agent screens spec §1.1): null = closed, else the Fleet page or one agent's profile. One full-pane view at a
+  // time, like the Routines pane: opening one closes the other.
+  const [agentsView, setAgentsViewRaw] = useState<AgentsView>(null);
+  const setRoutinesView = useCallback((v: RoutinesView) => {
+    setRoutinesViewRaw(v);
+    if (v) {
+      setAgentsViewRaw(null);
+    }
+  }, []);
+  const setAgentsView = useCallback((v: AgentsView) => {
+    setAgentsViewRaw(v);
+    if (v) {
+      setRoutinesViewRaw(null);
+    }
+  }, []);
+  // What waits for the user, box-wide: one read for the sidebar badge and the Fleet page's Needs you (kept fresh by the box's
+  // hints). A pre-pairing transport has no such method, an older box no such channel: both read as nothing waiting.
+  const needs = useAgentsRead(window.api?.agentsNeedsYou ? () => window.api.agentsNeedsYou() : null, apiGeneration);
+  // The Fleet page's read (in progress / paused / ended today): one subscription for the sidebar's Fleet count and the page.
+  const fleetTasks = useAgentsRead(window.api?.agentsTasks ? () => window.api.agentsTasks() : null, apiGeneration);
+  const needsBadge = useMemo(() => sidebarNeeds(needs.data), [needs.data]);
+  const fleetCount = useMemo(() => inProgressCount(fleetTasks.data?.running), [fleetTasks.data]);
+  // One summary subscription for the sidebar badge and the pane (it also polls every 60 s).
+  const { summary: routinesSummary, error: routinesError, reload: reloadRoutines } = useRoutinesSummary(60_000, apiGeneration);
+  const routinesBadge = useMemo(
+    () => ({ needsYou: routinesSummary?.needsYou ?? 0, unread: routinesSummary?.unread ?? 0 }),
+    [routinesSummary],
+  );
   // ⌘F conversation search palette (SearchPalette). Only reachable in chat
   // mode with an active session (see the keydown handler).
   const [searchOpen, setSearchOpen] = useState(false);
@@ -278,18 +322,6 @@ function Shell() {
       void activateWindow(tmuxSession, windowIndex).catch(() => {});
     },
     [activateWindow],
-  );
-  // BET-1385: the CTO overview pane routes session navigation here — resolve an
-  // opencode session id to its owning tmux window, activate it, and close the
-  // CTO pane (selecting a session closes the overview, §10.2).
-  const onOpenSessionFromCto = useCallback(
-    (sessionId: string) => {
-      const owner = resolveSessionOwner(projects, sessionId);
-      if (!owner) return;
-      void activateWindow(owner.tmuxSession, owner.windowIndex).catch(() => {});
-      setCtoOpen(false);
-    },
-    [projects, activateWindow],
   );
   // Section the Settings modal lands on when the `manta-open-settings` bridge
   // fires (e.g. "Manage models…" → Models). The modal re-targets to it on
@@ -313,6 +345,24 @@ function Shell() {
       ? s.drafts.find((d) => d.id === s.activeDraftId) ?? null
       : null,
   );
+  // A new-session draft (+ / ⌘N) takes over the main pane, so the
+  // Routines pane steps aside; and a chat card's "Open routine" opens the routine's page.
+  const activeDraftId = activeDraft?.id ?? null;
+  useEffect(() => {
+    if (activeDraftId) {
+      setRoutinesViewRaw(null);
+      setAgentsViewRaw(null);
+    }
+  }, [activeDraftId]);
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const detail = (e as CustomEvent<{ id?: string; runId?: string }>).detail;
+      if (detail?.runId) setRoutinesView({ page: "open-run", runId: detail.runId });
+      else if (detail?.id) setRoutinesView({ page: "routine", id: detail.id });
+    };
+    window.addEventListener("manta-open-routine", onOpen);
+    return () => window.removeEventListener("manta-open-routine", onOpen);
+  }, [setRoutinesView]);
   // One-shot first-prompt for a freshly-created session (draft → new session):
   // App passes it to the matching ChatPanel, which auto-submits then clears it.
   const autoSubmitPrompt = useStore((s) => s.autoSubmitPrompt);
@@ -344,26 +394,6 @@ function Shell() {
         ?.windows.find((w) => w.index === activeWindowByProject[activeProjectName])
     : null;
   const activeChatSessionId = activeWin?.opencodeSessionId ?? null;
-
-  // BET-1437: probe blocker cards deep-link to the secrets surface. The chat
-  // panels stay mounted under the CTO pane, so dispatching the existing
-  // manta-open-secrets bridge with the ACTIVE session id opens the SecretsCard
-  // there (key pre-filled via the detail's `key`); closing the pane reveals it.
-  // Returns false when there is no active chat session — the caller falls back
-  // to the ledger modal.
-  const onOpenSecretsFromCto = useCallback(
-    (key: string | null): boolean => {
-      if (!activeChatSessionId) return false;
-      window.dispatchEvent(
-        new CustomEvent("manta-open-secrets", {
-          detail: { sessionId: activeChatSessionId, key: key ?? undefined },
-        }),
-      );
-      setCtoOpen(false);
-      return true;
-    },
-    [activeChatSessionId],
-  );
 
   // BET-730: record the active chat in an effect, not during render (render-
   // time ref mutation is a StrictMode hazard). A re-render that just touches
@@ -663,10 +693,15 @@ function Shell() {
     };
     tick();
     const poll = setInterval(tick, 30_000);
-    // Immediate refetch on delegate.updated — kills the old 10s nesting lag.
+    // delegate.updated (kills the old 10s nesting lag). An event that carries a
+    // progress `view` is patched into the store in place under the rev rule
+    // (spec 2026-11-14 §B4); the list is refetched only for an unknown id, a
+    // status change (nesting may change) or an event without a view (older box).
     let off: (() => void) | null = null;
     if (window.api.onDelegateUpdated) {
-      off = window.api.onDelegateUpdated(() => tick());
+      off = window.api.onDelegateUpdated((payload) => {
+        if (useStore.getState().applyJobUpdate(payload)) tick();
+      });
     }
     return () => {
       clearInterval(poll);
@@ -729,27 +764,19 @@ function Shell() {
     });
   }, [apiGeneration, pullUsageStopped]);
 
-  // ---- Adaptive CTO state (BET-1384) ----
-  // One subscription to the `{kind:"ctoState"}` bus event + a `GET
-  // /api/cto/state` read on mount (no polling). Held at App so the always-
-  // mounted Sidebar badge/dot and the CtoPanel share the same value.
+  // Selecting any session or draft closes the Routines and Agents panes (they
+  // "replace the active session panel", so leaving to a session must reveal that
+  // panel again). Keyed on the navigation counter, not on the selection: picking a
+  // session in the project you came from — or the very session that was active —
+  // changes no project and maybe no window, and must still close the pane.
+  const navSeq = useStore((s) => s.navSeq);
+  const prevNavSeq = useRef(navSeq);
   useEffect(() => {
-    if (window.api.ctoStateGet) {
-      void window.api.ctoStateGet().then(setCtoState).catch(() => {});
-    }
-    if (!window.api.onCtoState) return;
-    return window.api.onCtoState((s) => setCtoState(s));
-  }, [apiGeneration]);
-
-  // Selecting any session closes the CTO pane (it "replaces the active
-  // session panel", so leaving to a session must reveal that panel again).
-  const prevActiveProject = useRef(activeProjectName);
-  useEffect(() => {
-    if (activeProjectName !== prevActiveProject.current) {
-      prevActiveProject.current = activeProjectName;
-      if (activeProjectName) setCtoOpen(false);
-    }
-  }, [activeProjectName]);
+    if (navSeq === prevNavSeq.current) return;
+    prevNavSeq.current = navSeq;
+    setRoutinesViewRaw(null);
+    setAgentsViewRaw(null);
+  }, [navSeq]);
 
   // ---- Subscription usage alerts (BET-739, server-first WS09) ----
   // The BOX decides when a 90% / limit alert fires (src/server/usageAlerts.mjs)
@@ -1203,6 +1230,8 @@ function Shell() {
       const ids = (payload?.sessions ?? [])
         .map((s) => s?.sessionId)
         .filter((s): s is string => typeof s === "string" && s.length > 0);
+      // `runningSet` opens the box's replay (C4): drop every ?/! badge, the attention frames that follow re-latch the live ones.
+      useStore.getState().clearBlockingAttention();
       useStore.getState().reconcileRunningSet(ids);
       pullWindowStatus();
     });
@@ -1344,6 +1373,12 @@ function Shell() {
             } catch {
               /* no-op */
             }
+            // A routine notification carries only the run id: the pane resolves its routine and
+            // opens the routine page with that run selected (spec §5.4).
+            if (payload.routineRunId) {
+              setRoutinesView({ page: "open-run", runId: payload.routineRunId });
+              return;
+            }
             if (!sid) return;
             for (const p of projectsRef.current) {
               const w = p.windows.find((win) => win.opencodeSessionId === sid);
@@ -1360,7 +1395,7 @@ function Shell() {
       show();
     });
     return off;
-  }, [setActive]);
+  }, [setActive, setRoutinesView]);
 
   // BET-211: request Notification permission ONCE at startup, not lazily on
   // first event. The lazy request raced with the first directive arriving —
@@ -1388,6 +1423,10 @@ function Shell() {
     };
   }, []);
 
+  // The Explorer's window keys only apply while a chat pane is the visible view.
+  const explorerKeysLive =
+    activeChatSessionId != null && mode === "chat" && !routinesView && !agentsView && !settingsOpen;
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const meta = e.metaKey || e.ctrlKey;
@@ -1398,10 +1437,41 @@ function Shell() {
         e.preventDefault();
         return;
       }
+      // Cmd+B = hide / show the left sidebar, on every pane (Settings is a
+      // modal over the shell, so it keeps its own keys).
+      if ((e.key === "b" || e.key === "B") && !e.shiftKey && !e.altKey && !settingsOpen) {
+        toggleSidebarHidden();
+        e.preventDefault();
+        return;
+      }
+      // File explorer keys. Chat pane only (the Explorer exists per chat
+      // session). `code` rather than `key`: ⌥E types a dead key on macOS.
+      if ((e.code === "KeyE" || e.key.toLowerCase() === "e") && explorerKeysLive) {
+        const sid = activeChatSessionId;
+        if (!sid) return;
+        if (!e.shiftKey && !e.altKey) {
+          toggleExplorer(sid);
+          e.preventDefault();
+          return;
+        }
+        // ⇧⌘E and ⌥⌘E act on an OPEN Explorer only.
+        if (shownRightPanel(sid) === "explorer") {
+          if (e.shiftKey && !e.altKey) {
+            toggleExpanded(sid);
+            e.preventDefault();
+            return;
+          }
+          if (e.altKey && !e.shiftKey) {
+            if (!toggleTree(sid)) pushAppToastStore({ message: TREE_TOO_NARROW_REASON });
+            e.preventDefault();
+            return;
+          }
+        }
+      }
       // Option+Cmd+Up/Down = step through (project, window) tuples in sidebar
       // order, wrapping around at both ends.
       if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-        const flat = flatSessions(projects);
+        const flat = flatSessions(projects, { project: activeProjectName, windowIndex: activeProjectName ? activeWindowByProject[activeProjectName] : undefined });
         if (flat.length === 0) return;
         const curIdx = activeProjectName
           ? flat.findIndex(
@@ -1447,6 +1517,7 @@ function Shell() {
         (e.key === "f" || e.key === "F") &&
         !e.shiftKey &&
         !e.altKey &&
+        !e.defaultPrevented &&
         !settingsOpen &&
         activeChatSessionId != null &&
         mode === "chat"
@@ -1464,14 +1535,14 @@ function Shell() {
         activeChatSessionId != null &&
         mode === "chat"
       ) {
-        setArtifactsOpen((v) => !v);
+        toggleArtifacts(activeChatSessionId);
         e.preventDefault();
         return;
       }
       // Cmd+1..9 = jump to nth (project, window) tuple in sidebar order
       if (/^[1-9]$/.test(e.key) && !e.altKey) {
         const idx = parseInt(e.key, 10) - 1;
-        const flat = flatSessions(projects);
+        const flat = flatSessions(projects, { project: activeProjectName, windowIndex: activeProjectName ? activeWindowByProject[activeProjectName] : undefined });
         const target = flat[idx];
         if (target) {
           jumpToWindow(target.project.tmuxSession, target.window.index);
@@ -1481,7 +1552,7 @@ function Shell() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [projects, activeProjectName, activeWindowByProject, jumpToWindow, settingsOpen, activeChatSessionId, mode]);
+  }, [projects, activeProjectName, activeWindowByProject, jumpToWindow, settingsOpen, activeChatSessionId, mode, explorerKeysLive, pushAppToastStore]);
 
   // Generic "open Settings on section X" bridge, the same window-CustomEvent
   // convention as the schedules/secrets bridges. The composer-level menus
@@ -1501,14 +1572,53 @@ function Shell() {
       window.removeEventListener("manta-open-settings", handler as EventListener);
   }, []);
 
+  // The agent conversation's "Profile" button (profile v5): same window-CustomEvent convention; the agent's profile page replaces the
+  // chat pane, and the agent's rows / the profile's Chat button come back.
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const slug = (ev as CustomEvent<{ slug?: string }>).detail?.slug;
+      if (slug) setAgentsView({ page: "profile", slug });
+    };
+    window.addEventListener("manta-open-agent-profile", handler);
+    return () => window.removeEventListener("manta-open-agent-profile", handler);
+  }, [setAgentsView]);
+
   // BET-869: the "Review changes" button in the branch popover opens the
   // artifacts panel (ArtifactsPanel separately switches itself to its Review
   // tab). Same window-CustomEvent convention as manta-open-settings above.
   useEffect(() => {
-    const handler = () => setArtifactsOpen(true);
+    const handler = () => setRightPanel(activeChatRef.current, "artifacts");
     window.addEventListener("manta-open-review", handler);
     return () => window.removeEventListener("manta-open-review", handler);
   }, []);
+
+  // A path link anywhere in a transcript asks for its owner session's Explorer.
+  // The owner was captured when the link rendered, so the open never lands in
+  // "whichever session is active when it arrives".
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const req = (ev as CustomEvent<OpenFileRequest>).detail;
+      if (req?.owner?.sessionId && req.abs) openFileFromTranscript(req);
+    };
+    window.addEventListener(EXPLORER_OPEN_EVENT, handler);
+    return () => window.removeEventListener(EXPLORER_OPEN_EVENT, handler);
+  }, []);
+
+  // A terminal absolute-path click (and httpApi.peekRemoteFile) opens the file
+  // in the existing artifact preview overlay: terminal windows get no Explorer.
+  const [previewPath, setPreviewPath] = useState<string | null>(null);
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const path = (ev as CustomEvent<{ path?: string }>).detail?.path;
+      if (path) setPreviewPath(path);
+    };
+    window.addEventListener(PREVIEW_PATH_EVENT, handler);
+    return () => window.removeEventListener(PREVIEW_PATH_EVENT, handler);
+  }, []);
+  const previewArtifacts = useMemo(
+    () => (previewPath ? [artifactForPath(previewPath)] : []),
+    [previewPath],
+  );
 
   const activeWinName = activeProject?.windows.find(
     (w) => w.index === activeWindowByProject[activeProjectName!],
@@ -1565,17 +1675,11 @@ function Shell() {
   //     is disruptive.
   const [confirmServerUpdate, setConfirmServerUpdate] = useState(false);
 
-  // BET-659: Artifacts panel open/closed. Owned here because the toggle lives
-  // in the SessionHeader (deep inside ChatPanel) while the panel mounts as a
-  // sibling of <main> — both need the same value.
-  const [artifactsOpen, setArtifactsOpen] = useState(loadArtifactsOpen);
-  useEffect(() => {
-    try {
-      localStorage.setItem("manta:artifacts:open", artifactsOpen ? "1" : "0");
-    } catch {
-      /* best-effort persist */
-    }
-  }, [artifactsOpen]);
+  // The right slot (Explorer vs Artifacts) and the sidebar flag live in
+  // explorerStore; `setRightPanel` is the only writer. The Artifacts open flag
+  // keeps its global `manta:artifacts:open` key there.
+  const shownRight = useShownRightPanel(activeChatSessionId);
+  const sidebarHidden = useSidebarHidden();
 
   // BET-713 fix: a SUCCESSFUL box self-upgrade restarts manta-server before the
   // `server:update-apply` RPC resolves, so the renderer's fetch dies with a bare
@@ -1707,6 +1811,22 @@ function Shell() {
   useEffect(() => {
     if (upgradeGate.visible && upgradeGate.connected) setUpdateRefreshKey((k) => k + 1);
   }, [upgradeGate.visible, upgradeGate.connected]);
+
+  // "What's new" after an update: fetched on connect / reconnect / gate clear, and
+  // held back while anything else owns the screen. Settings → About opens it by
+  // hand (`showEntry`).
+  const whatsNew = useWhatsNew({
+    connected: connectionState.state === "connected",
+    apiGeneration,
+    gateVisible: upgradeGate.visible,
+    blocked:
+      settingsOpen ||
+      searchOpen ||
+      previewPath != null ||
+      confirmServerUpdate ||
+      updateAllConfirmBody != null ||
+      resumeModalOpen,
+  });
 
   // BET-1195: the DESKTOP leg's presentation, decided by the pure shared helper
   // (`desktopUpdateBusy`) so the banner and Settings can never disagree. null
@@ -1934,20 +2054,45 @@ function Shell() {
     ? (resolveSessionOwner(projects, activeChatSessionId)?.cwd ?? null)
     : null;
 
+  // Which top banners render (the four renders below read these same flags).
+  // The window's top-left corner then belongs to the banner, not the pane
+  // headers under it (spec 2026-11-03 §1).
+  const showReconnecting = !showOnboarding && activeBanner === "reconnecting";
+  const showIncompatible = !showOnboarding && activeBanner === "incompatible";
+  const showInFlightUpdate = !showOnboarding && (boxUpgrading || updatingTargetId != null || desktopRestarting);
+  const showUpdates =
+    !showOnboarding && activeBanner === "updates" && updateBanner !== null && !boxUpgrading && updatingTargetId == null;
+  const topBannerShown = showReconnecting || showIncompatible || showInFlightUpdate || showUpdates;
+
+  useTitleBarOverlaySync(shownRight);
+
   return (
     // data-screen is the visual harness's handle on the app shell (see
     // scripts/visual/screens.mjs), matching NewSessionScreen's. One stable
     // attribute per screen root, so the harness never depends on a class name
     // or a DOM position — both of which a redesign is expected to change.
-    <div data-screen="session" className="h-full w-full flex bg-bg text-text">
+    <div
+      data-screen="session"
+      className="h-full w-full flex bg-bg text-text relative"
+      // The OS window controls overlay the app's corners (macOS traffic lights
+      // top-left while the sidebar is hidden). Exactly one element owns each
+      // corner — the banner if one shows, else the pane header — and reads these.
+      style={cornerInsetVars({ isMac: IS_MAC, sidebarHidden, bannerShown: topBannerShown }) as CSSProperties}
+    >
       <Sidebar
         ref={sidebarRef}
+        hidden={sidebarHidden}
         onOpenSettings={() => setSettingsOpen(true)}
         onNewProject={openNewProject}
         onNewSessionInProject={openNewSessionInProject}
         onOpenResumeModal={() => setResumeModalOpen(true)}
-        onOpenCto={() => setCtoOpen(true)}
-        ctoState={ctoState}
+        onOpenRoutines={() => setRoutinesView({ page: "list" })}
+        routinesBadge={routinesBadge}
+        routinesOpen={routinesView != null}
+        agentsView={agentsView}
+        needsBadge={needsBadge}
+        fleetCount={fleetCount}
+        onOpenAgents={setAgentsView}
       />
       <main className="flex-1 flex flex-col min-w-0">
         {/* At most ONE full-width bar (BET-416 §E). `activeBanner` is the
@@ -1959,13 +2104,13 @@ function Shell() {
             available" (a downloaded desktop auto-update) is no longer a bar —
             it is a small --accent dot on the Settings entry in the sidebar
             footer; the bar is reserved for states that actually block you. */}
-        {!showOnboarding && activeBanner === "reconnecting" && (
+        {showReconnecting && (
           <ReconnectingBanner
             state={connectionState}
             onRetryNow={() => window.api.connectionRetryNow()}
           />
         )}
-        {!showOnboarding && activeBanner === "incompatible" && (
+        {showIncompatible && (
           <UpdateBar
             text={
               <>
@@ -1999,7 +2144,7 @@ function Shell() {
             state matters most. `boxUpgrading` stays true until the version
             re-check confirms the box advanced (or the 120s cap / a real early
             failure). */}
-        {!showOnboarding && (boxUpgrading || updatingTargetId != null || desktopRestarting) && (
+        {showInFlightUpdate && (
           <UpdateBar
             text={updateBanner?.text ?? "Updating…"}
             actionLabel={updateBanner?.actionLabel ?? "Update"}
@@ -2029,8 +2174,7 @@ function Shell() {
             }
           />
         )}
-        {!showOnboarding && activeBanner === "updates" && updateBanner &&
-          !boxUpgrading && updatingTargetId == null && (
+        {showUpdates && updateBanner && (
           <UpdateBar
             text={updateBanner.text}
             actionLabel={updateBanner.actionLabel}
@@ -2047,8 +2191,14 @@ function Shell() {
             busyLabel={boxRestarting ? "Restarting the server…" : "Updating the server…"}
           />
         )}
-        {!isChatPaneActive && (
-        <div className="titlebar-drag h-12 border-b border-border flex items-center px-4 gap-2 min-w-0">
+        {/* The Routines and Agents panes carry their own header; this one would
+            stack above it naming the hidden terminal. */}
+        {!isChatPaneActive && !routinesView && !agentsView && (
+        <div
+          className="titlebar-drag h-11 border-b border-border flex items-center pr-4 gap-2 min-w-0"
+          style={{ paddingLeft: "max(var(--sp-4), var(--pane-inset-x, 0px))" }}
+        >
+          <SidebarRevealButton />
           <div className="text-meta text-text-muted flex items-center gap-2 min-w-0">
             {activeProjectName && (
               <span className="text-text-faint shrink-0">
@@ -2090,27 +2240,6 @@ function Shell() {
               </span>
             )}
           </div>
-
-          {/* On-call CTO (BET-1166): opens the floating voice-call window via
-              the genuine preload bridge (window.api is httpApi here). Gated on
-              the feature being enabled so it doesn't clutter an unconfigured
-              app, AND on the BET-1191 build flag so the voice UI is not
-              reachable in a normal build. */}
-          {ctoEnabled && voiceUi && (
-            <button
-              type="button"
-              onClick={() => {
-                const pre = getMantaPreload();
-                pre?.call?.show?.();
-              }}
-              className="text-text-faint hover:text-text hover:bg-fill-hover rounded-xs p-1 inline-flex items-center"
-              style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
-              title="On-call CTO"
-              aria-label="Open on-call CTO call window"
-            >
-              <PhoneCall size={16} aria-hidden="true" />
-            </button>
-          )}
 
           {/* Session-mode toggle (BET-459): a terminal glyph that swaps
               Terminal ↔ Chat — the icon-button presentation of the old
@@ -2173,7 +2302,8 @@ function Shell() {
                   share this loop — `tmuxTarget` is the only diff (BET-347). */}
               {[...visitedModes.current.entries()].map(([key, m]) => {
                 const isActiveThisMode =
-                  !ctoOpen &&
+                  !routinesView &&
+                  !agentsView &&
                   activeProjectName === m.tmuxSession &&
                   activeWin?.index === m.windowIndex &&
                   mode === (m.modeId === "terminal" ? "terminal" : `tui:${m.modeId}`);
@@ -2203,7 +2333,7 @@ function Shell() {
                 // still has the panel mounted — fork/delete buttons
                 // gracefully no-op then.
                 const owner = resolveSessionOwner(projects, sid);
-                const isActiveChat = !ctoOpen && sid === activeChatSessionId && mode === "chat";
+                const isActiveChat = !routinesView && !agentsView && sid === activeChatSessionId && mode === "chat";
                 const ownerWinName = owner
                   ? (projects
                       .find((p) => p.tmuxSession === owner.tmuxSession)
@@ -2211,6 +2341,7 @@ function Shell() {
                   : null;
                 return (
                   <PanelShell key={`chat:${sid}`} active={isActiveChat}>
+                    <ExplorerSplit sessionId={sid} cwd={owner?.cwd ?? ""} active={isActiveChat && owner != null}>
                     <ChatPanel
                       sessionId={sid}
                       tmuxSession={owner?.tmuxSession ?? null}
@@ -2222,8 +2353,8 @@ function Shell() {
                       mode={mode}
                       onModeChange={setMode}
                       availableLaunchers={availableLaunchers}
-                      artifactsOpen={artifactsOpen}
-                      onToggleArtifacts={() => setArtifactsOpen((v) => !v)}
+                      artifactsOpen={shownRightPanel(sid) === "artifacts"}
+                      onToggleArtifacts={() => toggleArtifacts(sid)}
                       autoSubmit={
                         autoSubmitPrompt?.sid === sid ? autoSubmitPrompt : undefined
                       }
@@ -2231,23 +2362,33 @@ function Shell() {
                       unregisterModelControl={unregisterModelControl}
                       seedPrompt={seedPrompt?.sid === sid ? seedPrompt : undefined}
                     />
+                    </ExplorerSplit>
                   </PanelShell>
                 );
               })}
-              {/* Adaptive CTO overview pane (BET-1384 / §10). Replaces the
-                  active session panel in the main content area; the session
-                  panels above are suppressed while it is open (their `active`
-                  flips on !ctoOpen). Selecting a session closes it. */}
-              <PanelShell key="cto" active={ctoOpen}>
-                <CtoPanel state={ctoState} onOpenSession={onOpenSessionFromCto} onOpenSecrets={onOpenSecretsFromCto} />
-              </PanelShell>
               {/* New-session DRAFT layer: shown over the always-mounted
                   session panels when a draft is the active view (user hit +
                   / Cmd+N/T). The session panels below stay mounted, so
                   switching back to a real session (setActive clears
                   activeDraftId) reveals it with state intact. The sidebar
                   stays visible so the user can click another session. */}
-              {activeDraft && !ctoOpen && (
+              <PanelShell key="routines" active={routinesView != null}>
+                {routinesView && (
+                  <RoutinesRoot
+                    view={routinesView}
+                    setView={setRoutinesView}
+                    summary={routinesSummary}
+                    error={routinesError}
+                    reload={reloadRoutines}
+                  />
+                )}
+              </PanelShell>
+              {/* Agent pages (agent screens spec §2.1, §2.2): the Fleet page or one agent's profile, in the same slot as the
+                  Routines pane. */}
+              <PanelShell key="agents" active={agentsView != null}>
+                {agentsView && <AgentsRoot view={agentsView} setView={setAgentsView} needs={needs} tasks={fleetTasks} />}
+              </PanelShell>
+              {activeDraft && !routinesView && !agentsView && (
                 <div className="absolute inset-0 z-30 bg-bg">
                   <NewSessionScreen draftId={activeDraft.id} />
                 </div>
@@ -2263,12 +2404,20 @@ function Shell() {
           chat pane is required for it to show (there's no panel to open in a
           terminal). The outer shell is already `flex` and <main> is
           `flex-1 min-w-0`, so this needs no layout change. */}
-      {isChatPaneActive && (
+      {isChatPaneActive && !routinesView && !agentsView && (
         <ArtifactsPanel
           sessionId={activeChatSessionId}
           cwd={activeChatCwd}
-          open={artifactsOpen}
+          open={shownRight === "artifacts"}
         />
+      )}
+      {/* An agent task's details (agent screens spec §2.5): the same right slot, so opening it closes Explorer / Artifacts. */}
+      {isChatPaneActive && !routinesView && !agentsView && shownRight === "task" && (
+        <TaskSidePanel sessionId={activeChatSessionId} />
+      )}
+      {/* The project chat's "All topics" (consolidated work, phase 3): the same right slot, so opening it closes Explorer / Artifacts / the task panel. */}
+      {isChatPaneActive && !routinesView && !agentsView && shownRight === "topics" && activeChatSessionId && (
+        <AllTopicsPanel sessionId={activeChatSessionId} />
       )}
       {settingsOpen && (
         <Settings
@@ -2296,6 +2445,20 @@ function Shell() {
           // restarting.
           onDesktopUpdate={() => void runDesktopDownload()}
           desktopRestarting={desktopRestarting}
+          // About → "What's new": close Settings, then show the newest entry.
+          onShowWhatsNew={(entry) => {
+            setSettingsOpen(false);
+            whatsNew.showEntry(entry);
+          }}
+        />
+      )}
+      {previewPath && (
+        <ArtifactPreview
+          artifacts={previewArtifacts}
+          index={0}
+          onClose={() => setPreviewPath(null)}
+          onDownload={(a) => void saveToDownloads(a.href)}
+          onAttach={null}
         />
       )}
       {searchOpen && activeChatSessionId != null && (
@@ -2360,6 +2523,19 @@ function Shell() {
           the limit toast's "Keep going at reset"; closing stamps last-looked
           so "new" badges clear. The box supplies the rows (and their names). */}
       <UsageResumeModal open={resumeModalOpen} onClose={() => setResumeModalOpen(false)} />
+      {whatsNew.view && (
+        <WhatsNewModal
+          key={whatsNew.view.entries[0].version}
+          entries={whatsNew.view.entries}
+          previous={whatsNew.view.previous}
+          onClose={whatsNew.close}
+          onOpenRoutines={() => setRoutinesView({ page: "list" })}
+          onOpenSettings={(section) => {
+            setSettingsSection(section);
+            setSettingsOpen(true);
+          }}
+        />
+      )}
     </div>
   );
 }

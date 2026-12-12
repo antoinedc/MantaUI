@@ -1,0 +1,48 @@
+// Small, additive boot seam. The core owns intake/routes; artifact registration
+// remains independently owned and is never replaced by this.
+import { createRequestDelivery, TRACKING_FIELDS } from "./delivery.mjs";
+import { RequestError } from "./errors.mjs";
+
+export function createDeliveryBridge(read) {
+  return new Proxy({}, { get: (_target, method) => (...args) => {
+    const adapter = read();
+    if (!adapter) {
+      // Tracking still starting never holds a launch: the work starts untracked.
+      if (method === "dispatch") { const plain = { ...args[0].input }; for (const key of TRACKING_FIELDS) delete plain[key]; return args[0].launch(plain); }
+      throw new RequestError("unavailable", "Request tracking is still starting. Try again", 503);
+    }
+    return adapter.delivery[method](...args);
+  } });
+}
+
+export function registerRequestDelivery({ core, path, oc, delegate, agents, repositoryOf, snapshotRoot, hint = () => {}, configGet = async () => ({}), now = Date.now }) {
+  const delivery = createRequestDelivery({ store: core.store, path, isLed: (sessionId) => core.isLed(sessionId),
+    listMessages: (id, opts) => oc.listMessages(id, opts), readJobs: () => delegate.loadRecordsStrict(),
+    readChild: (sid) => oc.readSession(sid), readPrompt: (sid, mid) => oc.readMessageStrict(sid, mid), moveSession: (sid, directory) => oc.moveSession(sid, directory), repositoryOf, snapshotRoot, now });
+  delivery.setOnChanged(() => hint());
+  const launch = {
+    agent_handoff: (body) => agents.handoff(body), agent_start_task: (body) => agents.chatStart(body),
+    delegate: async (body) => delegate.startJobWithApproval({ prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, trustMode: !!(await configGet())?.chatAutoAllow }),
+    delegate_send: (body) => delegate.continueJob(body.id, { prompt: body.prompt, sessionID: body.sessionID }),
+  };
+  // Saved code versions: temporary checkouts removed when their work is over, the one-time pinning of older snapshot directories, and
+  // retention. A failure is logged and retried on the next pass; it never blocks the reconcile.
+  const maintain = () => delivery.maintain().catch((e) => console.warn("[requests] code-version housekeeping failed; it will retry:", e?.message ?? e));
+  let running = null;
+  // Repairs launches whose outcome a restart left unknown; never starts new work on its own.
+  async function reconnect() {
+    if (running) return running;
+    running = Promise.resolve().then(async () => {
+      await delivery.reconcile({ launch });
+      await maintain();
+      hint();
+    }).finally(() => { running = null; });
+    return running;
+  }
+  const adapter = { supported: true, report: (body) => delivery.report(body), reconnect };
+  core.registerAdapters({ delivery: adapter });
+  return { delivery, adapter, reconnect, maintain, launch,
+    dispatch: (tool, input) => delivery.dispatch({ tool, input, launch: launch[tool] }),
+    close() { delivery.close(); },
+  };
+}

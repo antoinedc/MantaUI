@@ -13,12 +13,54 @@
 // immediately when the event target is (or is inside) a `<button>`, since
 // rows are `<div role="treeitem">` and never buttons themselves.
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act } from "react";
 import { Sidebar } from "./Sidebar";
 import { installMockApi, resetStore, mount, type Harness } from "./testHarness";
 import { useStore } from "./store";
+import { resetPackageAgentsForTest } from "./packageAgents";
+import type { AgentsView } from "./agents/agentsView";
 import type { Project } from "../shared/types";
+
+/** The props every mount of the Sidebar needs and no test here cares about. */
+const BASE_PROPS = {
+  onOpenSettings: () => {},
+  onNewProject: () => {},
+  onNewSessionInProject: () => {},
+  onOpenResumeModal: () => {},
+  onOpenRoutines: () => {},
+  routinesBadge: { needsYou: 0, unread: 0 },
+  agentsView: null,
+  needsBadge: { decisions: 0, questionDot: false },
+  fleetCount: 0,
+  onOpenAgents: () => {},
+};
+
+/** The one-window project most blocks here seed the store with. */
+const singleWindowProject = () =>
+  proj({
+    tmuxSession: "proj",
+    windows: [{ index: 0, name: "win", active: true, paneCurrentPath: "/x", opencodeSessionId: null }],
+  });
+
+/** Dispatch a keydown on the sidebar's tree, as a user's key press would arrive. */
+function pressOnTree(h: Harness, key: string, init: { metaKey?: boolean; ctrlKey?: boolean } = {}, times = 1) {
+  const tree = h.container.querySelector('[role="tree"]') as HTMLElement;
+  act(() => {
+    for (let i = 0; i < times; i++) tree.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+  });
+}
+
+let h: Harness | null = null;
+afterEach(() => {
+  h?.unmount();
+  h = null;
+});
+
+function mountSidebar(): Harness {
+  h = mount(<Sidebar {...BASE_PROPS} />);
+  return h;
+}
 
 function proj(over: Partial<Project> & { tmuxSession: string }): Project {
   return {
@@ -30,7 +72,6 @@ function proj(over: Partial<Project> & { tmuxSession: string }): Project {
 }
 
 describe("Sidebar — nested-control keydown guard (BET-726 review cycle 1 Block)", () => {
-  let h: Harness | null = null;
 
   beforeEach(() => {
     installMockApi({
@@ -41,43 +82,16 @@ describe("Sidebar — nested-control keydown guard (BET-726 review cycle 1 Block
     });
     resetStore({
       projects: [
-        proj({
-          tmuxSession: "proj",
-          windows: [
-            { index: 0, name: "win", active: true, paneCurrentPath: "/x", opencodeSessionId: null },
-          ],
-        }),
+        singleWindowProject(),
       ],
     });
   });
 
-  afterEach(() => {
-    h?.unmount();
-    h = null;
-  });
-
-  function mountSidebar(): Harness {
-    h = mount(
-      <Sidebar
-        onOpenSettings={() => {}}
-        onNewProject={() => {}}
-        onNewSessionInProject={() => {}}
-        onOpenResumeModal={() => {}}
-        onOpenCto={() => {}}
-        ctoState={null}
-      />,
-    );
-    return h;
-  }
 
   // Two ArrowDowns: the first lands the roving highlight on the "proj" group
   // header, the second on its one window row ("win:proj:0").
   function focusWindowRow() {
-    const tree = h!.container.querySelector('[role="tree"]') as HTMLElement;
-    act(() => {
-      tree.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-      tree.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    });
+    pressOnTree(h!, "ArrowDown", {}, 2);
   }
 
   function pinButton(): HTMLButtonElement {
@@ -137,7 +151,6 @@ describe("Sidebar — nested-control keydown guard (BET-726 review cycle 1 Block
 const CLOSE_CAPS = { apiVersion: () => Promise.resolve({ capabilities: ["sessions-close-1"] } as never) };
 
 describe("Sidebar — destructive-key modifier gate + Home/End (BET-937)", () => {
-  let h: Harness | null = null;
 
   beforeEach(() => {
     // localStorage persists across tests in this file; clear it so the
@@ -154,50 +167,20 @@ describe("Sidebar — destructive-key modifier gate + Home/End (BET-937)", () =>
       // keeps it across tests otherwise, which would change navKeys ordering.
       pinnedWindows: [],
       projects: [
-        proj({
-          tmuxSession: "proj",
-          windows: [
-            { index: 0, name: "win", active: true, paneCurrentPath: "/x", opencodeSessionId: null },
-          ],
-        }),
+        singleWindowProject(),
       ],
     });
   });
 
-  afterEach(() => {
-    h?.unmount();
-    h = null;
-  });
-
-  function mountSidebar(): Harness {
-    h = mount(
-      <Sidebar
-        onOpenSettings={() => {}}
-        onNewProject={() => {}}
-        onNewSessionInProject={() => {}}
-        onOpenResumeModal={() => {}}
-        onOpenCto={() => {}}
-        ctoState={null}
-      />,
-    );
-    return h;
-  }
 
   function focusWindowRow() {
-    const tree = h!.container.querySelector('[role="tree"]') as HTMLElement;
-    act(() => {
-      tree.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    });
-    act(() => {
-      tree.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    });
+    // two presses, each in its own act: the roving highlight reads state the first press sets
+    pressOnTree(h!, "ArrowDown");
+    pressOnTree(h!, "ArrowDown");
   }
 
   function keyOnTree(key: string, init: { metaKey?: boolean; ctrlKey?: boolean } = {}) {
-    const tree = h!.container.querySelector('[role="tree"]') as HTMLElement;
-    act(() => {
-      tree.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
-    });
+    pressOnTree(h!, key, init);
   }
 
   it("bare Backspace/Delete on a focused row does nothing (no confirm)", () => {
@@ -240,7 +223,6 @@ describe("Sidebar — destructive-key modifier gate + Home/End (BET-937)", () =>
 });
 
 describe("Sidebar — project close worktree-cleanup + toast path (killProject, BET-937)", () => {
-  let h: Harness | null = null;
 
   function makeWindow(index: number, worktreePath: string | null) {
     return { index, name: "w" + index, active: index === 0, paneCurrentPath: "/x", opencodeSessionId: null, worktreePath };
@@ -256,30 +238,9 @@ describe("Sidebar — project close worktree-cleanup + toast path (killProject, 
     refreshCalls = 0;
   });
 
-  afterEach(() => {
-    h?.unmount();
-    h = null;
-  });
-
-  function mountSidebar(): Harness {
-    h = mount(
-      <Sidebar
-        onOpenSettings={() => {}}
-        onNewProject={() => {}}
-        onNewSessionInProject={() => {}}
-        onOpenResumeModal={() => {}}
-        onOpenCto={() => {}}
-        ctoState={null}
-      />,
-    );
-    return h;
-  }
 
   function keyOnTree(key: string, init: { metaKey?: boolean; ctrlKey?: boolean } = {}) {
-    const tree = h!.container.querySelector('[role="tree"]') as HTMLElement;
-    act(() => {
-      tree.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
-    });
+    pressOnTree(h!, key, init);
   }
 
   // Home focuses navKeys[0] (the "proj" group header), then ⌘⌫ opens the
@@ -307,32 +268,37 @@ describe("Sidebar — project close worktree-cleanup + toast path (killProject, 
       .map((t) => String(t.message));
   }
 
+  function seedClosableProject(worktreeCleanOnClose: boolean, ...windows: ReturnType<typeof makeWindow>[]) {
+    resetStore({
+      worktreeCleanOnClose,
+      appToasts: [],
+      refresh: async () => {
+        refreshCalls++;
+      },
+      projects: [proj({ tmuxSession: "proj", windows })],
+    });
+  }
+
+  /** Press the confirm button and hand back the mock api's recorded calls. */
+  async function confirmClose() {
+    const api = (window as unknown as { api: { calls: Record<string, unknown[][]> } }).api;
+    act(() => confirmCloseProjectButton().click());
+    await h!.flush();
+    return { api }; // boxed: the mock api is a Proxy that answers `then`, so returning it bare would hang
+  }
+
   it("closes a project with two clean worktrees → both removed, no keep-toast", async () => {
     installMockApi({
       ...CLOSE_CAPS,
       gitRemoveWorktree: () => Promise.resolve({ removed: true }),
     });
-    resetStore({
-      worktreeCleanOnClose: true,
-      appToasts: [],
-      refresh: async () => {
-        refreshCalls++;
-      },
-      projects: [
-        proj({
-          tmuxSession: "proj",
-          windows: [makeWindow(0, "/wt/a"), makeWindow(1, "/wt/b")],
-        }),
-      ],
-    });
+    seedClosableProject(true, makeWindow(0, "/wt/a"), makeWindow(1, "/wt/b"));
     mountSidebar();
     await openProjectCloseConfirm();
     // Confirm body advertises both worktrees being removed.
     expect(h!.docText()).toContain("2 worktrees will be removed.");
 
-    const api = (window as unknown as { api: { calls: Record<string, unknown[][]> } }).api;
-    act(() => confirmCloseProjectButton().click());
-    await h!.flush();
+    const { api } = await confirmClose();
 
     const calls = api.calls.gitRemoveWorktree ?? [];
     expect(calls).toHaveLength(2);
@@ -350,25 +316,11 @@ describe("Sidebar — project close worktree-cleanup + toast path (killProject, 
           args.path === "/wt/dirty" ? { removed: false, reason: "dirty" } : { removed: true },
         ),
     });
-    resetStore({
-      worktreeCleanOnClose: true,
-      appToasts: [],
-      refresh: async () => {
-        refreshCalls++;
-      },
-      projects: [
-        proj({
-          tmuxSession: "proj",
-          windows: [makeWindow(0, "/wt/clean"), makeWindow(1, "/wt/dirty")],
-        }),
-      ],
-    });
+    seedClosableProject(true, makeWindow(0, "/wt/clean"), makeWindow(1, "/wt/dirty"));
     mountSidebar();
     await openProjectCloseConfirm();
 
-    const api = (window as unknown as { api: { calls: Record<string, unknown[][]> } }).api;
-    act(() => confirmCloseProjectButton().click());
-    await h!.flush();
+    const { api } = await confirmClose();
 
     // Clean worktree removed, tmux session killed.
     const removeCalls = (api.calls.gitRemoveWorktree ?? []).map((c) => (c[0] as { path: string }).path);
@@ -386,19 +338,7 @@ describe("Sidebar — project close worktree-cleanup + toast path (killProject, 
   it("worktreeCleanOnClose off → no gitRemoveWorktree, no worktree sentence in confirm", async () => {
     installMockApi({
       ...CLOSE_CAPS, ...CLOSE_CAPS });
-    resetStore({
-      worktreeCleanOnClose: false,
-      appToasts: [],
-      refresh: async () => {
-        refreshCalls++;
-      },
-      projects: [
-        proj({
-          tmuxSession: "proj",
-          windows: [makeWindow(0, "/wt/a"), makeWindow(1, "/wt/b")],
-        }),
-      ],
-    });
+    seedClosableProject(false, makeWindow(0, "/wt/a"), makeWindow(1, "/wt/b"));
     mountSidebar();
     await openProjectCloseConfirm();
 
@@ -406,9 +346,7 @@ describe("Sidebar — project close worktree-cleanup + toast path (killProject, 
     expect(h!.docText()).not.toContain("worktree");
     expect(h!.docText()).toContain('Close “proj”');
 
-    const api = (window as unknown as { api: { calls: Record<string, unknown[][]> } }).api;
-    act(() => confirmCloseProjectButton().click());
-    await h!.flush();
+    const { api } = await confirmClose();
 
     expect(api.calls.gitRemoveWorktree).toBeUndefined();
     expect(api.calls.tmuxKillSession).toEqual([["proj"]]);
@@ -421,25 +359,11 @@ describe("Sidebar — project close worktree-cleanup + toast path (killProject, 
       ...CLOSE_CAPS,
       projectMetaDelete: () => Promise.reject(new Error("meta gone")),
     });
-    resetStore({
-      worktreeCleanOnClose: false,
-      appToasts: [],
-      refresh: async () => {
-        refreshCalls++;
-      },
-      projects: [
-        proj({
-          tmuxSession: "proj",
-          windows: [makeWindow(0, "/wt/a")],
-        }),
-      ],
-    });
+    seedClosableProject(false, makeWindow(0, "/wt/a"));
     mountSidebar();
     await openProjectCloseConfirm();
 
-    const api = (window as unknown as { api: { calls: Record<string, unknown[][]> } }).api;
-    act(() => confirmCloseProjectButton().click());
-    await h!.flush();
+    const { api } = await confirmClose();
 
     expect(api.calls.projectMetaDelete).toEqual([["proj"]]);
     // The reject is swallowed + surfaced as an error toast, but refresh() still runs.
@@ -601,23 +525,11 @@ describe("Sidebar — only the active draft is highlighted (BET-1088)", () => {
         },
       ],
       projects: [
-        proj({
-          tmuxSession: "proj",
-          windows: [
-            { index: 0, name: "win", active: true, paneCurrentPath: "/x", opencodeSessionId: null },
-          ],
-        }),
+        singleWindowProject(),
       ],
     });
     h = mount(
-      <Sidebar
-        onOpenSettings={() => {}}
-        onNewProject={() => {}}
-        onNewSessionInProject={() => {}}
-        onOpenResumeModal={() => {}}
-        onOpenCto={() => {}}
-        ctoState={null}
-      />,
+      <Sidebar {...BASE_PROPS} />,
     );
     await h.flush();
 
@@ -663,17 +575,10 @@ describe("Sidebar — nested background job rows (observed, superseded)", () => 
     ],
   ): Harness {
     installMockApi();
-    resetStore({ projects: [proj({ tmuxSession: "proj", windows })] });
+    resetStore({ projects: [proj({ tmuxSession: "proj", windows })], jobs: {}, jobSkew: {} });
     useStore.getState().setJobs(jobs as never);
     h = mount(
-      <Sidebar
-        onOpenSettings={() => {}}
-        onNewProject={() => {}}
-        onNewSessionInProject={() => {}}
-        onOpenResumeModal={() => {}}
-        onOpenCto={() => {}}
-        ctoState={null}
-      />,
+      <Sidebar {...BASE_PROPS} />,
     );
     return h;
   }
@@ -697,6 +602,46 @@ describe("Sidebar — nested background job rows (observed, superseded)", () => 
     expect(h!.container.textContent).toContain("child");
   });
 
+  const view = (over: Record<string, unknown> = {}) => ({
+    rev: { epoch: 1, n: 1 },
+    asOf: 1,
+    state: "working",
+    headline: "Reading <b>the</b> config loader",
+    headlineSource: "model",
+    steps: { done: 3, total: 7, current: null, items: [], source: "checklist", planRevision: 1, grewAt: null },
+    bar: null,
+    live: null,
+    startedAt: 1,
+    endedAt: null,
+    lastProgressAt: null,
+    ceilingAt: null,
+    milestones: [],
+    files: null,
+    usage: null,
+    model: null,
+    ...over,
+  });
+
+  it("a job row shows its 3/7 steps chip and the progress headline as its tooltip (plain text)", () => {
+    mountWith([job({ activity: "editing", view: view() })]);
+    const chip = h!.container.querySelector('[data-testid="job-steps-chip"]');
+    expect(chip?.textContent).toBe("3/7");
+    const row = chip!.closest('[role="treeitem"]') as HTMLElement;
+    expect(row.getAttribute("title")).toContain("Reading <b>the</b> config loader");
+    expect(row.getAttribute("title")).not.toContain("editing");
+    expect(row.querySelector("b")).toBeNull();
+  });
+
+  it("without steps there is no chip; without a view the tooltip is the activity line, as before", () => {
+    mountWith([job({ activity: "editing", view: view({ steps: null }) })]);
+    expect(h!.container.querySelector('[data-testid="job-steps-chip"]')).toBeNull();
+    h!.unmount();
+    mountWith([job({ activity: "editing" })]);
+    expect(h!.container.querySelector('[data-testid="job-steps-chip"]')).toBeNull();
+    const row = [...h!.container.querySelectorAll('[role="treeitem"]')].find((el) => el.textContent?.includes("child")) as HTMLElement;
+    expect(row.getAttribute("title")).toContain("editing");
+  });
+
   it("a superseded record is not rendered as a nested job; its successor is", () => {
     mountWith([
       job({ id: "old", origin: "observed", status: "done", supersededBy: "new" }),
@@ -714,7 +659,7 @@ describe("Sidebar — the box's job nesting and status rollup (WS11 D7)", () => 
   });
   const mountIt = async () => {
     h = mount(
-      <Sidebar onOpenSettings={() => {}} onNewProject={() => {}} onNewSessionInProject={() => {}} onOpenResumeModal={() => {}} onOpenCto={() => {}} ctoState={null} />,
+      <Sidebar {...BASE_PROPS} />,
     );
     await h.flush();
   };
@@ -760,5 +705,127 @@ describe("Sidebar — the box's job nesting and status rollup (WS11 D7)", () => 
     });
     await mountIt();
     expect(h!.container.querySelector('[title*="Running"][title*="2 subagents"]')).not.toBeNull();
+  });
+});
+
+describe("Sidebar — Routines row", () => {
+  let h: Harness | null = null;
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+  function mountRow(props: Partial<{ needsYou: number; unread: number; open: boolean }> = {}) {
+    installMockApi();
+    resetStore({ projects: [] } as never);
+    const onOpenRoutines = vi.fn();
+    h = mount(
+      <Sidebar
+        {...BASE_PROPS}
+        onOpenRoutines={onOpenRoutines}
+        routinesBadge={{ needsYou: props.needsYou ?? 0, unread: props.unread ?? 0 }}
+        routinesOpen={props.open}
+      />,
+    );
+    return onOpenRoutines;
+  }
+  const row = () => h!.container.querySelector('button[aria-label="Open Routines"]') as HTMLButtonElement;
+
+  it("one nav row opens the Routines pane", () => {
+    const open = mountRow();
+    act(() => row().click());
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a red count for runs that need you and a blue one for unread reports; both hidden at zero", () => {
+    mountRow({ needsYou: 1, unread: 3 });
+    expect(row().querySelector('[aria-label="1 need you"]')?.textContent).toBe("1");
+    expect(row().querySelector('[aria-label="3 unread reports"]')?.textContent).toBe("3");
+    h!.unmount();
+    mountRow();
+    expect(row().querySelector("span[aria-label]")).toBeNull();
+  });
+
+  it("is highlighted while the pane is open", () => {
+    mountRow({ open: true });
+    expect(row().className).toContain("bg-raised");
+  });
+});
+
+describe("Sidebar — agent pages (agent screens spec §1.1)", () => {
+  let h: Harness | null = null;
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+
+  const DEV = { slug: "dev", name: "Dev", description: "Writes code", isolation: "worktree", model: null, color: null, builtIn: true, role: "specialist", useWhen: null, notFor: null, notice: null };
+
+  async function mountWith(props: { needsBadge?: { decisions: number; questionDot: boolean }; fleetCount?: number; agentsView?: AgentsView } = {}) {
+    installMockApi({ agentsList: () => Promise.resolve([DEV]) });
+    resetPackageAgentsForTest();
+    resetStore({ projects: [] });
+    const onOpenAgents = vi.fn();
+    h = mount(
+      <Sidebar
+        {...BASE_PROPS}
+        agentsView={props.agentsView ?? null}
+        needsBadge={props.needsBadge ?? { decisions: 0, questionDot: false }}
+        fleetCount={props.fleetCount ?? 0}
+        onOpenAgents={onOpenAgents}
+      />,
+    );
+    await h.flush();
+    await h.flush();
+    return onOpenAgents;
+  }
+
+  it("clicking an agent in the rail opens its profile page", async () => {
+    const open = await mountWith();
+    const row = h!.container.querySelector<HTMLButtonElement>('[data-testid="agent-row"][data-slug="dev"]')!;
+    act(() => row.click());
+    expect(open).toHaveBeenCalledWith({ page: "profile", slug: "dev" });
+  });
+
+  it("the Needs you row carries one red number — decisions waiting on you — and opens the Needs you page", async () => {
+    const open = await mountWith({ needsBadge: { decisions: 4, questionDot: false } });
+    const row = h!.container.querySelector<HTMLButtonElement>('[data-testid="agents-nav-needs"]')!;
+    expect(row.querySelector('[data-testid="agents-needs-badge"]')?.textContent).toBe("4");
+    expect(row.querySelector('[data-testid="agents-needs-dot"]')).toBeNull();
+    expect(row.getAttribute("aria-label")).toBe("Needs you, 4 decisions waiting");
+    act(() => row.click());
+    expect(open).toHaveBeenCalledWith({ page: "needs" });
+  });
+
+  it("with only open questions, Needs you shows a small blue dot instead of a number", async () => {
+    await mountWith({ needsBadge: { decisions: 0, questionDot: true } });
+    const row = h!.container.querySelector<HTMLButtonElement>('[data-testid="agents-nav-needs"]')!;
+    expect(row.querySelector('[data-testid="agents-needs-badge"]')).toBeNull();
+    expect(row.querySelector('[data-testid="agents-needs-dot"]')).toBeTruthy();
+    expect(row.getAttribute("aria-label")).toBe("Needs you, an optional question is open");
+  });
+
+  it("nothing waiting: no number and no dot", async () => {
+    await mountWith();
+    const row = h!.container.querySelector<HTMLButtonElement>('[data-testid="agents-nav-needs"]')!;
+    expect(row.querySelector('[data-testid="agents-needs-badge"], [data-testid="agents-needs-dot"]')).toBeNull();
+    expect(row.getAttribute("aria-label")).toBe("Needs you");
+  });
+
+  it("the Fleet row shows how many tasks are in progress (a plain number, not an alert) and opens the Fleet page", async () => {
+    const open = await mountWith({ fleetCount: 3 });
+    const row = h!.container.querySelector<HTMLButtonElement>('[data-testid="agents-nav-fleet"]')!;
+    expect(row.querySelector('[data-testid="agents-fleet-count"]')?.textContent).toBe("3");
+    expect(row.getAttribute("aria-label")).toBe("Fleet, 3 in progress");
+    act(() => row.click());
+    expect(open).toHaveBeenCalledWith({ page: "fleet" });
+  });
+
+  it("the Needs you row is selected on the Needs you page, the Fleet row on the Fleet page", async () => {
+    await mountWith({ agentsView: { page: "needs" } });
+    expect(h!.container.querySelector('[data-testid="agents-nav-needs"]')?.getAttribute("aria-current")).toBe("page");
+    expect(h!.container.querySelector('[data-testid="agents-nav-fleet"]')?.getAttribute("aria-current")).toBeNull();
+    h!.unmount();
+    await mountWith({ agentsView: { page: "fleet" } });
+    expect(h!.container.querySelector('[data-testid="agents-nav-fleet"]')?.getAttribute("aria-current")).toBe("page");
   });
 });

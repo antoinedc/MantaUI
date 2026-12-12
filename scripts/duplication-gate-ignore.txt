@@ -29,7 +29,7 @@ src/main/installer/handlers.test.ts
 # my BET-1008 additions introduced no new clones.
 src/main/installer/installer.test.ts
 # BET-1395 (reviewer-instructed on the cycle-1 return, 2026-08-29): index.mjs
-# is a ~5k-line route hub whose intra-file idioms (the cto route
+# is a ~5k-line route hub whose intra-file idioms (the route
 # try/catch+respondJson blocks, the segmentsRead/listSegments dir-scan
 # closures, the segment-summary context builders) predate this PR and repeat
 # that file's established shape. The BET-1395 PR touches index.mjs (route +
@@ -38,7 +38,7 @@ src/main/installer/installer.test.ts
 # reviewer's instruction: keep the idiom, exempt the file.
 src/server/index.mjs
 # P3a3-review (fix commit d91521de, 2026-09-15): capabilities.mjs entered the
-# changed-file scan for a ONE-LINE ctoKey threading in markTerminal's notify
+# changed-file scan for a ONE-LINE threading in markTerminal's notify
 # call, which surfaces two PRE-EXISTING clones this PR did not introduce and
 # should not refactor out of scope: (1) the store block whose own header
 # comment documents it as an intentional mirror ("Store (atomic, same pattern
@@ -49,3 +49,12 @@ src/server/index.mjs
 # PR's test-file surfaces (schedule.test.mjs, capabilities.test.mjs) were
 # deduplicated by extraction instead of exemption.
 src/server/capabilities.mjs
+# PR #1841 (webhook tool text): the V1 standalone registrar and its V2 plugin twin
+# repeat the tool descriptions and result text on purpose. The V1 file is copied
+# alone onto a box (docs/opencode-tools/INSTALL.md, AGENTS.md "Background
+# delegation" → "OpenCode tool": the V2 plugin and the V1 registrar share the
+# implementation), so it cannot import a shared module, and
+# scripts/opencode-v2/plugin-pack.test.mjs pins every V2 description verbatim
+# against the V1 one. The strict gate only sees them when a change touches both.
+docs/opencode-plugins-v2/manta/tools/webhook.ts
+docs/opencode-tools/webhook.ts

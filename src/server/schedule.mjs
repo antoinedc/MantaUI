@@ -246,6 +246,11 @@ function genId() {
 // text in BOTH cases; there is deliberately no second text field. Defaulting
 // to "prompt" keeps every existing job and caller (the AI `schedule` tool)
 // unaffected.
+//
+// `routineId` / `preamble` are optional and only set when a routine is moved
+// into a chat (routines.mjs, spec §8.2): the job then fires the routine's prompt
+// here, and `preamble` (the routine's memory) is prepended ONCE, on the first
+// firing that is actually handed to the session.
 export async function createJob(
   {
     cron,
@@ -256,6 +261,8 @@ export async function createJob(
     directory = "",
     kind = "prompt",
     fireAt,
+    routineId,
+    preamble,
     now = () => new Date(),
   },
   { load = loadJobs, save = saveJobs, publish } = {},
@@ -299,6 +306,8 @@ export async function createJob(
     createdAt,
     dueAt,
     lastFiredMinute: null,
+    ...(typeof routineId === "string" && routineId ? { routineId } : {}),
+    ...(typeof preamble === "string" && preamble.trim() ? { preamble } : {}),
   };
   jobs.push(job);
   await save(jobs);
@@ -316,8 +325,16 @@ export async function deleteJob(id, { load = loadJobs, save = saveJobs, publish 
   return { ok: true, deleted: true };
 }
 
+// `sessionID` may also be an ARRAY of session ids: an auto-handoff replacement chain
+// (handoff engine chainOf). A job keeps the id of the session that created it and
+// its firings follow the chain to the live successor, so the successor's list must
+// include its predecessors' jobs or the ⏰ card reads "No scheduled tasks".
 export async function listJobs(sessionID, { load = loadJobs } = {}) {
   const jobs = await load();
+  if (Array.isArray(sessionID)) {
+    const ids = new Set(sessionID.filter(Boolean));
+    return ids.size ? jobs.filter((j) => ids.has(j.sessionID)) : jobs;
+  }
   return sessionID ? jobs.filter((j) => j.sessionID === sessionID) : jobs;
 }
 
@@ -422,6 +439,7 @@ export function createScheduler({
         // Fire. Failures are swallowed (logged) so one bad job can't wedge the
         // loop or block other due jobs; lastFiredMinute is stamped regardless
         // to avoid hammering a persistently-failing send every tick.
+        let preambleUsed = false;
         try {
           if (job.kind === "notify") {
             if (typeof fireNotify === "function") {
@@ -434,19 +452,19 @@ export function createScheduler({
               console.warn(`[schedule] fire job ${job.id}: kind "notify" but fireNotify was not injected`);
             }
           } else {
-            // P3a3: the firing identity (job id + this tick's minute key)
-            // becomes the CTO admission dedupe id for the delivery — a
-            // genuine retry of the same fire dedups, and every NEW firing
-            // minute is a NEW occurrence (content must never be the
-            // identity: recurring identical prompts would fire once ever).
-            await sendPrompt({
+            const delivery = await sendPrompt({
               sessionId: job.sessionID,
-              text: job.prompt,
-              ctoKey: `sched:${job.id}:${key}`,
+              text: job.preamble ? `${job.preamble}\n\n${job.prompt}` : job.prompt,
               // Recurring firings of one job coalesce while the session is busy
               // (promptDelivery) instead of stacking into a burst.
               coalesceKey: `sched:${job.id}`,
+              // Who sent it (promptOrigins): a routine moved into this chat says so, any other follow-up is a schedule.
+              origin: job.routineId ? "routine" : "schedule",
+              sourceRef: job.routineId ? job.routineId : job.id,
             });
+            // A rejected delivery never reached the session, so the preamble stays for the
+            // next firing; a queued/coalesced one counts as delivered (promptDelivery owns it).
+            preambleUsed = !!job.preamble && delivery?.rejected !== true;
           }
         } catch (e) {
           console.warn(`[schedule] fire job ${job.id} failed:`, e?.message ?? e);
@@ -454,7 +472,9 @@ export function createScheduler({
         firedSessions.add(job.sessionID);
         mutated = true;
         if (job.recurring) {
-          survivors.push({ ...job, lastFiredMinute: key });
+          const fired = { ...job, lastFiredMinute: key };
+          if (preambleUsed) delete fired.preamble;
+          survivors.push(fired);
         }
         // one-shot: dropped (not pushed to survivors)
       }

@@ -201,12 +201,16 @@ describe("SeatsPanel", () => {
     });
     await click(buttonByText(h!, "Add seat to Work"));
     expect(h!.text()).not.toContain("breach");
-    expect(m.api.calls.accountsAddSeat[0][0]).toEqual({ provider: "claude", accountId: "a1" });
+    expect(m.api.calls.accountsAddSeat[0][0]).toEqual({ provider: "claude", accountId: "a1", requestId: expect.any(String) });
   });
 });
 
 describe("AddSeatFlow", () => {
-  async function flow(api: Record<string, unknown>, props: Partial<Parameters<typeof AddSeatFlow>[0]> = {}) {
+  async function flow(
+    api: Record<string, unknown>,
+    props: Partial<Parameters<typeof AddSeatFlow>[0]> = {},
+    mountOpts: { strictMode?: boolean } = {},
+  ) {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const onDone = vi.fn();
     const onCancel = vi.fn();
@@ -216,7 +220,7 @@ describe("AddSeatFlow", () => {
       ...api,
     });
     resetStore({ appToasts: [] } as never);
-    h = mount(<AddSeatFlow provider="codex" accountId="a1" accountLabel="Work" onDone={onDone} onCancel={onCancel} {...props} />);
+    h = mount(<AddSeatFlow provider="codex" accountId="a1" accountLabel="Work" onDone={onDone} onCancel={onCancel} {...props} />, mountOpts);
     await h.flush();
     return { m, onDone, onCancel };
   }
@@ -238,11 +242,83 @@ describe("AddSeatFlow", () => {
     expect(h!.container.querySelector("[role=status]")?.textContent).toContain("Added Seat 2");
   });
 
+  it("R1: under StrictMode the start effect runs twice but both starts carry ONE request id (one sign-in)", async () => {
+    // A box that honours the idempotency key: the same id is the same flow.
+    const flows = new Map<string, string>();
+    const add = vi.fn(async (input: { requestId?: string }) => {
+      if (!flows.has(input.requestId!)) flows.set(input.requestId!, `n${flows.size + 1}`);
+      return { seatId: flows.get(input.requestId!)!, connect: { shape: "oauth-auto", url: "https://login.example", instructions: "code ABCD-1234" } };
+    });
+    const cancel = vi.fn(() => Promise.resolve({ ok: true }));
+    const { m } = await flow({ accountsAddSeat: add, accountsCancelSeat: cancel, accountsSeatStatus: () => Promise.resolve({ state: "pending" }) }, {}, { strictMode: true });
+    expect(add.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(add.mock.calls[0][0].requestId).toEqual(expect.any(String));
+    expect(new Set(add.mock.calls.map((c) => c[0].requestId)).size).toBe(1);
+    expect(flows.size).toBe(1);
+    expect(m.api.calls.accountsCancelSeat).toBeUndefined();
+    expect(h!.text()).toContain("login.example");
+  });
+
+  it("R1: Try again after a failure is a NEW request id", async () => {
+    const add = vi
+      .fn()
+      .mockResolvedValueOnce({ error: "login-failed", message: accountsErrorMessage("login-failed") })
+      .mockResolvedValue({ seatId: "n2", connect: { shape: "oauth-auto", url: "https://login.example", instructions: "" } });
+    await flow({ accountsAddSeat: add, accountsSeatStatus: () => Promise.resolve({ state: "pending" }) });
+    await click(buttonByText(h!, "Try again"));
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(add.mock.calls[1][0].requestId).not.toBe(add.mock.calls[0][0].requestId);
+  });
+
+  it("R2: an answer that arrives after the card was closed is cancelled on the box", async () => {
+    let resolve!: (v: unknown) => void;
+    const cancel = vi.fn(() => Promise.resolve({ ok: true }));
+    await flow({ accountsAddSeat: () => new Promise((r) => (resolve = r)), accountsCancelSeat: cancel });
+    h!.unmount();
+    h = null;
+    await act(async () => {
+      resolve({ seatId: "late1", connect: { shape: "oauth-auto", url: "https://login.example", instructions: "" } });
+      await Promise.resolve();
+    });
+    expect(cancel).toHaveBeenCalledWith({ seatId: "late1" });
+  });
+
+  it("R2: an answer for a start the card has moved past is cancelled; the live start's seat is kept", async () => {
+    const resolvers: Array<(v: unknown) => void> = [];
+    const cancel = vi.fn(() => Promise.resolve({ ok: true }));
+    await flow({
+      accountsAddSeat: () => new Promise((r) => resolvers.push(r)),
+      accountsCancelSeat: cancel,
+      accountsSeatStatus: () => Promise.resolve({ state: "pending" }),
+    });
+    h!.rerender?.(<AddSeatFlow provider="codex" accountId="a2" accountLabel="Other" onDone={() => {}} onCancel={() => {}} />);
+    await h!.flush();
+    expect(resolvers).toHaveLength(2);
+    const connect = { shape: "oauth-auto", url: "https://login.example", instructions: "" };
+    await act(async () => {
+      resolvers[1]({ seatId: "live", connect });
+      resolvers[0]({ seatId: "stale", connect });
+      await Promise.resolve();
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith({ seatId: "stale" });
+  });
+
+  it("R3: while the box is saving the login the card says so (polite status), keeps Cancel, and does not give up", async () => {
+    const { onDone } = await flow({ accountsSeatStatus: () => Promise.resolve({ state: "pending", phase: "finishing" }) });
+    await tick();
+    const status = h!.container.querySelector("[role=status]");
+    expect(status?.textContent).toContain("Login received");
+    expect(h!.text()).not.toContain("login.example");
+    expect(h!.container.querySelector('button[aria-label="Cancel"]')).toBeTruthy();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
   // The Claude sign-in: Submit stays busy ("Saving…") from the moment the code
   // is pasted until the seat is filed AND the list is refreshed — then the
   // panel reports done. A sign-in that exits with an error fails at once.
   async function claudeFlow(status: () => Promise<unknown>) {
-    let ptyCb: ((e: unknown) => void) | null = null;
+    const ptyCbs: Array<(e: unknown) => void> = [];
     const r = await flow(
       {
         accountsAddSeat: () =>
@@ -250,8 +326,10 @@ describe("AddSeatFlow", () => {
         accountsSeatStatus: status,
         ptyWrite: () => Promise.resolve(),
         onPtyEvent: (cb: (e: unknown) => void) => {
-          ptyCb = cb;
-          return () => {};
+          ptyCbs.push(cb);
+          return () => {
+            ptyCbs.splice(ptyCbs.indexOf(cb), 1);
+          };
         },
       },
       { provider: "claude" },
@@ -266,7 +344,7 @@ describe("AddSeatFlow", () => {
       buttonByText(h!, "Submit")!.click();
     });
     await h!.flush();
-    return { ...r, emitPty: (e: unknown) => ptyCb?.(e) };
+    return { ...r, emitPty: (e: unknown) => [...ptyCbs].forEach((cb) => cb(e)) };
   }
 
   it("Claude: Submit stays busy until the new seat is listed, then the panel reports done", async () => {
@@ -289,6 +367,55 @@ describe("AddSeatFlow", () => {
     await h!.flush();
     expect(h!.text()).toContain("That code didn't work");
     expect(h!.text()).not.toContain("Saving…");
+  });
+
+  it("Claude: the sign-in link of the current CLI (claude.ai, OSC 8) shows up once complete, even split across chunks", async () => {
+    const { emitPty } = await claudeFlow(() => Promise.resolve({ state: "pending" }));
+    const key = "claude-login-k";
+    const link = "https://claude.ai/oauth/authorize?FAKE-token_0123456789abcdefghijklmnopqrstuvwxyz";
+    const out = `Opening browser to sign in…\r\nIf the browser didn't open, visit:\r\n\x1b]8;;${link}\x07\x1b[94m${link}\x1b[39m\x1b]8;;\x07\r\nPaste code here if prompted > `;
+    const cut = out.indexOf("z-Oebf") + 8;
+    await act(async () => emitPty({ kind: "data", sessionKey: key, data: out.slice(0, cut) }));
+    expect(h!.container.querySelector(`a[href^="https://claude.ai/oauth"]`)).toBeNull();
+    await act(async () => emitPty({ kind: "data", sessionKey: key, data: out.slice(cut) }));
+    expect(h!.container.querySelector(`a[href="${link}"]`)).toBeTruthy();
+  });
+
+  it("Claude: a failed exit shows what the CLI said (never the code), not a fixed guess", async () => {
+    const { emitPty } = await claudeFlow(() => Promise.resolve({ state: "pending" }));
+    const key = "claude-login-k";
+    await act(async () => {
+      emitPty({ kind: "data", sessionKey: key, data: "CODE#STATE\r\r\nSigning in…\r\nLogin failed: oauth_not_allowed_for_organization\r\n" });
+      emitPty({ kind: "exit", sessionKey: key, code: 1 });
+    });
+    await h!.flush();
+    expect(h!.text()).toContain("Your organization doesn't allow signing in this way");
+    expect(h!.text()).not.toContain("CODE#STATE");
+    expect(h!.text()).not.toContain("That code didn't work");
+  });
+
+  it("Claude: a rejected code says so and a silent failed exit keeps the generic copy", async () => {
+    const first = await claudeFlow(() => Promise.resolve({ state: "pending" }));
+    await act(async () => {
+      first.emitPty({ kind: "data", sessionKey: "claude-login-k", data: "Couldn't log in: That code wasn't accepted. It may be incomplete, expired.\r\n" });
+      first.emitPty({ kind: "exit", sessionKey: "claude-login-k", code: 1 });
+    });
+    await h!.flush();
+    expect(h!.text()).toContain("That code didn't work (it may be incomplete, expired, already used");
+    expect(h!.text()).toContain("Start the sign-in again.");
+  });
+
+  it("Claude: the CLI asking again for a code without # stops the spinner and says what to fix, in place", async () => {
+    const { emitPty } = await claudeFlow(() => Promise.resolve({ state: "pending" }));
+    expect(h!.text()).toContain("Saving…");
+    await act(async () => {
+      emitPty({ kind: "data", sessionKey: "claude-login-k", data: "x\r\r\nThat doesn't look like the full code. Copy all of it, including the # in the middle.\r\nPaste code here if prompted > " });
+    });
+    await h!.flush();
+    expect(h!.text()).not.toContain("Saving…");
+    expect(h!.text()).toContain("copy all of it, including the # in the middle");
+    // the card stays on the code step: the input is still there to retry with
+    expect(h!.container.querySelector('input[placeholder="paste the code"]')).toBeTruthy();
   });
 
   it("duplicate-login: a clear message and Try again restarts", async () => {

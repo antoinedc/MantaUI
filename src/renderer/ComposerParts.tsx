@@ -20,6 +20,8 @@ import { formatClock, VOICE_TAP_HOLD_MS } from "../shared/waveform.mjs";
 import { useSelectedIntoView } from "./PaletteShell";
 import { MeasureColumn } from "./MeasureColumn";
 import { Chip } from "./Chip";
+import { AgentBadge } from "./AgentBadge";
+import { Pill } from "./Pill";
 import type { PlanToggleState } from "./chatUtils";
 
 /**
@@ -188,45 +190,54 @@ export function SessionToolbar({
   onSchedules,
   onSecrets,
   onWebhooks,
+  show = { schedules: true, secrets: true, webhooks: true },
 }: {
   scheduleCount: number;
   onSchedules: () => void;
   onSecrets: () => void;
   onWebhooks: () => void;
+  /** Which of the three buttons are rendered (an agent's conversation shows only the ones that have something to cancel). */
+  show?: { schedules: boolean; secrets: boolean; webhooks: boolean };
 }) {
   const cnum =
     "font-mono text-[11px] leading-none font-semibold text-text-muted tabular-nums";
   return (
     <span className="flex items-center gap-2 text-meta">
-      <button
-        onClick={onSchedules}
-        className={mbtn}
-        title="View / cancel scheduled tasks"
-        aria-label="schedules"
-      >
-        <Clock size={16} strokeWidth={2} aria-hidden="true" />
-        {scheduleCount > 0 && (
-          <span className={cnum} aria-hidden="true">
-            {scheduleCount}
-          </span>
-        )}
-      </button>
-      <button
-        onClick={onSecrets}
-        className={mbtn}
-        title="Manage secrets the agent can use (values never enter the chat)"
-        aria-label="secrets"
-      >
-        <Key size={16} strokeWidth={2} aria-hidden="true" />
-      </button>
-      <button
-        onClick={onWebhooks}
-        className={mbtn}
-        title="View / revoke inbound webhooks (external events that wake this session)"
-        aria-label="webhooks"
-      >
-        <Webhook size={16} strokeWidth={2} aria-hidden="true" />
-      </button>
+      {show.schedules && (
+        <button
+          onClick={onSchedules}
+          className={mbtn}
+          title="View / cancel scheduled tasks"
+          aria-label="schedules"
+        >
+          <Clock size={16} strokeWidth={2} aria-hidden="true" />
+          {scheduleCount > 0 && (
+            <span className={cnum} aria-hidden="true">
+              {scheduleCount}
+            </span>
+          )}
+        </button>
+      )}
+      {show.secrets && (
+        <button
+          onClick={onSecrets}
+          className={mbtn}
+          title="Manage secrets the agent can use (values never enter the chat)"
+          aria-label="secrets"
+        >
+          <Key size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+      {show.webhooks && (
+        <button
+          onClick={onWebhooks}
+          className={mbtn}
+          title="View / revoke inbound webhooks (external events that wake this session)"
+          aria-label="webhooks"
+        >
+          <Webhook size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
     </span>
   );
 }
@@ -425,6 +436,11 @@ export function TypeaheadPopup({
               />
             );
           })}
+          {rows.some((r) => r.agent) && (
+            <div className="border-t border-border-subtle px-2 py-1 text-micro tracking-normal text-text-faint">
+              Seated in this project first · ⏎ mention
+            </div>
+          )}
         </div>
       </MeasureColumn>
     </div>
@@ -452,15 +468,22 @@ function TypeaheadRowButton({
       ref={ref}
       onClick={onSelect}
       onMouseEnter={onHover}
+      {...(row.agent ? { "data-testid": "agent-pick-row", "data-slug": row.key } : {})}
       className={
         "w-full text-left px-2 py-1 flex items-center gap-2 " +
         (active ? "bg-accent-bg text-text" : "text-text-muted hover:bg-bg-soft")
       }
     >
-      <span className="truncate flex-1">{row.primary}</span>
+      {row.agent && <AgentBadge agent={row.agent} size="rail" />}
+      <span className={row.agent ? "shrink-0" : "truncate flex-1"}>{row.primary}</span>
       {row.secondary && (
-        <span className="text-text-faint truncate max-w-[50%] text-label">
+        <span className={"text-text-faint truncate text-label " + (row.agent ? "min-w-0 flex-1" : "max-w-[50%]")}>
           {row.secondary}
+        </span>
+      )}
+      {row.agent?.pill && (
+        <span className="shrink-0" data-testid="agent-pick-pill">
+          <Pill tone={row.agent.pill === "seated here" ? "ok" : "neutral"}>{row.agent.pill}</Pill>
         </span>
       )}
     </button>
@@ -684,6 +707,7 @@ export function PlanChip({
   plan: PlanToggleState;
   onToggle: () => void;
 }) {
+  if (plan.hidden) return null;
   return plan.loading ? (
     <span
       className="inline-flex items-center h-[9px] rounded-full bg-border animate-pulse"
@@ -719,10 +743,14 @@ export function TrustRow({
   setChatAutoAllow,
   trailing,
   status,
+  hideTrust = false,
 }: {
   planOn: boolean;
   chatAutoAllow: boolean;
   setChatAutoAllow: (v: boolean) => Promise<void>;
+  /** An agent's conversation: what an agent may do is set by the user's autonomy settings, so there is no per-conversation bypass
+   *  (nor plan-mode claim) here — only the transient `status` line remains. */
+  hideTrust?: boolean;
   /** Another ambient control for the same line (the handoff mode), after the trust state. */
   trailing?: React.ReactNode;
   /** Transient key-hint text (busy send / voice), right-aligned. Lives here, not in
@@ -731,7 +759,7 @@ export function TrustRow({
 }) {
   return (
     <div className="pb-3 flex items-center gap-4 min-w-0">
-      {planOn ? (
+      {hideTrust ? null : planOn ? (
         <span className="shrink-0 whitespace-nowrap inline-flex items-center gap-2 text-[11px] leading-none font-normal py-[6px] px-0 text-text-muted">
           <Shield size={14} aria-hidden="true" />
           Plan mode — edits blocked

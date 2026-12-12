@@ -10,6 +10,7 @@ import {
   firstCronMatchAtOrAfter,
   createJob,
   createScheduler,
+  listJobs,
 } from "./schedule.mjs";
 
 // ----------------------------------------------------------------------------
@@ -299,8 +300,9 @@ test("tick fires a job with no kind as prompt (regression for legacy store jobs)
   assert.deepEqual(h.promptSent[0], {
     sessionId: "ses_abc",
     text: "check the deploy",
-    ctoKey: "sched:legacy1:2026-08-18T09:01",
     coalesceKey: "sched:legacy1",
+    origin: "schedule",
+    sourceRef: "legacy1",
   });
   assert.equal(h.notifySent.length, 0);
 });
@@ -366,39 +368,36 @@ test("tick fires a due recurring job and stamps lastFiredMinute", async () => {
   assert.deepEqual(h.sent[0], {
     sessionId: "ses_abc",
     text: "check the deploy",
-    ctoKey: "sched:job1:2026-06-20T15:05",
     coalesceKey: "sched:job1",
+    origin: "schedule",
+    sourceRef: "job1",
   });
   assert.equal(h.jobs.length, 1, "recurring job survives");
   assert.equal(h.jobs[0].lastFiredMinute, "2026-06-20T15:05");
 });
 
-test("fired prompt carries coalesceKey sched:<jobId> alongside the unchanged ctoKey", async () => {
+test("fired prompt carries coalesceKey sched:<jobId>", async () => {
   const now = localDate(2026, 6, 20, 15, 5);
   const h = harness([baseJob], now);
   const { tick } = createScheduler(h.deps);
   await tick();
   assert.equal(h.sent[0].coalesceKey, "sched:job1");
-  assert.equal(h.sent[0].ctoKey, "sched:job1:2026-06-20T15:05");
 });
 
-test("each firing minute carries a NEW ctoKey occurrence identity (same text never dedupes recurring fires)", async () => {
+test("every firing minute delivers again (the same text never dedupes recurring fires)", async () => {
   const now = localDate(2026, 6, 20, 15, 5); // matches */5
   const h = harness([{ ...baseJob, lastFiredMinute: "2026-06-20T15:00" }], now);
   const { tick } = createScheduler(h.deps);
   await tick();
-  assert.equal(h.sent[0].ctoKey, "sched:job1:2026-06-20T15:05");
-  // Advance one firing interval: same job, same prompt text — the identity
-  // must be the minute key, so a CTO-conversation delivery is a NEW
-  // occurrence (the content-hash defect made this fire once ever).
+  assert.equal(h.sent.length, 1);
+  // Advance one firing interval: same job, same prompt text — it fires again.
   const next = localDate(2026, 6, 20, 15, 10);
   h.deps.now = () => next;
   h.deps.load = async () => h.jobs.map((j) => ({ ...j }));
   const { tick: tick2 } = createScheduler(h.deps);
   await tick2();
   assert.equal(h.sent.length, 2);
-  assert.equal(h.sent[1].ctoKey, "sched:job1:2026-06-20T15:10");
-  assert.equal(h.sent[1].text, h.sent[0].text, "identical text, distinct occurrence identity");
+  assert.equal(h.sent[1].text, h.sent[0].text, "identical text, delivered again");
 });
 
 test("tick does NOT fire a job that isn't due this minute", async () => {
@@ -515,8 +514,9 @@ test("tick fires a job whose directory exists (regression)", async () => {
   assert.deepEqual(h.sent[0], {
     sessionId: "ses_abc",
     text: "check the deploy",
-    ctoKey: "sched:job1:2026-06-20T15:05",
     coalesceKey: "sched:job1",
+    origin: "schedule",
+    sourceRef: "job1",
   });
 });
 
@@ -571,8 +571,9 @@ test("tick processes a mix of live and dead-cwd jobs correctly", async () => {
   assert.deepEqual(h.sent[0], {
     sessionId: "ses_abc",
     text: "check the deploy",
-    ctoKey: "sched:live1:2026-06-20T15:05",
     coalesceKey: "sched:live1",
+    origin: "schedule",
+    sourceRef: "live1",
   });
   // Both jobs survive: live with stamped minute, dead auto-disabled.
   assert.equal(h.jobs.length, 2);
@@ -742,6 +743,16 @@ test("tick stamps a legacy one-shot with a FUTURE cron date and lets it survive"
 // Timezone switch (boxTimeZone.mjs sets process.env.TZ at runtime)
 // ----------------------------------------------------------------------------
 
+// Runs a module script in a child process started under TZ=UTC; resolves to the JSON on its last output line.
+function runUtcScript(script) {
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    env: { ...process.env, TZ: "UTC" },
+    cwd: new URL("../..", import.meta.url).pathname,
+    encoding: "utf8",
+  });
+  return JSON.parse(out.trim().split("\n").pop());
+}
+
 test("a TZ switch between two instants in the SAME wall minute fires a recurring job once (dedupe key is wall-clock)", () => {
   // TZ is process-wide and sticky, so this runs in a child process: nothing can leak into the suite.
   const script = `
@@ -763,12 +774,7 @@ test("a TZ switch between two instants in the SAME wall minute fires a recurring
     await tick();
     console.log(JSON.stringify({ afterFirst, total: fired }));
   `;
-  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
-    env: { ...process.env, TZ: "UTC" },
-    cwd: new URL("../..", import.meta.url).pathname,
-    encoding: "utf8",
-  });
-  assert.deepEqual(JSON.parse(out.trim().split("\n").pop()), { afterFirst: 1, total: 1 });
+  assert.deepEqual(runUtcScript(script), { afterFirst: 1, total: 1 });
 });
 
 test("cron is evaluated in the process TZ: the same instant matches 09:00 only in the zone where it is 09:00", () => {
@@ -780,10 +786,91 @@ test("cron is evaluated in the process TZ: the same instant matches 09:00 only i
     const paris = cronMatches("0 9 * * *", at);
     console.log(JSON.stringify({ utc, paris }));
   `;
-  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
-    env: { ...process.env, TZ: "UTC" },
-    cwd: new URL("../..", import.meta.url).pathname,
-    encoding: "utf8",
-  });
-  assert.deepEqual(JSON.parse(out.trim().split("\n").pop()), { utc: false, paris: true });
+  assert.deepEqual(runUtcScript(script), { utc: false, paris: true });
+});
+
+// ----------------------------------------------------------------------------
+// Routines (spec §8.2): optional `routineId` + one-shot `preamble`
+// ----------------------------------------------------------------------------
+
+test("createJob stores routineId and preamble only when given; the rest of the shape is unchanged", async () => {
+  const plain = await createJob({ cron: "0 9 * * *", prompt: "p", sessionID: "ses_x" }, { load: async () => [], save: async () => {} });
+  assert.equal("routineId" in plain.job, false);
+  assert.equal("preamble" in plain.job, false);
+  const moved = await createJob(
+    { cron: "0 9 * * *", prompt: "p", sessionID: "ses_x", routineId: "ab12cd34", preamble: "Notes:\n\nbaseline" },
+    { load: async () => [], save: async () => {} },
+  );
+  assert.equal(moved.job.routineId, "ab12cd34");
+  assert.equal(moved.job.preamble, "Notes:\n\nbaseline");
+  assert.deepEqual(Object.keys(plain.job).sort(), Object.keys(moved.job).filter((k) => k !== "routineId" && k !== "preamble").sort());
+  const blank = await createJob({ cron: "0 9 * * *", prompt: "p", sessionID: "ses_x", preamble: "  " }, { load: async () => [], save: async () => {} });
+  assert.equal("preamble" in blank.job, false);
+});
+
+test("tick prepends the preamble on the first delivered firing only, then clears it", async () => {
+  const job = { ...baseJob, id: "job9", cron: "*/5 * * * *", routineId: "ab12cd34", preamble: "Notes from earlier runs of this routine:\n\nbaseline" };
+  const h = harness([job], localDate(2026, 6, 20, 15, 5));
+  await createScheduler(h.deps).tick();
+  assert.equal(h.sent[0].text, "Notes from earlier runs of this routine:\n\nbaseline\n\ncheck the deploy");
+  assert.equal("preamble" in h.jobs[0], false, "consumed");
+  assert.equal(h.jobs[0].routineId, "ab12cd34", "routineId stays");
+  h.deps.now = () => localDate(2026, 6, 20, 15, 10);
+  await createScheduler(h.deps).tick();
+  assert.equal(h.sent[1].text, "check the deploy");
+});
+
+test("a rejected delivery keeps the preamble for the next firing; a queued or coalesced one counts as delivered; a thrown one keeps it", async () => {
+  const job = { ...baseJob, id: "job9", preamble: "P" };
+  for (const [result, kept] of [
+    [{ rejected: true }, true],
+    [{ delivered: false, queued: true }, false],
+    [{ delivered: false, queued: true, coalesced: true }, false],
+    [{ delivered: true }, false],
+    [undefined, false],
+  ]) {
+    const h = harness([job], localDate(2026, 6, 20, 15, 5));
+    h.deps.sendPrompt = async (args) => {
+      h.sent.push(args);
+      return result;
+    };
+    await createScheduler(h.deps).tick();
+    assert.equal("preamble" in h.jobs[0], kept, JSON.stringify(result));
+  }
+  const h = harness([job], localDate(2026, 6, 20, 15, 5));
+  h.deps.sendPrompt = async () => {
+    throw new Error("down");
+  };
+  await createScheduler(h.deps).tick();
+  assert.equal(h.jobs[0].preamble, "P", "a failed send never delivered it");
+});
+
+test("listJobs takes a replacement chain: a successor session lists its predecessors' jobs", async () => {
+  const jobs = [
+    { id: "a", sessionID: "ses_old" },
+    { id: "b", sessionID: "ses_new" },
+    { id: "c", sessionID: "ses_other" },
+  ];
+  const load = async () => jobs;
+  assert.deepEqual((await listJobs(["ses_old", "ses_new"], { load })).map((j) => j.id), ["a", "b"]);
+  assert.deepEqual((await listJobs("ses_new", { load })).map((j) => j.id), ["b"]);
+  assert.equal((await listJobs(undefined, { load })).length, 3);
+  assert.equal((await listJobs([], { load })).length, 3);
+});
+
+test("a fired follow-up records who sent it: origin schedule, source reference = the job id", async () => {
+  const now = localDate(2026, 6, 20, 15, 5);
+  const h = harness([baseJob], now);
+  await createScheduler(h.deps).tick();
+  assert.equal(h.sent[0].origin, "schedule");
+  assert.equal(h.sent[0].sourceRef, "job1");
+});
+
+test("a routine moved into a chat fires as origin routine with the routine id as source reference", async () => {
+  const now = localDate(2026, 6, 20, 15, 5);
+  const h = harness([{ ...baseJob, routineId: "rt_42", preamble: "memory" }], now);
+  await createScheduler(h.deps).tick();
+  assert.equal(h.sent[0].origin, "routine");
+  assert.equal(h.sent[0].sourceRef, "rt_42");
+  assert.equal(h.sent[0].coalesceKey, "sched:job1", "pacing is unchanged");
 });

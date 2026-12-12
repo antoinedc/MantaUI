@@ -26,6 +26,9 @@ const CHROME =
 const CHROME_XL =
   "inline-flex items-center justify-center text-text-faint hover:text-text hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent rounded-md p-2";
 
+const CHROME_SM =
+  "inline-flex items-center justify-center text-text-faint hover:text-text hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent rounded-xs p-1";
+
 function buttonEl(h: Harness): HTMLButtonElement {
   const el = h.container.querySelector("button") as HTMLButtonElement;
   expect(el).toBeTruthy();
@@ -41,6 +44,12 @@ describe("IconButton", () => {
   afterEach(() => {
     h?.unmount();
     h = null;
+  });
+
+  it("sm is the text-sized variant: the md chrome with a 12px icon (the size of 12px meta text), for a control that sits inside a line of text", () => {
+    h = mount(<IconButton label="Refresh" icon={<Terminal />} size="sm" />);
+    expect(buttonEl(h).className).toBe(CHROME_SM);
+    expect(iconSize(h)).toBe("12");
   });
 
   it("renders the square hit area, --r-xs radius, resting tx3→tx1 hover and --fill-hover bg per the contract", () => {

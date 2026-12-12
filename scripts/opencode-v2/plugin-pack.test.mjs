@@ -11,6 +11,10 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { installV2Plugins } from "../../src/server/upgradeV2Prepare.mjs";
+import { createBoxRead } from "../../src/server/boxRead.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -19,7 +23,7 @@ import { loadV1Tools, parseV1Inventory, v1ToolName } from "./v1-tools.mjs";
 import { cannedResponse } from "./fake-manta-server.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
+const PLUGIN_SRC = join(HERE, "..", "..", "docs", "opencode-plugins-v2");
 const TOKEN = "ab12".repeat(8); // 32 hex chars, built so no key-shaped literal sits in the source
 const CTX = { sessionID: "ses_test123", messageID: "msg_test456", directory: "/work/proj" };
 
@@ -47,7 +51,10 @@ function installFakeFetch(handler = cannedResponse) {
 }
 
 const v1 = await loadV1Tools();
-const v2Tree = await transpileTree(PLUGIN_DIR, {
+const v2Config = await mkdtemp(join(tmpdir(), "manta-v2-install-"));
+const { installed } = await installV2Plugins({ srcDir: PLUGIN_SRC, configDir: v2Config });
+assert.ok(installed.includes("manta"));
+const v2Tree = await transpileTree(join(v2Config, "plugins", "manta"), {
   rewrite: (code) =>
     code.replace(
       /from\s+"@opencode\/plugin"/g,
@@ -61,13 +68,17 @@ after(async () => {
   globalThis.fetch = realFetch;
   await v1.cleanup();
   await v2Tree.cleanup();
+  await rm(v2Config, { recursive: true, force: true });
 });
 
+// Tools that never had a V1 file: V2 introduced them (routines: spec 2026-10-30; knowledge: spec 2026-11-16; agent_handoff: agents phase 2; agent_change: agents phase 4; agent_propose and research_*: agents phase 5A; agent_trial*: Architect v2; research_library_*: the research library).
+const V2_ONLY = ["agent_change", "agent_handoff", "agent_projects", "agent_propose", "agent_read", "agent_start_task", "agent_trial", "agent_trial_read", "agent_trial_wait", "handoff", "knowledge_note", "knowledge_read", "knowledge_search", "request_context", "request_report", "research_fetch", "research_library_find", "research_library_save", "research_read", "research_search", "routine_create", "routine_delete", "routine_list", "routine_report", "routine_run", "routine_update", "session_link", "session_unlink", "skills_installed", "todo_write", "topic_done", "topic_start", "topic_suggest", "topic_title", "tracker_comment", "tracker_duty", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"];
+
 describe("tool inventory", () => {
-  test("V1 inventory is the 45 tools the spec names", async () => {
+  test("V1 inventory is the 43 tools the spec names", async () => {
     const inv = await parseV1Inventory();
-    assert.equal(inv.length, 45);
-    assert.equal(new Set(inv.map((i) => i.name)).size, 45, "V1 names are unique");
+    assert.equal(inv.length, 43);
+    assert.equal(new Set(inv.map((i) => i.name)).size, 43, "V1 names are unique");
   });
 
   test("V1 name derivation: <file>_<export> unless the export is already the full name", () => {
@@ -76,31 +87,90 @@ describe("tool inventory", () => {
     assert.equal(v1ToolName("secrets", "provide"), "secrets_provide");
     assert.equal(v1ToolName("webhook", "remove"), "webhook_remove");
     assert.equal(v1ToolName("notify", "notify"), "notify");
-    assert.equal(v1ToolName("cto", "cto"), "cto");
-    assert.equal(v1ToolName("cto-fact", "cto_fact"), "cto_fact");
+    assert.equal(v1ToolName("box-read", "box_read"), "box_read");
     assert.equal(v1ToolName("media", "media_show"), "media_show");
     assert.equal(v1ToolName("manta-app", "manta_compact_session"), "manta_compact_session");
     assert.equal(v1ToolName("delegate", "delegate_list"), "delegate_list");
   });
 
-  test("V2 tool-name set equals the V1 tool-name set (plus the V2-only todo_write and handoff)", async () => {
+  test("V2 tool-name set equals the V1 tool-name set (plus the V2-only tools)", async () => {
     const inv = await parseV1Inventory();
     const v1Names = new Set(inv.map((i) => i.name));
     const v2Names = new Set(v2.allTools.map((t) => t.name));
     assert.deepEqual([...v1Names].filter((n) => !v2Names.has(n)).sort(), [], "V1 tools missing in V2");
     assert.deepEqual(
       [...v2Names].filter((n) => !v1Names.has(n)).sort(),
-      ["handoff", "todo_write"],
-      "V2 adds exactly todo_write and handoff",
+      V2_ONLY,
+      "V2 adds exactly todo_write, handoff and the routines tools",
     );
-    assert.equal(v2.allTools.length, 47);
+    assert.equal(v2.allTools.length, 43 + V2_ONLY.length);
     assert.ok(!v2Names.has("todowrite"), "todowrite is reserved by V2");
   });
 
   test("every V1 export has a V2 twin loaded from the real V1 module", () => {
     for (const t of v2.allTools) {
-      if (t.name === "todo_write" || t.name === "handoff") continue;
+      if (V2_ONLY.includes(t.name)) continue;
       assert.ok(v1.tools[t.name], `V1 module for ${t.name}`);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The CTO tools are gone; box_read replaces the old `cto` read tool
+// ---------------------------------------------------------------------------
+
+const RETIRED_TOOL_NAMES = ["cto", "cto_fact", "cto_verdict", "send_to_cto"];
+
+describe("retired CTO tools / box_read", () => {
+  test("neither the V1 inventory nor the V2 pack offers a CTO tool", async () => {
+    const names = [...(await parseV1Inventory()).map((i) => i.name), ...v2.allTools.map((t) => t.name)];
+    for (const retired of RETIRED_TOOL_NAMES) assert.ok(!names.includes(retired), `${retired} is retired`);
+    assert.ok(names.filter((n) => n === "box_read").length === 2, "box_read is in both V1 and V2");
+  });
+
+  test("no tool source file under docs/ keeps a CTO tool", async () => {
+    for (const dir of [join(PLUGIN_SRC, "manta", "tools"), join(HERE, "..", "..", "docs", "opencode-tools")]) {
+      const files = await readdir(dir);
+      for (const f of ["cto.ts", "cto-fact.ts", "cto-verdict.ts", "send-to-cto.ts"]) assert.ok(!files.includes(f), `${dir}/${f}`);
+      assert.ok(files.includes("box-read.ts"), `${dir}/box-read.ts`);
+    }
+  });
+
+  test("box_read's description names no CTO and its verbs are exactly the server's kept read verbs", () => {
+    const tool = v2.allTools.find((t) => t.name === "box_read");
+    assert.doesNotMatch(tool.description, /\bcto\b/i);
+    assert.doesNotMatch(tool.input.properties.tool.description, /\bcto\b/i);
+    const listed = tool.input.properties.tool.description.replace(/^.*One of: /, "").replace(/\.$/, "").split(", ").sort();
+    const served = createBoxRead({}).tools.map((t) => t.name).sort();
+    assert.deepEqual(listed, served);
+    assert.equal(served.length, 23);
+    assert.equal(tool.input.properties.approve, undefined, "reads need no confirmation argument");
+  });
+
+  test("an unknown verb answers the plain unknown-verb error, not an exception", async () => {
+    const tool = v2.allTools.find((t) => t.name === "box_read");
+    const calls = installFakeFetch();
+    const out = JSON.parse(await tool.execute({ tool: "read_inbox", args: {} }, CTX));
+    assert.equal(calls[0].url, "http://manta.test/api/box-read");
+    assert.equal(out.ok, false);
+    assert.match(out.error, /^unknown box_read tool: read_inbox/);
+    assert.doesNotMatch(out.error, /knowledge_note|notify/);
+  });
+
+  test("the installer removes the retired tool files from an installed copy of the plugin", async () => {
+    const config = await mkdtemp(join(tmpdir(), "manta-stale-install-"));
+    try {
+      const tools = join(config, "plugins", "manta", "tools");
+      await mkdir(tools, { recursive: true });
+      for (const f of ["cto.ts", "cto-fact.ts", "cto-verdict.ts", "send-to-cto.ts"]) await writeFile(join(tools, f), "// stale copy\n");
+      const out = await installV2Plugins({ srcDir: PLUGIN_SRC, configDir: config });
+      assert.equal(out.changed, true);
+      const left = await readdir(tools);
+      for (const f of ["cto.ts", "cto-fact.ts", "cto-verdict.ts", "send-to-cto.ts"]) assert.ok(!left.includes(f), `${f} removed`);
+      await access(join(tools, "box-read.ts"));
+      assert.match(await readFile(join(tools, "index.ts"), "utf8"), /box-read\.ts/);
+    } finally {
+      await rm(config, { recursive: true, force: true });
     }
   });
 });
@@ -162,8 +232,7 @@ describe("input schema parity (V2 JSON Schema vs the V1 zod args)", () => {
     const by = (n) => v2.allTools.find((t) => t.name === n).input;
     assert.deepEqual([...by("schedule_create").required].sort(), ["cron", "prompt", "recurring"]);
     assert.deepEqual([...by("delegate").required], ["prompt"]);
-    assert.deepEqual([...by("cto").required].sort(), ["args", "tool"]);
-    assert.deepEqual([...by("cto_verdict").required].sort(), ["id", "type", "verdict"]);
+    assert.deepEqual([...by("box_read").required].sort(), ["args", "tool"]);
     assert.equal(by("media_begin").properties.kind.enum.join(), "image,video");
     assert.equal(by("schedule_list").required, undefined);
   });
@@ -219,6 +288,17 @@ const SCENARIOS = [
   ["delegate_list", {}, only("GET /api/delegate", { status: 200, body: { jobs: [] } })],
   ["delegate_send", { id: "abc12345", prompt: "fix the review findings" }],
   ["delegate_send", { id: "busy0000", prompt: "again" }],
+  ["delegate", { prompt: "long job", maxDurationMinutes: 60 }],
+  ["delegate_list", {}, only("GET /api/delegate", { status: 200, body: { jobs: [
+    { id: "abc12345", name: "bg-job", status: "running", branch: "delegate/x", worktree: "/w", view: {
+      state: "working", headline: "running the tests", steps: { done: 3, total: 7 }, startedAt: 1_000_000, endedAt: null,
+      asOf: 1_000_000 + 12 * 60_000, lastProgressAt: 1_000_000 + 5 * 60_000, ceilingAt: 1_000_000 + 4 * 3_600_000,
+      milestones: [{ at: 1, text: "parser fixed" }, { at: 2, text: "tests green" }],
+    } },
+    { id: "def67890", name: "quiet-job", status: "done", view: { state: "done", headline: "", steps: null, startedAt: 10, endedAt: 70_000, asOf: 99, lastProgressAt: null, ceilingAt: null, milestones: [] } },
+  ] } })],
+  ["delegate_extend", { id: "abc12345", minutes: 60, reason: "almost done" }],
+  ["delegate_extend", { id: "nope0000", minutes: 60, reason: "almost done" }],
   ["delegate_stop", { id: "abc12345" }],
   ["delegate_stop", { id: "boom0000" }],
   ["peers_list", {}],
@@ -230,11 +310,10 @@ const SCENARIOS = [
   ["media_show", { path: "/home/u/x.png", handle: "mh_1", title: "t" }],
   ["plan_render", { file: "plan.html" }],
   ["progress_report", { label: "step 1 of 3", step: 1, total: 3, state: "working" }],
+  ["progress_report", { label: "step 2 of 3", milestone: "parser fixed" }],
   ["progress_report", {}, only("POST /api/progress", { status: 200, body: { ok: false } })],
   ["send_file", { path: "/tmp/export.csv", notify: true, ttlHours: 2 }],
   ["send_file", { path: "/tmp/export.csv" }, only("POST /api/outbox/push", { status: 200, body: { row: {} } })],
-  ["send_to_cto", { message: "blocked on CI" }],
-  ["send_to_cto", { message: "fyi", kind: "fyi", refs: ["BET-1"], tag: "t" }],
   ["serve_page", { subdomain: "preview", filePath: "/tmp/p/index.html" }],
   ["serve_page", { subdomain: "preview", filePath: "/tmp/p/index.html", ttlHours: 0 }],
   ["serve_page", { subdomain: "preview", filePath: "/tmp/p/index.html", ttlHours: 6 }],
@@ -275,16 +354,11 @@ const SCENARIOS = [
   ["manta_switch_model", { query: "nomodel" }],
   ["manta_rename_session", { name: "new name" }],
   ["manta_list_sessions", {}],
-  ["cto", { tool: "list_sessions", args: {} }],
-  ["cto", { tool: "work_dispatch", args: { a: 1 }, approve: "ap_1" }],
-  ["cto", { tool: "x", args: {} }, () => ({ status: 409, body: { ok: false, error: "denied", code: "plan_mode", retrySafe: true } })],
-  ["cto", { tool: "x", args: {} }, () => ({ status: 500, body: {} })],
-  ["cto_fact", { project: "p", kind: "status", statement: "s", refs: ["abc123"], valid_until: "2027-01-01", supersedes: "f1" }],
-  ["cto_fact", { project: "p", kind: "status", statement: "s" }],
-  ["cto_fact", { project: "p", kind: "blocker", statement: "s", refs: ["r"] }, only("POST /api/cto/facts", { status: 200, body: { queued: true, proposalId: "p9" } })],
-  ["cto_verdict", { type: "fact", id: "f1", verdict: "accept" }],
-  ["cto_verdict", { type: "fact", id: "f1", verdict: "dismiss", class: "proj", sender: { sessionID: "ses_x" }, never: true }],
-  ["cto_verdict", { type: "fact", id: "f1", verdict: "open" }, only("POST /api/cto/verdict", { status: 200, body: {} })],
+  ["box_read", { tool: "list_sessions", args: {} }],
+  ["box_read", { tool: "context_search", args: { query: "retry" } }],
+  ["box_read", { tool: "read_inbox", args: {} }],
+  ["box_read", { tool: "x", args: {} }, () => ({ status: 409, body: { ok: false, error: "denied", code: "plan_mode", retrySafe: true } })],
+  ["box_read", { tool: "x", args: {} }, () => ({ status: 500, body: {} })],
   ["resource_snapshot", {}],
   ["resource_snapshot", {}, only("GET /api/resource-snapshot", { status: 200, body: { capturedAt: "t", status: "critical", memory: {}, cpu: {}, disk: {}, containers: { available: false } } })],
   ["resource_snapshot", {}, err(503, "snapshot unavailable")],
@@ -328,8 +402,26 @@ describe("behavioural parity (V1 vs V2 against the same fake manta-server)", () 
 // Plugin entry (index.ts) wiring
 // ---------------------------------------------------------------------------
 
+describe("session-link tools", () => {
+  test("link/unlink pass the caller and target through the shared authenticated registrar", async () => {
+    for (const action of ["link", "unlink"]) {
+      const calls = installFakeFetch(() => ({ status: 200, body: { ok: true } }));
+      const tool = v2.allTools.find((t) => t.name === `session_${action}`);
+      const out = await tool.execute({ sessionId: "ses_driven" }, CTX);
+      assert.match(out, action === "link" ? /linked/ : /unlinked/);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, "http://manta.test/api/session-links");
+      assert.equal(calls[0].method, "POST");
+      assert.equal(calls[0].headers.authorization, `Bearer ${TOKEN}`);
+      assert.deepEqual(calls[0].body, { action, sessionID: CTX.sessionID, target: "ses_driven" });
+      installFakeFetch(() => ({ status: 400, body: { ok: false, error: "This link would create a cycle." } }));
+      await assert.rejects(() => tool.execute({ sessionId: "ses_driven" }, CTX), /cycle/);
+    }
+  });
+});
+
 describe("plugin entry", () => {
-  test("setup registers all 47 tools once, wrapping results as { content }", async () => {
+  test("setup registers every tool once, wrapping results as { content }", async () => {
     const mod = await import(v2.indexUrl);
     const def = mod.default;
     assert.equal(def.id, "manta");
@@ -340,14 +432,14 @@ describe("plugin entry", () => {
       tool: {
         transform: async (cb) => {
           transformCalls++;
-          cb({ add: (t) => added.push(t) });
+          cb({ add: (t) => added.push(t), update() {} });
         },
       },
     };
     await def.setup(pluginCtx);
     assert.equal(transformCalls, 1);
-    assert.equal(added.length, 47);
-    assert.equal(new Set(added.map((t) => t.name)).size, 47);
+    assert.equal(added.length, v2.allTools.length);
+    assert.equal(new Set(added.map((t) => t.name)).size, v2.allTools.length);
 
     const calls = installFakeFetch();
     const sched = added.find((t) => t.name === "schedule_list");

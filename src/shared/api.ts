@@ -1,7 +1,21 @@
+import type { FsResolveInput, FsResolveResult, FsListInput, FsListResult, FsGitStatusResult } from "./fsTypes.js";
 import type { ArtifactsListResult } from "./artifactsTypes.js";
+import type { TopicMembership, TopicMoveResult, TopicSummary, TopicThread } from "./topicsWire.js";
+import type { RequestCapabilities, RequestFailure, RequestRead, RequestDetailRead, RequestRef, RequestPage, RequestAnswer, RequestEvidenceItem, RequestListInput, RequestConversationInput, RequestPageInput } from "./requests.js";
+import type {
+  FollowupRow,
+  Routine,
+  RoutineDetail,
+  RoutineInput,
+  RoutineMoveTarget,
+  RoutineRun,
+  RoutinesSummary,
+  RoutinesUpdatedPayload,
+} from "./routines.js";
 import type {
   AccountsRowStates,
   SessionClosePreview,
+  SessionMaterializeResult,
   SessionCloseResult,
   WindowStatusPayload,
   SessionNameProposal,
@@ -26,8 +40,30 @@ import type {
   AuthClaimInput,
   AuthPairResult,
   DelegateJob,
+  AgentAutonomy,
+  AutonomySettings,
   DelegateApproval,
   DelegateJobForSession,
+  AgentConversation,
+  AgentInfo,
+  AgentCreateInput,
+  AgentChange,
+  AgentSettingsField,
+  AgentChangeEvent,
+  AgentFleet,
+  FleetTasks,
+  ProjectSummaryRefreshResult,
+  AgentProfile,
+  AgentTrial,
+  AgentSeat,
+  NeedsYou,
+  TaskQuestion,
+  TaskQuestionEvent,
+  ResearchSourceInput,
+  ResearchSourcesList,
+  ResearchSourcesSaveResult,
+  ResearchSourcesTestResult,
+  AgentDispatchInput,
   DelegateApprovalTool,
   DesktopNotifyPayload,
   OpencodeAgent,
@@ -190,6 +226,36 @@ export type UpgradeView =
 /** `POST /api/upgrade/retry` and `/rollback` outcome. */
 export type UpgradeActionResult = { ok: true } | { ok: false; error: string };
 
+// "What's new" (RPC `server:changelog`). One entry per released version of the
+// server's CHANGELOG.md; the server owns parsing and validation.
+export type ChangelogHighlight = {
+  title: string;
+  text: string;
+  /** One of WHATS_NEW_ICONS (src/shared/whatsNewAllowlist.mjs). */
+  icon: string;
+  /** `"routines"` or `"settings:<section>"` when valid on the server, else null. */
+  action: string | null;
+};
+export type ChangelogEntry = {
+  version: string;
+  date: string | null;
+  /** Lowercase, normalised: "server" | "desktop" | "ios" | "website" | "gateway". */
+  components: string[];
+  /** sha256 hex of the entry's raw section text. */
+  fingerprint: string;
+  headline: string | null;
+  highlights: ChangelogHighlight[];
+  markdown: string;
+};
+export type ServerChangelog = {
+  /** The server's id; null when it has none (nothing to key acknowledgements on). */
+  serverId: string | null;
+  /** Newest first, at most 10. */
+  entries: ChangelogEntry[];
+  /** The server's CHANGELOG.md was missing or unreadable (entries is then empty). */
+  unavailable?: true;
+};
+
 // Reclaim disk space after a copy-mode migration (cleanup spec K7). `GET /api/upgrade/reclaim`
 // says whether the old V1 history can be deleted and how much that frees; `POST` deletes it.
 export type ReclaimState = "none" | "running" | "failed" | "done";
@@ -344,507 +410,6 @@ export type TopologyRestoreResult = {
   message?: string;
 };
 
-// Adaptive CTO state (§10.1/§10.6). The engine's `{kind:"ctoState"}` bus
-// event and `GET /api/cto/state` both carry this exact shape.
-export type CtoState = {
-  enabled: boolean;
-  // State-machine dot (§10.6): active / disabled / thrifty / paused.
-  dot: "active" | "disabled" | "thrifty" | "paused";
-  // Epoch-ms the kill switch was thrown (§10.6-5 paused banner "paused at"
-  // line); null when not paused.
-  pausedAt: number | null;
-  // Count of OPEN needs-you items only (D17) — drives the red sidebar badge.
-  needsYouCount: number;
-  // True while a digest regeneration is in flight (the §5.5 single-flight
-  // gate) — the Digest-now button renders this as its spinner.
-  generationInFlight: boolean;
-  // Number of tasks queued for tonight's window — the muted Tonight line.
-  tonightCount: number;
-  // The A12 tier dial (§12.1), surfaced so tier-gated surfaces (the Tonight
-  // line shows only at High) hide without an extra read. null when unreadable.
-  tier: string | null;
-  // Cold-start backfill (§10.6-4): informational learning-card progress. Not a
-  // needs-you item — never counted into the sidebar badge. Optional so older
-  // bridges (absent field) still typecheck as idle.
-  backfill?: {
-    done: number;
-    total: number;
-    startedAt: number | null;
-    stopped: boolean;
-    reason: string | null;
-    stoppedAtDepthDays: number | null;
-    active: boolean;
-  };
-};
-
-// An open needs-you card row (§10.3), as served by GET /api/cto/cards (a thin
-// read of the A8 card store). All three variants are live writers today:
-// `blocker` (ctoCardStore), `decision` (BET-1392), and `veto` (BET-1419).
-// Consumers must select positively on the variant they want — see BET-1467.
-export type CtoCard = {
-  id: string;
-  variant: "blocker" | "decision" | "veto";
-  title: string;
-  body: string;
-  refs: string[];
-  // "question" | "permission" | "inbox" | "health" — drives Answer-now routing.
-  sourceKind: string;
-  sourceId: string | null;
-  sessionID: string | null;
-  pendingSince: number;
-  created: number;
-  state: "open" | "resolved" | "dismissed";
-  // How many times this same condition has been reported (blocker variant).
-  // 1 (or absent, on cards written before the counter existed) = reported
-  // once. A recurring watchdog now bumps this instead of minting a new card,
-  // so the count IS the escalation signal.
-  repeatCount?: number;
-  // BET-1392 decision cards (§9.1) — present only when variant === "decision".
-  // `why` is the one-paragraph rationale; `options` are the bound-action
-  // buttons the ask path executes; `evidence` feeds the "evidence ▸"
-  // expander; `cls` is the gating action-class; `score`/`capped` surface the
-  // worthiness probability + cold-start cap for the health stat.
-  why?: string;
-  cls?: string;
-  score?: number;
-  capped?: boolean;
-  options?: {
-    label: string;
-    action: { type: string; payload: Record<string, unknown> };
-  }[];
-  evidence?: string[];
-  // BET-1419 veto cards (§9.2) — present only when variant === "veto": the
-  // open the live countdown points at (the window's planned trough start).
-  dueMs?: number | null;
-};
-
-// BET-1419 tonight queue (§10.4/§11.4): one accepted `queue-tonight` entry.
-export type CtoTonightTask = {
-  id: string;
-  name: string;
-  prompt: string;
-  project: string | null;
-  value: number;
-  confidence: number;
-  predictedCost: number;
-  refs: string[];
-  cls: string;
-  originId: string | null;
-  addedMs: number;
-};
-
-// The overnight window state machine row (BET-1402 §11.1) as surfaced by
-// GET /api/cto/tonight.
-export type CtoTonightWindow = {
-  state: "closed" | "open";
-  openedMs: number | null;
-  closedMs: number | null;
-  closeReason: string | null;
-  openedBy: string | null;
-  openedDuringPresence: boolean;
-  countdown: { dueMs: number; armedMs: number } | null;
-  lastEvaluatedMs: number | null;
-  pinnedOrder: string[] | null;
-} | null;
-
-// A held (silent-logged) suggestion row for the §14.3 silence audit.
-export type CtoHeldRow = {
-  id: string;
-  class: string;
-  score: number;
-  reason: string;
-  sourceKind: string;
-  text: string;
-  ts: number;
-};
-
-// A Just-finished rail entry (§10.4), from GET /api/cto/finished — either a
-// completed user turn (cached A6 one-liner) or a finished CTO job (D21).
-export type CtoFinishedItem =
-  | {
-      kind: "turn";
-      sessionID: string;
-      name: string;
-      oneLiner: string;
-      ts: number;
-    }
-  | {
-      kind: "job";
-      id: string;
-      name: string;
-      status: "done" | "failed";
-      branch: string | null;
-      sessionID: string | null;
-      // failure / stop reason for failed jobs (drives the Logs surface),
-      // or the assistant result for done jobs.
-      detail: string | null;
-      ts: number;
-    };
-
-// The stored digest (§5.5), as served by GET /api/cto/digest. `id` is the
-// storage key (= `String(generated)`), which the /opened instrumentation needs.
-export type CtoDigest = {
-  id?: string;
-  v: number;
-  granularity?: unknown;
-  window: [number, number];
-  generated: number;
-  items: Array<{
-    tier: string;
-    text: string;
-    sub?: string;
-    refs?: string[];
-    deep?: string;
-  }>;
-  nothingHappened?: boolean;
-  refs?: string[];
-  // §14.3 silence audit: how many suggestions the CTO silently held back this
-  // cycle. When > 0 the DigestSection renders an "I held back N — review"
-  // aside linking to the gated-out held list (BET-1392).
-  heldSuggestions?: number;
-};
-
-// A single Health-card row (§10.5 card 2, P1 only). `n` is samples seen so
-// far, `min` the minimum sample size before the value may be trusted. While
-// `n < min` the renderer shows `collecting (n/min)` — or the row's own
-// `collectingText` when the server supplies one — and never the number.
-// BET-1521 (§14-7): `autonomyResolvedUnaided` / `autonomyBlockerToResolve` are
-// the box-wide autonomy rows; `autonomyClass.<cls>` / `autonomyCalib.<cls>`
-// are emitted per triage class found in the 30d window (deterministic order).
-export type CtoHealthStat = {
-  id:
-    | "ambientSpendToday"
-    | "digestOpens"
-    | "pipelineLag"
-    | "suggestionAcceptance"
-    | "forecastAccuracy"
-    | "capHitsCaused"
-    | "reserveFractile"
-    | "roi"
-    | "autonomyResolvedUnaided"
-    | "autonomyBlockerToResolve"
-    | `autonomyClass.${string}`
-    | `autonomyCalib.${string}`;
-  label: string;
-  value: string | null;
-  n: number;
-  min: number;
-  collectingText?: string;
-};
-
-// BET-1521 (§9.5): one row of the read-only per-class calibration table
-// (Settings → CTO). `value` is the Beta(1,1) posterior mean over the class's
-// last-30 outcome window; `successes`/`outcomes` are the raw counts it was
-// computed from (the table shows both — a mean alone hides the sample size).
-export type CtoCalibrationRow = {
-  cls: string;
-  value: number;
-  successes: number;
-  outcomes: number;
-};
-
-// The §9.5 calibration table payload, returned alongside the §10.5 health
-// stats by GET /api/cto/health. `tau` is the configured autonomy threshold
-// the table annotates (the same value the Settings τ control writes).
-export type CtoCalibrationTable = {
-  tau: number;
-  classes: CtoCalibrationRow[];
-};
-
-// ---------------------------------------------------------------------------
-// CTO conversation (P3a3, unified-cto-spec §3.1 + §8.3) — the durable
-// conversation binding + admission queue, served over the four authenticated
-// `cto:conversation-*` RPC channels.
-// ---------------------------------------------------------------------------
-
-// Queue counters from the admission engine's projection.
-export type CtoQueueCounts = {
-  queued: { human: number; background: number };
-  unresolved: number;
-  terminal: number;
-};
-
-// One durable submission as the queue projects it: the persisted record
-// MINUS its text payload (listings stay payload-free), plus the unknown-age
-// fields the engine attaches while a send's outcome is unreconciled. Records
-// carry phase-specific extra fields (timestamps, abort tracking, retarget
-// markers) — hence the open index signature.
-export type CtoSubmissionProjection = {
-  id: string;
-  origin: "human" | "background";
-  status: string;
-  payloadHash: string;
-  createdAt: number;
-  submitGeneration: number;
-  // Present once dispatch resolved (and pinned for) a role session.
-  sessionId?: string;
-  messageID?: string;
-  model?: PromptModel;
-  agent?: string;
-  expectedGeneration?: number;
-  // P3a3 full-parity widening: file attachments / resolved @agent mentions
-  // ride a prompt-kind submission verbatim. `kind:"command"` + `command`
-  // mark a slash-command submission dispatched via sendCommand instead of
-  // sendPrompt; its free-text `args` is stripped from the projection (the
-  // server keeps payload text — including a command's argument body — out
-  // of queue listings, same as `text`).
-  attachments?: PromptAttachment[];
-  mentions?: PromptAgentMention[];
-  kind?: "prompt" | "command";
-  command?: string;
-  // Unknown tracking (surfaced so clients can render "pending
-  // reconciliation" instead of guessing).
-  unknownMs?: number;
-  staleUnknown?: boolean;
-  // Abort bookkeeping on an interrupt_pending record. `abortState:"uncertain"`
-  // (+ `abortOutcomeReason:"abort_outcome_unknown"`) is a PERMANENT,
-  // non-self-healing barrier: admission for the session stays held until an
-  // explicit external recovery — the UI must present it as such, never as a
-  // transient spinner (docs/cto-admission-contract.md limitation 1a).
-  abortState?: "pending" | "claimed" | "uncertain" | "ok" | "refused";
-  abortOutcomeReason?: string;
-  abortError?: string;
-  [key: string]: unknown;
-};
-
-// The full record at submit time — including the text payload the caller
-// just supplied (only the queue projection strips it). `persisted:false`
-// marks a same-id/same-payload REPLAY: the existing record returned
-// unchanged, nothing new written.
-export type CtoSubmitReceipt = CtoSubmissionProjection & {
-  text: string;
-  persisted: boolean;
-};
-
-// The binding view: the ONE durable role session. `sessionId` is null only
-// before the first open (nothing bound yet); `generation` increments on every
-// create/replace (rebind). Generation gates optimistic submits.
-export type CtoConversationBindingView = {
-  sessionId: string | null;
-  generation: number;
-};
-
-export type CtoConversationOpenResult = {
-  sessionId: string;
-  generation: number;
-};
-
-// A delivery the admission cap policy DROPPED: a queued BACKGROUND record
-// evicted (never dispatched) to admit a human submit. Projected as tombstones
-// so the loss is observable — queue counts can go DOWN without the delivery
-// ever running, and a one-shot schedule job may already have deleted itself.
-export type CtoConversationDropped = {
-  id: string;
-  origin: "human" | "background";
-  createdAt: number;
-};
-
-export type CtoConversationState = {
-  binding: CtoConversationBindingView;
-  submissions: CtoSubmissionProjection[];
-  counts: CtoQueueCounts;
-  // Deliveries the cap policy dropped (never dispatched) — real lost
-  // deliveries; surfaced honestly, never ignored.
-  droppedByPolicy: CtoConversationDropped[];
-};
-
-// The interrupt receipt: the VISIBLE request marker status — `cancelled`
-// (was still queued, never dispatched), `interrupt_pending` (accepted turn),
-// or `cancel_requested` (unknown send; the barrier is RETAINED until
-// reconciliation proves the outcome — an interrupt does NOT release the
-// queue for unknown, see docs/cto-admission-contract.md limitation 1).
-export type CtoConversationInterruptResult = {
-  ok: boolean;
-  id: string;
-  status: string;
-};
-
-
-// A raw Activity-ledger row (A12 drill-down). Append-only; reverse-chron view.
-export type CtoLedgerRow = {
-  ts: number;
-  actor?: string;
-  kind?: string;
-  reason?: string;
-  source?: string;
-  sessionID?: string;
-  project?: string;
-  [key: string]: unknown;
-};
-
-export type CtoLedgerPage = {
-  rows: CtoLedgerRow[];
-  // Cursor for the next page (the oldest row's ts); null when there are no
-  // more rows to page into.
-  nextBefore: number | null;
-};
-
-// §8.5 profile & journal drill-down (BET-1394) — the full render model the
-// box composes server-side (the renderer does no math).
-
-export type CtoSkill = {
-  dimension: string;
-  mu: number;
-  sigma: number;
-  expertise: number; // μ−2σ, clamped [0,1]
-  label: string; // novice | balanced | strong | expert
-  // "stated" after an inline edit (§8.5); "inferred" otherwise. A stated value
-  // wins over every inferred one until re-edited.
-  source: "stated" | "inferred";
-  statedValue?: number | string | null;
-  updated: number | null;
-  topEvidence: string[]; // top-3 provenance refs
-};
-
-export type CtoSensitiveInference = {
-  class: string; // "sleep_window" | "overwork" (suppressible for 90d)
-  label: string;
-  text: string;
-  confidence: number | null;
-};
-
-export type CtoJournalEntry = {
-  id: string;
-  text: string;
-  refs: string[];
-  created: number;
-};
-
-export type CtoProfileRender = {
-  compiledAt: number;
-  skills: CtoSkill[];
-  rhythm: {
-    tzOffset: number | null;
-    tzConfidence: number;
-    lowConfidence: boolean;
-    dayCount: number;
-    histogram: number[]; // 24 bins
-    components: Array<{ mu_hour: number; kappa: number; w: number }>;
-    rBar: number;
-    weekendRatio: number;
-  };
-  interaction: {
-    promptFreqEwma: number | null;
-    sessionLenMedian: number | null;
-    questionMix: Record<string, number>;
-    correctionRate: { corrected: number; total: number };
-    verbosityPref: { value: number; source: string };
-    depthPref: { value: number; source: string };
-  };
-  repository: Array<{ repo: string; doa: number; doi: number }>;
-  // Sensitive inferences — suppressed classes already omitted server-side.
-  sensitive: CtoSensitiveInference[];
-  // The §3.2 journal, newest-first, with per-entry delete.
-  journal: CtoJournalEntry[];
-};
-
-// ---------- Adaptive CTO drill-downs (BET-1399, §10.5 rows 1+4) ----------
-
-// The server stores checkable as the verify-stamp object (§6.7: probe +
-// last check + persisted detail, optional branch scope from BET-1504) and
-// passes it through verbatim in the render rows — never a flattened string
-// (BET-1512).
-export type CtoFactCheckable = {
-  probe: string;
-  branch?: string;
-  last_checked: number;
-  result: string | null;
-};
-
-// One rendered Blackboard fact row (§10.5 row 1): kind chip + confidence bar +
-// statement + ref chips + sender + age. Superseded rows carry `supersededBy`
-// (their chain head) and render struck-through; archive rows add `archivedAt`.
-export type CtoFactRow = {
-  id: string;
-  kind: string;
-  statement: string;
-  refs: string[];
-  confidence: number;
-  created: number;
-  ageMs: number;
-  senderKey: string | null;
-  senderLabel: string;
-  supersededBy: string | null;
-  validUntil: number | null;
-  expired: boolean;
-  checkable: CtoFactCheckable | null;
-  archivedAt?: number;
-};
-
-// GET /api/cto/facts — the Blackboard drill-down render, composed server-side.
-// With `asOf` the active/superseded lists become the believed-at-T
-// reconstruction (bi-temporal read, §4.5).
-export type CtoFactsRender = {
-  compiledAt: number;
-  project: string | null;
-  projects: string[];
-  asOf: number | null;
-  active: CtoFactRow[];
-  superseded: CtoFactRow[];
-};
-
-// GET /api/cto/facts/archive — read-only paginated archive browser (§6.3).
-export type CtoFactsArchivePage = {
-  ok: boolean;
-  error?: string;
-  project?: string;
-  entries: CtoFactRow[];
-  nextBefore: number | null;
-  total: number;
-};
-
-// One §7.5 probe's declared/effective cadence + last result (§10.5 row 4).
-export type CtoToolProbeSummary = {
-  tool: string;
-  consented: boolean;
-  configured: boolean;
-  probes: Array<{
-    name: string;
-    cadenceMs: number | null;
-    effectiveMs: number | null;
-    lastAt: number | null;
-    lastOk: boolean | null;
-    lastError: string | null;
-    lastStatus: number | null;
-    nextRunAt: number | null;
-    fails: number;
-    authFails: number;
-  }>;
-};
-
-// GET /api/cto/tools — the tool-integrations drill-down render: the §7.2
-// registry rows joined with §7.5 probe summaries; `never` is the never'd
-// subset (§7.4).
-export type CtoToolRegistryRow = {
-  tool: string;
-  displayName: string;
-  status: string;
-  role: string | null;
-  derivedRole: string | null;
-  uses: number;
-  weeksActive: number;
-  ewmaPerWeek: number;
-  lastSeenTs: number | null;
-  firstSeenTs: number | null;
-  vitality: { last_event: number | null; inflow_rate: number | null; ewma: number | null; last_probed: number | null };
-  // Every other identity this row answers to (aliases folded in by
-  // classification). A consumer matching on a tool name must consider these
-  // too — the row IS each of them, and a grant may be resolved through one.
-  aliases: string[];
-  // The stored secret key that grants the CTO access to this tool, or null
-  // when no key names it (then the CTO cannot reach it at all). A key NAME is
-  // not a secret; a value never leaves the box.
-  accessKey: string | null;
-  probes: CtoToolProbeSummary;
-};
-
-export type CtoToolsRender = {
-  compiledAt: number;
-  tools: CtoToolRegistryRow[];
-};
-
-
-
 /**
  * The full `window.api` contract.
  *
@@ -937,6 +502,204 @@ export interface HandoffRecord {
   // to reading the predecessor's transcript when they are absent.
   fromTitle?: string;
   contextTokens?: number;
+  /** Who wrote `text`: the session itself (full history) or the Summary model from a condensed transcript. */
+  writer?: HandoffWriter;
+  /** Derived by the box. The card shows Rewrite iff this is exactly `true`. */
+  canRewrite?: boolean;
+  /** Present whenever the last attempt was condensed: what Rewrite on the session's own model would cost. */
+  rewriteEstimate?: HandoffRewriteEstimate;
+}
+
+export interface HandoffWriter {
+  path: "session" | "condensed";
+  providerID?: string;
+  modelID?: string;
+  inputTokens?: number;
+}
+
+export interface HandoffRewriteEstimate {
+  /** The session's own model — the one Rewrite would use. */
+  providerID: string;
+  modelID: string;
+  /** The session's context size — the number the button shows when no cost is known. */
+  estTokens: number;
+  /** List-price estimate in USD; null when unpriced. On a subscription it is a list-price equivalent. */
+  estCostUsd: number | null;
+  subscription: boolean;
+}
+
+// ===== Summary model (docs/superpowers/specs/2026-10-30-cold-cache-handoff.md Part A) =====
+
+export interface SummaryModelCandidate {
+  providerID: string;
+  modelID: string;
+  name: string;
+  /** e.g. "$0.80 / $4 per M" or "subscription"; null when unpriced. */
+  priceLabel: string | null;
+  /** The auto-pick. */
+  recommended: boolean;
+  /** Passed the box's quality gate; false renders as "not rated". */
+  qualityKnown: boolean;
+}
+
+export interface SummaryModelStatus {
+  current: { providerID: string; modelID: string; name: string; source: "auto" | "user" } | null;
+  /** unavailable = the configured model isn't connected any more; unknown = the model list couldn't be read. */
+  state: "ok" | "unset" | "opted-out" | "unavailable" | "unknown";
+  /** One human sentence for every state but "ok". */
+  reason?: string;
+  /** The auto pick is no longer the top candidate. */
+  betterAvailable: boolean;
+  /** At most 30 on the box. */
+  candidates: SummaryModelCandidate[];
+}
+
+export type SummaryModelSetInput = { providerID: string; modelID: string } | { none: true };
+
+// ===== Shared knowledge (docs/superpowers/specs/2026-11-16-shared-knowledge.md §4, §11.6) =====
+
+export type KnowledgeRepoRules = "box-only" | "pull-request" | "direct";
+export type KnowledgeSharing = "share-and-read" | "read-only" | "private";
+
+/** One detected project with its effective settings (§13.1). */
+export interface KnowledgeProjectRow {
+  slug: string;
+  displayName: string;
+  canonicalId: string;
+  repoRules: KnowledgeRepoRules;
+  sharing: KnowledgeSharing;
+  /** False when the project can't use the outward repo rules (pull-request / direct). */
+  outwardAllowed: boolean;
+  /** Why outward rules are unavailable; shown as visible text. */
+  outwardReason?: string;
+  /** True when the value is set on the project; absent = inferred from the defaults. */
+  repoRulesOverride?: boolean;
+  sharingOverride?: boolean;
+}
+
+export interface KnowledgeSettings {
+  enabled: boolean;
+  /** Legacy mirror of `backgroundWork.dailyCapUsd`, still sent for older desktops. The renderer no longer reads it. */
+  dailyCapUsd?: number;
+  repoRules: KnowledgeRepoRules;
+  sharing: KnowledgeSharing;
+  projects: KnowledgeProjectRow[];
+  /** Why the subsystem is off (e.g. no Node 24). Absent when it can run. */
+  unavailableReason?: string;
+  /** Legacy: pay-per-token background spend for the local day, dollars. The renderer no longer reads it. */
+  spentTodayUsd?: number;
+  /** Rule/skill work has waited more than 24 h for a capable model (§6.2). */
+  waitingForCapableModel?: boolean;
+  /** Sessions that started without a briefing this week (§7.1). */
+  sessionsWithoutBriefingThisWeek?: number;
+}
+
+/** `null` for a per-project key means "use the default". */
+export interface KnowledgeSettingsPatch {
+  enabled?: boolean;
+  repoRules?: KnowledgeRepoRules;
+  sharing?: KnowledgeSharing;
+  projects?: Record<string, { repoRules?: KnowledgeRepoRules | null; sharing?: KnowledgeSharing | null }>;
+}
+
+export interface KnowledgeChange {
+  id: string;
+  /** Epoch ms, or an ISO string. */
+  at: number | string;
+  /** What happened (applied, skipped, waiting, …). */
+  kind: string;
+  summary: string;
+  reason: string;
+  area: string;
+  slug?: string;
+  undoable: boolean;
+  undoneAt?: number | string;
+  error?: string;
+}
+
+export interface KnowledgeChangesPage {
+  items: KnowledgeChange[];
+  nextCursor: string | null;
+}
+
+export type KnowledgeUndoResult =
+  /** `warning`: the undo happened but something around it didn't (e.g. a managed file couldn't be re-rendered). */
+  | { ok: true; warning?: string }
+  | { ok: false; reason: string; /** The later change that blocks the undo, as one readable phrase. */ conflictWith?: string };
+
+// ----- Background work budget (spec 2026-11-17-background-work-budget.md §10, §17.20) -----
+
+/** The one user level for background work on subscription plans. */
+export type BackgroundWorkLevel = "off" | "light" | "normal";
+
+/** Why background work is refusing. */
+export type BudgetReason =
+  | "off"
+  | "level-cap"
+  | "window-busy"
+  | "projected-high"
+  | "exhausted"
+  | "usd-cap"
+  | "unavailable";
+
+/** One quota window of a plan. `pct`, `bgPct`, `cap` and `projectedPct` are percent of the window (0–100). */
+export interface BudgetWindow {
+  /** "<adapter>:<kind>" */
+  key: string;
+  /** "weekly" / "weekly_scoped:*" are weekly-kind; every other kind is short unless `spanMs` says it is ≥ 2 days. */
+  kind: string;
+  label: string;
+  /** Percent of the window used by everything. */
+  pct: number;
+  /** Percent of the window used by background work. */
+  bgPct: number;
+  /** The level's cap for this window kind, percent. */
+  cap: number;
+  projectedPct: number | null;
+  resetsAt: number | null;
+  /** When this window opened (epoch ms): the provider's own start, else `resetsAt − spanMs`; null when unknown. */
+  windowStart: number | null;
+  /** The window's length in ms when known; weekly-classified when ≥ 2 days or the kind is weekly. */
+  spanMs: number | null;
+}
+
+/** A refusal. `value` is the figure the copy quotes: percent used (window-busy), projected percent (projected-high),
+ *  the cap percent (level-cap), or the batch share used; the window row in the same status is the fallback. */
+export interface BudgetPaused {
+  reason: BudgetReason;
+  windowKey?: string;
+  value?: number;
+  resumesAt: number | null;
+}
+
+export interface BudgetPlanStatus {
+  adapter: string;
+  planLabel?: string;
+  /** The plan's usage couldn't be read: the dollar cap governs instead. */
+  fallback: boolean;
+  windows: BudgetWindow[];
+  /** Continuous work (capture, curation), box default model. */
+  paused: BudgetPaused | null;
+  /** Larger jobs (weekly passes, trials, overnight, backfill). */
+  batchPaused?: BudgetPaused | null;
+}
+
+export interface BudgetStatus {
+  level: BackgroundWorkLevel;
+  dailyCapUsd: number;
+  /** "Keep running when my plan is busy": the window-busy and projected-high rules are skipped. */
+  runWhenBusy: boolean;
+  payg: {
+    providers: string[];
+    usdToday: number;
+    usdMonth: number;
+    paused?: BudgetPaused | null;
+    batchPaused?: BudgetPaused | null;
+  };
+  plans: BudgetPlanStatus[];
+  waitingBatch: { workType: string; dueSince: number }[];
+  /** Today's totals per work type. */
+  byWork: { workType: string; calls: number; usd: number; tokens: number }[];
 }
 
 export interface HandoffLinks {
@@ -990,6 +753,10 @@ export interface HandoffEventPayload {
   state: HandoffState;
   how?: HandoffHow;
   disposition?: HandoffDisposition;
+  /** The same derived fields the record carries (the box publishes them on every event). */
+  writer?: HandoffWriter;
+  canRewrite?: boolean;
+  rewriteEstimate?: HandoffRewriteEstimate;
 }
 
 export interface HandoffCreateInput {
@@ -1007,6 +774,15 @@ export interface HandoffStartInput {
 }
 
 export interface Api {
+  // Optional until the paired box/client both support the pilot. Unsupported
+  // clients must keep ordinary Fleet/chat rather than invent empty requests.
+  requestsCapabilities?: () => Promise<RequestCapabilities | RequestFailure>;
+  requestsList?: (input: RequestListInput) => Promise<RequestRead | RequestFailure>;
+  requestsConversation?: (input: RequestConversationInput) => Promise<RequestRead | RequestFailure>;
+  requestsDetail?: (input: { request: RequestRef }) => Promise<RequestDetailRead | RequestFailure>;
+  requestsHistory?: (input: RequestPageInput) => Promise<RequestPage<RequestAnswer> | RequestFailure>;
+  requestsEvidence?: (input: RequestPageInput) => Promise<RequestPage<RequestEvidenceItem> | RequestFailure>;
+  requestsRetry?: (input: { sessionId: string; mutationId: string }) => Promise<{ v: 1; ok: true; state: "scheduled" | "already_pending" } | RequestFailure>;
   configGet(): Promise<AppConfig>;
   configUpdate(patch: Partial<AppConfig>): Promise<AppConfig>;
 
@@ -1075,6 +851,9 @@ export interface Api {
   // `windowStatus` frames).
   sessionsWindowStatus(): Promise<Record<string, WindowStatusPayload>>;
   sessionsClosePreview(input: { project: string; windowIndex?: number }): Promise<SessionClosePreview>;
+  /** Session tree (b): open a virtual row — the box makes (or finds) the session's window. Never throws for an
+   *  expected refusal: `{ok:false, reason, message}` (message is user-facing). */
+  sessionsMaterialize(input: { sessionId: string }): Promise<SessionMaterializeResult>;
   sessionsClose(input: {
     project: string;
     windowIndex?: number;
@@ -1116,6 +895,13 @@ export interface Api {
   gitRemoveWorktree(input: { path: string; force: boolean }): Promise<{ removed: boolean; reason?: "dirty" | "other" }>;
 
   fsListDirs(partial: string): Promise<DirListing>;
+
+  // File explorer (docs/superpowers/specs/2026-11-02-file-explorer.md).
+  // Every read goes through the shared canonical-home policy; expected
+  // outcomes come back as { ok:false, reason }, never as a throw.
+  fsResolvePaths(input: FsResolveInput): Promise<FsResolveResult>;
+  fsList(input: FsListInput): Promise<FsListResult>;
+  fsGitStatus(input: { root: string }): Promise<FsGitStatusResult>;
 
   // BET-1091: create an empty, git-initialised scratch project directory
   // under `root`, returning the real absolute path. The renderer (stage 4)
@@ -1185,7 +971,7 @@ export interface Api {
   // promise.
   authClaim(input: AuthClaimInput): Promise<ClaimOutcome>;
 
-  // Mobile pairing code mint (BET-80): GET /auth/pair over the SSH tunnel.
+  // Mobile pairing code mint (BET-80): POST /auth/pair over the SSH tunnel.
   // Returns { pairingCode, boxId, expiresAt } for the desktop to render as a
   // QR. Resolves to an AuthPairResult — a failure is { ok:false, error }, NOT
   // a rejected promise.
@@ -1299,12 +1085,15 @@ export interface Api {
     // model/agent alone. Omit for an ordinary idle send.
     // `messageID` (`msg_…`): the id the message will have, minted by the caller
     // so it can recognise its own message in the pending list.
-    opts?: { delivery?: OpencodeDelivery; messageID?: string },
+    // `appGenerated`: the text was composed by the app/agent, not typed by the user (e.g. "Build here"
+    // re-sending the plan). The box then never records it as user-authored; a client can only lower this.
+    // `topicId` (consolidated work, phase 3): the topic chip selected when the message was sent; the box records the message in that
+    // topic before posting it. Omit with no chip selected.
+    opts?: { delivery?: OpencodeDelivery; messageID?: string; appGenerated?: boolean; topicId?: string },
   ): Promise<void>;
   // The user's Stop: ends the turn; pending steered input then runs (K5).
   opencodeAbort(sessionId: string): Promise<void>;
   // K4: the session's pending user messages — the box interpreter's snapshot.
-  // Rejects for the CTO conversation session.
   opencodeInbox(sessionId: string): Promise<OpencodeInboxSnapshot>;
   // K4: cancel one pending message. Only `outcome: "cancelled"` proves it will
   // not be sent; `item` (the pre-cancel copy) comes back only with it.
@@ -1419,6 +1208,8 @@ export interface Api {
     provider: SeatProviderId;
     accountId?: string;
     label?: string;
+    /** Same id twice = one sign-in (≤ 64 chars). */
+    requestId?: string;
   }): Promise<AddSeatResult>;
   accountsSeatStatus(input: { seatId: string }): Promise<SeatStatusResult>;
   accountsAddSeatConfirm(input: { seatId: string; newAccount: boolean }): Promise<ProviderViewResult>;
@@ -1505,6 +1296,37 @@ export interface Api {
     directory?: string;
     kind?: "prompt" | "notify";
   }): Promise<{ ok: boolean; job?: ScheduledJob; error?: string }>;
+
+  // Routines (manta-server owned; spec 2026-10-30-routines-design.md §5.1).
+  routinesSummary(): Promise<RoutinesSummary>;
+  routinesGet(id: string, opts?: { beforeSeq?: number; findingsOnly?: boolean }): Promise<RoutineDetail>;
+  routinesCreate(input: RoutineInput): Promise<Routine>;
+  routinesUpdate(id: string, patch: Partial<RoutineInput>): Promise<Routine>;
+  routinesDelete(id: string): Promise<{ deleted: boolean }>;
+  routinesRunNow(id: string): Promise<{ run: RoutineRun; alreadyQueued: boolean }>;
+  routinesRunGet(runId: string): Promise<{ run: RoutineRun; routine: Routine; prevRunId: string | null; nextRunId: string | null }>;
+  routinesMarkRead(runIds: string[] | "all"): Promise<{ updated: number }>;
+  routinesMemorySet(id: string, text: string): Promise<{ ok: true }>;
+  routinesKeepInSidebar(runId: string): Promise<{ tmuxSession: string; windowIndex: number; sessionID: string }>;
+  routinesConvertPreview(followupId: string): Promise<{ instructions: string; memory: string; rewritten: boolean }>;
+  routinesConvertCommit(followupId: string, input: RoutineInput & { memory: string }): Promise<Routine>;
+  routinesMoveToChat(id: string, target: RoutineMoveTarget): Promise<{ routine: Routine; followup: FollowupRow }>;
+  routinesMoveBack(id: string): Promise<Routine>;
+  /** The box published a routines change hint (`{kind:"routines.updated"}`); refetch. */
+  onRoutinesUpdated(cb: (p: RoutinesUpdatedPayload) => void): () => void;
+
+  // ---- Topics in the project chat (consolidated work, phase 3; shapes in topicsWire.ts). Every channel takes a SESSION id; the box
+  // resolves the project and its project chat. A session it can't place answers `{ supported: false }`; an older box has no such
+  // channel — the read channels then resolve `{ supported: false }` and the two writes resolve `{ ok: false, error }`. Never throws for
+  // that, so the chat draws exactly as without topics.
+  topicsThread(input: { sessionId: string }): Promise<TopicThread>;
+  topicsList(input: { sessionId: string; include: "older" }): Promise<{ supported: true; topics: TopicSummary[] } | { supported: false }>;
+  topicsMembership(input: { sessionId: string }): Promise<TopicMembership>;
+  topicsMove(input: { sessionId: string; messageId: string; toTopicId: string | null }): Promise<TopicMoveResult>;
+  topicsUndoMove(input: { undoToken: string }): Promise<{ ok: true } | { ok: false; error: string }>;
+  topicsSeen(input: { sessionId: string; at: number; outcomeTopicIds?: string[] }): Promise<{ ok: true }>;
+  /** The box published a topics hint (`{kind:"topics.updated", payload:{sessionIds}}`); re-read the thread and membership if yours is listed. */
+  onTopicsUpdated(cb: (p: { sessionIds: string[] }) => void): () => void;
 
   // Subscription plan usage (manta-server owned; BET-737). Read-only —
   // snapshots are produced by the box's usage poller (src/server/usage.mjs),
@@ -1597,6 +1419,8 @@ export interface Api {
   handoffGet(input: { id: string }): Promise<{ handoff: HandoffRecord }>;
   handoffStart(input: HandoffStartInput): Promise<{ handoff: HandoffRecord }>;
   handoffRetry(input: { id: string }): Promise<{ handoff: HandoffRecord }>;
+  /** Re-write a ready/failed handoff in the session itself (the expensive path); only offered while `canRewrite`. */
+  handoffRewrite(input: { id: string }): Promise<{ handoff: HandoffRecord }>;
   handoffDraftConsumed(input: { id: string; draftRevision: number }): Promise<void>;
   /** Dismiss a ready/failed card and stop unasked handoff proposals in its session. */
   handoffDismiss(input: { id: string }): Promise<{ handoff: HandoffRecord }>;
@@ -1606,6 +1430,28 @@ export interface Api {
   // on the preload bridge and on demoApi (Proxy fallback returns a no-op
   // unsubscribe).
   onHandoff(cb: (payload: HandoffEventPayload) => void): () => void;
+
+  // Summary model (cold-cache handoff spec Part A): the one model that reads
+  // conversation text for handoffs after a long break, session titles and
+  // remembered instructions. Status is computed on the box from its last
+  // snapshot (fast); `set` rejects with the box's message for an unavailable model.
+  summaryModelStatus(): Promise<SummaryModelStatus>;
+  summaryModelSearch(input: { query: string }): Promise<{ models: SummaryModelCandidate[] }>;
+  summaryModelSet(input: SummaryModelSetInput): Promise<SummaryModelStatus>;
+
+  // Shared knowledge (spec §11.6). `knowledgeSettingsSet` rejects with the box's
+  // message for an invalid value; `knowledgeUndo` returns { ok:false, reason,
+  // conflictWith? } for an expected refusal.
+  knowledgeSettingsGet(): Promise<KnowledgeSettings>;
+  knowledgeSettingsSet(input: { patch: KnowledgeSettingsPatch }): Promise<KnowledgeSettings>;
+  knowledgeChanges(input?: { cursor?: string }): Promise<KnowledgeChangesPage>;
+  knowledgeUndo(input: { id: string }): Promise<KnowledgeUndoResult>;
+
+  // Background work budget (`background:status` RPC): what background work (shared
+  // knowledge) has used and why it is paused, if it is. The
+  // settings it reads/writes go through configGet / configUpdate (`backgroundWork`).
+  // Rejects with "unknown rpc channel" on an older box.
+  backgroundStatus(): Promise<BudgetStatus>;
 
   // Inline media (BET-1148). The box publishes ONE `media` bus kind with an
   // `action` discriminator (begin / show / fail); the desktop subscribes once
@@ -1665,6 +1511,8 @@ export interface Api {
     { ok: true; tmuxSession: string; windowIndex: number } | { ok: false; error: string }
   >;
   delegateStop(id: string): Promise<{ ok: boolean; error?: string; reason?: string }>;
+  /** A task the user paused starts again; a full box answers `{ ok: false, error, retriable: true }` and the task stays paused. */
+  delegateResume(id: string): Promise<{ ok: boolean; error?: string; retriable?: boolean }>;
   delegateDelete(id: string): Promise<{ ok: boolean; error?: string; reason?: string }>;
   // BET-418 §A pre-flight approval: the renderer polls pending approvals for
   // the viewed parent session and shows ONE approval card before the job is
@@ -1675,6 +1523,81 @@ export interface Api {
   // WS02: is this session a read-only background job, and the bar's copy (the box decides).
   delegateJobForSession(sessionId: string): Promise<DelegateJobForSession>;
   delegateDecline(id: string): Promise<{ ok: boolean }>;
+  // Agents, Phase 1.
+  agentsList(): Promise<AgentInfo[]>;
+  agentsAutonomyGet(): Promise<AutonomySettings>;
+  agentsAutonomySet(input: AgentAutonomy): Promise<AutonomySettings>;
+  agentsCreate(input: AgentCreateInput): Promise<AgentInfo>;
+  agentsDispatch(input: AgentDispatchInput): Promise<{ jobId: string }>;
+  /** Opens an agent's conversation in a window: `sessionId` names one of its conversations; none → its current one (or a first). */
+  agentsOpenChat(input: { slug: string; sessionId?: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
+  /** Needs you's Open conversation for a question Manta holds: the project's most recent chat with Manta (null project: the most recent anywhere), else a new one in the project. */
+  agentsOpenProjectChat(input: { project: string | null }): Promise<{ tmuxSession: string; windowIndex: number }>;
+  /** One field of an agent saved from its profile, through the change flow. `waiting`: an isolation raise, which waits for a click in Needs you. */
+  agentsSettingsSet(input: { slug: string; field: AgentSettingsField; value: string | null }): Promise<{ outcome: "saved" | "waiting" | "unchanged"; change: AgentChange | null }>;
+  /** New conversation: a new session for the agent in a window — the one carrying `fromSessionId` (re-stamped), else a new one. The old conversation stays listed. */
+  agentsClearChat(input: { slug: string; fromSessionId?: string }): Promise<{ sessionId: string; windowIndex: number }>;
+  /** Each agent's current (recorded) conversation, slug → session id. */
+  agentsChats(): Promise<Record<string, string>>;
+  /** Every conversation of every agent, newest first; `lines` adds each one's last line. An older box has no such channel. */
+  agentsConversations(input?: { lines?: boolean }): Promise<{ conversations: AgentConversation[] }>;
+  /** Delete a whole conversation: its live part (`sessionId`) and every earlier part of its handoff chain; their windows are closed. `earlierParts` is the number the user confirmed: another number than the chain's, or none, and the box refuses and deletes nothing. A part that can't be deleted stays listed and is named in `failed`. */
+  agentsDeleteConversation(input: { slug: string; sessionId: string; earlierParts: number }): Promise<{ deleted: string[]; failed: Array<{ id: string; title: string; live: boolean; error: string }>; windowsClosed: number }>;
+  /** The models an agent may be pinned to (the Model select), "provider/model" keys; empty when the box can't tell. */
+  agentsApprovedModels(): Promise<string[]>;
+  // Agents, Phase 4: Manta's proposed / applied agent changes (the card). Errors are thrown sentences.
+  agentsChangeFor(input: { sessionID: string; messageID: string; callID: string }): Promise<AgentChange | null>;
+  agentsChangeApply(id: string): Promise<AgentChange>;
+  agentsChangeDiscard(id: string): Promise<AgentChange>;
+  agentsChangeUndo(id: string): Promise<AgentChange>;
+  /** Phase 5A: the records an Architect job proposed (its delegate job id, never the child session id). */
+  agentsChangesForJob(jobId: string): Promise<AgentChange[]>;
+  /** Bus kind `agentChange`, published after every persisted transition (a hint: refetch). */
+  onAgentChange(cb: (p: AgentChangeEvent) => void): () => void;
+  // Agent screens (docs/superpowers/specs/2026-11-26-agents-screens.md §6.2). Every call takes one object; a refusal is a
+  // thrown sentence. An older box answers "unknown rpc channel" — callers say "update the box".
+  /** Open questions of running tasks: one chat's (`sessionID`) or every chat's (no argument). */
+  agentsQuestions(input?: { sessionID?: string }): Promise<TaskQuestion[]>;
+  agentsQuestionAnswer(input: { id: string; answers: string[][] }): Promise<TaskQuestion>;
+  agentsQuestionDismiss(input: { id: string }): Promise<TaskQuestion>;
+  agentsNeedsYou(): Promise<NeedsYou>;
+  /** The Fleet page: what is in progress or paused by the user, and what ended today (Fleet redesign 2026-11-28). */
+  agentsTasks(): Promise<FleetTasks>;
+  /** The Projects page's refresh icon: rewrite one project's summary now (skips the 15-minute wait). Resolves when the write has settled. */
+  agentsProjectSummaryRefresh(input: { slug: string }): Promise<ProjectSummaryRefreshResult>;
+  agentsReviewDone(input: { jobId: string }): Promise<{ ok: true }>;
+  agentsFleet(): Promise<AgentFleet>;
+  agentsFleetSeen(): Promise<{ ok: true }>;
+  agentsProfile(input: { slug: string }): Promise<AgentProfile>;
+  /** The agent's change records, newest first, at most 50. */
+  agentsHistory(input: { slug: string }): Promise<AgentChange[]>;
+  agentsChangeRestore(input: { id: string }): Promise<AgentChange>;
+  agentsSeatAdd(input: { slug: string; project: string; brief?: string }): Promise<AgentSeat>;
+  agentsSeatSet(input: { slug: string; project: string; brief: string }): Promise<AgentSeat>;
+  agentsSeatRemove(input: { slug: string; project: string }): Promise<{ ok: true }>;
+  agentsRefreshSet(input: { slug: string; enabled: boolean }): Promise<AgentProfile["refresh"]>;
+  /** The library entries a task found or saved, plus the basis of its proposals. */
+  agentsTaskResearch(input: { jobId: string }): Promise<AgentProfile["research"]>;
+  /** The registry's projects, for "Add a seat". */
+  agentsProjects(): Promise<{ slug: string; name: string }[]>;
+  /** Architect v2 Stage 1: a trial run of a drafted agent — its cases and what each did (never a transcript). */
+  agentsTrial(input: { id: string }): Promise<AgentTrial>;
+  /** One trial case's redacted transcript, 20 000 characters from `offset`; `nextOffset` is null at the end. */
+  agentsTrialTranscript(input: { id: string; case: string; offset?: number }): Promise<{ text: string; nextOffset: number | null }>;
+  /** One file of a change record from its snapshots (`path` as in the record's bundles, e.g. "skills/<name>/run.sh"); null = the file didn't exist there. */
+  agentsChangeFile(input: { id: string; path: string }): Promise<{ before: string | null; after: string | null; truncated?: boolean }>;
+  /** Architect v2 Stage 3: take back one rule an agent learned (`id` = `lr_…`); the answer is the change record that removed it. Its words won't produce it again. */
+  agentsLearnedUndo(input: { slug: string; id: string }): Promise<AgentChange>;
+  /** Settings → Research sources: the box-wide ordered list (built-ins and the user's own) and the migration's notices. */
+  researchSourcesList(): Promise<ResearchSourcesList>;
+  /** Save the WHOLE ordered list. A refusal is returned (`{ ok:false, error, id? }`), never thrown. */
+  researchSourcesSave(input: { sources: ResearchSourceInput[] }): Promise<ResearchSourcesSaveResult>;
+  /** Try a saved source (`id`) or the add form's unsaved one (`source`) with `query` (default "test"). Nothing is stored. */
+  researchSourcesTest(input: { id?: string; source?: ResearchSourceInput; query?: string }): Promise<ResearchSourcesTestResult>;
+  /** Bus kind `taskQuestion`: a question was asked, answered, dismissed or lost (a hint: refetch). */
+  onTaskQuestion(cb: (p: TaskQuestionEvent) => void): () => void;
+  /** Bus kind `agentFleet`: jobs, changes, seats or questions changed (a hint: refetch, debounced). */
+  onAgentFleet(cb: () => void): () => void;
   // BET-414: the box publishes a `delegate.updated` bus event whenever a job's
   // status/activity changes (created, running, finished, stopped, deleted). The
   // sidebar subscribes so a new job nests under its parent within ~1s instead
@@ -1684,7 +1607,8 @@ export interface Api {
   // preload bridge (used only pre-pairing, when no jobs exist) and on demoApi
   // (Proxy fallback returns a no-op unsubscribe).
   onDelegateUpdated(
-    cb: (payload: { id: string; status: string; activity?: string }) => void,
+    // `view`: the job's progress view (DelegateJobProgressView) on a box that computes one; validated by the client.
+    cb: (payload: { id: string; status: string; activity?: string; view?: unknown }) => void,
   ): () => void;
 
   // APNs native-push registration (BET-181). The native iOS app calls this on
@@ -1745,8 +1669,8 @@ export interface Api {
   // enumerate every chat window itself (`primarySessionId` = the active
   // conversation, searched first); it returns the hits grouped + labelled
   // (`groups`, always present on a current box — its absence means an older
-  // box). `sessionIds` is the legacy explicit scope, kept for older desktops
-  // and the CTO engine; no renderer sends it. `supported:false` = the box can't
+  // box). `sessionIds` is the legacy explicit scope, kept for older desktops;
+  // no renderer sends it. `supported:false` = the box can't
   // search (needs the Node 24 runtime / opencode.db). `degraded:true` = the
   // search itself failed (show a failure, not "no matches"). `truncated:true` =
   // the search hit its time budget on a very large history and covers only the
@@ -1800,8 +1724,7 @@ export interface Api {
     // K1: see opencodePrompt's `opts.delivery`.
     delivery?: OpencodeDelivery;
     // N2/P5: run in its own background session, without this chat's history; the
-    // result comes back to this conversation. Refused for the CTO conversation
-    // and for names that are not an opencode command or skill. A Manta-wrapped
+    // result comes back to this conversation. Refused for names that are not an opencode command or skill. A Manta-wrapped
     // run resolves `{ jobId }` once its job exists and the launch reached
     // `running` or `uncertain` (an uncertain launch still resolves); an
     // always-background command (N3) resolves void; definite refusals reject.
@@ -1818,7 +1741,9 @@ export interface Api {
 
   // Auto-rename: generate a short title via a throwaway opencode session.
   // Returns the RAW model reply ("" on timeout/failure); caller sanitizes.
-  opencodeGenerateTitle(input: { directory: string; instruction: string }): Promise<string>;
+  // `sessionId` is the chat window's opencode session: the box resolves which
+  // model writes the title from it (Summary model, else that session's own).
+  opencodeGenerateTitle(input: { directory: string; instruction: string; sessionId: string }): Promise<string>;
 
   // Subscription provider auth (BET-308 / BET-309): a single discriminated
   // channel that drives the connect/disconnect UI for Claude, Codex, and
@@ -1862,6 +1787,10 @@ export interface Api {
   // migrates. A body without `capabilities` is an older box (an empty set); a
   // rejection means "could not ask", never "old box".
   apiVersion(): Promise<{ version: string; minClient: string; opencodeVersion: string; capabilities?: string[] }>;
+  // "What's new" (spec 2026-11-03-whats-new-modal): the server's own changelog,
+  // newest first (at most 10 entries) plus its id, which keys the device's
+  // acknowledgements. An older server has no such channel and the call rejects.
+  serverChangelog(): Promise<ServerChangelog>;
 
   // Client version (BET-225 stage 3): returns the desktop app's own version
   // via Electron's `app.getVersion()`. Combined with the server's
@@ -1962,215 +1891,6 @@ export interface Api {
   // manifests come back with `valid: false` + an `error` string so the UI
   // can show the user why their YAML didn't load.
   pluginsRegistry(): Promise<PluginRegistryRow[]>;
-
-  // ---- Adaptive CTO (BET-1384) ----
-  // The engine publishes ONE `{kind:"ctoState"}` bus event on every change
-  // (§10.1); the sidebar badge/dot, the Digest-now spinner and the tonight
-  // line all render from it, with GET /api/cto/state only for initial mount.
-  // No polling.
-  onCtoState(cb: (state: CtoState) => void): () => void;
-  // GET /api/cto/state — initial-mount read of the same shape the bus event
-  // carries. Rejects with nothing on failure; the caller treats a rejection
-  // as "no known state" (inert dot, no badge).
-  ctoStateGet(): Promise<CtoState>;
-  // --- CTO conversation (P3a3, spec §3.1 + §8.3) — the four authenticated
-  // `cto:conversation-*` RPC channels over the ONE composed binding+admission
-  // runtime. ---
-  // Open (or recover) the ONE durable CTO role session. The FIRST open
-  // creates it (no model invocation); concurrent opens from desktop and
-  // phone return the same binding. The server never opens it on its own.
-  ctoConversationOpen(): Promise<CtoConversationOpenResult>;
-  // Binding + durable admission queue projection. A pure store read: never
-  // creates anything, never invokes the model; safe to poll. Clients render
-  // this server-owned queue state instead of draining the queue themselves.
-  ctoConversationState(): Promise<CtoConversationState>;
-  // Submit a human turn. Durable + deduped by `id` (same id/same payload
-  // replays return the existing record; same id/different payload is an
-  // actionable error), at most one turn at a time. The server owns the
-  // origin ("human"); `agent` rides a CLOSED server-side allowlist of
-  // exactly one additional value — the MantaUI plan agent — so a caller may
-  // request plan mode the same way an ordinary opencode:prompt already does
-  // (passing the plan agent's own name as `agent`); any other value is
-  // dropped and the central CTO role agent is stamped instead — the caller
-  // still cannot choose an arbitrary agent (P3a3 full-parity widening item
-  // 5). `attachments`/`mentions` ride a submission verbatim, hashed into the
-  // same idempotency key as `text` (full-parity widening item 1-3). Throws
-  // actionable errors (at-cap, stale-generation, binding-unavailable,
-  // duplicate-id-different-payload).
-  ctoConversationSubmit(input: {
-    id?: string;
-    text: string;
-    expectedGeneration?: number;
-    model?: PromptModel;
-    attachments?: PromptAttachment[];
-    mentions?: PromptAgentMention[];
-    agent?: string;
-  }): Promise<CtoSubmitReceipt>;
-  // The EXPLICIT interruption op (submit never aborts a running turn).
-  // Returns the visible request-marker status; for an `unknown` send the
-  // queue stays held (barrier retained) until reconciliation proves the
-  // outcome — the receipt does NOT mean the queue was released.
-  ctoConversationInterrupt(input: { id: string }): Promise<CtoConversationInterruptResult>;
-  // POST /api/cto/digest — joins or starts the §5.5 single-flight generation.
-  // Returns `{ok:false, error}` on failure so the pane can toast the cause.
-   ctoDigestNow(): Promise<{ ok: boolean; error?: string }>;
-  // GET /api/cto/health — the §10.5 Health-card P1 stats (composed by the
-  // engine from the ledger + budget + segment stores). Read on settings-open.
-  // BET-1521: `calibration` carries the §9.5 per-class table payload for the
-  // Settings → CTO read-only table (null when the store is absent or fails).
-  ctoHealthGet(): Promise<{ stats: CtoHealthStat[]; calibration?: CtoCalibrationTable | null }>;
-  // RPC `quota:read` — the persisted budget payload (day buckets + §11.3
-  // per-provider quota cache). Read-only; feeds the Tonight's-budget card
-  // (§10.5 card 3, BET-1405).
-  ctoQuotaRead(): Promise<{
-    days?: Record<string, { usd?: number; calls?: number } | undefined>;
-    quota?: Record<
-      string,
-      { provider?: string; mode?: string | null; reserve?: number | null; spendable?: number | null; mape14?: number | null } | undefined
-    >;
-  } | null>;
-  // GET /api/cto/ledger — reverse-chron Activity-ledger drill-down (A12),
-  // cursor-paginated with `before` (exclusive ts) and filterable by actor/kind.
-  ctoLedgerGet(opts?: {
-    before?: number;
-    actor?: string;
-    kind?: string;
-    limit?: number;
-  }): Promise<CtoLedgerPage>;
-  // POST /api/cto/pause — the §10.6-5 kill switch (manual "Pause everything
-  // now"). Idempotent. Returns `{ok:false, error}` on failure.
-  ctoPause(): Promise<{ ok: boolean; error?: string }>;
-  // POST /api/cto — dispatch an existing cto tool by name through the engine
-  // (read tools run confirm-free). The §11 work-lifecycle cards read through
-  // it: `work_list` + `work_inspect` are pure store reads, so polling them is
-  // safe and no new server surface is added. Returns the tool's own result
-  // (`{ok, data}` for reads, `{ok:false, error}` on failure).
-  ctoWorkRun(tool: string, args?: Record<string, unknown>): Promise<{ ok: boolean; error?: string; data?: unknown }>;
-  // POST /api/cto/resume — lift the kill switch. Idempotent.
-  ctoResume(): Promise<{ ok: boolean; error?: string }>;
-  // POST /api/cto/cards/dismiss {id} — dismiss one open card (blocker "Dismiss").
-  ctoCardDismiss(id: string): Promise<{ ok: boolean; error?: string }>;
-  // GET /api/cto/digest — the view read of the latest stored digest (§5.5);
-  // `{digest, stale}`. The digest section renders from this.
-  ctoDigestGet(): Promise<{ digest: CtoDigest | null; stale: boolean }>;
-  // GET /api/cto/cards — the open needs-you cards (§10.3). Backs the Blocker
-  // section; the live count rides the ctoState bus event.
-  ctoCardsGet(): Promise<{ cards: CtoCard[]; count: number }>;
-  // GET /api/cto/finished — the Just-finished rail (§10.4): latest completed
-  // turns (A6 one-liners) + finished CTO jobs (D21), cap 6, 24h, newest first.
-  ctoFinishedGet(): Promise<{ items: CtoFinishedItem[] }>;
-  // POST /api/cto/digest/opened — §14.1 per-item open/expand instrumentation.
-  ctoDigestOpened(input: {
-    item: string;
-    expand?: boolean;
-    digestId?: string | null;
-  }): Promise<{ ok: boolean }>;
-  // POST /api/cto/verdict — §9.5 verdict-ledger write (BET-1391). One path the
-  // opencode `cto_verdict` tool and the engine both reach: appends to
-  // `verdicts.json` and routes counter effects to the registered sinks.
-  ctoVerdict(input: {
-    subject: { type: string; id: string; class?: string; sender?: string | { sessionID: string } };
-    verdict:
-      | "accept"
-      | "dismiss"
-      | "edit"
-      | "veto"
-      | "expire"
-      | "correct"
-      | "open";
-    never?: boolean;
-  }): Promise<{ ok: boolean; error?: string; effects?: { success?: boolean; rejection?: boolean; access?: boolean; decay?: boolean } }>;
-  // GET /api/cto/profile — the §8.5 profile & §3.2 journal drill-down render
-  // model, composed server-side (Settings → Internals → Profile & rhythm).
-  // Throws on failure (like ctoStateGet) — callers render the error state.
-  ctoProfileGet(): Promise<CtoProfileRender>;
-  // POST /api/cto/profile/edit — inline profile edit: writes a `stated` value
-  // that wins over inference for that dimension (§8.5) + a `correct` verdict.
-  // Resolves with the fresh render model (or `{ok:false,error}` on a 400).
-  ctoProfileEdit(input: {
-    dimension: string;
-    value: number | string;
-    label?: string;
-  }): Promise<CtoProfileRender & { ok: boolean; error?: string }>;
-  // POST /api/cto/profile/suppress — delete a sensitive inference: suppresses
-  // that inference class for 90 days (§8.5). Resolves with the fresh render
-  // model without the suppressed class.
-  ctoProfileSuppress(input: { inference: string }): Promise<CtoProfileRender & { ok: boolean; error?: string }>;
-  // POST /api/cto/journal/delete — §3.2 per-entry journal delete.
-  ctoJournalDelete(input: { id: string }): Promise<{ ok: boolean }>;
-  // GET /api/cto/facts — the Blackboard drill-down render (§10.5 row 1):
-  // facts per project, active + superseded struck-through, optional
-  // bi-temporal asOf. A missing project selects the first known one.
-  // Throws on failure (like ctoStateGet) — callers render the error state.
-  ctoFactsGet(input?: { project?: string | null; asOf?: number | null }): Promise<CtoFactsRender>;
-  // GET /api/cto/facts/archive — read-only paginated archive browser (§6.3).
-  ctoFactsArchiveGet(input?: { project?: string | null; before?: number | null; limit?: number }): Promise<CtoFactsArchivePage>;
-  // POST /api/cto/facts/correct — the `wrong` action: queues a user
-  // supersession (auto-accepted — the user is authoritative) and writes the
-  // `correct` verdict on the fact's sender.
-  ctoFactCorrect(input: { project: string; factId: string; statement: string }): Promise<{
-    ok: boolean;
-    error?: string;
-    proposalId?: string;
-    queued?: boolean;
-    supersededBy?: string | null;
-  }>;
-  // POST /api/cto/facts/pin — the `pin` action: resets the fact's access
-  // clock (touchFacts, §6.4).
-  ctoFactPin(input: { project: string; factId: string }): Promise<{ ok: boolean; error?: string; touched?: number }>;
-  // GET /api/cto/tools — the tool-integrations drill-down render (§10.5
-  // row 4): registry + probes joined, plus the never list.
-  // Throws on failure (like ctoStateGet) — callers render the error state.
-  // Read-only by design: a tool is granted by adding its key to the secret
-  // store and revoked by deleting it, so there is no per-tool action here.
-  ctoToolsGet(): Promise<CtoToolsRender>;
-  // POST /api/cto/facts — §8.2 fact proposal. Used by the decision-card
-  // `record-decision` option executor: writes a `decision` fact from the card
-  // payload through the gatekeeper so it is a first-class, supersedable fact.
-  ctoFact(input: {
-    project?: string | null;
-    kind?: string;
-    statement: string;
-    refs?: string[];
-    valid_until?: string | null;
-    supersedes?: string | null;
-  }): Promise<{ ok: boolean; error?: string }>;
-  // GET /api/cto/suggest/held — §14.3 silence audit: the held (silent-log)
-  // suggestion rows the monthly digest's "I held back N items — review?"
-  // aside links to. Reverse-chron, cursor + limit optional.
-  ctoHeldList(input?: {
-    before?: number;
-    limit?: number;
-  }): Promise<{ rows: CtoHeldRow[]; count: number }>;
-  // POST /api/cto/suggest/held — a judgment on a held suggestion through the
-  // B3 verdict route (accept → success/access, dismiss → rejection).
-  ctoHeldVerdict(input: {
-    id: string;
-    verdict: "accept" | "dismiss";
-    never?: boolean;
-  }): Promise<{ ok: boolean; error?: string }>;
-  // GET /api/cto/tonight — BET-1419 (§10.4/§11.4): tonight's queue + the
-  // window state machine's current row, for the Tonight drill-down.
-  ctoTonightGet(): Promise<{ tasks: CtoTonightTask[]; window: CtoTonightWindow }>;
-  // POST /api/cto/tonight — the tonight verbs: add (the queue-tonight option
-  // executor), remove, reorder (PINS the order for this window), cancel
-  // (Cancel tonight — veto verdict), run-now ("run now instead" override).
-  ctoTonightAct(input: {
-    action: "add" | "remove" | "reorder" | "cancel" | "run-now";
-    task?: {
-      name: string;
-      prompt?: string;
-      project?: string | null;
-      value?: number;
-      confidence?: number;
-      predictedCost?: number;
-      refs?: string[];
-      cls?: string;
-      originId?: string | null;
-    };
-    id?: string;
-    ids?: string[];
-  }): Promise<{ ok: boolean; error?: string; task?: CtoTonightTask; pinned?: string[] }>;
 }
 
 /**

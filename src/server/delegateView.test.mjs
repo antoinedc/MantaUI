@@ -63,10 +63,8 @@ function view(jobs, over = {}) {
 
 // ---- pure rules -----------------------------------------------------------
 
-test("isReadOnlyJob: delegate and subagent records are read-only, a CTO work worker is not", () => {
+test("isReadOnlyJob: delegate and subagent records are read-only, nothing is not", () => {
   assert.equal(isReadOnlyJob(job()), true);
-  assert.equal(isReadOnlyJob(job({ correlation: { kind: "delegate" } })), true);
-  assert.equal(isReadOnlyJob(job({ correlation: { kind: "work" } })), false);
   assert.equal(isReadOnlyJob(null), false);
 });
 
@@ -126,11 +124,6 @@ test("jobForSession: a non-job session is writable", async () => {
   assert.deepEqual(await v.jobForSession("ses_unrelated"), { readOnly: false });
   assert.deepEqual(await v.jobForSession(""), { readOnly: false });
   assert.deepEqual(await v.jobForSession(undefined), { readOnly: false });
-});
-
-test("jobForSession: a CTO work worker opens writable", async () => {
-  const { v } = view([job({ correlation: { kind: "work" } })]);
-  assert.deepEqual(await v.jobForSession("ses_child"), { readOnly: false });
 });
 
 test("jobForSession: a delegate job gets the full view with the catalog model name and parent window", async () => {
@@ -231,9 +224,8 @@ test("assertWritable throws the 409 error for a read-only job session", async ()
   );
 });
 
-test("assertWritable lets a work job, an ordinary session and a missing id through", async () => {
-  const { v } = view([job({ correlation: { kind: "work" } })]);
-  await v.assertWritable("ses_child");
+test("assertWritable lets an ordinary session and a missing id through", async () => {
+  const { v } = view([job()]);
   await v.assertWritable("ses_ordinary");
   await v.assertWritable(undefined);
 });
@@ -268,6 +260,17 @@ test("decorateList adds statusLabel and summary to every row and keeps the rest"
   assert.equal(out[0].id, "job1");
   assert.equal(out[1].statusLabel, "unknown");
   assert.equal(out[1].summary, "0 files changed");
+});
+
+test("decorateList adds the plain-language title: the stored one, else the first sentence of what was asked — never the slug", () => {
+  const { v } = view([]);
+  const out = v.decorateList([
+    job({ id: "a", name: "fix-the-login-test", title: "Fix the login test" }),
+    job({ id: "b", name: "you-are-implementing-pr", title: undefined, prompt: "You are implementing PR 1768. Read the spec." }),
+  ]);
+  assert.equal(out[0].title, "Fix the login test");
+  assert.equal(out[1].title, "You are implementing PR 1768");
+  assert.equal(out[1].name, "you-are-implementing-pr", "the slug stays on the record for the branch and window");
 });
 
 test("decorateList passes a non-array through untouched", () => {

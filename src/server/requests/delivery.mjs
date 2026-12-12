@@ -1,0 +1,642 @@
+// B's delivery extension. Same SQLite file, additive tables only; the request
+// store remains the sole owner of its tables. No network/git I/O in a txn.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { DatabaseSync } from "node:sqlite";
+import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { statePath } from "../../shared/paths.mjs";
+import { RequestError, refuse, requireObject } from "./errors.mjs";
+import { createSnapshots, git, headOf } from "./snapshots.mjs";
+import { HAS_COMMIT, checkoutState, hasNothingToBranchFrom } from "../gitState.mjs";
+
+const active = new AsyncLocalStorage();
+const untrackedActive = new AsyncLocalStorage();
+export const currentRequestLaunch = () => active.getStore();
+/** `{ reason }` while a launch runs untracked because no request could be attached (shown on the job). */
+export const currentUntrackedLaunch = () => untrackedActive.getStore();
+export const TRACKING_FIELDS = ["source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"];
+const metadata = ["sessionID", "messageID", "callID", "directory"];
+export function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") return `{${Object.keys(value).filter((k) => value[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}`;
+  return JSON.stringify(value);
+}
+export const digest = (value) => createHash("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : canonical(value)).digest("hex");
+const publicInput = (input) => Object.fromEntries(Object.entries(input).filter(([k, v]) => !metadata.includes(k) && v !== undefined));
+
+/** Non-consuming proof. A persisted verified call may be read after it ended,
+ * but a new launch must originate in the exact running tool, not a bearer claim. */
+export async function verifyRequestCall(listMessages, tool, input, { replay = false } = {}) {
+  if (!input.sessionID || !input.messageID || !input.callID) refuse("NOT_BOUND", "The actual calling tool context is required", 403);
+  const messages = await listMessages(input.sessionID, { limit: 200 });
+  const msg = messages.find((m) => m.info?.id === input.messageID && m.info?.role === "assistant");
+  const part = msg?.parts?.find((p) => p.type === "tool" && p.tool === tool && p.callID === input.callID);
+  if (!part || (!replay && part.state?.status !== "running") || canonical(part.state?.input ?? {}) !== canonical(publicInput(input))) refuse("NOT_BOUND", "The calling tool input could not be verified", 403);
+  return { callerAgent: msg.info.agent ?? "", model: msg.info.providerID && msg.info.modelID ? { providerID: msg.info.providerID, modelID: msg.info.modelID } : null, startedAt: part.state?.time?.start ?? null };
+}
+
+export function createDeliveryJournal(store, path = statePath("requests", "state.sqlite")) {
+  let db;
+  function open() {
+    if (!db) {
+      store.list({ limit: 1 }); // validates/version-checks the owning schema first
+      db = new DatabaseSync(path);
+      db.exec("PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS request_delivery (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,id))");
+    }
+    return db;
+  }
+  return {
+    get(kind, id) { const row = open().prepare("SELECT data FROM request_delivery WHERE kind=? AND id=?").get(kind, id); return row ? JSON.parse(row.data) : null; },
+    operationHash(id) { return open().prepare("SELECT input_hash FROM operation WHERE id=?").get(id)?.input_hash ?? null; },
+    hasUnknownLaunch(request, revision) { return !!open().prepare("SELECT 1 FROM operation WHERE request_id=? AND request_revision=? AND status='unknown' LIMIT 1").get(request.requestId, revision); },
+    put(kind, id, data) {
+      const d = open(), serialized = JSON.stringify(data), old = d.prepare("SELECT data FROM request_delivery WHERE kind=? AND id=?").get(kind, id);
+      if (old?.data === serialized) return data;
+      d.prepare("INSERT INTO request_delivery VALUES (?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data").run(kind, id, serialized);
+      if (["projection", "notification", "notify-policy"].includes(kind)) {
+        d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
+        if (data.request) d.prepare("UPDATE request SET record_revision=record_revision+1 WHERE id=? AND project_slug=?").run(data.request.requestId, data.request.projectSlug);
+      }
+      return data;
+    },
+    rows(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
+    entries(kind) { return open().prepare("SELECT id,data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => ({ id: r.id, data: JSON.parse(r.data) })); },
+    /** True when no operation of the request is still going (prepared, launching, started, unknown or waiting to bind). An operation still
+     * waiting to bind has no request yet, so it could end up on any: while one exists no request can be shown to be settled. */
+    requestSettled(requestId) {
+      const d = open();
+      return !d.prepare("SELECT 1 FROM operation WHERE request_id=? AND status NOT IN ('terminal','never_started') LIMIT 1").get(requestId)
+        && !d.prepare("SELECT 1 FROM operation WHERE request_id IS NULL AND status='pending_binding' LIMIT 1").get();
+    },
+    transaction(fn) { const d = open(); d.exec("BEGIN IMMEDIATE"); try { const out = fn(); d.exec("COMMIT"); return out; } catch (e) { d.exec("ROLLBACK"); throw e; } },
+    rebindExecution(attemptId, predecessor, successor) {
+      const d = open(); d.exec("BEGIN IMMEDIATE");
+      try {
+        const a = d.prepare("SELECT * FROM attempt WHERE id=?").get(attemptId);
+        if (!a || ![predecessor, successor].includes(a.session_id)) refuse("NOT_BOUND", "The handoff attempt changed", 403);
+        d.prepare("UPDATE attempt SET session_id=? WHERE id=?").run(successor, attemptId);
+        d.prepare("UPDATE operation SET child_session_id=? WHERE id=?").run(successor, a.operation_id);
+        d.prepare("INSERT INTO request_delivery VALUES ('execution-handoff',?,?) ON CONFLICT(kind,id) DO NOTHING").run(predecessor, JSON.stringify({ attemptId, predecessor, successor }));
+        d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
+        d.exec("COMMIT");
+      } catch (e) { d.exec("ROLLBACK"); throw e; }
+    },
+    reserveResume(job) {
+      const d = open(), key = canonical([job.id, job.attempt, job.childSessionID]);
+      d.exec("BEGIN IMMEDIATE");
+      try {
+        const previous = d.prepare("SELECT data FROM request_delivery WHERE kind='resume' AND id=?").get(key);
+        const prior = previous ? JSON.parse(previous.data) : null;
+        if (prior) {
+          const op = d.prepare("SELECT status FROM operation WHERE id=?").get(prior.operationId);
+          if (op && op.status !== "never_started") { d.exec("COMMIT"); return prior; }
+        }
+        const a = d.prepare("SELECT * FROM attempt WHERE id=? AND session_id=?").get(job.requestTracking.attemptId, job.childSessionID);
+        const old = a && d.prepare("SELECT * FROM operation WHERE id=?").get(a.operation_id);
+        const r = a && d.prepare("SELECT r.revision,e.enabled FROM request r JOIN enrollment e ON e.id=r.enrollment_id WHERE r.id=?").get(a.request_id);
+        if (!old || !r?.enabled || r.revision !== a.request_revision) refuse("REVISION_CONFLICT", "Tracking is off or this paused attempt has an older request revision", 409);
+        const id = (prefix) => `${prefix}_${randomUUID()}`;
+        const operationId = id("op"), attemptId = id("att"), childSessionId = id("ses"), launchMessageId = id("msg");
+        d.prepare("UPDATE operation SET status='terminal' WHERE id=?").run(old.id);
+        d.prepare("UPDATE attempt SET status='paused' WHERE id=?").run(a.id);
+        d.prepare("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,request_id,request_revision,source_span,intent,agent,status,attempt_id,child_session_id,job_id,launch_message_id,result_message_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(operationId, canonical(["job-resume", key, operationId]), old.input_hash, old.enrollment_id, old.request_id, old.request_revision, old.source_span, old.intent, old.agent, "prepared", attemptId, childSessionId, job.id, launchMessageId, job.completionMessageId);
+        d.prepare("INSERT INTO attempt (id,operation_id,request_id,request_revision,session_id,agent,inputs,status) VALUES (?,?,?,?,?,?,?,?)").run(attemptId, operationId, a.request_id, a.request_revision, childSessionId, a.agent, a.inputs, "prepared");
+        const rec = { operationId, key, jobId: job.id, parentOperationId: old.id, actor: "agent", requestTracking: { ...job.requestTracking, operationId, attemptId } };
+        d.prepare("INSERT INTO request_delivery VALUES ('resume',?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data").run(key, JSON.stringify(rec));
+        d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
+        d.exec("COMMIT"); return rec;
+      } catch (e) { d.exec("ROLLBACK"); throw e; }
+    },
+    close() { db?.close(); db = undefined; },
+  };
+}
+
+export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, moveSession, moveWait = {}, isLed = async () => false, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now, warn = console.warn }) {
+  const journal = createDeliveryJournal(store, path);
+  const snapshots = suppliedSnapshots ?? createSnapshots({ root: snapshotRoot, journal, now, warn });
+  const owners = new Set();
+  let onChanged = () => {};
+  const keyOf = (b) => canonical([b.sessionID, b.messageID, b.callID]);
+  function contextOrNull(sessionId) {
+    try { return store.context({ sessionId }); } catch (e) { if (e.code === "not_found") return null; throw e; }
+  }
+  function inputsFor(op, input) {
+    const ids = input.inputEvidenceIds ?? [];
+    const evidence = store.scopedEvidence({ sessionId: input.sessionID, request: op.request, requestRevision: op.requestRevision, ids });
+    return evidence;
+  }
+  const tracking = (op, input) => ({ request: op.request, requestRevision: op.requestRevision, operationId: op.operationId, attemptId: op.attemptId, inputEvidenceIds: input.inputEvidenceIds ?? [], ...(input.project ? { targetProject: input.project } : {}) });
+  // `fallback(reason)` (a live call only) launches the same work untracked when the reservation can't carry it; a recovery
+  // pass has no live call and never launches untracked work on its own.
+  async function settleUntracked(rec, fallback, reason) {
+    // Held while the untracked launch runs, so a retry arriving meanwhile sees it in flight instead of a never-started operation.
+    const held = !owners.has(rec.operationId);
+    if (held) owners.add(rec.operationId);
+    try {
+      // The untracked launch has no state of its own in the store (the operation stays never_started whatever it does), so the
+      // record carries it: an unconfirmed marker is written BEFORE any effect and only a returned answer replaces it. If it can't
+      // be written nothing is launched (the error surfaces); if the launch throws, or its answer can't be saved, the marker stays
+      // and the operation is never replayed.
+      const guard = unknown({ operationId: rec.operationId });
+      journal.put("dispatch", rec.key, { ...rec, untracked: reason, reply: guard });
+      let reply;
+      try { reply = await fallback(reason); } catch (e) {
+        warn("[requests] an untracked launch failed with its outcome unknown; it won't be replayed:", e?.code ?? e?.message ?? "error");
+        return guard;
+      }
+      try { journal.put("dispatch", rec.key, { ...rec, untracked: reason, reply }); } catch (e) { warn("[requests] couldn't record an untracked launch's answer; the operation stays unconfirmed:", e?.code ?? e?.message); }
+      return reply;
+    } finally { if (held) owners.delete(rec.operationId); }
+  }
+  // What a person is told about a launch that never started and has no recorded reason. It never blames tracking: tracking can't refuse a launch.
+  const NEVER_STARTED = "This launch was refused before anything started, and the reason wasn't recorded. Retry it by its operation id";
+  async function launchRecord(rec, launch, fallback = null) {
+    if (rec.reply && rec.reply.code !== "START_UNKNOWN") return rec.reply;
+    let op = store.resolvePending(rec.operationId);
+    if (op.status === "pending_binding") {
+      if (!fallback) return { ok: true, status: op.status, operationId: op.operationId };
+      store.abandonPending(op.operationId);
+      return settleUntracked(rec, fallback, "the request's classification is still pending");
+    }
+    if (op.status === "never_started") {
+      // A record that still holds START_UNKNOWN here is an untracked launch whose outcome was never confirmed: not proof of anything.
+      if (rec.reply) return rec.reply;
+      const refusal = journal.get("dispatch-refusal", op.operationId);
+      if (fallback) return settleUntracked(rec, fallback, refusal?.error ?? "the request reservation couldn't be bound");
+      const reply = refusal ?? { ok: false, code: "never_started", error: NEVER_STARTED, launchState: "never_started", operationId: op.operationId };
+      journal.put("dispatch", rec.key, { ...rec, reply });
+      return reply;
+    }
+    if (owners.has(op.operationId)) return { ok: false, code: "OPERATION_PENDING", operationId: op.operationId, error: "This operation is being reconciled" };
+    if (op.status !== "prepared") return unknown(op);
+    const acceptedInput = rec.acceptedInput ?? rec.input;
+    owners.add(op.operationId);
+    let namesVersion = false;
+    try {
+      const evidence = inputsFor(op, acceptedInput);
+      // A launch that names a code version starts from exactly that version, in a fresh checkout prepared BEFORE it starts.
+      const codeVersion = evidence.find((e) => e.kind === "code-version");
+      namesVersion = !!codeVersion;
+      const checkout = codeVersion ? await snapshots.prepare({ operation: op, revision: codeVersion, input: rec.input }) : null;
+      if (codeVersion && !checkout) refuse("unavailable", "The code version's checkout could not be prepared", 503);
+      // `abandonLaunch`: the launch took back everything it made before any child session existed, so nothing started. `tracking` says
+      // the cause was the tracking itself (not a refusal of the work), which starts the same work untracked.
+      let abandoned = null;
+      const ticket = { operation: op, inputHash: journal.operationHash(op.operationId), requestTracking: tracking(op, acceptedInput), verified: rec.verified, tool: rec.tool, input: rec.input, checkout, delivery: api,
+        beginLaunch() { op = store.transitionOperation(op.operationId, "launching"); },
+        abandonLaunch(info) { op = store.transitionOperation(op.operationId, "never_started"); abandoned = info; },
+      };
+      const res = await active.run(ticket, () => launch(rec.input));
+      if (!res?.ok) {
+        if (abandoned) {
+          if (abandoned.tracking && fallback) return settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${abandoned.reason})`);
+          const reply = { ...res, ok: false, code: res?.code ?? "unavailable", operationId: op.operationId, launchState: "never_started", error: res?.error ?? abandoned.reason };
+          journal.put("dispatch", rec.key, { ...rec, reply });
+          return reply;
+        }
+        if (op.status === "prepared") {
+          store.transitionOperation(op.operationId, "never_started");
+          const reply = { ...res, ok: false, code: res?.code ?? "permission", operationId: op.operationId, launchState: "never_started", error: res?.error ?? "The launch was refused before any effects" };
+          journal.put("dispatch", rec.key, { ...rec, reply });
+          return reply;
+        }
+        // Authorization/approval remains owned by the existing launch path.
+        // A missing job receipt isn't proof no side effect occurred.
+        const reply = unknown(op);
+        store.transitionOperation(op.operationId, "unknown");
+        journal.put("dispatch", rec.key, { ...rec, refusal: res?.error ?? "Launch wasn't confirmed", reply });
+        return reply;
+      }
+      if (op.status !== "launching") refuse("unavailable", "The job launch didn't cross its verified reservation boundary", 503);
+      if (res.uncertain) { store.transitionOperation(op.operationId, "unknown"); return unknown(op); }
+      op = store.transitionOperation(op.operationId, "started");
+      const reply = { ...res, ok: true, status: "started", ...op };
+      journal.put("dispatch", rec.key, { ...rec, reply });
+      onChanged(op.request);
+      return reply;
+    } catch (e) {
+      if (op.status === "launching") {
+        store.transitionOperation(op.operationId, "unknown");
+        journal.put("dispatch", rec.key, { ...rec, error: String(e.message) });
+        return unknown(op);
+      }
+      if (op.status === "prepared") {
+        store.transitionOperation(op.operationId, "never_started");
+        // Nothing was launched yet: the tracked preparation failed, so the work starts untracked instead of being refused. Not a launch that
+        // names a code version: untracked it would start from somewhere else, so it is refused with the reason instead.
+        if (fallback && !namesVersion) return await settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${e?.message ?? "error"})`); // awaited: `finally` must not release the operation while the fallback runs
+        const why = namesVersion ? `The code version this launch names isn't available (${String(e?.message ?? e).split("\n")[0].slice(0, 160)}); nothing was started` : "The request input couldn't be prepared; continue in chat";
+        const reply = { ok: false, code: e.code ?? "unavailable", error: e instanceof RequestError ? e.message : why, operationId: op.operationId, launchState: "never_started" };
+        journal.put("dispatch", rec.key, { ...rec, reply });
+        return reply;
+      }
+      throw e;
+    } finally { owners.delete(op.operationId); }
+  }
+  function unknown(op) { return { ok: false, code: "START_UNKNOWN", operationId: op.operationId, retryable: true, error: "Couldn't confirm this started. Manta is checking; it hasn't started another" }; }
+  // Tracking never stands in the way of a launch (user rule): when no request can be attached, the work starts untracked and
+  // the reason is logged and stamped on the job. Only non-tracking checks refuse (the launch path's own permission/ownership
+  // checks, and a replay of the same call with a different input).
+  // `resumed` ({ tool, input, verified }): the launch runs a retried operation's stored input; the launch path trusts this proof
+  // of the live retry call instead of re-reading a call whose input differs from the stored one.
+  async function launchUntracked({ tool, input, launch, key, hash }, reason, resumed = null) {
+    warn(`[requests] ${tool} launched untracked: ${reason}`);
+    const plain = { ...input };
+    for (const k of TRACKING_FIELDS) delete plain[k];
+    // A launch path that marks its boundary (`startJob` arms the ticket and calls `beginLaunch` where its effects begin, as it does
+    // for a tracked launch) lets a refusal that came back before it say so: it provably started nothing, so a retry may run it again.
+    // A path that doesn't mark it is never assumed clean.
+    const ticket = { reason, armed: false, crossed: false, arm() { this.armed = true; }, beginLaunch() { this.crossed = true; }, ...(resumed ? { resumed } : {}) };
+    const res = await untrackedActive.run(ticket, () => launch(plain));
+    const refusedClean = res && typeof res === "object" && res.ok === false && ticket.armed && !ticket.crossed;
+    const reply = res && typeof res === "object" ? { ...res, ...(refusedClean ? { launchState: "never_started" } : {}), tracking: { state: "untracked", reason } } : res;
+    if (key && reply?.ok) { try { journal.put("dispatch-untracked", key, { hash, reason, reply }); } catch (e) { warn("[requests] couldn't record an untracked launch:", e?.code ?? e?.message); } }
+    return reply;
+  }
+  // ---- retrying an operation by its id (`resumeOperationId`)
+  // A retry names an operation of this conversation and runs ITS STORED input, never the retry's: the words of a brief (and a title)
+  // may be reworded by whoever retries, every other field that is given must be what was stored (a different agent, project, model or
+  // tool is a different launch and is refused). Tracking hints are ignored. The retry's own call is still verified like any live call.
+  const RETRY_TEXT_FIELDS = ["brief", "prompt", "title"];
+  const sameIntent = (stored, input) => Object.keys(publicInput(input))
+    .filter((k) => k !== "resumeOperationId" && !TRACKING_FIELDS.includes(k) && !RETRY_TEXT_FIELDS.includes(k))
+    .every((k) => canonical(stored[k]) === canonical(input[k]));
+  // Only an operation that PROVABLY never started may run again: its status says so (the launch boundary was never crossed) and its
+  // recorded reply, if any, is a clean refusal. A started reply, an unconfirmed launch and work that started untracked stay as they are.
+  // The first retry to reopen it wins (a compare-and-swap in the store); the reply that blocked it is dropped.
+  function reopenIfNeverStarted(rec) {
+    const op = store.resolvePending(rec.operationId);
+    const cleanRefusal = !rec.reply || (rec.reply.ok === false && rec.reply.launchState === "never_started");
+    if (op.status !== "never_started" || !cleanRefusal) return rec;
+    // The blocking reply is dropped first: if that can't be saved nothing changed, and a reopened operation never keeps a stale refusal.
+    const { reply: _refusal, untracked: _reason, ...fresh } = rec;
+    journal.put("dispatch", rec.key, fresh);
+    store.reopenNeverStarted(rec.operationId);
+    return fresh;
+  }
+  async function resumeOperation({ tool, input, launch }) {
+    const find = () => journal.rows("dispatch").find((r) => r.operationId === input.resumeOperationId && r.input.sessionID === input.sessionID);
+    const original = find();
+    if (!original) refuse("not_found", "That operation isn't known to this conversation; nothing was started", 404);
+    if (original.tool !== tool || !sameIntent(original.input, input)) refuse("idempotency_conflict", "The resumed operation input changed", 409);
+    const verified = await verifyRequestCall(listMessages, tool, input);
+    const reworded = RETRY_TEXT_FIELDS.some((k) => input[k] !== undefined && canonical(input[k]) !== canonical(original.input[k]));
+    // No await from here until the launch is claimed: of two retries, the second finds the first's claim.
+    const current = find() ?? original;
+    if (owners.has(current.operationId)) return { ok: false, code: "OPERATION_PENDING", operationId: current.operationId, error: "This operation is being reconciled" };
+    const rec = { ...reopenIfNeverStarted(current), verified };
+    const tracked = store.enrollment(input.sessionID)?.enabled;
+    const fallback = (reason) => launchUntracked({ tool, input: current.input, launch, key: current.key, hash: current.hash }, tracked ? reason : "tracking is off for this conversation", { tool, input: current.input, verified });
+    const reply = await launchRecord(rec, launch, fallback);
+    return reworded && reply && typeof reply === "object" ? { ...reply, resume: { usedOriginalInput: true } } : reply;
+  }
+  async function dispatch({ tool, input, launch }) {
+    const key = keyOf(input), hash = digest({ tool, input }), call = { tool, input, launch, key, hash };
+    const fallback = (reason) => launchUntracked(call, reason);
+    let prior, priorUntracked, ctx;
+    try {
+      prior = journal.get("dispatch", key);
+      priorUntracked = prior ? null : journal.get("dispatch-untracked", key);
+      ctx = contextOrNull(input.sessionID);
+    } catch (e) {
+      return fallback(`the tracking store is unavailable (${e?.code ?? e?.message ?? "error"})`);
+    }
+    // An identical replay returns what the first call got; the same call with a different input is still refused.
+    if (prior || priorUntracked) {
+      if ((prior ?? priorUntracked).hash !== hash) refuse("idempotency_conflict", "This operation input changed", 409);
+      return prior ? launchRecord(prior, launch, fallback) : priorUntracked.reply;
+    }
+    if (input.resumeOperationId) return resumeOperation({ tool, input, launch });
+    const asked = TRACKING_FIELDS.some((k) => input[k] !== undefined);
+    // Absent and switched off are different facts; both leave the launch untracked, neither refuses it.
+    if (!ctx || !ctx.enabled) return asked ? fallback(ctx ? "tracking is off for this conversation" : "this conversation isn't tracked") : launch(input);
+    if (ctx.attempt) return fallback("the caller is itself a tracked task");
+    let verified;
+    try { verified = await verifyRequestCall(listMessages, tool, input); } catch (e) { return fallback(`the calling tool couldn't be verified (${e?.message ?? "error"})`); }
+    let rec;
+    try {
+      let hint = { source: input.source, requestId: input.requestId };
+      let continuationOperationId = null;
+      const continues = input.continueJob || (tool === "delegate_send" ? input.id : null);
+      if (continues && readJobs) {
+        try {
+          const old = (await readJobs()).find((j) => j.id === continues && j.parentSessionID === input.sessionID && !["running", "paused"].includes(j.status));
+          const previous = old?.requestTracking && [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === old.requestTracking.operationId);
+          if (previous) {
+            continuationOperationId = old.requestTracking.operationId;
+            hint = { source: input.source ?? previous.acceptedInput?.source ?? previous.input?.source, requestId: input.requestId ?? old.requestTracking.request.requestId };
+          }
+        } catch (e) { warn("[requests] couldn't read the continued task:", e?.code ?? e?.message); }
+      }
+      const before = Number.isSafeInteger(verified.startedAt) ? verified.startedAt : now();
+      const target = store.attachTarget({ sessionId: input.sessionID, source: hint.source, requestId: hint.requestId, before, project: input.project || null, title: input.title || "" });
+      if (!target.requestId) return fallback(target.reason);
+      const acceptedInput = { ...input, source: target.source, requestId: target.requestId, requestRevision: target.requestRevision };
+      const facts = { key, hash, tool, input, acceptedInput, verified, attachedBy: target.why };
+      try {
+        const op = store.reserveOperation({ sessionId: input.sessionID, messageId: input.messageID, callId: input.callID, agent: input.agent || input.subagent_type || "general", source: target.source, requestId: target.requestId, requestRevision: target.requestRevision, inputEvidenceIds: input.inputEvidenceIds, continuationOperationId, dispatchRecord: facts, intent: { tool, input: publicInput(input) }, direct: true });
+        rec = { ...facts, operationId: op.operationId };
+      } catch (e) {
+        // A reservation that did commit (a stop right after it) is the call's operation: continue it rather than start another.
+        rec = journal.get("dispatch", key);
+        if (!rec) return fallback(`no request could take this launch (${e?.message ?? "error"})`);
+      }
+    } catch (e) {
+      return fallback(`tracking failed (${e?.message ?? "error"})`);
+    }
+    return launchRecord(rec, launch, fallback);
+  }
+  function record(t, sourceKey, kind, summary, payload, at) {
+    return store.recordEvidence({ ...t, sourceKey, kind, summary, payload, observedAt: at });
+  }
+  async function jobPrepared(job) {
+    const t = job.requestTracking;
+    if (!t) return;
+    const rec = [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === t.operationId);
+    const op = rec && store.resolvePending(t.operationId);
+    if (!op || op.childSessionId !== job.childSessionID || op.jobId !== job.id || op.launchMessageId !== job.launch?.messageId) refuse("NOT_BOUND", "The job doesn't match its durable request reservation", 403);
+    const before = await startOf(job.executionDirectory);
+    const repo = await validateDirectory(job.parentDirectory, t);
+    const named = job.requestCheckout ?? job.requestReviewCheckout; // the older name of the same persisted field
+    if (named && before.treeSha !== named.treeSha) refuse("changed", "The job checkout differs from its input revision", 409);
+    journal.put("job", job.id, { jobId: job.id, childSessionId: job.childSessionID, tracking: t, repo, before, directory: job.executionDirectory, parentDirectory: job.parentDirectory, at: now() });
+    journal.put("session-binding", job.childSessionID, { jobId: job.id, attemptId: t.attemptId, operationId: t.operationId });
+  }
+  // Where the work starts from. A folder with no commit (no repository, or none yet) has no start to compare with: the work began with
+  // no commit, so every commit it leaves is new. Never an error, and never a reason not to track.
+  async function startOf(directory) {
+    // (The commit and tree it is on, as they are: a checkout that already holds untracked files or tracks a link is still a start.)
+    return hasNothingToBranchFrom(await checkoutState((args) => git(directory, args))) ? { commitSha: null, treeSha: null, dirty: null } : headOf(directory);
+  }
+  async function validateDirectory(directory, tracking) {
+    const repo = await repositoryOf?.(directory);
+    // A request may be about another project than its conversation's (an explicit handoff project, or the inferred one).
+    let allowed = [tracking.request.projectSlug, tracking.targetProject];
+    try { allowed = [...allowed, ...store.requestProjects(tracking.request)]; } catch { /* the labels are optional */ }
+    if (!repo || !allowed.includes(repo.slug) || typeof repo.canonicalId !== "string") refuse("not_found", "The execution folder isn't the enrolled request project", 404);
+    return { projectSlug: repo.slug, canonicalIdAtCapture: repo.canonicalId };
+  }
+  const REPORT_FIELDS = ["sessionID", "messageID", "callID", "directory", "text", "label", "requestId", "codeVersionId", "refersTo"];
+  const ONLY_WORK_OR_LEAD = "Only tracked work or Manta's lead can report on a request";
+  // A report is the agent's own words about its work: free text, an optional label in its own words, optionally the code version it is
+  // about and earlier reports it refers to. Nothing here reads an agent's name or role, compares who wrote what, or asks for a next step.
+  async function report(input) {
+    requireObject(input, REPORT_FIELDS, ["sessionID", "messageID", "callID", "text"]);
+    const key = keyOf(input), prior = journal.get("report", key);
+    const verified = await verifyRequestCall(listMessages, "request_report", input, { replay: !!prior });
+    if (prior) {
+      if (prior.hash !== digest(input)) refuse("SOURCE_CONFLICT", "The reported tool input changed", 409);
+      return prior.reply;
+    }
+    const { text, label = null, codeVersionId = null, refersTo = [] } = input;
+    if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text) > 8192) refuse("invalid_input", "A report needs text of at most 8 KiB");
+    if (label !== null && (typeof label !== "string" || !label.trim() || label.length > 40 || /[\u0000-\u001f\u007f]/.test(label))) refuse("invalid_input", "A report label is plain text of 1 to 40 characters");
+    if (!Array.isArray(refersTo) || refersTo.some((id) => typeof id !== "string")) refuse("invalid_input", "A report can only refer to earlier report IDs");
+    const ctx = contextOrNull(input.sessionID);
+    if (!ctx || (!ctx.attempt && !(await isLed(input.sessionID)))) refuse("NOT_BOUND", ONLY_WORK_OR_LEAD, 403);
+    const scope = store.scopeForReport({ sessionId: input.sessionID, requestId: input.requestId });
+    const version = codeVersionId === null ? null : store.codeVersion(scope.request, codeVersionId);
+    if (codeVersionId !== null && !version) refuse("invalid_input", "That code version isn't part of this request");
+    // Two plain facts about the reporting work's own checkout, taken now: it began on the named code version, and it still is
+    // what it began as. A lead has no checkout, so neither applies to it.
+    const prepared = scope.attemptId ? journal.rows("job").find((j) => j.childSessionId === input.sessionID && j.tracking.attemptId === scope.attemptId) : null;
+    const startedFromCodeVersion = version && prepared ? prepared.before.commitSha === version.payload.commitSha : null;
+    let checkoutUnchanged = null;
+    if (prepared && prepared.before.commitSha !== null) {
+      const tree = await headOf(prepared.directory);
+      checkoutUnchanged = tree.commitSha === prepared.before.commitSha && tree.treeSha === prepared.before.treeSha && !(await git(prepared.directory, ["status", "--porcelain", "--untracked-files=all"]));
+    }
+    const at = now();
+    const first = text.split("\n").find((l) => l.trim())?.trim().slice(0, 300) ?? "";
+    const saved = store.recordEvidence({ request: scope.request, requestRevision: scope.requestRevision, attemptId: scope.attemptId, sourceKey: `report:${key}`, kind: "report", summary: first,
+      payload: { text, label, codeVersionId, refersTo, agent: scope.agent ?? (verified.callerAgent || null), startedFromCodeVersion, checkoutUnchanged }, observedAt: at });
+    const reply = { v: 1, ok: true, reportId: saved.id };
+    journal.put("report", key, { hash: digest(input), reply });
+    onChanged(scope.request);
+    return reply;
+  }
+  async function afterJobEnded(job) {
+    if (!job.requestTracking) return;
+    const prepared = journal.get("job", job.id);
+    if (!prepared) {
+      // Its launch was never bound (the tracked preparation stopped before a session existed): no start, no checkout and no work to
+      // record, and nothing here may hold back its result. What the request holds for it is settled as never started.
+      warn(`[requests] ${job.id} ended with no recorded launch; nothing to record`);
+      try { abandonReservation(job.requestTracking.operationId, "The task's launch was never completed; nothing was started"); }
+      catch (e) { warn(`[requests] couldn't settle the unstarted launch of ${job.id}:`, e?.code ?? e?.message); }
+      return;
+    }
+    if (prepared.childSessionId !== job.childSessionID || prepared.tracking.attemptId !== job.requestTracking.attemptId) refuse("NOT_BOUND", "The terminal job has no verified request launch", 403);
+    if (journal.get("terminal", job.id)?.complete) return;
+    // A launch the box released as never started has no work to record (its operation says so): nothing may advance it to a started end.
+    if (store.resolvePending(job.requestTracking.operationId).status === "never_started") { journal.put("terminal", job.id, { at: now(), complete: true, neverStarted: true }); return; }
+    const at = journal.get("terminal", job.id)?.at ?? now();
+    journal.put("terminal", job.id, { at, complete: false });
+    const t = job.requestTracking;
+    // Facts only, each recorded on its own. A code version is recorded when the job left a commit its checkout didn't have when it
+    // started — a job that ended on the commit it began on (a plan, a read, a report) produced none. Uncommitted changes the job
+    // left are a separate plain fact, never a blocker and never a reason to drop the commit.
+    // A folder that still has no commit left no code version and no other record of change.
+    try {
+      if (await checkoutState((args) => git(job.executionDirectory, args)) === HAS_COMMIT) {
+        const head = await git(job.executionDirectory, ["rev-parse", "HEAD"]);
+        if (head !== prepared.before.commitSha) {
+          const snapshot = await snapshots.capture({ directory: job.executionDirectory, key: job.id, committedOnly: true });
+          record(t, `code-version:${job.id}`, "code-version", "Committed output captured before cleanup", { repo: prepared.repo, commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, dirty: false, snapshotReceiptId: snapshot.snapshotReceiptId }, at);
+        }
+        if (await git(job.executionDirectory, ["status", "--porcelain", "--untracked-files=all"])) record(t, `ended-uncommitted:${job.id}`, "ended-uncommitted", "Ended with uncommitted changes", { reason: "uncommitted-changes" }, at);
+      }
+    } catch (e) {
+      // A failed or stopped job's checkout may be gone; that is logged, not a reason to lose the end of the work.
+      if (job.status === "done") throw e;
+      warn("[requests] couldn't read the ended job's checkout:", e?.code ?? e?.message);
+    }
+    record(t, `work-ended:${job.id}`, "work-ended", `Work ended (${job.status})`, { jobId: job.id, childSessionId: job.childSessionID, status: job.status, endedBlocked: !!job.endedBlocked, ...(job.commandsAtEnd ? { commandsAtEnd: job.commandsAtEnd } : {}) }, at);
+    const op = store.resolvePending(t.operationId);
+    if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
+    if (["launching", "unknown"].includes(op.status)) store.transitionOperation(op.operationId, "started");
+    store.transitionOperation(op.operationId, "terminal");
+    journal.put("terminal", job.id, { at, complete: true });
+    // The commit stays pinned; the temporary checkout this job may have started from is not needed once it ends. A failure here only leaves
+    // the checkout for the next maintenance pass (`maintain`), which retries it.
+    const named = job.requestCheckout ?? job.requestReviewCheckout;
+    if (named?.directory) await releaseCheckout(named.directory, job.id, job.parentDirectory).catch((e) => warn("[requests] couldn't remove a finished job's checkout:", e?.message));
+    onChanged(t.request);
+  }
+  // A reservation that provably never created a session (no job was ever bound to it): its operation never started. Idempotent.
+  function abandonReservation(operationId, error) {
+    const op = store.resolvePending(operationId);
+    if (!["launching", "unknown"].includes(op.status)) return op;
+    const settled = store.transitionOperation(operationId, "never_started");
+    // `settledBy: "box"`: no caller was told this (its call got "couldn't confirm"), so the lead hears it from the box (`settledNeverStarted`)
+    const refusal = { ok: false, code: "never_started", error, launchState: "never_started", operationId, settledBy: "box", at: now() };
+    journal.put("dispatch-refusal", operationId, refusal);
+    // The receipt of the call that left this operation unconfirmed still says START_UNKNOWN: replayed, it would keep saying so, and a
+    // retry by the operation's id would refuse to reopen it. It now says what is true.
+    for (const family of ["dispatch", "resume"]) {
+      const rec = journal.rows(family).find((r) => r.operationId === operationId);
+      if (rec?.reply?.code === "START_UNKNOWN") journal.put(family, rec.key, { ...rec, reply: refusal });
+    }
+    return settled;
+  }
+  // A bound launch proven gone (see `reconcile`): launching/unknown → started → terminal, with the receipt that said "couldn't confirm" replaced by what is
+  // true. Terminal never replays, so a retry by the operation id gets this answer and starts nothing. Idempotent: a terminal operation is left alone.
+  function endUnrecorded(rec, op) {
+    if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
+    store.transitionOperation(op.operationId, "started");
+    store.transitionOperation(op.operationId, "terminal");
+    journal.put("launch-recovery", op.operationId, { state: "ended-unrecorded", reason: "The work ran earlier; its end wasn't recorded" });
+    const reply = { ok: false, code: "ENDED_UNRECORDED", operationId: op.operationId, launchState: "ended_unrecorded", error: "This work ran earlier and its outcome wasn't recorded; start it again as new work if it is still needed" };
+    journal.put(rec.family, rec.key, { ...rec, reply });
+  }
+  // The launches of this conversation that the box found never started (an unconfirmed launch it settled), newest first, and not retried since:
+  // what the lead is told at its next turn so it retries them by operation id instead of waiting for work that will never come.
+  function settledNeverStarted(sessionId, sinceMs) {
+    const out = [];
+    for (const rec of journal.rows("dispatch")) {
+      if (rec.input?.sessionID !== sessionId) continue;
+      const refusal = journal.get("dispatch-refusal", rec.operationId);
+      if (refusal?.settledBy !== "box" || !(refusal.at >= sinceMs)) continue;
+      if (store.resolvePending(rec.operationId).status !== "never_started") continue;
+      out.push({ operationId: rec.operationId, agent: rec.input.agent ?? null, title: rec.input.title ?? null, at: refusal.at });
+    }
+    return out.sort((a, b) => b.at - a.at);
+  }
+  // The ended job's chat stays usable (a follow-up, a continuation), so it must not be left in a checkout that is about to be deleted: the
+  // session moves to the project folder the job was started from (checked again to be the request's project) and the checkout goes only once
+  // the session reports it is there. Anything that fails leaves the checkout in place; the next maintenance pass tries again.
+  async function rehome(jobId, checkoutDirectory, parentHint) {
+    const rec = journal.get("job", jobId);
+    if (!rec) return; // no launch was ever bound: no session was made
+    const session = await readChild?.(rec.childSessionId);
+    if (session?.state === "missing") return;
+    if (session?.state !== "found") throw new Error("couldn't read the job's session");
+    const inside = (d) => typeof d === "string" && (d === checkoutDirectory || d.startsWith(`${checkoutDirectory}/`));
+    if (!inside(session.session?.directory)) return; // already somewhere else
+    const parent = parentHint ?? rec.parentDirectory ?? (await readJobs?.())?.find((j) => j.id === jobId)?.parentDirectory;
+    if (!parent) throw new Error("the folder the job started from isn't known");
+    await validateDirectory(parent, rec.tracking);
+    if (!(await stat(parent)).isDirectory()) throw new Error("the folder the job started from is gone");
+    if (!moveSession) throw new Error("can't move the job's session off its checkout");
+    await moveSession(rec.childSessionId, parent);
+    const { attempts = 50, intervalMs = 200 } = moveWait;
+    for (let i = 0; i < attempts; i++) {
+      const now2 = await readChild(rec.childSessionId);
+      if (now2?.state === "found" && now2.session?.directory === parent) return;
+      if (i < attempts - 1) await new Promise((r) => setTimeout(r, intervalMs));
+    }
+    throw new Error("the job's session didn't move off its checkout");
+  }
+  async function releaseCheckout(directory, jobId, parentHint) {
+    if (jobId) await rehome(jobId, resolve(directory), parentHint);
+    return snapshots.releaseDirectory?.(directory);
+  }
+  // Housekeeping for saved code versions, safe to run as often as the reconcile poller does: a checkout is removed once the work that
+  // needed it is over (a launch that never started, or a job that ended), and refs of long-finished requests are pruned at most every 6 hours.
+  // Older snapshot directories (receipts with no ref) are left exactly where they are.
+  let maintaining = null, lastPrune = 0;
+  const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000;
+  async function checkoutFinished(operationId) {
+    const op = store.resolvePending(operationId);
+    if (op.status === "never_started") return true;
+    return !!op.jobId && !!journal.get("terminal", op.jobId)?.complete;
+  }
+  function maintain() {
+    if (!snapshots.releaseFinished) return Promise.resolve();
+    maintaining ??= (async () => {
+      const finished = (id) => checkoutFinished(id).catch(() => false);
+      await snapshots.releaseFinished({ finished, release: async (operationId, directory) => {
+        const jobId = store.resolvePending(operationId).jobId;
+        await releaseCheckout(directory, jobId);
+      } });
+      if (now() - lastPrune >= PRUNE_EVERY_MS) { await snapshots.prune({ settled: (id) => journal.requestSettled(id) }); lastPrune = now(); }
+    })().finally(() => { maintaining = null; });
+    return maintaining;
+  }
+  const api = {
+    dispatch, journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted,
+    setOnChanged(callback) { onChanged = callback; },
+    async resume(job, launch) {
+      const rec = journal.reserveResume(job);
+      let operation = store.resolvePending(rec.operationId);
+      if (owners.has(operation.operationId) || operation.status !== "prepared") return unknown(operation);
+      owners.add(operation.operationId);
+      try {
+        const ticket = { operation, inputHash: journal.operationHash(operation.operationId), requestTracking: rec.requestTracking, delivery: api, checkout: job.requestCheckout ?? job.requestReviewCheckout ?? null,
+          beginLaunch() { operation = store.transitionOperation(operation.operationId, "launching"); } };
+        const result = await active.run(ticket, launch);
+        if (!result?.ok && operation.status === "prepared") { store.transitionOperation(operation.operationId, "never_started"); return result; }
+        if (!result?.ok || result.uncertain) { if (operation.status === "launching") store.transitionOperation(operation.operationId, "unknown"); return unknown(operation); }
+        store.transitionOperation(operation.operationId, "started"); return result;
+      } catch (e) {
+        if (operation.status === "launching") store.transitionOperation(operation.operationId, "unknown");
+        throw e;
+      } finally { owners.delete(operation.operationId); }
+    },
+    repoint(predecessor, successor) {
+      const prior = journal.get("execution-handoff", predecessor);
+      const ctx = contextOrNull(predecessor);
+      if (!ctx && !prior) return;
+      if (ctx && !ctx.attempt) { store.successor(predecessor, successor); return; }
+      if (prior && prior.successor !== successor) refuse("SOURCE_CONFLICT", "The recorded handoff successor changed", 409);
+      const id = ctx?.attempt.attemptId ?? prior.attemptId;
+      journal.rebindExecution(id, predecessor, successor);
+      for (const j of journal.rows("job")) if (j.tracking.attemptId === id) journal.put("job", j.jobId, { ...j, childSessionId: successor });
+      const binding = journal.get("session-binding", predecessor);
+      if (binding) journal.put("session-binding", successor, binding);
+    },
+    isDurablyAttached(sessionId) { return !!journal.get("session-binding", sessionId); },
+    async context(input) { await verifyRequestCall(listMessages, "request_context", input); return store.context({ sessionId: input.sessionID, cursor: input.cursor }); },
+    async reconcile({ launch = {} } = {}) {
+      const results = [];
+      for (const rec of [...journal.rows("dispatch").map((r) => ({ ...r, family: "dispatch" })), ...journal.rows("resume").map((r) => ({ ...r, family: "resume" }))]) {
+        if ((rec.reply && rec.reply.code !== "START_UNKNOWN") || owners.has(rec.operationId)) continue;
+        try {
+          const op = store.resolvePending(rec.operationId);
+          if (op.status === "never_started") { if (rec.family === "dispatch") await launchRecord(rec, launch[rec.tool]); continue; }
+          // Only reservations made by an older build can still be waiting to bind: they launch once bound, as their caller was told.
+          if (["pending_binding", "prepared"].includes(op.status)) { if (launch[rec.tool]) await launchRecord(rec, launch[rec.tool]); continue; }
+          if (!["launching", "unknown"].includes(op.status) || !readJobs || !readPrompt || !readChild) continue;
+          const jobs = await readJobs(); // strict: a failed read cannot establish absence
+          const job = jobs.find((j) => j.id === op.jobId && j.inputHash === journal.operationHash(op.operationId) && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);
+          const [child, prompt] = await Promise.all([readChild(op.childSessionId), readPrompt(op.childSessionId, op.launchMessageId)]);
+          // No record of the job at all and a definite 404 for its session: the launch was undone (an older build left such an operation
+          // "unknown" after a refused launch took its record and session back) or died before it made anything. The job record is
+          // registered BEFORE the session, so a launch that created a session always leaves one of the two; a job that ran to its end is
+          // settled by afterJobEnded (a `terminal` entry), not left here. Nothing started, so the request may launch it again.
+          // A job that was BOUND to the request (its `job` receipt, or its session's binding) did start: retention may have pruned its
+          // record and its child may be deleted since, which proves nothing about it never having run.
+          const wasBound = !!journal.get("job", op.jobId) || !!journal.get("session-binding", op.childSessionId);
+          if (rec.family === "dispatch" && !wasBound && !jobs.some((j) => j.id === op.jobId) && child?.state === "missing" && !journal.get("terminal", op.jobId)) {
+            abandonReservation(op.operationId, "The launch was refused and undone; nothing was started");
+            continue;
+          }
+          // A BOUND launch whose job record is gone from the strict read, whose session reads a definite 404 and that has no finished end
+          // on record: the work did start (so it is never "never started" and never retried), and nothing is left that could still run it
+          // (a job needs its record to run, and the record is written before the session). Nothing later can change either fact, so it
+          // ends here as "ran, outcome not recorded" rather than "checking" forever. No fact is recorded: none is known.
+          if (wasBound && !jobs.some((j) => j.id === op.jobId) && child?.state === "missing" && !journal.get("terminal", op.jobId)?.complete) {
+            endUnrecorded(rec, op);
+            continue;
+          }
+          if (!job || child?.state !== "found" || prompt?.state !== "found") {
+            if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
+            journal.put("launch-recovery", op.operationId, { state: "unknown", jobSeen: !!job, child: child?.state ?? "unknown", prompt: prompt?.state ?? "unknown", reason: "The exact launch couldn't be confirmed; no second job or prompt was started" });
+            continue;
+          }
+          if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
+          const started = store.transitionOperation(op.operationId, "started");
+          journal.put(rec.family, rec.key, { ...rec, reply: { ok: true, status: "started", ...started } });
+        } catch (e) {
+          const result = { operationId: rec.operationId, state: "unresolved", code: e.code ?? "unavailable", reason: "This operation couldn't be reconciled; no replacement was launched" };
+          journal.put("launch-recovery", rec.operationId, result);
+          results.push(result);
+        }
+      }
+      return results;
+    },
+    close() { journal.close(); },
+  };
+  return api;
+}

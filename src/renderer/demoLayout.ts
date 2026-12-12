@@ -45,6 +45,30 @@
 //                  data: URL), isolated here so the preview-overlay capture
 //                  (BET-661) has an image to render without touching the
 //                  shared fixture or any other baseline.
+// "routines"      — the Routines feature's fixture (docs/screens/routines/mockup.html):
+//                  eight routines, a run history, the queue, follow-ups, and the
+//                  mockup's own workspace list in the sidebar. The clock is pinned
+//                  to Thu 30 Oct 2025 10:01 so the mockup's weekday labels hold.
+// "routines-chat" — the same box with the "Analytics review" chat active and a
+//                  completed routine_create tool call in its transcript (R5).
+// "explorer"      — the file explorer's fixture (docs/screens/explorer/mockup.html): a
+//                  "manta" workspace whose transcripts carry file paths, over a pretend
+//                  /home/dev filesystem the Explorer lists and reads.
+// "background"    — the default conversation plus six running background jobs, one per
+//                  state of the parent's job card with the box's progress `view`
+//                  (spec 2026-11-14): steps, no steps, needs a decision, quiet, rich
+//                  details, plan grew.
+// "agents"        — the agent pages (docs/screens/agents): the default shell plus the
+//                  agents on the box, what needs the user, the fleet grid and one
+//                  agent's profile and history, all answered by demoAgents.ts.
+// "topics"        — the Envie project chat with topics (docs/screens/consolidated-work/mockup-r4.html), answered by demoTopics.ts.
+//                  `&variant=` picks the moment: new, two, back (default), focus, move, panel, outcome, unsupported.
+// "research"      — Settings → Research sources (docs/screens/research/sources.html): Settings opens on the page, answered by
+//                  demoResearch.ts. `&variant=` picks the mockup's state: migrated (default), renamed, fresh, loading, error,
+//                  unsupported, missing, weboff, limit, savefail.
+// "workspaces"    — the sidebar's Projects list (live feedback, phase 3; docs/screens/consolidated-work/mockup-r4.html `renderSb`): this box's real
+//                  workspaces, one row each, answered by demoWorkspaces.ts. `&variant=` picks the moment: running (default), waiting,
+//                  terminal, transient, manta, oldbox, mixed.
 export const DEMO_STATES = [
   "full",
   "empty",
@@ -56,6 +80,14 @@ export const DEMO_STATES = [
   "upgrade-failed",
   "stream",
   "artifacts",
+  "routines",
+  "routines-chat",
+  "explorer",
+  "background",
+  "agents",
+  "research",
+  "topics",
+  "workspaces",
 ] as const;
 export type DemoState = (typeof DEMO_STATES)[number];
 

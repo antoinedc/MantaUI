@@ -1,0 +1,161 @@
+{
+ "contents": {
+  "twoColumnSearchResultsRenderer": {
+   "primaryContents": {
+    "sectionListRenderer": {
+     "contents": [
+      {
+       "itemSectionRenderer": {
+        "contents": [
+         {
+          "videoRenderer": {
+           "videoId": "J6bordGHpPc",
+           "title": {
+            "runs": [
+             {
+              "text": "How to Use AI Coding Agents Effectively: 6 Prompts to Copy"
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "Hot Weights"
+             }
+            ]
+           },
+           "viewCountText": {
+            "simpleText": "14 views"
+           },
+           "lengthText": {
+            "simpleText": "9:03"
+           },
+           "publishedTimeText": {
+            "simpleText": "1 day ago"
+           }
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "ybOzd-TivHo",
+           "title": {
+            "runs": [
+             {
+              "text": "Stop Prompting Harder: How to Actually Use AI Coding Agents"
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "Half Baked Systems"
+             }
+            ]
+           },
+           "viewCountText": {
+            "simpleText": "97 views"
+           },
+           "lengthText": {
+            "simpleText": "7:35"
+           },
+           "publishedTimeText": {
+            "simpleText": "2 days ago"
+           }
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "O7DN7V65F4k",
+           "title": {
+            "runs": [
+             {
+              "text": "How I use Claude Code (Senior Software Engineer Tips)"
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "Maddy Zhang"
+             }
+            ]
+           },
+           "viewCountText": {
+            "simpleText": "36,111 views"
+           },
+           "lengthText": {
+            "simpleText": "11:45"
+           },
+           "publishedTimeText": {
+            "simpleText": "2 days ago"
+           }
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "kx6314HoVPI",
+           "title": {
+            "runs": [
+             {
+              "text": "How Coding Agents Work: SWE-agent & Claude Code | Stanford CS329Z Lecture 15 with John Yang"
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "Stanford Online"
+             }
+            ]
+           },
+           "viewCountText": {
+            "simpleText": "155,514 views"
+           },
+           "lengthText": {
+            "simpleText": "1:22:31"
+           },
+           "publishedTimeText": {
+            "simpleText": "5 days ago"
+           }
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "Q-jRtHcElPc",
+           "title": {
+            "runs": [
+             {
+              "text": "Use AI Agents Better Than 99% of People (5 Text Files)"
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "Hyperautomation Labs"
+             }
+            ]
+           },
+           "viewCountText": {
+            "simpleText": "630 views"
+           },
+           "lengthText": {
+            "simpleText": "12:34"
+           },
+           "publishedTimeText": {
+            "simpleText": "13 hours ago"
+           }
+          }
+         },
+         {
+          "shelfRenderer": {}
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

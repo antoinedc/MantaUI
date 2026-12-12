@@ -171,7 +171,7 @@ export function CustomProviderForm({
       </div>
       <CustomInput
         label="Name"
-        placeholder="e.g. VoskaAI"
+        placeholder="e.g. My provider"
         value={name}
         disabled={busy}
         onChange={setName}
@@ -186,7 +186,7 @@ export function CustomProviderForm({
       />
       <CustomInput
         label="Base URL"
-        placeholder="https://api.voska.org/v1"
+        placeholder="https://api.example.com/v1"
         value={baseURL}
         disabled={busy}
         onChange={setBaseURL}

@@ -55,7 +55,7 @@ const ROW_BASE =
   "transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1";
 
 // Selected (`.on`): `--raised` surface + the C3 marker at left:-8px.
-const ROW_SELECTED =
+export const ROW_SELECTED =
   "bg-raised before:absolute before:content-[''] before:left-[-8px] " +
   "before:top-1/2 before:-translate-y-1/2 before:h-4 before:w-[3px] " +
   "before:rounded-r-[3px] before:bg-accent";
@@ -109,13 +109,18 @@ const DOT: Record<SessionStatus, string> = {
 const NAME_REST = "flex-1 min-w-0 truncate text-label font-medium text-text-muted";
 const NAME_SELECTED = "flex-1 min-w-0 truncate text-label font-semibold text-text";
 
-const NAME_MARQUEE = "flex-1 min-w-0 text-label font-medium text-text-muted";
-const NAME_MARQUEE_SELECTED = "flex-1 min-w-0 text-label font-semibold text-text";
+export const NAME_MARQUEE = "flex-1 min-w-0 text-label font-medium text-text-muted";
+export const NAME_MARQUEE_SELECTED = "flex-1 min-w-0 text-label font-semibold text-text";
 
 // Age `.age`: mono tabular numerals, right-aligned, never shrinks. `ageStale`
 // hides the slot at rest and reveals it on row hover (visibility-preserving,
 // so revealing it shifts nothing).
 const AGE_CHROME = "shrink-0 min-w-[20px] text-right font-mono tabular-nums text-micro text-text-quiet";
+
+/** The sidebar's status dot, on its own: Fleet → Projects draws its "In progress" with `status="run"` (blue, ringed, pulsing; the global reduced-motion rule stops `animate-pulse`). */
+export function SessionDot({ status, title }: { status: SessionStatus; title?: string }) {
+  return <span data-testid="session-dot" data-status={status} className={`${DOT_BASE} ${DOT[status]}`} title={title} aria-hidden="true" />;
+}
 
 export function SessionRow({
   status,
@@ -132,6 +137,7 @@ export function SessionRow({
   tabIndex,
   ariaSelected,
   ariaLevel,
+  ariaDisabled,
   onClick,
   onContextMenu,
 }: {
@@ -161,6 +167,8 @@ export function SessionRow({
   tabIndex?: number;
   ariaSelected?: boolean;
   ariaLevel?: number;
+  /** The row is busy and ignores clicks (e.g. a window-less session being opened). */
+  ariaDisabled?: boolean;
   onClick?: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
 }) {
@@ -179,13 +187,14 @@ export function SessionRow({
       data-rail-row=""
       aria-selected={ariaSelected}
       aria-level={ariaLevel}
+      aria-disabled={ariaDisabled || undefined}
       tabIndex={tabIndex}
       title={title}
       onClick={onClick}
       onContextMenu={onContextMenu}
       className={row}
     >
-      <span className={`${DOT_BASE} ${DOT[status]}`} title={statusTitle} aria-hidden="true" />
+      <SessionDot status={status} title={statusTitle} />
       {marquee ? (
         <MarqueeLabel className={selected ? NAME_MARQUEE_SELECTED : NAME_MARQUEE}>
           {name}

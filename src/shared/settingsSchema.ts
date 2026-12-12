@@ -25,6 +25,7 @@ export const PRESETS = ["economy", "balanced", "performance"];
 //   Models                     ← which model, cache TTL
 //   ── AGENT ──
 //   Sessions                   ← per-session behaviour
+//   Knowledge                  ← what sessions learn and share (desktop only)
 //   Files                      ← agent ↔ laptop file flow
 //   Extensions                 ← plugins, skill registries, AI-CLI flags
 //   Secrets                    ← credentials agents can use (desktop only)
@@ -51,12 +52,14 @@ export type SettingSectionId =
   | "box"
   | "accounts"
   | "models"
+  | "background"
   | "sessions"
+  | "knowledge"
+  | "research"
   | "files"
   | "extensions"
   | "secrets"
-  | "voice"
-  | "cto";
+  | "voice";
 
 export type SettingSection = {
   id: SettingSectionId;
@@ -83,6 +86,9 @@ export type SettingEntry = {
   platform: SettingPlatform;
   /** Default value (the "unmodified" baseline for the Modified dot + Reset). */
   default: unknown;
+  /** What "Reset all" writes for this entry, when that is not `default`. A `null` means "never chosen": the box then applies its own
+   *  per-session default. Null or absent counts as unmodified. Not carried into the generated Swift schema (iOS still resets to `default`). */
+  resetValue?: unknown;
   /** For `segmented`: the ordered option list. */
   options?: { value: string; label: string }[];
   /** For `password`/credentials: commit on blur, not per keystroke. */
@@ -102,13 +108,16 @@ export const SETTING_SECTIONS: SettingSection[] = [
   { id: "box", label: "Box", group: "SETUP" },
   { id: "accounts", label: "Accounts", group: "SETUP" },
   { id: "models", label: "Models", group: "SETUP", wide: true },
+  { id: "background", label: "Background work", group: "SETUP" },
   { id: "sessions", label: "Sessions", group: "AGENT" },
+  { id: "knowledge", label: "Knowledge", group: "AGENT" },
+  // Wide: each source is a row with its description, meta line and a row of controls.
+  { id: "research", label: "Research sources", group: "AGENT", wide: true },
   { id: "files", label: "Files", group: "AGENT" },
   { id: "extensions", label: "Extensions", group: "AGENT" },
   // Wide: the grouped tables (name · hint · updated · actions) need the room.
   { id: "secrets", label: "Secrets", group: "AGENT", wide: true },
   { id: "voice", label: "Voice", group: "AGENT" },
-  { id: "cto", label: "On-call CTO", group: "AGENT" },
 ];
 
 // The schema. `custom` entries are placeholders so search/section listing
@@ -265,11 +274,12 @@ export const SETTINGS: SettingEntry[] = [
     id: "cacheTtl",
     section: "models",
     label: "Prompt cache TTL",
-    help: "How long Anthropic keeps a session's prompt cache warm. 1 hour costs more per cache write but avoids re-paying for the whole conversation after a long break.",
+    help: "How long Anthropic keeps a session's prompt cache warm. Until you pick one here, conversations keep it for 1 hour and background work (tasks, subagents, routines) for 5 minutes. A pick applies to every session. 1 hour costs more per cache write but avoids re-paying for the whole conversation after a long break.",
     control: "segmented",
     configKey: "cacheTtl",
     platform: "both",
     default: "5m",
+    resetValue: null,
     group: "Requests",
     options: [
       { value: "5m", label: "5 minutes" },
@@ -297,6 +307,20 @@ export const SETTINGS: SettingEntry[] = [
     platform: "both",
     default: false,
     group: "Automatic Manta Routing",
+  },
+
+  // ----- background work (one budget for everything Manta does on its own) -----
+  // One custom anchor: BackgroundWorkCard draws the real controls (level, plan-busy override, API-key cap,
+  // status). It exists so settings search lists the section by what is in it.
+  {
+    id: "backgroundWorkCard",
+    section: "background",
+    label: "Background work — plans and API-key limit",
+    help: "How much of your plan quota and API-key spend shared knowledge may use: the budget, level, quota, spend and daily cap, and whether they keep running when your plan is busy.",
+    control: "custom",
+    configKey: null,
+    platform: "desktop",
+    default: null,
   },
 
   // ----- sessions (per-session behaviour) -----
@@ -343,6 +367,35 @@ export const SETTINGS: SettingEntry[] = [
     platform: "mobile",
     default: false,
     group: "Permissions",
+  },
+
+  // ----- knowledge (shared knowledge, docs/superpowers/specs/2026-11-16-shared-knowledge.md §4) -----
+  // One custom anchor: KnowledgeCard draws the real controls (switch, background budget status,
+  // repo rules, sharing, per-project list, recent changes with undo). It exists
+  // so settings search lists the section by what is in it.
+  {
+    id: "knowledgeCard",
+    section: "knowledge",
+    label: "Shared knowledge",
+    help: "Notes Manta keeps from your sessions and shares between them and between projects: the on/off switch, background budget status, repo rules (box only, pull request, direct), sharing (share and read, read only, private), the per-project list, and recent changes you can undo.",
+    control: "custom",
+    configKey: null,
+    platform: "desktop",
+    default: null,
+  },
+
+  // ----- research sources (research layer, docs/superpowers/specs/2026-11-28-research-layer.md US1) -----
+  // One custom anchor: ResearchSourcesCard draws the real page (the one ordered list agents search, with
+  // on/off, order, Test, Add / Edit / Remove). It exists so settings search lists the section by what is in it.
+  {
+    id: "researchSourcesCard",
+    section: "research",
+    label: "Research sources",
+    help: "The sources agents search, in priority order: Any forum, wiki or internal search you add, plus the built-in web, GitHub, packages, Stack Overflow, Hacker News, Reddit, arXiv and X. Turn each on or off, move it up or down, test it, and see which are private.",
+    control: "custom",
+    configKey: null,
+    platform: "desktop",
+    default: null,
   },
 
   // ----- files (agent ↔ laptop file flow) -----
@@ -507,73 +560,6 @@ export const SETTINGS: SettingEntry[] = [
     platform: "desktop",
     default: null,
   },
-
-  // ----- on-call CTO (BET-1166) -----
-  // Nested under `cto.*` in AppConfig. The surface renders these through the
-  // generic schema-driven fields (configUpdate handles the cto.* prefix).
-  // BET-1191: these are desktop-only — iOS has no call surface and nothing on
-  // it can use them, so they must not render in the native iOS settings
-  // screen. On desktop the whole section is additionally hidden behind the
-  // VITE_MANTA_VOICE build flag (see renderer/Settings.tsx `voiceUi`).
-  {
-    id: "openaiApiKey",
-    section: "cto",
-    label: "OpenAI API key",
-    help: "Enables the on-call CTO voice call window (OpenAI Realtime). Stored on the box; the renderer never sees it.",
-    control: "password",
-    configKey: "openaiApiKey",
-    platform: "desktop",
-    default: "",
-    commitOnBlur: true,
-    group: "Setup",
-    placeholder: "sk-… (leave blank to disable the call window)",
-  },
-  {
-    id: "ctoEnabled",
-    section: "cto",
-    label: "On-call CTO enabled",
-    help: "Registers the cto agent and enables the call window. Off by default until the feature ships.",
-    control: "toggle",
-    configKey: "cto.enabled",
-    platform: "desktop",
-    default: false,
-    group: "Setup",
-  },
-  {
-    id: "ctoModel",
-    section: "cto",
-    label: "CTO model",
-    help: "The model the on-call CTO answers through.",
-    control: "text",
-    configKey: "cto.model",
-    platform: "desktop",
-    default: "",
-    group: "Setup",
-    placeholder: "gpt-realtime-2.1",
-  },
-  {
-    id: "ctoVoice",
-    section: "cto",
-    label: "CTO voice",
-    help: "Voice/narration model id for the call window.",
-    control: "text",
-    configKey: "cto.voice",
-    platform: "desktop",
-    default: "",
-    group: "Setup",
-    placeholder: "alloy",
-  },
-  {
-    id: "ctoAlwaysListening",
-    section: "cto",
-    label: "Always listening",
-    help: "When off, the call window is push-to-barge: the mic opens only while you hold/click to talk.",
-    control: "toggle",
-    configKey: "cto.alwaysListening",
-    platform: "desktop",
-    default: false,
-    group: "Setup",
-  },
 ];
 
 // ----- pure helpers -----
@@ -615,6 +601,7 @@ export function searchSettings(
 
 /** True when the entry's current value differs from its default. */
 export function isModified(entry: SettingEntry, value: unknown): boolean {
+  if (entry.resetValue !== undefined && (value ?? null) === entry.resetValue) return false;
   return value !== entry.default;
 }
 
@@ -631,7 +618,7 @@ export function sectionIsModified(
 }
 
 /** Build the "reset all" payload: every schema entry with a configKey set
- *  back to its default. Entries with configKey null (Mac-local / localStorage)
+ *  back to its default (or its own `resetValue`). Entries with configKey null (Mac-local / localStorage)
  *  are handled by the surface, not here. */
 export function resetAllPayload(
   entries: SettingEntry[],
@@ -639,7 +626,7 @@ export function resetAllPayload(
   const out: Record<string, unknown> = {};
   for (const e of entries) {
     if (e.configKey == null) continue;
-    out[e.configKey] = e.default;
+    out[e.configKey] = e.resetValue !== undefined ? e.resetValue : e.default;
   }
   return out;
 }
