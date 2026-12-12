@@ -2452,3 +2452,85 @@ test("answering a bookkeeping hold clears the sorter's wake for it", async (t) =
   assert.equal(w.engine.item(id).held, null);
   assert.equal(dueAt(w, id), null);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// A bookkeeping hold never takes a question away from the user (PR #1907 owner review, finding 1)
+// ---------------------------------------------------------------------------------------------------------------------------
+test("a scope question stays the user's when a label comes back a third time: it is not replaced, not marked as Manta's and never shown to the sorter", async (t) => {
+  const w = world(t);
+  const id = await idOf(w, "Spend question");
+  await w.engine.label(you, { item: id, add: ["L1"], note: "first" });
+  await w.engine.set(you, { item: id, ask: { reason: "scope", text: "OK to spend $5?" } });
+  const before = w.engine.item(id).held;
+  const dueBefore = dueAt(w, id); // the item was filed unsorted, so it is due anyway; the hold must not change that
+  await cameBackTwice(w, id);
+  const held = w.engine.item(id).held;
+  assert.deepEqual(held, before, "the question is exactly as it was");
+  assert.equal(held.reason, "scope");
+  assert.equal(held.manta, undefined);
+  assert.equal(dueAt(w, id), dueBefore, "the hold did not wake the sorter");
+  assert.deepEqual(waitsOf(w).map((x) => [x.itemId, x.reason, x.text, x.afterManta]), [[id, "scope", "OK to spend $5?", undefined]]);
+  const kept = events(w, id, "held-kept");
+  assert.equal(kept.length, 1);
+  assert.deepEqual(JSON.parse(kept[0].data), { reason: "label-repeat", text: '"L1" came back a third time on #1' });
+  await sortWith(w, [{ item: 1, priority: "normal", labels: ["L2"] }]);
+  assert.ok(!w.asks.join("\n").includes("Spend question"), "never offered to the sorter");
+  assert.equal(w.engine.item(id).held.reason, "scope");
+  assert.equal(events(w, id, "answered").length, 0);
+});
+
+test("a hold already sent back to the user stays theirs, with its mark, when a label nobody can take lands afterwards", async (t) => {
+  const w = world(t);
+  w.seats = new Set(["h1", "h2", "h3"]); // nobody holds L4
+  const id = await idOf(w, "Gone quiet");
+  await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+  await w.engine.dispatchDue();
+  w.now += UNSORTED_MS + 1;
+  for (let k = 0; k < 3; k++) { w.askResult = () => ({ ok: true, text: "[]" }); await w.engine.tick(); if (k < 2) w.now += ACTIVE_MS + 1; }
+  assert.equal(w.engine.item(id).held.reason, "stuck");
+  await afterADay(w); // the sorter had its day: the hold is the user's now
+  const before = w.engine.item(id).held;
+  assert.ok(before.manta.escalatedAt);
+  // the running task ends on a new commit: the box's rule adds a label nobody can take
+  await w.engine.jobEnded(endJob(w, w.launches[0], { worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L4"], "the label still lands");
+  assert.deepEqual(w.engine.item(id).held, before, "the hold the user has is untouched");
+  assert.ok(events(w, id, "held-kept").some((e) => JSON.parse(e.data).reason === "no-handler"));
+  assert.deepEqual(waitsOf(w).map((x) => [x.itemId, x.reason, x.afterManta]), [[id, "stuck", true]]);
+  assert.equal(dueAt(w, id), null);
+});
+
+test("a bookkeeping hold that replaces another one the sorter hasn't settled keeps the older start, so repeats don't postpone the day it has", async (t) => {
+  const { w, id } = await itemHeldForNoNext(t);
+  const started = w.engine.item(id).held.manta.since;
+  w.now += 3 * HOUR;
+  await cameBackTwice(w, id);
+  const held = w.engine.item(id).held;
+  assert.equal(held.reason, "label-repeat", "the newer hold replaced the older");
+  assert.equal(held.manta.since, started);
+  assert.equal(held.manta.escalatedAt, undefined);
+  w.now += DAY - 3 * HOUR; // a day after the FIRST hold reached the sorter
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held.manta.escalatedAt, w.now, "the first day still counts");
+  assert.equal(events(w, id, "held-escalated").length, 1);
+});
+
+test("a no-handler hold is settled by the sorter: the label nobody could take is closed, the hold is cleared and the new step is open", async (t) => {
+  const w = world(t);
+  w.seats = new Set(["h1", "h2", "h3"]); // nobody holds L4
+  const id = await idOf(w, "Built");
+  await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches[0], { worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+  assert.equal(w.engine.item(id).held.reason, "no-handler");
+  assert.ok(w.engine.item(id).held.manta.since);
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L4"]);
+  assert.deepEqual(waitsOf(w), []);
+  await sortWith(w, [{ item: 1, priority: "normal", labels: ["L1"] }]);
+  const item = w.engine.item(id);
+  assert.equal(item.held, null);
+  assert.deepEqual(item.labels.map((l) => l.name), ["L1"], "L4 is closed and the new step is open");
+  assert.equal(JSON.parse(events(w, id, "answered")[0].data).by, "sorter");
+  assert.deepEqual(waitsOf(w), []);
+  assert.equal(dueAt(w, id), null);
+});

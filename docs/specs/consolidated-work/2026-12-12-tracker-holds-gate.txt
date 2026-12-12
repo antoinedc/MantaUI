@@ -1,26 +1,26 @@
-Tracker holds gate: a COPY of the request store, read at 2026-12-12T16:20:25.344Z; nothing live was opened for writing.
+Tracker holds gate: a COPY of the request store, read at 2026-12-12T18:25:18.824Z; nothing live was opened for writing.
 Open held items: 19
 
 project / item             reason          age(d)  in Needs you: before  after pass  after +25h
 envie-e62e8dd2a3 #4        stuck              0.3                   yes         no          yes (marked: Manta couldn't settle this on its own)
-envie-e62e8dd2a3 #11       stuck              0.0                   yes         no          yes (marked: Manta couldn't settle this on its own)
-envie-e62e8dd2a3 #15       stuck              0.0                   yes         no          yes (marked: Manta couldn't settle this on its own)
-envie-e62e8dd2a3 #19       label-repeat       0.9                   yes         no          yes (marked: Manta couldn't settle this on its own)
-envie-e62e8dd2a3 #20       stuck              0.0                   yes         no          yes (marked: Manta couldn't settle this on its own)
+envie-e62e8dd2a3 #11       stuck              0.1                   yes         no          yes (marked: Manta couldn't settle this on its own)
+envie-e62e8dd2a3 #15       stuck              0.1                   yes         no          yes (marked: Manta couldn't settle this on its own)
+envie-e62e8dd2a3 #19       label-repeat       1.0                   yes         no          yes (marked: Manta couldn't settle this on its own)
+envie-e62e8dd2a3 #20       stuck              0.1                   yes         no          yes (marked: Manta couldn't settle this on its own)
 envie-e62e8dd2a3 #21       stuck              0.3                   yes         no          yes (marked: Manta couldn't settle this on its own)
-envie-e62e8dd2a3 #23       stuck              0.0                   yes         no          yes (marked: Manta couldn't settle this on its own)
-envie-e62e8dd2a3 #24       label-repeat       0.9                   yes         no          yes (marked: Manta couldn't settle this on its own)
+envie-e62e8dd2a3 #23       stuck              0.1                   yes         no          yes (marked: Manta couldn't settle this on its own)
+envie-e62e8dd2a3 #24       label-repeat       1.0                   yes         no          yes (marked: Manta couldn't settle this on its own)
 envie-e62e8dd2a3 #26       scope              1.3                   yes         yes         yes
-envie-e62e8dd2a3 #34       label-repeat       0.5                   yes         no          yes (marked: Manta couldn't settle this on its own)
-envie-e62e8dd2a3 #61       no-next-label      0.4                   yes         no          yes (marked: Manta couldn't settle this on its own)
+envie-e62e8dd2a3 #34       label-repeat       0.6                   yes         no          yes (marked: Manta couldn't settle this on its own)
+envie-e62e8dd2a3 #61       no-next-label      0.5                   yes         no          yes (marked: Manta couldn't settle this on its own)
 envie-e62e8dd2a3 #69       scope              1.7                   yes         yes         yes
-ethernal-162e2e936f #13    user-visible       0.9                   yes         yes         yes
-ethernal-162e2e936f #24    user-visible       0.7                   yes         yes         yes
+envie-e62e8dd2a3 #94       scope              0.1                   yes         yes         yes
 ethernal-162e2e936f #30    user-visible       0.3                   yes         yes         yes
 mantaui-4c3c95a591 #2      stuck              0.3                   yes         no          yes (marked: Manta couldn't settle this on its own)
-mantaui-4c3c95a591 #13     stuck              0.0                   yes         no          yes (marked: Manta couldn't settle this on its own)
-ronda-d1ab1bd8bd #3        stuck              0.7                   yes         no          yes (marked: Manta couldn't settle this on its own)
-ronda-d1ab1bd8bd #23       no-next-label      0.5                   yes         no          yes (marked: Manta couldn't settle this on its own)
+mantaui-4c3c95a591 #13     stuck              0.1                   yes         no          yes (marked: Manta couldn't settle this on its own)
+mantaui-4c3c95a591 #15     user-visible       0.1                   yes         yes         yes
+ronda-d1ab1bd8bd #3        stuck              0.8                   yes         no          yes (marked: Manta couldn't settle this on its own)
+ronda-d1ab1bd8bd #23       no-next-label      0.6                   yes         no          yes (marked: Manta couldn't settle this on its own)
 
 PASS  before the rule: 19 open held items were in Needs you
 PASS  after one pass: 5 in Needs you

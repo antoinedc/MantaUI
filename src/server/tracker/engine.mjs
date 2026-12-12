@@ -140,12 +140,16 @@ export function createTrackerEngine({
     // The tracker's own bookkeeping holds go to the project's sorter first (it can settle them by picking the item's next step); only an item in a
     // project has one. A hold that comes straight back after the sorter settled one, with no work between, goes to the user at once.
     const before = itemRow(itemId);
+    const current = before?.held ? parse(before.held) : null;
     const toSorter = MANTA_HOLD_REASONS.includes(reason) && before?.project_slug != null;
+    // A bookkeeping hold never takes a question away from the user: a hold that is already theirs (a real ask, or one sent back) stays as it is.
+    if (toSorter && current && holdIsForUser(current)) return event(itemId, "held-kept", { kind: "system", id: "tracker" }, { reason, text: held.text }, cause);
     const returned = toSorter && settledBySorterWithoutWork(itemId);
-    if (toSorter) held.manta = returned ? { since: now(), escalatedAt: now() } : { since: now() };
+    // replacing the sorter's own unsent hold keeps its older start, so repeats can't push back the day it has
+    if (toSorter) held.manta = returned ? { since: now(), escalatedAt: now() } : { since: heldForManta(current) ? current.manta.since : now() };
     run("UPDATE item SET held=? WHERE id=?", json(held), itemId);
     if (toSorter && !returned) run("UPDATE item SET sort_due_at=COALESCE(sort_due_at,?) WHERE id=?", now(), itemId);
-    else if (heldForManta(before?.held ? parse(before.held) : null)) run("UPDATE item SET sort_due_at=NULL WHERE id=?", itemId); // the sorter's hold became the user's: nothing is due for it
+    else if (heldForManta(current)) run("UPDATE item SET sort_due_at=NULL WHERE id=?", itemId); // the sorter's hold became the user's: nothing is due for it
     const seq = event(itemId, "held", actor, held, cause);
     if (returned) event(itemId, "held-escalated", { kind: "system", id: "tracker" }, { reason, why: "came back with no work since the sorter settled it" });
     return seq;
