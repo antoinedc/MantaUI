@@ -6,10 +6,16 @@ import { displayTitle } from "../jobTitle.mjs";
 import { jobModelOf } from "../jobModel.mjs";
 import { isOlder, topicStatus } from "./status.mjs";
 import { workOutcome } from "./unitPlan.mjs";
+import { decisionQuestionsOf, isOpenDecision } from "../openDecision.mjs";
 import { PLAIN } from "./liveStore.mjs";
 import { createBackgroundClassifier, scheduledTexts } from "./background.mjs";
 
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+/** A waiting line is one plain line of at most this many characters (contract §2). */
+const LINE_MAX = 160;
+/** The first line of a task's error, as one short clause. */
+const firstLine = (s) => clip(String(s ?? "").split("\n").find((l) => l.trim() !== "") ?? "", 100);
+const noDefaultTest = (job) => isOpenDecision(job, new Set());
 const CREATED_BY = new Set(["manta", "handoff", "promotion", "user", "migration"]);
 const WORKING_JOB = new Set(["running", "paused", "queued", "pending"]);
 const UNDELIVERED = new Set(["pending", "deferred", "not-needed"]);
@@ -23,6 +29,18 @@ export const WAITING_TEXT = Object.freeze({
   ask: "A background check needs you",
   failed: "The last piece of work didn't finish",
 });
+
+/** `"<title>" needs your decision: <question>` / `… didn't finish: <error>` / `… never started — nothing ran` / `… was stopped`: the task the topic waits on, and what it needs. */
+export function endedWorkText(job, isDecision) {
+  const name = `"${clip(displayTitle(job), 70)}"`;
+  const line = (rest) => clip(`${name} ${rest}`, LINE_MAX);
+  if (isDecision) return line(`needs your decision: ${clip(decisionQuestionsOf(job)[0]?.question, 100)}`);
+  if (job.endReason === "never-started") return line("never started — nothing ran");
+  if (job.status === "stopped") return line("was stopped");
+  const why = firstLine(job.error);
+  return line(why ? `didn't finish: ${why}` : "didn't finish");
+}
+const taskAskText = (job, kind) => clip(`"${clip(displayTitle(job), 70)}" ${kind === "permission" ? "needs your OK" : "is asking you something"}`, LINE_MAX);
 
 /**
  * @param {object} d  see engine.mjs for the dependency list
@@ -153,6 +171,13 @@ export function createCore(d) {
   /** Everything the summaries of one thread are built from, read once. */
   async function threadFacts(thread) {
     const [jobs, lf] = [await jobIndex(), d.liveFacts?.() ?? { running: new Set(), asks: new Map() }];
+    // THE rule Needs you uses for "a finished task waits on you for a decision"; a task that ended blocked without asking anything is an ordinary end
+    let isDecision = noDefaultTest;
+    try {
+      isDecision = (await d.openDecision?.()) ?? noDefaultTest;
+    } catch (e) {
+      warnOnce("openDecision", "[topics] which tasks wait on a decision couldn't be read; using the rule without the tasks marked Done:", e?.message ?? e);
+    }
     const key = thread.key;
     const liveSid = effectiveLive(thread);
     const stats = new Map(live.statsOfThread(key).map((r) => [r.id, { n: Number(r.n), newest: r.newest ?? 0 }]));
@@ -169,7 +194,7 @@ export function createCore(d) {
     const newestRow = [...sessionRows].filter((r) => r.topic_id !== PLAIN).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0];
     const attributed = sent ? sent.topicId : newestRow?.topic_id ?? null;
     return {
-      thread, liveSid, jobs, lf, stats, anchors, attributed,
+      thread, liveSid, jobs, lf, isDecision, stats, anchors, attributed,
       jobLinks: group(live.jobLinksOfThread(key)),
       holds: group(live.holdsOfThread(key)),
       outcomes: new Map(live.outcomesOfThread(key).map((o) => [o.topic_id, o])),
@@ -185,7 +210,8 @@ export function createCore(d) {
     const uniq = [...new Map(jobs.map((j) => [j.id, j])).values()];
     const working = uniq.filter(isWorking);
     const ended = uniq.filter((j) => !working.includes(j) && Number.isFinite(j.finishedAt)).sort((a, b) => b.finishedAt - a.finishedAt);
-    const lastWork = ended[0] ? { outcome: workOutcome({ status: ended[0].status, blocked: ended[0].endedBlocked === true }), endedAt: ended[0].finishedAt } : null;
+    const lastJob = ended[0] ?? null;
+    const lastWork = lastJob ? { outcome: workOutcome({ status: lastJob.status, blocked: f.isDecision(lastJob) }), endedAt: lastJob.finishedAt } : null;
     const holds = f.holds.get(topic.id) ?? [];
     const asking = [...uniq.map((j) => j.childSessionID), ...(f.attributed === topic.id ? [f.liveSid] : [])].filter((sid) => sid && f.lf.asks.has(sid));
     const stat = f.stats.get(topic.id);
@@ -199,12 +225,13 @@ export function createCore(d) {
     if (status === "waiting") {
       if (asking.length) {
         const kind = f.lf.asks.get(asking[0]) === "permission" ? "permission" : "question";
-        waiting = { kind, sessionId: asking[0], text: WAITING_TEXT[kind] };
+        const asker = uniq.find((j) => j.childSessionID === asking[0]); // a task's own session asks: name the task
+        waiting = { kind, sessionId: asking[0], text: asker ? taskAskText(asker, kind) : WAITING_TEXT[kind], ...(asker ? { workKey: asker.id } : {}) };
       } else if (holds.length) {
         const h = holds[0];
         const kind = h.kind === "ask" ? "ask" : "tracker";
         waiting = { kind, text: clip(h.text, 160) || WAITING_TEXT[kind] };
-      } else waiting = { kind: "failed", text: WAITING_TEXT.failed };
+      } else waiting = { kind: "failed", text: lastJob ? endedWorkText(lastJob, f.isDecision(lastJob)) : WAITING_TEXT.failed, ...(lastJob ? { workKey: lastJob.id } : {}) };
     }
     const done = status === "done";
     const out = done ? f.outcomes.get(topic.id) : null;

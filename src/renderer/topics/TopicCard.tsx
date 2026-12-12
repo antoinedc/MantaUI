@@ -25,7 +25,7 @@ import "./topics.css";
 
 const WORK_DOT = { running: "run", paused: "default", queued: "default", done: "ok", failed: "idle", stopped: "default" } as const;
 
-function WorkRow({ work, result }: { work: TopicWork; result: OpencodePart | null }) {
+function WorkRow({ work, result, waiting }: { work: TopicWork; result: OpencodePart | null; waiting: boolean }) {
   useClockTick(work.state === "running" ? AGE_TICK_MS : 60 * AGE_TICK_MS);
   const model = useTaskModelLabel(work.model);
   const [opening, setOpening] = useState(false);
@@ -33,9 +33,10 @@ function WorkRow({ work, result }: { work: TopicWork; result: OpencodePart | nul
   const meta = [work.agent, workStateWords(work, nowMs()), model].filter((x): x is string => !!x);
   const sessionId = work.sessionId;
   return (
-    <li data-testid="topic-work-row" data-key={work.key} className="flex flex-col gap-1">
+    <li data-testid="topic-work-row" data-key={work.key} data-waiting={waiting ? "true" : undefined} className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <SessionDot status={WORK_DOT[work.state]} title={workStateWords(work, nowMs())} />
+        {/* the row the topic's "Waiting on you" line names carries the topic's own red dot */}
+        <SessionDot status={waiting ? "att" : WORK_DOT[work.state]} title={waiting ? "Waiting on you" : workStateWords(work, nowMs())} />
         <span className="min-w-0 flex-1 truncate font-medium text-text" title={work.title}>
           {work.title}
         </span>
@@ -163,7 +164,7 @@ export const TopicCard = memo(function TopicCard({
           </summary>
           <ul className="m-0 mt-1 flex list-none flex-col gap-2 rounded-md bg-fill p-2 text-label" aria-label="Agent work">
             {topic.work.map((w) => (
-              <WorkRow key={w.key} work={w} result={embedResults && w.resultMessageId ? (resultParts.get(w.resultMessageId) ?? null) : null} />
+              <WorkRow key={w.key} work={w} waiting={topic.status === "waiting" && topic.waiting?.workKey === w.key} result={embedResults && w.resultMessageId ? (resultParts.get(w.resultMessageId) ?? null) : null} />
             ))}
           </ul>
         </details>
