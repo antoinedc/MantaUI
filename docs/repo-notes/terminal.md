@@ -54,3 +54,10 @@ Backup at `~/.tmux.conf.pre-MantaUI` on the remote if it was ever modified.
   the textarea side, and manually `ptyWrite("\x1b\r")` — the same sequence
   iTerm2's `/terminal-setup` sends. Don't drop the `preventDefault()`.
 
+- **OSC 8 hyperlinks → `linkHandler` on the xterm constructor** (`Terminal.tsx`, #1892). xterm's default
+  handler calls `window.open()` with no URL, which the Electron main process denies, so a click (Claude's
+  sign-in link) did nothing. The handler parses the address with the shared http/https policy
+  (`src/shared/externalUrl.mjs`, also behind `windowSecurity.ts` and the `openExternal` IPC handler,
+  `openExternalChecked`) and opens it through `window.api.openExternal`; a refused address or a failed open
+  shows an error toast. `WebLinksAddon` (plain URLs) is separate and unchanged. `Terminal.test.tsx` mounts the
+  component with xterm stubbed and fails if the `linkHandler` registration is removed.

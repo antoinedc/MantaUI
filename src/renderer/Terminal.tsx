@@ -6,6 +6,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { getMantaPreload } from "./preloadAccess";
+import { externalUrlOrNull } from "../shared/externalUrl.mjs";
 import { IS_MAC } from "./platform";
 import { PREVIEW_PATH_EVENT } from "./explorer/types";
 import { terminalPassesSidebarKey } from "./explorer/layout";
@@ -43,14 +44,29 @@ export function handleOsc52(
 
 /**
  * Open a link the terminal output carries as an OSC 8 hyperlink (`claude auth
- * login` prints its sign-in link that way). Without this, xterm's default
- * handler asks for confirmation and then calls `window.open()` with NO url,
- * which the Electron main process denies (`about:blank` is not http/https):
- * the click silently does nothing. Only http/https links are opened.
+ * login` prints its sign-in link that way). Without a handler, xterm's default
+ * asks for confirmation and then calls `window.open()` with NO url, which the
+ * Electron main process denies (`about:blank` is not http/https): the click
+ * silently does nothing.
+ *
+ * The address is parsed with the shared http/https policy (the one the main
+ * process applies again at the openExternal bridge); a prefix test would let
+ * `https://` through. A refused address or a failed open is reported through
+ * `report`, so the click never ends in silence.
  */
-export function openTerminalHyperlink(uri: string, open: (url: string) => Promise<void>): boolean {
-  if (!/^https?:\/\//i.test(uri)) return false;
-  open(uri).catch((e) => console.warn("openExternal failed:", e));
+export function openTerminalHyperlink(
+  uri: string,
+  open: (url: string) => Promise<void>,
+  report: (message: string) => void,
+): boolean {
+  const url = externalUrlOrNull(uri);
+  if (!url) {
+    report("Couldn't open this link: it isn't a valid web address.");
+    return false;
+  }
+  open(url.href).catch((e: unknown) =>
+    report(`Couldn't open the link: ${e instanceof Error ? e.message : String(e)}`),
+  );
   return true;
 }
 
@@ -138,7 +154,11 @@ export function Terminal({ sessionKey, cwd, active, launcher, tmuxTarget }: Prop
       theme: THEME,
       linkHandler: {
         activate: (_event, uri) => {
-          openTerminalHyperlink(uri, (url) => window.api.openExternal(url));
+          openTerminalHyperlink(
+            uri,
+            (url) => window.api.openExternal(url),
+            (message) => pushAppToast({ tone: "error", message }),
+          );
         },
       },
     });

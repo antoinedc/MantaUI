@@ -1,6 +1,41 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi } from "vitest";
-import { handleOsc52, openTerminalHyperlink } from "./Terminal";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { act } from "react";
+
+// xterm needs a real layout engine; the component test below only cares about
+// the options the Terminal constructor receives, so every xterm module is a
+// recording stub.
+const xterm = vi.hoisted(() => ({ options: [] as Array<Record<string, unknown>> }));
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    cols = 80;
+    rows = 24;
+    parser = { registerOscHandler: () => ({ dispose() {} }) };
+    unicode = { activeVersion: "" };
+    buffer = { active: { getLine: () => undefined } };
+    constructor(opts: Record<string, unknown>) {
+      xterm.options.push(opts);
+    }
+    loadAddon() {}
+    registerLinkProvider() {}
+    open() {}
+    onData() {
+      return { dispose() {} };
+    }
+    attachCustomKeyEventHandler() {}
+    focus() {}
+    dispose() {}
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
+vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
+
+import { handleOsc52, openTerminalHyperlink, Terminal } from "./Terminal";
+import { mount, type Harness } from "./testHarness";
+import { useStore } from "./store";
 
 // Encode text to base64 for OSC 52. `atob` (used by handleOsc52) decodes
 // base64 to a Latin-1 string where each character is a byte, so we need to
@@ -77,26 +112,109 @@ describe("handleOsc52", () => {
 describe("openTerminalHyperlink", () => {
   it("opens an https OSC 8 link through the given opener", () => {
     const open = vi.fn(async (_url: string) => {});
-    const uri = "https://claude.ai/oauth/authorize?z-abc123";
-    expect(openTerminalHyperlink(uri, open)).toBe(true);
+    const report = vi.fn();
+    expect(openTerminalHyperlink("https://claude.ai/oauth/authorize?z-abc123", open, report)).toBe(true);
+    expect(open).toHaveBeenCalledWith("https://claude.ai/oauth/authorize?z-abc123");
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("keeps a long signed authorization query intact", () => {
+    const open = vi.fn(async (_url: string) => {});
+    const state = "s".repeat(1500);
+    const uri =
+      "https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e" +
+      `&response_type=code&redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key+user%3Aprofile&code_challenge=abc-_123&code_challenge_method=S256&state=${state}`;
+    expect(openTerminalHyperlink(uri, open, vi.fn())).toBe(true);
     expect(open).toHaveBeenCalledWith(uri);
   });
 
-  it("refuses non-http schemes", () => {
+  it("opens a plain http link", () => {
     const open = vi.fn(async (_url: string) => {});
-    for (const uri of ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", ""]) {
-      expect(openTerminalHyperlink(uri, open)).toBe(false);
-    }
-    expect(open).not.toHaveBeenCalled();
+    expect(openTerminalHyperlink("http://example.org/docs", open, vi.fn())).toBe(true);
+    expect(open).toHaveBeenCalledWith("http://example.org/docs");
   });
 
-  it("swallows an opener failure", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("refuses non-http schemes and addresses that do not parse, and says so", () => {
+    for (const uri of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "smb://host/share",
+      "mailto:a@b.co",
+      "",
+      "https://", // right prefix, not an address
+      "https:// spaced",
+      "not a url",
+    ]) {
+      const open = vi.fn(async (_url: string) => {});
+      const report = vi.fn();
+      expect(openTerminalHyperlink(uri, open, report)).toBe(false);
+      expect(open).not.toHaveBeenCalled();
+      expect(report).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("reports an opener failure instead of swallowing it", async () => {
     const open = vi.fn(() => Promise.reject(new Error("no browser")));
-    expect(openTerminalHyperlink("https://example.com", open)).toBe(true);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
+    const report = vi.fn();
+    expect(openTerminalHyperlink("https://example.com", open, report)).toBe(true);
+    await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+    expect(report.mock.calls[0][0]).toContain("no browser");
+  });
+});
+
+// The helper alone proves nothing about the fix: the bug was xterm's default
+// OSC 8 handler, so what must be pinned is that the Terminal constructor is
+// given a linkHandler that routes to window.api.openExternal.
+describe("Terminal OSC 8 link handler registration", () => {
+  let h: Harness | null = null;
+  const openExternal = vi.fn(async (_url: string) => {});
+
+  beforeEach(() => {
+    xterm.options.length = 0;
+    openExternal.mockClear();
+    useStore.setState({ appToasts: [] } as never);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    (window as unknown as { api: unknown }).api = {
+      openExternal,
+      ptySpawn: () => new Promise(() => {}),
+      onPtyEvent: () => () => {},
+      ptyWrite: () => {},
+      ptyResize: () => {},
+    };
+  });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+    delete (window as unknown as { api?: unknown }).api;
+    vi.unstubAllGlobals();
+  });
+
+  function linkHandler() {
+    h = mount(<Terminal sessionKey="s1" cwd="~" active={false} />);
+    const opts = xterm.options[0];
+    expect(opts, "Terminal never constructed an xterm instance").toBeDefined();
+    return opts.linkHandler as
+      | { activate: (event: MouseEvent, uri: string) => void }
+      | undefined;
+  }
+
+  it("gives xterm a linkHandler, so its default window.open() popup is not used", () => {
+    expect(linkHandler()).toBeDefined();
+  });
+
+  it("opens an OSC 8 sign-in link through window.api.openExternal when clicked", () => {
+    const uri = "https://claude.ai/oauth/authorize?code=true&state=z-abc123";
+    const handler = linkHandler()!;
+    act(() => handler.activate(new MouseEvent("click"), uri));
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(uri);
+  });
+
+  it("refuses an invalid address from the terminal and tells the user", () => {
+    const handler = linkHandler()!;
+    act(() => handler.activate(new MouseEvent("click"), "https://"));
+    expect(openExternal).not.toHaveBeenCalled();
+    const toasts = (useStore.getState() as unknown as { appToasts: Array<{ tone: string }> }).appToasts;
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].tone).toBe("error");
   });
 });
