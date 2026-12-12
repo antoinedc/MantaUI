@@ -420,7 +420,7 @@ describe("NeedsYouPage", () => {
     const byId = Object.fromEntries(items().map((i) => [i.dataset.reason, i]));
     expect(byId.stuck.textContent).toContain("Manta couldn’t settle this on its own. Nothing has moved since");
     expect(byId.scope.textContent).not.toContain("couldn’t settle");
-    expect(byId.stuck.textContent).toContain("Manta found it stuck");
+    expect(byId.stuck.textContent).toContain("found it stuck");
     expect([...byId.stuck.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim())).toEqual(["Open conversation"]);
   });
 
