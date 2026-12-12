@@ -51,6 +51,14 @@ const MAX_DEAD_LIVE_TOKENS = 32;
 /** How long the R2 rewrite stays off after the endpoint refused it and then accepted the original body (this process only). */
 export const DEVELOPER_PAUSE_MS = 60 * 60_000;
 
+/**
+ * Log tags printed without MANTA_CLAUDE_MAX_DEBUG: every `*_error`, and the two that say the R2 rewrite was refused by the
+ * endpoint and undone / paused (what to grep for in opencode's journal). None of them carries a body or a token.
+ */
+export function logsWithoutDebug(tag: string): boolean {
+  return tag.endsWith("_error") || tag === "system_as_developer_fallback" || tag === "system_as_developer_paused";
+}
+
 /** What the user sees when a request is refused instead of sent. Fixed strings: never a token. */
 export type FailClosed = "seat-service-unavailable" | "no-usable-seat";
 export const FAIL_CLOSED_MESSAGES: Record<FailClosed, string> = {
