@@ -49,6 +49,8 @@ export const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
 const TRANSIENT_RETRIES = 2;
 const MAX_PARENT_CACHE = 500;
 const MAX_DEAD_LIVE_TOKENS = 32;
+/** How long the R2 rewrite stays off after the endpoint refused it and then accepted the original body (this process only). */
+export const DEVELOPER_PAUSE_MS = 60 * 60_000;
 
 /** What the user sees when a request is refused instead of sent. Fixed strings: never a token. */
 export type FailClosed = "seat-service-unavailable" | "no-usable-seat";
@@ -124,6 +126,11 @@ interface Base {
   model: string;
   nameMap: Map<string, string>;
   excluded: Set<string>;
+  /**
+   * The bytes OpenCode built (still compressed) when the R2 rewrite replaced `body`, else null. Resent once if the endpoint
+   * refuses the rewritten shape (400/422); null again after that, so every later replay sends the original.
+   */
+  original: Uint8Array | null;
   /** Does the box have Claude seats? (decided at request time) */
   seatsExist: boolean;
 }
@@ -137,6 +144,16 @@ interface Sent extends Base {
 interface Unsigned {
   base: Base;
   kind: FailClosed;
+}
+
+/** A rewritten request that is NOT in `sent` (live login, API key): how to rebuild it with the original body. */
+interface Fallback {
+  via: "live" | "api";
+  provider: string;
+  sessionID: string;
+  model: string;
+  signal: AbortSignal;
+  rebuild(): Request;
 }
 
 interface Decision {
@@ -230,6 +247,18 @@ export function createExchange(deps: ExchangeDeps) {
   const logged = new WeakMap<Request, { id: string; provider: Provider }>();
   // A move this plugin made itself after a 429 / 401 (the server's `moved` answer names the others): consumed by the next line.
   const ownMoves = new Map<string, string>();
+  // Rewritten requests the response hook must be able to undo, kept apart from `sent` on purpose: a live-login or API-key request
+  // must not gain the seat ladder (429 retry, seat-limit reporting) just because it can fall back.
+  const fallbacks = new WeakMap<Request, Fallback>();
+  // The R2 rewrite is paused until this time (ms) after the endpoint refused it and accepted the original. Memory only.
+  let developerOffUntil = 0;
+  const developerPaused = () => now() < developerOffUntil;
+  /** One proof (rewritten refused, original accepted) pauses the rewrite for an hour. Logged once, not once per in-flight request. */
+  function pauseDeveloperRewrite(): void {
+    if (developerPaused()) return;
+    developerOffUntil = now() + DEVELOPER_PAUSE_MS;
+    log("system_as_developer_paused", { until: new Date(developerOffUntil).toISOString() });
+  }
 
   // ---- identity ----------------------------------------------------------
 
@@ -386,7 +415,7 @@ export function createExchange(deps: ExchangeDeps) {
       const hasBody = req.method !== "GET" && req.method !== "HEAD" && !!req.body;
       // Codex text is needed by the R2 rewrite (allow-list non-empty) and by the fingerprint log (R3, wired in production), so it
       // is decoded only when one of them exists. Without text a seat still gets the original bytes and the model comes from the event.
-      const developerRules = systemAsDeveloperRules(env);
+      const developerRules = developerPaused() ? [] : systemAsDeveloperRules(env);
       if (hasBody && provider === "codex") {
         wire = new Uint8Array(await req.clone().arrayBuffer());
         if (developerRules.length || deps.fingerprint) text = await decodeBody(wire, req.headers.get("content-encoding"));
@@ -501,6 +530,7 @@ export function createExchange(deps: ExchangeDeps) {
         model,
         nameMap,
         excluded: new Set(),
+        original: developerSystem ? wire : null,
         seatsExist: decision.seatsExist,
       };
       const identity = decision.identity;
@@ -513,6 +543,14 @@ export function createExchange(deps: ExchangeDeps) {
         // live Codex login: untouched, unless the system prompt was moved (the identity stays OpenCode's own)
         if (developerSystem) {
           event.request = build({ ...base, identity } as Sent, identity);
+          fallbacks.set(event.request, {
+            via: "live",
+            provider,
+            sessionID: event.sessionID,
+            model,
+            signal: req.signal,
+            rebuild: () => build({ ...base, body: wire, original: null, identity } as Sent, identity),
+          });
           log("system_as_developer", { provider, sessionID: event.sessionID, model, via: "live" });
         }
         return;
@@ -551,10 +589,11 @@ export function createExchange(deps: ExchangeDeps) {
    * an empty allow-list (the default for this path) the request is not even read.
    */
   async function systemAsDeveloperForApiKey(event: any, req: Request): Promise<void> {
-    const rules = systemAsDeveloperRules(env, DEFAULT_SYSTEM_AS_DEVELOPER_API);
+    const rules = developerPaused() ? [] : systemAsDeveloperRules(env, DEFAULT_SYSTEM_AS_DEVELOPER_API);
     if (!rules.length || !isOpenAIResponses(req.url, req.method) || !req.body) return;
     if (typeof event.sessionID !== "string" || !event.sessionID) return;
-    const text = await decodeBody(new Uint8Array(await req.clone().arrayBuffer()), req.headers.get("content-encoding"));
+    const original = new Uint8Array(await req.clone().arrayBuffer());
+    const text = await decodeBody(original, req.headers.get("content-encoding"));
     if (text === null) return;
     let model = typeof event.model?.id === "string" ? event.model.id : "";
     try {
@@ -572,6 +611,15 @@ export function createExchange(deps: ExchangeDeps) {
     const headers = new Headers(req.headers);
     headers.delete("content-length"); // the body length changed
     event.request = new Request(req.url, { method: req.method, headers, body: bytes as BodyInit, signal: req.signal });
+    fallbacks.set(event.request, {
+      via: "api",
+      provider: "openai-api",
+      sessionID: event.sessionID,
+      model,
+      signal: req.signal,
+      // same headers as the rewritten request (content-length already dropped), the bytes OpenCode built
+      rebuild: () => new Request(req.url, { method: req.method, headers, body: original as BodyInit, signal: req.signal }),
+    });
     log("system_as_developer", { provider: "openai-api", sessionID: event.sessionID, model });
   }
 
@@ -671,7 +719,7 @@ export function createExchange(deps: ExchangeDeps) {
   async function recover(s: Sent, first: Response): Promise<Response> {
     let res = first;
     // `resend`: at most ONE resend on another seat per original request, whichever path asks for it.
-    const used = { auth: 0, transient: 0, beta: 0, resend: 0 };
+    const used = { original: 0, auth: 0, transient: 0, beta: 0, resend: 0 };
     const maxDelay = maxRetryDelayMs(env);
 
     /** Swap in a retried response; the first one is discarded only once the retry exists. */
@@ -686,6 +734,20 @@ export function createExchange(deps: ExchangeDeps) {
 
     try {
     for (let step = 0; step < 8; step++) {
+      // 0. the endpoint refused the R2-rewritten body: resend the exact bytes OpenCode built, once. From here on the original is
+      //    the body (a 429 retry or a seat switch below sends it too). Whatever it answers is what the caller gets.
+      if ((res.status === 400 || res.status === 422) && s.original && used.original < 1 && !s.signal.aborted) {
+        used.original++;
+        const status = res.status;
+        s.body = s.original;
+        s.original = null;
+        const next = await replay(s, s.identity);
+        await adopt(next);
+        log("system_as_developer_fallback", { provider: s.provider, via: "seat", sessionID: s.ids.sessionID, model: s.model, status, fallbackStatus: next.status });
+        if (next.ok) pauseDeveloperRewrite();
+        continue;
+      }
+
       // 1. rejected token → refresh server-side, re-read, retry once; if that does not
       //    cure it, move to another seat (once)
       if (res.status === 401) {
@@ -832,9 +894,25 @@ export function createExchange(deps: ExchangeDeps) {
         return await onUnsignedResponse(event, u);
       }
       const s = sent.get(event.request);
-      if (!s) return;
-      sent.delete(event.request);
-      event.response = finalize(s, await recover(s, event.response));
+      if (s) {
+        sent.delete(event.request);
+        event.response = finalize(s, await recover(s, event.response));
+        return;
+      }
+      const f = fallbacks.get(event.request);
+      if (!f) return;
+      fallbacks.delete(event.request);
+      const status: number = event.response?.status;
+      if ((status !== 400 && status !== 422) || f.signal.aborted) return;
+      const next = await deps.send(f.rebuild());
+      try {
+        await event.response?.body?.cancel();
+      } catch {
+        /* the refused response is discarded either way */
+      }
+      event.response = next;
+      log("system_as_developer_fallback", { provider: f.provider, via: f.via, sessionID: f.sessionID, model: f.model, status, fallbackStatus: next.status });
+      if (next.ok) pauseDeveloperRewrite();
     } catch (e) {
       log("http_response_error", { msg: String((e as any)?.message ?? e) });
     }
