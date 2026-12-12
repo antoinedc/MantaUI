@@ -316,8 +316,9 @@ const boundMap = (m, cap) => {
  *   closes one viewer window (`@manta-owner=view`) whose session has been finished for LINGER_MS; it re-checks the window and
  *   the session under the session's resource lock. Absent → viewer windows are never closed by the box.
  * @param {() => Promise<Iterable<string>>} [d.loadRoutineRunSessions]  the session ids routine runs name (a session's role)
- * @param {() => Promise<{topicSources: Set<string>, projectChats: Set<string>}|null>} [d.loadTopicRoles]  phase 3a: sessions that became the history of a
- *   project's topics (role `topicSource`, not a root) and the live sessions of the project chats (`projectChat: true`). `null` = not ready yet
+ * @param {() => Promise<{topicSources: Set<string>, projectChats: Set<string>, threads?: Array<{project: string, liveSessionId: string, lineage: string[], waiting: boolean|null, inProgress: boolean|null}>}|null>} [d.loadTopicRoles]
+ *   phase 3a: sessions that became the history of a project's topics (role `topicSource`, not a root) and the live sessions of the project chats
+ *   (`projectChat: true`); `threads` = each project chat with every session of its lineage and what its topics are doing (the workspace's one conversation). `null` = not ready yet
  * @param {() => Promise<{roots: string[], leads: string[]}|null>} [d.loadAgentHomes]  the folders that hold agents' homes (`<root>/<slug>/home`:
  *   the agents folder and the retired ones) and the lead's slug(s): a session in a non-lead home is an agent conversation, never a chat row.
  *   `null` = not ready yet (asked again on the next pass)
