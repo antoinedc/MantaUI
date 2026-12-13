@@ -215,6 +215,10 @@ final class ChatSessionStore: ObservableObject {
     /// The `/command` origins of this session's user messages (`commandExecuted`
     /// frames, newest 200). WS01's mapper takes them as live fallbacks.
     @Published private(set) var commandByMessageID: [String: StreamCommandExecutedPayload] = [:]
+    /// The prompts the box CONFIRMED came from a background source (a scheduled check, a webhook, a peer…),
+    /// by message id: the mapper draws each as a compact source row instead of a speech bubble. Set from the
+    /// Background receipts list (`BackgroundReceiptsStore`); empty on a box that predates receipts.
+    @Published private(set) var backgroundSources: [String: BackgroundSourceRow] = [:]
     @Published private(set) var todos: StreamTodosPayload?
     @Published private(set) var questions: [QuestionRequest] = []
     @Published private(set) var permissions: [PermissionRequest] = []
@@ -2035,8 +2039,18 @@ extension ChatSessionStore {
             },
             liveTruncation: truncation.flatMap { TranscriptLiveTruncation.from(payload: $0) },
             liveMedia: TranscriptMediaStore.shared.entries(for: sessionId),
-            runStore: eventStore.sessionStates[sessionId]?.liveRuns.store ?? TranscriptRunStore()
+            runStore: eventStore.sessionStates[sessionId]?.liveRuns.store ?? TranscriptRunStore(),
+            backgroundSources: backgroundSources
         )
+    }
+
+    /// The box's confirmed background prompts changed: re-map so those prompts draw as source rows (or, once a
+    /// receipt is gone, as the message they are). Does nothing when nothing changed, so a list refresh that
+    /// moved no prompt costs the transcript nothing.
+    func applyBackgroundSources(_ sources: [String: BackgroundSourceRow]) {
+        guard sources != backgroundSources else { return }
+        backgroundSources = sources
+        remap()
     }
 
     /// Re-map the canonical messages (the live inputs changed) under the same

@@ -82,6 +82,8 @@ extension TranscriptBlock {
         // The user MESSAGE id: one `/command` band per user message, reproduced
         // by every refetch.
         case .command(let turn): return "cmd-" + turn.messageID
+        // The user MESSAGE id, reproduced by every refetch (and also where "expanded" is remembered).
+        case .background(let turn): return TranscriptBackgroundTurn.rowID(messageID: turn.messageID)
         // The reasoning PART id (`<msg>:reasoning:<n>`), reproduced by every refetch.
         case .reasoning(let reasoning): return "r" + reasoning.id
         // The id of the assistant message the footer follows — a message has at
@@ -423,6 +425,9 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
             .padding(.bottom, Metrics.spacing.sp3)
     case .command(let turn):
         TranscriptCommandRow(turn: turn, tokens: tokens)
+            .padding(.bottom, Metrics.spacing.sp4)
+    case .background(let turn):
+        TranscriptBackgroundRow(turn: turn, tokens: tokens)
             .padding(.bottom, Metrics.spacing.sp4)
     case .reasoning(let reasoning):
         TranscriptReasoningView(reasoning: reasoning, tokens: tokens)

@@ -164,6 +164,9 @@ struct TranscriptMapOptions: Equatable, Sendable {
     /// The newest value of each run (revision-merged, WS11 D11): the run lines draw these summaries. Empty before the
     /// connection's epoch is known; a run it lacks falls back to the full view its message carries.
     var runStore: TranscriptRunStore = TranscriptRunStore()
+    /// message id → the source of a user prompt the box CONFIRMED came from a background source. Such a prompt
+    /// draws as a compact source row (`.background`), not a user band. Empty = every user prompt is a band.
+    var backgroundSources: [String: BackgroundSourceRow] = [:]
 
     /// The options every legacy overload forwards: the persisted reasoning switch
     /// and nothing live.
@@ -277,7 +280,16 @@ enum ChatTranscriptMapper {
                     // this happen".
                     let at = ChatClock.date(epochMs: msg.info.time?.created)
                     let origin = TranscriptCommandOrigin.resolve(durable: msg.info.command, live: options.liveCommands[msg.info.id])
-                    if let origin, !origin.name.isEmpty {
+                    if let source = options.backgroundSources[msg.info.id] {
+                        // The box recorded this prompt as delivered by a background source: a compact row, the
+                        // full text one tap away. Keyed by the message id, like the `/command` band.
+                        blocks.append(.background(TranscriptBackgroundTurn(
+                            messageID: msg.info.id,
+                            source: source,
+                            expandedText: text,
+                            at: at
+                        )))
+                    } else if let origin, !origin.name.isEmpty {
                         blocks.append(.command(TranscriptCommandTurn(
                             messageID: msg.info.id,
                             name: origin.name,

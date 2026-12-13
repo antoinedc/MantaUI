@@ -242,6 +242,9 @@ private struct ChatScreenContent: View {
     @StateObject private var approvalStore: ChatCardApprovalStore
     /// Is this session a read-only background job? The BOX decides (WS02 F6).
     @StateObject private var jobOwnership: ChatCardJobOwnershipStore
+    /// What the box recorded about every background delivery on this conversation (scheduled checks, webhooks,
+    /// peers, job results…): the Background disclosure and the transcript's compact source rows.
+    @StateObject private var backgroundStore: BackgroundReceiptsStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -400,6 +403,10 @@ private struct ChatScreenContent: View {
             sessionId: sessionId,
             api: holder.client,
             capabilities: capabilities
+        ))
+        _backgroundStore = StateObject(wrappedValue: BackgroundReceiptsStore(
+            scope: BackgroundScope(sessionId: sessionId),
+            api: holder.client
         ))
         _modelStore = StateObject(wrappedValue: ChatModelStore(sessionId: sessionId, api: holder.client))
         _settingsStore = StateObject(wrappedValue: MantaSettingsStore())
@@ -651,6 +658,8 @@ private struct ChatScreenContent: View {
                     break
                 }
             }
+            .modifier(BackgroundReceiptsWiring(
+                background: backgroundStore, chat: store, eventStore: eventStore, scenePhase: scenePhase))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-screen")
     }
@@ -1653,6 +1662,11 @@ private struct ChatScreenContent: View {
             // there is something to show, so an empty stack adds no spacing.
             if !handoffStore.pinned.isEmpty || handoffStore.armedPreamble != nil {
                 HandoffPinnedCards(store: handoffStore, tokens: tokens)
+            }
+            // What the box recorded about background deliveries (scheduled checks, webhooks, peers…): one compact
+            // disclosure, only when there are receipts; failures show even collapsed.
+            if !store.isBackgroundJobReadOnly, backgroundStore.state.isVisible {
+                BackgroundDisclosureView(store: backgroundStore, tokens: tokens)
             }
             if !store.isBackgroundJobReadOnly {
                 // Weekly-limit banner (BET-824): one pinned dismissible card, once
