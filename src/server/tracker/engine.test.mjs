@@ -513,7 +513,8 @@ test("a handler closes its own label and names the next one from its allowed lis
   assert.equal(events(w, id, "label-removed").length, 1);
 });
 
-test("a handler that finishes without closing its label holds the item; a task cut off is launched once more, and only once", async (t) => {
+const MIN = 60_000;
+test("a handler that finishes without closing its label holds the item; a task cut off is launched again after a delay, three times at most", async (t) => {
   const w = world(t);
   const id = await idOf(w);
   await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
@@ -525,20 +526,319 @@ test("a handler that finishes without closing its label holds the item; a task c
   assert.notEqual(row.job_id, first.ids.jobId, "a new job, with new ids");
   assert.equal(w.engine.item(id).held, null);
   await w.engine.dispatchDue();
-  const second = w.launches[1];
-  await w.engine.jobEnded(endJob(w, second, { status: "failed", endReason: "stalled" }));
-  assert.equal(w.engine.dispatchRows(id)[0].state, "ended", "no third try");
+  assert.equal(w.launches.length, 1, "not before its delay");
+  w.now += 15 * MIN;
+  await w.engine.dispatchDue();
   assert.equal(w.launches.length, 2);
+  await w.engine.jobEnded(endJob(w, w.launches[1], { status: "failed", endReason: "stalled" }));
+  assert.equal(w.engine.dispatchRows(id)[0].state, "waiting", "a second retry");
+  w.now += 45 * MIN;
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches[2], { status: "failed", endReason: "time-limit" }));
+  w.now += 120 * MIN;
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 4, "the original and three retries");
+  await w.engine.jobEnded(endJob(w, w.launches[3], { status: "failed", endReason: "stalled", error: "stalled: no progress for 15 minutes" }));
+  assert.equal(w.engine.dispatchRows(id)[0].state, "ended", "no fifth try");
+  assert.equal(w.engine.item(id).held.reason, "user-visible");
+  assert.match(w.engine.item(id).held.text, /"L1" on #1 stopped 4 times.*the last time because: stalled: no progress for 15 minutes/);
   // a task that ended well but never said what comes next
   const other = await idOf(w, "Second item");
   await w.engine.label(you, { item: other, add: ["L2"], note: "n" });
   await w.engine.dispatchDue();
-  await w.engine.jobEnded(endJob(w, w.launches[2]));
+  await w.engine.jobEnded(endJob(w, w.launches.at(-1)));
   assert.equal(w.engine.item(other).held.reason, "no-next-label");
   // a duplicate end report changes nothing
   const before = events(w, other).length;
-  await w.engine.jobEnded(endJob(w, w.launches[2]));
+  await w.engine.jobEnded(endJob(w, w.launches.at(-1)));
   assert.equal(events(w, other).length, before);
+});
+
+test("a task that died at once with nothing done (a plan's usage limit) is retried in 15 minutes, not held; one that did work, or a plain failure, is not retried", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  const dead = { status: "failed", error: "The usage limit has been reached", jobProgress: { usage: { tokens: 0 } } };
+  await w.engine.jobEnded(endJob(w, w.launches[0], dead));
+  const row = w.engine.dispatchRows(id)[0];
+  assert.deepEqual([row.state, row.next_at, row.relaunched], ["waiting", w.now + 15 * MIN, 1]);
+  assert.equal(w.engine.item(id).held, null, "not a question for the user");
+  assert.equal(events(w, id, "work-ended").at(-1).data.includes('"retry":1'), true);
+  // work was done (tokens spent): a failure after that is not a quota wall, so no blind retry; the same for a failed end that left a result
+  const worked = await idOf(w, "Another item");
+  await w.engine.label(you, { item: worked, add: ["L1"], note: "n" });
+  w.now += 15 * MIN;
+  await w.engine.dispatchDue();
+  const spec = w.launches.find((l) => l.itemId === worked);
+  await w.engine.jobEnded(endJob(w, spec, { status: "failed", error: "boom", jobProgress: { usage: { tokens: 5000 } } }));
+  assert.equal(w.engine.dispatchRows(worked)[0].state, "ended");
+  const reported = await idOf(w, "Third item");
+  await w.engine.label(you, { item: reported, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches.find((l) => l.itemId === reported), { status: "failed", result: "I could not finish: the tests need a database", jobProgress: { usage: { tokens: 0 } } }));
+  assert.equal(w.engine.dispatchRows(reported)[0].state, "ended");
+});
+
+test("a task that never started (the session was never created) is retried", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "failed", endReason: "never-started", error: "The task's session was never created; nothing was started" }));
+  assert.equal(w.engine.dispatchRows(id)[0].state, "waiting");
+  assert.equal(w.engine.dispatchRows(id)[0].next_at, w.now + 15 * MIN);
+});
+
+test("a retry the background budget refuses waits and is not counted as another failure; a done end is untouched", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "failed", endReason: "never-started" }));
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "The background budget says to wait (exhausted)" });
+  for (let n = 0; n < 5; n += 1) { w.now += 120 * MIN; await w.engine.dispatchDue(); }
+  const row = w.engine.dispatchRows(id)[0];
+  assert.deepEqual([row.state, row.relaunched, w.engine.item(id).held], ["waiting", 1, null], "still waiting, still one retry used");
+  assert.ok(w.launches.length >= 3, "it was asked again each time it was due");
+  // a task that ended well is not a retry
+  const other = await idOf(w, "Other");
+  await w.engine.label(you, { item: other, add: ["L1"], note: "n" });
+  w.launchResult = () => ({ ok: true });
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches.at(-1), { status: "done" }));
+  assert.equal(w.engine.dispatchRows(other)[0].relaunched, 0);
+});
+
+test("an earlier silent death (row ended failed, label open, nothing running) is judged once on a pass: retried, or put to the user after the allowed retries", async (t) => {
+  const jobs = new Map();
+  const { w, id } = await itemBuilding(t, { jobById: async (jid) => jobs.get(jid) ?? null });
+  const spec = w.launches[0];
+  // as if an older build ended it without judging: the row ended, the event says failed
+  const h = w.store.trackerHandle();
+  h.run("UPDATE dispatch SET state='ended' WHERE job_id=?", spec.ids.jobId);
+  h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", id, "work-ended", "{}", JSON.stringify({ jobId: spec.ids.jobId, status: "failed" }), w.now);
+  jobs.set(spec.ids.jobId, { id: spec.ids.jobId, status: "failed", error: "The usage limit has been reached", jobProgress: { usage: { tokens: 0 } } });
+  await w.engine.tick();
+  let row = w.engine.dispatchRows(id)[0];
+  assert.deepEqual([row.state, row.relaunched], ["waiting", 1], "retried");
+  assert.equal(events(w, id, "end-checked").length, 1);
+  await w.engine.tick();
+  assert.equal(events(w, id, "end-checked").length, 1, "checked once, not on every pass");
+  // the same, with every retry already spent: the user is told
+  const other = await idOf(w, "Other");
+  await w.engine.label(you, { item: other, add: ["L1"], note: "n" });
+  w.now += 15 * MIN;
+  await w.engine.dispatchDue();
+  const spec2 = w.launches.find((l) => l.itemId === other);
+  h.run("UPDATE dispatch SET state='ended', relaunched=3 WHERE job_id=?", spec2.ids.jobId);
+  h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", other, "work-ended", "{}", JSON.stringify({ jobId: spec2.ids.jobId, status: "failed" }), w.now);
+  jobs.set(spec2.ids.jobId, { id: spec2.ids.jobId, status: "failed", error: "usage limit", jobProgress: { usage: { tokens: 0 } } });
+  await w.engine.tick();
+  assert.equal(w.engine.item(other).held.reason, "user-visible");
+  assert.match(w.engine.item(other).held.text, /stopped 4 times.*usage limit/);
+});
+
+/** As if an older build ended the launch failed without judging it: the row ended, the event says failed, `afterMs` after it started. */
+function diedAfter(w, spec, afterMs) {
+  const h = w.store.trackerHandle();
+  h.run("UPDATE dispatch SET state='ended' WHERE job_id=?", spec.ids.jobId);
+  h.run("UPDATE item_event SET at=? WHERE item_id=? AND kind='work-started' AND json_extract(data,'$.jobId')=?", w.now, spec.itemId, spec.ids.jobId);
+  h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", spec.itemId, "work-ended", "{}", JSON.stringify({ jobId: spec.ids.jobId, status: "failed" }), w.now + afterMs);
+}
+
+test("a failed task whose record is gone is never launched again: nothing says it did no work, so Manta is told once and the item stays as it is", async (t) => {
+  // the case that was launched twice: failed after 90 s having used tokens and returned a result, its record since pruned
+  const { w, id } = await itemBuilding(t, { jobById: async () => null });
+  w.engine.takeNotes(P); // the set-up read-back
+  const spec = w.launches[0];
+  diedAfter(w, spec, 90_000);
+  await w.engine.tick();
+  const row = () => w.engine.dispatchRows(id)[0];
+  assert.deepEqual([row().state, row().relaunched, w.engine.item(id).held], ["ended", 0, null], "not retried, not held");
+  assert.equal(events(w, id, "work-retried").length, 0);
+  const note = w.engine.takeNotes(P);
+  assert.match(note, /#1 "Something is wrong" failed, and its record is gone.*not started again/);
+  // the same box after a restart, then every back-off long past, with two dispatch calls at once: still one launch in all
+  w.restart({ jobById: async () => null });
+  await w.engine.tick();
+  w.now += 3 * HOUR;
+  await Promise.all([w.engine.dispatchDue(), w.engine.dispatchDue()]);
+  await w.engine.tick();
+  assert.equal(w.launches.length, 1, "the original launch only");
+  assert.equal(row().state, "ended");
+  assert.equal(w.engine.takeNotes(P), null, "said once");
+});
+
+test("a failed end is judged only once the task store can be read: an unreadable store judges nothing, and a restart then retries a proven zero-progress death (once, under concurrent dispatch)", async (t) => {
+  const jobs = new Map();
+  let readable = false;
+  const { w, id } = await itemBuilding(t, { jobById: async (jid) => { if (!readable) throw new Error("store unreadable"); return jobs.get(jid) ?? null; } });
+  w.engine.takeNotes(P);
+  const spec = w.launches[0];
+  diedAfter(w, spec, 2_000);
+  await w.engine.tick();
+  assert.deepEqual([w.engine.dispatchRows(id)[0].state, events(w, id, "end-checked").length], ["ended", 0], "not judged, not guessed at");
+  assert.equal(w.engine.takeNotes(P), null);
+  readable = true;
+  jobs.set(spec.ids.jobId, { id: spec.ids.jobId, status: "failed", error: "The usage limit has been reached", jobProgress: { usage: { tokens: 0 } } });
+  w.restart();
+  await w.engine.tick();
+  assert.deepEqual([w.engine.dispatchRows(id)[0].state, w.engine.dispatchRows(id)[0].relaunched], ["waiting", 1], "the task provably did nothing: retried");
+  w.now += 15 * MIN;
+  await Promise.all([w.engine.dispatchDue(), w.engine.dispatchDue()]);
+  assert.equal(w.launches.length, 2, "the original and exactly one retry");
+});
+
+test("a failed end whose record says it made progress, or left a result, is not retried", async (t) => {
+  const jobs = new Map();
+  const { w, id } = await itemBuilding(t, { jobById: async (jid) => jobs.get(jid) ?? null });
+  const spec = w.launches[0];
+  diedAfter(w, spec, 90_000);
+  jobs.set(spec.ids.jobId, { id: spec.ids.jobId, status: "failed", result: "did it", jobProgress: { usage: { tokens: 5000 } } });
+  await w.engine.tick();
+  assert.equal(w.engine.dispatchRows(id)[0].state, "ended");
+  assert.equal(events(w, id, "work-retried").length, 0);
+});
+
+test("a task that has waited more than 2 hours to start is said to Manta once per 12 hours, with why; the item is never held and still starts when admitted", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  // (itemBuilding launched it; start over with a launch the budget refuses)
+  const other = await idOf(w, "Waiting item");
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "The background budget says to wait (level-cap)" });
+  await w.engine.label(you, { item: other, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.engine.takeNotes(P); // the project's set-up read-back is not what is under test
+  const wait = () => w.store.trackerHandle().get("SELECT * FROM tracker_wait");
+  assert.deepEqual([wait().kind, wait().reason], ["budget", "The background budget says to wait (level-cap)"], "the reason is on the row");
+  w.now += 90 * MIN;
+  await w.engine.tick();
+  assert.equal(w.engine.takeNotes(P), null, "not yet 2 hours");
+  w.now += 60 * MIN;
+  await w.engine.dispatchDue(); // refused again: the reason is renewed, the start of the wait is not
+  await w.engine.tick();
+  const note = w.engine.takeNotes(P);
+  assert.match(note, /#2 "Waiting item" has waited 3 h to start \(the background budget says wait\)/);
+  w.now += 60 * MIN;
+  await w.engine.tick();
+  assert.equal(w.engine.takeNotes(P), null, "once, not on every pass");
+  w.now += 12 * HOUR;
+  await w.engine.dispatchDue();
+  await w.engine.tick();
+  assert.match(w.engine.takeNotes(P), /has waited 16 h to start/, "again after 12 hours");
+  assert.equal(w.engine.item(other).held, null, "a note, never a hold");
+  w.launchResult = () => ({ ok: true });
+  w.now += 60 * MIN;
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.dispatchRows(other)[0].state, "launched", "it still starts when admitted");
+  assert.equal(w.store.trackerHandle().get("SELECT COUNT(*) AS n FROM tracker_wait").n, 0, "and its reason is gone");
+  void id;
+});
+
+test("a wait note is checked when it is delivered: one that has since started, closed or been held is dropped, and one still waiting says its current reason", async (t) => {
+  const w = world(t);
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "The background budget says to wait (level-cap)" });
+  const started = await idOf(w, "Starts"), closed = await idOf(w, "Closes"), held = await idOf(w, "Held"), still = await idOf(w, "Still waiting");
+  for (const item of [started, closed, held, still]) await w.engine.label(you, { item, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.engine.takeNotes(P); // the set-up read-back
+  w.now += 3 * HOUR;
+  await w.engine.tick(); // four notes are queued, each "has waited 3 h"
+  // before anyone is told: one starts, one's label is closed, one is held; the last is now refused for another reason
+  w.launchResult = (spec) => (spec.itemId === started ? { ok: true } : { ok: false, code: "CAPACITY", error: "limit" });
+  w.now += 11 * MIN;
+  await w.engine.label(you, { item: closed, remove: ["L1"], note: "done" });
+  w.store.trackerHandle().run("UPDATE item SET held=? WHERE id=?", JSON.stringify({ reason: "scope", text: "q", at: w.now }), held);
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.dispatchRows(started)[0].state, "launched");
+  const note = w.engine.takeNotes(P);
+  assert.ok(note, "the item still waiting is told");
+  assert.doesNotMatch(note, /Starts|Closes|Held/, "what resolved is not said");
+  assert.match(note, /#4 "Still waiting" has waited 3 h to start \(every task slot is busy\)/, "its current reason");
+  assert.equal(note.split("\n- ").length - 1, 1, "one line for it");
+  assert.equal(w.engine.takeNotes(P), null, "and nothing left over");
+});
+
+test("a wait that was noted twice (12 hours apart) before anyone was told is said once, with the current duration", async (t) => {
+  const w = world(t);
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "wait" });
+  const a = await idOf(w, "Slow");
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.engine.takeNotes(P);
+  w.now += 3 * HOUR;
+  await w.engine.tick();
+  w.now += 13 * HOUR;
+  await w.engine.dispatchDue();
+  await w.engine.tick();
+  const note = w.engine.takeNotes(P);
+  assert.equal(note.split("\n- ").length - 1, 1);
+  assert.match(note, /has waited 16 h to start/);
+});
+
+test("the Fleet read carries the oldest refused wait of a project (since, why); none when nothing was refused", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Queued item");
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  assert.equal("oldestWait" in w.engine.fleetView().projects[P].work, false, "queued but never refused: nothing to say");
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "The background budget says to wait (level-cap)" });
+  await w.engine.dispatchDue();
+  const since = w.now;
+  w.now += 5 * HOUR;
+  const b = await idOf(w, "Newer item");
+  await w.engine.label(you, { item: b, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  assert.deepEqual(w.engine.fleetView().projects[P].work.oldestWait, { since, kind: "budget" }, "the longest-refused one speaks for the project");
+});
+
+test("the oldest label launches first, whatever each row's own due time is", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Older item");
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  // the older row's task is cut off: its retry is due in 15 minutes, later than the newer row's own time below
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "failed", endReason: "stalled" }));
+  w.now += 5 * MIN;
+  const b = await idOf(w, "Newer item");
+  await w.engine.label(you, { item: b, add: ["L2"], note: "n" });
+  w.now += 15 * MIN;
+  await w.engine.dispatchDue();
+  assert.deepEqual(w.launches.slice(1).map((l) => l.itemId), [a, b], "the older item's retry went before the newer item");
+});
+
+test("when a task ends, a launch refused for want of a slot is tried at once, not after its back-off; one refused for another reason keeps its back-off", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Runs");
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue(); // launches[0] is running
+  const slots = await idOf(w, "Wants a slot");
+  const budget = await idOf(w, "Wants budget");
+  w.launchResult = (spec) => (spec.itemId === slots ? { ok: false, code: "CAPACITY", error: "limit" } : { ok: false, code: "BUDGET", error: "wait" });
+  await w.engine.label(you, { item: slots, add: ["L1"], note: "n" });
+  await w.engine.label(you, { item: budget, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  for (let n = 0; n < 4; n += 1) { w.now += 11 * MIN; await w.engine.dispatchDue(); } // the back-off has grown to its longest
+  assert.ok(w.engine.dispatchRows(slots)[0].next_at > w.now, "backed off");
+  w.launchResult = () => ({ ok: true });
+  await w.engine.jobEnded(endJob(w, w.launches[0])); // the running task ends
+  assert.equal(w.engine.dispatchRows(slots)[0].next_at, w.now, "due now");
+  assert.ok(w.engine.dispatchRows(budget)[0].next_at > w.now, "the budget's back-off is left alone");
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.dispatchRows(slots)[0].state, "launched");
+  assert.equal(w.engine.dispatchRows(budget)[0].state, "waiting");
+});
+
+test("a task waiting because every slot is busy, or for another reason, says so", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Slots item");
+  w.launchResult = () => ({ ok: false, code: "CAPACITY", error: "The box is running its limit of background tasks" });
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.engine.takeNotes(P); // the set-up read-back
+  w.now += 3 * HOUR;
+  await w.engine.tick();
+  assert.match(w.engine.takeNotes(P), /has waited 3 h to start \(every task slot is busy\)/);
+  const b = await idOf(w, "Odd item");
+  w.launchResult = () => ({ ok: false, error: "no folder for this project" });
+  await w.engine.label(you, { item: b, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.now += 3 * HOUR;
+  await w.engine.tick();
+  assert.match(w.engine.takeNotes(P), /\(the last try failed: no folder for this project\)/);
 });
 
 // An item whose L2 handler ended without naming next (no follow-up turn wired): held for no-next-label.
@@ -1199,6 +1499,7 @@ test("a task that ends while its launch is still being acknowledged cannot be ma
   assert.notEqual(after.job_id, row.job_id);
   assert.equal(events(w, id, "work-started").length, 0);
   w.launchResult = () => ({ ok: true });
+  w.now += 15 * MIN; // the retry's delay
   await w.engine.dispatchDue();
   assert.deepEqual([w.launches.at(-1).ids.jobId, w.engine.dispatchRows(id)[0].state], [after.job_id, "launched"]);
 });
@@ -1217,6 +1518,7 @@ test("recovery that read a job while it ended settles nothing under the old ids"
     // while the store is being read the task ends (cut off), its row is relaunched under new ids, and that launch is claimed (its outcome unknown)
     await engine.jobEnded(endJob(w, spec, { status: "failed", endReason: "stalled" }));
     w.launchResult = () => { throw new Error("connection lost"); };
+    w.now += 15 * MIN; // the retry's delay
     await engine.dispatchDue();
     return job;
   } });

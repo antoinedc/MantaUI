@@ -114,6 +114,20 @@ describe("ProjectsView: status, the pause line and the decision card's words", (
     expect($("fleet-project-status")!.querySelector('[data-status="run"]')).not.toBeNull();
   });
 
+  it("a project whose queued task has waited says how long and why on its status, and only that wording changes", () => {
+    const oldestWait = { since: NOW - 14 * HOUR, kind: "budget" as const };
+    render(tasks({ projects: [project({ items: itemsOf(W({ waiting: 2, oldestWait })) })] }), needs());
+    expect(status()).toBe("Waiting 14 h — background budget");
+    expect($("fleet-project-status")!.querySelector('[data-status="halted"]')).not.toBeNull();
+    h!.unmount();
+    render(tasks({ projects: [project({ items: itemsOf(W({ running: 1, waiting: 1, oldestWait })) })], running: [task()] }), needs());
+    expect(status()).toBe("In progress · another item waiting 14 h — background budget");
+    h!.unmount();
+    // under an hour, or a box that doesn't say: the words are the old ones
+    render(tasks({ projects: [project({ items: itemsOf(W({ waiting: 1, oldestWait: { since: NOW - 20 * 60_000, kind: "budget" } })) })] }), needs());
+    expect(status()).toBe("Waiting to start");
+  });
+
   it("while background work is paused, the page says so ONCE at the top, with the Settings wording and its link; projects only say waiting", () => {
     render(
       tasks({ projects: [project({ items: itemsOf(W({ waiting: 2, waitingBackground: 2 })) }), project({ slug: "capo", name: "Capo", items: itemsOf(W({ waiting: 1, waitingBackground: 1 })) })] }),
