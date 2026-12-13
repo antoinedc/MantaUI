@@ -3406,6 +3406,10 @@ export type OpencodeMessageInfo = {
   // User messages produced by a slash command carry its origin (K6). Stamped
   // by the box from its durable command-origin record; absent when unknown.
   command?: { name: string; arguments: string };
+  // A user message that a program sent, not a person (a schedule, hook, other chat, plugin, tracker item): who, as the box recorded it
+  // (docs/screens/background-messages/wire-contract.md). Absent on a person's message, an unknown sender and an older box. `kind` is open:
+  // a client ignores a kind it does not know.
+  origin?: { kind: string; ref?: string };
   // True on a background child's result message (a `background-result` part,
   // OpencodeBackgroundResultPart below) — not something the model said.
   background?: true;

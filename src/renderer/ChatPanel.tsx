@@ -118,6 +118,7 @@ import { ConvertToRoutineModal, followupFromJob } from "./ConvertToRoutineModal"
 import { Modal } from "./Modal";
 import { ConnectGithubPanel } from "./ConnectGithub";
 import { buildVoiceNoteMap, concatUserMessageText, uncertainChatSendCopy } from "./chatUtils";
+import { buildSourceNames } from "./backgroundMessages";
 import { FOCUS_COMPOSER_EVENT, type FocusComposerDetail } from "./composerFocus";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import { UPDATE_BOX_NOTE_TEXT } from "./components/UpdateBoxNote";
@@ -3124,6 +3125,9 @@ export function ChatPanel({
     [inlineWidgets],
   );
 
+  // The names of this chat's schedules and hooks, for the source rows of its background messages (a memo: the rows are memoised on it).
+  const backgroundNames = useMemo(() => buildSourceNames(schedules, webhooks), [schedules, webhooks]);
+
   // Retry transcription for a note whose transcript came back empty (the 409
   // send path). On success append the (now-transcribed) record and clear the
   // pending row; the transcript flows through as a normal user message exactly
@@ -3826,6 +3830,7 @@ export function ChatPanel({
             voiceNoteByMessageId={voiceNoteByMessageId}
             mediaByMessageId={mediaByMessageId}
             widgetsByMessageId={widgetsByMessageId}
+            backgroundNames={backgroundNames}
             pendingVoiceNote={pendingVoiceNote}
             onRetryVoiceNote={retryVoiceNote}
             onReplyQuestion={answerAnyQuestion}
