@@ -63,6 +63,8 @@
 //                  agent's profile and history, all answered by demoAgents.ts.
 // "topics"        — the Envie project chat with topics (docs/screens/consolidated-work/mockup-r4.html), answered by demoTopics.ts.
 //                  `&variant=` picks the moment: new, two, back (default), focus, move, panel, outcome, unsupported.
+//                  The background-receipts moments (demoReceipts.ts): receipts, receipts-error, receipts-old; `?demo&state=agents&orphans` adds
+//                  Fleet's failed deliveries that reach no chat.
 // "research"      — Settings → Research sources (docs/screens/research/sources.html): Settings opens on the page, answered by
 //                  demoResearch.ts. `&variant=` picks the mockup's state: migrated (default), renamed, fresh, loading, error,
 //                  unsupported, missing, weboff, limit, savefail.
