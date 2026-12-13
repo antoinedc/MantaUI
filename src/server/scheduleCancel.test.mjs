@@ -241,10 +241,10 @@ test("two schedules with the same prompt merge while busy; the recurring one fir
   assert.equal(w.sent[0].text, "same");
 });
 
-test("every firing carries the schedule's identity", async () => {
+test("a firing reaches the admission seam with its schedule's identity (so a held one can be recalled)", async () => {
   const w = world([job("aaaa0201")]);
   await w.scheduler().tick();
-  assert.equal(w.sent[0].scheduleId, "aaaa0201");
+  assert.deepEqual(w.sent[0].scheduleIds, ["aaaa0201"]);
 });
 
 test("concurrent creates, cancels and ticks over a slow store lose nothing and bring nothing back", async () => {
