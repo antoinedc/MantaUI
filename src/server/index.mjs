@@ -713,6 +713,8 @@ oc.setPromptOrigins({
     }
     return recorded;
   },
+  // who sent each of these messages (a Map by id): stamped as `info.origin` onto the transcript's background user messages
+  getRecords: (ids) => promptOrigins.getRecords(ids),
   // is the session running right now? (null: the interpreter has not seen it) — read before a user prompt is sent and recorded with it
   isBusy: (sid) => {
     const st = streamInterp.getState(sid);

@@ -27,7 +27,7 @@ import { MantaLoader } from "./MantaLoader";
 import { MOTION_FAST } from "./chatMotion";
 import { CardMount } from "./components/CardMount";
 import { DisclosureChevron, ToolActivityList } from "./ToolGroup";
-import { useGroupExpanded } from "./toolGroupExpansion";
+import { setGroupExpanded, useGroupExpanded } from "./toolGroupExpansion";
 import { getRunMap, opencodeMessagesTracked, useRunMap } from "./runEpoch";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import {
@@ -55,6 +55,8 @@ import type { TopicsTranscript } from "./topics/types";
 import type { TopicExtra } from "./topics/focus";
 import { applyTopicFilter } from "./topics/focus";
 import { anchorBackgroundCards, type BackgroundCard } from "./backgroundRun";
+import { BackgroundBlockRow, type ReplyDrawing } from "./BackgroundMessages";
+import { planBackground, revealFor, stabilizePlan, type BackgroundPlan, type SourceNames } from "./backgroundMessages";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import type { OpencodeMessage, ProgressRecord, QuestionRequest, TruncationView, VoiceNoteRecord } from "../shared/types";
 import {
@@ -136,6 +138,7 @@ export type TranscriptContext = {
 // Shared empty block list: a message absorbed into an earlier tool run draws
 // nothing, and a stable reference keeps its memo'd MessageRow still.
 const NO_BLOCKS: Block[] = [];
+const NO_NAMES: SourceNames = new Map();
 
 type TopicExtras = ReadonlyArray<TopicExtra>;
 
@@ -527,6 +530,9 @@ export type TranscriptProps = {
   // Topics in the project chat (consolidated work, phase 3): one memoized object, or undefined = the chat as without topics. The
   // transcript filters its DATA with it and draws its extras OUTSIDE the memoized MessageRow.
   topics?: TopicsTranscript;
+  // What the chat already knows about the senders of its background messages (schedule / routine / hook names, cadences), keyed by
+  // `nameKey(kind, ref)`. One memoized Map from ChatPanel; absent = the row names its kind only.
+  backgroundNames?: SourceNames;
   // The Virtuoso scroll container, published upward so ChatPanel's
   // scrollToTail can address the real bottom (Footer included).
   scrollerElRef: React.MutableRefObject<HTMLElement | null>;
@@ -576,6 +582,7 @@ export function Transcript({
   handoffCards,
   earlierPart,
   topics,
+  backgroundNames = NO_NAMES,
   scrollerElRef,
   followingRef,
   onFollowingChange,
@@ -664,25 +671,68 @@ export function Transcript({
     [drawnMessages, topicFocusIds, topicHiddenIds],
   );
 
+  // Background messages (docs/screens/background-messages): a user message the box says a program sent is drawn as one source row with Manta's
+  // reply folded under it. The list Virtuoso draws is `rows`: the messages left standing, a background row standing for its reply too. This
+  // is data only; the folded replies are drawn by the row, never as rows of their own. Without a recorded origin (an older box) `rows` IS
+  // `visibleMessages` and nothing below differs from a chat without them.
+  // (`questions` is a fresh array on every panel render, so the memo is keyed by the ids themselves.)
+  const askingKey = questions.map((q) => q.tool?.messageID ?? "").filter(Boolean).join("|");
+  const askingMessageIds = useMemo(() => new Set(askingKey ? askingKey.split("|") : []), [askingKey]);
+  const planRef = useRef<BackgroundPlan | null>(null);
+  const bgPlan = useMemo(() => {
+    planRef.current = stabilizePlan(planRef.current, planBackground(visibleMessages, { askingMessageIds }));
+    return planRef.current;
+  }, [visibleMessages, askingMessageIds]);
+  const rows = bgPlan.rows;
+  const replyDrawing = useMemo<ReplyDrawing>(
+    () => ({ showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, blocksByMessage: layout.blocksByMessage }),
+    [showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, layout],
+  );
+
   const backgroundByRowRef = useRef<Map<string, BackgroundCard[]>>(new Map());
   const backgroundByRow = useMemo(() => {
-    const next = anchorBackgroundCards(backgroundCards ?? [], visibleMessages, backgroundByRowRef.current);
+    const next = anchorBackgroundCards(backgroundCards ?? [], rows, backgroundByRowRef.current);
     backgroundByRowRef.current = next;
     return next;
-  }, [backgroundCards, visibleMessages]);
+  }, [backgroundCards, rows]);
 
   // Rows that open a new turn: the role changes from the row above (prompt →
   // reply, reply → next prompt). Consecutive assistant rows are steps of ONE
   // reply and sit at --block-gap, like blocks inside a single message.
   const turnStartIds = useMemo(() => {
     const ids = new Set<string>();
-    for (let i = 1; i < visibleMessages.length; i++) {
-      if (visibleMessages[i].info.role !== visibleMessages[i - 1].info.role) {
-        ids.add(visibleMessages[i].info.id);
+    for (let i = 1; i < rows.length; i++) {
+      if (rows[i].info.role !== rows[i - 1].info.role) {
+        ids.add(rows[i].info.id);
       }
     }
     return ids;
-  }, [visibleMessages]);
+  }, [rows]);
+
+  // A message folded into a background row is drawn by that row: the row id and index the rest of this component addresses it by.
+  const locateRow = useCallback(
+    (messageId: string): RowLocation | null => {
+      const at = locateVisibleRow(messageId, messages, visibleMessages, layout);
+      if (!at) return null;
+      const rowId = bgPlan.anchorOf.get(at.rowId) ?? at.rowId;
+      let found: RowLocation | null = at;
+      if (rowId !== at.rowId || rows !== visibleMessages) {
+        const index = rows.findIndex((m) => m.info.id === rowId);
+        found = index < 0 ? null : { index, rowId };
+      }
+      // Inside a folded background block the jump must also open it (the caller decides whether this jump is one that should).
+      const rev = found ? revealFor(bgPlan, at.rowId) : null;
+      if (!found || !rev) return found;
+      return {
+        ...found,
+        reveal: () => {
+          for (const key of rev.open) setGroupExpanded(key, true);
+          return rev.target;
+        },
+      };
+    },
+    [messages, visibleMessages, layout, bgPlan, rows],
+  );
 
   // Hand ChatPanel a way to turn a message id into the row that draws it. The
   // jump-to-message paths (artifacts panel, ⌘F) address MESSAGES, but Virtuoso's
@@ -690,8 +740,7 @@ export function Transcript({
   // a run. Re-pointed on every render so it always closes over the current
   // layout and list; ChatPanel only calls it from event handlers.
   if (rowLocatorRef) {
-    rowLocatorRef.current = (messageId: string): RowLocation | null =>
-      locateVisibleRow(messageId, messages, visibleMessages, layout);
+    rowLocatorRef.current = locateRow;
   }
 
   // Topics: what hangs under a reply, and the "Since you were here" divider, each placed on the VISIBLE row that draws its message (a reply
@@ -700,17 +749,14 @@ export function Transcript({
     const out = new Map<string, TopicExtras>();
     if (!topics || topics.extras.size === 0) return out;
     for (const [messageId, list] of topics.extras) {
-      const at = locateVisibleRow(messageId, messages, visibleMessages, layout);
+      const at = locateRow(messageId);
       if (!at) continue;
       const prev = out.get(at.rowId);
       out.set(at.rowId, prev ? [...prev, ...list] : list);
     }
     return out;
-  }, [topics, messages, visibleMessages, layout]);
-  const sinceRowId = useMemo(
-    () => (topics?.since ? (locateVisibleRow(topics.since.messageId, messages, visibleMessages, layout)?.rowId ?? null) : null),
-    [topics, messages, visibleMessages, layout],
-  );
+  }, [topics, locateRow]);
+  const sinceRowId = useMemo(() => (topics?.since ? (locateRow(topics.since.messageId)?.rowId ?? null) : null), [topics, locateRow]);
 
   // Load earlier (tail → full history) via Virtuoso's firstItemIndex. Prepending
   // is Virtual's anchor-preservation mechanism: lowering firstItemIndex by the
@@ -768,12 +814,14 @@ export function Transcript({
         // Rows prepended = how many now sit before the row that was first on
         // screen. Falls back to the count difference if that row got absorbed
         // into a run that now starts earlier.
-        const anchorId = visibleMessages[0]?.info.id;
+        // The list Virtuoso holds is the planned rows (background messages folded), so the anchor is measured in those.
+        const nextRows = planBackground(nextVisible, { askingMessageIds }).rows;
+        const anchorId = rows[0]?.info.id;
         const anchorIdx = anchorId
-          ? nextVisible.findIndex((m) => m.info.id === anchorId)
+          ? nextRows.findIndex((m) => m.info.id === anchorId)
           : -1;
         const prepended =
-          anchorIdx >= 0 ? anchorIdx : nextVisible.length - visibleMessages.length;
+          anchorIdx >= 0 ? anchorIdx : nextRows.length - rows.length;
         // Same state-update batch (React 18 auto-batches in promise callbacks):
         // the data and the firstItemIndex shift must land together so Virtuoso
         // treats the new rows as pre-pended, not appended.
@@ -833,7 +881,7 @@ export function Transcript({
       sinceScrolled.current = sinceToken;
       return;
     }
-    const at = topics?.since ? locateVisibleRow(topics.since.messageId, messages, visibleMessages, layout) : null;
+    const at = topics?.since ? locateRow(topics.since.messageId) : null;
     if (!at) return;
     sinceScrolled.current = sinceToken;
     onFollowingChange(false);
@@ -1018,7 +1066,7 @@ export function Transcript({
               // `marginBottom` is safe (it is outside the scroller box) and is
               // the gap between the transcript and the composer.
               style={{ marginBottom: "var(--sp-2)" }}
-              data={visibleMessages}
+              data={rows}
               context={virtuosoContext}
               computeItemKey={(_, m) => m.info.id}
               itemContent={(_, m) => {
@@ -1034,7 +1082,10 @@ export function Transcript({
                   m.info.role === "user"
                     ? voiceNoteByMessageId.get(m.info.id) ?? null
                     : null;
-                const row = (
+                const block = bgPlan.blocks.get(m.info.id);
+                const row = block ? (
+                  <BackgroundBlockRow block={block} names={backgroundNames} drawing={replyDrawing} />
+                ) : (
                   <MessageRow
                     msg={m}
                     showThinking={showThinking}

@@ -117,6 +117,26 @@ test("rows are kept 90 days; prune removes only older ones", async (t) => {
   });
 });
 
+test("a record past 90 days is never answered, whether or not anything has pruned it (wire contract: no origin after 90 days)", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  await withStore((s, clock) => {
+    s.record({ messageID: "old", sessionID: "ses_a", origin: "schedule", sourceRef: "job1" });
+    clock.advance(30 * DAY);
+    s.record({ messageID: "kept", sessionID: "ses_a", origin: "schedule", sourceRef: "job2" });
+    // the clock stops 60 days later: no write, no prune. "old" is 90 days to the millisecond (still valid), then one ms past it
+    clock.advance(60 * DAY);
+    assert.deepEqual(s.getRecord("old"), { origin: "schedule", sessionID: "ses_a", sourceRef: "job1" }, "exactly 90 days old is still inside retention");
+    assert.equal(s.getRecords(["old", "kept"]).size, 2);
+    clock.advance(1);
+    assert.equal(s.getRecord("old"), null, "one millisecond past 90 days: no record");
+    assert.equal(s.get("old"), null);
+    assert.equal(s.isUserAuthored("old"), false);
+    assert.deepEqual([...s.getRecords(["old", "kept"]).keys()], ["kept"], "the transcript's batch read drops the expired one and keeps the valid one");
+    assert.deepEqual(s.getRecord("kept"), { origin: "schedule", sessionID: "ses_a", sourceRef: "job2" });
+    assert.equal(s.get("kept"), "schedule");
+  });
+});
+
 test("recording also prunes on its own once a day, so the table never needs a separate timer", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withStore((s, clock) => {
@@ -130,9 +150,10 @@ test("recording also prunes on its own once a day, so the table never needs a se
 
 test("a second connection to the same file sees the records (shared knowledge state.sqlite, WAL)", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
-  await withStore((a, _clock, dir) => {
+  await withStore((a, clock, dir) => {
     a.record({ messageID: "msg_1", sessionID: "ses_a", origin: "user" });
-    const b = createPromptOrigins({ path: join(dir, "knowledge", "state.sqlite"), warn: () => {} });
+    // the same (fake) clock: a record is only answered inside its 90 days, so a real clock would see this 2023-stamped row as expired
+    const b = createPromptOrigins({ path: join(dir, "knowledge", "state.sqlite"), now: clock.now, warn: () => {} });
     try {
       assert.equal(b.isUserAuthored("msg_1"), true);
     } finally {
@@ -416,4 +437,27 @@ test("#4 the since time still bounds the read (older rows are not returned), and
     assert.equal(stamps.length, 0);
   });
   assert.deepEqual(createPromptOrigins({ sqliteModule: null, warn: () => {} }).activitySince(0), { rows: [], stamps: [] });
+});
+
+test("getRecords: many ids in one call, a Map by id, unrecorded ids absent, more than one chunk, duplicates and junk ignored", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  await withStore((s) => {
+    s.record({ messageID: "msg_s", sessionID: "ses_a", origin: "schedule", sourceRef: "job_1" });
+    s.record({ messageID: "msg_u", sessionID: "ses_a", origin: "user" });
+    for (let i = 0; i < 450; i++) s.record({ messageID: `msg_h${i}`, sessionID: "ses_a", origin: "webhook", sourceRef: `hook_${i}` });
+    const ids = ["msg_s", "msg_u", "msg_none", "msg_s", "", null, 7, ...Array.from({ length: 450 }, (_, i) => `msg_h${i}`)];
+    const got = s.getRecords(ids);
+    assert.deepEqual(got.get("msg_s"), { origin: "schedule", sourceRef: "job_1" });
+    assert.deepEqual(got.get("msg_u"), { origin: "user", sourceRef: null });
+    assert.equal(got.has("msg_none"), false);
+    assert.deepEqual(got.get("msg_h449"), { origin: "webhook", sourceRef: "hook_449" });
+    assert.equal(got.size, 452, "one entry per recorded id, however many chunks it took");
+    assert.equal(s.getRecords([]).size, 0);
+    assert.equal(s.getRecords(undefined).size, 0);
+  });
+});
+
+test("getRecords: a store that cannot open answers nothing instead of throwing", async () => {
+  const s = createPromptOrigins({ sqliteModule: null, warn: () => {} });
+  assert.equal(s.getRecords(["msg_a"]).size, 0);
 });

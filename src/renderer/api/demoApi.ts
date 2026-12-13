@@ -58,6 +58,7 @@ import {
   explorerTranscript,
 } from "./demoExplorer.js";
 import { demoBackgroundJobs } from "./demoBackground.js";
+import { bgMessagesQuestion, bgMessagesSchedules, bgMessagesTranscript, pickBackgroundMessagesVariant } from "./demoBackgroundMessages.js";
 import { createDemoTopicsApi, pickTopicsVariant, topicsProjects, topicsSessionList, topicsStatus, topicsTranscript } from "./demoTopics.js";
 import { demoAgentsApi } from "./demoAgents.js";
 import { createDemoWorkspacesApi, pickWorkspacesVariant, workspacesProjects, workspacesStatus } from "./demoWorkspaces.js";
@@ -106,6 +107,11 @@ const IS_RESEARCH = DEMO_STATE === "research";
 // The project chat with topics (docs/screens/consolidated-work): the Envie workspace and an in-memory topics box, `&variant=` picks the moment.
 const IS_TOPICS = DEMO_STATE === "topics";
 const TOPICS_VARIANT = pickTopicsVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
+
+// Background messages in a chat (docs/screens/background-messages): the default conversation's session answered with a transcript whose user messages carry
+// `info.origin`; `&variant=` picks which. Only this state serves it, so no other baseline moves.
+const IS_BGMSG = DEMO_STATE === "background-messages";
+const BGMSG_VARIANT = pickBackgroundMessagesVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
 
 // The sidebar's Projects list (docs/screens/consolidated-work, live feedback phase 3): this box's workspaces, one row each; `&variant=` picks the moment.
 const IS_WORKSPACES = DEMO_STATE === "workspaces";
@@ -469,7 +475,9 @@ const routinesTranscript = (sessionId: string): OpencodeMessage[] => {
 };
 
 const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boolean }) =>
-  IS_TOPICS
+  IS_BGMSG
+    ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(bgMessagesTranscript(BGMSG_VARIANT)))
+    : IS_TOPICS
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []))
     : IS_ROUTINES
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(routinesTranscript(sessionId)))
@@ -492,7 +500,7 @@ const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boo
 // grow one phase at a time. Served marks the phase as applied so the harness
 // knows not to screenshot while the splice debounce is still pending.
 const opencodeMessage = (sessionId: string, messageId: string, opts?: { view?: boolean }) => {
-  const list = IS_TOPICS ? (sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []) : IS_ROUTINES ? routinesTranscript(sessionId) : IS_EXPLORER ? explorerTranscript(sessionId) : isStream ? revealedTranscript(streamStep) : demoState.messages;
+  const list = IS_BGMSG ? bgMessagesTranscript(BGMSG_VARIANT) : IS_TOPICS ? (sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []) : IS_ROUTINES ? routinesTranscript(sessionId) : IS_EXPLORER ? explorerTranscript(sessionId) : isStream ? revealedTranscript(streamStep) : demoState.messages;
   const hit = list.find((m) => m.info.id === messageId) ?? null;
   if (isStream && hit && !hit.info.time?.completed) {
     streamServed = true;
@@ -504,8 +512,8 @@ const opencodeMessage = (sessionId: string, messageId: string, opts?: { view?: b
 // The renderer fetches transcripts through `opencodeMessages` (with an
 // optional {limit} tail). There is no separate cached/reconcile channel.
 
-const opencodePermissions = (sessionId?: string) => forActiveSession(sessionId, [demoState.permission]);
-const opencodeQuestions = (sessionId?: string) => forActiveSession(sessionId, [demoState.question]);
+const opencodePermissions = (sessionId?: string) => forActiveSession(sessionId, IS_BGMSG ? [] : [demoState.permission]);
+const opencodeQuestions = (sessionId?: string) => forActiveSession(sessionId, IS_BGMSG ? [bgMessagesQuestion] : [demoState.question]);
 
 // Footer branch chip — single string for the active window's cwd.
 const opencodeVcsBranch = (_directory?: string): Promise<string | null> =>
@@ -758,6 +766,7 @@ export const explicitMethods = {
   onRoutinesUpdated: () => () => {},
   // Only the Routines states serve a chat's follow-ups; every other state keeps the Proxy fallback.
   ...(IS_ROUTINES ? { scheduleList: routinesStore.scheduleList } : {}),
+  ...(IS_BGMSG ? { scheduleList: () => Promise.resolve(bgMessagesSchedules) } : {}),
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
   ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),

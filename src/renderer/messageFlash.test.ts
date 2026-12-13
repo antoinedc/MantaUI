@@ -34,6 +34,15 @@ describe("flashMessageRow", () => {
     expect(el.classList.contains(CLASS)).toBe(true);
   });
 
+  it("afterRender: a row already in the DOM is not flashed until the next poll, so content the caller just opened is drawn first", () => {
+    const el = row("m1");
+    document.body.appendChild(el);
+    flashMessageRow("m1", document, undefined, { afterRender: true });
+    expect(el.classList.contains(CLASS)).toBe(false);
+    vi.advanceTimersByTime(FLASH_POLL_MS);
+    expect(el.classList.contains(CLASS)).toBe(true);
+  });
+
   it("flashes a LATE-appearing row once it is mounted", () => {
     flashMessageRow("m1");
     expect(document.querySelector(`[data-message-id="m1"]`)).toBeNull();

@@ -1,0 +1,80 @@
+- complementary:
+  - heading "Workspace" [level=2]
+  - button "Hide sidebar"
+  - button "Search sessions"
+  - tree "Sessions":
+    - button "Open Routines": Routines 1 3
+    - button "New workspace Ctrl+N"
+    - treeitem "infra Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Deploy new billing service Pin" [selected]:
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "ethernal Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Add CSV export Pin":
+      - text: ""
+      - button "Pin"
+    - treeitem /Refactor auth middleware [\d,.]+[bkmBKM]+ Pin/:
+      - text: ""
+      - button "Pin"
+    - treeitem /Investigate \d+[hmsp]+ in \/api\/v1\/orders [\d,.]+[bkmBKM]+ Pin/:
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "marketing Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Landing page copy now Pin":
+      - text: ""
+      - button "Pin"
+    - treeitem "Build pipeline Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+  - button "Settings…"
+- main:
+  - text: /This server \(v0\.\d+\.\d+\) is not supported by this app \(v0\.\d+\.\d+\)\./
+  - button "Learn more"
+  - button "Dismiss update"
+  - text: infra / Deploy new billing service feat/orders-csv-export
+  - button "Show file explorer"
+  - button "Show artifacts"
+  - button "Session actions"
+  - text: /submit 2\.4 to the App Store and keep an eye on the review Submitted build 2\.4 \(\d+\)\. I’ll check the review every \d+ minutes and tell you when something changes\. Contemplated for \d+[hmsp]+/
+  - group:
+    - text: /4 background updates · \d+:\d+ – \d+:\d+/
+    - group: "/Scheduled check · App Store review check · every \\d+ min \\d+:\\d+ Manta: Still waiting for review\\. Nothing has changed since the submission\\./"
+    - group: "/Scheduled check · App Store review check · every \\d+ min \\d+:\\d+ Manta: Still waiting for review\\./"
+    - group: "/Message from another chat · ronda › api-refactor \\d+:\\d+ Manta: Noted\\. I’ll keep Dev out of packages\\/api until about \\d+:\\d+\\./"
+    - group: "/Scheduled check · App Store review check · every \\d+ min \\d+:\\d+ Manta: Apple has started the review of 2\\.4 \\(\\d+\\)\\. I’ll keep watching\\./"
+  - text: /also tell me the moment it’s approved Will do\. An approval will show here as soon as it lands\. Deliberated for \d+[hmsp]+ Background dev · Quote addresses on two lines · done/
+  - button "Details"
+  - button "Open session →"
+  - text: "/Quote address layout is done: addresses now wrap on two lines in the PDF\\. Dev finished the quote layout\\. It’s on the branch quote-two-lines and ready to merge when you are\\. Considered for \\d+[hmsp]+/"
+  - group: "/Webhook · App Store Connect \\d+:\\d+ \\{ \"event\": \"APP_STORE_VERSION_REJECTED\", \"app\": \"Envie\", \"version\": \"2\\.4\", \"build\": \"\\d+\", \"reason\": \"Guideline 2\\.1 - App Completeness\" \\}/"
+  - text: "/Apple rejected 2\\.4 \\(\\d+\\) under guideline 2\\.1 \\(App Completeness\\): the reviewer couldn’t sign in with the demo account\\. I can reset the demo account and resubmit\\. Brewed for \\d+[hmsp]+/"
+  - group: "/4 background updates · \\d+:\\d+ – \\d+:\\d+ · 1 failed ios-mantaui failed — The iOS build failed on code signing\\. I’ll re-run it once the demo account is fixed\\. Map filters — I’ve put the map-provider question to you in the Map filters topic; nothing else is blocked on it\\. App Store review check ×2 — latest: Still in review\\./"
+  - text: Resubmit Reset the demo account and resubmit 2.4? Reset and resubmit
+  - radio "Reset and resubmit"
+  - text: I’ll handle it
+  - radio "I’ll handle it"
+  - textbox "Or type your own answer…"
+  - separator
+  - button "Submit" [disabled]
+  - button "Dismiss"
+  - status
+  - textbox "Reply, or describe the next task…"
+  - button "Opus 4.7"
+  - button "High"
+  - button "Fast mode" [disabled]
+  - button "Attach files"
+  - button "schedules"
+  - button "secrets"
+  - button "webhooks"
+  - button "Permissions on — click to bypass"
+  - 'button "Handoff: suggest"'
+- complementary "Artifacts"

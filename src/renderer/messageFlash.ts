@@ -64,6 +64,8 @@ export function flashMessageRow(
   messageId: string,
   root: ParentNode = document,
   query?: string,
+  /** `afterRender`: the caller just changed what is drawn (opened a folded block), so look for the row once React has had a turn to draw it. */
+  opts: { afterRender?: boolean } = {},
 ): () => void {
   let cancelled = false;
   let removeTimer: number | null = null;
@@ -102,7 +104,8 @@ export function flashMessageRow(
     pollTimer = window.setTimeout(check, FLASH_POLL_MS);
   };
 
-  check();
+  if (opts.afterRender) pollTimer = window.setTimeout(check, FLASH_POLL_MS);
+  else check();
 
   return () => {
     cancelled = true;

@@ -88,6 +88,7 @@ export const DEMO_STATES = [
   "research",
   "topics",
   "workspaces",
+  "background-messages",
 ] as const;
 export type DemoState = (typeof DEMO_STATES)[number];
 
