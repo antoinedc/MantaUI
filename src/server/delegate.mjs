@@ -2497,10 +2497,9 @@ export async function stopOwnedJob(id, input, deps = {}) {
   const job = ((await load()) ?? []).find((j) => j.id === id);
   if (!job) return { ok: false, status: 404, error: "that background job no longer exists" };
   if (!callerOwnsJob(job, input?.sessionID, deps)) return NOT_YOURS;
-  if (job.status !== "running" && job.status !== "paused") return { ok: false, status: 409, error: `that job is not running (${job.status})` };
   const res = await stopJob(id, deps);
   if (res?.ok) return { ok: true };
-  // it ended between the check and the stop
+  // stopJob refuses a job that is neither running nor paused, and tells which state it is in
   return { ok: false, status: 409, error: `that job is not running (${res?.status ?? "ended"})` };
 }
 
