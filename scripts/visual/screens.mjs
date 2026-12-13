@@ -1120,6 +1120,8 @@ export const SCREENS = [
       await page.waitForSelector('[data-testid="fleet-background"]', { state: "visible" });
       await page.locator('[data-testid="fleet-background"] summary').first().click();
       await page.waitForSelector('[data-testid="background-history"]', { state: "visible" });
+      // the project names come with the page's own read, which can land after the receipts: capture once they have
+      await page.locator('[data-testid="background-history"] > div > p', { hasText: "Manta" }).waitFor();
       await page.mouse.move(0, 0);
     },
     mockup: null,
