@@ -41,6 +41,7 @@ import { titleBarOptions, titleBarOverlayUpdate } from "./windowChrome.js";
 import {
   shouldAllowNavigation,
   externalUrlOrNull,
+  openExternalChecked,
 } from "./windowSecurity.js";
 import { downloadFileToDownloads } from "./download.js";
 import { registerInstallerHandlers } from "./installer/handlers.js";
@@ -369,7 +370,9 @@ function registerHandlers(): void {
     BrowserWindow.fromWebContents(e.sender)?.setTitleBarOverlay(overlay);
   });
 
-  ipcMain.handle(IPC.openExternal, (_e, url: string) => shell.openExternal(url));
+  ipcMain.handle(IPC.openExternal, (_e, url: string) =>
+    openExternalChecked(url, (href) => shell.openExternal(href)),
+  );
 
   // BET-1156: the ONE desktop download-to-downloads path. Pulls
   // /api/download?path=<remotePath> with the live box token (read from config

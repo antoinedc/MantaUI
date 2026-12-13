@@ -6,6 +6,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { getMantaPreload } from "./preloadAccess";
+import { externalUrlOrNull } from "../shared/externalUrl.mjs";
 import { IS_MAC } from "./platform";
 import { PREVIEW_PATH_EVENT } from "./explorer/types";
 import { terminalPassesSidebarKey } from "./explorer/layout";
@@ -39,6 +40,49 @@ export function handleOsc52(
   } catch {
     return false;
   }
+}
+
+/**
+ * Where an OSC 8 link goes. On the desktop the Electron preload is called
+ * directly so its rejection (a refused address, no handler) reaches the caller:
+ * `window.api.openExternal` (the HTTP adapter) swallows a preload failure and
+ * retries through `window.open`, which the main process denies, then resolves,
+ * so the error would never show. Web/mobile has no preload: the adapter's
+ * `window.open` is the right opener there.
+ */
+export function openTerminalLinkExternally(url: string): Promise<void> {
+  const preload = getMantaPreload();
+  return preload ? preload.openExternal(url) : window.api.openExternal(url);
+}
+
+/**
+ * Open a link the terminal output carries as an OSC 8 hyperlink (`claude auth
+ * login` prints its sign-in link that way). Without a handler, xterm's default
+ * asks for confirmation and then calls `window.open()` with NO url, which the
+ * Electron main process denies (`about:blank` is not http/https): the click
+ * silently does nothing.
+ *
+ * The address is parsed with the shared http/https policy (the one the main
+ * process applies again at the openExternal bridge); a prefix test would let
+ * `https://` through. A refused address or a failed open is reported through
+ * `report`, so the click never ends in silence.
+ */
+export function openTerminalHyperlink(
+  uri: string,
+  open: (url: string) => Promise<void>,
+  report: (message: string) => void,
+): boolean {
+  const url = externalUrlOrNull(uri);
+  if (!url) {
+    report("Couldn't open this link: it isn't a valid web address.");
+    return false;
+  }
+  // The message is fixed text: the failure's own message can carry the address,
+  // and a sign-in link holds a one-time authorization state.
+  open(url.href).catch(() => {
+    report("Couldn't open the link in your browser. Check your default browser, then click the link again.");
+  });
+  return true;
 }
 
 type Props = {
@@ -123,6 +167,15 @@ export function Terminal({ sessionKey, cwd, active, launcher, tmuxTarget }: Prop
       allowProposedApi: true,
       macOptionIsMeta: true,
       theme: THEME,
+      linkHandler: {
+        activate: (_event, uri) => {
+          openTerminalHyperlink(
+            uri,
+            openTerminalLinkExternally,
+            (message) => pushAppToast({ tone: "error", message }),
+          );
+        },
+      },
     });
     const fit = new FitAddon();
     const search = new SearchAddon();
