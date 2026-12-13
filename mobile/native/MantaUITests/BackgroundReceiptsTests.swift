@@ -414,6 +414,37 @@ final class BackgroundReceiptsTests: XCTestCase {
         XCTAssertNotNil(state.beginLoadMore(), "the user can always ask for more")
     }
 
+    func testACursorThatDoesNotAdvanceEndsPagingInsteadOfBeingAskedAgain() {
+        var state = BackgroundHistoryState(scope: scope)
+        state.finishRefresh(state.beginRefresh(), reply([r("b")], next: "n1", failed: 1))
+        let t = state.beginLoadMore(automatic: true)!
+        state.finishLoadMore(t, reply([r("a")], next: "n1", failed: 1)) // the box repeats the cursor it was just given
+        XCTAssertEqual(state.items.map(\.id), ["b", "a"])
+        XCTAssertNil(state.next)
+        XCTAssertNil(state.beginLoadMore(automatic: true), "no second request for n1")
+        XCTAssertFalse(state.wantsAutoPage(transcriptFloorMs: 0))
+    }
+
+    func testACursorCycleEndsPaging() {
+        var state = BackgroundHistoryState(scope: scope)
+        state.finishRefresh(state.beginRefresh(), reply([r("c")], next: "n1", failed: 1))
+        state.finishLoadMore(state.beginLoadMore(automatic: true)!, reply([r("b")], next: "n2", failed: 1))
+        XCTAssertEqual(state.next, "n2")
+        state.finishLoadMore(state.beginLoadMore(automatic: true)!, reply([r("a")], next: "n1", failed: 1)) // back to n1
+        XCTAssertNil(state.next)
+        XCTAssertNil(state.beginLoadMore())
+    }
+
+    func testRefreshingPageOneAgainAllowsItsCursorToBeReadAgain() {
+        var state = BackgroundHistoryState(scope: scope)
+        state.finishRefresh(state.beginRefresh(), reply([r("b")], next: "n1"))
+        state.finishLoadMore(state.beginLoadMore()!, reply([r("a")], next: nil))
+        // the list restarts from a page one that shares nothing with it, and has a cursor n1 again
+        state.finishRefresh(state.beginRefresh(), reply([r("z")], next: "n1"))
+        XCTAssertEqual(state.items.map(\.id), ["z"])
+        XCTAssertNotNil(state.beginLoadMore(), "a new page one's cursor is a new request")
+    }
+
     // MARK: Original text
 
     func testDetailLifecycle() {

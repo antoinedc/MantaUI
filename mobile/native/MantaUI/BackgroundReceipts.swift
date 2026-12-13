@@ -347,6 +347,9 @@ struct BackgroundHistoryState: Equatable, Sendable {
     /// The last older-page request failed.
     private(set) var moreError: String?
     private(set) var autoPagesUsed = 0
+    /// Cursors already read successfully since `next` last came from page one. A reply whose cursor is one of
+    /// these (or the one just read) did not advance: the list ends there instead of re-requesting it.
+    private var readCursors: Set<String> = []
     private(set) var details = ChatCardBoundedLog<BackgroundDetailState>(limit: BackgroundHistoryState.detailCacheLimit)
 
     init(scope: BackgroundScope) {
@@ -436,17 +439,22 @@ struct BackgroundHistoryState: Equatable, Sendable {
         guard !items.isEmpty else {
             items = head
             next = page.next
+            readCursors = []
             return
         }
         let headIDs = Set(head.map(\.id))
         guard let lastJoin = items.lastIndex(where: { headIDs.contains($0.id) }) else {
             items = head
             next = page.next
+            readCursors = []
             return
         }
         let tail = items[(lastJoin + 1)...].filter { !headIDs.contains($0.id) }
         items = head + tail
-        if tail.isEmpty { next = page.next }
+        if tail.isEmpty {
+            next = page.next
+            readCursors = []
+        }
     }
 
     // MARK: Older pages
@@ -475,7 +483,13 @@ struct BackgroundHistoryState: Equatable, Sendable {
         case .reply(.page(let page)):
             let known = Set(items.map(\.id))
             items += Self.deduplicated(page.items).filter { !known.contains($0.id) }
-            next = page.next
+            if let cursor = ticket.cursor { readCursors.insert(cursor) }
+            // A cursor this list already read cannot lead to anything older: stop here rather than ask for it again.
+            if let following = page.next, readCursors.contains(following) {
+                next = nil
+            } else {
+                next = page.next
+            }
             failed = page.failed
             moreError = nil
         case .reply(.refused):

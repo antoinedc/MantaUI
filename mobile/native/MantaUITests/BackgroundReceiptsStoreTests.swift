@@ -119,12 +119,24 @@ final class BackgroundReceiptsStoreTests: XCTestCase {
 
     func testRefreshReadsPageOneOfItsScope() async {
         let api = FakeBackgroundAPI()
-        api.list = { _ in page([receipt("b"), receipt("a")], next: "n1", failed: 1) }
+        // The one failure the box counts is on this page, so nothing asks for an older one.
+        api.list = { _ in page([receipt("b", state: .failed, reason: .notSent), receipt("a")], next: "n1", failed: 1) }
         let (store, _, _) = make(api: api)
         await store.refresh()
         XCTAssertEqual(api.lists, [BackgroundListInput(sessionId: "ses_1", before: nil)])
         XCTAssertEqual(store.state.items.map(\.id), ["b", "a"])
         XCTAssertEqual(store.state.failed, 1)
+    }
+
+    func testARepeatedCursorIsNeverRequestedTwice() async {
+        let api = FakeBackgroundAPI()
+        // The box counts a failure that is on no page and answers every page with the same cursor.
+        api.list = { _ in page([receipt("b"), receipt("a")], next: "n1", failed: 1) }
+        let (store, _, _) = make(api: api)
+        await store.refresh()
+        XCTAssertEqual(api.lists, [BackgroundListInput(sessionId: "ses_1", before: nil),
+                                   BackgroundListInput(sessionId: "ses_1", before: "n1")])
+        XCTAssertEqual(store.state.items.map(\.id), ["b", "a"])
     }
 
     func testTheOrphanScopeAsksWithANullSession() async {
