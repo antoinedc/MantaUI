@@ -37,6 +37,12 @@ function defaultDeliver(args) {
  * @param {{deliver?: (args:{sessionId:string, text:string, origin:string, sourceRef?:string})=>Promise<unknown>}} [deps]
  * @returns {Promise<unknown>}
  */
-export function notifyCapSession({ sessionID, text, jobId }, { deliver = defaultDeliver } = {}) {
-  return deliver({ sessionId: sessionID, text, origin: "plugin", ...(jobId ? { sourceRef: jobId } : {}) });
+export async function notifyCapSession({ sessionID, text, jobId }, { deliver = defaultDeliver } = {}) {
+  // The job id is also the identity of this notification: a duplicate terminal callback is the same input, never a second one.
+  const result = await deliver({ sessionId: sessionID, text, origin: "plugin", ...(jobId ? { sourceRef: jobId, eventKey: jobId } : {}) });
+  // A delivery the receipt store did not take over is a failure the caller must keep owing, not a success.
+  if (result?.rejected || result?.unavailable || result?.invalid || result?.conflict) {
+    throw Object.assign(new Error("the notification was not taken over by the background store"), { code: result.code ?? "REFUSED" });
+  }
+  return result;
 }

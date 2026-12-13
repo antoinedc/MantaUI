@@ -302,6 +302,24 @@ export function createPromptDelivery({
     return busy.has(sessionId);
   }
 
+  // A sender with its own durable queue (background/engine.mjs) sent a prompt without going through `deliver`. Mark the
+  // session busy exactly as a drained send does — busy now, "awaiting start" until the turn is seen to begin (or the start
+  // timeout passes) — so the next send waits for this turn instead of landing a burst behind it. It queues nothing.
+  function noteExternalSend(sessionId) {
+    clearAwaiting(sessionId);
+    busy.add(sessionId);
+    lastEventAt.set(sessionId, now());
+    const mark = { timer: null, text: null, model: undefined };
+    awaitingStart.set(sessionId, mark);
+    mark.timer = timers.setTimeout(() => {
+      if (awaitingStart.get(sessionId) !== mark) return;
+      awaitingStart.delete(sessionId);
+      busy.delete(sessionId);
+      void drain(sessionId);
+    }, startTimeoutMs);
+    mark.timer?.unref?.();
+  }
+
   async function deliver({ sessionId: requestedId, text, model, coalesceKey, origin, sourceRef }) {
     // Auto-handoff §6.1: the resolver runs FIRST (before the
     // busy check), so everything below is keyed by the live session id.
@@ -360,5 +378,5 @@ export function createPromptDelivery({
     return { delivered: false, queued: true, ...redirected };
   }
 
-  return { deliver, observeEvent, isBusy, startStaleSweep, sweepStale };
+  return { deliver, observeEvent, isBusy, noteExternalSend, startStaleSweep, sweepStale };
 }

@@ -23,6 +23,7 @@
 import { run } from "./tmux.mjs";
 import * as tmux from "./tmux.mjs";
 import * as oc from "./opencode.mjs";
+import { randomUUID } from "node:crypto";
 
 // Claude TUI busy detector — same heuristic as status.mjs (spinner glyph at
 // column 0 + verb + Unicode ellipsis + parenthesised "(…·…)"). Duplicated here
@@ -404,7 +405,13 @@ export async function sendPeerMessage({ sessionID, directory, target, message },
   });
   // Recorded as a peer's message (promptOrigins), with the sender's session as its source reference.
   const senderSession = sessionID || loc.self?.opencodeSessionId;
-  await sendPrompt({ sessionId: w.opencodeSessionId, text, origin: "peer", ...(senderSession ? { sourceRef: senderSession } : {}) });
+  // One identity per invocation: two identical requests are two inputs (nothing here can tell a sender's retry from a new ask).
+  const delivery = await sendPrompt({ sessionId: w.opencodeSessionId, text, origin: "peer", eventKey: randomUUID(), ...(senderSession ? { sourceRef: senderSession } : {}) });
+  // The receipt store may refuse to take the message over: the sender is told, with the same statuses and safe literals as a hook.
+  if (delivery?.rejected) return { ok: false, status: 429, error: "queue full" };
+  if (delivery?.unavailable) return { ok: false, status: 503, error: "unavailable" };
+  if (delivery?.invalid) return { ok: false, status: 400, error: "invalid request" };
+  if (delivery?.conflict) return { ok: false, status: 409, error: "conflict" };
   return {
     ok: true,
     workspace: loc.project.tmuxSession,

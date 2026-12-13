@@ -303,6 +303,8 @@ test("tick fires a job with no kind as prompt (regression for legacy store jobs)
     coalesceKey: "sched:legacy1",
     origin: "schedule",
     sourceRef: "legacy1",
+    eventKey: "legacy1:0:2026-08-18T09:01",
+    schedule: { id: "legacy1", createdAt: 0, minute: "2026-08-18T09:01", recurring: false },
   });
   assert.equal(h.notifySent.length, 0);
 });
@@ -371,6 +373,8 @@ test("tick fires a due recurring job and stamps lastFiredMinute", async () => {
     coalesceKey: "sched:job1",
     origin: "schedule",
     sourceRef: "job1",
+    eventKey: "job1:0:2026-06-20T15:05",
+    schedule: { id: "job1", createdAt: 0, minute: "2026-06-20T15:05", recurring: true },
   });
   assert.equal(h.jobs.length, 1, "recurring job survives");
   assert.equal(h.jobs[0].lastFiredMinute, "2026-06-20T15:05");
@@ -437,7 +441,7 @@ test("tick publishes schedule.updated for fired sessions", async () => {
   assert.equal(h.published[0].payload.sessionID, "ses_abc");
 });
 
-test("tick swallows sendPrompt errors but still stamps to avoid hammering", async () => {
+test("a firing whose intake threw is OWED: the job keeps it under the original minute and offers it again", async () => {
   const now = localDate(2026, 6, 20, 15, 5);
   const h = harness([baseJob], now);
   h.deps.sendPrompt = async () => {
@@ -445,7 +449,84 @@ test("tick swallows sendPrompt errors but still stamps to avoid hammering", asyn
   };
   const { tick } = createScheduler(h.deps);
   await tick(); // must not throw
-  assert.equal(h.jobs[0].lastFiredMinute, "2026-06-20T15:05");
+  assert.equal(h.jobs[0].lastFiredMinute, null, "not consumed");
+  assert.equal(h.jobs[0].owedMinute, "2026-06-20T15:05");
+  // the next tick is in a later minute that does NOT match the cron: the owed firing still goes out, with its old identity
+  const sent = [];
+  const later = localDate(2026, 6, 20, 15, 8);
+  const h2 = { ...h.deps, now: () => later, sendPrompt: async (a) => sent.push(a) };
+  await createScheduler(h2).tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].eventKey, "job1:0:2026-06-20T15:05", "same key across the retry");
+  assert.equal(h.jobs[0].owedMinute, undefined);
+  assert.equal(h.jobs[0].lastFiredMinute, "2026-06-20T15:08");
+});
+
+test("a refused intake (queue full / store unavailable) keeps a one-shot instead of dropping it", async () => {
+  const now = localDate(2026, 6, 20, 15, 0);
+  const oneShot = { ...baseJob, id: "once1", cron: "0 15 * * *", recurring: false };
+  const h = harness([oneShot], now);
+  h.deps.sendPrompt = async () => ({ delivered: false, queued: false, unavailable: true });
+  await createScheduler(h.deps).tick();
+  assert.equal(h.jobs.length, 1);
+  assert.equal(h.jobs[0].owedMinute, "2026-06-20T15:00");
+  h.deps.sendPrompt = async () => ({ delivered: false, queued: true });
+  h.deps.now = () => localDate(2026, 6, 20, 15, 30);
+  await createScheduler(h.deps).tick();
+  assert.equal(h.jobs.length, 0, "dropped only once the firing is taken over");
+});
+
+test("a preamble is cleared only after the intake took the firing", async () => {
+  const now = localDate(2026, 6, 20, 15, 5);
+  const h = harness([{ ...baseJob, routineId: "r1", preamble: "memory" }], now);
+  h.deps.sendPrompt = async () => ({ rejected: true });
+  await createScheduler(h.deps).tick();
+  assert.equal(h.jobs[0].preamble, "memory");
+  h.deps.sendPrompt = async (a) => {
+    assert.equal(a.text, "memory\n\ncheck the deploy");
+    return { queued: true };
+  };
+  h.deps.now = () => localDate(2026, 6, 20, 15, 6);
+  await createScheduler(h.deps).tick();
+  assert.equal(h.jobs[0].preamble, undefined);
+});
+
+test("a cancelled job never fires, and a deletion landing during a tick is not written back over", async () => {
+  const now = localDate(2026, 6, 20, 15, 5);
+  const h = harness([baseJob, { ...baseJob, id: "job2" }], now);
+  const sent = [];
+  h.deps.isCancelled = (j) => j.id === "job1";
+  h.deps.sendPrompt = async (a) => {
+    sent.push(a.sourceRef);
+    // the person deletes job2 while this firing is being delivered
+    const cur = await h.deps.load();
+    await h.deps.save(cur.filter((j) => j.id !== "job2"));
+  };
+  await createScheduler(h.deps).tick();
+  assert.deepEqual(sent, ["job2"], "the cancelled job did not fire");
+  assert.deepEqual(h.jobs, [], "job1 was projected away and job2 stayed deleted");
+});
+
+test("deleteJob journals the cancellation before removing, and a journal failure leaves the job in place", async () => {
+  const { setScheduleCancellationHook, deleteJob } = await import("./schedule.mjs");
+  let jobs = [{ ...baseJob }];
+  const deps = { load: async () => jobs.map((j) => ({ ...j })), save: async (n) => (jobs = n) };
+  const seen = [];
+  setScheduleCancellationHook(async (j) => seen.push([j.id, jobs.length]));
+  try {
+    const r = await deleteJob("job1", deps);
+    assert.deepEqual(r, { ok: true, deleted: true });
+    assert.deepEqual(seen, [["job1", 1]], "the journal ran while the job was still in the store");
+    jobs = [{ ...baseJob }];
+    setScheduleCancellationHook(async () => {
+      throw new Error("disk");
+    });
+    const bad = await deleteJob("job1", deps);
+    assert.equal(bad.ok, false);
+    assert.equal(jobs.length, 1);
+  } finally {
+    setScheduleCancellationHook(null);
+  }
 });
 
 test("tick leaves non-due jobs untouched and persists nothing", async () => {
@@ -517,6 +598,8 @@ test("tick fires a job whose directory exists (regression)", async () => {
     coalesceKey: "sched:job1",
     origin: "schedule",
     sourceRef: "job1",
+    eventKey: "job1:0:2026-06-20T15:05",
+    schedule: { id: "job1", createdAt: 0, minute: "2026-06-20T15:05", recurring: true },
   });
 });
 
@@ -574,6 +657,8 @@ test("tick processes a mix of live and dead-cwd jobs correctly", async () => {
     coalesceKey: "sched:live1",
     origin: "schedule",
     sourceRef: "live1",
+    eventKey: "live1:0:2026-06-20T15:05",
+    schedule: { id: "live1", createdAt: 0, minute: "2026-06-20T15:05", recurring: true },
   });
   // Both jobs survive: live with stamped minute, dead auto-disabled.
   assert.equal(h.jobs.length, 2);

@@ -258,19 +258,24 @@ async function markTerminal(
   job.error = error ?? null;
   job.result = result ?? null;
   job.finishedAt = nowMs;
+  // The notification is OWED in the same write as the terminal status; it is cleared only once the background store has
+  // committed it. A failed attempt leaves it owed for the sweep / boot to replay (same job id = same input, never a second).
+  if (job.sessionID) job.notifyOwed = true;
   publish?.({ kind: "cap.updated", payload: { id: job.id, status, sessionID: job.sessionID } });
   // completionText includes its own status check; await + swallow so a dead
   // session never fails the REST call. Mirrors the scheduler's fire path.
-  if (notifySession && job.sessionID) {
-    try {
-      await notifySession({
-        sessionID: job.sessionID,
-        text: completionText(job),
-        jobId: job.id,
-      });
-    } catch (e) {
-      console.warn(`[cap] notifySession failed for ${job.id}:`, e?.message ?? e);
-    }
+  if (notifySession && job.sessionID) await notifyOwed(job, notifySession);
+}
+
+/** Send the owed completion notice of a terminal job; clear the debt only when the send returned without throwing. */
+async function notifyOwed(job, notifySession) {
+  try {
+    await notifySession({ sessionID: job.sessionID, text: completionText(job), jobId: job.id });
+    delete job.notifyOwed;
+    return true;
+  } catch (e) {
+    console.warn(`[cap] notifySession failed for ${job.id} (still owed):`, e?.message ?? e);
+    return false;
   }
 }
 
@@ -361,6 +366,17 @@ export async function sweepCapJobs({
       if (jobs.length === 0) return;
       const nowMs = now();
       const transitioned = [];
+      // Completion notices still owed (a refused or failed hand-over, or a crash before the debt was cleared): offered again,
+      // under the same job id, before anything else changes.
+      let replayed = false;
+      if (notifySession) {
+        for (const job of jobs) {
+          if (job.notifyOwed === true && (job.status === "done" || job.status === "failed") && job.sessionID) {
+            await notifyOwed(job, notifySession);
+            replayed = true;
+          }
+        }
+      }
 
       for (const job of jobs) {
         if (
@@ -391,7 +407,7 @@ export async function sweepCapJobs({
         // No timeouts/expiries — check retention only, and skip the save when
         // nothing was pruned.
         const retained = applyRetention(jobs, nowMs);
-        if (retained.length !== jobs.length) {
+        if (retained.length !== jobs.length || replayed) {
           await save(retained);
         }
         return;
@@ -422,15 +438,17 @@ export async function sweepCapJobs({
 // Silent — dropped jobs do NOT publish (per spec).
 function applyRetention(jobs, nowMs) {
   const cutoff = nowMs - TERMINAL_RETENTION_MS;
+  // A job whose completion notice is still owed is never pruned: the debt would vanish with it.
   let out = jobs.filter(
     (j) =>
+      j.notifyOwed === true ||
       !(
         (j.status === "done" || j.status === "failed") &&
         j.finishedAt != null &&
         j.finishedAt < cutoff
       ),
   );
-  const terminal = out.filter((j) => j.status === "done" || j.status === "failed");
+  const terminal = out.filter((j) => (j.status === "done" || j.status === "failed") && j.notifyOwed !== true);
   if (terminal.length > MAX_TERMINAL_JOBS) {
     // Sort terminal oldest-first, drop the surplus.
     const sorted = [...terminal].sort((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0));

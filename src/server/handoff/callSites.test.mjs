@@ -78,10 +78,16 @@ test("the senders that DO reach a session are wired through the resolver in inde
   // the raw webhook dep never bypasses it either
   assert.match(index, /createWebhookEngine\(\{\s*sendPrompt: \(args\) => handoffEngine\.admitPrompt\(args\)/);
   // delegate results (N7 synthetics) are admissions too
-  assert.match(index, /postSynthetic: \(sid, body\) => handoffEngine\.admitSynthetic\(sid, body\)/);
-  // schedule, peers, cap notifier, spawn-and-deliver all go through promptDelivery.deliver
-  assert.equal((index.match(/sendPrompt: \(args\) => promptDelivery\.deliver\(args\)/g) ?? []).length, 3, "schedule x2 (boot + resume) and peers");
-  assert.match(index, /notifyCapSession\(args, \{ deliver: promptDelivery\.deliver \}\)/);
+  assert.match(index, /postSynthetic: \(sid, body\) => background\.postJobResult\(sid, body, \(b\) => handoffEngine\.admitSynthetic\(sid, b\)\)/, "a task result is a receipt first, then the same admission");
+  // schedule, peers, cap notifier and webhooks go through the background receipts (`background.route`): a chat the lead does not lead
+  // is handed on to promptDelivery.deliver untouched, a led one is admitted through handoffEngine.admitPrompt by the engine's drain
+  assert.equal((index.match(/sendPrompt: \(args\) => background\.route\(args\)/g) ?? []).length, 3, "schedule x2 (boot + resume) and peers");
+  assert.match(index, /notifyCapSession\(args, \{ deliver: \(a\) => background\.route\(a\) \}\)/);
+  assert.match(index, /deliver: \(args\) => background\.route\(args\) \}/, "webhooks");
+  const wiring = read("background/wiring.mjs");
+  assert.match(wiring, /send: \(args\) => handoff\.admitPrompt\(args\)/);
+  assert.match(wiring, /sendSynthetic: \(sid, body\) => handoff\.admitSynthetic\(sid, body\)/);
+  assert.match(wiring, /legacyDeliver: \(args\) => promptDelivery\.deliver\(args\)/);
 });
 
 test("promptDelivery resolves before anything is queued, and again at drain time", () => {

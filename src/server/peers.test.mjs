@@ -309,6 +309,24 @@ test("sendPeerMessage records a peer origin with the sender's session as source 
   assert.equal(sent[0].sourceRef, "ses_a0");
 });
 
+test("sendPeerMessage gives every invocation its own identity: two identical requests are two inputs", async () => {
+  const { sent, deps } = harness();
+  deps.listProjects = async () => [{ tmuxSession: "alpha", windows: [{ index: 0, name: "main", opencodeSessionId: "ses_a0", paneCurrentPath: "/work/alpha" }, { index: 1, name: "helper", opencodeSessionId: "ses_a1", paneCurrentPath: "/work/alpha" }] }];
+  await sendPeerMessage({ sessionID: "ses_a0", target: "helper", message: "same" }, deps);
+  await sendPeerMessage({ sessionID: "ses_a0", target: "helper", message: "same" }, deps);
+  assert.match(sent[0].eventKey, /^[0-9a-f-]{36}$/);
+  assert.notEqual(sent[0].eventKey, sent[1].eventKey);
+});
+
+test("sendPeerMessage propagates a refusal to the tool with the same statuses and safe literals as a hook", async () => {
+  for (const [flag, status, error] of [["rejected", 429, "queue full"], ["unavailable", 503, "unavailable"], ["invalid", 400, "invalid request"], ["conflict", 409, "conflict"]]) {
+    const { deps } = harness({ sendPrompt: async () => ({ delivered: false, queued: false, [flag]: true }) });
+    deps.listProjects = async () => [{ tmuxSession: "alpha", windows: [{ index: 0, name: "main", opencodeSessionId: "ses_a0", paneCurrentPath: "/work/alpha" }, { index: 1, name: "helper", opencodeSessionId: "ses_a1", paneCurrentPath: "/work/alpha" }] }];
+    const r = await sendPeerMessage({ sessionID: "ses_a0", target: "helper", message: "hi" }, deps);
+    assert.deepEqual({ ok: r.ok, status: r.status, error: r.error }, { ok: false, status, error }, flag);
+  }
+});
+
 test("sendPeerMessage rejects a TUI (non-chat) peer", async () => {
   const { sent, deps } = harness();
   const r = await sendPeerMessage(

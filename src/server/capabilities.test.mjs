@@ -625,3 +625,42 @@ test("completionText for a failed job includes the error", () => {
   assert.match(txt, /Error: exit 1\./);
   assert.match(txt, /plugin_status\("abc12345"\)/);
 });
+
+// ----------------------------------------------------------------------------
+// The completion notice is a DEBT: owed in the same write as the terminal status, cleared only once handed over
+// ----------------------------------------------------------------------------
+
+const runningJob = (over = {}) => ({ id: "owed1", capability: "ios.build", input: {}, host: "desktop", sessionID: "ses_a", directory: "", status: "running", createdAt: 0, startedAt: T0, finishedAt: null, log: [], result: null, error: null, ...over });
+
+test("a terminal job whose notification could not be handed over keeps it OWED in the same write, and a duplicate done does not notify twice", async () => {
+  const h = harness([runningJob()]);
+  let fail = true;
+  h.deps.notifySession = async (a) => {
+    h.notified.push(a);
+    if (fail) throw new Error("store unavailable");
+  };
+  await completeJob("owed1", { status: "done" }, h.deps);
+  assert.equal(h.jobs[0].status, "done");
+  assert.equal(h.jobs[0].notifyOwed, true, "owed, saved with the terminal status");
+  // replayed by the sweep under the SAME job id; cleared only after it goes through
+  fail = false;
+  await sweepCapJobs(h.deps);
+  assert.equal(h.notified.length, 2);
+  assert.equal(h.notified[1].jobId, "owed1");
+  assert.equal(h.jobs[0].notifyOwed, undefined);
+  await sweepCapJobs(h.deps);
+  assert.equal(h.notified.length, 2, "once handed over it is never offered again");
+  const dup = await completeJob("owed1", { status: "done" }, h.deps);
+  assert.equal(dup.alreadyTerminal, true);
+  assert.equal(h.notified.length, 2);
+});
+
+test("a job whose notice is still owed is never pruned by retention", async () => {
+  const old = runningJob({ id: "old-owed", status: "done", finishedAt: 0, notifyOwed: true });
+  const h = harness([old, runningJob({ id: "old-paid", status: "done", finishedAt: 0 })], 10 * 24 * 60 * 60_000);
+  h.deps.notifySession = async () => {
+    throw new Error("still unavailable");
+  };
+  await sweepCapJobs(h.deps);
+  assert.deepEqual(h.jobs.map((j) => j.id), ["old-owed"]);
+});

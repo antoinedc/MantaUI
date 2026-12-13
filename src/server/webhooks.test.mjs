@@ -573,7 +573,9 @@ test("deliverWebhook labels every delivery: origin webhook, source reference = t
       return { delivered: true, queued: false };
     },
   });
-  assert.deepEqual(viaEngine, { origin: "webhook", sourceRef: "h1" });
+  assert.equal(viaEngine.origin, "webhook");
+  assert.equal(viaEngine.sourceRef, "h1");
+  assert.match(viaEngine.eventKey, /^[0-9a-f-]{36}$/, "every received POST carries its own identity");
   let viaRaw = null;
   await deliverToBusySession({ sendPrompt: async (args) => { viaRaw = args; } });
   assert.equal(viaRaw.origin, "webhook");
@@ -644,6 +646,29 @@ test("deliverWebhook returns a SAFE literal on the public 429 body and warns the
       warns.some((w) => w.includes("store unavailable") && w.includes("/home/dev/.manta")),
       "the REAL cause is warned server-side",
     );
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test("two identical POSTs are two inputs: each carries its own identity", async () => {
+  const keys = [];
+  for (let i = 0; i < 2; i++) await deliverToBusySession({ enqueue: async (sid, text, source) => (keys.push(source.eventKey), { delivered: false, queued: true }) });
+  assert.equal(keys.length, 2);
+  assert.notEqual(keys[0], keys[1]);
+});
+
+test("a receipt store that could not take the delivery over answers 503/400/409 with safe literals, never a false 202", async () => {
+  const warns = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warns.push(args.join(" "));
+  try {
+    for (const [flag, status, error] of [["unavailable", 503, "unavailable"], ["invalid", 400, "invalid request"], ["conflict", 409, "conflict"]]) {
+      const { res } = await deliverToBusySession({ enqueue: async () => ({ delivered: false, queued: false, [flag]: true, code: "X /home/dev/.manta/background" }) });
+      assert.equal(res.ok, false);
+      assert.equal(res.status, status, flag);
+      assert.equal(res.error, error, flag);
+    }
   } finally {
     console.warn = origWarn;
   }

@@ -3797,10 +3797,12 @@ export async function deliverJobResult(id, deps = {}) {
     try {
       await postSynthetic(job.parentSessionID, buildResultSynthetic(job));
     } catch (e) {
-      if (e?.status === 404) {
+      // 404: the parent is gone. `terminalFailure`: the background store has already shown this result as failed after its hour
+      // and will not send it again; the retry owner stops too (it is visible as a failed receipt, never a silent loss).
+      if (e?.status === 404 || e?.terminalFailure === true) {
         if (!loggedDeliveryFailures.has(id)) {
           loggedDeliveryFailures.add(id);
-          console.warn(`[delegate] parent session of ${id} is gone — result abandoned`);
+          console.warn(`[delegate] parent session of ${id} is gone or its delivery failed for good — result abandoned`);
         }
         await markIfPending("abandoned");
         return { ok: true, abandoned: true };

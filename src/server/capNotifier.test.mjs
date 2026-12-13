@@ -91,10 +91,18 @@ test("notifyCapSession would have produced /session/undefined before the fix", a
   assert.match(captured.url, /\/session\/undefined\/prompt$/);
 });
 
-test("notifyCapSession labels the delivery: origin plugin, source reference = the capability job id", async () => {
+test("notifyCapSession labels the delivery: origin plugin, source reference and identity = the capability job id", async () => {
   const delivered = [];
   await notifyCapSession({ sessionID: "ses_abc", text: "done", jobId: "cap_7" }, { deliver: async (a) => { delivered.push(a); } });
-  assert.deepEqual(delivered, [{ sessionId: "ses_abc", text: "done", origin: "plugin", sourceRef: "cap_7" }]);
+  assert.deepEqual(delivered, [{ sessionId: "ses_abc", text: "done", origin: "plugin", sourceRef: "cap_7", eventKey: "cap_7" }]);
   await notifyCapSession({ sessionID: "ses_abc", text: "done" }, { deliver: async (a) => { delivered.push(a); } });
   assert.deepEqual(delivered[1], { sessionId: "ses_abc", text: "done", origin: "plugin" }, "no reference when the caller has no job id");
+});
+
+test("notifyCapSession fails when the background store did not take the notification over (so the debt stays owed)", async () => {
+  for (const flag of ["rejected", "unavailable", "invalid", "conflict"]) {
+    await assert.rejects(() => notifyCapSession({ sessionID: "ses_a", text: "t", jobId: "cap_1" }, { deliver: async () => ({ delivered: false, queued: false, [flag]: true }) }), /not taken over/, flag);
+  }
+  const ok = await notifyCapSession({ sessionID: "ses_a", text: "t", jobId: "cap_1" }, { deliver: async () => ({ delivered: false, queued: true }) });
+  assert.deepEqual(ok, { delivered: false, queued: true });
 });

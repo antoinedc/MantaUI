@@ -1,0 +1,266 @@
+{
+ "cutoff": 1797123706262,
+ "extractedMs": 4561,
+ "partial": false,
+ "coverage": {
+  "promptOriginRows": 244,
+  "events": 298,
+  "missingInHistory": 15,
+  "jobsInStore": 92,
+  "jobsMissingInHistory": 38,
+  "cancelCalls": 92,
+  "verifiedCancelCalls": 64,
+  "distinctCancelledPairs": 57,
+  "ledHeuristic": {
+   "not-led (a subagent's session)": 13,
+   "plausibly led (heuristic)": 285
+  }
+ },
+ "candidate": {
+  "byState": {
+   "legacy": 13,
+   "posted": 258,
+   "cancelled": 12
+  },
+  "dangling": 0,
+  "sends": 258,
+  "duplicateAdmittedIds": 0,
+  "accepted": 283
+ },
+ "pinned": {
+  "overall": {
+   "events": 294,
+   "delivered": 279,
+   "beforeCost": 250.34211939999992,
+   "afterCost": 248.59806299999997,
+   "beforeTurns": 279,
+   "afterTurns": 267,
+   "changed": 12,
+   "credited": 8,
+   "creditedSaving": 1.7440564,
+   "grossSaving": 3.367463,
+   "missing": 15,
+   "unpriced": 0
+  },
+  "byOrigin": {
+   "job": {
+    "events": 53,
+    "delivered": 53,
+    "beforeCost": 38.48526010000002,
+    "afterCost": 38.48526010000002,
+    "beforeTurns": 53,
+    "afterTurns": 53,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 0,
+    "unpriced": 0
+   },
+   "peer": {
+    "events": 2,
+    "delivered": 2,
+    "beforeCost": 1.1645073,
+    "afterCost": 1.1645073,
+    "beforeTurns": 2,
+    "afterTurns": 2,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 0,
+    "unpriced": 0
+   },
+   "plugin": {
+    "events": 5,
+    "delivered": 5,
+    "beforeCost": 0.6858402000000001,
+    "afterCost": 0.6858402000000001,
+    "beforeTurns": 5,
+    "afterTurns": 5,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 0,
+    "unpriced": 0
+   },
+   "schedule": {
+    "events": 196,
+    "delivered": 196,
+    "beforeCost": 176.2817596,
+    "afterCost": 174.53770320000004,
+    "beforeTurns": 196,
+    "afterTurns": 184,
+    "changed": 12,
+    "credited": 8,
+    "creditedSaving": 1.7440564,
+    "grossSaving": 3.367463,
+    "missing": 0,
+    "unpriced": 0
+   },
+   "tracker": {
+    "events": 38,
+    "delivered": 23,
+    "beforeCost": 33.724752200000005,
+    "afterCost": 33.724752200000005,
+    "beforeTurns": 23,
+    "afterTurns": 23,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 15,
+    "unpriced": 0
+   }
+  }
+ },
+ "recent": {
+  "overall": {
+   "events": 4,
+   "delivered": 4,
+   "beforeCost": 3.6416826,
+   "afterCost": 3.6416826,
+   "beforeTurns": 4,
+   "afterTurns": 4,
+   "changed": 0,
+   "credited": 0,
+   "creditedSaving": 0,
+   "grossSaving": 0,
+   "missing": 0,
+   "unpriced": 0
+  },
+  "byOrigin": {
+   "job": {
+    "events": 1,
+    "delivered": 1,
+    "beforeCost": 0.30447500000000005,
+    "afterCost": 0.30447500000000005,
+    "beforeTurns": 1,
+    "afterTurns": 1,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 0,
+    "unpriced": 0
+   },
+   "schedule": {
+    "events": 2,
+    "delivered": 2,
+    "beforeCost": 3.0864258,
+    "afterCost": 3.0864258,
+    "beforeTurns": 2,
+    "afterTurns": 2,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 0,
+    "unpriced": 0
+   },
+   "tracker": {
+    "events": 1,
+    "delivered": 1,
+    "beforeCost": 0.25078180000000005,
+    "afterCost": 0.25078180000000005,
+    "beforeTurns": 1,
+    "afterTurns": 1,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 0,
+    "unpriced": 0
+   }
+  }
+ },
+ "all": {
+  "overall": {
+   "events": 298,
+   "delivered": 283,
+   "beforeCost": 253.9838019999999,
+   "afterCost": 252.23974559999996,
+   "beforeTurns": 283,
+   "afterTurns": 271,
+   "changed": 12,
+   "credited": 8,
+   "creditedSaving": 1.7440564,
+   "grossSaving": 3.367463,
+   "missing": 15,
+   "unpriced": 0
+  },
+  "byOrigin": {
+   "job": {
+    "events": 54,
+    "delivered": 54,
+    "beforeCost": 38.789735100000016,
+    "afterCost": 38.789735100000016,
+    "beforeTurns": 54,
+    "afterTurns": 54,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 0,
+    "unpriced": 0
+   },
+   "peer": {
+    "events": 2,
+    "delivered": 2,
+    "beforeCost": 1.1645073,
+    "afterCost": 1.1645073,
+    "beforeTurns": 2,
+    "afterTurns": 2,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 0,
+    "unpriced": 0
+   },
+   "plugin": {
+    "events": 5,
+    "delivered": 5,
+    "beforeCost": 0.6858402000000001,
+    "afterCost": 0.6858402000000001,
+    "beforeTurns": 5,
+    "afterTurns": 5,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 0,
+    "unpriced": 0
+   },
+   "schedule": {
+    "events": 198,
+    "delivered": 198,
+    "beforeCost": 179.3681854,
+    "afterCost": 177.62412900000004,
+    "beforeTurns": 198,
+    "afterTurns": 186,
+    "changed": 12,
+    "credited": 8,
+    "creditedSaving": 1.7440564,
+    "grossSaving": 3.367463,
+    "missing": 0,
+    "unpriced": 0
+   },
+   "tracker": {
+    "events": 39,
+    "delivered": 24,
+    "beforeCost": 33.975534,
+    "afterCost": 33.975534,
+    "beforeTurns": 24,
+    "afterTurns": 24,
+    "changed": 0,
+    "credited": 0,
+    "creditedSaving": 0,
+    "grossSaving": 0,
+    "missing": 15,
+    "unpriced": 0
+   }
+  }
+ }
+}

@@ -5,6 +5,7 @@ import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
 import { RequestError } from "./requests/errors.mjs";
 import { buildTopicChannels } from "./topics/channels.mjs";
+import { buildBackgroundChannels } from "./background/channels.mjs";
 import { respondSafe500 } from "./safeApiError.mjs";
 import { buildKnowledgeChannels } from "./knowledge/routes.mjs";
 import { describeInboxCancel, describeInboxSetDelivery } from "./inboxCopy.mjs";
@@ -612,6 +613,8 @@ export function buildHandlers({
   requests = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
+  // The background receipts engine (src/server/background/engine.mjs). Null when not wired (tests): the `background:*` channels answer UNAVAILABLE.
+  background = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
   researchSources = null,
   progress,
@@ -2791,6 +2794,8 @@ export function buildHandlers({
 
     // ---- topics (consolidated work, phase 3a): the project chat's topics, a message's membership, moving a message, what was seen ----
     ...buildTopicChannels(topics?.live ?? null),
+    // ---- background receipts (spec 2026-12-13 §4): what the box took over, and what became of it. Answers are `{ok, …}` unions, never thrown. ----
+    ...buildBackgroundChannels(background),
 
     // ---- sorting of old conversations into topics (consolidated work, phase 2): the latest plan and its report. Nothing here changes anything. ----
     "topics:migration": async (input) => {
