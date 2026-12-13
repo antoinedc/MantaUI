@@ -276,6 +276,7 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
   for (const [sid, ivs] of masks) for (const iv of ivs) push({ t: iv.end, order: 2, kind: "wake", sid });
 
   const receiptsOfEvent = new Map();
+  const busyAtAccept = new Map(); // receipt id → was the chat working (per the recorded intervals) when the firing came in
   const legacy = new Set();
   const refreshBusy = (t) => {
     for (const sid of new Set([...masks.keys(), ...dynamic.keys()])) {
@@ -342,6 +343,7 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
         if (!receiptsOfEvent.has(next.e.n)) receiptsOfEvent.set(next.e.n, []);
         const list = receiptsOfEvent.get(next.e.n);
         if (!list.includes(r.id)) list.push(r.id);
+        if (!busyAtAccept.has(r.id)) busyAtAccept.set(r.id, w.busy.has(next.e.sessionId));
         eventOfReceipt.set(r.id, next.e);
       } else receiptsOfEvent.set(next.e.n, [...(receiptsOfEvent.get(next.e.n) ?? []), `refused:${r.code}`]);
     } else if (next.kind === "cancel") w.engine.cancelSchedule({ jobId: next.jobId, createdAt: next.createdAt });
@@ -382,6 +384,7 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
   const states = {};
   const all = [];
   for (const ids of receiptsOfEvent.values()) for (const id of ids) if (!id.startsWith("refused:")) all.push(w.store.get(id));
+  const ledger = admissionLedger({ evs, legacy, receiptsOfEvent, store: w.store, receiptOrd, busyAtAccept, sentIds: new Set(sendLog.map((s) => s.messageID)) });
   for (const r of all) states[r.state] = (states[r.state] ?? 0) + 1;
   const distinct = new Set(sendLog.map((s) => s.messageID));
   const extra = sendLog.filter((s) => s.landedBefore);
@@ -401,11 +404,64 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
     failedVisible: all.filter((r) => r.state === "failed").length,
     // a leader's folded members and a posted leader are one delivery: every accepted input must end in exactly one terminal state
     accepted: all.length,
+    ledger,
     eventOfMessage: (id) => {
       const row = w.store.byMessageId(id);
       return row ? eventOfReceipt.get(row.id) : null;
     },
   };
+}
+
+// ------------------------------------------------------------------------------------------------------- admission ledger
+
+/**
+ * The model admissions of ONE candidate run, built from the receipts alone (never from the historical totals): every posted LEADER is one
+ * model turn (a folded member rides on its leader's message and is none; a retry re-sends the SAME message id and is none), and each is
+ * attributed to the historical delivery whose firing produced it. History admitted exactly one turn for each delivery, so a delivery with k
+ * posted leaders has k − 1 extra admissions, each of which is either a firing history coalesced into that delivery (the chat was busy when it
+ * came in) or one nothing in the records explains (the chat was idle). Anything that cannot be resolved is listed in `unresolved`.
+ */
+export function admissionLedger({ evs, legacy, receiptsOfEvent, store, receiptOrd, busyAtAccept, sentIds }) {
+  const byEvent = new Map();
+  const unresolved = [];
+  const rowOf = new Map();
+  for (const ids of receiptsOfEvent.values()) for (const id of ids) if (!id.startsWith("refused:")) rowOf.set(id, store.get(id));
+  const postedIds = new Set();
+  const seenMessage = new Set();
+  let postedLeaders = 0;
+  let foldedMembers = 0;
+  for (const e of evs) {
+    const entry = { posted: [], folded: 0, cancelled: 0, failed: 0, legacy: legacy.has(e.n) };
+    byEvent.set(e.n, entry);
+    if (entry.legacy) continue;
+    const ids = receiptsOfEvent.get(e.n) ?? [];
+    if (ids.length === 0) unresolved.push({ n: e.n, why: "the input was never accepted" });
+    for (const id of ids) {
+      if (id.startsWith("refused:")) {
+        unresolved.push({ n: e.n, why: `intake refused (${id.slice(8)})` });
+        continue;
+      }
+      const r = rowOf.get(id);
+      if (r.state === "posted") {
+        if (!r.message_id) unresolved.push({ n: e.n, why: "posted with no confirmed message id" });
+        else if (seenMessage.has(r.message_id)) unresolved.push({ n: e.n, why: "two receipts posted under one message id" });
+        else {
+          seenMessage.add(r.message_id);
+          postedIds.add(r.message_id);
+        }
+        entry.posted.push({ ord: receiptOrd.get(id), at: r.created_at ?? null, acceptedBusy: busyAtAccept.get(id) === true });
+        postedLeaders++;
+      } else if (r.state === "folded") {
+        if (rowOf.get(r.leader_id)?.state !== "posted") unresolved.push({ n: e.n, why: "folded under a leader that was not posted" });
+        entry.folded++;
+        foldedMembers++;
+      } else if (r.state === "cancelled") entry.cancelled++;
+      else if (r.state === "failed") entry.failed++;
+      else unresolved.push({ n: e.n, why: `receipt left ${r.state}` });
+    }
+  }
+  const messageIdsNotPosted = [...sentIds].filter((id) => !postedIds.has(id)).length;
+  return { byEvent, unresolved, postedLeaders, foldedMembers, messageIdsNotPosted };
 }
 
 // ----------------------------------------------------------------------------------------------------------------- rates
@@ -547,6 +603,79 @@ export function traceOwed(e, cancellingTurn) {
   const movesWithOtherEffects = !inert && !movesToReplacement && k.shell === 0 && k.otherTools === 0 && k.handoffsStarted + k.created > 0 && handoffsInReplacement === k.handoffsStarted && duplicateCreates === k.created;
   const verdict = inert ? "inert" : movesToReplacement ? "work-moves-to-replacement" : movesWithOtherEffects ? "work-moves-to-replacement-and-changes-other-schedules" : "unproven";
   return { ...k, replacementCreatedByCancellingTurn: repl.length, duplicateCreates, handoffsInReplacement, inert, verdict, textChars: sum(e.span?.texts ?? [], (t) => t.length) };
+}
+
+// ------------------------------------------------------------------------------------- replacement firings after skipped cancellations
+
+/**
+ * A turn the candidate skips never makes the tool calls it made. When one of them cancelled ANOTHER schedule, that schedule stays live in the
+ * candidate and keeps firing: admissions history never had (history cancelled it). Bounded from the records only, per schedule J whose
+ * cancellation sits in a skipped span:
+ *   covered    an earlier cancellation of J by a turn the candidate DOES run already ended it: nothing is added
+ *   bounded    a later cancellation of J by a turn the candidate runs ends it there
+ *   open-ended nothing in the records ends it: it runs to the end of the corpus (`horizon`), and the gate calls that an unbounded effect
+ * Each firing is every cron minute after J's last recorded delivery (a delivery after the cancellation is already an event of its own) and is
+ * charged at the mean recorded price of J's own deliveries; a schedule with no recorded delivery, or whose create call was not found, is
+ * unpriced. `skipped`: Set of event numbers the candidate skips under ANY of the timing variants.
+ */
+export function replacementEffects({ events, facts, skipped, horizon, cutoff = Infinity }) {
+  const inSkipped = (c) => events.some((e) => skipped.has(e.n) && e.sessionId === c.sessionId && e.seq < c.seq && c.seq <= (e.span?.endSeq ?? e.seq));
+  const live = facts.cancels.filter((c) => c.affirmative && c.at != null);
+  const out = new Map();
+  const first = new Map(); // job id → the earliest cancellation of it that sits in a skipped span, with the span's event
+  for (const e of events) {
+    if (!skipped.has(e.n) || !e.found) continue;
+    for (const c of live) {
+      if (c.sessionId !== e.sessionId || !(e.seq < c.seq && c.seq <= (e.span?.endSeq ?? e.seq))) continue;
+      const cur = first.get(c.jobId);
+      if (!cur || c.at < cur.c.at) first.set(c.jobId, { c, e });
+    }
+  }
+  let jobOrd = 0;
+  for (const [jobId, { c, e }] of first) {
+    jobOrd++;
+    const entry = out.get(e.n) ?? { firings: 0, tail: 0, cost: 0, costTail: 0, unpriced: false, openEnded: false, effects: [] };
+    out.set(e.n, entry);
+    const effect = { job: `j${jobOrd}`, bound: "covered", firings: 0, tail: 0, perFiring: null };
+    entry.effects.push(effect);
+    if (live.some((c2) => c2 !== c && c2.jobId === jobId && c2.at <= c.at && !inSkipped(c2))) continue;
+    const gen = facts.creates.get(jobId);
+    const delivered = events.filter((x) => x.found && x.origin === "schedule" && x.sourceRef === jobId);
+    const costs = delivered.map((x) => x.span?.cost ?? 0).filter((x) => x > 0);
+    effect.perFiring = costs.length > 0 ? costs.reduce((p, q) => p + q, 0) / costs.length : null;
+    const later = live.filter((c2) => c2.jobId === jobId && c2.at > c.at && !inSkipped(c2)).reduce((m, c2) => (m == null || c2.at < m ? c2.at : m), null);
+    effect.bound = later != null ? "bounded" : gen?.recurring === false ? "one-shot" : "open-ended";
+    if (!gen?.cron) {
+      effect.bound = "open-ended";
+      effect.unknownSchedule = true;
+      entry.unpriced = true;
+      entry.openEnded = true;
+      continue;
+    }
+    const last = delivered.reduce((m, x) => Math.max(m, x.at), c.at);
+    const end = later ?? horizon;
+    let n = 0;
+    let tail = 0;
+    for (let m = Math.floor(Math.max(last, c.at) / 60_000) * 60_000 + 60_000; m <= end && n + tail < 200_000; m += 60_000) {
+      if (m <= gen.createdAt || !cronMatches(gen.cron, new Date(m))) continue;
+      if (m > cutoff) tail++;
+      else n++;
+      if (gen.recurring === false) break; // a one-shot fires once
+    }
+    if (gen.recurring === false && delivered.some((x) => x.at >= gen.createdAt)) {
+      n = 0;
+      tail = 0;
+    }
+    effect.firings = n;
+    effect.tail = tail;
+    if (effect.bound === "open-ended") entry.openEnded = true;
+    if (n + tail > 0 && effect.perFiring == null) entry.unpriced = true;
+    entry.firings += n;
+    entry.tail += tail;
+    entry.cost += n * (effect.perFiring ?? 0);
+    entry.costTail += tail * (effect.perFiring ?? 0);
+  }
+  return out;
 }
 
 // --------------------------------------------------------------------------------------------------------------- analysis
@@ -705,6 +834,43 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
   const spans = [...candidates.values()].map((r) => ({ r, e: byN.get(r.n) }));
   for (const a of spans) for (const b of spans) if (a !== b && a.e.sessionId === b.e.sessionId && a.e.span.startAt < b.e.span.endAt && b.e.span.startAt < a.e.span.endAt) a.r.notCreditedBecause.push("overlaps-another-skipped-span");
 
+  // The ledger: every posted leader of every run is a model admission, reconciled against the one turn history admitted for that delivery.
+  // The worst run decides per delivery (an upper bound under every timing variant and every injected fault).
+  const allRuns = [...base.map((b, i) => [`base${i}`, b]), ...Object.entries(scenarios)];
+  const unresolved = allRuns.flatMap(([name, run]) => run.ledger.unresolved.map((u) => ({ run: name, ...u })));
+  const horizon = Math.max(0, ...events.map((e) => e.at));
+  const cutoff = x.cutoff ?? Infinity;
+  const skippedAny = new Set(base.flatMap((b) => [...b.outcomes].filter(([, o]) => o.outcome === "cancelled").map(([n]) => n)));
+  const replacements = replacementEffects({ events, facts, skipped: skippedAny, horizon, cutoff });
+  for (const r of rows) {
+    const e = byN.get(r.n);
+    const perRun = allRuns.map(([name, run]) => ({ name, entry: run.ledger.byEvent.get(r.n) })).filter((q) => q.entry && !q.entry.legacy);
+    const worst = perRun.reduce((m, q) => (q.entry.posted.length > (m?.entry.posted.length ?? -1) ? q : m), null);
+    r.postedLeaders = base[0].ledger.byEvent.get(r.n)?.posted.length ?? 0;
+    r.foldedMembers = base[0].ledger.byEvent.get(r.n)?.folded ?? 0;
+    r.worstPostedLeaders = worst?.entry.posted.length ?? r.postedLeaders;
+    r.extraAdmissions = r.found ? Math.max(0, r.worstPostedLeaders - 1) : 0;
+    // the first posted leader is the delivery history shows; the others are the extra firings: busy ones history coalesced, idle ones nothing explains
+    const extras = r.extraAdmissions > 0 ? worst.entry.posted.slice().sort((p, q) => p.at - q.at).slice(0, -1) : [];
+    r.extraKinds = { busy: extras.filter((q) => q.acceptedBusy).length, idle: extras.filter((q) => !q.acceptedBusy).length };
+    r.extraUnpriced = r.extraAdmissions > 0 && !(r.beforeCost > 0);
+    r.extraCharge = r.extraAdmissions > 0 && r.beforeCost > 0 ? round(r.extraAdmissions * r.beforeCost) : 0;
+    const rp = replacements.get(r.n);
+    r.replacementFirings = rp?.firings ?? 0;
+    r.replacementTail = rp?.tail ?? 0;
+    r.replacementCharge = round(rp?.cost ?? 0);
+    r.replacementTailCharge = round(rp?.costTail ?? 0);
+    r.replacementUnpriced = rp?.unpriced === true;
+    r.replacementOpenEnded = rp?.openEnded === true;
+    r.replacementEffects = rp?.effects ?? [];
+    if (e?.window === "recent") {
+      r.replacementFirings += r.replacementTail;
+      r.replacementCharge = round(r.replacementCharge + r.replacementTailCharge);
+      r.replacementTail = 0;
+      r.replacementTailCharge = 0;
+    }
+  }
+
   // What the PROVEN skips do to the next step's prompt cache. A skip we cannot vouch for is charged as if its turn still ran (its price and its
   // turn: the work it may have owed is paid for), so it changes no cache either. A proven skip is charged its re-write whether or not it nets a saving.
   const provenSpans = new Map([...candidates.keys()].filter((n) => rows.find((r) => r.n === n).notCreditedBecause.length === 0).map((n) => [n, skippedSpans.get(n)]));
@@ -718,9 +884,9 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
     r.cacheCharge = r.credited ? (p?.cost ?? 0) : 0;
     r.cacheColdSteps = r.credited ? (p?.steps ?? 0) : 0;
     r.cacheCharge60 = r.credited ? (cache60.get(r.n)?.cost ?? 0) : 0;
-    r.example = r.credited && r.beforeCost >= 5 * r.cacheCharge;
-    r.afterCost = !r.found ? null : r.credited ? r.cacheCharge : (r.beforeCost ?? 0);
-    r.afterTurns = r.found && !r.credited ? 1 : 0;
+    r.example = r.credited && r.beforeCost >= 5 * (r.cacheCharge + r.extraCharge + r.replacementCharge);
+    r.afterCost = !r.found ? null : (r.credited ? r.cacheCharge : (r.beforeCost ?? 0)) + r.extraCharge + r.replacementCharge;
+    r.afterTurns = r.found ? (r.credited ? 0 : 1) + r.extraAdmissions + r.replacementFirings : 0;
   }
 
   // recovery under injected faults: retries, extra model admissions, charged at the recorded price of the turn they would duplicate
@@ -747,10 +913,10 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
   const baseStats = base.map((b) => ({ accepted: b.accepted, sends: b.sends, retries: b.retries, extraAdmissions: b.extraAdmissions.length, dangling: b.dangling, duplicateAdmittedIds: b.duplicateAdmittedIds, states: b.states, legacy: b.legacy, failedVisible: b.failedVisible }));
 
   // totals
-  const finalize = (rs) => {
+  const finalize = (rs, tail = { cost: 0, turns: 0 }) => {
     const comparable = rs.filter((r) => r.found);
     const credited = comparable.filter((r) => r.credited);
-    const afterCost = sum(comparable, (r) => r.afterCost ?? 0);
+    const afterCost = sum(comparable, (r) => r.afterCost ?? 0) + tail.cost;
     return {
       events: rs.length,
       delivered: comparable.length,
@@ -758,37 +924,99 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
       beforeCost: round(sum(comparable, (r) => r.beforeCost ?? 0)),
       afterCost: round(afterCost),
       beforeTurns: comparable.length,
-      afterTurns: sum(comparable, (r) => r.afterTurns),
+      afterTurns: sum(comparable, (r) => r.afterTurns) + tail.turns,
+      extraAdmissions: sum(comparable, (r) => r.extraAdmissions),
+      extraAdmissionCharge: round(sum(comparable, (r) => r.extraCharge)),
+      replacementFirings: sum(comparable, (r) => r.replacementFirings),
+      replacementCharge: round(sum(comparable, (r) => r.replacementCharge)),
+      replacementTailFirings: tail.turns,
+      replacementTailCharge: round(tail.cost),
       changed: comparable.filter((r) => r.changed).length,
       credited: credited.length,
       examples: comparable.filter((r) => r.example).length,
       creditedGrossSaving: round(sum(credited, (r) => r.beforeCost ?? 0)),
       creditedCacheCharge: round(sum(credited, (r) => r.cacheCharge ?? 0)),
-      creditedSaving: round(sum(credited, (r) => (r.beforeCost ?? 0) - (r.cacheCharge ?? 0))),
+      creditedSaving: round(sum(credited, (r) => (r.beforeCost ?? 0) - (r.cacheCharge ?? 0) - (r.extraCharge ?? 0) - (r.replacementCharge ?? 0))),
       changedNotCredited: comparable.filter((r) => r.changed && !r.credited).length,
       changedNotCreditedCost: round(sum(comparable.filter((r) => r.changed && !r.credited), (r) => r.beforeCost ?? 0)),
       unpriced: comparable.filter((r) => r.beforeCost == null).length,
     };
   };
   const origins = [...new Set(rows.map((r) => r.origin))].sort();
-  const view = (pred) => {
+  // Firings of a schedule the candidate keeps alive that fall AFTER the pinned cutoff belong to the latest window, not to the pinned corpus.
+  const tailOf = (rs) => ({ cost: sum(rs.filter((r) => r.window === "pinned" && r.found), (r) => r.replacementTailCharge), turns: sum(rs.filter((r) => r.window === "pinned" && r.found), (r) => r.replacementTail) });
+  const view = (pred, withTail = false) => {
     const rs = rows.filter(pred);
-    return { overall: finalize(rs), byOrigin: Object.fromEntries(origins.map((o) => [o, finalize(rs.filter((r) => r.origin === o))]).filter(([, v]) => v.events > 0)) };
+    const tail = withTail ? tailOf(rows) : undefined;
+    return { overall: finalize(rs, tail), byOrigin: Object.fromEntries(origins.map((o) => [o, finalize(rs.filter((r) => r.origin === o), withTail ? tailOf(rows.filter((r) => r.origin === o)) : undefined)]).filter(([, v]) => v.events > 0)) };
   };
   const pinned = view((r) => r.window === "pinned");
-  const recent = view((r) => r.window === "recent");
+  const recent = view((r) => r.window === "recent", true);
   return {
     rows,
     pinned,
     recent,
-    all: view(() => true),
+    all: view(() => true, true),
     base: baseStats,
+    admissions: buildAdmissions({ rows, allRuns, unresolved }),
     recovery,
     scenarioErrors,
     rates: Object.fromEntries([...rates].map(([m, r]) => [m, { n: r.n, ok: r.ok, meanRelErr: round(r.meanRelErr), perMillion: { input: round(r.input), output: round(r.output), cacheRead: round(r.cacheRead), cacheWrite: round(r.cacheWrite) } }])),
     cache: { ttlMs, longTtlMs: CACHE_TTL_LONG_MS, provenSkips: provenSpans.size, engineSkips: skippedSpans.size, coldSteps5m: sum([...cache5.values()], (p) => p.steps), charge5m: round(sum([...cache5.values()], (p) => p.cost)), charge60m: round(sum([...cache60.values()], (p) => p.cost)) },
     cancellations: { calls: facts.cancels.length, verified: cancels.filter((c) => c.valid).length, distinctGenerations: new Set(cancels.filter((c) => c.valid).map((c) => `${c.sessionId}|${c.jobId}`)).size, createsFound: facts.creates.size },
     cancelledByEngine: cancelledSet.size,
+  };
+}
+
+/** The admission ledger as the report carries it: per run, per multi-post delivery, the totals charged, and what could not be resolved. */
+function buildAdmissions({ rows, allRuns, unresolved }) {
+  const runs = Object.fromEntries(
+    allRuns.map(([name, run]) => [
+      name,
+      {
+        accepted: run.accepted,
+        sends: run.sends,
+        distinctMessageIds: run.distinctMessageIds,
+        retries: run.retries,
+        postedLeaders: run.ledger.postedLeaders,
+        foldedMembers: run.ledger.foldedMembers,
+        messageIdsNotPosted: run.ledger.messageIdsNotPosted,
+        extraAdmissions: sum([...run.ledger.byEvent.values()], (en) => (en.legacy ? 0 : Math.max(0, en.posted.length - 1))),
+        extraCharge: round(sum(rows.filter((r) => r.found), (r) => { const en = run.ledger.byEvent.get(r.n); return en && !en.legacy && r.beforeCost > 0 ? Math.max(0, en.posted.length - 1) * r.beforeCost : 0; })),
+        unresolved: run.ledger.unresolved.length,
+      },
+    ]),
+  );
+  const found = rows.filter((r) => r.found);
+  const multi = found
+    .filter((r) => r.postedLeaders > 1 || r.worstPostedLeaders > 1)
+    .map((r) => ({
+      n: r.n,
+      window: r.window,
+      session: `s${r.sessionOrd}`,
+      firingsExplainingIt: r.ticksExplain,
+      postsBase: r.postedLeaders,
+      postsWorstRun: r.worstPostedLeaders,
+      foldedMembers: r.foldedMembers,
+      explained: { historicalDelivery: 1, coalescedByOldPathNowSeparate: r.extraKinds.busy, unexplainedIdleFiring: r.extraKinds.idle, folds: r.foldedMembers, retries: 0 },
+      recordedCost: r.beforeCost,
+      extraAdmissions: r.extraAdmissions,
+      charged: r.extraCharge,
+    }));
+  return {
+    runs,
+    multiPostRows: multi,
+    totals: {
+      extraAdmissions: sum(found, (r) => r.extraAdmissions),
+      extraCharge: round(sum(found, (r) => r.extraCharge)),
+      unpricedExtra: found.filter((r) => r.extraUnpriced).length,
+      replacementFirings: sum(found, (r) => r.replacementFirings + r.replacementTail),
+      replacementCharge: round(sum(found, (r) => r.replacementCharge + r.replacementTailCharge)),
+      replacementUnpriced: found.filter((r) => r.replacementUnpriced).length,
+      replacementOpenEnded: found.filter((r) => r.replacementOpenEnded).length,
+    },
+    replacement: found.filter((r) => r.replacementEffects.length > 0).map((r) => ({ n: r.n, window: r.window, effects: r.replacementEffects.map((f) => ({ ...f, perFiring: f.perFiring == null ? null : round(f.perFiring) })) })),
+    unresolved,
   };
 }
 
@@ -808,12 +1036,15 @@ export function evaluateGate(report, { coverage, partial }) {
   add("extraction-complete", partial === false, `partial=${partial}`);
   add("coverage-reported", !!coverage && coverage.promptOriginRows > 0, `events=${coverage?.events}`);
   const totalAfter = round(p.afterCost + worstRecovery);
-  add("strictly-lower-cost", p.beforeCost > 0 && totalAfter < p.beforeCost, `before ${p.beforeCost} → after ${totalAfter} (credited saving ${p.creditedSaving}, worst-scenario recovery charge ${round(worstRecovery)})`);
+  add("admission-ledger-reconciled", report.admissions.unresolved.length === 0, report.admissions.unresolved.length === 0 ? `every posted leader of every run (${Object.keys(report.admissions.runs).length} runs) is a distinct message id matched to one historical delivery; folded members all point at a posted leader` : `${report.admissions.unresolved.length} unresolved (e.g. ${JSON.stringify(report.admissions.unresolved[0])})`);
+  add("no-unpriced-admission", report.admissions.totals.unpricedExtra === 0 && report.admissions.totals.replacementUnpriced === 0, `unpriced extra admissions ${report.admissions.totals.unpricedExtra}, unpriced replacement schedules ${report.admissions.totals.replacementUnpriced}`);
+  add("no-unbounded-replacement-effects", report.admissions.totals.replacementOpenEnded === 0, `${report.admissions.totals.replacementOpenEnded} skipped cancellation(s) leave another schedule live with nothing in the records to end it (charged: ${report.admissions.totals.replacementFirings} firings, ${report.admissions.totals.replacementCharge})`);
+  add("strictly-lower-cost", p.beforeCost > 0 && totalAfter < p.beforeCost, `before ${p.beforeCost} → after ${totalAfter} (net credited saving ${p.creditedSaving}; charged in "after": ${p.extraAdmissions} extra admissions ${p.extraAdmissionCharge}, ${p.replacementFirings} replacement firings ${p.replacementCharge}; worst-scenario recovery charge ${round(worstRecovery)})`);
   add("fewer-lead-turns", p.afterTurns < p.beforeTurns, `${p.beforeTurns} → ${p.afterTurns}`);
   add("five-real-examples", examples.length >= 5, `${examples.length} individually proven (needs 5)`);
   const ROUTING_COST = 0; // there is no routing model: nothing is spent before the lead's own turn
-  const lowSaving = examples.filter((x) => !(x.beforeCost >= 5 * (ROUTING_COST + (x.cacheCharge ?? 0)))); // recovery is charged to the totals, per scenario
-  add("each-example-at-least-5x-its-charges", examples.length > 0 && lowSaving.length === 0, `routing 0 + recovery charge 0 + cache charge each; ${lowSaving.length} below 5×`);
+  const lowSaving = examples.filter((x) => !(x.beforeCost >= 5 * (ROUTING_COST + (x.cacheCharge ?? 0) + (x.extraCharge ?? 0) + (x.replacementCharge ?? 0)))); // recovery is charged to the totals, per scenario
+  add("each-example-at-least-5x-its-charges", examples.length > 0 && lowSaving.length === 0, `routing 0 + recovery charge 0 + cache, extra-admission and replacement charges each; ${lowSaving.length} below 5×`);
   const ordinary = report.rows.filter((x) => x.origin === "schedule" && x.found && !x.changed);
   add("ordinary-repeats-still-run", ordinary.length > 0 && ordinary.every((x) => x.outcome === "posted" || x.outcome === "legacy"), `${ordinary.length} schedule firings of uncancelled or later-than-claim jobs are delivered unchanged`);
   add("every-changed-event-has-a-full-proof-record", report.rows.filter((x) => x.changed).every((x) => x.proofs && Array.isArray(x.notCreditedBecause)), "proofs recorded for all changed events");
@@ -894,6 +1125,7 @@ export function buildReport(x, a, { cutoff, includeRecent }) {
       note: "The hidden-worker replay of phase 4a printed five price-gated examples without ids (a webhook, a peer message, a plugin job, two schedule check-ins). They cannot be matched to a row of this history. Every one of those kinds is delivered to the lead unchanged here; none is skipped or credited.",
       deliveredUnchangedHere: Object.fromEntries(["webhook", "peer", "plugin", "schedule"].map((o) => [o, delivered.filter((r) => r.origin === o && !r.changed).length])),
     },
+    admissions: a.admissions,
     recovery: a.recovery,
     scenarioErrors: a.scenarioErrors,
     baseVariants: a.base,
@@ -913,7 +1145,7 @@ export function buildReport(x, a, { cutoff, includeRecent }) {
 const csvCell = (v) => (typeof v === "string" ? JSON.stringify(v) : (v ?? ""));
 
 export function eventsCsv(a) {
-  const head = "n,origin,session,window,led,led_rule,generation,firings_explaining_it,engine_outcome,variants_cancelled,receipts,leader_receipt,receipt_states,receipt_reasons,credited,example,not_credited_because,owed_verdict,cancel_after_s,firing_after_cancel,before_cost,after_cost,cache_charge,before_turns,after_turns,retries,extra_turns,steps,input,output,reasoning,cache_read,cache_write,models,end,tools";
+  const head = "n,origin,session,window,led,led_rule,generation,firings_explaining_it,engine_outcome,variants_cancelled,receipts,leader_receipt,receipt_states,receipt_reasons,credited,example,not_credited_because,owed_verdict,cancel_after_s,firing_after_cancel,before_cost,after_cost,cache_charge,before_turns,after_turns,retries,extra_turns,posted_leaders,folded_members,extra_admissions,extra_busy_coalesced,extra_idle_unexplained,extra_charge,replacement_firings,replacement_charge,replacement_open_ended,steps,input,output,reasoning,cache_read,cache_write,models,end,tools";
   const body = a.rows.map((r) =>
     [
       r.n,
@@ -942,7 +1174,16 @@ export function eventsCsv(a) {
       r.beforeTurns,
       r.afterTurns ?? 0,
       0,
-      0,
+      r.found ? r.extraAdmissions + r.replacementFirings + r.replacementTail : 0,
+      r.postedLeaders,
+      r.foldedMembers,
+      r.extraAdmissions,
+      r.extraKinds.busy,
+      r.extraKinds.idle,
+      r.extraCharge ? round(r.extraCharge) : 0,
+      r.replacementFirings + r.replacementTail,
+      r.replacementCharge || r.replacementTailCharge ? round(r.replacementCharge + r.replacementTailCharge) : 0,
+      r.replacementOpenEnded,
       r.steps ?? "",
       r.tokens.input,
       r.tokens.output,

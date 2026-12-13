@@ -336,3 +336,146 @@ test("the report and the CSV carry ordinals and numbers only: no text, session, 
   assert.equal(report.previousFive.identifiable, false);
   assert.equal(eventsCsv(a).split("\n").length, a.rows.length + 2, "one linked row per event");
 });
+
+// ------------------------------------------------------------------------------------------- the admission ledger
+
+/**
+ * ONE historical delivery of a recurring job whose cron minutes `ticks` (every 5 min) lie between the job's creation and that delivery: history
+ * delivered ONE message. `busy`: the chat was working (one long earlier input) through all of those minutes; otherwise it was idle in between.
+ */
+function mkGapCase(i, { ticks = 5, busy = false, cost = 0.5 } = {}) {
+  const B = T0 + i * 3_600_000;
+  const sid = `ses_${i}`;
+  const job = `9a9a00${i}0`;
+  const at = B + (ticks - 1) * 300 * S + 60 * S; // the delivery lands a minute after the last cron minute, clear of the poll and idle-boundary uncertainty
+  const e = { n: 0, origin: "schedule", sessionId: sid, sessionOrd: i, messageId: `msg_g${i}`, at, sourceRef: job, window: "pinned", found: true, text: `gap ${job}`, seq: 10, createdAt: at, span: span({ cost, endSeq: 11, startAt: at, endAt: at + 20 * S, endMsgAt: at + 21 * S }), session: { found: true, parentId: null, directory: `/work/g${i}`, internal: false } };
+  const tl = [row(2, "user", B - 400 * S), row(3, "assistant", B - 399 * S, B - 390 * S), row(4, "idle", B - 389 * S)];
+  if (busy) tl.push(row(5, "user", B - 50 * S), row(6, "assistant", B - 49 * S, at - 3 * S), row(7, "idle", at - 2 * S));
+  tl.push(row(10, "user", at), row(11, "assistant", at + S, at + 20 * S), row(12, "idle", at + 21 * S));
+  const calls = [{ sessionId: sid, seq: 1, name: "schedule_create", status: "completed", input: { cron: "*/5 * * * *", recurring: true, label: "l", prompt: "p" }, said: `Scheduled recurring (*/5 * * * *). Job id ${job}. It will run in this session.`, ranAt: B - 100 * S, completedAt: B - 99 * S }];
+  return { events: [e], tl: [sid, tl], calls, B, job, sid };
+}
+
+test("five independent posts against ONE historical turn are four extra model admissions, charged at that turn's recorded price", async () => {
+  const a = await analyze(mkExtraction([mkGapCase(1, { ticks: 5 })]));
+  const r = a.rows[0];
+  assert.equal(r.outcome, "posted");
+  assert.equal(r.postedLeaders, 5, "the chat was idle at each of the five cron minutes: each was claimed and sent at once");
+  assert.equal(r.extraAdmissions, 4);
+  assert.equal(r.extraKinds.idle, 4, "no historical delivery explains these firings: unwitnessed");
+  assert.equal(r.extraCharge, 2);
+  assert.equal(r.afterTurns, 5, "one historical turn becomes five");
+  assert.ok(Math.abs(r.afterCost - 2.5) < 1e-9, String(r.afterCost));
+  assert.equal(a.pinned.overall.afterTurns - a.pinned.overall.beforeTurns, 4);
+  assert.ok(a.pinned.overall.afterCost > a.pinned.overall.beforeCost);
+  assert.equal(a.admissions.totals.extraAdmissions, 4);
+  assert.equal(a.admissions.unresolved.length, 0);
+});
+
+test("one leader plus four folded members is ONE admission: folds are no turn", async () => {
+  const a = await analyze(mkExtraction([mkGapCase(1, { ticks: 5, busy: true })]));
+  const r = a.rows[0];
+  assert.equal(r.outcome, "posted");
+  assert.equal(r.postedLeaders, 1);
+  assert.equal(r.foldedMembers, 4);
+  assert.equal(r.extraAdmissions, 0);
+  assert.equal(r.extraCharge, 0);
+  assert.equal(r.afterTurns, 1);
+  assert.equal(a.admissions.unresolved.length, 0, "every folded member points at a posted leader");
+});
+
+test("a retry of the same message id is no new turn: the ledger counts distinct landed ids, not sends", async () => {
+  const a = await analyze(mkExtraction([mkGapCase(1, { ticks: 1 }), mkGapCase(2, { ticks: 1 })]));
+  for (const name of ["refusal", "swallow"]) {
+    const s = a.admissions.runs[name];
+    assert.ok(s.retries > 0, `${name}: sends were repeated`);
+    assert.equal(s.postedLeaders, s.distinctMessageIds - s.messageIdsNotPosted, `${name}: one admission per distinct id`);
+    assert.equal(s.extraAdmissions, 0, `${name}: a retry is not an extra admission`);
+  }
+  assert.equal(a.rows[0].extraAdmissions, 0);
+  assert.equal(a.rows[0].afterTurns, 1);
+});
+
+test("a firing that no cron minute explains or a receipt left waiting is unresolved: the ledger fails closed", async () => {
+  const x = mkExtraction([mkGapCase(1, { ticks: 1 })]);
+  const a = await analyze(x);
+  const g = evaluateGate(a, { coverage: { promptOriginRows: 1, events: 1 }, partial: false });
+  assert.equal(g.checks.find((c) => c.id === "admission-ledger-reconciled").ok, true);
+  const copy = structuredClone(a);
+  copy.admissions.unresolved.push({ n: 1, why: "receipt left waiting" });
+  assert.equal(evaluateGate(copy, { coverage: { promptOriginRows: 1, events: 1 }, partial: false }).checks.find((c) => c.id === "admission-ledger-reconciled").ok, false);
+  const unpriced = structuredClone(a);
+  unpriced.admissions.totals.unpricedExtra = 1;
+  assert.equal(evaluateGate(unpriced, { coverage: { promptOriginRows: 1, events: 1 }, partial: false }).checks.find((c) => c.id === "no-unpriced-admission").ok, false);
+});
+
+test("the extra admissions are in the totals and the gate: proven skips cannot hide them", async () => {
+  const cases = [1, 2, 3, 4, 5].map((i) => mkCase(i, { kind: i % 2 ? "waiting" : "stale" }));
+  const meta = { coverage: { promptOriginRows: 10, events: 10 }, partial: false };
+  const ok = evaluateGate(await analyze(mkExtraction(cases)), meta);
+  assert.equal(ok.pass, true, JSON.stringify(ok.checks.filter((c) => !c.ok)));
+  // the same five savings (2.5 cost, 5 turns) next to ONE historical delivery that the candidate would admit eight times (+3.5 cost, +7 turns)
+  const bad = evaluateGate(await analyze(mkExtraction([...cases, mkGapCase(9, { ticks: 8 })])), meta);
+  assert.equal(bad.checks.find((c) => c.id === "strictly-lower-cost").ok, false);
+  assert.equal(bad.checks.find((c) => c.id === "fewer-lead-turns").ok, false);
+  assert.equal(bad.pass, false);
+});
+
+// ------------------------------------------------- replacement schedules: a skipped cancellation leaves another schedule live
+
+/**
+ * Case 1 (stale kind) plus a second recurring job J that the skipped turn B cancelled. J had one historical delivery (cost 0.4) before the cancellation.
+ * Case 9 only moves the end of the corpus eight hours later. `laterCancelAtS`: a later cancellation of J made by a turn the candidate does run.
+ */
+function mkReplacement({ laterCancelAtS = null, ownCancel = false } = {}) {
+  const c = mkCase(1, { kind: "stale" });
+  const B = T0 + 3_600_000;
+  const J = "7e7e00010";
+  const target = ownCancel ? "c0de0010" : J;
+  c.events[1].span = span({ cost: 0.5, endSeq: 21, startAt: B + 301.5 * S, endAt: B + 316 * S, endMsgAt: B + 317 * S, tools: ["schedule_cancel"], calls: [{ seq: 21, name: "schedule_cancel", status: "completed", input: { id: target }, said: `Cancelled scheduled task ${target}.`, ranAt: B + 304 * S, completedAt: B + 305 * S }] });
+  const o1At = B - 897 * S;
+  const o1 = { ...c.events[0], messageId: "msg_o1", at: o1At, createdAt: o1At, sourceRef: J, seq: 5, text: "other check", span: span({ cost: 0.4, endSeq: 6, startAt: o1At, endAt: o1At + 10 * S, endMsgAt: o1At + 11 * S }) };
+  c.tl[1].push(row(5, "user", o1At), row(6, "assistant", o1At + S, o1At + 10 * S), row(7, "idle", o1At + 11 * S));
+  c.tl[1].sort((p, q) => p.createdAt - q.createdAt);
+  c.events.push(o1);
+  c.calls.push({ sessionId: "ses_1", seq: 3, name: "schedule_create", status: "completed", input: { cron: "*/5 * * * *", recurring: true, label: "o", prompt: "o" }, said: `Scheduled recurring (*/5 * * * *). Job id ${J}. It will run in this session.`, ranAt: B - 1000 * S, completedAt: B - 999 * S });
+  c.calls.push({ sessionId: "ses_1", seq: 21, name: "schedule_cancel", status: "completed", input: { id: target }, said: `Cancelled scheduled task ${target}.`, ranAt: B + 304 * S, completedAt: B + 305 * S });
+  if (laterCancelAtS != null) c.calls.push({ sessionId: "ses_1", seq: 900, name: "schedule_cancel", status: "completed", input: { id: J }, said: `Cancelled scheduled task ${J}.`, ranAt: B + (laterCancelAtS - 1) * S, completedAt: B + laterCancelAtS * S });
+  return mkExtraction([c, mkCase(9, { kind: "stale" })]);
+}
+
+test("a cancellation made inside a skipped turn never happens: the other schedule it cancelled keeps firing and those firings are charged", async () => {
+  const a = await analyze(mkReplacement());
+  const b = a.rows.find((r) => r.sessionOrd === 1 && r.outcome === "cancelled");
+  assert.ok(b, "the engine skips the stale firing");
+  assert.ok(b.replacementFirings > 50, `eight hours of */5 firings of the schedule that stays alive: ${b.replacementFirings}`);
+  assert.ok(Math.abs(b.replacementCharge - b.replacementFirings * 0.4) < 1e-6, "priced at that schedule's own recorded deliveries");
+  assert.equal(b.replacementOpenEnded, true, "nothing in the records ends it: the effect is cut off only by the end of the corpus");
+  assert.equal(b.credited, false);
+  assert.ok(b.afterCost >= b.beforeCost + b.replacementCharge - 1e-9);
+  const g = evaluateGate(a, { coverage: { promptOriginRows: 6, events: 6 }, partial: false });
+  assert.equal(g.checks.find((c) => c.id === "no-unbounded-replacement-effects").ok, false);
+  assert.equal(g.pass, false);
+});
+
+test("a later cancellation by a turn the candidate runs bounds it; an own-job cancel already made earlier is covered", async () => {
+  const a = await analyze(mkReplacement({ laterCancelAtS: 1200 }));
+  const b = a.rows.find((r) => r.sessionOrd === 1 && r.outcome === "cancelled");
+  assert.equal(b.replacementFirings, 3, "the cron minutes at +600 s, +900 s and +1200 s");
+  assert.equal(b.replacementOpenEnded, false);
+  assert.equal(evaluateGate(a, { coverage: { promptOriginRows: 6, events: 6 }, partial: false }).checks.find((c) => c.id === "no-unbounded-replacement-effects").ok, true);
+  const own = await analyze(mkReplacement({ ownCancel: true }));
+  const bo = own.rows.find((r) => r.sessionOrd === 1 && r.outcome === "cancelled");
+  assert.equal(bo.replacementFirings, 0, "the job's own cancellation had already been made by the turn before it");
+});
+
+test("a replacement schedule with no recorded price cannot be charged: the ledger fails closed", async () => {
+  const x = mkReplacement();
+  x.events = x.events.filter((e) => e.sourceRef !== "7e7e00010");
+  x.events.forEach((e, i) => (e.n = i + 1));
+  const a = await analyze(x);
+  const b = a.rows.find((r) => r.sessionOrd === 1 && r.outcome === "cancelled");
+  assert.equal(b.replacementUnpriced, true);
+  const g = evaluateGate(a, { coverage: { promptOriginRows: 6, events: 6 }, partial: false });
+  assert.equal(g.checks.find((c) => c.id === "no-unpriced-admission").ok, false);
+});
