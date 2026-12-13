@@ -635,3 +635,12 @@ test("#2 a normal input is untouched by the compaction (the lines are the full o
   assert.match(out, /E2 · 1 hour ago · this stretch · after it: 1 · new since the owner last saw a summary · “Billing export” ended: done, in the project: yes — Its changes are in the project\.\n/);
   assert.doesNotMatch(out, /not listed/);
 });
+
+test("#1 a summary written by the previous writer (version 3: it carried the old 'keep the wording' rules and, on this branch's first draft, earlier prose) is not shown and is rewritten at once, whatever its age", async () => {
+  const f = fixture({ doc: { version: 2, projects: { eth: entryOf({ writtenAt: NOW0 - 2 * MIN, fingerprint: "x", writerVersion: 3 }) } }, activity: { eth: { events: [], stamps: [] } } });
+  assert.equal(await f.api.view("eth"), null, "not shown: its text may state something the project has outlived");
+  await f.api.check();
+  assert.equal(f.calls.length, 1, "rewritten inside the 15-minute throttle");
+  assert.equal(f.doc.projects.eth.writerVersion, WRITER_VERSION);
+  assert.equal(WRITER_VERSION > 3, true);
+});
