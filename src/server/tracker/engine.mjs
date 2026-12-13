@@ -29,6 +29,8 @@ const STALLED_RETRY_MS = 30_000;
  * launched again, up to this many times, each after the delay at its index, so a wall that stays up for hours isn't hammered. Then the user is told.
  */
 export const RETRY_DELAYS_MS = Object.freeze([15 * 60_000, 45 * 60_000, 120 * 60_000]);
+/** A task whose record is gone (pruned) and that ended failed within this long of starting can have done nothing: its end is judged retryable from the events alone. */
+export const QUICK_DEATH_MS = 2 * 60_000;
 /** The ends that mean "nothing was done": the task never began, or was cut off. */
 const RETRYABLE_END_REASONS = Object.freeze(["stalled", "time-limit", "never-started"]);
 /**
@@ -1086,12 +1088,18 @@ export function createTrackerEngine({
         if (!d || d.state !== "ended" || d.job_id !== row.job_id || !i || i.held || isClosed(i) || !open) return; // moved on while the store was read
         const actor = { kind: "system", id: "dispatcher" };
         event(i.id, "end-checked", actor, { dispatchId: d.id, jobId: d.job_id });
-        if (job?.status !== "failed" || !isInfrastructureEnd(job)) return;
+        // the task's record may be gone (they are kept a week): then the events say how long it lived, and one that died within moments did nothing
+        const quick = !job && (() => {
+          const at = (kind) => get("SELECT MAX(at) AS at FROM item_event WHERE item_id=? AND kind=? AND json_extract(data,'$.jobId')=?", d.item_id, kind, row.job_id)?.at;
+          const started = at("work-started"), endedAt = at("work-ended");
+          return started != null && endedAt != null && endedAt - started <= QUICK_DEATH_MS;
+        })();
+        if (!quick && (job?.status !== "failed" || !isInfrastructureEnd(job))) return;
         const tries = Number(d.relaunched) || 0;
         if (tries < RETRY_DELAYS_MS.length) {
           run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, now() + RETRY_DELAYS_MS[tries], mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
           event(i.id, "work-retried", actor, { label: lab.name, round: d.round, retry: tries + 1, in: RETRY_DELAYS_MS[tries], jobId: row.job_id });
-        } else holdRetriesUsed(i, lab, d, tries, job, actor, null);
+        } else holdRetriesUsed(i, lab, d, tries, job ?? {}, actor, null);
       });
     }
   }

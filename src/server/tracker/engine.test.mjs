@@ -633,6 +633,29 @@ test("an earlier silent death (row ended failed, label open, nothing running) is
   assert.match(w.engine.item(other).held.text, /stopped 4 times.*usage limit/);
 });
 
+test("an earlier silent death whose task record is gone: retried when it died within two minutes of starting, left alone when it lived longer", async (t) => {
+  const { w, id } = await itemBuilding(t, { jobById: async () => null });
+  const h = w.store.trackerHandle();
+  const spec = w.launches[0];
+  const died = (spec_, afterMs) => {
+    h.run("UPDATE dispatch SET state='ended' WHERE job_id=?", spec_.ids.jobId);
+    h.run("UPDATE item_event SET at=? WHERE item_id=? AND kind='work-started' AND json_extract(data,'$.jobId')=?", w.now, spec_.itemId, spec_.ids.jobId);
+    h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", spec_.itemId, "work-ended", "{}", JSON.stringify({ jobId: spec_.ids.jobId, status: "failed" }), w.now + afterMs);
+  };
+  died(spec, 5_000);
+  await w.engine.tick();
+  assert.deepEqual([w.engine.dispatchRows(id)[0].state, w.engine.dispatchRows(id)[0].relaunched], ["waiting", 1]);
+  const other = await idOf(w, "Long one");
+  await w.engine.label(you, { item: other, add: ["L1"], note: "n" });
+  w.now += 15 * MIN;
+  await w.engine.dispatchDue();
+  const spec2 = w.launches.find((l) => l.itemId === other);
+  died(spec2, 10 * MIN);
+  await w.engine.tick();
+  assert.equal(w.engine.dispatchRows(other)[0].state, "ended", "it lived long enough to have done work: not guessed at");
+  assert.equal(w.engine.item(other).held, null);
+});
+
 test("a task that has waited more than 2 hours to start is said to Manta once per 12 hours, with why; the item is never held and still starts when admitted", async (t) => {
   const { w, id } = await itemBuilding(t);
   // (itemBuilding launched it; start over with a launch the budget refuses)
