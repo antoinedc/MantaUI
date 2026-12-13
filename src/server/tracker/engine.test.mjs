@@ -682,6 +682,43 @@ test("the Fleet read carries the oldest refused wait of a project (since, why); 
   assert.deepEqual(w.engine.fleetView().projects[P].work.oldestWait, { since, kind: "budget" }, "the longest-refused one speaks for the project");
 });
 
+test("the oldest label launches first, whatever each row's own due time is", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Older item");
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  // the older row's task is cut off: its retry is due in 15 minutes, later than the newer row's own time below
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "failed", endReason: "stalled" }));
+  w.now += 5 * MIN;
+  const b = await idOf(w, "Newer item");
+  await w.engine.label(you, { item: b, add: ["L2"], note: "n" });
+  w.now += 15 * MIN;
+  await w.engine.dispatchDue();
+  assert.deepEqual(w.launches.slice(1).map((l) => l.itemId), [a, b], "the older item's retry went before the newer item");
+});
+
+test("when a task ends, a launch refused for want of a slot is tried at once, not after its back-off; one refused for another reason keeps its back-off", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Runs");
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue(); // launches[0] is running
+  const slots = await idOf(w, "Wants a slot");
+  const budget = await idOf(w, "Wants budget");
+  w.launchResult = (spec) => (spec.itemId === slots ? { ok: false, code: "CAPACITY", error: "limit" } : { ok: false, code: "BUDGET", error: "wait" });
+  await w.engine.label(you, { item: slots, add: ["L1"], note: "n" });
+  await w.engine.label(you, { item: budget, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  for (let n = 0; n < 4; n += 1) { w.now += 11 * MIN; await w.engine.dispatchDue(); } // the back-off has grown to its longest
+  assert.ok(w.engine.dispatchRows(slots)[0].next_at > w.now, "backed off");
+  w.launchResult = () => ({ ok: true });
+  await w.engine.jobEnded(endJob(w, w.launches[0])); // the running task ends
+  assert.equal(w.engine.dispatchRows(slots)[0].next_at, w.now, "due now");
+  assert.ok(w.engine.dispatchRows(budget)[0].next_at > w.now, "the budget's back-off is left alone");
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.dispatchRows(slots)[0].state, "launched");
+  assert.equal(w.engine.dispatchRows(budget)[0].state, "waiting");
+});
+
 test("a task waiting because every slot is busy, or for another reason, says so", async (t) => {
   const w = world(t);
   const a = await idOf(w, "Slots item");

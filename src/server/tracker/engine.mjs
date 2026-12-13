@@ -868,7 +868,8 @@ export function createTrackerEngine({
     AND NOT (l.one_at_a_time=1 AND EXISTS (SELECT 1 FROM dispatch d2 JOIN label l2 ON l2.id=d2.label_id WHERE d2.item_id=d.item_id AND d2.id<>d.id AND d2.state IN ('claimed','launched') AND l2.one_at_a_time=1))`;
   const FROM_ROWS = "FROM dispatch d JOIN item i ON i.id=d.item_id JOIN label l ON l.id=d.label_id";
   function launchable(limit = 20, { onlyDue = true } = {}) {
-    return all(`SELECT d.* ${FROM_ROWS} WHERE ${ELIGIBLE} ORDER BY d.next_at, d.rowid LIMIT ?`, onlyDue ? 1 : 0, now(), now(), limit);
+    // the oldest label first (a retry or a refused row keeps its place), then the earliest due
+    return all(`SELECT d.* ${FROM_ROWS} LEFT JOIN item_label il ON il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round WHERE ${ELIGIBLE} ORDER BY COALESCE(il.added_at, d.next_at), d.next_at, d.rowid LIMIT ?`, onlyDue ? 1 : 0, now(), now(), limit);
   }
   /**
    * Claims one waiting row: the authoritative decision, made in the transaction that marks it claimed, from the facts as they are NOW (a
@@ -1170,6 +1171,8 @@ export function createTrackerEngine({
         // A round still open here is settled by the flow above, which enrolls the item only when it ends with no label (see `label`, a late close)
         markNoNextStep(i.id, lab);
       }
+      // a task's end frees a slot: a launch that was refused for want of one is tried now, not when its back-off (up to 10 minutes) runs out
+      run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at>? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now(), now(), WAIT_KINDS.SLOTS);
       return { handled: true };
     });
     if (settle) await settleEnded(settle.dispatchId, { job, cause: settle.cause });
