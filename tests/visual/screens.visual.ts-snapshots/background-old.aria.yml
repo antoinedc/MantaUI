@@ -1,0 +1,55 @@
+- complementary:
+  - heading "Workspace" [level=2]
+  - button "Hide sidebar"
+  - button "Search sessions"
+  - tree "Sessions":
+    - button "Open Routines": Routines 1 3
+    - button "New workspace Ctrl+N"
+    - treeitem "envie Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Envie Pin" [selected]:
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "ronda Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "ronda Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+  - button "Settings…"
+- main:
+  - text: envie / Envie feat/orders-csv-export
+  - button "Show file explorer"
+  - button "Show artifacts"
+  - button "Session actions"
+  - text: let's brainstorm how Envie could price the premium plan
+  - button "More for this message"
+  - text: "/Three options: flat per restaurant, per menu, or a booking commission\\. The flat plan is simplest to explain\\. Ruminated for \\d+[hmsp]+ Pricing the premium plan Talking it through with you · nothing running submit 2\\.4 to the App Store and check on the review every \\d+ minutes/"
+  - button "More for this message"
+  - text: /Submitted\. I'll check on the review every \d+ minutes and tell you when something changes\. Pondered for \d+[hmsp]+ App Store release for 2\.4 In progress Started from Scheduled check-in Check on the App Store review for Envie 2\.4 \(build \d+\)\. Look at the status in App Store Connect; if it changed since the last check, tell me what it is now and what it means for the release\. If it is still in review, say nothing new — one line is enough\. If it was rejected, quote Apple's reason word for word and draft the reply to the reviewer\./
+  - button "More for this message"
+  - text: "/Still waiting for review — nothing has changed\\. Deliberated for \\d+[hmsp]+ Webhook from App Store Connect: build 2\\.4 \\(\\d+\\) changed state from WAITING_FOR_REVIEW to IN_REVIEW\\./"
+  - button "More for this message"
+  - text: /Apple has started the review of 2\.4 \(\d+\)\. I'll keep watching\. Cogitated for \d+[hmsp]+ also tell me the moment it's approved/
+  - button "More for this message"
+  - text: /Will do — an approval will reach you here as soon as it lands\. Reflected for \d+[hmsp]+ Check on the App Store review for Envie 2\.4 \(build \d+\)\. Look at the status in App Store Connect; if it changed since the last check, tell me what it is now and what it means for the release\. If it is still in review, say nothing new — one line is enough\. If it was rejected, quote Apple's reason word for word and draft the reply to the reviewer\./
+  - button "More for this message"
+  - text: /The review is still in progress\. Cogitated for \d+[hmsp]+/
+  - toolbar "Topics by status":
+    - button "1 in progress"
+    - button "1 open"
+  - status
+  - textbox "Reply, or describe the next task…"
+  - button "Opus 4.7"
+  - button "High"
+  - button "Fast mode" [disabled]
+  - button "Attach files"
+  - button "schedules"
+  - button "secrets"
+  - button "webhooks"
+  - button "Permissions on — click to bypass"
+  - 'button "Handoff: suggest"'
+- complementary "Artifacts"

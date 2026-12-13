@@ -1418,15 +1418,25 @@ describe("FleetPage", () => {
   describe("failed background deliveries that reach no chat", () => {
     it("shows them in the Background disclosure above the tasks, grouped by project, and says nothing on a box without the channel", async () => {
       const failed = { id: "rc_o1", at: NOW - 20 * MIN, origin: "webhook", topicId: null, project: "mantaui", messageId: null, state: "failed", reason: "target-gone", leaderId: null };
-      await open({}, { backgroundList: () => Promise.resolve({ ok: true, items: [failed], next: null, failed: 1 }), backgroundDetail: () => Promise.resolve({ ok: true, text: "build 2.4 rejected" }) });
+      const tasks = read(tasksData({ projects: [{ slug: "mantaui", name: "MantaUI" }] as never }), { reload });
+      await open({ tasks }, { backgroundList: () => Promise.resolve({ ok: true, items: [failed], next: null, failed: 1 }), backgroundDetail: () => Promise.resolve({ ok: true, text: "build 2.4 rejected" }) });
       const box = q('[data-testid="fleet-background"]')!;
       expect(box).toBeTruthy();
+      await click(box.querySelector("summary"));
+      expect(box.querySelector('[data-testid="background-history"] > div > p')!.textContent).toBe("MantaUI"); // the project's name, not its id
       expect(box.textContent).toContain("Webhook · Not delivered · the chat is gone");
       expect(box.querySelector('[data-testid="background-failed-count"]')!.textContent).toBe("· 1 not delivered");
       expect(api.calls.backgroundList[0]).toEqual([{ sessionId: null }]);
       // above the page's own content
-      expect(box.compareDocumentPosition(q('[data-testid="fleet-group"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(q('[data-testid="fleet-column"]')!.firstElementChild).toBe(box);
       h!.unmount();
+      resetBackgroundStore();
+      // a box that sends no project list: the names its task rows carry
+      await open({ tasks: read(tasksData({ running: [task({ projectName: "MantaUI" })], ended: [] }), { reload }) }, { backgroundList: () => Promise.resolve({ ok: true, items: [failed], next: null, failed: 1 }) });
+      await click(q('[data-testid="fleet-background"] summary'));
+      expect(q('[data-testid="background-history"] > div > p')!.textContent).toBe("MantaUI");
+      h!.unmount();
+      resetBackgroundStore();
       await open({});
       expect(q('[data-testid="fleet-background"]')).toBeNull();
     });

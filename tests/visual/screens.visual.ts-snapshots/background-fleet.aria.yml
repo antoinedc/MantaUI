@@ -1,0 +1,81 @@
+- heading "Fleet" [level=1]
+- group "Group by":
+  - button "Projects" [pressed]
+  - button "Agents"
+- text: 3 in progress · 1 paused
+- region "Background activity":
+  - group:
+    - text: Background Webhook · Not delivered · the chat is gone
+    - time: /today \d+:\d+/
+    - text: · 3 not delivered
+    - region "Background history":
+      - paragraph: ronda-1b2c3d4e5f
+      - list:
+        - listitem:
+          - group:
+            - text: Webhook · Not delivered · the chat is gone
+            - time: /today \d+:\d+/
+        - listitem:
+          - group:
+            - text: Scheduled check · Not delivered · the chat is gone
+            - time: /today \d+:\d+/
+      - paragraph: manta-0a1b2c3d4e
+      - list:
+        - listitem:
+          - group:
+            - text: Message from another chat · Not delivered · the chat is gone
+            - time: /yesterday \d+:\d+/
+- button "2 decisions are waiting for you Approve the change to Pricing CTA Copy, and 1 other Review →"
+- region "Manta":
+  - heading "Manta" [level=2]
+  - text: 2 in progress
+  - list:
+    - listitem:
+      - 'button "Details: Let Manta hand work to agents more than once per request"'
+      - paragraph: Removing the one-handoff cap and running the delegate tests
+      - text: Dev In progress
+      - 'button "Open session: Let Manta hand work to agents more than once per request"'
+    - listitem:
+      - 'button "Details: Pricing + vs-* audit"'
+      - paragraph: Comparing the vs-* pages with the pricing page
+      - text: SEO In progress
+      - 'button "Open session: Pricing + vs-* audit"'
+- region "Tenanture":
+  - heading "Tenanture" [level=2]
+  - text: 1 in progress
+  - list:
+    - listitem:
+      - 'button "Details: Lead research"'
+      - paragraph: Reading the last ten replies from property managers
+      - text: Sales In progress
+      - 'button "Open session: Lead research"'
+- region "Capo":
+  - heading "Capo" [level=2]
+  - text: 1 paused
+  - list:
+    - listitem:
+      - 'button "Details: Add speaker names to transcript exports"'
+      - text: /Dev Paused by you \d+[hmsp]+ ago/
+      - 'button "Resume: Add speaker names to transcript exports"'
+      - 'button "Open session: Add speaker names to transcript exports"'
+- region "Ended today":
+  - heading "Ended today" [level=2]
+  - text: 4 tasks
+  - list:
+    - listitem:
+      - 'button "Details: Give skill trials more disk space"'
+      - text: /Its changes are in the project\. Dev · Manta · [\d,.]+[bkmBKM]+ ago Ended/
+      - 'button "Open session: Give skill trials more disk space"'
+    - listitem:
+      - 'button "Details: Write the release notes for the next update"'
+      - text: /It ran out of time\. Dev · Manta · \d+[hmsp]+ ago Didn’t finish/
+      - 'button "Open session: Write the release notes for the next update"'
+    - listitem:
+      - 'button "Details: Refresh the notes on supervising several agents"'
+      - text: /It was cut off when the box restarted\. Architect · Manta · \d+[hmsp]+ ago Interrupted/
+      - 'button "Open session: Refresh the notes on supervising several agents"'
+    - listitem:
+      - 'button "Details: Review the pricing page wording"'
+      - text: /You stopped it\. What it had done so far is kept\. Design · Manta · \d+[hmsp]+ ago Stopped by you/
+      - 'button "Open session: Review the pricing page wording"'
+- status
