@@ -14,6 +14,8 @@
 // Both helpers are pure (no Electron import) so they can be unit-tested in
 // isolation.
 
+import { externalUrlOrNull, openableUrlOrNull } from "../shared/externalUrl.mjs";
+
 /**
  * Whether a `will-navigate` target is the app's own URL and may be allowed.
  *
@@ -39,22 +41,22 @@ export function shouldAllowNavigation(currentUrl: string, targetUrl: string): bo
   return target.href === current.href;
 }
 
+// The parsed http/https policy lives in src/shared so the renderer applies the
+// very same one (terminal links); re-exported here for the main-process callers.
+export { externalUrlOrNull };
+
 /**
- * Returns the parsed URL when `raw` is an http: or https: URL, else null.
- *
- * `shell.openExternal` hands an arbitrary string to the operating system, so
- * it must only ever receive user-meaningful web URLs. A file:, smb:,
- * javascript:, registered-custom-scheme URL, or an unparseable string must be
- * dropped (return null), never launched.
+ * The desktop `openExternal` IPC handler. The renderer is not trusted to have
+ * validated what it sends, so the address is checked here, with the same parsed
+ * policy as the window-open handler, before the OS is asked to open anything.
+ * A refused address REJECTS (the caller sees why) rather than resolving as if it
+ * had opened.
  */
-export function externalUrlOrNull(raw: string): URL | null {
-  if (typeof raw !== "string") return null;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  return url;
+export async function openExternalChecked(
+  raw: string,
+  open: (href: string) => Promise<void>,
+): Promise<void> {
+  const url = openableUrlOrNull(raw);
+  if (!url) throw new Error("Refused to open an address that is not a valid http(s) or mailto link");
+  await open(url.href);
 }

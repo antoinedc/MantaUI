@@ -1,6 +1,42 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi } from "vitest";
-import { handleOsc52 } from "./Terminal";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { act } from "react";
+
+// xterm needs a real layout engine; the component test below only cares about
+// the options the Terminal constructor receives, so every xterm module is a
+// recording stub.
+const xterm = vi.hoisted(() => ({ options: [] as Array<Record<string, unknown>> }));
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    cols = 80;
+    rows = 24;
+    parser = { registerOscHandler: () => ({ dispose() {} }) };
+    unicode = { activeVersion: "" };
+    buffer = { active: { getLine: () => undefined } };
+    constructor(opts: Record<string, unknown>) {
+      xterm.options.push(opts);
+    }
+    loadAddon() {}
+    registerLinkProvider() {}
+    open() {}
+    onData() {
+      return { dispose() {} };
+    }
+    attachCustomKeyEventHandler() {}
+    focus() {}
+    dispose() {}
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
+vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
+
+import { handleOsc52, openTerminalHyperlink, Terminal } from "./Terminal";
+import { mount, type Harness } from "./testHarness";
+import { useStore } from "./store";
+import { httpApi } from "./api/httpApi";
 
 // Encode text to base64 for OSC 52. `atob` (used by handleOsc52) decodes
 // base64 to a Latin-1 string where each character is a byte, so we need to
@@ -71,5 +107,187 @@ describe("handleOsc52", () => {
     const result = handleOsc52(`c;${b64(text)}`, write);
     expect(result).toBe(true);
     expect(write).toHaveBeenCalledWith(text);
+  });
+});
+
+describe("openTerminalHyperlink", () => {
+  it("opens an https OSC 8 link through the given opener", () => {
+    const open = vi.fn(async (_url: string) => {});
+    const report = vi.fn();
+    expect(openTerminalHyperlink("https://claude.ai/oauth/authorize?z-abc123", open, report)).toBe(true);
+    expect(open).toHaveBeenCalledWith("https://claude.ai/oauth/authorize?z-abc123");
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("keeps a long signed authorization query intact", () => {
+    const open = vi.fn(async (_url: string) => {});
+    const state = "s".repeat(1500);
+    const uri =
+      "https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e" +
+      `&response_type=code&redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key+user%3Aprofile&code_challenge=abc-_123&code_challenge_method=S256&state=${state}`;
+    expect(openTerminalHyperlink(uri, open, vi.fn())).toBe(true);
+    expect(open).toHaveBeenCalledWith(uri);
+  });
+
+  it("opens a plain http link", () => {
+    const open = vi.fn(async (_url: string) => {});
+    expect(openTerminalHyperlink("http://example.org/docs", open, vi.fn())).toBe(true);
+    expect(open).toHaveBeenCalledWith("http://example.org/docs");
+  });
+
+  it("refuses non-http schemes and addresses that do not parse, and says so", () => {
+    for (const uri of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "smb://host/share",
+      "mailto:a@b.co",
+      "",
+      "https://", // right prefix, not an address
+      "https:// spaced",
+      "not a url",
+    ]) {
+      const open = vi.fn(async (_url: string) => {});
+      const report = vi.fn();
+      expect(openTerminalHyperlink(uri, open, report)).toBe(false);
+      expect(open).not.toHaveBeenCalled();
+      expect(report).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("reports an opener failure instead of swallowing it", async () => {
+    const open = vi.fn(() => Promise.reject(new Error("no browser")));
+    const report = vi.fn();
+    expect(openTerminalHyperlink("https://example.com", open, report)).toBe(true);
+    await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+    expect(report.mock.calls[0][0]).toMatch(/couldn.t open/i);
+    expect(report.mock.calls[0][0]).not.toContain("no browser");
+  });
+});
+
+// Shared setup for the mounted-Terminal suites below.
+function installTerminalApi(api: Record<string, unknown>) {
+  xterm.options.length = 0;
+  useStore.setState({ appToasts: [] } as never);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  (window as unknown as { api: unknown }).api = {
+    ...api,
+    ptySpawn: () => new Promise(() => {}),
+    onPtyEvent: () => () => {},
+    ptyWrite: () => {},
+    ptyResize: () => {},
+  };
+}
+function removeTerminalApi(h: Harness | null) {
+  h?.unmount();
+  delete (window as unknown as { api?: unknown }).api;
+  vi.unstubAllGlobals();
+}
+
+// The helper alone proves nothing about the fix: the bug was xterm's default
+// OSC 8 handler, so what must be pinned is that the Terminal constructor is
+// given a linkHandler that routes to window.api.openExternal.
+describe("Terminal OSC 8 link handler registration", () => {
+  let h: Harness | null = null;
+  const openExternal = vi.fn(async (_url: string) => {});
+
+  beforeEach(() => {
+    openExternal.mockClear();
+    installTerminalApi({ openExternal });
+  });
+  afterEach(() => {
+    removeTerminalApi(h);
+    h = null;
+  });
+
+  function linkHandler() {
+    h = mount(<Terminal sessionKey="s1" cwd="~" active={false} />);
+    const opts = xterm.options[0];
+    expect(opts, "Terminal never constructed an xterm instance").toBeDefined();
+    return opts.linkHandler as
+      | { activate: (event: MouseEvent, uri: string) => void }
+      | undefined;
+  }
+
+  it("gives xterm a linkHandler, so its default window.open() popup is not used", () => {
+    expect(linkHandler()).toBeDefined();
+  });
+
+  it("opens an OSC 8 sign-in link through window.api.openExternal when clicked", () => {
+    const uri = "https://claude.ai/oauth/authorize?code=true&state=z-abc123";
+    const handler = linkHandler()!;
+    act(() => handler.activate(new MouseEvent("click"), uri));
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(uri);
+  });
+
+  it("refuses an invalid address from the terminal and tells the user", () => {
+    const handler = linkHandler()!;
+    act(() => handler.activate(new MouseEvent("click"), "https://"));
+    expect(openExternal).not.toHaveBeenCalled();
+    const toasts = (useStore.getState() as unknown as { appToasts: Array<{ tone: string }> }).appToasts;
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].tone).toBe("error");
+  });
+});
+
+// The real path on a paired desktop: window.api is the HTTP adapter and the
+// Electron preload is present. A test that injects a rejecting `openExternal`
+// ABOVE the adapter proves nothing: the adapter used to swallow a preload
+// rejection, retry through window.open (denied by the main process) and
+// resolve, so the error toast never fired.
+describe("Terminal OSC 8 link handler, paired desktop (real HTTP adapter + preload)", () => {
+  let h: Harness | null = null;
+  const uri = "https://claude.ai/oauth/authorize?code=true&state=z-secret-abc123";
+  const preloadOpen = vi.fn<(url: string) => Promise<void>>(async () => {
+    throw new Error(`Error invoking remote method 'openExternal': Failed to open ${uri}`);
+  });
+  const popup = vi.fn();
+
+  beforeEach(() => {
+    preloadOpen.mockClear();
+    popup.mockClear();
+    installTerminalApi({ ...httpApi });
+    vi.stubGlobal("open", popup);
+    (window as unknown as { __mantaPreload: unknown }).__mantaPreload = { openExternal: preloadOpen };
+  });
+  afterEach(() => {
+    removeTerminalApi(h);
+    h = null;
+    delete (window as unknown as { __mantaPreload?: unknown }).__mantaPreload;
+  });
+
+  async function clickLink() {
+    h = mount(<Terminal sessionKey="s1" cwd="~" active={false} />);
+    const handler = xterm.options[0].linkHandler as { activate: (e: MouseEvent, uri: string) => void };
+    act(() => handler.activate(new MouseEvent("click"), uri));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+
+  it("a failing desktop open: one attempt, no popup retry, one error toast that does not show the sign-in link", async () => {
+    await clickLink();
+    expect(preloadOpen).toHaveBeenCalledExactlyOnceWith(uri);
+    expect(popup).not.toHaveBeenCalled();
+    const toasts = (useStore.getState() as unknown as { appToasts: Array<{ tone: string; message: string }> }).appToasts;
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].tone).toBe("error");
+    expect(toasts[0].message).toMatch(/couldn.t open/i);
+    expect(toasts[0].message).not.toContain("claude.ai");
+    expect(toasts[0].message).not.toContain("z-secret");
+  });
+
+  it("a working desktop open: one attempt through the preload, no popup, no toast", async () => {
+    preloadOpen.mockImplementationOnce(async () => {});
+    await clickLink();
+    expect(preloadOpen).toHaveBeenCalledExactlyOnceWith(uri);
+    expect(popup).not.toHaveBeenCalled();
+    expect((useStore.getState() as unknown as { appToasts: unknown[] }).appToasts).toHaveLength(0);
+  });
+
+  it("web/mobile (no preload): falls back to window.open", async () => {
+    delete (window as unknown as { __mantaPreload?: unknown }).__mantaPreload;
+    await clickLink();
+    expect(popup).toHaveBeenCalledExactlyOnceWith(uri, "_blank", "noreferrer");
+    expect(preloadOpen).not.toHaveBeenCalled();
   });
 });
