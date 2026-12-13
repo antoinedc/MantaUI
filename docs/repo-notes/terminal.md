@@ -58,6 +58,9 @@ Backup at `~/.tmux.conf.pre-MantaUI` on the remote if it was ever modified.
   handler calls `window.open()` with no URL, which the Electron main process denies, so a click (Claude's
   sign-in link) did nothing. The handler parses the address with the shared http/https policy
   (`src/shared/externalUrl.mjs`, also behind `windowSecurity.ts` and the `openExternal` IPC handler,
-  `openExternalChecked`) and opens it through `window.api.openExternal`; a refused address or a failed open
-  shows an error toast. `WebLinksAddon` (plain URLs) is separate and unchanged. `Terminal.test.tsx` mounts the
-  component with xterm stubbed and fails if the `linkHandler` registration is removed.
+  `openExternalChecked`) and opens it through the Electron preload's `openExternal` directly when present (the HTTP adapter's
+  `window.api.openExternal` swallows a preload rejection and retries via `window.open`, so the error
+  would never surface), else `window.api.openExternal` (web/mobile); a refused address or a failed open
+  shows a fixed-text error toast (never the address: a sign-in link carries a one-time state). `WebLinksAddon` (plain URLs) is separate and unchanged. `Terminal.test.tsx` mounts the
+  component with xterm stubbed (also with the real HTTP adapter and a rejecting preload) and fails if the
+  `linkHandler` registration or the direct preload call is removed.

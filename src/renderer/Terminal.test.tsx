@@ -36,6 +36,7 @@ vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
 import { handleOsc52, openTerminalHyperlink, Terminal } from "./Terminal";
 import { mount, type Harness } from "./testHarness";
 import { useStore } from "./store";
+import { httpApi } from "./api/httpApi";
 
 // Encode text to base64 for OSC 52. `atob` (used by handleOsc52) decodes
 // base64 to a Latin-1 string where each character is a byte, so we need to
@@ -158,7 +159,8 @@ describe("openTerminalHyperlink", () => {
     const report = vi.fn();
     expect(openTerminalHyperlink("https://example.com", open, report)).toBe(true);
     await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
-    expect(report.mock.calls[0][0]).toContain("no browser");
+    expect(report.mock.calls[0][0]).toMatch(/couldn.t open/i);
+    expect(report.mock.calls[0][0]).not.toContain("no browser");
   });
 });
 
@@ -216,5 +218,85 @@ describe("Terminal OSC 8 link handler registration", () => {
     const toasts = (useStore.getState() as unknown as { appToasts: Array<{ tone: string }> }).appToasts;
     expect(toasts).toHaveLength(1);
     expect(toasts[0].tone).toBe("error");
+  });
+});
+
+// The real path on a paired desktop: window.api is the HTTP adapter and the
+// Electron preload is present. A test that injects a rejecting `openExternal`
+// ABOVE the adapter proves nothing: the adapter used to swallow a preload
+// rejection, retry through window.open (denied by the main process) and
+// resolve, so the error toast never fired.
+describe("Terminal OSC 8 link handler, paired desktop (real HTTP adapter + preload)", () => {
+  let h: Harness | null = null;
+  const uri = "https://claude.ai/oauth/authorize?code=true&state=z-secret-abc123";
+  const preloadOpen = vi.fn<(url: string) => Promise<void>>(async () => {
+    throw new Error(`Error invoking remote method 'openExternal': Failed to open ${uri}`);
+  });
+  const popup = vi.fn();
+
+  beforeEach(() => {
+    xterm.options.length = 0;
+    preloadOpen.mockClear();
+    popup.mockClear();
+    useStore.setState({ appToasts: [] } as never);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    vi.stubGlobal("open", popup);
+    (window as unknown as { __mantaPreload: unknown }).__mantaPreload = { openExternal: preloadOpen };
+    (window as unknown as { api: unknown }).api = {
+      ...httpApi,
+      ptySpawn: () => new Promise(() => {}),
+      onPtyEvent: () => () => {},
+      ptyWrite: () => {},
+      ptyResize: () => {},
+    };
+  });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+    delete (window as unknown as { api?: unknown }).api;
+    delete (window as unknown as { __mantaPreload?: unknown }).__mantaPreload;
+    vi.unstubAllGlobals();
+  });
+
+  it("a failing desktop open: one attempt, no popup retry, one error toast that does not show the sign-in link", async () => {
+    h = mount(<Terminal sessionKey="s1" cwd="~" active={false} />);
+    const handler = xterm.options[0].linkHandler as { activate: (e: MouseEvent, uri: string) => void };
+    act(() => handler.activate(new MouseEvent("click"), uri));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(preloadOpen).toHaveBeenCalledExactlyOnceWith(uri);
+    expect(popup).not.toHaveBeenCalled();
+    const toasts = (useStore.getState() as unknown as { appToasts: Array<{ tone: string; message: string }> }).appToasts;
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].tone).toBe("error");
+    expect(toasts[0].message).toMatch(/couldn.t open/i);
+    expect(toasts[0].message).not.toContain("claude.ai");
+    expect(toasts[0].message).not.toContain("z-secret");
+  });
+
+  it("a working desktop open: one attempt through the preload, no popup, no toast", async () => {
+    preloadOpen.mockImplementationOnce(async () => {});
+    h = mount(<Terminal sessionKey="s1" cwd="~" active={false} />);
+    const handler = xterm.options[0].linkHandler as { activate: (e: MouseEvent, uri: string) => void };
+    act(() => handler.activate(new MouseEvent("click"), uri));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(preloadOpen).toHaveBeenCalledExactlyOnceWith(uri);
+    expect(popup).not.toHaveBeenCalled();
+    expect((useStore.getState() as unknown as { appToasts: unknown[] }).appToasts).toHaveLength(0);
+  });
+
+  it("web/mobile (no preload): falls back to window.open", async () => {
+    delete (window as unknown as { __mantaPreload?: unknown }).__mantaPreload;
+    h = mount(<Terminal sessionKey="s1" cwd="~" active={false} />);
+    const handler = xterm.options[0].linkHandler as { activate: (e: MouseEvent, uri: string) => void };
+    act(() => handler.activate(new MouseEvent("click"), uri));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(popup).toHaveBeenCalledExactlyOnceWith(uri, "_blank", "noreferrer");
+    expect(preloadOpen).not.toHaveBeenCalled();
   });
 });

@@ -43,6 +43,19 @@ export function handleOsc52(
 }
 
 /**
+ * Where an OSC 8 link goes. On the desktop the Electron preload is called
+ * directly so its rejection (a refused address, no handler) reaches the caller:
+ * `window.api.openExternal` (the HTTP adapter) swallows a preload failure and
+ * retries through `window.open`, which the main process denies, then resolves,
+ * so the error would never show. Web/mobile has no preload: the adapter's
+ * `window.open` is the right opener there.
+ */
+export function openTerminalLinkExternally(url: string): Promise<void> {
+  const preload = getMantaPreload();
+  return preload ? preload.openExternal(url) : window.api.openExternal(url);
+}
+
+/**
  * Open a link the terminal output carries as an OSC 8 hyperlink (`claude auth
  * login` prints its sign-in link that way). Without a handler, xterm's default
  * asks for confirmation and then calls `window.open()` with NO url, which the
@@ -64,9 +77,11 @@ export function openTerminalHyperlink(
     report("Couldn't open this link: it isn't a valid web address.");
     return false;
   }
-  open(url.href).catch((e: unknown) =>
-    report(`Couldn't open the link: ${e instanceof Error ? e.message : String(e)}`),
-  );
+  // The message is fixed text: the failure's own message can carry the address,
+  // and a sign-in link holds a one-time authorization state.
+  open(url.href).catch(() => {
+    report("Couldn't open the link in your browser. Check your default browser, then click the link again.");
+  });
   return true;
 }
 
@@ -156,7 +171,7 @@ export function Terminal({ sessionKey, cwd, active, launcher, tmuxTarget }: Prop
         activate: (_event, uri) => {
           openTerminalHyperlink(
             uri,
-            (url) => window.api.openExternal(url),
+            openTerminalLinkExternally,
             (message) => pushAppToast({ tone: "error", message }),
           );
         },
