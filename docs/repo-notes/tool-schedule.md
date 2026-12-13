@@ -61,6 +61,18 @@ the reusable "MantaUI tools" pattern (for future tools like `ping`) is in
   but jobs **still fire** (server-owned). `window.api.scheduleList`/
   `scheduleDelete` wired across all 6 sites (types, preload, httpApi, main
   handler, rpc dispatch, impls).
+- **A cancelled follow-up never posts afterwards (confirmed cancellations only).** Every read-modify-write of `schedule.json` (create, cancel, the tick's
+  write-back) runs under one `createMutex()` lock, and the tick writes back only ITS changes onto a fresh read (a cancel that landed while it ran used to be
+  overwritten by its older snapshot: the cancelled job came back and kept firing). `deleteJob` remembers the cancelled id (memory only, bounded; marked before
+  the store write, taken back if the write fails). Every firing carries `scheduleId` (the job id). Each place a firing can wait honours it: the tick checks it
+  right before each send; `promptDelivery` (dep `isCancelled`) drops a waiting prompt whose schedule was cancelled, at merge time and right before sending
+  (logged `dropped a waiting prompt … its schedule … was cancelled`); and the handoff admission journal (`handoff/engine.mjs` `dropHeldForSchedule`, wired by
+  `setJobCancelledHook` in `index.mjs`, awaited by `deleteJob`) recalls a firing HELD behind a transition fence — persisted, so a restart cannot bring it back.
+  A waiting prompt that stands for several senders (a repeated firing of one schedule, identical prompts of two schedules) keeps each sender's own identity
+  (`contribs`, `scheduleIds` in the held args): it is delivered once while ANY of them is still scheduled, and dropped only when every one is cancelled; a
+  sender that is not a schedule keeps it alive. NOT recalled: a turn already dispatched to opencode, and a held item the drain has begun posting. Absence from
+  the schedule list proves nothing (a fired one-shot is legitimately gone): only `deleteJob` marks a cancellation. If recalling a held firing fails, `deleteJob`
+  rejects saying so (the cancel itself is stored). Tests: `scheduleCancel.test.mjs`, `scheduleCancelHeld.test.mjs`, `handoff/engine.cancelHeld.test.mjs`, `promptDelivery.test.mjs`.
 - Tests: `src/server/schedule.test.mjs` (cron + tick, 20) and `describeCron` in
   `chatUtils.test.ts` (10). Pure logic only.
 

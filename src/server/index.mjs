@@ -133,7 +133,7 @@ import { createOpencodeService } from "./upgradeV2Service.mjs";
 // outer catch recorded the catch-all `surfaces-unavailable` and the scan never
 // completed — the failure looked like an unavailable config surface rather
 // than a missing import.
-import { startSchedulePoller, createJob, listJobs, deleteJob, loadJobs as loadScheduleJobs } from "./schedule.mjs";
+import { startSchedulePoller, createJob, listJobs, deleteJob, loadJobs as loadScheduleJobs, isJobCancelled, setJobCancelledHook } from "./schedule.mjs";
 import { createKnowledgeEngine } from "./knowledge/engine.mjs";
 import { handleKnowledgeRoute } from "./knowledge/routes.mjs";
 import { createBandOf as createKnowledgeBandOf, createForgeAdapters as createKnowledgeForgeAdapters, createIsUserAuthored as createKnowledgeIsUserAuthored, createIsUserAuthoredRef as createKnowledgeIsUserAuthoredRef, createIsManagedSession as createKnowledgeIsManagedSession, forwardListMessages as forwardKnowledgeListMessages, createKnowledgeRunner, knowledgePaths } from "./knowledge/integration.mjs";
@@ -724,7 +724,11 @@ const promptDelivery = createPromptDelivery({
   sendPrompt: (args) => handoffEngine.admitPrompt(args),
   resolveTarget: (sid) => handoffEngine.resolveAdmissionTarget(sid),
   getSessionStatus: (sid) => oc.getSessionStatus(sid),
+  // A scheduled firing waiting behind a busy turn is dropped when its schedule is cancelled (see schedule.mjs).
+  isCancelled: isJobCancelled,
 });
+// A cancelled schedule also recalls its firing held in the handoff admission journal (durable, survives a restart).
+setJobCancelledHook((scheduleId) => handoffEngine.dropHeldForSchedule(scheduleId));
 // Re-check sessions that have been "busy" and silent for a long time.
 promptDelivery.startStaleSweep();
 
