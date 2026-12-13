@@ -1106,7 +1106,7 @@ export const SCREENS = [
     actions,
     mockup: null,
     viewport,
-    surfacesClosed: topicsSurfaces(name === "focus" ? 5 : 6),
+    surfacesClosed: topicsSurfaces(name === "focus" || name === "narrow" ? 5 : 6),
   })),
   {
     id: "background-fleet",
