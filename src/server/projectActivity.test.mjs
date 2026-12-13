@@ -156,3 +156,42 @@ test("#4 a busy project is capped on its own (the newest events and stamps kept)
   assert.deepEqual(other.events.map((e) => [e.kind, e.messageId]), [["session-started", "q"]]);
   assert.ok(other.stamps.includes(NOW - 10 * DAY), "the quiet project's older events survive");
 });
+
+test("only a prompt recorded with the `user` origin is ever the owner's: an unknown origin, a missing record's `unknown`, a webhook, a peer or a plugin is a time for the rhythm and nothing else", async () => {
+  const { read } = make({
+    rows: [
+      row({ messageID: "mu", origin: "unknown", at: NOW - 5 * MIN, first: true }),
+      row({ messageID: "mw", origin: "webhook", at: NOW - 6 * MIN }),
+      row({ messageID: "mp", origin: "plugin", at: NOW - 7 * MIN }),
+      row({ messageID: "me", origin: "peer", at: NOW - 8 * MIN }),
+    ],
+  });
+  const one = (await read(0))["site-aaaaaaaaaa"];
+  assert.deepEqual(one.events, [], "no owner event from any of them");
+  assert.equal(one.stamps.length, 4, "they still count for the rhythm");
+});
+
+test("every distinct folder is placed on its project once, and all at once — never one await per row, session or run", async () => {
+  let inFlight = 0;
+  let peak = 0;
+  const calls = [];
+  const sessions = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`ses_${i}`, { title: `Chat ${i}`, directory: `/repo/p${i % 3}` }]));
+  const read = createProjectActivity({
+    promptRows: () => ({ rows: Array.from({ length: 6 }, (_, i) => row({ messageID: `m${i}`, sessionID: `ses_${i}`, at: NOW - (i + 1) * MIN, first: true })), stamps: [{ sessionID: "ses_0", at: NOW - 9 * MIN }] }),
+    jobEvents: async () => ({}),
+    routineRuns: async () => [{ id: "r1", name: "Nightly", directory: "/repo/p1", startedAt: NOW - 2 * MIN, endedAt: NOW - MIN, status: "done" }],
+    sessionInfo: (sid) => sessions[sid] ?? null,
+    projectOfDirectory: async (dir) => {
+      calls.push(dir);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight -= 1;
+      return `slug-${dir.slice(-2)}`;
+    },
+  });
+  const out = await read(0);
+  assert.deepEqual([...calls].sort(), ["/repo/p0", "/repo/p1", "/repo/p2"], "one lookup per distinct folder");
+  assert.equal(peak, 3, "all three at once");
+  assert.equal(out["slug-p1"].events.some((e) => e.kind === "routine-run"), true);
+});

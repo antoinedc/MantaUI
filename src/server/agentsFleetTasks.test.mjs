@@ -280,13 +280,14 @@ test("shapeFleetProjects (fix 3): lastEnded says when the task ended on a decisi
 });
 
 // ---- the project timeline's task events (docs/superpowers/specs/2026-11-30-project-summary-relevance.md §5.1) ----
-test("jobEventsOf: each task is a 'started' event and, once over, an 'ended' one — by project, with who asked, only inside the window, only agent tasks", () => {
+test("jobEventsOf: each task is a 'started' event and, once over, an 'ended' one — by project, with who asked (only what the record says), only inside the window, only agent tasks; never a claim that the owner asked", () => {
   const DAY = 24 * HOUR;
   const byProject = { site: { slug: "site-aaaaaaaaaa", name: "Site" }, other: { slug: "other-bbbbbbbbbb", name: "Other" } };
   const jobs = [
     job({ id: "a", title: "Speaker names", status: "done", startedAt: NOW - 3 * HOUR, finishedAt: NOW - HOUR }),
     job({ id: "b", title: "Audio check", status: "running", startedAt: NOW - 10 * MIN, finishedAt: null, requestedBy: "manta" }),
     job({ id: "c", title: "Logging refactor", status: "running", startedAt: NOW - 2 * HOUR, finishedAt: null, requestedBy: "manta", actor: "cto" }),
+    job({ id: "j", title: "Recorded as nobody's", status: "running", startedAt: NOW - 90 * MIN, finishedAt: null, actor: "cto" }),
     job({ id: "d", title: "Refresh", status: "failed", startedAt: NOW - 5 * HOUR, finishedAt: NOW - 4 * HOUR, deliverResult: false, error: "boom with a secret" }),
     job({ id: "e", title: "From chat", status: "done", startedAt: NOW - 6 * HOUR, finishedAt: NOW - 5 * HOUR + 30 * MIN, startedFrom: "agent-chat", parentSessionID: "ses_dev" }),
     job({ id: "f", title: "Way back", status: "done", startedAt: NOW - 20 * DAY, finishedAt: NOW - 20 * DAY + HOUR }),
@@ -295,16 +296,17 @@ test("jobEventsOf: each task is a 'started' event and, once over, an 'ended' one
     job({ id: "i", title: "Nowhere", status: "done", startedAt: NOW - HOUR, finishedAt: NOW - 30 * MIN, parentDirectory: "/not/a/project" }),
   ];
   const projectOf = (j) => (j.parentDirectory === "/repo/other" ? byProject.other : j.parentDirectory === "/repo/site" ? byProject.site : null);
-  const out = jobEventsOf({ rounds: jobs, since: NOW - 14 * DAY, slugOfJob: slugOf, projectOf, actorOf: (j) => j.actor ?? null });
+  const out = jobEventsOf({ rounds: jobs, since: NOW - 14 * DAY, slugOfJob: slugOf, projectOf, });
   const site = out["site-aaaaaaaaaa"];
   const find = (kind, id) => site.find((e) => e.kind === kind && e.jobId === id);
-  assert.deepEqual(find("task-started", "a"), { kind: "task-started", at: NOW - 3 * HOUR, by: "you", title: "Speaker names", agentSlug: "dev", jobId: "a" });
+  assert.deepEqual(find("task-started", "a"), { kind: "task-started", at: NOW - 3 * HOUR, title: "Speaker names", agentSlug: "dev", jobId: "a" }, "no record of who asked: no `by` — never the owner");
   assert.equal(find("task-ended", "a").at, NOW - HOUR);
   assert.equal(find("task-ended", "a").outcome, "done");
   assert.equal(find("task-ended", "a").inProject, "unknown", "git is asked only by the writer's own ended-task read");
   assert.equal(find("task-ended", "b"), undefined, "a running task has not ended");
-  assert.equal(find("task-started", "b").by, "manta-for-you");
-  assert.equal(find("task-started", "c").by, "manta", "Manta's own task (its root has actor cto) is Manta on its own");
+  assert.equal(find("task-started", "b").by, "manta-handoff");
+  assert.equal(find("task-started", "c").by, "manta-handoff", "the retired CTO role (`actor: cto`) is no longer read: only the recorded request counts");
+  assert.equal("by" in find("task-started", "j"), false, "a task whose record says nothing about who asked has no `by`");
   assert.equal(find("task-started", "d").by, "routine");
   assert.equal(find("task-ended", "d").outcome, "didnt-finish");
   assert.equal(find("task-started", "e").by, "agent-chat");

@@ -2,7 +2,7 @@
 // The model, the clock, the store and every read are injected fakes — never a live model.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createProjectSummaries, buildPrompt, fingerprintOf, shouldObserve, BY_WORDS } from "./projectSummaries.mjs";
+import { createProjectSummaries, buildPrompt, fingerprintOf, shouldObserve, BY_WORDS, WRITER_VERSION } from "./projectSummaries.mjs";
 
 const NOW0 = new Date(2026, 10, 30, 12, 0).getTime();
 const MIN = 60_000;
@@ -16,7 +16,11 @@ const row = (over = {}) => ({
 });
 const tasksOf = (running) => ({ asOf: NOW0, running, ended: [], cap: 10, full: false, projects: [{ slug: "eth", name: "Ethernal", summary: null, lastEnded: null, activeWithin7d: true }] });
 const GOOD = () => JSON.stringify({ title: "File browser upgrade is under way", summary: "The file browser is being upgraded.", details: ["The upgrade is the main work.", "Nothing needs a decision.", "Login fixes finished earlier."], phrases: { T1: "Upgrading the file browser" } });
-const entryOf = (over = {}) => ({ title: "Old headline", short: "Old short.", details: ["Old bullet."], writtenAt: NOW0 - DAY, phrases: {}, fingerprint: "x", failedAt: null, failure: null, ...over });
+// `snapshotAt`: the instant the inputs of that version stood at (the pass began a minute before the model answered)
+const entryOf = (over = {}) => {
+  const writtenAt = over.writtenAt ?? NOW0 - DAY;
+  return { title: "Old headline", short: "Old short.", details: ["Old bullet."], writtenAt, snapshotAt: writtenAt - MIN, phrases: {}, fingerprint: "x", writerVersion: WRITER_VERSION, failedAt: null, failure: null, ...over };
+};
 const ev = (over = {}) => ({ kind: "session-started", at: NOW0 - 15 * MIN, by: "you", title: "Pricing page copy", sessionId: "ses_p", messageId: "msg_p", ...over });
 
 function fixture(over = {}) {
@@ -96,17 +100,16 @@ test("AC-2 a message into a session: 'while it was working' when it was running,
   assert.match(lines[2], /you wrote to “Old chat”$/);
 });
 
-test("AC-3 who started each piece of work: you / Manta for you / Manta on its own / an agent's conversation / a routine / a scheduled task — on events and on running rows", async () => {
-  const started = (by, title, i) => ev({ kind: "task-started", at: NOW0 - (i + 1) * 20 * MIN, by, title, agentSlug: "dev", jobId: `jx${i}`, sessionId: undefined, messageId: undefined });
+test("AC-3 who started each piece of work: only what the box recorded — a handoff Manta requested / an agent's conversation / a routine / a scheduled task; a task with no such record says nothing about who asked (never 'you')", async () => {
+  const started = (by, title, i) => ev({ kind: "task-started", at: NOW0 - (i + 1) * 20 * MIN, ...(by ? { by } : {}), title, agentSlug: "dev", jobId: `jx${i}`, sessionId: undefined, messageId: undefined });
   const f = fixture({
-    running: [row({ jobId: "j1", askedBy: { by: "manta", sessionId: "s" } }), row({ key: "j2", jobId: "j2", title: "Second", startedAt: NOW0 - 40 * MIN, askedBy: { by: "you" } }), row({ key: "j3", jobId: "j3", title: "Third", startedAt: NOW0 - 50 * MIN, askedBy: { by: "routine" } })],
+    running: [row({ jobId: "j1", askedBy: { by: "manta", sessionId: "s" } }), row({ key: "j2", jobId: "j2", title: "Second", startedAt: NOW0 - 40 * MIN, askedBy: { by: "you" } }), row({ key: "j3", jobId: "j3", title: "Third", startedAt: NOW0 - 50 * MIN, askedBy: { by: "routine" } }), row({ key: "j4", jobId: "j4", sessionId: "ses_owner", kind: "chat", title: "Chat the owner wrote in", startedAt: NOW0 - 60 * MIN, askedBy: null }), row({ key: "j5", jobId: "j5", sessionId: "ses_other", kind: "chat", title: "Chat nobody typed in", startedAt: NOW0 - 70 * MIN, askedBy: null })],
     activity: {
       eth: {
         events: [
-          started("you", "By you", 0), started("manta-for-you", "By manta for you", 1), started("manta", "By manta alone", 2), started("agent-chat", "By an agent chat", 3), started("routine", "By a routine", 4),
+          started(null, "By nobody recorded", 0), started("manta-handoff", "By a handoff", 1), started("agent-chat", "By an agent chat", 3), started("routine", "By a routine", 4),
           ev({ kind: "scheduled-run", by: "schedule", title: "Capo audio", at: NOW0 - 3 * HOUR, sessionId: undefined, messageId: undefined }),
-          // j2 is a task Manta started on its own: the record knows more than the Fleet row's `askedBy`
-          ev({ kind: "task-started", at: NOW0 - 40 * MIN, by: "manta", title: "Second", agentSlug: "dev", jobId: "j2", sessionId: undefined, messageId: undefined }),
+          ev({ kind: "steer", at: NOW0 - 5 * MIN, by: "you", title: "Chat the owner wrote in", sessionId: "ses_owner", messageId: "msg_o", whileWorking: true }),
         ],
         stamps: [],
       },
@@ -115,30 +118,33 @@ test("AC-3 who started each piece of work: you / Manta for you / Manta on its ow
   await f.api.check();
   const prompt = promptOf(f);
   const line = (t) => timelineLines(prompt).find((l) => l.includes(t));
-  assert.match(line("By you"), /Dev started “By you” \(asked by you\)/);
-  assert.match(line("By manta for you"), /\(asked by Manta, for you\)/);
-  assert.match(line("By manta alone"), /\(asked by Manta on its own\)/);
+  assert.match(line("By nobody recorded"), /Dev started “By nobody recorded”$/, "no record of who asked: nothing is said about it");
+  assert.match(line("By a handoff"), /\(asked by Manta, handing it off from a chat\)/);
   assert.match(line("By an agent chat"), /\(asked by an agent, from its own conversation\)/);
   assert.match(line("By a routine"), /\(asked by a routine\)/);
   assert.match(line("Capo audio"), /a scheduled task ran in the chat “Capo audio”/);
   const running = (t) => prompt.split("\n").find((l) => l.trim().startsWith(t));
-  assert.match(running("T1:"), /started by Manta, for you/, "from the row's askedBy");
-  assert.match(running("T2:"), /started by Manta on its own/, "the task's own record wins");
+  assert.match(running("T1:"), /started by Manta, handing it off from a chat/, "from the row's askedBy");
+  assert.doesNotMatch(running("T2:"), /started by/, "a row the Fleet read calls the owner's by default is NOT claimed as the owner's");
   assert.match(running("T3:"), /started by a routine/);
-  assert.equal(BY_WORDS.manta, "Manta on its own");
+  assert.match(running("T4:"), /started by you/, "a chat the box recorded the owner's own message in");
+  assert.doesNotMatch(running("T5:"), /started by/, "a chat with no recorded owner message");
+  assert.equal(BY_WORDS["manta-handoff"], "Manta, handing it off from a chat");
+  assert.equal(BY_WORDS.manta, undefined, "the retired 'Manta on its own' (a CTO inference) is gone");
 });
 
 test("AC-4 the prompt carries the lead rules and no longer says to keep the previous wording", async () => {
   const f = fixture();
   await f.api.check();
   const p = promptOf(f);
-  assert.doesNotMatch(p, /keep its wording where it is still true|keep the wording of the previous text/i);
-  assert.match(p, /A decision waiting on the owner leads/);
+  assert.doesNotMatch(p, /keep its wording where it is still true|keep the wording of the previous text|keep the seen title/i);
+  assert.match(p, /A decision listed as waiting on the owner leads/);
   assert.match(p, /most recently started or redirected/);
   assert.match(p, /changes direction counts as the owner's new work/);
   assert.match(p, /never leads while newer work exists/);
   assert.match(p, /not by hours alone/);
-  assert.match(p, /last SAW the summary, not since the last automatic rewrite/);
+  assert.match(p, /last SAW a summary/);
+  assert.match(p, /You are given no text of any earlier summary/);
   assert.match(p, /never repeats the title/);
   // the layout: role first, data, then the rules, the output shape and the restated task last
   const iData = p.indexOf("<project-data>");
@@ -217,36 +223,57 @@ test("AC-13 only ages changing (time passing, nothing else) → no call", async 
   assert.equal(f.calls.length, 1);
 });
 
-// ---- US5: what the reader already has ----
-const seenText = (over = {}) => ({ title: "Checkout redesign in review", short: "Checkout is being reviewed.", details: ["Review is open."], writtenAt: NOW0 - 3 * DAY, seenAt: NOW0 - 3 * DAY + 5 * MIN, via: "view", ...over });
+// ---- US5: what the reader already has — metadata only: when they saw a summary and the input snapshot it was written from ----
+const seenMeta = (over = {}) => ({ writtenAt: NOW0 - 3 * DAY, snapshotAt: NOW0 - 3 * DAY - MIN, seenAt: NOW0 - 3 * DAY + 5 * MIN, via: "view", ...over });
 
-test("AC-14 the seen text, when it was seen and written, exactly the events newer than it are tagged, and their ids close the block", async () => {
+test("AC-14 when the owner last saw a summary and exactly the events after that summary's input snapshot are tagged new; their ids are listed; no text of any summary is in the prompt", async () => {
   const f = fixture({
-    doc: { version: 2, seenReportsSince: NOW0 - 9 * DAY, projects: { eth: entryOf({ writtenAt: NOW0 - 20 * MIN, title: "Unseen headline", fingerprint: "other", seen: seenText() }) } },
+    doc: { version: 2, seenReportsSince: NOW0 - 9 * DAY, projects: { eth: entryOf({ writtenAt: NOW0 - 20 * MIN, title: "Unseen headline", short: "Unseen short text.", fingerprint: "other", seen: seenMeta() }) } },
     ended: [{ id: "j0", title: "Checkout redesign", outcome: "done", sentence: "", endedAt: NOW0 - 2 * DAY, inProject: "yes" }],
     activity: { eth: { events: [ev({ at: NOW0 - 20 * MIN, title: "Coupon field" }), ev({ kind: "steer", at: NOW0 - 4 * DAY, title: "Old chat", sessionId: "o", messageId: "mo" })], stamps: [] } },
   });
-  f.now = NOW0;
   await f.api.check();
   const p = promptOf(f);
-  assert.match(p, /The owner last saw this summary 3 days ago \(written 3 days ago\)/);
-  assert.match(p, /Title: Checkout redesign in review/);
+  assert.match(p, /The owner last saw a summary of this project 3 days ago, written from what had happened up to 3 days ago\. You are not given its text\./);
   const lines = timelineLines(p);
   assert.equal(lines.length, 3);
-  assert.match(lines[0], /new since the owner last saw the summary/);
-  assert.match(lines[1], /new since the owner last saw the summary/, "the checkout redesign ended 2 days ago, after the seen text was written");
+  assert.match(lines[0], /new since the owner last saw a summary/);
+  assert.match(lines[1], /new since the owner last saw a summary/, "the checkout redesign ended 2 days ago, after the seen summary's snapshot");
   assert.doesNotMatch(lines[2], /new since/, "older than what the owner saw");
-  assert.match(p, /New since the owner last saw it: E1, E2\./);
-  assert.doesNotMatch(p, /Unseen headline/, "a text written after, never seen, is not the reader's baseline");
+  assert.match(p, /New since then: E1, E2\./);
+  assert.doesNotMatch(p, /Unseen headline|Unseen short text|Old headline|Old short|Old bullet/, "no text of any earlier summary, seen or not");
 });
 
 test("AC-14 nothing new since the owner last saw it", async () => {
   const f = fixture({
-    doc: { version: 2, seenReportsSince: NOW0 - 9 * DAY, projects: { eth: entryOf({ writtenAt: NOW0 - 20 * MIN, fingerprint: "other", seen: seenText({ writtenAt: NOW0 - 20 * MIN, seenAt: NOW0 - 10 * MIN }) }) } },
+    doc: { version: 2, seenReportsSince: NOW0 - 9 * DAY, projects: { eth: entryOf({ writtenAt: NOW0 - 20 * MIN, fingerprint: "other", seen: seenMeta({ writtenAt: NOW0 - 20 * MIN, snapshotAt: NOW0 - 21 * MIN, seenAt: NOW0 - 10 * MIN }) }) } },
     activity: { eth: { events: [ev({ at: NOW0 - 2 * HOUR })], stamps: [] } },
   });
   await f.api.check();
-  assert.match(promptOf(f), /Nothing new since the owner last saw it\./);
+  assert.match(promptOf(f), /Nothing new since then\./);
+});
+
+test("#1 the cutoff is the input snapshot, not the end of the model call: a message sent while the summary was being written is NEW to an owner who saw that summary", async () => {
+  const f = fixture({ activity: { eth: { events: [], stamps: [] } } });
+  // the model takes 3 minutes; the owner writes in a chat 1 minute into it
+  f.answer = () => {
+    f.now += 3 * MIN;
+    return GOOD();
+  };
+  await f.api.check();
+  const e = f.doc.projects.eth;
+  assert.equal(e.snapshotAt, NOW0, "the snapshot is when the pass began");
+  assert.equal(e.writtenAt, NOW0 + 3 * MIN, "…not when the model call ended");
+  await f.api.reportSeen({ seen: [{ slug: "eth", writtenAt: e.writtenAt, via: "view" }] });
+  assert.equal(f.doc.projects.eth.seen.snapshotAt, NOW0, "the seen record carries the snapshot as its cutoff");
+  // next pass: the owner's message of minute 1 (inside the first write's window, after its snapshot)
+  f.answer = undefined;
+  f.activity = { eth: { events: [ev({ at: NOW0 + 1 * MIN, title: "Sent while it was writing" }), ev({ at: NOW0 - 10 * MIN, title: "Before the snapshot", sessionId: "o", messageId: "mo" })], stamps: [] } };
+  f.now += 16 * MIN;
+  await f.api.check();
+  const lines = timelineLines(promptOf(f));
+  assert.match(lines.find((l) => l.includes("Sent while it was writing")), /new since the owner last saw a summary/);
+  assert.doesNotMatch(lines.find((l) => l.includes("Before the snapshot")), /new since/);
 });
 
 test("AC-15 oversized input: the briefing goes first, then the oldest timeline events (never one that is new since the owner last saw it); the scheduled digest is kept whole", async () => {
@@ -256,7 +283,7 @@ test("AC-15 oversized input: the briefing goes first, then the oldest timeline e
     running: Array.from({ length: 4 }, (_, i) => ({ n: i + 1, agent: "Dev", title: `Task ${i} ${"t".repeat(150)}`, line: "l".repeat(160), checklist: [], minutes: 5, branch: null })),
     timeline: Array.from({ length: 25 }, (_, i) => ({ n: i + 1, at: NOW0 - (i + 1) * 30 * MIN, kind: "task-ended", title: `Event ${i + 1} ${"e".repeat(60)}`, outcome: "done", inProject: "yes", sentence: "s".repeat(200), stretch: "this", after: i })),
     rhythm: { activeDays: 3, activeHoursPerDay: 5, stretchStartedAt: NOW0 - 14 * HOUR, previousStretchEndedAt: null },
-    seen: seenText({ details: ["d".repeat(110), "d".repeat(110), "d".repeat(110)] }),
+    seen: seenMeta(),
     seenState: "seen",
     newSince: [1, 2, 3],
     routines: [{ n: 1, name: "Weekly dependency check", cadence: "every Friday at 9:00", nextAt: NOW0 + 3 * HOUR, lastRun: { id: "r", status: "done", title: "Two packages" } }],
@@ -290,17 +317,17 @@ test("AC-17 never seen (reports exist on the box, none for this project): says s
   const p = promptOf(f);
   assert.match(p, /The owner has not seen a summary of this project yet/);
   assert.doesNotMatch(p, /Written but nobody read it|Anchoring text/);
-  assert.ok(timelineLines(p).every((l) => /new since the owner last saw the summary/.test(l)));
+  assert.ok(timelineLines(p).every((l) => /new since the owner last saw a summary/.test(l)));
 });
 
-test("AC-18 a box that never received a report falls back to the previous text, labelled; after the first report, never again — across a restart", async () => {
-  const f = fixture({ doc: { version: 2, projects: { eth: entryOf({ title: "Previous headline", writtenAt: NOW0 - 2 * HOUR, fingerprint: "other" }) } } });
-  f.now = NOW0;
+test("AC-18 a box that never received a report gives no previous text either — it says it is not known what the owner saw and marks nothing new; after the first report a project nobody saw is 'never seen' — across a restart", async () => {
+  const f = fixture({ doc: { version: 2, projects: { eth: entryOf({ title: "Previous headline", writtenAt: NOW0 - 2 * HOUR, fingerprint: "other" }) } }, activity: { eth: { events: [ev()], stamps: [] } } });
   await f.api.check();
-  assert.match(promptOf(f), /Previous text \(written 2 hours ago; not known whether the owner saw it\)/);
-  assert.match(promptOf(f), /Previous headline/);
+  assert.match(promptOf(f), /It is not known whether the owner has seen a summary of this project; no event is marked new\./);
+  assert.doesNotMatch(promptOf(f), /Previous headline|Previous text/);
+  assert.ok(timelineLines(promptOf(f)).every((l) => !/new since/.test(l)));
 
-  // a report arrives for another project's current text: the fallback is off for good
+  // a report arrives for another project's current version: from now on a project nobody saw is "never seen"
   f.doc.projects.eth = entryOf({ title: "Previous headline", writtenAt: NOW0 - 2 * HOUR, fingerprint: "other" });
   f.doc.projects.other = entryOf({ writtenAt: NOW0 - HOUR });
   f.restart();
@@ -316,24 +343,33 @@ test("AC-18 a box that never received a report falls back to the previous text, 
 });
 
 // ---- US6: the box learns when a summary was seen ----
-test("AC-23 a report for the current version, or the one before it, keeps a copy of that text with the box's receipt time; the stored value survives a restart", async () => {
-  const f = fixture({ doc: { version: 2, projects: { eth: entryOf({ title: "Now", short: "Now short.", details: ["n"], writtenAt: NOW0 - 10 * MIN, priorText: { title: "Before", short: "Before short.", details: ["b"], writtenAt: NOW0 - HOUR } }) } } });
+test("AC-23 a report for the current version, or the one before it, records the box's receipt time and that version's input snapshot — no text; the stored value survives a restart", async () => {
+  const f = fixture({ doc: { version: 2, projects: { eth: entryOf({ title: "Now", short: "Now short.", details: ["n"], writtenAt: NOW0 - 10 * MIN, snapshotAt: NOW0 - 11 * MIN, prior: { writtenAt: NOW0 - HOUR, snapshotAt: NOW0 - HOUR - MIN } }) } } });
   let r = await f.api.reportSeen({ seen: [{ slug: "eth", writtenAt: NOW0 - 10 * MIN, via: "view" }] });
   assert.deepEqual(r, { ok: true, recorded: 1, ignored: 0 });
-  assert.deepEqual(f.doc.projects.eth.seen, { title: "Now", short: "Now short.", details: ["n"], writtenAt: NOW0 - 10 * MIN, seenAt: NOW0, via: "view" });
+  assert.deepEqual(f.doc.projects.eth.seen, { writtenAt: NOW0 - 10 * MIN, snapshotAt: NOW0 - 11 * MIN, seenAt: NOW0, via: "view" });
+  assert.doesNotMatch(JSON.stringify(f.doc.projects.eth.seen), /Now short/, "metadata only");
   f.restart();
   assert.equal(f.doc.projects.eth.seen.seenAt, NOW0, "on disk");
 
   // the version BEFORE the current one (a report that arrives just after a rewrite)
-  const g = fixture({ doc: { version: 2, projects: { eth: entryOf({ writtenAt: NOW0 - 10 * MIN, priorText: { title: "Before", short: "Before short.", details: ["b"], writtenAt: NOW0 - HOUR } }) } } });
+  const g = fixture({ doc: { version: 2, projects: { eth: entryOf({ writtenAt: NOW0 - 10 * MIN, prior: { writtenAt: NOW0 - HOUR, snapshotAt: NOW0 - HOUR - 2 * MIN } }) } } });
   r = await g.api.reportSeen({ seen: [{ slug: "eth", writtenAt: NOW0 - HOUR, via: "view" }] });
   assert.equal(r.recorded, 1);
-  assert.equal(g.doc.projects.eth.seen.title, "Before");
-  assert.equal(g.doc.projects.eth.seen.writtenAt, NOW0 - HOUR);
+  assert.deepEqual(g.doc.projects.eth.seen, { writtenAt: NOW0 - HOUR, snapshotAt: NOW0 - HOUR - 2 * MIN, seenAt: NOW0, via: "view" });
 });
 
-test("AC-23 an older or unknown version, an unknown project, a malformed item are ignored and counted; a report older than the stored seen never replaces it; a bad request is an error", async () => {
-  const f = fixture({ doc: { version: 2, projects: { eth: entryOf({ writtenAt: NOW0 - 10 * MIN, seen: seenText({ writtenAt: NOW0 - 10 * MIN, seenAt: NOW0 - 5 * MIN }), priorText: { title: "B", short: "b", details: [], writtenAt: NOW0 - HOUR } }), other: entryOf({ writtenAt: NOW0 - 10 * MIN }) } } });
+test("AC-23 an older or unknown version, a version the page does not show (an older writer's), an unknown project, a malformed item are ignored and counted; a report older than the stored seen never replaces it; a bad request is an error", async () => {
+  const f = fixture({
+    doc: {
+      version: 2,
+      projects: {
+        eth: entryOf({ writtenAt: NOW0 - 10 * MIN, seen: seenMeta({ writtenAt: NOW0 - 10 * MIN, snapshotAt: NOW0 - 11 * MIN, seenAt: NOW0 - 5 * MIN }), prior: { writtenAt: NOW0 - HOUR, snapshotAt: NOW0 - HOUR - MIN } }),
+        other: entryOf({ writtenAt: NOW0 - 10 * MIN }),
+        old: entryOf({ writtenAt: NOW0 - 10 * MIN, writerVersion: WRITER_VERSION - 1 }),
+      },
+    },
+  });
   const r = await f.api.reportSeen({
     seen: [
       { slug: "eth", writtenAt: NOW0 - 3 * DAY, via: "view" }, // unknown version
@@ -343,10 +379,12 @@ test("AC-23 an older or unknown version, an unknown project, a malformed item ar
       null,
       { slug: "eth", writtenAt: NOW0 - HOUR, via: "view" }, // older than the stored seen
       { slug: "__proto__", writtenAt: 1, via: "view" },
+      { slug: "old", writtenAt: NOW0 - 10 * MIN, via: "view" }, // an older writer's text is not shown, so it cannot have been seen
     ],
   });
-  assert.deepEqual(r, { ok: true, recorded: 0, ignored: 7 });
-  assert.equal(f.doc.projects.eth.seen.title, "Checkout redesign in review", "untouched");
+  assert.deepEqual(r, { ok: true, recorded: 0, ignored: 8 });
+  assert.equal(f.doc.projects.eth.seen.seenAt, NOW0 - 5 * MIN, "untouched");
+  assert.equal(f.doc.projects.old.seen, undefined);
   for (const bad of [undefined, null, {}, { seen: [] }, { seen: "x" }, { seen: Array.from({ length: 51 }, () => ({ slug: "eth", writtenAt: 1, via: "view" })) }]) {
     assert.deepEqual(await f.api.reportSeen(bad), { ok: false, error: "bad request" });
   }
@@ -389,7 +427,7 @@ test("AC-24 a report makes no model call and changes neither the fingerprint nor
   assert.equal(f.calls.length, 2, "and written once the 15 minutes are over, as before the report");
 });
 
-test("a rewrite keeps what the owner saw and keeps the version it replaces, so a late report for that version still lands", async () => {
+test("a rewrite keeps what the owner saw and keeps the metadata of the version it replaces, so a late report for that version still lands", async () => {
   const f = fixture({ activity: { eth: { events: [], stamps: [] } } });
   await f.api.check();
   const first = structuredClone(f.doc.projects.eth);
@@ -400,19 +438,22 @@ test("a rewrite keeps what the owner saw and keeps the version it replaces, so a
   await f.api.check();
   const e = f.doc.projects.eth;
   assert.equal(e.title, "Second headline");
-  assert.equal(e.seen.title, "File browser upgrade is under way", "the seen copy is the first text");
-  assert.equal(e.priorText.writtenAt, first.writtenAt);
-  assert.equal(e.priorText.title, first.title);
+  assert.deepEqual(e.seen, { writtenAt: first.writtenAt, snapshotAt: first.snapshotAt, seenAt: NOW0, via: "view" }, "what the owner saw is the first version, by metadata");
+  assert.deepEqual(e.prior, { writtenAt: first.writtenAt, snapshotAt: first.snapshotAt });
+  assert.doesNotMatch(JSON.stringify(e), /File browser upgrade is under way/, "no earlier prose is kept anywhere in the entry");
   // the page still showing the first version reports it now
   const r = await f.api.reportSeen({ seen: [{ slug: "eth", writtenAt: first.writtenAt, via: "view" }] });
   assert.equal(r.recorded, 1);
 });
 
-test("a stored file from before this feature (no seen, no priorText, no stamp) loads and is rewritten with the new prompt", async () => {
-  const f = fixture({ doc: { version: 2, projects: { eth: entryOf({ writtenAt: NOW0 - DAY, fingerprint: "old" }) } } });
+test("a stored file from before this feature (no seen, no prior, no snapshot) loads and is rewritten with the new prompt", async () => {
+  const entry = entryOf({ writtenAt: NOW0 - DAY, fingerprint: "old" });
+  delete entry.snapshotAt;
+  const f = fixture({ doc: { version: 2, projects: { eth: entry } } });
   await f.api.check();
   assert.equal(f.calls.length, 1);
-  assert.equal(f.doc.projects.eth.priorText.title, "Old headline");
+  assert.equal(f.doc.projects.eth.prior, undefined, "an entry with no snapshot has nothing a late report could match");
+  assert.equal(f.doc.projects.eth.snapshotAt, NOW0);
   assert.equal(f.doc.seenReportsSince, undefined);
 });
 
@@ -528,7 +569,7 @@ const bigInput = (over = {}) => ({
   decisions: ["Give the audio test more time? ".repeat(6)],
   timeline: Array.from({ length: 25 }, (_, i) => ({ n: i + 1, at: NOW0 - (i + 1) * 30 * MIN, kind: i % 2 ? "steer" : "task-ended", title: `Event ${i + 1} ${"e".repeat(80)}`, outcome: "done", inProject: "yes", sentence: "s".repeat(200), whileWorking: true, excerpt: "x".repeat(140), stretch: "this", after: i })),
   rhythm: { activeDays: 3, activeHoursPerDay: 5, stretchStartedAt: NOW0 - 14 * HOUR, previousStretchEndedAt: null },
-  seen: { title: "T".repeat(80), short: "S".repeat(240), details: Array.from({ length: 5 }, (_, i) => `Seen bullet ${i} ${"d".repeat(120)}`), writtenAt: NOW0 - 3 * DAY, seenAt: NOW0 - 3 * DAY, via: "view" },
+  seen: { writtenAt: NOW0 - 3 * DAY, snapshotAt: NOW0 - 3 * DAY - MIN, seenAt: NOW0 - 3 * DAY, via: "view" },
   seenState: "seen",
   newSince: Array.from({ length: 25 }, (_, i) => i + 1),
   routines: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, name: `Routine ${i} ${"r".repeat(200)}`, cadence: "every day at 9:00", nextAt: NOW0 + (i + 1) * HOUR, lastRun: { id: `x${i}`, status: "done", title: "t".repeat(300) } })),
@@ -550,19 +591,18 @@ test("#2 AC-15 all 25 events new + a full schedule + a long seen text: the data 
   assert.ok(data.includes(sched), "the scheduled block is intact");
   // the seen block, whole, ending with every new event's id
   const ids = Array.from({ length: 25 }, (_, i) => `E${i + 1}`).join(", ");
-  assert.ok(data.endsWith(`  New since the owner last saw it: ${ids}.`), "the last-seen block ends intact");
-  for (const b of input.seen.details) assert.ok(data.includes(b), "seen bullets");
-  assert.ok(data.includes(input.seen.short) && data.includes(input.seen.title));
+  assert.ok(data.endsWith(`  New since then: ${ids}.`), "the last-seen block ends intact");
+  assert.match(data, /The owner last saw a summary of this project 3 days ago/);
   // the Now block
   assert.match(data, /Decisions waiting for the owner:\n\s+- Give the audio test more time\?/);
   assert.match(data, /T1: Dev · Task 0 /);
   assert.match(data, /Paused by the owner:/);
   // every new event is accounted for: listed (compacted, newest first, with its tag) or folded into the "not listed" line — and the newest is always listed
   const lines = data.split("\n").filter((l) => /^\s+E\d+ ·/.test(l));
-  const folded = Number(/\((\d+) older events that are new since the owner last saw the summary are not listed\)/.exec(data)?.[1] ?? 0);
+  const folded = Number(/\((\d+) older events that are new since the owner last saw a summary are not listed\)/.exec(data)?.[1] ?? 0);
   assert.equal(lines.length + folded, 25);
   assert.ok(lines.length >= 10, `a good share of them stays: ${lines.length}`);
-  assert.ok(lines.every((l) => /new since the owner last saw the summary/.test(l)));
+  assert.ok(lines.every((l) => /new since the owner last saw a summary/.test(l)));
   assert.match(lines[0], /^\s+E1 · /);
   assert.match(lines.at(-1), new RegExp(`^\\s+E${lines.length} · `), "the oldest ones are the ones folded");
 });
@@ -575,13 +615,13 @@ test("#2 compaction goes in steps: lines are shortened before any is dropped; wi
   const tight = dataBetween(buildPrompt(bigInput()).text);
   const tightLines = tight.split("\n").filter((l) => /^\s+E\d+ ·/.test(l));
   assert.ok(Math.max(...tightLines.map((l) => l.length)) < Math.max(...roomyLines.map((l) => l.length)), "the lines were compacted");
-  // an extreme case: very long seen text and decisions on top → events collapse, the rest stays whole
+  // an extreme case: very long decisions and questions on top → events collapse, the rest stays whole
   const extreme = bigInput({ decisions: Array.from({ length: 8 }, (_, i) => `Decision ${i} ${"d".repeat(150)}`), questions: Array.from({ length: 8 }, (_, i) => `Question ${i} ${"q".repeat(110)}`) });
   const out = dataBetween(buildPrompt(extreme).text);
   assert.ok(out.length <= 8000, String(out.length));
-  assert.match(out, /older events that are new since the owner last saw the summary are not listed/);
+  assert.match(out, /older events that are new since the owner last saw a summary are not listed/);
   assert.match(out, /E1 ·/);
-  assert.ok(out.endsWith(`New since the owner last saw it: ${Array.from({ length: 25 }, (_, i) => `E${i + 1}`).join(", ")}.`));
+  assert.ok(out.endsWith(`New since then: ${Array.from({ length: 25 }, (_, i) => `E${i + 1}`).join(", ")}.`));
   assert.match(out, /R10: /);
   assert.match(out, /S10: /);
 });
@@ -592,7 +632,7 @@ test("#2 a normal input is untouched by the compaction (the lines are the full o
     { n: 2, at: NOW0 - HOUR, kind: "task-ended", title: "Billing export", outcome: "done", inProject: "yes", sentence: "Its changes are in the project.", stretch: "this", after: 1 },
   ];
   const out = dataBetween(buildPrompt(bigInput({ routines: [], followups: [], running: [], paused: [], decisions: [], timeline, newSince: [1, 2] })).text);
-  assert.match(out, /E1 · 30 minutes ago · this stretch · after it: 0 · new since the owner last saw the summary · you wrote to “Passkey login” while it was working · you wrote: “fix the reset email bug first”\n/);
-  assert.match(out, /E2 · 1 hour ago · this stretch · after it: 1 · new since the owner last saw the summary · “Billing export” ended: done, in the project: yes — Its changes are in the project\.\n/);
+  assert.match(out, /E1 · 30 minutes ago · this stretch · after it: 0 · new since the owner last saw a summary · you wrote to “Passkey login” while it was working · you wrote: “fix the reset email bug first”\n/);
+  assert.match(out, /E2 · 1 hour ago · this stretch · after it: 1 · new since the owner last saw a summary · “Billing export” ended: done, in the project: yes — Its changes are in the project\.\n/);
   assert.doesNotMatch(out, /not listed/);
 });
