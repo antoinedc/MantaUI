@@ -127,7 +127,7 @@ async function backgroundOpenFailed(page) {
   await page.locator('[data-testid="background-summary"]').click();
   await page.locator('[data-testid="background-history"]').waitFor({ state: "visible" });
   await page.locator('[data-testid="background-receipt"][data-state="failed"][data-origin="webhook"] summary').click();
-  await page.locator('[data-testid="background-original"]').waitFor({ state: "visible" });
+  await page.locator('[data-testid="background-receipt"][data-state="failed"][data-origin="webhook"] [data-testid="background-original"]').waitFor({ state: "visible" });
   await page.mouse.move(0, 0);
 }
 /** Focus the release topic the way a person does: its status button, then its row. */
@@ -1106,7 +1106,7 @@ export const SCREENS = [
     actions,
     mockup: null,
     viewport,
-    surfacesClosed: topicsSurfaces(6),
+    surfacesClosed: topicsSurfaces(name === "focus" ? 5 : 6),
   })),
   {
     id: "background-fleet",
@@ -1124,6 +1124,7 @@ export const SCREENS = [
     },
     mockup: null,
     viewport: AGENTS_VIEWPORT,
+    surfacesClosed: TOPICS_SURFACES,
   },
 
   // ---- File explorer (docs/screens/explorer) -----------------------------
