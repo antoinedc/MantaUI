@@ -13,6 +13,9 @@ struct SessionSwitcherCandidate: Equatable, Sendable {
     var project: String
     var windowIndex: Int
     var name: String
+    /// The session of a window-less (virtual) row — opened by asking the box for a window first
+    /// (`SessionListStore.materialize`); nil for a window. `windowIndex` is -1 then.
+    var virtualSessionId: String? = nil
 }
 
 enum SessionSwitcher {
@@ -41,6 +44,63 @@ enum SessionSwitcher {
         }
         if qi < q.count { return 0 }
         return 100 + gapBonus
+    }
+
+    /// One project's sessions as candidates, most recent activity first — nil when the box does not list `name`
+    /// (the caller falls back to every project); an empty list when it does but offers nothing to switch to.
+    ///
+    /// Candidates are the rows the session list shows (`SessionTreeRows.rows`), so a window-less (virtual) session
+    /// is offered too. A background job — a job window, or a virtual row that is a job — is never offered.
+    /// Ordering is the Latest-activity list's own: sessions with a known `lastActivity` newest first, then
+    /// sessions with none known yet (list order), then terminal windows (window index).
+    static func candidates(
+        inProject name: String,
+        projects: [MantaProject],
+        lastActivity: (_ row: SessionListRow) -> Date?
+    ) -> [SessionSwitcherCandidate]? {
+        guard let project = projects.first(where: { $0.tmuxSession == name }) else { return nil }
+        struct Item {
+            let offset: Int
+            let row: SessionListRow
+            let date: Date?
+            /// 0 dated, 1 undated, 2 terminal.
+            let tier: Int
+        }
+        var items: [Item] = []
+        for (offset, row) in SessionTreeRows.rows(for: project).enumerated() {
+            switch row {
+            case .window(let window):
+                if window.isJobWindow || window.job?.parentWindowIndex != nil { continue }
+                if !window.hasChatSession {
+                    items.append(Item(offset: offset, row: row, date: nil, tier: 2))
+                    continue
+                }
+            case .virtual(let virtual):
+                if virtual.job != nil { continue }
+            }
+            let date = lastActivity(row)
+            items.append(Item(offset: offset, row: row, date: date, tier: date == nil ? 1 : 0))
+        }
+        items.sort { l, r in
+            if l.tier != r.tier { return l.tier < r.tier }
+            if let ld = l.date, let rd = r.date, ld != rd { return ld > rd }
+            if l.tier == 2, let lw = l.row.asWindow, let rw = r.row.asWindow, lw.index != rw.index { return lw.index < rw.index }
+            return l.offset < r.offset
+        }
+        return items.map { item in
+            switch item.row {
+            case .window(let window):
+                return SessionSwitcherCandidate(
+                    key: SessionRouteLogic.windowKey(project: name, windowIndex: window.index),
+                    project: name, windowIndex: window.index, name: window.name
+                )
+            case .virtual(let virtual):
+                return SessionSwitcherCandidate(
+                    key: "\(name)#v:\(virtual.sessionId)", project: name, windowIndex: -1,
+                    name: virtual.displayTitle, virtualSessionId: virtual.sessionId
+                )
+            }
+        }
     }
 
     /// Candidates to show for `query`. An empty query lists every candidate,

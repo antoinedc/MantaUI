@@ -1006,6 +1006,16 @@ final class SessionListStore: ObservableObject {
         }
     }
 
+    /// One project's sessions, most recent activity first (`lastActivity(for:)`: opencode's `time.updated` joined with
+    /// the live running/idle transitions) — what the switcher opened from inside a chat of that project lists.
+    /// Window-less (virtual) sessions are included; background jobs are not. nil when the box does not list the
+    /// project (the switcher then falls back to every project).
+    func switcherCandidates(inProject name: String) -> [SessionSwitcherCandidate]? {
+        SessionSwitcher.candidates(inProject: name, projects: projects) { [self] row in
+            lastActivity(for: row)
+        }
+    }
+
     // MARK: - Launchers (spec 04 §2)
 
     /// Refresh which AI CLIs are installed and the user's saved launch flags.
