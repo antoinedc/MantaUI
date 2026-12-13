@@ -908,6 +908,10 @@ enum TranscriptBlock: Equatable, Sendable {
     /// collapsed `› /name args` band instead of the expanded template. Keyed by
     /// the user message id.
     case command(TranscriptCommandTurn)
+    /// A user prompt the box CONFIRMED was delivered by a background source (a scheduled check, a webhook, a
+    /// peer…): one compact disclosure — "Scheduled check · Delivered" — instead of a speech bubble, the original
+    /// text one tap away. Keyed by the user message id.
+    case background(TranscriptBackgroundTurn)
     /// A reasoning part, drawn only while "Show reasoning & full output" is on.
     /// Keyed by the PART id.
     case reasoning(TranscriptReasoning)
@@ -920,6 +924,7 @@ enum TranscriptBlock: Equatable, Sendable {
         switch self {
         case .user(_, let at), .prose(_, let at, _): return at
         case .command(let turn): return turn.at
+        case .background(let turn): return turn.at
         case .steps, .file, .notice, .queuedPrompt, .permission, .planExit, .question, .activity, .todos, .handoff,
              .reasoning, .turnFooter: return nil
         }

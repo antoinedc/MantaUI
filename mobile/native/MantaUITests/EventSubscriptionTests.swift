@@ -18,7 +18,7 @@ final class MantaEventKindsTests: XCTestCase {
 
     func testStoreOwnedKindsCoverTheSubjectsTheStoreFeeds() {
         for kind in ["heartbeat", "runningSet", "stream", "delegate.updated", "delegate.approval.requested",
-                     "progress.updated", "accounts.updated", "accounts.moved", "handoff"] {
+                     "progress.updated", "accounts.updated", "accounts.moved", "handoff", "background.changed"] {
             XCTAssertTrue(MantaEventKinds.storeOwned.contains(kind), kind)
         }
         XCTAssertFalse(MantaEventKinds.storeOwned.contains("pty"), "pty is requested only by a running sign-in flow")

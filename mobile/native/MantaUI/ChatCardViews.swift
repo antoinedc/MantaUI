@@ -9,8 +9,9 @@ import SwiftUI
 // spacing / radius literal: everything resolves through the generated tokens.
 // ===========================================================================
 
-private extension View {
-    /// The shared card surface (same recipe as the weekly banner / PermissionCard).
+extension View {
+    /// The shared card surface (same recipe as the weekly banner / PermissionCard). Shared by the Background
+    /// disclosure (`BackgroundViews.swift`).
     func chatCardSurface(_ tokens: Tokens, tint: Color? = nil, identifier: String) -> some View {
         self
             .padding(Metrics.spacing.sp3)
