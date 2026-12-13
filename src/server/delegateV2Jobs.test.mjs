@@ -25,6 +25,8 @@ import {
   buildCompletionText,
   createDelegateEngine,
   extendJob,
+  stopOwnedJob,
+  runningJobCount,
   continueJob,
   loadJobsStrict,
   ADMIT_STORE_ERROR,
@@ -1944,6 +1946,72 @@ test("extend: the engine's own tool route returns the same refusals", async () =
   const id = await start(w);
   assert.equal((await w.engine.extendJob(id, { minutes: 30, reason: "r", sessionID: "ses_other" })).status, 403);
   assert.equal((await w.engine.extendJob(id, { minutes: 30, reason: "r", sessionID: PARENT })).ok, true);
+});
+
+// ---- stopping a job by the session that started it (same ownership rule as extend) ----
+
+test("stopOwnedJob: the starter stops its running job — child interrupted, record stopped, slot freed, one result, worktree kept", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  const child = w.job(id).childSessionID;
+  assert.equal(await runningJobCount(w.deps), 1);
+  assert.deepEqual(await stopOwnedJob(id, { sessionID: PARENT }, w.deps), { ok: true });
+  assert.deepEqual(w.calls.abort, [child], "the running child is interrupted");
+  assert.equal(w.job(id).status, "stopped");
+  assert.equal(w.job(id).error, "stopped by user");
+  assert.equal(await runningJobCount(w.deps), 0, "the background slot is free again");
+  oneResult(w, id, "cancelled");
+  assert.deepEqual(w.calls.rmWorktree, [], "the worktree is kept");
+  assert.equal(w.job(id).worktree, WT);
+});
+
+test("stopOwnedJob: another chat's job is refused and nothing is touched", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  for (const sessionID of ["ses_stranger", "", undefined]) {
+    assert.deepEqual(await stopOwnedJob(id, { sessionID }, w.deps), { ok: false, status: 403, error: "that job belongs to another session" });
+  }
+  assert.equal(w.job(id).status, "running");
+  assert.deepEqual(w.calls.abort, []);
+  assert.deepEqual(results(w), { records: 0, deliveries: 0 });
+});
+
+test("stopOwnedJob: a session of the starter's handoff chain may stop its predecessor's job", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  w.deps.replacementChain = (sid) => (sid === PARENT ? [PARENT, "ses_successor"] : [sid]);
+  assert.equal((await stopOwnedJob(id, { sessionID: "ses_successor" }, w.deps)).ok, true);
+  assert.equal(w.job(id).status, "stopped");
+});
+
+test("stopOwnedJob: an unknown job is 404; a finished one is a clear 409 'not running' and is left as it ended", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  assert.deepEqual(await stopOwnedJob("nope0000", { sessionID: PARENT }, w.deps), { ok: false, status: 404, error: "that background job no longer exists" });
+  w.finish(w.job(id).childSessionID, "succeeded", T0 + 1);
+  await createDelegateEngine(w.deps).observeRaw(raw("session.execution.succeeded", w.job(id).childSessionID));
+  assert.equal(w.job(id).status, "done");
+  assert.deepEqual(await stopOwnedJob(id, { sessionID: PARENT }, w.deps), { ok: false, status: 409, error: "that job is not running (done)" });
+  assert.equal(w.job(id).status, "done");
+  assert.deepEqual(w.calls.abort, []);
+});
+
+test("stopOwnedJob: stopping twice is harmless — the second answers 'not running (stopped)', also through a fresh engine after a restart", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  assert.equal((await createDelegateEngine(w.deps).stopOwnedJob(id, { sessionID: PARENT })).ok, true);
+  const restarted = createDelegateEngine(w.deps); // the store survives, the in-memory engine does not
+  assert.deepEqual(await restarted.stopOwnedJob(id, { sessionID: PARENT }), { ok: false, status: 409, error: "that job is not running (stopped)" });
+  assert.equal(w.job(id).status, "stopped");
+  assert.equal(w.calls.abort.length, 1, "interrupted once");
+  oneResult(w, id, "cancelled");
+});
+
+test("stopOwnedJob: a paused job of the caller can be stopped too (it holds no turn to interrupt)", async () => {
+  const w = liveWorld();
+  const id = await pausedJob(w);
+  assert.equal((await stopOwnedJob(id, { sessionID: PARENT }, w.deps)).ok, true);
+  assert.equal(w.job(id).status, "stopped");
 });
 
 test("resume: a new segment gets the launch ceiling back, extensions dropped, progress kept; a refused resume restores every field", async () => {

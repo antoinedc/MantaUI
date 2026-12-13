@@ -17,7 +17,10 @@ function humanMs(ms: number): string {
 
 // One job as a line, plus (when the box sent a progress `view`) a status line and the last milestones.
 function describeJob(j: any): string {
-  const parts = [`${j?.id ?? ""}`, `"${j?.name ?? ""}"`, j?.status ?? "?"];
+  // `title` is the plain-language title; `name` is only the slug that names the branch (older boxes send no title)
+  const agent = j?.agentName ?? (typeof j?.agent === "string" ? j.agent.replace(/^agent[-:]/, "") : "");
+  const parts = [`${j?.id ?? ""}`, `"${j?.title || j?.name || ""}"`, j?.status ?? "?"];
+  if (agent) parts.push(`agent=${agent}`);
   if (j?.branch) parts.push(`branch=${j.branch}`);
   if (j?.worktree) parts.push(`worktree`);
   if (Number(j?.attempt) > 1) parts.push(`round ${j.attempt}`);
@@ -161,11 +164,15 @@ export const createTools = (call = serverCall) => ({
       "List the background jobs belonging to THIS session (jobs it started, plus any",
       'still running). Use this to answer a user\'s "what\'s running?" / "what',
       'background jobs did I start?" question — NOT to wait for a job to finish.',
+      "It lists every job this session started: with `delegate`, with `agent_handoff`",
+      "(Manta's lead) or with `agent_start_task` (an agent in its own conversation).",
       "Completion arrives on its own as a separate later message, so do not call this",
-      "in a poll loop. Each entry has id, name, status (running/done/failed/stopped),",
-      "branch, worktree, activity, and timestamps; a running job also shows its",
-      "progress (state, headline, steps, milestones, time left). To see what a running",
-      "job is actually doing, use `peers_inspect` on that session.",
+      "in a poll loop. Each entry has id, title, status (running/done/failed/stopped),",
+      "the agent doing it, branch, worktree, and timestamps; a running job also shows its",
+      "progress (state, headline, steps, milestones, time left). A job with status",
+      "`running` is the one holding a background slot; stop one you no longer want with",
+      "`delegate_stop`. To see what a running job is actually doing, use `peers_inspect`",
+      "on that session.",
     ].join(" "),
     input: noInput(),
     async execute(_args, context) {
@@ -268,17 +275,23 @@ export const createTools = (call = serverCall) => ({
   delegate_stop: {
     name: "delegate_stop",
     description: [
-      "Stop a running background job by id. Aborts the job's opencode session, marks",
-      "it `stopped`, and delivers a short completion notice to this session. The job's",
-      "tmux window and git worktree are kept (use the UI to delete them). Only stops",
-      "jobs that are currently `running`. Find the id with `delegate_list`.",
+      "Stop a running background job that THIS session started — with `delegate`, with",
+      "`agent_handoff` or with `agent_start_task` — by id. Use it when the work is no",
+      "longer wanted or the job is holding a background slot. Aborts the job's opencode",
+      "session, marks it `stopped`, frees its slot and delivers a short completion notice",
+      "to this session. The job's tmux window and git worktree are kept (use the UI to",
+      "delete them). Only stops jobs that are currently `running` (or paused); a job that",
+      "already ended, or that belongs to another session, is refused with the reason, so",
+      "stopping twice is harmless. A session that took over from this one after a handoff",
+      "can stop this session's jobs too. Find the id with `delegate_list`.",
     ].join(" "),
     input: input({
-      id: str("The background job id (8-char hex) to stop, from `delegate_list`."),
+      id: str("The background job id, from `delegate_list` (8-char hex, or `job_` followed by a uuid for a handed-off task)."),
     }),
-    async execute(args) {
-      await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/stop`);
-      return `Stopped background job "${args.id}".`;
+    async execute(args, context) {
+      // a refusal (not yours / not running / gone) is a non-2xx: `call` throws it with the box's own sentence
+      await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/stop`, { sessionID: context.sessionID });
+      return `Stopped background job "${args.id}". Its slot is free; its worktree and branch are kept.`;
     },
   },
 } satisfies Record<string, ToolDef>);
