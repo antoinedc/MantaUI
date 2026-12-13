@@ -58,6 +58,7 @@ import {
   explorerTranscript,
 } from "./demoExplorer.js";
 import { demoBackgroundJobs } from "./demoBackground.js";
+import { createDemoOrphansApi } from "./demoReceipts.js";
 import { createDemoTopicsApi, pickTopicsVariant, topicsProjects, topicsSessionList, topicsStatus, topicsTranscript } from "./demoTopics.js";
 import { demoAgentsApi } from "./demoAgents.js";
 import { createDemoWorkspacesApi, pickWorkspacesVariant, workspacesProjects, workspacesStatus } from "./demoWorkspaces.js";
@@ -756,10 +757,15 @@ export const explicitMethods = {
   routinesMoveToChat: routinesStore.moveToChat,
   routinesMoveBack: routinesStore.moveBack,
   onRoutinesUpdated: () => () => {},
+  // Background receipts: a box without the channels in every state but the receipts moments of `topics` and Fleet's `&orphans`, so no other
+  // screen draws anything for them.
+  backgroundList: () => Promise.resolve({ ok: false, code: "UNSUPPORTED" }),
+  backgroundDetail: () => Promise.resolve({ ok: false, code: "UNSUPPORTED" }),
   // Only the Routines states serve a chat's follow-ups; every other state keeps the Proxy fallback.
   ...(IS_ROUTINES ? { scheduleList: routinesStore.scheduleList } : {}),
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
+  ...(IS_AGENTS && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("orphans") ? createDemoOrphansApi() : {}),
   ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),
   ...(IS_WORKSPACES ? createDemoWorkspacesApi() : {}),
   ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),

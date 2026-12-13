@@ -134,7 +134,7 @@ describe("ChatPanel — background receipts", () => {
     });
 
     it("the original and the outcome are found again after a reload (a fresh panel reads the same receipts)", async () => {
-      const list = () => Promise.resolve(page([lead, cancelledCheck("rc_cx", { at: T0 - 1000 })]));
+      const list = () => Promise.resolve(page([cancelledCheck("rc_cx", { at: T0 - 1000 }), lead]));
       await open({ list });
       h!.unmount();
       resetBackgroundStore();
