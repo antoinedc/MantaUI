@@ -633,27 +633,66 @@ test("an earlier silent death (row ended failed, label open, nothing running) is
   assert.match(w.engine.item(other).held.text, /stopped 4 times.*usage limit/);
 });
 
-test("an earlier silent death whose task record is gone: retried when it died within two minutes of starting, left alone when it lived longer", async (t) => {
-  const { w, id } = await itemBuilding(t, { jobById: async () => null });
+/** As if an older build ended the launch failed without judging it: the row ended, the event says failed, `afterMs` after it started. */
+function diedAfter(w, spec, afterMs) {
   const h = w.store.trackerHandle();
+  h.run("UPDATE dispatch SET state='ended' WHERE job_id=?", spec.ids.jobId);
+  h.run("UPDATE item_event SET at=? WHERE item_id=? AND kind='work-started' AND json_extract(data,'$.jobId')=?", w.now, spec.itemId, spec.ids.jobId);
+  h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", spec.itemId, "work-ended", "{}", JSON.stringify({ jobId: spec.ids.jobId, status: "failed" }), w.now + afterMs);
+}
+
+test("a failed task whose record is gone is never launched again: nothing says it did no work, so Manta is told once and the item stays as it is", async (t) => {
+  // the case that was launched twice: failed after 90 s having used tokens and returned a result, its record since pruned
+  const { w, id } = await itemBuilding(t, { jobById: async () => null });
+  w.engine.takeNotes(P); // the set-up read-back
   const spec = w.launches[0];
-  const died = (spec_, afterMs) => {
-    h.run("UPDATE dispatch SET state='ended' WHERE job_id=?", spec_.ids.jobId);
-    h.run("UPDATE item_event SET at=? WHERE item_id=? AND kind='work-started' AND json_extract(data,'$.jobId')=?", w.now, spec_.itemId, spec_.ids.jobId);
-    h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", spec_.itemId, "work-ended", "{}", JSON.stringify({ jobId: spec_.ids.jobId, status: "failed" }), w.now + afterMs);
-  };
-  died(spec, 5_000);
+  diedAfter(w, spec, 90_000);
   await w.engine.tick();
-  assert.deepEqual([w.engine.dispatchRows(id)[0].state, w.engine.dispatchRows(id)[0].relaunched], ["waiting", 1]);
-  const other = await idOf(w, "Long one");
-  await w.engine.label(you, { item: other, add: ["L1"], note: "n" });
+  const row = () => w.engine.dispatchRows(id)[0];
+  assert.deepEqual([row().state, row().relaunched, w.engine.item(id).held], ["ended", 0, null], "not retried, not held");
+  assert.equal(events(w, id, "work-retried").length, 0);
+  const note = w.engine.takeNotes(P);
+  assert.match(note, /#1 "Something is wrong" failed, and its record is gone.*not started again/);
+  // the same box after a restart, then every back-off long past, with two dispatch calls at once: still one launch in all
+  w.restart({ jobById: async () => null });
+  await w.engine.tick();
+  w.now += 3 * HOUR;
+  await Promise.all([w.engine.dispatchDue(), w.engine.dispatchDue()]);
+  await w.engine.tick();
+  assert.equal(w.launches.length, 1, "the original launch only");
+  assert.equal(row().state, "ended");
+  assert.equal(w.engine.takeNotes(P), null, "said once");
+});
+
+test("a failed end is judged only once the task store can be read: an unreadable store judges nothing, and a restart then retries a proven zero-progress death (once, under concurrent dispatch)", async (t) => {
+  const jobs = new Map();
+  let readable = false;
+  const { w, id } = await itemBuilding(t, { jobById: async (jid) => { if (!readable) throw new Error("store unreadable"); return jobs.get(jid) ?? null; } });
+  w.engine.takeNotes(P);
+  const spec = w.launches[0];
+  diedAfter(w, spec, 2_000);
+  await w.engine.tick();
+  assert.deepEqual([w.engine.dispatchRows(id)[0].state, events(w, id, "end-checked").length], ["ended", 0], "not judged, not guessed at");
+  assert.equal(w.engine.takeNotes(P), null);
+  readable = true;
+  jobs.set(spec.ids.jobId, { id: spec.ids.jobId, status: "failed", error: "The usage limit has been reached", jobProgress: { usage: { tokens: 0 } } });
+  w.restart();
+  await w.engine.tick();
+  assert.deepEqual([w.engine.dispatchRows(id)[0].state, w.engine.dispatchRows(id)[0].relaunched], ["waiting", 1], "the task provably did nothing: retried");
   w.now += 15 * MIN;
-  await w.engine.dispatchDue();
-  const spec2 = w.launches.find((l) => l.itemId === other);
-  died(spec2, 10 * MIN);
+  await Promise.all([w.engine.dispatchDue(), w.engine.dispatchDue()]);
+  assert.equal(w.launches.length, 2, "the original and exactly one retry");
+});
+
+test("a failed end whose record says it made progress, or left a result, is not retried", async (t) => {
+  const jobs = new Map();
+  const { w, id } = await itemBuilding(t, { jobById: async (jid) => jobs.get(jid) ?? null });
+  const spec = w.launches[0];
+  diedAfter(w, spec, 90_000);
+  jobs.set(spec.ids.jobId, { id: spec.ids.jobId, status: "failed", result: "did it", jobProgress: { usage: { tokens: 5000 } } });
   await w.engine.tick();
-  assert.equal(w.engine.dispatchRows(other)[0].state, "ended", "it lived long enough to have done work: not guessed at");
-  assert.equal(w.engine.item(other).held, null);
+  assert.equal(w.engine.dispatchRows(id)[0].state, "ended");
+  assert.equal(events(w, id, "work-retried").length, 0);
 });
 
 test("a task that has waited more than 2 hours to start is said to Manta once per 12 hours, with why; the item is never held and still starts when admitted", async (t) => {
@@ -688,6 +727,47 @@ test("a task that has waited more than 2 hours to start is said to Manta once pe
   assert.equal(w.engine.dispatchRows(other)[0].state, "launched", "it still starts when admitted");
   assert.equal(w.store.trackerHandle().get("SELECT COUNT(*) AS n FROM tracker_wait").n, 0, "and its reason is gone");
   void id;
+});
+
+test("a wait note is checked when it is delivered: one that has since started, closed or been held is dropped, and one still waiting says its current reason", async (t) => {
+  const w = world(t);
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "The background budget says to wait (level-cap)" });
+  const started = await idOf(w, "Starts"), closed = await idOf(w, "Closes"), held = await idOf(w, "Held"), still = await idOf(w, "Still waiting");
+  for (const item of [started, closed, held, still]) await w.engine.label(you, { item, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.engine.takeNotes(P); // the set-up read-back
+  w.now += 3 * HOUR;
+  await w.engine.tick(); // four notes are queued, each "has waited 3 h"
+  // before anyone is told: one starts, one's label is closed, one is held; the last is now refused for another reason
+  w.launchResult = (spec) => (spec.itemId === started ? { ok: true } : { ok: false, code: "CAPACITY", error: "limit" });
+  w.now += 11 * MIN;
+  await w.engine.label(you, { item: closed, remove: ["L1"], note: "done" });
+  w.store.trackerHandle().run("UPDATE item SET held=? WHERE id=?", JSON.stringify({ reason: "scope", text: "q", at: w.now }), held);
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.dispatchRows(started)[0].state, "launched");
+  const note = w.engine.takeNotes(P);
+  assert.ok(note, "the item still waiting is told");
+  assert.doesNotMatch(note, /Starts|Closes|Held/, "what resolved is not said");
+  assert.match(note, /#4 "Still waiting" has waited 3 h to start \(every task slot is busy\)/, "its current reason");
+  assert.equal(note.split("\n- ").length - 1, 1, "one line for it");
+  assert.equal(w.engine.takeNotes(P), null, "and nothing left over");
+});
+
+test("a wait that was noted twice (12 hours apart) before anyone was told is said once, with the current duration", async (t) => {
+  const w = world(t);
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "wait" });
+  const a = await idOf(w, "Slow");
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.engine.takeNotes(P);
+  w.now += 3 * HOUR;
+  await w.engine.tick();
+  w.now += 13 * HOUR;
+  await w.engine.dispatchDue();
+  await w.engine.tick();
+  const note = w.engine.takeNotes(P);
+  assert.equal(note.split("\n- ").length - 1, 1);
+  assert.match(note, /has waited 16 h to start/);
 });
 
 test("the Fleet read carries the oldest refused wait of a project (since, why); none when nothing was refused", async (t) => {

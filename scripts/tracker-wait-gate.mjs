@@ -134,19 +134,21 @@ await withCopy("deaths", async (c) => {
   const count = (extra = "") => c.h.all(`SELECT i.project_slug AS p, COUNT(*) AS n FROM dispatch d JOIN item i ON i.id=d.item_id WHERE ${open} ${extra} GROUP BY p ORDER BY p`);
   const fmt = (rows) => rows.map((r) => `${r.p ?? "none"} ${r.n}`).join(", ") || "none";
   console.log(`   ended failed, label open, nothing running: ${fmt(count())}  (task records available in the copy: ${jobs.length})`);
+  // what the history says about each row BEFORE the pass: a retry needs its record to prove the task did nothing; with the record gone nothing does
+  const kinds = {};
+  for (const r of c.h.all(`SELECT d.job_id AS jobId FROM dispatch d JOIN item i ON i.id=d.item_id WHERE ${open}`)) {
+    const j = await jobById(r.jobId);
+    const k = !j ? "unknown (task record gone)" : retryableEndOf(j) ? "verified (record shows it did nothing)" : `worked or ended another way (status ${j.status}, end reason ${j.endReason ?? "none"}, tokens ${j.jobProgress?.usage?.tokens ?? "unknown"}${j.result ? ", has a result" : ""})`;
+    kinds[k] = (kinds[k] ?? 0) + 1;
+  }
+  console.log(`   by what the history proves: ${Object.entries(kinds).map(([k, n]) => `${k}: ${n}`).join("; ") || "none"}`);
   const engine = engineOn(c, async () => ({ ok: false, code: "BUDGET", error: "stub" }));
   await engine.tick();
   const retried = c.h.all("SELECT i.project_slug AS p, COUNT(*) AS n FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='waiting' AND d.relaunched>0 AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='work-retried') GROUP BY p ORDER BY p");
   const heldNow = c.h.all("SELECT i.project_slug AS p, COUNT(*) AS n FROM item i WHERE i.held IS NOT NULL AND json_extract(i.held,'$.reason')='user-visible' AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=i.id AND e.kind='end-checked') GROUP BY p ORDER BY p");
   const checked = c.h.all("SELECT COUNT(*) AS n FROM item_event WHERE kind='end-checked'")[0].n;
-  // why the rest were not retried: the facts the judgement reads (counts only)
-  const why = {};
-  for (const r of c.h.all(`SELECT d.job_id AS jobId FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='ended' AND d.handler<>'manta' AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='end-checked' AND json_extract(e.data,'$.jobId')=d.job_id)`)) {
-    const j = await jobById(r.jobId);
-    const k = !j ? "task record gone" : retryableEndOf(j) ? "retryable" : `not retryable: status ${j.status}, end reason ${j.endReason ?? "none"}, tokens ${j.jobProgress?.usage?.tokens ?? "unknown"}${j.result ? ", has a result" : ""}`;
-    why[k] = (why[k] ?? 0) + 1;
-  }
-  console.log(`   of the ones left as they were: ${Object.entries(why).map(([k, n]) => `${k} ${n}`).join("; ") || "none"}`);
+  const noted = c.h.all("SELECT project_slug AS p, COUNT(*) AS n FROM tracker_note WHERE kind='unverified-end' GROUP BY p ORDER BY p");
+  console.log(`   history unknown, not launched again, Manta told once each: ${fmt(noted)}`);
   console.log(`   after one pass: looked at ${checked}; retried (waiting again with a delay) ${fmt(retried)}; put to the user ${fmt(heldNow)}; the rest were not a failure a retry helps (or their task record is gone)`);
 });
 

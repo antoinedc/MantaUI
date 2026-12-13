@@ -29,8 +29,6 @@ const STALLED_RETRY_MS = 30_000;
  * launched again, up to this many times, each after the delay at its index, so a wall that stays up for hours isn't hammered. Then the user is told.
  */
 export const RETRY_DELAYS_MS = Object.freeze([15 * 60_000, 45 * 60_000, 120 * 60_000]);
-/** A task whose record is gone (pruned) and that ended failed within this long of starting can have done nothing: its end is judged retryable from the events alone. */
-export const QUICK_DEATH_MS = 2 * 60_000;
 /** The ends that mean "nothing was done": the task never began, or was cut off. */
 const RETRYABLE_END_REASONS = Object.freeze(["stalled", "time-limit", "never-started"]);
 /**
@@ -346,11 +344,28 @@ export function createTrackerEngine({
    * marked told as it is handed over. null when nothing waits.
    */
   function takeNotes(project) {
-    const rows = all("SELECT project_slug, key, text FROM tracker_note WHERE told_at IS NULL AND (project_slug=? OR project_slug='') ORDER BY at, rowid LIMIT 5", project ?? "");
-    if (!rows.length) return null;
     const t = now();
-    h.tx(() => { for (const r of rows) run("UPDATE tracker_note SET told_at=? WHERE project_slug=? AND key=? AND told_at IS NULL", t, r.project_slug, r.key); });
+    const rows = [];
+    const waitingSaid = new Set(); // a waiting item is said once per delivery, whatever number of notes are queued for it
+    h.tx(() => {
+      for (const r of all("SELECT project_slug, key, kind, text, data FROM tracker_note WHERE told_at IS NULL AND (project_slug=? OR project_slug='') ORDER BY at, rowid", project ?? "")) {
+        if (rows.length >= 5) break;
+        let text = r.text;
+        if (r.kind === "waiting") {
+          // a wait is news only while it lasts: what was true when the note was queued may not be now, so it is read again here
+          const { dispatchId, itemId } = parse(r.data);
+          const d = dispatchId ? get("SELECT * FROM dispatch WHERE id=? AND state='waiting'", dispatchId) : null;
+          const w = d && wantedEpisode(d) && !itemRow(itemId).held && !waitingSaid.has(itemId) ? get("SELECT kind, reason, since FROM tracker_wait WHERE dispatch_id=?", dispatchId) : null;
+          if (!w) { run("UPDATE tracker_note SET told_at=? WHERE project_slug=? AND key=? AND told_at IS NULL", t, r.project_slug, r.key); continue; } // over (started, closed, held), or already in this delivery
+          waitingSaid.add(itemId);
+          text = waitSentence(itemRow(itemId), w, t);
+        }
+        run("UPDATE tracker_note SET told_at=? WHERE project_slug=? AND key=? AND told_at IS NULL", t, r.project_slug, r.key);
+        rows.push({ ...r, text });
+      }
+    });
     wrote({ kick: false });
+    if (!rows.length) return null;
     return [NOTE_HEAD, ...rows.map((r) => `- ${r.text.replaceAll("{project}", project ?? "")}`)].join("\n");
   }
 
@@ -1088,18 +1103,20 @@ export function createTrackerEngine({
         if (!d || d.state !== "ended" || d.job_id !== row.job_id || !i || i.held || isClosed(i) || !open) return; // moved on while the store was read
         const actor = { kind: "system", id: "dispatcher" };
         event(i.id, "end-checked", actor, { dispatchId: d.id, jobId: d.job_id });
-        // the task's record may be gone (they are kept a week): then the events say how long it lived, and one that died within moments did nothing
-        const quick = !job && (() => {
-          const at = (kind) => get("SELECT MAX(at) AS at FROM item_event WHERE item_id=? AND kind=? AND json_extract(data,'$.jobId')=?", d.item_id, kind, row.job_id)?.at;
-          const started = at("work-started"), endedAt = at("work-ended");
-          return started != null && endedAt != null && endedAt - started <= QUICK_DEATH_MS;
-        })();
-        if (!quick && (job?.status !== "failed" || !isInfrastructureEnd(job))) return;
+        // A retry needs positive evidence that the task did nothing, and only its record has that (tokens, result, end reason). Records are kept a week: with
+        // none, nobody can tell a task that died at once from one that did its work and then failed, and launching it again could repeat what it did outside.
+        // So it is not launched again; Manta says so once, in its next reply in the project's chats, and the item stays as it is.
+        if (!job) {
+          queueNote(i.project_slug ?? "", `unverified-end:${d.id}:${row.job_id}`, "unverified-end",
+            `The task for items marked "${lab.name}" on #${i.number} "${oneLine(i.title, 80)}" failed, and its record is gone, so nobody can tell whether it had already done part of the work. It was not started again.`);
+          return;
+        }
+        if (job.status !== "failed" || !isInfrastructureEnd(job)) return;
         const tries = Number(d.relaunched) || 0;
         if (tries < RETRY_DELAYS_MS.length) {
           run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, now() + RETRY_DELAYS_MS[tries], mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
           event(i.id, "work-retried", actor, { label: lab.name, round: d.round, retry: tries + 1, in: RETRY_DELAYS_MS[tries], jobId: row.job_id });
-        } else holdRetriesUsed(i, lab, d, tries, job ?? {}, actor, null);
+        } else holdRetriesUsed(i, lab, d, tries, job, actor, null);
       });
     }
   }
@@ -1107,6 +1124,8 @@ export function createTrackerEngine({
   /** "14 h" / "3 h" / "40 min": how long a queued task has waited, in the words a person reads. */
   const waitedText = (ms) => (ms >= HOUR ? `${Math.round(ms / HOUR)} h` : `${Math.max(1, Math.round(ms / 60_000))} min`);
   const WAIT_BECAUSE = Object.freeze({ [WAIT_KINDS.BUDGET]: "the background budget says wait", [WAIT_KINDS.SLOTS]: "every task slot is busy" });
+  /** What a queued task's wait is, in one line: how long (since the first refusal) and why (the last refusal). `w` has `kind`, `reason`, `since`. */
+  const waitSentence = (i, w, t) => `#${i.number} "${oneLine(i.title, 80)}" has waited ${waitedText(t - w.since)} to start (${WAIT_BECAUSE[w.kind] ?? `the last try failed: ${oneLine(w.reason, 120)}`}).`;
   /**
    * A queued task that has been refused for more than `WAIT_NOTE_AFTER_MS` is said to Manta (the existing one-line note, no hold: a held item cannot
    * launch), once per item per `WAIT_NOTE_EVERY_MS`, with the reason of its last refusal. No model call. Waiting rows that ended up not waiting
@@ -1123,9 +1142,8 @@ export function createTrackerEngine({
       said.add(r.itemId);
       if (get("SELECT MAX(w.noted_at) AS at FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id WHERE d.item_id=?", r.itemId).at > t - WAIT_NOTE_EVERY_MS) continue;
       const i = itemRow(r.itemId);
-      const because = WAIT_BECAUSE[r.kind] ?? `the last try failed: ${oneLine(r.reason, 120)}`;
       h.tx(() => {
-        queueNote(i.project_slug, `waiting:${r.did}:${t}`, "waiting", `#${i.number} "${oneLine(i.title, 80)}" has waited ${waitedText(t - r.since)} to start (${because}).`);
+        queueNote(i.project_slug, `waiting:${r.did}:${t}`, "waiting", waitSentence(i, r, t), { dispatchId: r.did, itemId: r.itemId });
         run("UPDATE tracker_wait SET noted_at=? WHERE dispatch_id=?", t, r.did);
       });
     }

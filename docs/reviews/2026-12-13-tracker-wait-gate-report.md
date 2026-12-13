@@ -27,4 +27,12 @@ The one ronda row left did not launch for a reason other than the budget (the st
 
 ## 3. Silent deaths on a copy, one pass of the new engine
 
-Ended failed, label still open, nothing running: ethernal 5, envie 10, ronda 4, leasebot 2, mantaui 1 (22). After one pass: all 22 retried (waiting again with a 15-minute delay); none put to the user yet (that happens only after three retries). 11 of them had a task record; 11 had none (records are kept a week) and were judged from their events: each ended within 4–97 s of starting.
+Ended failed, label still open, nothing running: ethernal 6, envie 23, ronda 6, leasebot 3, mantaui 8 (46; the copy is newer than the first run). Judged by what the history proves (re-run after owner review of #1912):
+
+| History | Rows | After one pass |
+|---|---|---|
+| verified: the task's record shows it did nothing (0 tokens, no result, or a cut-off end reason) | 14 | retried (waiting again with a 15-minute delay): ethernal 3, envie 5, ronda 2, leasebot 1, mantaui 3 |
+| unknown: the task's record is gone (kept a week) | 32 | NOT launched again; one note to Manta each (ethernal 3, envie 18, ronda 4, leasebot 2, mantaui 5); items unchanged |
+| worked or ended another way | 0 | left as they were |
+
+Before the fix all 46 were retried: the 32 with no record were judged "quick" from their events (under two minutes), which a task that used tokens and returned a result can also be. None is put to the user yet (that happens only after three retries).
