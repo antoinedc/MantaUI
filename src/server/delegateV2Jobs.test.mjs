@@ -170,6 +170,7 @@ function world({ jobs: seed = [], git = true } = {}) {
       const mode = fail.synth.shift();
       if (mode === "refuse") throw httpErr(500);
       if (mode === "gone") throw httpErr(404);
+      if (mode === "terminal") throw Object.assign(new Error("the background store shows this delivery as failed"), { terminalFailure: true });
       if (!records.has(body.id)) records.set(body.id, { sid, body }); // idempotent by id
       if (mode === "lost") throw netErr(); // admitted, response lost
     },
@@ -1360,6 +1361,17 @@ test("C1 N7: a parent that no longer exists (404) abandons the delivery once, ne
   const w = world();
   const id = await start(w);
   w.fail.synth.push("gone");
+  w.finish(w.job(id).childSessionID, "succeeded", T0 + 1);
+  await settleV2Job(w.job(id), w.deps);
+  assert.equal(w.job(id).completionDelivery, "abandoned");
+  await retryPendingDeliveries(w.deps);
+  assert.equal(w.calls.synth.length, 1);
+});
+
+test("N7: a delivery the background store has failed for good is abandoned once; the retry owner stops (never re-sent)", async () => {
+  const w = world();
+  const id = await start(w);
+  w.fail.synth.push("terminal");
   w.finish(w.job(id).childSessionID, "succeeded", T0 + 1);
   await settleV2Job(w.job(id), w.deps);
   assert.equal(w.job(id).completionDelivery, "abandoned");

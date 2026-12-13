@@ -679,3 +679,15 @@ test("the retry driver closes an entry whose link was cut: an admitted copy stay
   assert.equal(w.engine._state.relays.msg_admitted.suppressed, "left");
   assert.equal(w.posts.length, 0);
 });
+
+test("rootOf walks to the first session of a replacement chain, and hasHeldMessage sees only parked messages", async () => {
+  const w = world();
+  assert.equal(w.engine.rootOf(NEW), OLD);
+  assert.equal(w.engine.rootOf(OLD), OLD);
+  assert.equal(w.engine.rootOf("ses_unrelated"), "ses_unrelated");
+  assert.equal(w.engine.hasHeldMessage("msg_nope"), false);
+  assert.equal(w.engine.hasHeldMessage(""), false);
+  w.engine._state.held[NEW] = [{ id: "msg_parked", kind: "prompt", args: {}, at: 1 }];
+  assert.equal(w.engine.hasHeldMessage("msg_parked"), true);
+  assert.equal(w.engine.hasHeldMessage("msg_other"), false);
+});
