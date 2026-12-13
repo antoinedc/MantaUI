@@ -6,7 +6,7 @@
 // returns, and nothing is written, sent or run. Private text lives in the returned objects only; the report builder in
 // replay.mjs never writes any of it out.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 
 const BG_ORIGINS = ["schedule", "routine", "peer", "webhook", "plugin", "tracker"];
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -132,6 +132,7 @@ export async function extractHistory({ cutoff, includeRecent, budgetMs, dbPath, 
     let jobs = [];
     let jobsSeen = 0;
     let jobsMissing = 0;
+    let jobsMissingPinned = 0;
     if (jobsPath && existsSync(jobsPath)) {
       const parsed = JSON.parse(readFileSync(jobsPath, "utf8"));
       jobs = Array.isArray(parsed) ? parsed : (parsed.jobs ?? []);
@@ -142,6 +143,7 @@ export async function extractHistory({ cutoff, includeRecent, budgetMs, dbPath, 
         const m = msgStmt.get(j.completionMessageId);
         if (!m) {
           jobsMissing++;
+          if ((j.finishedAt ?? j.createdAt ?? 0) <= cutoff) jobsMissingPinned++;
           continue;
         }
         if (m.time_created > cutoff && !includeRecent) continue;
@@ -190,7 +192,8 @@ export async function extractHistory({ cutoff, includeRecent, budgetMs, dbPath, 
 
     const routines = routinesPath && existsSync(routinesPath) ? (JSON.parse(readFileSync(routinesPath, "utf8")).runs ?? []).map((r) => ({ id: r.id, sessionID: r.sessionID ?? null, startedAt: r.startedAt ?? null, endedAt: r.endedAt ?? null, status: r.status ?? null })) : null;
     const jobRecords = jobs.map((j) => ({ id: j.id, childSessionID: j.childSessionID ?? null, parentSessionID: j.parentSessionID ?? null, createdAt: j.createdAt ?? null, startedAt: j.startedAt ?? null, finishedAt: j.finishedAt ?? null, status: j.status ?? null }));
-    const lead = { slug: "manta", present: !!agentsRoot && existsSync(`${agentsRoot}/manta`), root: agentsRoot ?? null };
+    const leadDir = agentsRoot ? `${agentsRoot}/manta` : null;
+    const lead = { slug: "manta", present: !!leadDir && existsSync(leadDir), root: agentsRoot ?? null, since: leadDir && existsSync(leadDir) ? (statSync(leadDir).birthtimeMs || null) : null };
 
     return {
       cutoff,
@@ -206,6 +209,7 @@ export async function extractHistory({ cutoff, includeRecent, budgetMs, dbPath, 
       lead,
       jobsSeen,
       jobsMissing,
+      jobsMissingPinned,
     };
   } finally {
     hist.close();

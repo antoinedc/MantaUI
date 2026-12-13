@@ -1,266 +1,1446 @@
 {
  "cutoff": 1797123706262,
- "extractedMs": 4561,
+ "includeRecent": true,
+ "extractedMs": 1000,
  "partial": false,
  "coverage": {
-  "promptOriginRows": 244,
-  "events": 298,
+  "promptOriginRows": 246,
+  "events": 300,
   "missingInHistory": 15,
-  "jobsInStore": 92,
-  "jobsMissingInHistory": 38,
-  "cancelCalls": 92,
-  "verifiedCancelCalls": 64,
-  "distinctCancelledPairs": 57,
-  "ledHeuristic": {
-   "not-led (a subagent's session)": 13,
-   "plausibly led (heuristic)": 285
-  }
- },
- "candidate": {
-  "byState": {
-   "legacy": 13,
-   "posted": 258,
-   "cancelled": 12
+  "jobsInStore": 93,
+  "jobsMissingInHistory": 39,
+  "jobsMissingInHistoryPinned": 35,
+  "scheduleCalls": {
+   "calls": 137,
+   "verified": 64,
+   "distinctGenerations": 57,
+   "createsFound": 130
   },
-  "dangling": 0,
-  "sends": 258,
-  "duplicateAdmittedIds": 0,
-  "accepted": 283
+  "conversationsLed": {
+   "unknown:lead-not-yet-created": 12,
+   "led:ordinary-chat": 205,
+   "led:ended-routine-run": 71,
+   "unknown:child-session-no-job-record": 6,
+   "led:ended-task-session": 6
+  },
+  "scheduleGeneration": {
+   "reconstructed": 198,
+   "no-create-call": 1,
+   "create-in-another-conversation": 1
+  },
+  "engineCancelled": 11
+ },
+ "strata": {
+  "comparable": [
+   "job",
+   "peer",
+   "plugin",
+   "schedule",
+   "tracker"
+  ],
+  "notAvailable": {
+   "trackerPromptsNotInHistory": 15,
+   "taskResultsNotInHistory": 39,
+   "taskResultsNotInHistoryPinned": 35
+  },
+  "zeroHistory": [
+   "routine",
+   "webhook"
+  ]
  },
  "pinned": {
   "overall": {
    "events": 294,
    "delivered": 279,
-   "beforeCost": 250.34211939999992,
-   "afterCost": 248.59806299999997,
-   "beforeTurns": 279,
-   "afterTurns": 267,
-   "changed": 12,
-   "credited": 8,
-   "creditedSaving": 1.7440564,
-   "grossSaving": 3.367463,
    "missing": 15,
+   "beforeCost": 250.3421194,
+   "afterCost": 249.5372966,
+   "beforeTurns": 279,
+   "afterTurns": 273,
+   "changed": 11,
+   "credited": 6,
+   "examples": 5,
+   "creditedGrossSaving": 1.1048708,
+   "creditedCacheCharge": 0.300048,
+   "creditedSaving": 0.8048228,
+   "changedNotCredited": 5,
+   "changedNotCreditedCost": 1.9073488,
    "unpriced": 0
   },
   "byOrigin": {
    "job": {
     "events": 53,
     "delivered": 53,
-    "beforeCost": 38.48526010000002,
-    "afterCost": 38.48526010000002,
+    "missing": 0,
+    "beforeCost": 38.4852601,
+    "afterCost": 38.4852601,
     "beforeTurns": 53,
     "afterTurns": 53,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 0,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    },
    "peer": {
     "events": 2,
     "delivered": 2,
+    "missing": 0,
     "beforeCost": 1.1645073,
     "afterCost": 1.1645073,
     "beforeTurns": 2,
     "afterTurns": 2,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 0,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    },
    "plugin": {
     "events": 5,
     "delivered": 5,
-    "beforeCost": 0.6858402000000001,
-    "afterCost": 0.6858402000000001,
+    "missing": 0,
+    "beforeCost": 0.6858402,
+    "afterCost": 0.6858402,
     "beforeTurns": 5,
     "afterTurns": 5,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 0,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    },
    "schedule": {
     "events": 196,
     "delivered": 196,
-    "beforeCost": 176.2817596,
-    "afterCost": 174.53770320000004,
-    "beforeTurns": 196,
-    "afterTurns": 184,
-    "changed": 12,
-    "credited": 8,
-    "creditedSaving": 1.7440564,
-    "grossSaving": 3.367463,
     "missing": 0,
+    "beforeCost": 176.2817596,
+    "afterCost": 175.4769368,
+    "beforeTurns": 196,
+    "afterTurns": 190,
+    "changed": 11,
+    "credited": 6,
+    "examples": 5,
+    "creditedGrossSaving": 1.1048708,
+    "creditedCacheCharge": 0.300048,
+    "creditedSaving": 0.8048228,
+    "changedNotCredited": 5,
+    "changedNotCreditedCost": 1.9073488,
     "unpriced": 0
    },
    "tracker": {
     "events": 38,
     "delivered": 23,
-    "beforeCost": 33.724752200000005,
-    "afterCost": 33.724752200000005,
+    "missing": 15,
+    "beforeCost": 33.7247522,
+    "afterCost": 33.7247522,
     "beforeTurns": 23,
     "afterTurns": 23,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 15,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    }
   }
  },
- "recent": {
+ "latest": {
   "overall": {
-   "events": 4,
-   "delivered": 4,
-   "beforeCost": 3.6416826,
-   "afterCost": 3.6416826,
-   "beforeTurns": 4,
-   "afterTurns": 4,
+   "events": 6,
+   "delivered": 6,
+   "missing": 0,
+   "beforeCost": 11.4181576,
+   "afterCost": 11.4181576,
+   "beforeTurns": 6,
+   "afterTurns": 6,
    "changed": 0,
    "credited": 0,
+   "examples": 0,
+   "creditedGrossSaving": 0,
+   "creditedCacheCharge": 0,
    "creditedSaving": 0,
-   "grossSaving": 0,
-   "missing": 0,
+   "changedNotCredited": 0,
+   "changedNotCreditedCost": 0,
    "unpriced": 0
   },
   "byOrigin": {
    "job": {
     "events": 1,
     "delivered": 1,
-    "beforeCost": 0.30447500000000005,
-    "afterCost": 0.30447500000000005,
+    "missing": 0,
+    "beforeCost": 2.1568968,
+    "afterCost": 2.1568968,
     "beforeTurns": 1,
     "afterTurns": 1,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 0,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    },
    "schedule": {
-    "events": 2,
-    "delivered": 2,
-    "beforeCost": 3.0864258,
-    "afterCost": 3.0864258,
-    "beforeTurns": 2,
-    "afterTurns": 2,
+    "events": 4,
+    "delivered": 4,
+    "missing": 0,
+    "beforeCost": 9.010479,
+    "afterCost": 9.010479,
+    "beforeTurns": 4,
+    "afterTurns": 4,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 0,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    },
    "tracker": {
     "events": 1,
     "delivered": 1,
-    "beforeCost": 0.25078180000000005,
-    "afterCost": 0.25078180000000005,
+    "missing": 0,
+    "beforeCost": 0.2507818,
+    "afterCost": 0.2507818,
     "beforeTurns": 1,
     "afterTurns": 1,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 0,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    }
   }
  },
  "all": {
   "overall": {
-   "events": 298,
-   "delivered": 283,
-   "beforeCost": 253.9838019999999,
-   "afterCost": 252.23974559999996,
-   "beforeTurns": 283,
-   "afterTurns": 271,
-   "changed": 12,
-   "credited": 8,
-   "creditedSaving": 1.7440564,
-   "grossSaving": 3.367463,
+   "events": 300,
+   "delivered": 285,
    "missing": 15,
+   "beforeCost": 261.760277,
+   "afterCost": 260.9554542,
+   "beforeTurns": 285,
+   "afterTurns": 279,
+   "changed": 11,
+   "credited": 6,
+   "examples": 5,
+   "creditedGrossSaving": 1.1048708,
+   "creditedCacheCharge": 0.300048,
+   "creditedSaving": 0.8048228,
+   "changedNotCredited": 5,
+   "changedNotCreditedCost": 1.9073488,
    "unpriced": 0
   },
   "byOrigin": {
    "job": {
     "events": 54,
     "delivered": 54,
-    "beforeCost": 38.789735100000016,
-    "afterCost": 38.789735100000016,
+    "missing": 0,
+    "beforeCost": 40.6421569,
+    "afterCost": 40.6421569,
     "beforeTurns": 54,
     "afterTurns": 54,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 0,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    },
    "peer": {
     "events": 2,
     "delivered": 2,
+    "missing": 0,
     "beforeCost": 1.1645073,
     "afterCost": 1.1645073,
     "beforeTurns": 2,
     "afterTurns": 2,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 0,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    },
    "plugin": {
     "events": 5,
     "delivered": 5,
-    "beforeCost": 0.6858402000000001,
-    "afterCost": 0.6858402000000001,
+    "missing": 0,
+    "beforeCost": 0.6858402,
+    "afterCost": 0.6858402,
     "beforeTurns": 5,
     "afterTurns": 5,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 0,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    },
    "schedule": {
-    "events": 198,
-    "delivered": 198,
-    "beforeCost": 179.3681854,
-    "afterCost": 177.62412900000004,
-    "beforeTurns": 198,
-    "afterTurns": 186,
-    "changed": 12,
-    "credited": 8,
-    "creditedSaving": 1.7440564,
-    "grossSaving": 3.367463,
+    "events": 200,
+    "delivered": 200,
     "missing": 0,
+    "beforeCost": 185.2922386,
+    "afterCost": 184.4874158,
+    "beforeTurns": 200,
+    "afterTurns": 194,
+    "changed": 11,
+    "credited": 6,
+    "examples": 5,
+    "creditedGrossSaving": 1.1048708,
+    "creditedCacheCharge": 0.300048,
+    "creditedSaving": 0.8048228,
+    "changedNotCredited": 5,
+    "changedNotCreditedCost": 1.9073488,
     "unpriced": 0
    },
    "tracker": {
     "events": 39,
     "delivered": 24,
+    "missing": 15,
     "beforeCost": 33.975534,
     "afterCost": 33.975534,
     "beforeTurns": 24,
     "afterTurns": 24,
     "changed": 0,
     "credited": 0,
+    "examples": 0,
+    "creditedGrossSaving": 0,
+    "creditedCacheCharge": 0,
     "creditedSaving": 0,
-    "grossSaving": 0,
-    "missing": 15,
+    "changedNotCredited": 0,
+    "changedNotCreditedCost": 0,
     "unpriced": 0
    }
   }
+ },
+ "examples": [
+  {
+   "n": 94,
+   "origin": "schedule",
+   "session": "s2",
+   "window": "pinned",
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "cancelAfterS": 13,
+   "firingAfterCancel": false,
+   "cancelBeforeIdleS": 10,
+   "selfRecancelsThatAnsweredCancelled": 1,
+   "spanSteps": 3,
+   "spanTools": [
+    "schedule_list",
+    "schedule_cancel"
+   ],
+   "userVisibleTextChars": 133,
+   "recordedCost": 0.2757984,
+   "cacheRewriteCharge": 0,
+   "netSaving": 0.2757984,
+   "routingModelCost": 0,
+   "savingOverCharges": "no charge",
+   "tokens": {
+    "input": 8,
+    "output": 140,
+    "reasoning": 0,
+    "cacheRead": 1321732,
+    "cacheWrite": 1724
+   },
+   "models": [
+    "claude-opus-5-5"
+   ]
+  },
+  {
+   "n": 221,
+   "origin": "schedule",
+   "session": "s18",
+   "window": "pinned",
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "cancelAfterS": 78,
+   "firingAfterCancel": false,
+   "cancelBeforeIdleS": 10,
+   "selfRecancelsThatAnsweredCancelled": 0,
+   "spanSteps": 2,
+   "spanTools": [
+    "schedule_list"
+   ],
+   "userVisibleTextChars": 180,
+   "recordedCost": 0.1413738,
+   "cacheRewriteCharge": 0,
+   "netSaving": 0.1413738,
+   "routingModelCost": 0,
+   "savingOverCharges": "no charge",
+   "tokens": {
+    "input": 6,
+    "output": 135,
+    "reasoning": 0,
+    "cacheRead": 666899,
+    "cacheWrite": 1054
+   },
+   "models": [
+    "claude-opus-5-5"
+   ]
+  },
+  {
+   "n": 228,
+   "origin": "schedule",
+   "session": "s7",
+   "window": "pinned",
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "cancelAfterS": 8,
+   "firingAfterCancel": false,
+   "cancelBeforeIdleS": 4,
+   "selfRecancelsThatAnsweredCancelled": 0,
+   "spanSteps": 2,
+   "spanTools": [
+    "schedule_list"
+   ],
+   "userVisibleTextChars": 94,
+   "recordedCost": 0.1642058,
+   "cacheRewriteCharge": 0,
+   "netSaving": 0.1642058,
+   "routingModelCost": 0,
+   "savingOverCharges": "no charge",
+   "tokens": {
+    "input": 6,
+    "output": 91,
+    "reasoning": 0,
+    "cacheRead": 801159,
+    "cacheWrite": 426
+   },
+   "models": [
+    "claude-opus-5-5"
+   ]
+  },
+  {
+   "n": 266,
+   "origin": "schedule",
+   "session": "s18",
+   "window": "pinned",
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "cancelAfterS": 2004,
+   "firingAfterCancel": true,
+   "cancelBeforeIdleS": null,
+   "selfRecancelsThatAnsweredCancelled": 1,
+   "spanSteps": 2,
+   "spanTools": [
+    "schedule_cancel",
+    "schedule_list"
+   ],
+   "userVisibleTextChars": 122,
+   "recordedCost": 0.2056994,
+   "cacheRewriteCharge": 0,
+   "netSaving": 0.2056994,
+   "routingModelCost": 0,
+   "savingOverCharges": "no charge",
+   "tokens": {
+    "input": 6,
+    "output": 130,
+    "reasoning": 0,
+    "cacheRead": 1003602,
+    "cacheWrite": 471
+   },
+   "models": [
+    "claude-opus-5-5"
+   ]
+  },
+  {
+   "n": 274,
+   "origin": "schedule",
+   "session": "s18",
+   "window": "pinned",
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "cancelAfterS": 336,
+   "firingAfterCancel": false,
+   "cancelBeforeIdleS": 11,
+   "selfRecancelsThatAnsweredCancelled": 1,
+   "spanSteps": 2,
+   "spanTools": [
+    "schedule_cancel",
+    "schedule_list"
+   ],
+   "userVisibleTextChars": 137,
+   "recordedCost": 0.2171586,
+   "cacheRewriteCharge": 0,
+   "netSaving": 0.2171586,
+   "routingModelCost": 0,
+   "savingOverCharges": "no charge",
+   "tokens": {
+    "input": 6,
+    "output": 135,
+    "reasoning": 0,
+    "cacheRead": 1043773,
+    "cacheWrite": 1136
+   },
+   "models": [
+    "claude-opus-5-5"
+   ]
+  }
+ ],
+ "changed": [
+  {
+   "n": 94,
+   "origin": "schedule",
+   "session": "s2",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 13,
+   "firingAfterCancel": false,
+   "recordedCost": 0.2757984,
+   "credited": true,
+   "example": true,
+   "notCreditedBecause": [],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "owed": {
+    "listed": 1,
+    "cancelledSelf": 1,
+    "cancelledOther": 0,
+    "created": 0,
+    "handoffsStarted": 0,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 0,
+    "shell": 0,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 1,
+    "duplicateCreates": 0,
+    "handoffsInReplacement": 0,
+    "inert": true,
+    "verdict": "inert",
+    "textChars": 133
+   },
+   "cacheRewriteCharge": 0,
+   "charged": "net saving"
+  },
+  {
+   "n": 108,
+   "origin": "schedule",
+   "session": "s2",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 27,
+   "firingAfterCancel": false,
+   "recordedCost": 0.4576856,
+   "credited": false,
+   "example": false,
+   "notCreditedBecause": [
+    "owed-work"
+   ],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": false,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "owed": {
+    "listed": 1,
+    "cancelledSelf": 0,
+    "cancelledOther": 0,
+    "created": 1,
+    "handoffsStarted": 0,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 0,
+    "shell": 1,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 2,
+    "duplicateCreates": 1,
+    "handoffsInReplacement": 0,
+    "inert": false,
+    "verdict": "unproven",
+    "textChars": 222
+   },
+   "cacheRewriteCharge": 0,
+   "charged": "price and lead turn kept (the work it did is paid for)"
+  },
+  {
+   "n": 111,
+   "origin": "schedule",
+   "session": "s2",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 171,
+   "firingAfterCancel": true,
+   "recordedCost": 0.32523280000000004,
+   "credited": false,
+   "example": false,
+   "notCreditedBecause": [
+    "depends-on-a-skipped-span"
+   ],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": false
+   },
+   "owed": {
+    "listed": 1,
+    "cancelledSelf": 1,
+    "cancelledOther": 0,
+    "created": 0,
+    "handoffsStarted": 0,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 0,
+    "shell": 0,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 1,
+    "duplicateCreates": 0,
+    "handoffsInReplacement": 0,
+    "inert": true,
+    "verdict": "inert",
+    "textChars": 233
+   },
+   "cacheRewriteCharge": 0,
+   "charged": "price and lead turn kept (the work it did is paid for)"
+  },
+  {
+   "n": 220,
+   "origin": "schedule",
+   "session": "s14",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 46,
+   "firingAfterCancel": false,
+   "recordedCost": 0.6152952,
+   "credited": false,
+   "example": false,
+   "notCreditedBecause": [
+    "span-cancels-another-schedule",
+    "owed-work",
+    "long-user-visible-text"
+   ],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": false,
+    "spanInert": false,
+    "shortText": false,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "owed": {
+    "listed": 1,
+    "cancelledSelf": 0,
+    "cancelledOther": 1,
+    "created": 0,
+    "handoffsStarted": 2,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 1,
+    "shell": 0,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 1,
+    "duplicateCreates": 0,
+    "handoffsInReplacement": 2,
+    "inert": false,
+    "verdict": "work-moves-to-replacement-and-changes-other-schedules",
+    "textChars": 635
+   },
+   "cacheRewriteCharge": 0,
+   "charged": "price and lead turn kept (the work it did is paid for)"
+  },
+  {
+   "n": 221,
+   "origin": "schedule",
+   "session": "s18",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 78,
+   "firingAfterCancel": false,
+   "recordedCost": 0.1413738,
+   "credited": true,
+   "example": true,
+   "notCreditedBecause": [],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "owed": {
+    "listed": 1,
+    "cancelledSelf": 0,
+    "cancelledOther": 0,
+    "created": 0,
+    "handoffsStarted": 0,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 0,
+    "shell": 0,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 0,
+    "duplicateCreates": 0,
+    "handoffsInReplacement": 0,
+    "inert": true,
+    "verdict": "inert",
+    "textChars": 180
+   },
+   "cacheRewriteCharge": 0,
+   "charged": "net saving"
+  },
+  {
+   "n": 228,
+   "origin": "schedule",
+   "session": "s7",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 8,
+   "firingAfterCancel": false,
+   "recordedCost": 0.1642058,
+   "credited": true,
+   "example": true,
+   "notCreditedBecause": [],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "owed": {
+    "listed": 1,
+    "cancelledSelf": 0,
+    "cancelledOther": 0,
+    "created": 0,
+    "handoffsStarted": 0,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 0,
+    "shell": 0,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 0,
+    "duplicateCreates": 0,
+    "handoffsInReplacement": 0,
+    "inert": true,
+    "verdict": "inert",
+    "textChars": 94
+   },
+   "cacheRewriteCharge": 0,
+   "charged": "net saving"
+  },
+  {
+   "n": 265,
+   "origin": "schedule",
+   "session": "s21",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 16,
+   "firingAfterCancel": false,
+   "recordedCost": 0.27462739999999997,
+   "credited": false,
+   "example": false,
+   "notCreditedBecause": [
+    "span-cancels-another-schedule",
+    "owed-work"
+   ],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": false,
+    "spanInert": false,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "owed": {
+    "listed": 1,
+    "cancelledSelf": 1,
+    "cancelledOther": 1,
+    "created": 0,
+    "handoffsStarted": 2,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 0,
+    "shell": 0,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 1,
+    "duplicateCreates": 0,
+    "handoffsInReplacement": 2,
+    "inert": false,
+    "verdict": "work-moves-to-replacement-and-changes-other-schedules",
+    "textChars": 158
+   },
+   "cacheRewriteCharge": 0,
+   "charged": "price and lead turn kept (the work it did is paid for)"
+  },
+  {
+   "n": 266,
+   "origin": "schedule",
+   "session": "s18",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 2004,
+   "firingAfterCancel": true,
+   "recordedCost": 0.2056994,
+   "credited": true,
+   "example": true,
+   "notCreditedBecause": [],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "owed": {
+    "listed": 1,
+    "cancelledSelf": 1,
+    "cancelledOther": 0,
+    "created": 0,
+    "handoffsStarted": 0,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 0,
+    "shell": 0,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 0,
+    "duplicateCreates": 0,
+    "handoffsInReplacement": 0,
+    "inert": true,
+    "verdict": "inert",
+    "textChars": 122
+   },
+   "cacheRewriteCharge": 0,
+   "charged": "net saving"
+  },
+  {
+   "n": 269,
+   "origin": "schedule",
+   "session": "s21",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 434,
+   "firingAfterCancel": true,
+   "recordedCost": 0.23450780000000002,
+   "credited": false,
+   "example": false,
+   "notCreditedBecause": [
+    "span-cancels-another-schedule",
+    "owed-work"
+   ],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": false,
+    "spanInert": false,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "owed": {
+    "listed": 3,
+    "cancelledSelf": 2,
+    "cancelledOther": 1,
+    "created": 0,
+    "handoffsStarted": 0,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 0,
+    "shell": 0,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 1,
+    "duplicateCreates": 0,
+    "handoffsInReplacement": 0,
+    "inert": false,
+    "verdict": "unproven",
+    "textChars": 329
+   },
+   "cacheRewriteCharge": 0,
+   "charged": "price and lead turn kept (the work it did is paid for)"
+  },
+  {
+   "n": 274,
+   "origin": "schedule",
+   "session": "s18",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 336,
+   "firingAfterCancel": false,
+   "recordedCost": 0.2171586,
+   "credited": true,
+   "example": true,
+   "notCreditedBecause": [],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "owed": {
+    "listed": 1,
+    "cancelledSelf": 1,
+    "cancelledOther": 0,
+    "created": 0,
+    "handoffsStarted": 0,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 0,
+    "shell": 0,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 0,
+    "duplicateCreates": 0,
+    "handoffsInReplacement": 0,
+    "inert": true,
+    "verdict": "inert",
+    "textChars": 137
+   },
+   "cacheRewriteCharge": 0,
+   "charged": "net saving"
+  },
+  {
+   "n": 281,
+   "origin": "schedule",
+   "session": "s21",
+   "window": "pinned",
+   "engineCancelledInVariants": "4/4",
+   "cancelAfterS": 14,
+   "firingAfterCancel": false,
+   "recordedCost": 0.1006348,
+   "credited": true,
+   "example": false,
+   "notCreditedBecause": [],
+   "proofs": {
+    "led": true,
+    "generation": true,
+    "timingExplained": true,
+    "cancellationVerified": true,
+    "claimCancelled": true,
+    "spanClean": true,
+    "spanCancelsOnlyThisJob": true,
+    "spanInert": true,
+    "shortText": true,
+    "textIdentical": true,
+    "noDependency": true
+   },
+   "owed": {
+    "listed": 1,
+    "cancelledSelf": 0,
+    "cancelledOther": 0,
+    "created": 0,
+    "handoffsStarted": 0,
+    "handoffsRefused": 0,
+    "conversationHandoffs": 0,
+    "shell": 0,
+    "otherTools": 0,
+    "replacementCreatedByCancellingTurn": 0,
+    "duplicateCreates": 0,
+    "handoffsInReplacement": 0,
+    "inert": true,
+    "verdict": "inert",
+    "textChars": 97
+   },
+   "cacheRewriteCharge": 0.3000480005846063,
+   "charged": "net saving"
+  }
+ ],
+ "previousFive": {
+  "identifiable": false,
+  "note": "The hidden-worker replay of phase 4a printed five price-gated examples without ids (a webhook, a peer message, a plugin job, two schedule check-ins). They cannot be matched to a row of this history. Every one of those kinds is delivered to the lead unchanged here; none is skipped or credited.",
+  "deliveredUnchangedHere": {
+   "webhook": 0,
+   "peer": 2,
+   "plugin": 5,
+   "schedule": 189
+  }
+ },
+ "recovery": {
+  "refusal": {
+   "accepted": 314,
+   "sends": 413,
+   "distinctMessageIds": 284,
+   "retries": 129,
+   "extraAdmissions": 0,
+   "refusedAtIntake": 0,
+   "restarts": 0,
+   "dangling": 0,
+   "failedVisible": 0,
+   "states": {
+    "posted": 280,
+    "cancelled": 29,
+    "folded": 5
+   },
+   "maxSettleS": 3335,
+   "charge": 0,
+   "unpricedExtra": 0
+  },
+  "lost": {
+   "accepted": 314,
+   "sends": 294,
+   "distinctMessageIds": 294,
+   "retries": 0,
+   "extraAdmissions": 0,
+   "refusedAtIntake": 0,
+   "restarts": 0,
+   "dangling": 0,
+   "failedVisible": 0,
+   "states": {
+    "posted": 294,
+    "cancelled": 15,
+    "folded": 5
+   },
+   "maxSettleS": 3340,
+   "charge": 0,
+   "unpricedExtra": 0
+  },
+  "swallow": {
+   "accepted": 314,
+   "sends": 377,
+   "distinctMessageIds": 285,
+   "retries": 92,
+   "extraAdmissions": 0,
+   "refusedAtIntake": 0,
+   "restarts": 0,
+   "dangling": 0,
+   "failedVisible": 0,
+   "states": {
+    "posted": 282,
+    "cancelled": 27,
+    "folded": 5
+   },
+   "maxSettleS": 3335,
+   "charge": 0,
+   "unpricedExtra": 0
+  },
+  "concurrent": {
+   "accepted": 314,
+   "sends": 302,
+   "distinctMessageIds": 302,
+   "retries": 0,
+   "extraAdmissions": 0,
+   "refusedAtIntake": 0,
+   "restarts": 0,
+   "dangling": 0,
+   "failedVisible": 0,
+   "states": {
+    "posted": 302,
+    "cancelled": 9,
+    "folded": 3
+   },
+   "maxSettleS": 3335,
+   "charge": 0,
+   "unpricedExtra": 0
+  },
+  "restart": {
+   "accepted": 314,
+   "sends": 302,
+   "distinctMessageIds": 302,
+   "retries": 0,
+   "extraAdmissions": 0,
+   "refusedAtIntake": 0,
+   "restarts": 70,
+   "dangling": 0,
+   "failedVisible": 0,
+   "states": {
+    "posted": 302,
+    "cancelled": 9,
+    "folded": 3
+   },
+   "maxSettleS": 3335,
+   "charge": 0,
+   "unpricedExtra": 0
+  },
+  "crash": {
+   "accepted": 314,
+   "sends": 294,
+   "distinctMessageIds": 294,
+   "retries": 0,
+   "extraAdmissions": 0,
+   "refusedAtIntake": 0,
+   "restarts": 814,
+   "dangling": 0,
+   "failedVisible": 0,
+   "states": {
+    "posted": 294,
+    "cancelled": 15,
+    "folded": 5
+   },
+   "maxSettleS": 3340,
+   "charge": 0,
+   "unpricedExtra": 0
+  }
+ },
+ "scenarioErrors": {},
+ "baseVariants": [
+  {
+   "accepted": 314,
+   "sends": 295,
+   "retries": 0,
+   "extraAdmissions": 0,
+   "dangling": 0,
+   "duplicateAdmittedIds": 0,
+   "states": {
+    "posted": 295,
+    "cancelled": 15,
+    "folded": 4
+   },
+   "legacy": 18,
+   "failedVisible": 0
+  },
+  {
+   "accepted": 314,
+   "sends": 295,
+   "retries": 0,
+   "extraAdmissions": 0,
+   "dangling": 0,
+   "duplicateAdmittedIds": 0,
+   "states": {
+    "posted": 295,
+    "cancelled": 15,
+    "folded": 4
+   },
+   "legacy": 18,
+   "failedVisible": 0
+  },
+  {
+   "accepted": 314,
+   "sends": 295,
+   "retries": 0,
+   "extraAdmissions": 0,
+   "dangling": 0,
+   "duplicateAdmittedIds": 0,
+   "states": {
+    "posted": 295,
+    "cancelled": 15,
+    "folded": 4
+   },
+   "legacy": 18,
+   "failedVisible": 0
+  },
+  {
+   "accepted": 314,
+   "sends": 295,
+   "retries": 0,
+   "extraAdmissions": 0,
+   "dangling": 0,
+   "duplicateAdmittedIds": 0,
+   "states": {
+    "posted": 295,
+    "cancelled": 15,
+    "folded": 4
+   },
+   "legacy": 18,
+   "failedVisible": 0
+  }
+ ],
+ "cache": {
+  "ttlMs": 300000,
+  "longTtlMs": 3600000,
+  "provenSkips": 6,
+  "engineSkips": 11,
+  "coldSteps5m": 1,
+  "charge5m": 0.300048,
+  "charge60m": 0
+ },
+ "rates": {
+  "claude-opus-5-5": {
+   "n": 1304,
+   "ok": true,
+   "meanRelErr": 1e-7,
+   "perMillion": {
+    "input": 3.9997057,
+    "output": 19.9999905,
+    "cacheRead": 0.2,
+    "cacheWrite": 5
+   }
+  },
+  "claude-sonnet-5-5": {
+   "n": 2466,
+   "ok": true,
+   "meanRelErr": 0,
+   "perMillion": {
+    "input": 1.9985452,
+    "output": 9.9999989,
+    "cacheRead": 0.1,
+    "cacheWrite": 2.5000001
+   }
+  },
+  "gpt-6-sol": {
+   "n": 629,
+   "ok": false,
+   "meanRelErr": 1,
+   "perMillion": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0
+   }
+  },
+  "claude-fable-5-1": {
+   "n": 24,
+   "ok": true,
+   "meanRelErr": 0.0000149,
+   "perMillion": {
+    "input": 0.0399155,
+    "output": 49.9993814,
+    "cacheRead": 0.2500523,
+    "cacheWrite": 12.4995067
+   }
+  },
+  "gpt-6-astra": {
+   "n": 34,
+   "ok": false,
+   "meanRelErr": 1,
+   "perMillion": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0
+   }
+  },
+  "gpt-6.1-sol": {
+   "n": 1543,
+   "ok": false,
+   "meanRelErr": 1,
+   "perMillion": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0
+   }
+  }
+ },
+ "assumptions": [
+  "Led status is reconstructed with the rules of agents.classify from the records of that moment (session row, internal marker, routine run, job record, agents folder); a conversation whose facts are pruned is unknown and passes through the existing path with no credit.",
+  "A firing is in the minute of the delivery it caused or earlier; the instant inside a due minute (30 s poll) and the chat's idle boundary (2 s) are varied, and a skip counts only if the engine cancels it in all four variants.",
+  "The chat's busy intervals are the recorded ones, minus the turns the candidate itself skips; the cancel call exists only if the turn that made it runs.",
+  "A skip that cannot be vouched for is charged as if its turn still ran (price and lead turn): the work it did is paid for, not lost; where that work is queued in a replacement schedule, the trace says so.",
+  "The prompt cache is assumed to expire after 5 minutes (the shorter TTL); a 60 minute TTL is reported as sensitivity. Re-write prices are fitted from this history's own recorded costs.",
+  "Recovery scenarios inject faults at the admission boundary of the same timeline; an extra model admission is a send of an id that had already landed."
+ ],
+ "gate": {
+  "pass": true,
+  "checks": [
+   {
+    "id": "extraction-complete",
+    "ok": true,
+    "detail": "partial=false"
+   },
+   {
+    "id": "coverage-reported",
+    "ok": true,
+    "detail": "events=300"
+   },
+   {
+    "id": "strictly-lower-cost",
+    "ok": true,
+    "detail": "before 250.3421194 → after 249.5372966 (credited saving 0.8048228, worst-scenario recovery charge 0)"
+   },
+   {
+    "id": "fewer-lead-turns",
+    "ok": true,
+    "detail": "279 → 273"
+   },
+   {
+    "id": "five-real-examples",
+    "ok": true,
+    "detail": "5 individually proven (needs 5)"
+   },
+   {
+    "id": "each-example-at-least-5x-its-charges",
+    "ok": true,
+    "detail": "routing 0 + recovery charge 0 + cache charge each; 0 below 5×"
+   },
+   {
+    "id": "ordinary-repeats-still-run",
+    "ok": true,
+    "detail": "189 schedule firings of uncancelled or later-than-claim jobs are delivered unchanged"
+   },
+   {
+    "id": "every-changed-event-has-a-full-proof-record",
+    "ok": true,
+    "detail": "proofs recorded for all changed events"
+   },
+   {
+    "id": "no-unpriced-credit",
+    "ok": true,
+    "detail": "every credited span priced"
+   },
+   {
+    "id": "latest-window-complete-and-reported",
+    "ok": true,
+    "detail": "events 6, cost 11.4181576 → 11.4181576, turns 6 → 6"
+   },
+   {
+    "id": "latest-window-no-regression",
+    "ok": true,
+    "detail": "after ≤ before in the latest window"
+   },
+   {
+    "id": "recovery-measured-in-every-scenario",
+    "ok": true,
+    "detail": "refusal, lost, swallow, concurrent, restart, crash"
+   },
+   {
+    "id": "recovery-every-accepted-input-ends-in-one-terminal-state",
+    "ok": true,
+    "detail": "posted + folded + cancelled + failed = accepted, per scenario"
+   },
+   {
+    "id": "recovery-no-unpriced-extra-admission",
+    "ok": true,
+    "detail": "every extra admission priced"
+   },
+   {
+    "id": "recovery-nothing-dangling",
+    "ok": true,
+    "detail": "no waiting/sending receipt after the drain"
+   },
+   {
+    "id": "no-duplicate-admitted-ids",
+    "ok": true,
+    "detail": "base runs"
+   },
+   {
+    "id": "cache-effect-bounded",
+    "ok": true,
+    "detail": "5m charge 0.300048, 1h charge 0"
+   }
+  ]
  }
 }

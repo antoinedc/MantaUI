@@ -27,7 +27,7 @@ export const CACHE_TTL_MS = 5 * 60_000; // the shorter cache TTL (worst case); 1
 export const CACHE_TTL_LONG_MS = 60 * 60_000;
 export const MAX_TICK_WINDOW_MS = 3 * 24 * 3600_000;
 export const TEXT_LIMIT_CHARS = 400; // a credited span may only have said a short "nothing to do"
-export const RECOVERY_SCENARIOS = ["refusal", "lost", "swallow", "concurrent", "restart"];
+export const RECOVERY_SCENARIOS = ["refusal", "lost", "swallow", "concurrent", "restart", "crash"];
 
 /** Spans that end at one of these are a clean end of the lead's work on that prompt. */
 export const CLEAN_ENDS = new Set(["idle", "user", "synthetic"]);
@@ -47,6 +47,7 @@ export function reconstructLed(ev, ctx) {
   const s = ev.session;
   if (!s?.found) return { kind: "unknown", rule: "no-session-record" };
   if (!ctx.lead?.present) return { kind: "unknown", rule: "no-lead" };
+  if (ctx.lead.since != null && ev.at < ctx.lead.since) return { kind: "unknown", rule: "lead-not-yet-created" };
   if (s.internal) {
     if (!s.runId) return { kind: "not-led", rule: "internal" };
     if (!ctx.routines) return { kind: "unknown", rule: "routines-unreadable" };
@@ -179,7 +180,7 @@ export function inputIntervals(timeline, slackMs = 0) {
   return out;
 }
 
-const within = (iv, t) => iv.some((x) => x.start <= t && t < x.end);
+const within = (iv, t) => iv.some((x) => x.start < t && t < x.end); // an input that starts at this very instant has not made the chat busy yet
 
 // -------------------------------------------------------------------------------------------------------------- candidate
 
@@ -193,13 +194,25 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
   const evs = ctx.events.filter((e) => e.found);
   // The conversation's busy intervals are the HISTORICAL ones (history is the witness of when the lead was working), minus the
   // turns of inputs the candidate itself skipped (those turns would not have happened).
+  // Under injected faults a delivery happens when the candidate manages it, not when history says: then every replayed event's own turn leaves
+  // the recorded intervals and is opened (dynamically, for as long as it really ran) when its message lands.
   const skippedSeqs = new Map();
-  for (const e of evs) if (skipped.has(e.n)) skippedSeqs.set(e.sessionId, (skippedSeqs.get(e.sessionId) ?? new Set()).add(e.seq));
+  for (const e of evs) if (skipped.has(e.n) || scenario !== "none") skippedSeqs.set(e.sessionId, (skippedSeqs.get(e.sessionId) ?? new Set()).add(e.seq));
   const masks = new Map();
   for (const [sid, tl] of ctx.timelines) masks.set(sid, inputIntervals(tl, slackMs).filter((iv) => !skippedSeqs.get(sid)?.has(iv.seq)));
-  const dynamic = new Map(); // (unused: kept empty so the busy helper stays one function)
+  const dynamic = new Map(); // faulted scenarios only: conversation → turns the candidate's own deliveries opened
 
   let w = createWorld({ start: 0, topics: false, idPrefix: "a" });
+  const eventOfReceipt = new Map();
+  const openTurn = (world, rec) => {
+    const row = world.store.byMessageId(rec.messageID);
+    const e = row ? eventOfReceipt.get(row.id) : null;
+    const len = e?.span?.complete ? Math.max(0, e.span.endAt - (e.createdAt ?? e.at)) : 0;
+    if (!e || len <= 0) return;
+    if (!dynamic.has(rec.sessionId)) dynamic.set(rec.sessionId, []);
+    dynamic.get(rec.sessionId).push({ start: world.clock.t, end: world.clock.t + len });
+    push({ t: world.clock.t + len, order: 2, kind: "wake", sid: rec.sessionId });
+  };
   let generation = 0;
   const shared = { kinds: w.kinds, transcript: w.transcript, inbox: w.inbox, busy: w.busy, gone: w.gone, replacedBy: w.replacedBy, replaces: w.replaces, held: w.held, access: w.access, topicOf: w.topicOf };
   const seenIds = new Set();
@@ -209,19 +222,23 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
       const first = !seenIds.has(rec.messageID);
       const k = first ? seenIds.size : -1;
       if (first) seenIds.add(rec.messageID);
-      sendLog.push({ t: world.clock.t, sessionId: rec.sessionId, messageID: rec.messageID, landedBefore: world.transcript.get(rec.sessionId)?.has(rec.messageID) === true });
-      if (!first) return undefined;
-      if (scenario === "refusal") return k % 3 === 0 ? { status: 400 } : k % 5 === 0 ? "throw" : undefined;
-      if (scenario === "lost") return k % 3 === 0 ? "lost" : undefined;
-      if (scenario === "swallow") return k % 3 === 0 ? "swallow" : undefined;
-      return undefined;
+      const landedBefore = world.transcript.get(rec.sessionId)?.has(rec.messageID) === true;
+      sendLog.push({ t: world.clock.t, sessionId: rec.sessionId, messageID: rec.messageID, landedBefore });
+      let fault;
+      if (first) {
+        if (scenario === "refusal") fault = k % 3 === 0 ? { status: 400 } : k % 5 === 0 ? "throw" : undefined;
+        else if (scenario === "lost" || scenario === "crash") fault = k % 3 === 0 ? "lost" : undefined;
+        else if (scenario === "swallow") fault = k % 3 === 0 ? "swallow" : undefined;
+      }
+      if (scenario !== "none" && !landedBefore && (fault === undefined || fault === "lost")) openTurn(world, rec);
+      return fault;
     };
   };
   installFaults(w);
   for (const e of evs) w.kinds.set(e.sessionId, ctx.led.get(e.n)?.kind === "led" ? "led" : "not-led");
 
   const items = [];
-  const push = (it) => {
+  function push(it) {
     let lo = 0;
     let hi = items.length;
     while (lo < hi) {
@@ -238,7 +255,9 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
       continue;
     }
     const rec = ctx.recs.get(e.n);
-    const tk = e.origin === "schedule" && rec?.gen ? ticksOf({ gen: rec.gen, prevAt: rec.prevAt, at: e.at, jitterMs }) : { ok: false, why: rec?.why ?? "not-a-schedule" };
+    // the input reached the chat no later than its own message exists: the firing (and an input's arrival) cannot come after that
+    const limit = Math.min(e.at, e.createdAt ?? e.at);
+    const tk = e.origin === "schedule" && rec?.gen ? ticksOf({ gen: rec.gen, prevAt: rec.prevAt, at: limit, jitterMs }) : { ok: false, why: rec?.why ?? "not-a-schedule" };
     timingByEvent.set(e.n, tk.ok ? { explained: true, ticks: tk.ticks.length } : { explained: false, why: tk.why });
     if (tk.ok) {
       for (const [i, t] of tk.ticks.entries()) {
@@ -248,7 +267,7 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
       const env = { sessionId: e.sessionId, origin: e.origin, sourceRef: e.sourceRef ?? null, eventKey: e.messageId, text: e.text ?? `event ${e.n}` };
       if (e.origin === "tracker" || e.origin === "job") env.messageID = e.messageId;
       if (e.origin === "job") env.synthetic = { id: e.messageId, text: e.text ?? `event ${e.n}`, metadata: { manta: { jobId: e.sourceRef } } };
-      push({ t: e.at, order: 0, kind: "accept", e, tick: 0, env });
+      push({ t: limit, order: 0, kind: "accept", e, tick: 0, env });
     }
   }
   const gensWithEvents = new Set([...ctx.recs.values()].filter((r) => r.gen).map((r) => r.gen.id));
@@ -257,7 +276,6 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
   for (const [sid, ivs] of masks) for (const iv of ivs) push({ t: iv.end, order: 2, kind: "wake", sid });
 
   const receiptsOfEvent = new Map();
-  const eventOfReceipt = new Map();
   const legacy = new Set();
   const refreshBusy = (t) => {
     for (const sid of new Set([...masks.keys(), ...dynamic.keys()])) {
@@ -332,6 +350,7 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
     await finishStep();
     processed++;
     if (scenario === "restart" && processed % 11 === 0) await restart();
+    if (scenario === "crash") await restart(); // the process dies after every step: whatever was claimed or sent but not settled is found again by its id
   }
   // settle: nothing new arrives; let retries, leases and the one-hour failure run their course
   w.busy.clear();
@@ -524,7 +543,13 @@ export function traceOwed(e, cancellingTurn) {
     else if (!FIXED_TOOLS.has(c.name)) k.otherTools++;
   }
   const inert = k.created + k.cancelledOther + k.handoffsStarted + k.conversationHandoffs + k.shell + k.otherTools === 0;
-  return { ...k, replacementCreatedByCancellingTurn: repl.length, duplicateCreates, handoffsInReplacement, inert, textChars: sum(e.span?.texts ?? [], (t) => t.length) };
+  // What became of the work it did: nothing (inert), or every handoff it started and every schedule it created was ALREADY queued in a replacement
+  // schedule of the cancelling turn (the work runs there, later, in a turn of its own: the price is kept), or it cannot be shown (shell commands,
+  // a schedule it cancelled that keeps firing, anything else).
+  const movesToReplacement = !inert && k.shell === 0 && k.otherTools === 0 && k.cancelledOther === 0 && k.handoffsStarted + k.created > 0 && handoffsInReplacement === k.handoffsStarted && duplicateCreates === k.created;
+  const movesWithOtherEffects = !inert && !movesToReplacement && k.shell === 0 && k.otherTools === 0 && k.handoffsStarted + k.created > 0 && handoffsInReplacement === k.handoffsStarted && duplicateCreates === k.created;
+  const verdict = inert ? "inert" : movesToReplacement ? "work-moves-to-replacement" : movesWithOtherEffects ? "work-moves-to-replacement-and-changes-other-schedules" : "unproven";
+  return { ...k, replacementCreatedByCancellingTurn: repl.length, duplicateCreates, handoffsInReplacement, inert, verdict, textChars: sum(e.span?.texts ?? [], (t) => t.length) };
 }
 
 // --------------------------------------------------------------------------------------------------------------- analysis
@@ -532,7 +557,8 @@ export function traceOwed(e, cancellingTurn) {
 /**
  * The whole replay. `x` is what the extractor returned. Pure apart from the engine run itself (in memory).
  */
-export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
+/** Everything the candidate run needs, reconstructed from the extraction: facts, cancellations, led status, generations. */
+export function buildContext(x) {
   const events = x.events;
   const facts = scheduleFacts(x.scheduleCalls);
   const cancels = verifyCancellations(events, facts.cancels);
@@ -547,7 +573,15 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
     const cur = cancelAt.get(c.jobId);
     if (!cur || c.at < cur.at) cancelAt.set(c.jobId, { at: c.at, createdAt: g.createdAt, turnN: c.turnN });
   }
-  const ctx = { events, led, recs, cancelAt, timelines: x.timelines };
+  return { events, facts, cancels, led, recs, cancelAt, timelines: x.timelines };
+}
+
+/**
+ * The whole replay. `x` is what the extractor returned. Pure apart from the engine run itself (in memory).
+ */
+export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
+  const ctx = buildContext(x);
+  const { events, facts, cancels, led, recs } = ctx;
   // The turns the candidate skips leave the conversation's busy intervals, which can change what else was still waiting: run to a fixed point.
   const toFixedPoint = async ({ jitterMs, slackMs }) => {
     let skipped = new Set();
@@ -569,7 +603,14 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
   const base = [];
   for (const v of VARIANTS) base.push(await toFixedPoint(v));
   const scenarios = {};
-  for (const s of RECOVERY_SCENARIOS) scenarios[s] = await runCandidate(ctx, { jitterMs: 0, scenario: s, skipped: base[0].skipped });
+  const scenarioErrors = {};
+  for (const s of RECOVERY_SCENARIOS) {
+    try {
+      scenarios[s] = await runCandidate(ctx, { jitterMs: 0, scenario: s, skipped: base[0].skipped });
+    } catch (e) {
+      scenarioErrors[s] = String(e?.message ?? e).slice(0, 120); // a scenario that cannot run fails the gate (nothing is assumed)
+    }
+  }
 
   const rates = fitRates(x.rateRows);
   const byN = new Map(events.map((e) => [e.n, e]));
@@ -619,6 +660,7 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
       cacheCharge: 0,
       cancelAfterS: null,
       tickAfterCancel: null,
+      cancelBeforeIdleS: null,
     };
     if (changed) {
       const why = [];
@@ -630,6 +672,8 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
       const firstReceiptAt = base[0].outcomes.get(e.n)?.receipts?.[0]?.at ?? null;
       row.tickAfterCancel = cancelCall && firstReceiptAt != null ? firstReceiptAt > cancelCall.at : null;
       const createSpan = rec?.gen ? [...skippedSpans].find(([n, s]) => s.sessionId === e.sessionId && s.seq <= rec.gen.seq && rec.gen.seq <= s.endSeq && n !== e.n) : null;
+      // how long before the chat went idle (when the receipt would have been claimed) the cancellation committed; null when the job fired after the cancellation
+      row.cancelBeforeIdleS = cancelCall && cancellingTurn?.span?.endAt != null && row.tickAfterCancel === false ? Math.round((cancellingTurn.span.endAt - cancelCall.at) / 1000) : null;
       const proofs = {
         led: l.kind === "led",
         generation: !!rec?.gen,
@@ -638,6 +682,7 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
         claimCancelled: allCancelled && !unstable.has(e.n) && !unstable.has(cancelCall?.turnN),
 
         spanClean: isSpanClean(e.span),
+        spanCancelsOnlyThisJob: (e.span?.calls ?? []).every((c) => c.name !== "schedule_cancel" || c.input?.id === e.sourceRef),
         spanInert: trace.inert && (e.span?.calls ?? []).every((c) => c.name === "schedule_list" || c.name === "schedule_cancel"),
         shortText: trace.textChars <= TEXT_LIMIT_CHARS,
         textIdentical: !!cancelCall && cancelCall.turnText === e.text,
@@ -650,6 +695,7 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
       if (!proofs.cancellationVerified) why.push("cancellation-not-verified");
       if (!proofs.claimCancelled) why.push(variantOutcomes.includes("folded") ? "folded-not-cancelled" : "claim-timing-not-stable");
       if (!proofs.spanClean) why.push("span-not-clean");
+      if (!proofs.spanCancelsOnlyThisJob) why.push("span-cancels-another-schedule");
       if (!proofs.spanInert) why.push(trace.created + trace.cancelledOther + trace.handoffsStarted + trace.conversationHandoffs + trace.shell + trace.otherTools > 0 ? "owed-work" : "span-not-inert");
       if (!proofs.shortText) why.push("long-user-visible-text");
       if (!proofs.textIdentical) why.push("text-differs-from-cancelling-turn");
@@ -698,10 +744,9 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
       dangling: run.dangling,
       failedVisible: run.failedVisible,
       states: run.states,
+      maxSettleS: Math.round(Math.max(0, ...[...run.outcomes.values()].flatMap((o) => o.receipts.filter((r) => r.settledAt != null && r.at != null).map((r) => (r.settledAt - r.at) / 1000)))),
       charge: round(sum(extra, (e) => e.span?.cost ?? 0)),
       unpricedExtra: unpriced,
-      cancelledBeyondBase: [...run.outcomes].filter(([n, o]) => o.outcome === "cancelled" && outcomeOf(base[0], n) !== "cancelled").length,
-      postedInBaseButNotHere: [...run.outcomes].filter(([n, o]) => o.outcome !== "posted" && outcomeOf(base[0], n) === "posted").length,
     };
   }
   const baseStats = base.map((b) => ({ accepted: b.accepted, sends: b.sends, retries: b.retries, extraAdmissions: b.extraAdmissions.length, dangling: b.dangling, duplicateAdmittedIds: b.duplicateAdmittedIds, states: b.states, legacy: b.legacy, failedVisible: b.failedVisible }));
@@ -744,6 +789,7 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
     all: view(() => true),
     base: baseStats,
     recovery,
+    scenarioErrors,
     rates: Object.fromEntries([...rates].map(([m, r]) => [m, { n: r.n, ok: r.ok, meanRelErr: round(r.meanRelErr), perMillion: { input: round(r.input), output: round(r.output), cacheRead: round(r.cacheRead), cacheWrite: round(r.cacheWrite) } }])),
     cache: { ttlMs, longTtlMs: CACHE_TTL_LONG_MS, provenSkips: provenSpans.size, engineSkips: skippedSpans.size, coldSteps5m: sum([...cache5.values()], (p) => p.steps), charge5m: round(sum([...cache5.values()], (p) => p.cost)), charge60m: round(sum([...cache60.values()], (p) => p.cost)) },
     cancellations: { calls: facts.cancels.length, verified: cancels.filter((c) => c.valid).length, distinctGenerations: new Set(cancels.filter((c) => c.valid).map((c) => `${c.sessionId}|${c.jobId}`)).size, createsFound: facts.creates.size },
@@ -773,15 +819,153 @@ export function evaluateGate(report, { coverage, partial }) {
   const ROUTING_COST = 0; // there is no routing model: nothing is spent before the lead's own turn
   const lowSaving = examples.filter((x) => !(x.beforeCost >= 5 * (ROUTING_COST + (x.cacheCharge ?? 0)))); // recovery is charged to the totals, per scenario
   add("each-example-at-least-5x-its-charges", examples.length > 0 && lowSaving.length === 0, `routing 0 + recovery charge 0 + cache charge each; ${lowSaving.length} below 5×`);
+  const ordinary = report.rows.filter((x) => x.origin === "schedule" && x.found && !x.changed);
+  add("ordinary-repeats-still-run", ordinary.length > 0 && ordinary.every((x) => x.outcome === "posted" || x.outcome === "legacy"), `${ordinary.length} schedule firings of uncancelled or later-than-claim jobs are delivered unchanged`);
   add("every-changed-event-has-a-full-proof-record", report.rows.filter((x) => x.changed).every((x) => x.proofs && Array.isArray(x.notCreditedBecause)), "proofs recorded for all changed events");
   add("no-unpriced-credit", report.rows.filter((x) => x.credited).every((x) => x.beforeCost > 0), "every credited span priced");
   add("latest-window-complete-and-reported", !!report.recent && r.events >= 0 && r.afterCost <= r.beforeCost + 1e-9, `events ${r.events}, cost ${r.beforeCost} → ${r.afterCost}, turns ${r.beforeTurns} → ${r.afterTurns}`);
   add("latest-window-no-regression", r.afterTurns <= r.beforeTurns && r.afterCost <= r.beforeCost + 1e-9, `after ≤ before in the latest window`);
-  const scenariosOk = RECOVERY_SCENARIOS.every((s) => report.recovery[s]);
-  add("recovery-measured-in-every-scenario", scenariosOk, RECOVERY_SCENARIOS.join(", "));
+  const scenariosOk = RECOVERY_SCENARIOS.every((s) => report.recovery[s]) && Object.keys(report.scenarioErrors ?? {}).length === 0;
+  add("recovery-measured-in-every-scenario", scenariosOk, scenariosOk ? RECOVERY_SCENARIOS.join(", ") : `missing: ${RECOVERY_SCENARIOS.filter((s) => !report.recovery[s]).join(", ")}`);
+  add("recovery-every-accepted-input-ends-in-one-terminal-state", Object.values(report.recovery).every((s) => Object.values(s.states).reduce((a, b) => a + b, 0) === s.accepted && !s.states.waiting && !s.states.sending), "posted + folded + cancelled + failed = accepted, per scenario");
   add("recovery-no-unpriced-extra-admission", Object.values(report.recovery).every((s) => s.unpricedExtra === 0), "every extra admission priced");
   add("recovery-nothing-dangling", Object.values(report.recovery).every((s) => s.dangling === 0), "no waiting/sending receipt after the drain");
   add("no-duplicate-admitted-ids", report.base.every((b) => b.duplicateAdmittedIds === 0 && b.dangling === 0), "base runs");
   add("cache-effect-bounded", report.cache.coldSteps5m >= 0 && examples.every((x) => x.cacheCharge != null), `5m charge ${report.cache.charge5m}, 1h charge ${report.cache.charge60m}`);
   return { pass: checks.every((c) => c.ok), checks };
+}
+
+// ------------------------------------------------------------------------------------------------------------------ report
+
+const BG_ORIGINS = ["schedule", "routine", "peer", "webhook", "plugin", "tracker", "job"];
+
+/** The anonymized report: ordinals, flags and numbers only. Never any text, id, hash of text or timestamp. */
+export function buildReport(x, a, { cutoff, includeRecent }) {
+  const rows = a.rows;
+  const countBy = (xs, f) => xs.reduce((m, r) => ((m[f(r)] = (m[f(r)] ?? 0) + 1), m), {});
+  const missing = rows.filter((r) => !r.found);
+  const delivered = rows.filter((r) => r.found);
+  const origins = new Set(rows.map((r) => r.origin));
+  const examples = rows.filter((r) => r.example).map((r) => ({
+    n: r.n,
+    origin: r.origin,
+    session: `s${r.sessionOrd}`,
+    window: r.window,
+    proofs: r.proofs,
+    cancelAfterS: r.cancelAfterS,
+    firingAfterCancel: r.tickAfterCancel,
+    cancelBeforeIdleS: r.cancelBeforeIdleS,
+    selfRecancelsThatAnsweredCancelled: r.trace?.cancelledSelf ?? 0,
+    spanSteps: r.steps,
+    spanTools: r.tools,
+    userVisibleTextChars: r.trace?.textChars ?? 0,
+    recordedCost: r.beforeCost,
+    cacheRewriteCharge: r.cacheCharge,
+    netSaving: round(r.beforeCost - r.cacheCharge),
+    routingModelCost: 0,
+    savingOverCharges: r.cacheCharge > 0 ? round(r.beforeCost / r.cacheCharge) : "no charge",
+    tokens: r.tokens,
+    models: r.models,
+  }));
+  return {
+    cutoff,
+    includeRecent,
+    extractedMs: x.extractedMs,
+    partial: x.partial,
+    coverage: {
+      promptOriginRows: x.originRows,
+      events: rows.length,
+      missingInHistory: missing.length,
+      jobsInStore: x.jobsSeen,
+      jobsMissingInHistory: x.jobsMissing,
+      jobsMissingInHistoryPinned: x.jobsMissingPinned,
+      scheduleCalls: a.cancellations,
+      conversationsLed: countBy(rows, (r) => `${r.led}:${r.ledRule}`),
+      scheduleGeneration: countBy(rows.filter((r) => r.origin === "schedule"), (r) => (r.generation === "reconstructed" ? "reconstructed" : r.generation)),
+      engineCancelled: a.cancelledByEngine,
+    },
+    strata: {
+      comparable: [...origins].filter((o) => delivered.some((r) => r.origin === o)).sort(),
+      notAvailable: { trackerPromptsNotInHistory: missing.filter((r) => r.origin === "tracker").length, taskResultsNotInHistory: x.jobsMissing, taskResultsNotInHistoryPinned: x.jobsMissingPinned },
+      zeroHistory: BG_ORIGINS.filter((o) => !origins.has(o)),
+    },
+    pinned: a.pinned,
+    latest: a.recent,
+    all: a.all,
+    examples,
+    changed: rows.filter((r) => r.changed).map((r) => ({ n: r.n, origin: r.origin, session: `s${r.sessionOrd}`, window: r.window, engineCancelledInVariants: `${r.variantsCancelled}/${r.variants}`, cancelAfterS: r.cancelAfterS, firingAfterCancel: r.tickAfterCancel, recordedCost: r.beforeCost, credited: r.credited, example: r.example, notCreditedBecause: r.notCreditedBecause, proofs: r.proofs, owed: r.trace, cacheRewriteCharge: r.cacheCharge, charged: r.credited ? "net saving" : "price and lead turn kept (the work it did is paid for)" })),
+    previousFive: {
+      identifiable: false,
+      note: "The hidden-worker replay of phase 4a printed five price-gated examples without ids (a webhook, a peer message, a plugin job, two schedule check-ins). They cannot be matched to a row of this history. Every one of those kinds is delivered to the lead unchanged here; none is skipped or credited.",
+      deliveredUnchangedHere: Object.fromEntries(["webhook", "peer", "plugin", "schedule"].map((o) => [o, delivered.filter((r) => r.origin === o && !r.changed).length])),
+    },
+    recovery: a.recovery,
+    scenarioErrors: a.scenarioErrors,
+    baseVariants: a.base,
+    cache: a.cache,
+    rates: a.rates,
+    assumptions: [
+      "Led status is reconstructed with the rules of agents.classify from the records of that moment (session row, internal marker, routine run, job record, agents folder); a conversation whose facts are pruned is unknown and passes through the existing path with no credit.",
+      "A firing is in the minute of the delivery it caused or earlier; the instant inside a due minute (30 s poll) and the chat's idle boundary (2 s) are varied, and a skip counts only if the engine cancels it in all four variants.",
+      "The chat's busy intervals are the recorded ones, minus the turns the candidate itself skips; the cancel call exists only if the turn that made it runs.",
+      "A skip that cannot be vouched for is charged as if its turn still ran (price and lead turn): the work it did is paid for, not lost; where that work is queued in a replacement schedule, the trace says so.",
+      `The prompt cache is assumed to expire after ${a.cache.ttlMs / 60000} minutes (the shorter TTL); a ${a.cache.longTtlMs / 60000} minute TTL is reported as sensitivity. Re-write prices are fitted from this history's own recorded costs.`,
+      "Recovery scenarios inject faults at the admission boundary of the same timeline; an extra model admission is a send of an id that had already landed.",
+    ],
+  };
+}
+
+const csvCell = (v) => (typeof v === "string" ? JSON.stringify(v) : (v ?? ""));
+
+export function eventsCsv(a) {
+  const head = "n,origin,session,window,led,led_rule,generation,firings_explaining_it,engine_outcome,variants_cancelled,receipts,leader_receipt,receipt_states,receipt_reasons,credited,example,not_credited_because,owed_verdict,cancel_after_s,firing_after_cancel,before_cost,after_cost,cache_charge,before_turns,after_turns,retries,extra_turns,steps,input,output,reasoning,cache_read,cache_write,models,end,tools";
+  const body = a.rows.map((r) =>
+    [
+      r.n,
+      r.origin,
+      `s${r.sessionOrd}`,
+      r.window,
+      r.led,
+      r.ledRule,
+      r.generation,
+      r.ticksExplain,
+      r.found ? r.outcome : "missing",
+      `${r.variantsCancelled}/${r.variants}`,
+      r.receipts.map((x) => `r${x.ord}`).join("|"),
+      [...new Set(r.receipts.map((x) => x.leaderOrd).filter(Boolean))].map((o) => `r${o}`).join("|"),
+      r.receipts.map((x) => x.state).join("|"),
+      r.receipts.map((x) => x.reason ?? "").join("|"),
+      r.credited,
+      r.example,
+      r.notCreditedBecause.join("+"),
+      r.trace?.verdict ?? "",
+      r.cancelAfterS ?? "",
+      r.tickAfterCancel ?? "",
+      r.beforeCost ?? "",
+      r.afterCost ?? "",
+      r.cacheCharge ? round(r.cacheCharge) : 0,
+      r.beforeTurns,
+      r.afterTurns ?? 0,
+      0,
+      0,
+      r.steps ?? "",
+      r.tokens.input,
+      r.tokens.output,
+      r.tokens.reasoning,
+      r.tokens.cacheRead,
+      r.tokens.cacheWrite,
+      r.models.join("|"),
+      r.endType ?? "",
+      r.tools.join("|"),
+    ]
+      .map(csvCell)
+      .join(","),
+  );
+  return [head, ...body].join("\n") + "\n";
+}
+
+export function recoveryCsv(a) {
+  const head = "scenario,accepted,sends,distinct_message_ids,retries,extra_model_admissions,extra_admission_charge,unpriced_extra,restarts,dangling,failed_visible,max_settle_s,posted,folded,cancelled,failed";
+  const body = Object.entries(a.recovery).map(([name, s]) => [name, s.accepted, s.sends, s.distinctMessageIds, s.retries, s.extraAdmissions, s.charge, s.unpricedExtra, s.restarts, s.dangling, s.failedVisible, s.maxSettleS, s.states.posted ?? 0, s.states.folded ?? 0, s.states.cancelled ?? 0, s.states.failed ?? 0].join(","));
+  return [head, ...body].join("\n") + "\n";
 }
