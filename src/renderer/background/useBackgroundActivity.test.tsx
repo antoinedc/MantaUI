@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { resetBackgroundStore } from "./backgroundStore";
-import { failedDelivery, page, postedCheck, receipt, T0 } from "./fixtures";
+import { failedDelivery, page, postedCheck, T0 } from "./fixtures";
 import { useBackgroundActivity } from "./useBackgroundActivity";
 import type { Receipt } from "../../shared/backgroundTypes";
 
