@@ -396,37 +396,81 @@ final class SessionActivityOrderTests: XCTestCase {
 
     // MARK: - Switcher opened from a chat: one project, newest activity first
 
-    func testProjectSwitcherListsOnlyThatProjectNewestActivityFirst() {
+    private func treeProj(_ name: String, _ windows: [MantaWindow], tree: [SessionTreeNode]) -> MantaProject {
+        MantaProject(tmuxSession: name, defaultCwd: "/tmp", windows: windows, attached: false, mantaOwned: nil, tree: tree)
+    }
+
+    private func windowNode(_ index: Int, sid: String?) -> SessionTreeNode {
+        SessionTreeNode(key: sid ?? "window:p:\(index)", sessionId: sid, kind: "window", windowIndex: index)
+    }
+
+    private func virtualNode(_ sid: String, title: String = "", job: SessionTreeJob? = nil) -> SessionTreeNode {
+        SessionTreeNode(key: sid, sessionId: sid, kind: "virtual", title: title, job: job)
+    }
+
+    private func switcher(_ name: String, _ projects: [MantaProject], activity: [String: Double] = [:]) -> [SessionSwitcherCandidate]? {
+        SessionSwitcher.candidates(inProject: name, projects: projects) { row in
+            row.sessionId.flatMap { activity[$0] }.map(self.date)
+        }
+    }
+
+    func testProjectSwitcherListsOnlyThatProjectNewestActivityFirst() throws {
         let projects = [
             proj("a", [win(0, sid: "a0"), win(1, sid: "a1"), win(2, sid: "a2")]),
             proj("b", [win(0, sid: "b0")]),
         ]
-        let activity: [String: Double] = ["a0": 100, "a1": 300, "a2": 200, "b0": 999]
-        let candidates = SessionSwitcher.candidates(inProject: "a", projects: projects) { _, w in
-            w.opencodeSessionId.flatMap { activity[$0] }.map(self.date)
-        }
+        let candidates = try XCTUnwrap(switcher("a", projects, activity: ["a0": 100, "a1": 300, "a2": 200, "b0": 999]))
         XCTAssertEqual(candidates.map(\.key), ["a#1", "a#2", "a#0"])
         XCTAssertEqual(Set(candidates.map(\.project)), ["a"])
     }
 
-    func testProjectSwitcherPutsUnknownActivityAndTerminalsAfterTheDatedSessions() {
+    func testProjectSwitcherPutsUnknownActivityAndTerminalsAfterTheDatedSessions() throws {
         let projects = [proj("a", [win(0), win(1, sid: "a1"), win(2, sid: "a2"), win(3, sid: "a3")])]
-        let candidates = SessionSwitcher.candidates(inProject: "a", projects: projects) { _, w in
-            w.opencodeSessionId == "a3" ? self.date(50) : nil
-        }
+        let candidates = try XCTUnwrap(switcher("a", projects, activity: ["a3": 50]))
         // a3 is dated; a1/a2 have no activity yet (list order); the terminal window (0) is last.
         XCTAssertEqual(candidates.map(\.key), ["a#3", "a#1", "a#2", "a#0"])
     }
 
-    func testProjectSwitcherNeverOffersAJobWindowWhenGivenTheVisibleProjects() {
-        let all = [proj("a", [win(0, sid: "a0"), win(1, sid: "job", owner: "job")])]
-        let visible = SessionJobWindows.visible(all, hidden: ["a": SessionJobWindows.hiddenIndices(project: all[0])])
-        let candidates = SessionSwitcher.candidates(inProject: "a", projects: visible) { _, _ in nil }
-        XCTAssertEqual(candidates.map(\.key), ["a#0"])
+    func testProjectSwitcherNeverOffersAJobWindow() throws {
+        let projects = [proj("a", [win(0, sid: "a0"), win(1, sid: "job", owner: "job")])]
+        XCTAssertEqual(try XCTUnwrap(switcher("a", projects)).map(\.key), ["a#0"])
     }
 
-    func testProjectSwitcherIsEmptyForAProjectTheBoxDoesNotList() {
-        let candidates = SessionSwitcher.candidates(inProject: "gone", projects: [proj("a", [win(0, sid: "a0")])]) { _, _ in nil }
+    func testProjectSwitcherOfAMixedTreeKeepsTheProjectScopeAndOffersWindowlessSessions() throws {
+        // A window row, a window-less session, a terminal window, and a job window the tree lists as a root.
+        let projects = [
+            treeProj("a", [win(0, sid: "a0"), win(1, sid: "job", owner: "job"), win(2)],
+                     tree: [windowNode(0, sid: "a0"), windowNode(1, sid: "job"), virtualNode("ses_v", title: "driver"), windowNode(2, sid: nil)]),
+            treeProj("b", [win(0, sid: "b0")], tree: [windowNode(0, sid: "b0")]),
+        ]
+        let candidates = try XCTUnwrap(switcher("a", projects, activity: ["a0": 100, "ses_v": 300, "b0": 999]))
+        XCTAssertEqual(candidates.map(\.key), ["a#v:ses_v", "a#0", "a#2"], "newest first, terminal last, no job window")
+        XCTAssertEqual(candidates.map(\.project), ["a", "a", "a"])
+        XCTAssertEqual(candidates[0].name, "driver")
+        XCTAssertEqual(candidates[0].virtualSessionId, "ses_v")
+        XCTAssertNil(candidates[1].virtualSessionId)
+    }
+
+    func testProjectSwitcherOfAProjectWithOnlyWindowlessSessionsStillOffersThem() throws {
+        let projects = [treeProj("a", [], tree: [virtualNode("ses_1", title: "one"), virtualNode("ses_2")]), proj("b", [win(0, sid: "b0")])]
+        let candidates = try XCTUnwrap(switcher("a", projects, activity: ["ses_2": 10]))
+        XCTAssertEqual(candidates.map(\.virtualSessionId), ["ses_2", "ses_1"])
+        XCTAssertEqual(candidates.map(\.name), ["session", "one"])
+    }
+
+    func testProjectSwitcherNeverOffersAWindowlessBackgroundJob() throws {
+        let job = SessionTreeJob(id: "j", status: "running", origin: "delegate")
+        let projects = [treeProj("a", [], tree: [virtualNode("ses_1"), virtualNode("ses_job", job: job)])]
+        XCTAssertEqual(try XCTUnwrap(switcher("a", projects)).compactMap(\.virtualSessionId), ["ses_1"])
+    }
+
+    func testProjectSwitcherForAProjectWithNothingToOfferIsEmptyNotMissing() throws {
+        let projects = [proj("a", [win(0, sid: "job", owner: "job")]), proj("b", [win(0, sid: "b0")])]
+        let candidates = try XCTUnwrap(switcher("a", projects), "the project exists: the caller must not fall back to every project")
         XCTAssertTrue(candidates.isEmpty)
+    }
+
+    func testProjectSwitcherIsNilForAProjectTheBoxDoesNotList() {
+        XCTAssertNil(switcher("gone", [proj("a", [win(0, sid: "a0")])]))
     }
 }

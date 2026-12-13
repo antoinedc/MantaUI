@@ -10,8 +10,8 @@ import SwiftUI
 struct SessionSwitcherSheet: View {
     @ObservedObject var sessionStore: SessionListStore
     /// Limit the list to this project's sessions, most recent activity first (opened
-    /// from inside one of its chats). nil — or a project the box no longer lists —
-    /// searches every project, most recently opened first.
+    /// from inside one of its chats) — even when it has none to offer. nil — or a
+    /// project the box no longer lists — searches every project, most recently opened first.
     var project: String? = nil
     let onOpen: (SessionSwitcherCandidate) -> Void
 
@@ -22,10 +22,9 @@ struct SessionSwitcherSheet: View {
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
 
     private var results: [SessionSwitcherCandidate] {
-        if let project {
-            let scoped = sessionStore.switcherCandidates(inProject: project)
+        if let project, let scoped = sessionStore.switcherCandidates(inProject: project) {
             // Already newest-activity first: no recents, so an empty search keeps that order.
-            if !scoped.isEmpty { return SessionSwitcher.results(candidates: scoped, query: query, recents: []) }
+            return SessionSwitcher.results(candidates: scoped, query: query, recents: [])
         }
         return SessionSwitcher.results(candidates: sessionStore.switcherCandidates, query: query, recents: sessionStore.recents)
     }
@@ -67,8 +66,12 @@ struct SessionSwitcherSheet: View {
     }
 
     private func row(_ candidate: SessionSwitcherCandidate) -> some View {
-        let window = sessionStore.window(project: candidate.project, index: candidate.windowIndex)
-        let status = window.map { sessionStore.rowStatus(for: $0) }
+        let status: SessionRowStatus?
+        if let sessionId = candidate.virtualSessionId {
+            status = sessionStore.rowStatus(for: .virtual(SessionVirtualRow(key: sessionId, sessionId: sessionId, title: candidate.name, outside: false, job: nil)))
+        } else {
+            status = sessionStore.window(project: candidate.project, index: candidate.windowIndex).map { sessionStore.rowStatus(for: $0) }
+        }
         return HStack(spacing: Metrics.spacing.sp3) {
             Circle()
                 .fill(dotColor(status))

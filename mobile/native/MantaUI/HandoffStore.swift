@@ -71,6 +71,8 @@ final class HandoffStore: ObservableObject {
     private let api: MantaAPIClient
     private let eventStore: MantaEventStore
     private let defaults: HandoffKeyValueStore
+    /// How the retry of an unanswered first read waits (nanoseconds); a test replaces it to see the delays.
+    private let wait: @Sendable (UInt64) async -> Void
 
     /// A committed replacement while this chat shows the predecessor.
     var onSwitchToSuccessor: ((String) -> Void)?
@@ -99,11 +101,13 @@ final class HandoffStore: ObservableObject {
     private var loadRetries = 0
 
     init(sessionId: String, api: MantaAPIClient, eventStore: MantaEventStore,
-         defaults: HandoffKeyValueStore = DefaultsHandoffStore()) {
+         defaults: HandoffKeyValueStore = DefaultsHandoffStore(),
+         wait: @escaping @Sendable (UInt64) async -> Void = { _ = try? await Task.sleep(nanoseconds: $0) }) {
         self.sessionId = sessionId
         self.api = api
         self.eventStore = eventStore
         self.defaults = defaults
+        self.wait = wait
     }
 
     // MARK: - Lifecycle
@@ -202,7 +206,7 @@ final class HandoffStore: ObservableObject {
         loadRetries += 1
         let delay = UInt64(1_000_000_000) << UInt64(loadRetries)
         Task {
-            try? await Task.sleep(nanoseconds: delay)
+            await wait(delay)
             refresh()
         }
     }

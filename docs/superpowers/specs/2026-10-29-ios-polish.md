@@ -54,8 +54,9 @@ scheme/`www.` do not hide a URL; trailing `` ` * | ^ `` trimmed; no e-mail, no I
   `TranscriptMarkdownLinks` rewrites the source first — a link becomes `<url>` (or
   `[text](<href>)` for `www.`/schemeless). Inline code uses `.whole` like the desktop:
   a URL inside the span becomes a link (a code chip) and the rest stays code; a span
-  that is one schemeless host (`` `mantaui.com` ``) links as a whole. Fenced code,
-  existing links, `<autolinks>`/HTML and reference definitions are left alone.
+  that is one schemeless host (`` `mantaui.com` ``) links as a whole. Fenced code —
+  including a fence inside a blockquote (`> ` + fence) or a list item (indented under
+  it) — existing links, `<autolinks>`/HTML and reference definitions are left alone.
 - Plain text, mode `.yes` as on the desktop's matching surfaces: user prompt, live
   streaming tail, reasoning, tool output (activity sheet, step output), expanded
   `/command` text — `AttributedString` link runs.
@@ -68,7 +69,9 @@ Linux-testable), `TranscriptLinkifyView`, `TranscriptComponents`,
 
 A user prompt longer than four lines shows its first four with a "Show more"
 toggle; expanded shows "Show less"; short prompts show no toggle. The hidden part is
-detected by measuring the whole text against the clamped text. Expansion lives in a
+detected by measuring the whole text against the clamped text — every collapsed
+prompt is measured, whatever its length (Unicode line separators and accessibility
+text sizes put a short one over four lines). Expansion lives in a
 shared store keyed by the row's `stableScrollID` (a user block carries no message
 id; that id is what the list itself recycles and refetches by), not in the cell's
 `@State`, so a recycled cell keeps it. Row identity is unchanged.
@@ -81,9 +84,13 @@ Opened from a chat, the switcher lists only that chat's project (tmux session), 
 recent activity first. Signal: `SessionListStore.lastActivity(for:)` — opencode's
 `time.updated` for the session joined with the running/idle transitions seen live,
 the same value the Latest-activity ordering uses. Chat windows with no activity known
-yet follow the dated ones, terminal windows last. Background-job windows stay out.
-The terminal screen's switcher, and a project the box no longer lists, still search
-every project (most recently opened first).
+yet follow the dated ones, terminal windows last. Background-job windows (and a
+window-less session that is a job) stay out. Window-less sessions of the project's
+session tree are offered too; picking one asks the box for a window first
+(`SessionListStore.materialize`, as tapping its row does) and a refusal is said, not
+swallowed. A project with nothing to offer stays scoped ("No sessions match"); only
+the terminal screen's switcher, and a project the box no longer lists (the candidates
+are nil, not empty), search every project (most recently opened first).
 Files: `MantaNavigation`, `SessionSwitcherLogic`, `SessionListStore`,
 `SessionSwitcherSheet`, `SessionListView`, `ChatScreen`, `SessionActivityOrderTests`,
 `MantaNavigationTests`.

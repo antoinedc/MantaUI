@@ -236,23 +236,113 @@ enum TranscriptMarkdownLinks {
 
     static func autolinked(_ markdown: String) -> String {
         guard TranscriptLinkify.mayContainLink(markdown) else { return markdown }
-        var fence: (marker: Character, length: Int)?
+        var tracker = FenceTracker()
         var out: [String] = []
         for part in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(part)
-            if let open = fence {
-                if closesFence(line, open) { fence = nil }
-                out.append(line)
-            } else if let opened = opensFence(line) {
-                fence = opened
-                out.append(line)
-            } else if isDefinitionOrHTML(line) {
+            if tracker.isCode(line) || isDefinitionOrHTML(line) {
                 out.append(line)
             } else {
                 out.append(rewrite(line))
             }
         }
         return out.joined(separator: "\n")
+    }
+
+    /// Which lines are fenced code — fences inside blockquotes and list items included (`> ```` , `- ```` , an
+    /// item's indented fence). Containers are tracked the way CommonMark nests them: a `>` marker per quote level, an
+    /// item's content indent per list level; a fence lives as long as every container it was opened in matches the
+    /// line (a line that no longer matches ends the fence, a closing fence must sit in the same containers). Lazy
+    /// paragraph continuation is not modelled: it only matters to prose, which is rewritten either way.
+    private struct FenceTracker {
+        private enum Container {
+            case quote
+            /// An item's content column: a following line continues it only when indented at least this far.
+            case list(offset: Int)
+        }
+
+        private var containers: [Container] = []
+        private var fence: (marker: Character, length: Int)?
+
+        /// Whether `line` belongs to a fenced block (its opening and closing fences included): copy it as written.
+        mutating func isCode(_ line: String) -> Bool {
+            var rest = Substring(Self.expandingLeadingTabs(line))
+            var matched = 0
+            for container in containers {
+                guard let after = Self.consume(container, from: rest) else { break }
+                rest = after
+                matched += 1
+            }
+            if matched < containers.count {
+                containers.removeSubrange(matched...)
+                fence = nil   // the container the fence sat in has ended
+            }
+            if let open = fence {
+                if TranscriptMarkdownLinks.closesFence(String(rest), open) { fence = nil }
+                return true
+            }
+            while let (container, after) = Self.opening(rest) {
+                containers.append(container)
+                rest = after
+            }
+            guard let opened = TranscriptMarkdownLinks.opensFence(String(rest)) else { return false }
+            fence = opened
+            return true
+        }
+
+        private static func expandingLeadingTabs(_ line: String) -> String {
+            guard line.first == " " || line.first == "\t" else { return line }
+            var lead = ""
+            var body = Substring(line)
+            while let ch = body.first, ch == " " || ch == "\t" {
+                lead += ch == "\t" ? "    " : " "
+                body = body.dropFirst()
+            }
+            return lead + body
+        }
+
+        /// The line past `container`'s prefix, or nil when the line is not in it. A blank line stays in a list item.
+        private static func consume(_ container: Container, from line: Substring) -> Substring? {
+            switch container {
+            case .quote:
+                let spaces = line.prefix(while: { $0 == " " }).count
+                guard spaces <= 3, line.dropFirst(spaces).first == ">" else { return nil }
+                let after = line.dropFirst(spaces + 1)
+                return after.first == " " ? after.dropFirst() : after
+            case .list(let offset):
+                if line.allSatisfy({ $0 == " " }) { return "" }
+                guard line.prefix(while: { $0 == " " }).count >= offset else { return nil }
+                return line.dropFirst(offset)
+            }
+        }
+
+        /// A container that starts `line` (a `>` marker, or a bullet / `1.` list marker), and the text after its prefix.
+        private static func opening(_ line: Substring) -> (Container, Substring)? {
+            let spaces = line.prefix(while: { $0 == " " }).count
+            guard spaces <= 3 else { return nil }
+            let body = line.dropFirst(spaces)
+            guard let first = body.first else { return nil }
+            if first == ">" {
+                let after = body.dropFirst()
+                return (.quote, after.first == " " ? after.dropFirst() : after)
+            }
+            var width = 0
+            if "-+*".contains(first) {
+                width = 1
+            } else if first.isASCII, first.isNumber {
+                let digits = body.prefix(while: { $0.isASCII && $0.isNumber }).count
+                guard digits <= 9, let mark = body.dropFirst(digits).first, mark == "." || mark == ")" else { return nil }
+                width = digits + 1
+            } else {
+                return nil
+            }
+            let afterMarker = body.dropFirst(width)
+            guard afterMarker.isEmpty || afterMarker.first == " " else { return nil }
+            let padding = afterMarker.prefix(while: { $0 == " " }).count
+            // Five or more spaces after the marker: the content is an indented code block, one space belongs to the marker.
+            let pad = (padding == 0 || padding > 4 || padding == afterMarker.count) ? 1 : padding
+            return (.list(offset: spaces + width + pad), afterMarker.dropFirst(min(pad, afterMarker.count)))
+        }
     }
 
     // MARK: Lines

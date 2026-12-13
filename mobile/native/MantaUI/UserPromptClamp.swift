@@ -10,12 +10,12 @@ enum UserPromptClamp {
     /// How many lines a collapsed prompt shows.
     static let lineLimit = 4
 
-    /// Whether a prompt could possibly need more than `lineLimit` lines — a cheap
-    /// gate so a one-line "ok" is never measured twice. Only text with a line
-    /// break or more than a couple of dozen characters is measured (even at the
-    /// largest accessibility text size that is two or three lines).
-    static func mayOverflow(_ text: String) -> Bool {
-        text.count > 24 || text.contains("\n")
+    /// Whether the whole text is laid out (hidden) to be measured against the clamped one. Every collapsed prompt
+    /// is: the clamp cuts at four LAYOUT lines, so no property of the string (its length, its line feeds — Unicode
+    /// line separators and accessibility text sizes break a short one over four lines) says it fits. An unmeasured
+    /// prompt must never be the one that is cut without a "Show more".
+    static func measuresFullHeight(expanded: Bool) -> Bool {
+        !expanded
     }
 
     /// The measured height of the whole text exceeds what the clamp shows. One

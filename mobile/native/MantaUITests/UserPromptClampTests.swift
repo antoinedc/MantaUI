@@ -11,11 +11,20 @@ final class UserPromptClampTests: XCTestCase {
         XCTAssertEqual(UserPromptClamp.lineLimit, 4)
     }
 
-    func testOnlyTextThatCouldRunPastFourLinesIsMeasured() {
-        XCTAssertFalse(UserPromptClamp.mayOverflow("ok"))
-        XCTAssertFalse(UserPromptClamp.mayOverflow("run the tests please"))
-        XCTAssertTrue(UserPromptClamp.mayOverflow("a\nb"))
-        XCTAssertTrue(UserPromptClamp.mayOverflow(String(repeating: "word ", count: 20)))
+    func testEveryCollapsedPromptIsMeasuredWhateverItsLengthOrLineBreaks() {
+        // The clamp cuts at four laid-out lines. A short prompt can run past them — Unicode line separators, or an
+        // accessibility text size — so only an expanded prompt (nothing hidden) skips the measuring.
+        XCTAssertTrue(UserPromptClamp.measuresFullHeight(expanded: false))
+        XCTAssertFalse(UserPromptClamp.measuresFullHeight(expanded: true))
+    }
+
+    func testAShortPromptMeasuredPastFourLinesOffersTheToggle() {
+        // "a\u{2028}b\u{2028}c\u{2028}d\u{2028}e" is nine characters on five lines; at 15pt with a 22.5pt line
+        // that is 112.5pt against the four-line clamp's 90.
+        XCTAssertTrue(UserPromptClamp.overflows(fullHeight: 112.5, visibleHeight: 90))
+        // An accessibility size wraps 20 characters onto five 60pt lines against a clamp of four.
+        XCTAssertTrue(UserPromptClamp.overflows(fullHeight: 300, visibleHeight: 240))
+        XCTAssertTrue(UserPromptClamp.showsToggle(expanded: false, overflows: true))
     }
 
     func testOverflowIsTheWholeTextBeingTallerThanWhatIsShown() {

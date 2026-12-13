@@ -89,7 +89,7 @@ struct UserBand: View {
             // clamped text's says whether anything is hidden (the toggle is offered only
             // then). A background takes no part in the row's own size.
             .background(alignment: .topLeading) {
-                if !expanded, UserPromptClamp.mayOverflow(text) {
+                if UserPromptClamp.measuresFullHeight(expanded: expanded) {
                     Text(text)
                         .font(promptFont)
                         .lineSpacing(promptLineSpacing)

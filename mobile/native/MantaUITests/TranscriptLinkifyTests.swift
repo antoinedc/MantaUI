@@ -252,6 +252,48 @@ final class TranscriptLinkifyTests: XCTestCase {
         XCTAssertEqual(md(s), "````\n```\nhttps://a.com\n````\n<https://b.com>")
     }
 
+    func testAFenceInsideABlockquoteIsLeftVerbatim() {
+        let s = "> ```sh\n> curl https://example.com\n> ```\nafter https://b.com"
+        XCTAssertEqual(md(s), "> ```sh\n> curl https://example.com\n> ```\nafter <https://b.com>")
+        XCTAssertEqual(md("> see https://a.com"), "> see <https://a.com>", "quoted prose is still linked")
+    }
+
+    func testAFenceInANestedBlockquoteIsLeftVerbatim() {
+        let s = ">> ```\n>> curl https://example.com\n>> ```\n> https://b.com"
+        XCTAssertEqual(md(s), ">> ```\n>> curl https://example.com\n>> ```\n> <https://b.com>")
+    }
+
+    func testAQuotedFenceEndsWhereTheQuoteEnds() {
+        let s = "> ```\n> curl https://a.com\n\nhttps://b.com\n> ```"
+        XCTAssertEqual(md(s), "> ```\n> curl https://a.com\n\n<https://b.com>\n> ```")
+    }
+
+    func testAFenceIndentedUnderAListItemIsLeftVerbatim() {
+        let bullet = "- step\n    ```sh\n    curl https://example.com\n    ```\n- next https://b.com"
+        XCTAssertEqual(md(bullet), "- step\n    ```sh\n    curl https://example.com\n    ```\n- next <https://b.com>")
+        let numbered = "1. run:\n   ```\n   curl https://example.com\n   ```\n2. see https://b.com"
+        XCTAssertEqual(md(numbered), "1. run:\n   ```\n   curl https://example.com\n   ```\n2. see <https://b.com>")
+    }
+
+    func testAFenceOpenedOnTheListMarkerLineIsLeftVerbatim() {
+        let s = "- ```\n  curl https://example.com\n  ```\n- https://b.com"
+        XCTAssertEqual(md(s), "- ```\n  curl https://example.com\n  ```\n- <https://b.com>")
+    }
+
+    func testAFenceInAQuoteInAListItemIsLeftVerbatim() {
+        let s = "- > ```\n  > curl https://example.com\n  > ```\n  > then https://b.com"
+        XCTAssertEqual(md(s), "- > ```\n  > curl https://example.com\n  > ```\n  > then <https://b.com>")
+    }
+
+    func testAListItemFenceEndsWhereTheItemEnds() {
+        let s = "- ```\n  curl https://a.com\nhttps://b.com"
+        XCTAssertEqual(md(s), "- ```\n  curl https://a.com\n<https://b.com>")
+    }
+
+    func testAnIndentedFenceOutsideAnyContainerIsAnIndentedCodeBlockNotAFence() {
+        XCTAssertEqual(md("    ```\nhttps://a.com"), "    ```\n<https://a.com>")
+    }
+
     func testInlineCodeUrlBecomesALinkedCodeChip() {
         XCTAssertEqual(md("open `https://a.com/x` now"), "open [`https://a.com/x`](<https://a.com/x>) now")
     }
