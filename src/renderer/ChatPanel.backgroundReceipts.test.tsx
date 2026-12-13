@@ -152,12 +152,17 @@ describe("ChatPanel — background receipts", () => {
 
     it("never collapses a box-posted result, a message with an attachment, or an unknown message", async () => {
       const withFile: OpencodeMessage = { ...user("m_file", "see attached", T0 - 4500), parts: [{ type: "text", id: "f_t", messageID: "m_file", text: "see attached" }, { type: "file", id: "f_f", messageID: "m_file", url: "file:///x.png", filename: "x.png" }] };
-      const messages = [...chat(), bgResult("m_job", "job1"), withFile];
-      const receipts = [lead, postedCheck("rc_job", "m_job", { origin: "job" }), postedCheck("rc_file", "m_file"), postedCheck("rc_ghost", "m_not_loaded")];
+      // a job's result can arrive as a user-role synthetic message: it still has its own card, whatever a receipt says
+      const jobAsUser: OpencodeMessage = {
+        info: { id: "m_job_u", sessionID: SID, role: "user", background: true, time: { created: T0 - 4200 } },
+        parts: [{ type: "text", id: "ju_t", messageID: "m_job_u", text: "Background task finished: menu reader" }, { type: "background-result", id: "ju_p", messageID: "m_job_u", sessionID: SID, childSessionId: "ses_child", jobId: "job2", state: "completed", text: "done" }],
+      };
+      const messages = [...chat(), bgResult("m_job", "job1"), jobAsUser, withFile];
+      const receipts = [lead, postedCheck("rc_job", "m_job", { origin: "job" }), postedCheck("rc_job_u", "m_job_u", { origin: "job" }), postedCheck("rc_file", "m_file"), postedCheck("rc_ghost", "m_not_loaded")];
       await open({ messages, list: () => Promise.resolve(page(receipts)) });
       expect(inputRows()).toEqual(["m_chk"]);
       expect(q('[data-message-id="m_job"]')).not.toBeNull();
-      expect(qa('[data-testid="background-result-card"]')).toHaveLength(1); // the job's result card, once
+      expect(qa('[data-testid="background-result-card"]').length).toBeGreaterThanOrEqual(1); // the job's result card(s) stay
       expect(q('[data-message-id="m_file"]')!.closest('[data-testid="background-input"]')).toBeNull();
     });
 

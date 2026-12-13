@@ -23,7 +23,11 @@ import { hasActivity, headlineOf, isFailed, outcomeWords, sourceWords, type Back
 
 const SUMMARY_CLS =
   "flex min-h-[var(--row-h)] cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-[2px] rounded-md px-1 py-[var(--row-py)] text-meta text-text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-accent";
-const CHEVRON_CLS = "shrink-0 text-text-quiet transition-transform duration-[var(--motion-fast)] motion-reduce:transition-none group-open:rotate-90";
+// Named groups: the history's rows are <details> inside the disclosure's <details>, and a plain `group-open` would turn every row's chevron
+// as soon as the outer one opens.
+const CHEVRON_BASE = "shrink-0 text-text-quiet transition-transform duration-[var(--motion-fast)] motion-reduce:transition-none";
+const CHEVRON_OUTER = `${CHEVRON_BASE} group-open/bgd:rotate-90`;
+const CHEVRON_ITEM = `${CHEVRON_BASE} group-open/bgi:rotate-90`;
 const HIDE_MARKER = "[&>summary::-webkit-details-marker]:hidden";
 
 /** Pulsing blue while the box is still delivering it (the sidebar's in-progress dot), red when it never arrived, quiet otherwise. */
@@ -79,13 +83,13 @@ const ReceiptItem = memo(function ReceiptItem({ receipt, sessionId, now }: { rec
   return (
     <li data-testid="background-receipt" data-state={receipt.state} data-origin={receipt.origin}>
       <details
-        className={`group ${HIDE_MARKER}`}
+        className={`group/bgi ${HIDE_MARKER}`}
         onToggle={(e) => {
           if ((e.currentTarget as HTMLDetailsElement).open && state.status === "idle") void load();
         }}
       >
         <summary className={SUMMARY_CLS}>
-          <ChevronRight size={11} aria-hidden="true" className={CHEVRON_CLS} />
+          <ChevronRight size={11} aria-hidden="true" className={CHEVRON_ITEM} />
           <ReceiptDot r={receipt} />
           <span className={failed ? "font-medium text-danger" : "text-text"}>{headlineOf(receipt)}</span>
           <When at={receipt.at} now={now} />
@@ -234,9 +238,9 @@ export function BackgroundDisclosure({
   const failures = failureWords(summary);
   return (
     <section aria-label="Background activity" data-testid="background-disclosure" data-failed={failures.length > 0 || undefined} className="rounded-lg border border-border bg-bg-soft px-2">
-      <details className={`group ${HIDE_MARKER}`} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+      <details className={`group/bgd ${HIDE_MARKER}`} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
         <summary className={SUMMARY_CLS} data-testid="background-summary">
-          <ChevronRight size={11} aria-hidden="true" className={CHEVRON_CLS} />
+          <ChevronRight size={11} aria-hidden="true" className={CHEVRON_OUTER} />
           <b className="shrink-0 font-semibold text-text">Background</b>
           {newest && (
             <>
@@ -297,10 +301,10 @@ export const BackgroundInputRow = memo(function BackgroundInputRow({ input, text
       data-testid="background-input"
       data-origin={leader.origin}
       data-message-id={input.messageId}
-      className={`group rounded-lg border border-border bg-bg-soft px-2 ${HIDE_MARKER}`}
+      className={`group/bgi rounded-lg border border-border bg-bg-soft px-2 ${HIDE_MARKER}`}
     >
       <summary className={SUMMARY_CLS}>
-        <ChevronRight size={11} aria-hidden="true" className={CHEVRON_CLS} />
+        <ChevronRight size={11} aria-hidden="true" className={CHEVRON_ITEM} />
         <b className="shrink-0 font-semibold text-text">{sourceWords(leader)}</b>
         <span>· {outcomeWords(leader)}</span>
         {folded.length > 0 && <span data-testid="background-input-folded">· {folded.length === 1 ? "1 identical repeat merged" : `${folded.length} identical repeats merged`}</span>}
