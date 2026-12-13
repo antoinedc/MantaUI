@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentTemplatesBase } from "./fixtures/agentTemplatesDir.mjs";
 import { createAgentsEngine } from "./agents.mjs";
 import { createResearchSources } from "./researchSources.mjs";
 import { RESEARCH_GUIDANCE } from "./researchLibrary.mjs";
@@ -16,10 +17,10 @@ const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url
 
 // ---- the binding ----
 
-const KEYS = { research_fetch: ["url"], research_read: ["sourceId", "offset"], research_search: ["source", "query"], research_library_find: ["query"], research_library_save: ["topic", "summary", "findings", "shelfLifeDays", "shelfLifeWhy", "shelfLifeVerified", "scope", "keep"] };
+const KEYS = { research_fetch: ["url"], research_read: ["sourceId", "offset"], research_search: ["source", "query", "days"], research_library_find: ["query"], research_library_save: ["topic", "summary", "findings", "shelfLifeDays", "shelfLifeWhy", "shelfLifeVerified", "scope", "keep"] };
 
 let n = 0;
-async function world({ jobs, registry } = {}) {
+async function world({ jobs, registry, trials } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-research-"));
   const w = { messages: [], jobs: jobs ?? [{ id: "job1", childSessionID: "ses_c", parentSessionID: "ses_chat", parentDirectory: "/repo/site", status: "running", specialist: true, agent: "agent-seo" }] };
   const engine = createAgentsEngine({
@@ -34,6 +35,7 @@ async function world({ jobs, registry } = {}) {
     delegate: { loadRecordsStrict: async () => w.jobs },
     tmux: { listProjects: async () => [] },
     ...(registry === undefined ? { registry: { identify: async (dir) => (dir === "/repo/site" ? { slug: "site" } : null) } } : { registry }),
+    ...(trials ? { trials } : {}),
   });
   return { w, engine, cleanup: () => rm(base, { recursive: true, force: true }) };
 }
@@ -125,12 +127,54 @@ test("refusals: a caller that is not an agent package, a job that is not running
     await refused("research_nope", {});
     await refused("research_fetch", sample.research_fetch, { status: "completed" }); // not the live call
     await refused("research_fetch", { url: "https://other.example/" }, { input: { url: "https://example.com/" } }); // what the tool posted differs from the running call
+    const clip = { url: "https://youtu.be/EZrCg0xJklc", question: "What is shown?", startSeconds: 30, endSeconds: 45 };
+    assert.equal((await f.engine.bindResearcher(call(f.w, "research_fetch", clip), "research_fetch")).childSessionID, "ses_c");
+    for (const [field, value] of Object.entries({ question: "What is said?", startSeconds: 31, endSeconds: 46 })) {
+      await refused("research_fetch", { ...clip, [field]: value }, { input: clip });
+    }
     // an unreadable jobs store refuses with a try-again sentence
     const b = call(f.w, "research_fetch", sample.research_fetch);
     f.w.jobs = null;
     assert.match((await f.engine.bindResearcher(b, "research_fetch")).refused, /try again/i);
   } finally {
     await f.cleanup();
+  }
+});
+
+// Architect harness: a trial case's agent researches like a real task does (same checks: the research tools run the outside-query check
+// themselves), but a trial never writes to the shared library.
+test("a trial case's session may search, fetch, read and look up the library; it is the trial's own session; saving to the library is refused", async () => {
+  const trials = { sessionInfo: (sid) => (sid === "ses_c" ? { trialId: "tr_00aa", project: "site" } : null) };
+  const f = await world({ trials });
+  try {
+    const TRIAL = "agent-trial-tr_00aa";
+    for (const tool of ["research_fetch", "research_read", "research_search", "research_library_find"]) {
+      const r = await f.engine.bindResearcher(call(f.w, tool, sample[tool], { agent: TRIAL }), tool);
+      assert.equal(r.refused, undefined, `${tool}: ${r.refused}`);
+      assert.equal(r.childSessionID, "ses_c");
+      assert.equal(r.architect, false, "the Architect's extra sources stay the Architect's");
+      assert.equal(r.project, "site", "the library is read for the case's project");
+      assert.equal(r.scope, "round");
+      assert.ok(r.turnKey, "the per-turn caps count a trial's calls too");
+    }
+    const save = await f.engine.bindResearcher(call(f.w, "research_library_save", sample.research_library_save, { agent: TRIAL }), "research_library_save");
+    assert.match(save.refused, /trial can't save/i);
+    assert.equal(save.childSessionID, undefined);
+    // not another trial's block name, not a session the trials module doesn't own, not without a trials module
+    assert.ok((await f.engine.bindResearcher(call(f.w, "research_search", sample.research_search, { agent: "agent-trial-tr_00bb" }), "research_search")).refused);
+    assert.ok((await f.engine.bindResearcher(call(f.w, "research_search", sample.research_search, { agent: "agent-trial-tr_00aa", status: "completed" }), "research_search")).refused, "not the live call");
+    f.w.jobs = [];
+    const other = call(f.w, "research_search", sample.research_search, { agent: TRIAL });
+    other.sessionID = "ses_elsewhere";
+    assert.ok((await f.engine.bindResearcher(other, "research_search")).refused);
+  } finally {
+    await f.cleanup();
+  }
+  const g = await world();
+  try {
+    assert.ok((await g.engine.bindResearcher(call(g.w, "research_search", sample.research_search, { agent: "agent-trial-tr_00aa" }), "research_search")).refused);
+  } finally {
+    await g.cleanup();
   }
 });
 
@@ -169,16 +213,13 @@ async function promptFixture() {
     templatesDir,
     home: "/h",
     retryDelayMs: 0,
-    isGitRepo: async () => true,
     log: { warn: () => {} },
     editConfig: async () => ({ ok: true, changed: false }),
     reload: async () => ({ ok: true }),
     oc: { readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }), listMessages: async () => msgs },
     delegate: { startJob: async (i) => (calls.push(i), { ok: true, job: { id: `j${calls.length}` } }), startJobWithApproval: async (i) => (calls.push(i), { ok: true, job: { id: "jw" } }), loadRecordsStrict: async () => [] },
     tmux: { listProjects: async () => [] },
-    isManagedSession: async () => false,
-    isCtoSessionStrict: async () => false,
-    isCtoSession: async () => false,
+    jobSessionState: async () => "none",
     delegateView: { assertWritable: async () => {} },
   });
   await engine.init();
@@ -236,11 +277,7 @@ const ROWS = BUILTIN_SOURCES.map((b) => ({ id: b.id, builtin: true, kind: "built
 const MINE = { id: "bookface", builtin: false, kind: "command", enabled: true, private: true, name: "Bookface (YC) search", description: "YC's private founder forum." };
 
 async function chatWorld({ rows = [MINE, ...ROWS], sessions = {} } = {}) {
-  const base = await mkdtemp(join(tmpdir(), "agents-research-chat-"));
-  const root = join(base, "agents");
-  const templatesDir = join(base, "templates");
-  await mkdir(templatesDir, { recursive: true });
-  for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
+  const { base, root, templatesDir } = await agentTemplatesBase("agents-research-chat-", REAL_TEMPLATES);
   const w = {
     rows,
     messages: [],
@@ -258,16 +295,13 @@ async function chatWorld({ rows = [MINE, ...ROWS], sessions = {} } = {}) {
     templatesDir,
     home: "/h",
     retryDelayMs: 0,
-    isGitRepo: async () => true,
     log: { warn: () => {} },
     editConfig: async () => ({ ok: true, changed: false }),
     reload: async () => ((w.reloads += 1), { ok: true }),
     oc: { readSession: async (id) => (w.sessions[id] ? { state: "found", session: w.sessions[id] } : { state: "missing" }), listMessages: async () => w.messages },
     delegate: { loadRecordsStrict: async () => [] },
     tmux: { listProjects: async () => [] },
-    isManagedSession: async (id) => id === "ses_task",
-    isCtoSessionStrict: async () => false,
-    isCtoSession: async () => false,
+    jobSessionState: async (id) => (id === "ses_task" ? "live" : "none"),
     delegateView: { assertWritable: async () => {} },
     registry: { identify: async (dir) => (dir === "/repo/site" ? { slug: "site" } : null) },
     autonomyPolicy: async () => ({}),
@@ -344,7 +378,7 @@ test("the lead's brief for a led chat ends with the base block; a chat that is n
     const led = await f.engine.leadBrief("ses_lead");
     assert.equal(led.status, "ok");
     assert.ok(led.text.includes(BASE_MARKER) && led.text.includes("- bookface ") && led.text.includes(RESEARCH_GUIDANCE.trim()));
-    assert.deepEqual(await f.engine.leadBrief("ses_task"), { status: "ok", text: "" });
+    assert.deepEqual(await f.engine.leadBrief("ses_task"), { status: "ok", text: "", cache: false }, "a live job's session gets nothing, and is asked again when the job ends");
   } finally {
     await f.cleanup();
   }
@@ -483,11 +517,7 @@ test("agent_change / agent_propose with draft.sources are refused with the Setti
 // ---- AC-6.1: an existing box converges on update, with no step of the user's ----
 
 test("AC-6.1 / AC-1.1 end to end: on the first boot of this release the store is created, the Architect's sources migrate (private), its key is stripped, every compiled prompt carries them, and a second boot changes nothing", async () => {
-  const base = await mkdtemp(join(tmpdir(), "agents-research-boot-"));
-  const root = join(base, "agents");
-  const templatesDir = join(base, "templates");
-  await mkdir(templatesDir, { recursive: true });
-  for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
+  const { base, root, templatesDir } = await agentTemplatesBase("agents-research-boot-", REAL_TEMPLATES);
   const reloads = [];
   const boot = () => {
     let engine;
@@ -504,7 +534,6 @@ test("AC-6.1 / AC-1.1 end to end: on the first boot of this release the store is
       templatesDir,
       home: "/h",
       retryDelayMs: 0,
-      isGitRepo: async () => true,
       log: { warn: () => {} },
       editConfig: async () => ({ ok: true, changed: false }),
       reload: async () => (reloads.push(1), { ok: true }),
@@ -526,7 +555,7 @@ test("AC-6.1 / AC-1.1 end to end: on the first boot of this release the store is
     assert.ok(!/^sources:/m.test(await readFile(file, "utf-8")), "the key is gone from the Architect's file");
     const list = await first.store.list();
     assert.deepEqual(list.sources.slice(0, 2).map((r) => [r.id, r.private, r.addedBy]), [["bookface", true, "migration"], ["packages-mine", true, "migration"]]);
-    assert.equal(list.sources.length, 2 + 8);
+    assert.equal(list.sources.length, 2 + BUILTIN_SOURCES.length);
     for (const slug of ["dev", "architect"]) {
       const compiled = await readFile(join(root, slug, ".compiled.md"), "utf-8");
       assert.ok(compiled.includes(BASE_MARKER), slug);

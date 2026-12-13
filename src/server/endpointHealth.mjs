@@ -56,13 +56,12 @@
 // the ladder is jittered backoff 5m → 15m → 1h → 6h → 24h cap). Probe calls
 // are recorded as probe evidence (the attempt rows carry `probe: true`, the
 // outcome lands in this register's probe ring) and are excluded from budget
-// accounting (no ctoAct dispatch row), operation statistics (filtered from
-// the window stats below) and the W7.1 class watcher (no operation_outcome
-// row — probes never go through the agent dispatcher).
+// accounting and operation statistics (filtered from the window stats below);
+// they never go through the agent dispatcher.
 //
 // Self-doubt (W8 #3): when health would exclude every candidate of a verdict
 // (the no-healthy-endpoint failure where every drop is a health drop), the
-// caller raises `raiseSelfDoubtAlarm` — a ledger row — because a health model
+// caller raises `raiseSelfDoubtAlarm` — a warning — because a health model
 // that excludes everything it has never seen succeed may simply be wrong.
 //
 // Surfacing: per the `NEVER STUB A CONTROL TO DO NOTHING` rule in AGENTS.md
@@ -80,7 +79,7 @@ import {
   endpointAttempts as defaultAttempts,
 } from "./endpointAttempts.mjs";
 import { statePath } from "../shared/paths.mjs";
-import { patchStore, ledgerStore, createQuarantinedJsonStore } from "./ctoStores.mjs";
+import { patchStore, createQuarantinedJsonStore } from "./storeKit.mjs";
 
 export const ENDPOINT_HEALTH_VERSION = 1;
 export const ENDPOINT_HEALTH_STATES = Object.freeze({
@@ -103,19 +102,6 @@ export const PROVIDER_HEALTH_STATE = Object.freeze({
   FAILING: "failing",
 });
 
-// BET-1537 S5 (§W7.2): the DURABLE excluding states — the ones that exclude
-// until evidence clears them and therefore merit a blocker card via the
-// endpoint watcher (cto.endpoint_excluded / cto.endpoint_recovered rows).
-// `rate-limited` has a designed clock recovery and the soft states
-// (unproven, degraded) do not exclude hard — neither raises a card; both
-// surface on the Accounts/Models UI (§W9).
-export const DURABLE_EXCLUDING_ENDPOINT_STATES = Object.freeze(
-  new Set([ENDPOINT_HEALTH_STATES.DEAD, ENDPOINT_HEALTH_STATES.NOT_FOUND, ENDPOINT_HEALTH_STATES.FORBIDDEN]),
-);
-export const DURABLE_EXCLUDING_ACCOUNT_STATES = Object.freeze(
-  new Set([ACCOUNT_HEALTH_STATES.OUT_OF_CREDIT, ACCOUNT_HEALTH_STATES.UNAUTHORIZED]),
-);
-
 // `dead` needs a streak of consecutive health-eligible failures. A single
 // transient blip must never exclude; five in a row is a pattern.
 export const DEAD_STREAK = 5;
@@ -133,8 +119,6 @@ export const PROBE_LADDER_MS = Object.freeze([
 export const PROBE_RING_CAP = 50;
 // Bound the cost of one sweep tick: at most this many admission probes.
 export const MAX_PROBES_PER_TICK = 3;
-
-const ALARM_RATE_LIMIT_MS = 300_000;
 
 export function endpointHealthPath() {
   return statePath("endpoint-health.json");
@@ -305,25 +289,23 @@ export function nextProbeDelayMs(attemptN, { jitter = Math.random, ladder = PROB
 // Store — load (quarantine on corruption) + save, over a path-keyed mutex.
 // Same conventions as the attempts store: atomic writes, `v` stamp, patchStore
 // as the only read-modify-write path, a CORRUPT payload quarantined aside and
-// rebuilt empty with an alarm row.
+// rebuilt empty with a warning.
 // ---------------------------------------------------------------------------
 
 export function createEndpointHealthStore({
   path = endpointHealthPath(),
-  ledger = ledgerStore,
   warn = (msg) => console.warn(msg),
   now = Date.now,
 } = {}) {
   // The load/quarantine/alarm/save dance is the SHARED quarantined-store
-  // factory in ctoStores.mjs (one contract, one quarantine semantics); this
+  // factory in storeKit.mjs (one contract, one quarantine semantics); this
   // wrapper only supplies the register schema and alarm kind.
   return createQuarantinedJsonStore({
     path,
     name: "endpoint-health",
     createPayload: createEndpointHealthPayload,
     validate: validateEndpointHealthPayload,
-    alarmKind: "cto.endpoint_health_quarantined",
-    ledger,
+    alarmKind: "endpoint_health_quarantined",
     warn,
     now,
   });
@@ -338,7 +320,6 @@ export function createEndpointHealth({
   now = Date.now,
   publish = () => {},
   store = createEndpointHealthStore(),
-  ledger = ledgerStore,
   warn = (msg) => console.warn(msg),
   attempts = defaultAttempts,
   meterAtLimit = async () => false,
@@ -359,39 +340,8 @@ export function createEndpointHealth({
   // risks one duplicate push): the last non-ok state published per provider.
   const published = new Map();
   const probeInFlight = new Set();
-  let lastSelfDoubtAlarm = -Infinity;
-  let lastPersistAlarm = -Infinity;
-
   async function persistFailed(op, e) {
     warn(`[endpoint-health] persist failed (${op}): ${e?.message ?? e}`);
-    try {
-      if (now() - lastPersistAlarm > ALARM_RATE_LIMIT_MS) {
-        lastPersistAlarm = now();
-        void ledger
-          .append({ actor: "cto", ts: now(), kind: "cto.endpoint_health_persist_failed", operation: op })
-          .catch(() => {});
-      }
-    } catch { /* best-effort */ }
-  }
-
-  /** Best-effort ledger append for a durable exclusion-state transition
-   *  (§W7.2) — the endpoint watcher's input rows. A transition row failing to
-   *  persist must never break the write path. */
-  async function emitWatchRow(kind, fields) {
-    try {
-      void ledger.append({ actor: "cto", ts: now(), kind, ...fields }).catch(() => {});
-    } catch { /* best-effort */ }
-  }
-
-  /** The durable-excluding state of one derived endpoint state, or null. */
-  function durableEndpoint(state) {
-    return state && DURABLE_EXCLUDING_ENDPOINT_STATES.has(state.state) ? state.state : null;
-  }
-
-  /** The durable-excluding state of one account register entry, or null
-   *  (an arming-only entry — {arming401, ...} with no `state` — is null). */
-  function durableAccount(acc) {
-    return acc && DURABLE_EXCLUDING_ACCOUNT_STATES.has(acc.state) ? acc.state : null;
   }
 
   /** Rebuild BOTH read-models from the durable stores. */
@@ -532,11 +482,6 @@ export function createEndpointHealth({
   async function recordProbeEvidence(attempt) {
     const key = attempt.endpointKey;
     const status = Number.isFinite(attempt.httpStatus) ? attempt.httpStatus : null;
-    // §W7.2 transition detection: a probe 404/403 arms an authoritative slot
-    // (excluded — fresh evidence of the refusal) and a probe pass can clear a
-    // transient `dead` (provenAt). Compare the derived state around the write.
-    const preState = deriveEndpointState({ register: reg.endpoints[key] ?? null, agg: aggs[key] ?? null, nowMs: now() });
-    const preDurable = durableEndpoint(preState);
     await patchStore(store, (fresh) => {
       const probes = capProbeRing([
         ...fresh.probes,
@@ -571,22 +516,6 @@ export function createEndpointHealth({
       return { probes, endpoints };
     });
     await reload();
-    const postState = deriveEndpointState({ register: reg.endpoints[key] ?? null, agg: aggs[key] ?? null, nowMs: now() });
-    const postDurable = durableEndpoint(postState);
-    if (postDurable && postDurable !== preDurable) {
-      await emitWatchRow("cto.endpoint_excluded", {
-        subject: key,
-        scope: "endpoint",
-        state: postDurable,
-        reason: {
-          httpStatus: status,
-          errorName: attempt.errorName ?? null,
-          streak: postState.streak ?? null,
-        },
-      });
-    } else if (preDurable && !postDurable) {
-      await emitWatchRow("cto.endpoint_recovered", { subject: key, scope: "endpoint" });
-    }
   }
 
   async function recordProductionAttempt(attempt) {
@@ -594,11 +523,6 @@ export function createEndpointHealth({
     const status = Number.isFinite(attempt.httpStatus) ? attempt.httpStatus : null;
     const key = attempt.endpointKey;
     const providerID = providerOf(key);
-    // §W7.2 transition detection inputs: the derived endpoint state and the
-    // account entry BEFORE the write (reg/aggs are the pre-write read-models).
-    const preEpState = deriveEndpointState({ register: reg.endpoints[key] ?? null, agg: aggs[key] ?? null, nowMs: at });
-    const preEpDurable = durableEndpoint(preEpState);
-    const preAccDurable = durableAccount(reg.accounts[providerID]);
     const nextReg = await patchStore(store, (fresh) => {
       const accounts = { ...fresh.accounts };
       const endpoints = { ...fresh.endpoints };
@@ -687,37 +611,6 @@ export function createEndpointHealth({
       reg = validateEndpointHealthPayload(nextReg);
     }
     foldIntoAggs(attempt);
-    // §W7.2: emit the durable-exclusion transition rows for the endpoint
-    // watcher. Edge-detected on the derived state — a re-confirming failure
-    // (state unchanged) emits nothing; entering fires once per incident and
-    // an evidence-based clear emits the recovery row.
-    const postEpState = deriveEndpointState({ register: reg.endpoints[key] ?? null, agg: aggs[key] ?? null, nowMs: at });
-    const postEpDurable = durableEndpoint(postEpState);
-    const postAccDurable = durableAccount(reg.accounts[providerID]);
-    if (postEpDurable && postEpDurable !== preEpDurable) {
-      await emitWatchRow("cto.endpoint_excluded", {
-        subject: key,
-        scope: "endpoint",
-        state: postEpDurable,
-        reason: {
-          httpStatus: status,
-          errorName: attempt.errorName ?? null,
-          streak: postEpState.streak ?? null,
-        },
-      });
-    } else if (preEpDurable && !postEpDurable) {
-      await emitWatchRow("cto.endpoint_recovered", { subject: key, scope: "endpoint" });
-    }
-    if (postAccDurable && postAccDurable !== preAccDurable) {
-      await emitWatchRow("cto.endpoint_excluded", {
-        subject: providerID,
-        scope: "account",
-        state: postAccDurable,
-        reason: { httpStatus: status, errorName: attempt.errorName ?? null },
-      });
-    } else if (preAccDurable && !postAccDurable) {
-      await emitWatchRow("cto.endpoint_recovered", { subject: providerID, scope: "account" });
-    }
     refreshPublished(providerID);
   }
 
@@ -819,13 +712,6 @@ export function createEndpointHealth({
    */
   async function resetProvider(providerID) {
     const keys = endpointKeysOf(providerID);
-    const nowMs = now();
-    // §W7.2: which subjects LEAVE a durable exclusion with this clear — the
-    // watcher closes those incidents (the user's reset is the evidence).
-    const preAccDurable = durableAccount(reg.accounts[providerID]);
-    const clearedEndpointKeys = keys.filter(
-      (k) => durableEndpoint(deriveEndpointState({ register: reg.endpoints[k] ?? null, agg: aggs[k] ?? null, nowMs })),
-    );
     await patchStore(store, (fresh) => {
       const accounts = { ...fresh.accounts };
       delete accounts[providerID];
@@ -835,12 +721,6 @@ export function createEndpointHealth({
     });
     published.delete(providerID);
     await reload();
-    if (preAccDurable) {
-      await emitWatchRow("cto.endpoint_recovered", { subject: providerID, scope: "account" });
-    }
-    for (const key of clearedEndpointKeys) {
-      await emitWatchRow("cto.endpoint_recovered", { subject: key, scope: "endpoint" });
-    }
   }
 
   /**
@@ -988,8 +868,8 @@ export function createEndpointHealth({
 
   /**
    * The store sweep's hook: run due admission probes (bounded per tick) and
-   * refresh the read-models. Off every hot path — the sweep runs every
-   * CTO_STORE_SWEEP_INTERVAL_MS.
+   * refresh the read-models. Off every hot path — it runs on the box server's
+   * endpoint-health upkeep timer (every 5 minutes).
    */
   async function tick() {
     const nowMs = now();
@@ -1024,12 +904,6 @@ export function createEndpointHealth({
     if (!target) return false;
     const outcome = await probeEndpoint(target, { kind: "last-resort" });
     if (!outcome || outcome.outcome !== "success") return false;
-    // §W7.2: a pass clears the exclusion — if the target held a DURABLE
-    // exclusion (not-found/forbidden), the watcher closes its incident (the
-    // probed endpoint re-enters the pool).
-    const preDurable = durableEndpoint(
-      deriveEndpointState({ register: reg.endpoints[target] ?? null, agg: aggs[target] ?? null, nowMs: now() }),
-    );
     await patchStore(store, (fresh) => {
       const endpoints = { ...fresh.endpoints };
       const cur = endpoints[target] && typeof endpoints[target] === "object" ? endpoints[target] : {};
@@ -1042,9 +916,6 @@ export function createEndpointHealth({
       return { endpoints };
     });
     await reload();
-    if (preDurable) {
-      await emitWatchRow("cto.endpoint_recovered", { subject: target, scope: "endpoint" });
-    }
     refreshPublished(providerOf(target));
     return true;
   }
@@ -1052,23 +923,10 @@ export function createEndpointHealth({
   /**
    * W8's self-doubt alarm: health excluded every candidate of a verdict. A
    * health model that excludes everything may simply be wrong — fail closed
-   * AND say so (ledger row; W7.3 reads the ledger). Rate-limited like every
-   * other alarm row.
+   * AND say so (a warning).
    */
-  async function raiseSelfDoubtAlarm({ excluded = [], reason = "" } = {}) {
+  async function raiseSelfDoubtAlarm({ excluded = [] } = {}) {
     warn(`[endpoint-health] self-doubt: every candidate excluded (${excluded.join(", ") || "none"}) — health may be wrong`);
-    if (now() - lastSelfDoubtAlarm < ALARM_RATE_LIMIT_MS) return;
-    lastSelfDoubtAlarm = now();
-    try {
-      await ledger.append({
-        actor: "cto",
-        ts: now(),
-        kind: "cto.health_self_doubt",
-        detail: "health excluded every candidate of a no-healthy-endpoint verdict — health may be wrong",
-        excluded,
-        reason,
-      });
-    } catch { /* the alarm must never break the caller */ }
   }
 
   /**
@@ -1083,14 +941,6 @@ export function createEndpointHealth({
       : providerID
         ? endpointKeysOf(providerID)
         : [];
-    const nowMs = now();
-    // §W7.2: the cleared registrations leave their durable exclusions — the
-    // watcher closes those incidents (the re-registered endpoint re-proves
-    // itself and re-fires a fresh incident if it fails again).
-    const preAccDurable = providerID ? durableAccount(reg.accounts[providerID]) : null;
-    const clearedEndpointKeys = keys.filter(
-      (k) => durableEndpoint(deriveEndpointState({ register: reg.endpoints[k] ?? null, agg: aggs[k] ?? null, nowMs })),
-    );
     await patchStore(store, (fresh) => {
       const accounts = { ...fresh.accounts };
       const endpoints = { ...fresh.endpoints };
@@ -1100,12 +950,6 @@ export function createEndpointHealth({
     });
     if (providerID) published.delete(providerID);
     await reload();
-    if (preAccDurable) {
-      await emitWatchRow("cto.endpoint_recovered", { subject: providerID, scope: "account" });
-    }
-    for (const key of clearedEndpointKeys) {
-      await emitWatchRow("cto.endpoint_recovered", { subject: key, scope: "endpoint" });
-    }
   }
 
   /**
@@ -1117,7 +961,6 @@ export function createEndpointHealth({
    */
   async function deliverSnapshots(snapshots) {
     let touched = false;
-    const clearedAccounts = [];
     for (const s of Array.isArray(snapshots) ? snapshots : []) {
       if (!s || typeof s?.provider !== "string") continue;
       if (s.exhausted === true) continue; // still refusing work — no funds
@@ -1131,7 +974,6 @@ export function createEndpointHealth({
           delete accounts[providerID];
           return { accounts };
         });
-        clearedAccounts.push(providerID); // §W7.2: meter funds = the recovery evidence
         touched = true;
       }
     }
@@ -1140,9 +982,6 @@ export function createEndpointHealth({
       for (const s of Array.isArray(snapshots) ? snapshots : []) {
         const providerID = providerIDForAdapter(s?.provider);
         if (providerID) refreshPublished(providerID);
-      }
-      for (const providerID of clearedAccounts) {
-        await emitWatchRow("cto.endpoint_recovered", { subject: providerID, scope: "account" });
       }
     }
   }

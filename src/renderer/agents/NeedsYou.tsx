@@ -7,6 +7,8 @@
 //    recommended option.
 // A question an agent asked in its OWN conversation is a decision too (nothing starts until it is answered); it is answered there:
 // the item opens that conversation (it lists under "Team", since it has no project yet).
+// A question the work tracker holds (an item waiting on the user's OK, one it stopped or couldn't route, a choice of who sorts) is a decision
+// too, asked by Manta: its one action is the existing "Open conversation", which opens the project's most recent chat with Manta.
 // A finished branch nobody merged is NOT an item (it is a sentence in Fleet's Ended today). Each item is the EXISTING card it
 // belongs to (QuestionCard, AgentChangeView, BackgroundResultCard) under a title and who-line — the only new markup here.
 // Every press ends visibly: a refusal is a role="alert" line in the item, a success is a status line that stays until the page is
@@ -14,7 +16,8 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, HelpCircle } from "lucide-react";
-import type { AgentChange, AgentInfo, ChatQuestion, FleetTasks, NeedsYou, NeedsYouReview, TaskQuestion } from "../../shared/types";
+import type { AgentChange, AgentInfo, ChatQuestion, FleetTasks, NeedsYou, NeedsYouItemWait, NeedsYouReview, TaskQuestion } from "../../shared/types";
+import { itemWaitTitle } from "../../shared/fleetProjects.mjs";
 import { AgentBadge } from "../AgentBadge";
 import { AgentChangeView } from "../AgentChangeCard";
 import { leadAgent, taskQuestionRequest } from "../agentDispatch";
@@ -27,6 +30,7 @@ import { AgentsHeader } from "./AgentsParts";
 import { ReadBannerView, Skeleton, useBoxOffline } from "./FleetPage";
 import { errText, reviewPart } from "./agentsView";
 import { changeRecommendation, changeTodo, decisionReviews, groupNeedsByProject, needsCounts, questionAssumption, readBanner, UNREACHABLE_TITLE, type NeedsUrgency } from "./fleetView";
+import { itemWaitWords } from "./trackerView";
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { openChatWindow, useOpenTask } from "./useOpenTask";
 
@@ -38,6 +42,7 @@ type Item =
   | (Base & { kind: "review"; review: NeedsYouReview })
   | (Base & { kind: "question"; q: TaskQuestion })
   | (Base & { kind: "chat-question"; cq: ChatQuestion })
+  | (Base & { kind: "item-wait"; wait: NeedsYouItemWait })
   | (Base & { kind: "done"; text: string; was: "change" | "review" | "question" });
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -59,13 +64,14 @@ const OpenSession = ({ jobId, label, busy, offline, onOpen }: { jobId: string; l
 );
 
 /** One item: the label on its own line (with its age), the title, who, an optional sentence, then the card. */
-function ItemShell({ item, agentBadge, agentName, aside, title, titleId, lead, children, error }: { item: Base & { kind: string }; agentBadge: ReactNode; agentName: string; aside?: string | null; title: string; titleId: string; lead?: string | null; children: ReactNode; error: string | null }) {
+function ItemShell({ item, agentBadge, agentName, aside, title, titleNode, titleId, lead, reason, children, error }: { item: Base & { kind: string }; agentBadge: ReactNode; agentName: string; aside?: string | null; title: string; titleNode?: ReactNode; titleId: string; lead?: string | null; reason?: string; children: ReactNode; error: string | null }) {
   const decision = item.urgency === "decision";
   return (
     <li
       data-testid="needs-you-item"
       data-kind={item.kind}
       data-urgency={item.urgency}
+      data-reason={reason}
       className={`flex flex-col border-l-[length:var(--need-edge-w)] pl-4 ${decision ? "border-l-danger" : "border-l-accent"}`}
     >
       <div className="flex min-h-6 items-center gap-2">
@@ -79,7 +85,7 @@ function ItemShell({ item, agentBadge, agentName, aside, title, titleId, lead, c
         <span className="ml-auto whitespace-nowrap text-meta text-text-muted">{relativeAgo(nowMs() - item.at)}</span>
       </div>
       <h3 id={titleId} className="m-0 mt-2 break-words text-prose font-semibold leading-snug tracking-[-0.005em] text-text">
-        {title}
+        {titleNode ?? title}
       </h3>
       <div className="mt-1 flex flex-wrap items-center gap-x-[6px] gap-y-1 text-meta text-text-muted">
         {agentBadge}
@@ -160,7 +166,7 @@ function QuestionItem({ item, info, offline, busyOpen, onOpen, onDone, onChanged
   );
 }
 
-/** "Ronda (Recommended)" → "Ronda (recommended)": the options as one sentence reads them. */
+/** "Project A (Recommended)" → "Project A (recommended)": the options as one sentence reads them. */
 const sayOption = (label: string) => label.replace(/\(Recommended\)\s*$/i, "(recommended)");
 
 /** A question an agent asked in its own conversation: not answered here (one answer surface), the button opens the conversation. */
@@ -206,6 +212,66 @@ function ChatQuestionItem({ item, info, offline }: { item: Base & { kind: "chat-
       {failed && (
         <div role="alert" data-testid="needs-you-chat-open-error" className="mt-2 break-words text-meta text-danger">
           {`Couldn’t open ${name}’s conversation; try again`}
+        </div>
+      )}
+    </ItemShell>
+  );
+}
+
+/** A question the work tracker holds for the user, asked by Manta. Answered in a chat with Manta: the one action opens it (no answer form here). */
+function ItemWaitItem({ item, lead, offline }: { item: Base & { kind: "item-wait"; wait: NeedsYouItemWait }; lead: AgentInfo | undefined; offline: boolean }) {
+  const w = item.wait;
+  const words = itemWaitWords(w, nowMs());
+  const name = lead?.name || "Manta";
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const titleId = `todo-${item.id}`;
+  const open = async () => {
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const r = await window.api.agentsOpenProjectChat({ project: w.project });
+      await openChatWindow(r.tmuxSession, r.windowIndex);
+    } catch (e) {
+      console.warn("[agents] couldn't open a conversation with Manta:", e);
+      setFailed(true);
+    }
+    setBusy(false);
+  };
+  return (
+    <ItemShell
+      item={item}
+      reason={w.reason}
+      title={itemWaitTitle(w)}
+      titleNode={
+        w.number != null ? (
+          <>
+            <span className="mr-[6px] font-medium tabular-nums text-text-muted">#{w.number}</span>
+            {w.title}
+          </>
+        ) : undefined
+      }
+      titleId={titleId}
+      agentBadge={<AgentBadge size="sm" agent={badgeFor(lead, name, lead?.slug ?? "manta")} />}
+      agentName={name}
+      aside={words.who}
+      lead={words.lead}
+      error={null}
+    >
+      <button
+        type="button"
+        onClick={() => void open()}
+        disabled={offline || busy}
+        title={offline ? UNREACHABLE_TITLE : undefined}
+        aria-describedby={titleId}
+        className="inline-flex h-[30px] items-center rounded-sm border border-border bg-bg-soft px-3 text-label font-medium text-text shadow-sm hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {busy ? "Opening…" : "Open conversation"}
+      </button>
+      {failed && (
+        <div role="alert" data-testid="needs-you-item-open-error" className="mt-2 break-words text-meta text-danger">
+          Couldn’t open a conversation with Manta; try again
         </div>
       )}
     </ItemShell>
@@ -347,6 +413,8 @@ export function NeedsYouPage({ needs, tasks, onOpenFleet }: { needs: AgentsRead<
     for (const s of settled.values()) if (!live.has(s.id)) list.push({ id: s.id, kind: "change", urgency: "decision", project: data.changeProjects?.[s.id] ?? null, at: s.createdAt, change: s });
     for (const r of decisionReviews(data)) list.push({ id: r.jobId, kind: "review", urgency: "decision", project: r.project, at: r.finishedAt, review: r });
     for (const c of data.chatQuestions ?? []) list.push({ id: `chat:${c.sessionId}:${c.id}`, kind: "chat-question", urgency: "decision", project: null, at: c.askedAt, cq: c });
+    // a question the tracker holds: keyed by its item (or, for a choice of who sorts, by its project and kind), so it keeps its place when the list is re-read
+    for (const w of data.itemWaits ?? []) list.push({ id: `item:${w.itemId ?? `${w.reason}:${w.project ?? ""}`}`, kind: "item-wait", urgency: "decision", project: w.project, at: w.since, wait: w });
     for (const q of data.questions) list.push({ id: q.id, kind: "question", urgency: "question", project: q.project, at: q.askedAt, q });
     const out = list.map((i) => dealt.get(i.id) ?? i);
     for (const d of dealt.values()) if (!out.some((i) => i.id === d.id)) out.push(d);
@@ -378,6 +446,7 @@ export function NeedsYouPage({ needs, tasks, onOpenFleet }: { needs: AgentsRead<
   const render = (i: Item) => {
     if (i.kind === "done") return <DoneRow key={i.id} text={i.text} />;
     if (i.kind === "change") return <ChangeItem key={i.id} item={i} agents={agents} offline={offline} busyOpen={i.change.origin.kind === "job" && busyId === i.change.origin.jobId} onOpen={(id) => void openSession(id)} onSettled={settle} />;
+    if (i.kind === "item-wait") return <ItemWaitItem key={i.id} item={i} lead={leadAgent(agents) ?? undefined} offline={offline} />;
     if (i.kind === "chat-question") return <ChatQuestionItem key={i.id} item={i} info={infoOf(i.cq.slug)} offline={offline} />;
     if (i.kind === "review") return <ReviewItem key={i.id} item={i} info={infoOf(i.review.agentSlug)} offline={offline} onDone={deal} onChanged={() => void needs.reload()} />;
     return <QuestionItem key={i.id} item={i} info={infoOf(i.q.agentSlug)} offline={offline} busyOpen={busyId === i.q.jobId} onOpen={(id) => void openSession(id)} onDone={deal} onChanged={() => void needs.reload()} />;

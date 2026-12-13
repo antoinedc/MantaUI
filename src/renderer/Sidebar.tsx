@@ -13,8 +13,18 @@ import { useStore, flatSessions, type WindowStatusUI, type NewSessionDraft } fro
 import { nowMs, useAgeTick } from "./clock";
 import { PaletteShell, useSelectedIntoView } from "./PaletteShell";
 import { InboxPalette } from "./InboxPalette";
-import type { AgentInfo, Project, SessionClosePreview, SessionCloseResult, SessionTreeNode, TmuxWindow } from "../shared/types";
-import { buildRailGroups, virtualRowStatus, windowRowStatus, type RailGroup } from "./sessionTree";
+import type { Project, SessionClosePreview, SessionCloseResult, SessionTreeNode, TmuxWindow } from "../shared/types";
+import {
+  buildRailGroups,
+  buildWorkspaceRows,
+  conversationWindowIndex,
+  isConversationOpen,
+  virtualRowStatus,
+  windowRowStatus,
+  workspaceConversation,
+  type RailGroup,
+  type WorkspaceRows,
+} from "./sessionTree";
 import { UPDATE_BOX_NOTE_TEXT } from "./components/UpdateBoxNote";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import {
@@ -31,24 +41,25 @@ import {
 import { IS_WINDOWS, MOD_KEY } from "./platform";
 import { SIDEBAR_WIDTH_PX } from "./explorer/layout";
 import { jobRowHint, stepsChip } from "./jobProgress";
-import { SessionRow as RailSessionRow, ROW_SELECTED, type SessionStatus } from "./SessionRow";
-import { StatusDot } from "./StatusDot";
+import { SessionRow as RailSessionRow, ROW_SELECTED } from "./SessionRow";
 import { SidebarToggleButton } from "./SidebarToggle";
-import { dotTone, badgeLabel } from "./ctoView";
-import type { CtoState } from "../shared/api.js";
 import { useRailGlide } from "./RailGlide";
 import { ConfirmModal } from "./ConfirmModal";
 import { Modal } from "./Modal";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
 import { Pill } from "./Pill";
-import { AgentsSection } from "./AgentsSection";
+import { AgentsSection, type MantaConversationRow } from "./AgentsSection";
 import type { AgentsView } from "./agents/agentsView";
+import { conversationDotFor, dotFor } from "./rowStatus";
+import { WorkspaceRow } from "./WorkspaceRow";
+import { FOCUS_COMPOSER_EVENT } from "./composerFocus";
+import { newConversation, openConversation } from "./agents/conversationActions";
+import { useAgentConversations } from "./agents/useAgentConversations";
+import { useConversationStatus } from "./agents/useConversationStatus";
+import { conversationOfSession } from "./agentConversations";
+import { AgentWorkLine, type AgentWorkItem } from "./AgentWork";
 import { AGENTS_TMUX_SESSION } from "./agentDispatch";
-import { openChatWindow } from "./agents/useOpenTask";
-import { usePackageAgents } from "./packageAgents";
-import { teamAgents, teamWindowsKey, windowOfAgent } from "./teamView";
-import { useAgentChats } from "./useAgentChats";
 import { shouldShowStoppedMarker, unarmedStoppedCount } from "./usageResume";
 
 const COLLAPSE_KEY = "manta:collapsed-projects";
@@ -62,6 +73,9 @@ const OUTSIDE_TITLE = "Driven from outside Manta (a script or another tool)";
 function virtualNavKey(project: string, node: SessionTreeNode): string {
   return `vrt:${project}:${node.key}`;
 }
+
+// Roving-focus key of a workspace's row in the Projects list (the one with a conversation). `projectForNavKey` reads its project the same way as a group's.
+const conversationNavKey = (project: string): string => `conv:${project}`;
 
 // The roving-focus key of a tree node, or null when it names nothing the rail can show (a window row whose window
 // is not in the project's list).
@@ -107,15 +121,7 @@ type Props = {
   // BET-1049: open the "resume after limit reset" modal from the sidebar
   // header pill (the durable indicator of stopped conversations).
   onOpenResumeModal: () => void;
-  // BET-1384: the Adaptive CTO entry (§10.1) — pinned above the project list.
-  // Clicking opens the CTO pane in the main content area (replaces the active
-  // session panel).
-  onOpenCto: () => void;
-  // Live `{kind:"ctoState"}` state (held in App): drives the status dot and
-  // the needs-you badge. Passed in so the sidebar shares ONE subscription +
-  // GET with the pane instead of a second copy.
-  ctoState: CtoState | null;
-  // Routines entry (spec §7): one nav row under CTO, never one per run. Clicking
+  // Routines entry (spec §7): one nav row, never one per run. Clicking
   // opens the Routines pane; `routinesBadge` is the summary's counts (red =
   // runs that need you, blue = unread reports; both hidden at 0).
   onOpenRoutines: () => void;
@@ -134,7 +140,7 @@ type Props = {
 };
 
 export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
-  { onOpenSettings, onNewProject, onNewSessionInProject, onOpenResumeModal, onOpenCto, ctoState, onOpenRoutines, routinesBadge, routinesOpen = false, agentsView, needsBadge, fleetCount, onOpenAgents, hidden = false },
+  { onOpenSettings, onNewProject, onNewSessionInProject, onOpenResumeModal, onOpenRoutines, routinesBadge, routinesOpen = false, agentsView, needsBadge, fleetCount, onOpenAgents, hidden = false },
   ref,
 ) {
   // BET-730: per-field selectors, never a bare useStore() — a no-selector
@@ -192,7 +198,31 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
     pushAppToast({ tone: "info", message: msg });
   };
 
+  // The lead's conversations (Manta's chats outside any project, listed under its row in the Agents section; the rail hides the agents'
+  // workspace). The read refreshes when the agents' windows change (a conversation opened, started, handed off or deleted) as well as on the
+  // box's hints and a slow poll; a press reports both outcomes (a window opens, or a toast says why not).
+  const agentWindows = projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION)?.windows;
+  const conversationsRead = useAgentConversations();
+  const conversationStatus = useConversationStatus();
+  const [busyAgent, setBusyAgent] = useState<string | null>(null);
+  const activeAgentWindow = activeProjectName === AGENTS_TMUX_SESSION ? agentWindows?.find((w) => w.index === activeWindowByProject[AGENTS_TMUX_SESSION]) : undefined;
+  const selectedConversationId = conversationOfSession(conversationsRead.data, activeAgentWindow?.opencodeSessionId)?.id ?? null;
+  const runConversationAction = async (slug: string, what: string, fn: () => Promise<unknown>) => {
+    if (busyAgent) return;
+    setBusyAgent(slug);
+    try {
+      await fn();
+      void conversationsRead.reload();
+    } catch (e) {
+      showError(new Error(`Couldn't ${what}: ${e instanceof Error ? e.message : String(e)}`));
+    } finally {
+      setBusyAgent(null);
+    }
+  };
+
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
+  // Which chats have their "Agent work" line opened. Closed by default; kept per row for as long as the app runs.
+  const [agentWorkOpen, setAgentWorkOpen] = useState<ReadonlySet<string>>(() => new Set());
 
   const [confirmDeleteFor, setConfirmDeleteForRaw] = useState<ConfirmDeleteFor>(null);
   // WS11 D6 (S10): the close flow lives on the box. An older box has none, so a close request says so
@@ -283,6 +313,12 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       }
       target ??= activeProjectName;
       if (target) {
+        // A workspace with one conversation (live feedback, phase 3): ⌘T opens it and puts the cursor in its message box — no new chat is made.
+        const workspace = projects.find((p) => p.tmuxSession === target);
+        if (workspace && workspaceConversation(workspace)) {
+          void openWorkspaceConversation(workspace, true);
+          return;
+        }
         onNewSessionInProject(target);
         setCollapsed((prev) => {
           const next = new Set(prev);
@@ -305,7 +341,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       return next;
     });
 
-  const activateWindow = async (proj: Project, idx: number) => {
+  const activateWindow = async (proj: Project, idx: number): Promise<boolean> => {
     // Preserve this site's existing guard: only tell the box to select the
     // window when the project is ALREADY active (its PTY is mounted). When
     // switching into a different project, setActive alone lands the store
@@ -315,10 +351,12 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
         await storeActivateWindow(proj.tmuxSession, idx);
       } catch (e) {
         showError(e);
+        return false;
       }
     } else {
       setActive(proj.tmuxSession, idx);
     }
+    return true;
   };
 
   // Run the close on the box and show what it reports: the kept-worktree notice and a toast per warning. A
@@ -415,13 +453,30 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
     [pinnedRows],
   );
 
+  // Workspaces the box sent a conversation for are drawn as one row each (the Projects list); the others — an older box, or a workspace with none yet —
+  // are drawn exactly as before. Both keep the box's order.
+  const conversationProjects = useMemo(() => workspaceProjects.filter((p) => workspaceConversation(p) !== null), [workspaceProjects]);
+  const legacyProjects = useMemo(() => workspaceProjects.filter((p) => workspaceConversation(p) === null), [workspaceProjects]);
+
   // Per-project rows, as the box decided them: its session tree when it sent one, else the windows nested by
   // `job.parentWindowIndex` (an older box). Keyed by tmuxSession. Also the nav-key → window-less node lookup.
+  // The window open in the main pane keeps its row whatever it is; an empty chat leaves an hour after it was made (the clock ticks the memo).
+  const ageTick = useAgeTick();
   const rail = useMemo(() => {
     const groups = new Map<string, RailGroup[]>();
+    const workspaces = new Map<string, WorkspaceRows>();
     const virtualTargets = new Map<string, { project: Project; node: SessionTreeNode }>();
+    const now = nowMs();
     for (const p of projects) {
-      const gs = buildRailGroups(p, (idx) => pinnedIds.has(windowPinId(p.tmuxSession, idx)));
+      const openWindowIndex = rowsSelectable && p.tmuxSession === activeProjectName ? activeWindowByProject[p.tmuxSession] : null;
+      const isPinned = (idx: number) => pinnedIds.has(windowPinId(p.tmuxSession, idx));
+      const conv = workspaceConversation(p);
+      if (conv) {
+        // one row for the workspace (its conversation), its terminals, and at most one transient row; nothing else is drawn under it
+        workspaces.set(p.tmuxSession, buildWorkspaceRows(p, conv, isPinned, { openWindowIndex, now }));
+        continue;
+      }
+      const gs = buildRailGroups(p, isPinned, { openWindowIndex, now });
       groups.set(p.tmuxSession, gs);
       for (const g of gs) {
         for (const node of g.root ? [g.root, ...g.kids] : g.kids) {
@@ -429,14 +484,24 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
         }
       }
     }
-    return { groups, virtualTargets };
-  }, [projects, pinnedIds]);
+    return { groups, workspaces, virtualTargets };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects, pinnedIds, rowsSelectable, activeProjectName, activeWindowByProject, ageTick]);
 
   // Flat nav-order keys for keyboard tree nav (roving tabindex).
   const navKeys = useMemo(() => {
     const keys: string[] = [];
     for (const r of pinnedRows) keys.push(`pin:${r.pinId}`);
-    for (const p of workspaceProjects) {
+    // the Projects list (workspaces with a conversation) is drawn first, then the workspaces drawn as they always were
+    for (const p of conversationProjects) {
+      keys.push(conversationNavKey(p.tmuxSession));
+      const rows = rail.workspaces.get(p.tmuxSession);
+      for (const n of [...(rows?.terminals ?? []), ...(rows?.transient ? [rows.transient] : [])]) {
+        const k = nodeNavKey(p, n, false);
+        if (k) keys.push(k);
+      }
+    }
+    for (const p of legacyProjects) {
       keys.push(`group:${p.tmuxSession}`);
       if (collapsed.has(p.tmuxSession)) continue;
       for (const g of rail.groups.get(p.tmuxSession) ?? []) {
@@ -451,15 +516,13 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       }
     }
     return keys;
-  }, [pinnedRows, workspaceProjects, collapsed, rail]);
+  }, [pinnedRows, conversationProjects, legacyProjects, collapsed, rail]);
 
   // Opening a window-less row: the box makes (or finds) its window, then we select it. One open per row at a time.
   const openingRef = useRef(new Set<string>());
   const [opening, setOpening] = useState<ReadonlySet<string>>(new Set());
-  const openVirtual = async (proj: Project, node: SessionTreeNode) => {
-    const sid = node.sessionId;
-    const id = virtualNavKey(proj.tmuxSession, node);
-    if (!sid || openingRef.current.has(id)) return;
+  const openBySession = async (id: string, sid: string | null | undefined): Promise<boolean> => {
+    if (!sid || openingRef.current.has(id)) return false;
     openingRef.current.add(id);
     setOpening(new Set(openingRef.current));
     try {
@@ -467,7 +530,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       if (!res) throw new Error(OPEN_SESSION_FAILED);
       if (res.ok === false) {
         pushAppToast({ tone: "error", message: res.message });
-        return;
+        return false;
       }
       const find = () => {
         const p = useStore.getState().projects.find((x) => x.tmuxSession === res.project);
@@ -479,13 +542,27 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
         target = find();
       }
       if (!target) throw new Error(OPEN_SESSION_FAILED);
-      await activateWindow(target, res.windowIndex);
+      return await activateWindow(target, res.windowIndex);
     } catch {
       pushAppToast({ tone: "error", message: OPEN_SESSION_FAILED });
+      return false;
     } finally {
       openingRef.current.delete(id);
       setOpening(new Set(openingRef.current));
     }
+  };
+  const openVirtual = async (proj: Project, node: SessionTreeNode) => {
+    await openBySession(virtualNavKey(proj.tmuxSession, node), node.sessionId);
+  };
+
+  // A workspace row's press (contract C4): the conversation's window when the box named one, else the box makes (or finds) it. Both outcomes
+  // are reported — a window opens, or a toast says why not. `focusComposer` (⌘T) also puts the cursor in its message box.
+  const openWorkspaceConversation = async (p: Project, focusComposer = false): Promise<void> => {
+    const c = workspaceConversation(p);
+    if (!c) return;
+    const idx = conversationWindowIndex(p, c);
+    const opened = idx != null ? await activateWindow(p, idx) : await openBySession(conversationNavKey(p.tmuxSession), c.sessionId);
+    if (opened && focusComposer) window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT, { detail: { sessionId: c.sessionId } }));
   };
 
   // Reset focus if it falls off the list.
@@ -529,6 +606,11 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       toggleCollapse(focusedKey.slice("group:".length));
       return;
     }
+    if (focusedKey.startsWith("conv:")) {
+      const w = projects.find((p) => p.tmuxSession === focusedKey.slice("conv:".length));
+      if (w) void openWorkspaceConversation(w);
+      return;
+    }
     const v = rail.virtualTargets.get(focusedKey);
     if (v) {
       void openVirtual(v.project, v.node);
@@ -547,8 +629,8 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
   // screen listening for it (BET-726 review cycle 1 nit).
   const renameFocused = () => {
     if (!focusedKey || focusedKey.startsWith("job:") || focusedKey.startsWith("vrt:")) return;
-    if (focusedKey.startsWith("group:")) {
-      const session = focusedKey.slice("group:".length);
+    if (focusedKey.startsWith("group:") || focusedKey.startsWith("conv:")) {
+      const session = focusedKey.slice(focusedKey.indexOf(":") + 1);
       startRename({ kind: "project", old: session }, session);
       return;
     }
@@ -567,8 +649,8 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
   // for the ContextMenu key either.
   const requestDeleteFocused = () => {
     if (!focusedKey) return;
-    if (focusedKey.startsWith("group:")) {
-      setConfirmDeleteFor({ kind: "project", project: focusedKey.slice("group:".length) });
+    if (focusedKey.startsWith("group:") || focusedKey.startsWith("conv:")) {
+      setConfirmDeleteFor({ kind: "project", project: focusedKey.slice(focusedKey.indexOf(":") + 1) });
       return;
     }
     if (rail.virtualTargets.has(focusedKey)) {
@@ -598,7 +680,10 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
     // bailing out for any button-descendant target leaves the row's own
     // arrow/Enter/F2/Delete handling untouched and lets the button run its
     // own click/keyboard behavior instead of having it hijacked.
-    if ((e.target as HTMLElement).closest("button")) return;
+    // A workspace row IS a native button on the rail's roving tab stop (`data-nav-row`): it takes the arrow / Home / End / F2 / ⌘⌫ keys like any
+    // other row, but Enter and Space are its own click, so they are left to the button.
+    const navRow = (e.target as HTMLElement).closest("[data-nav-row]") !== null;
+    if (!navRow && (e.target as HTMLElement).closest("button")) return;
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();
@@ -636,6 +721,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       // <button>, so native Space-click doesn't happen for free).
       case "Enter":
       case " ":
+        if (navRow) break;
         e.preventDefault();
         activateFocused();
         break;
@@ -731,12 +817,114 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
     return parts.join(" · ");
   };
 
+  // The live work that started from a chat (a group's `agentWork`), as the "Agent work" line shows it: the plain title (the box's, never a
+  // slug), the agent, when it started and on which model — from the job record where there is one, else the session's own status.
+  const agentWorkItems = (g: RailGroup): AgentWorkItem[] =>
+    g.agentWork.map((node) => {
+      const sid = node.sessionId;
+      const job = sid && isJobRow(jobs, sid) ? jobs[sid] : undefined;
+      const st = sid ? windowStatusBySession[sid] : undefined;
+      const given = job?.title?.trim();
+      return {
+        key: node.key,
+        // a job window's name is the branch slug; a window-less row's title is already the box's plain one
+        title: given || (job && node.kind === "window" ? "" : node.title?.trim()) || "Untitled task",
+        agent: job?.agentName ?? null,
+        startedAt: job?.startedAt || job?.createdAt || st?.startedAt || null,
+        model: job?.modelUsed ?? job?.model ?? null,
+        attention: virtualRowStatus(st)?.attention === true,
+      };
+    });
+
+  // Open from the Agent work line: a window-less item is made a window by the box (and reports its own failure), a windowed one is selected.
+  const openAgentWork = async (p: Project, g: RailGroup, key: string): Promise<void> => {
+    const node = g.agentWork.find((n) => n.key === key);
+    if (!node) return;
+    if (node.kind === "virtual") await openVirtual(p, node);
+    else if (node.windowIndex != null) await activateWindow(p, node.windowIndex);
+  };
+
   // The `3/7` steps chip of a job row (plain text; absent without steps or on an older box).
   const jobChip = (sessionId: string | null | undefined): string | null =>
     sessionId && isJobRow(jobs, sessionId) ? stepsChip(jobs[sessionId].view) : null;
 
+  // Manta's one conversation (live feedback, phase 3): carried on the agents' workspace entry with `kind: "manta"`. Without it, Manta's row is today's.
+  const agentsWorkspace = projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION);
+  const mantaConv = agentsWorkspace ? workspaceConversation(agentsWorkspace) : null;
+  const mantaConversationRow: MantaConversationRow | undefined =
+    agentsWorkspace && mantaConv?.kind === "manta"
+      ? {
+          dot: conversationDotFor(mantaConv.dot),
+          selected: activeProjectName === AGENTS_TMUX_SESSION && rowsSelectable && isConversationOpen(agentsWorkspace, mantaConv, activeWindowByProject[AGENTS_TMUX_SESSION]),
+          opening: opening.has(conversationNavKey(AGENTS_TMUX_SESSION)),
+          onOpen: () => void openWorkspaceConversation(agentsWorkspace),
+        }
+      : undefined;
+
+  const renderRootRow = (p: Project, node: SessionTreeNode) => {
+    const isProjectActive = activeProjectName === p.tmuxSession;
+    const activeWinIdx = activeWindowByProject[p.tmuxSession];
+    if (node.kind === "virtual") {
+      const navKey = virtualNavKey(p.tmuxSession, node);
+      return (
+        <VirtualRow
+          node={node}
+          child={false}
+          lastChild={false}
+          status={virtualRowStatus(node.sessionId ? windowStatusBySession[node.sessionId] : undefined)}
+          halted={isVirtualHalted(node)}
+          opening={opening.has(navKey)}
+          focused={focusedKey === navKey}
+          onOpen={() => void openVirtual(p, node)}
+        />
+      );
+    }
+    const w = node.windowIndex == null ? undefined : p.windows.find((x) => x.index === node.windowIndex);
+    if (!w) return null;
+    return (
+      <WindowRow
+        project={p}
+        window={w}
+        isActive={rowsSelectable && isProjectActive && activeWinIdx === w.index}
+        status={statusFor(p.tmuxSession, w.index)}
+        pinned={pinnedIds.has(windowPinId(p.tmuxSession, w.index))}
+        halted={w.opencodeSessionId ? stoppedConversations.has(w.opencodeSessionId) : false}
+        focused={focusedKey === `win:${p.tmuxSession}:${w.index}`}
+        onActivate={() => activateWindow(p, w.index)}
+        onTogglePin={() => void togglePin(windowPinId(p.tmuxSession, w.index))}
+        onClose={() =>
+          setConfirmDeleteFor({
+            kind: "session",
+            project: p.tmuxSession,
+            index: w.index,
+            name: w.name,
+          })
+        }
+        onRename={() =>
+          startRename(
+            {
+              kind: "window",
+              project: p.tmuxSession,
+              index: w.index,
+              old: w.name,
+            },
+            w.name,
+          )
+        }
+        renameTarget={renameTarget}
+        renameValue={renameValue}
+        setRenameValue={setRenameValue}
+        commitRename={commitRename}
+        cancelRename={() => setRenameTarget(null)}
+        title={rowTitle(w)}
+        chip={jobChip(w.opencodeSessionId)}
+      />
+    );
+  };
+
   return (
     <aside
+      data-testid="sidebar"
       className="w-64 shrink-0 border-r border-border bg-bg-elev flex flex-col transition-[margin] duration-[var(--motion-slow)] ease-[var(--ease-out)]"
       style={{ marginLeft: hidden ? -SIDEBAR_WIDTH_PX : 0 }}
       aria-hidden={hidden || undefined}
@@ -812,26 +1000,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
         {...railGlide.containerProps}
       >
         {railGlide.glide}
-        {/* Adaptive CTO entry (BET-1384 / §10.1) — pinned above the project
-            list, global scope. Status dot reflects the §10.6 state machine;
-            the red badge shows the count of open needs-you items, hidden at
-            zero. Clicking opens the CTO pane. */}
         <div className="px-1 pb-1">
-          <button
-            type="button"
-            onClick={onOpenCto}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm font-medium text-text hover:bg-fill-hover"
-            title="Adaptive CTO — what needs you, what's going on"
-            aria-label="Open the CTO overview"
-          >
-            <StatusDot tone={dotTone(ctoState?.dot)} />
-            <span className="flex-1 text-left">CTO</span>
-            {badgeLabel(ctoState) != null && (
-              <span className="rounded-full bg-danger px-1 text-[11px] font-semibold leading-5 text-white">
-                {badgeLabel(ctoState)}
-              </span>
-            )}
-          </button>
           <button
             type="button"
             onClick={onOpenRoutines}
@@ -859,7 +1028,27 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
             )}
           </button>
         </div>
-        <AgentsSection view={agentsView} needs={needsBadge} fleetCount={fleetCount} onOpenView={onOpenAgents} />
+        <AgentsSection
+          view={agentsView}
+          needs={needsBadge}
+          fleetCount={fleetCount}
+          onOpenView={onOpenAgents}
+          // the box sent Manta's one conversation: its row opens it (no list, no "New conversation")
+          mantaConversation={mantaConversationRow}
+          // an older box can't list conversations: Manta's row opens its profile, as every agent row does
+          conversations={
+            conversationsRead.unsupported
+              ? undefined
+              : {
+                  list: conversationsRead.data,
+                  statusOf: conversationStatus,
+                  selectedId: selectedConversationId,
+                  busySlug: busyAgent,
+                  onOpen: (slug, sessionId) => void runConversationAction(slug, "open that conversation", () => openConversation(slug, sessionId)),
+                  onNew: (slug) => void runConversationAction(slug, "start a new conversation", () => newConversation(slug)),
+                }
+          }
+        />
         <RailCreateRow label="New workspace" shortcut={`${MOD_KEY}N`} onClick={onNewProject} />
         {/* New-session drafts whose mode is "new-project" live directly beneath
             the New workspace row that created them — they belong to no project.
@@ -945,7 +1134,54 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
           </div>
         )}
 
-        {workspaceProjects.map((p) => {
+        {conversationProjects.length > 0 && (
+          <div data-testid="projects-list">
+            <h3 className="m-0 px-1 pb-1 pt-3 text-micro font-semibold uppercase tracking-wider text-text-quiet">Projects</h3>
+            {conversationProjects.map((p) => {
+              const conv = workspaceConversation(p)!;
+              const rows = rail.workspaces.get(p.tmuxSession);
+              const isActiveWorkspace = rowsSelectable && activeProjectName === p.tmuxSession;
+              const dot = conversationDotFor(conv.dot);
+              const navKey = conversationNavKey(p.tmuxSession);
+              const isRenaming = renameTarget?.kind === "project" && renameTarget.old === p.tmuxSession;
+              // A project-scoped draft (only "New agent" makes one now) stays reachable under the row it will open in.
+              const projectDrafts = drafts.filter((d) => d.mode !== "new-project" && d.mode.projectName === p.tmuxSession);
+              return (
+                <div key={p.tmuxSession} className="mb-1">
+                  <WorkspaceRow
+                    name={p.tmuxSession}
+                    dot={dot.variant}
+                    dotTitle={dot.title}
+                    selected={isActiveWorkspace && isConversationOpen(p, conv, activeWindowByProject[p.tmuxSession])}
+                    focused={focusedKey === navKey}
+                    opening={opening.has(navKey)}
+                    renameInput={
+                      isRenaming ? (
+                        <RenameInput value={renameValue} onChange={setRenameValue} onCommit={commitRename} onCancel={() => setRenameTarget(null)} size="window" />
+                      ) : null
+                    }
+                    onOpen={() => void openWorkspaceConversation(p)}
+                    onRename={() => startRename({ kind: "project", old: p.tmuxSession }, p.tmuxSession)}
+                    onClose={() => setConfirmDeleteFor({ kind: "project", project: p.tmuxSession })}
+                  />
+                  {((rows?.terminals.length ?? 0) > 0 || rows?.transient || projectDrafts.length > 0) && (
+                    <div className="pl-2 space-y-px mt-px">
+                      {rows?.terminals.map((n) => (
+                        <div key={n.key}>{renderRootRow(p, n)}</div>
+                      ))}
+                      {rows?.transient && <div key={rows.transient.key}>{renderRootRow(p, rows.transient)}</div>}
+                      {projectDrafts.map((d) => (
+                        <DraftRow key={d.id} draft={d} isActive={activeDraftId === d.id} onActivate={() => setActiveDraft(d.id)} onDismiss={() => dismissDraft(d.id)} />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {legacyProjects.map((p) => {
           const isCollapsed = collapsed.has(p.tmuxSession);
           const activeWinIdx = activeWindowByProject[p.tmuxSession];
           const isProjectActive = activeProjectName === p.tmuxSession;
@@ -1002,64 +1238,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
               />
             );
           };
-          const renderRoot = (node: SessionTreeNode) => {
-            if (node.kind === "virtual") {
-              const navKey = virtualNavKey(p.tmuxSession, node);
-              return (
-                <VirtualRow
-                  node={node}
-                  child={false}
-                  lastChild={false}
-                  status={virtualRowStatus(node.sessionId ? windowStatusBySession[node.sessionId] : undefined)}
-                  halted={isVirtualHalted(node)}
-                  opening={opening.has(navKey)}
-                  focused={focusedKey === navKey}
-                  onOpen={() => void openVirtual(p, node)}
-                />
-              );
-            }
-            const w = node.windowIndex == null ? undefined : p.windows.find((x) => x.index === node.windowIndex);
-            if (!w) return null;
-            return (
-              <WindowRow
-                project={p}
-                window={w}
-                isActive={rowsSelectable && isProjectActive && activeWinIdx === w.index}
-                status={statusFor(p.tmuxSession, w.index)}
-                pinned={pinnedIds.has(windowPinId(p.tmuxSession, w.index))}
-                halted={w.opencodeSessionId ? stoppedConversations.has(w.opencodeSessionId) : false}
-                focused={focusedKey === `win:${p.tmuxSession}:${w.index}`}
-                onActivate={() => activateWindow(p, w.index)}
-                onTogglePin={() => void togglePin(windowPinId(p.tmuxSession, w.index))}
-                onClose={() =>
-                  setConfirmDeleteFor({
-                    kind: "session",
-                    project: p.tmuxSession,
-                    index: w.index,
-                    name: w.name,
-                  })
-                }
-                onRename={() =>
-                  startRename(
-                    {
-                      kind: "window",
-                      project: p.tmuxSession,
-                      index: w.index,
-                      old: w.name,
-                    },
-                    w.name,
-                  )
-                }
-                renameTarget={renameTarget}
-                renameValue={renameValue}
-                setRenameValue={setRenameValue}
-                commitRename={commitRename}
-                cancelRename={() => setRenameTarget(null)}
-                title={rowTitle(w)}
-                chip={jobChip(w.opencodeSessionId)}
-              />
-            );
-          };
+          const renderRoot = (node: SessionTreeNode) => renderRootRow(p, node);
           return (
             <div key={p.tmuxSession} className="mb-4">
               <GroupHeader
@@ -1081,12 +1260,32 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
 
               {!isCollapsed && (
                 <div className="pl-2 space-y-px mt-px">
-                  {railGroups.map((g) => (
-                    <div key={g.key}>
-                      {g.root ? renderRoot(g.root) : null}
-                      {g.kids.map((kid, i) => renderKid(kid, i === g.kids.length - 1))}
-                    </div>
-                  ))}
+                  {railGroups.map((g) => {
+                    const workKey = `${p.tmuxSession}:${g.key}`;
+                    return (
+                      <div key={g.key}>
+                        {g.root ? renderRoot(g.root) : null}
+                        {g.kids.map((kid, i) => renderKid(kid, i === g.kids.length - 1))}
+                        <AgentWorkLine
+                          items={agentWorkItems(g)}
+                          open={agentWorkOpen.has(workKey)}
+                          onToggle={(open) =>
+                            setAgentWorkOpen((prev) => {
+                              const next = new Set(prev);
+                              if (open) next.add(workKey);
+                              else next.delete(workKey);
+                              return next;
+                            })
+                          }
+                          isOpening={(key) => {
+                            const node = g.agentWork.find((n) => n.key === key);
+                            return node?.kind === "virtual" && opening.has(virtualNavKey(p.tmuxSession, node));
+                          }}
+                          onOpenItem={(key) => openAgentWork(p, g, key)}
+                        />
+                      </div>
+                    );
+                  })}
 
                   {projectDrafts.length > 0 ? (
                     projectDrafts.map((d) => (
@@ -1110,19 +1309,6 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
             </div>
           );
         })}
-
-        {/* The agents' own conversations (profile v5): one session row per agent, after the workspaces. */}
-        <TeamBlock
-          projects={projects}
-          statusFor={statusFor}
-          selected={activeProjectName ? { session: activeProjectName, index: activeWindowByProject[activeProjectName] } : null}
-          selectable={rowsSelectable}
-          onActivate={(session, index) => {
-            const proj = projects.find((p) => p.tmuxSession === session);
-            if (proj) void activateWindow(proj, index);
-          }}
-          onError={showError}
-        />
       </div>
 
       <div className="mt-auto p-2 border-t border-border">
@@ -1270,47 +1456,6 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
 
 // ---- BET-414 row primitives ----
 
-// Map a window's live status to the SessionRow dot variant + tooltip. The dot
-// is the row's status signal, and the variant is REQUIRED (BET-536 C4 applies
-// to the dot) — an undefined status still resolves to the bare `--tx4` dot,
-// matching the rail's at-rest "Idle" state rather than disappearing.
-function dotFor(status: WindowStatusUI | undefined): { variant: SessionStatus; title?: string } {
-  if (!status) return { variant: "default", title: "Idle" };
-  const kind = status.attentionKind ?? "idle";
-  const isBlocking =
-    status.attention && (kind === "question" || kind === "permission" || kind === "blocked");
-  if (isBlocking) {
-    return {
-      variant: "att",
-      title:
-        kind === "question"
-          ? "Waiting on a question — click to answer"
-          : kind === "blocked"
-            ? "Blocked — needs a decision — click to view"
-            : "Waiting on permission — click to approve or deny",
-    };
-  }
-  if (status.attention && !status.running) {
-    // A finished-but-unseen window is a SUCCESS state, so it takes the `--ok`
-    // green dot. It used to take amber `--warn`, which in light mode
-    // (`#6E6200`) reads as almost the same muted olive-grey as the at-rest
-    // `--tx4` dot (`#8A8275`) — the two states were indistinguishable at 7px.
-    return { variant: "ok", title: "Done — click to view" };
-  }
-  if (status.running) {
-    // BET-791: the model-authored progress label (when a working turn names
-    // its step) rides the same title tooltip the subagent count already uses
-    // for the same "say more about a running window" reason — no new slot.
-    const label = status.progressLabel?.trim() ? ` · ${status.progressLabel}` : "";
-    const subs =
-      status.subagents > 0
-        ? ` · ${status.subagents} subagent${status.subagents === 1 ? "" : "s"}`
-        : "";
-    return { variant: "run", title: `Running${label}${subs}` };
-  }
-  return { variant: "default", title: "Idle" };
-}
-
 // Age text + staleness for the SessionRow age slot. Fresh ages render
 // visible; a stale age is `visibility:hidden` at rest and SessionRow reveals
 // it on hover, so the reserved 20px slot never shifts the row. The slot chrome
@@ -1327,7 +1472,8 @@ function useAge(status: WindowStatusUI | undefined): { text: string | undefined;
   const showAge = last != null && !status?.running && !status?.attention;
   if (!showAge) return { text: undefined, stale: false };
   const now = nowMs();
-  const ttl = selectCacheTtlMs(cacheTtl);
+  // Never chosen: a conversation's cache lives 1 hour (background work's 5 minutes), and a sidebar row is a conversation.
+  const ttl = selectCacheTtlMs(cacheTtl ?? "1h");
   const stale = classifyCacheAge(last, now, ttl) === "stale";
   return { text: formatAge(now - last), stale };
 }
@@ -1489,116 +1635,6 @@ function WindowRow({
       }
       onRequestDelete={onClose}
     />
-  );
-}
-
-// One Team row: the session row of an agent's conversation — dot · name · age, the same dot as any session. The dot comes from the
-// window's live status (which already counts the agent's running tasks), so there is no second status kind; no badge (profile v5).
-function TeamRow({
-  agent,
-  status,
-  selected,
-  onOpen,
-}: {
-  agent: AgentInfo;
-  status: WindowStatusUI | undefined;
-  selected: boolean;
-  onOpen: () => void;
-}) {
-  const dot = dotFor(status);
-  const age = useAge(status);
-  return (
-    <div
-      data-testid="team-row"
-      data-slug={agent.slug}
-      role="presentation"
-      onKeyDown={(e) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        e.preventDefault();
-        e.stopPropagation();
-        onOpen();
-      }}
-    >
-      <RailSessionRow
-        status={dot.variant}
-        statusTitle={dot.title}
-        selected={selected}
-        name={agent.name || agent.slug}
-        marquee
-        age={age.text}
-        ageStale={age.stale}
-        title={`${agent.description || agent.name} · ${dot.title ?? "Idle"}`}
-        tabIndex={0}
-        ariaSelected={selected}
-        onClick={onOpen}
-      />
-    </div>
-  );
-}
-
-/**
- * The Team section (profile v5): the agents' own conversations, each a session row in the agents' tmux session. A row selects its
- * window when the agent has one (found by the stored conversation, not by name); otherwise the box makes it first. A refusal is
- * reported, never swallowed.
- */
-export function TeamBlock({
-  projects,
-  statusFor,
-  selected,
-  selectable,
-  onActivate,
-  onError,
-}: {
-  projects: ReadonlyArray<Project>;
-  statusFor: (session: string, index: number) => WindowStatusUI | undefined;
-  selected: { session: string; index: number } | null;
-  selectable: boolean;
-  onActivate: (session: string, index: number) => void;
-  onError: (e: unknown) => void;
-}) {
-  const { agents } = usePackageAgents();
-  const windows = projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION)?.windows;
-  const chats = useAgentChats(teamWindowsKey(windows));
-  const [opening, setOpening] = useState<string | null>(null);
-  const rows = teamAgents(agents);
-  if (rows.length === 0) return null;
-
-  const open = async (agent: AgentInfo, window_: TmuxWindow | null) => {
-    if (window_) {
-      onActivate(AGENTS_TMUX_SESSION, window_.index);
-      return;
-    }
-    if (opening) return;
-    setOpening(agent.slug);
-    try {
-      const r = await window.api.agentsOpenChat({ slug: agent.slug });
-      await openChatWindow(r.tmuxSession, r.windowIndex);
-    } catch (e) {
-      onError(e);
-    } finally {
-      setOpening(null);
-    }
-  };
-
-  return (
-    <div className="mb-4" data-testid="team-section">
-      <h3 className="m-0 px-1 py-1 text-micro font-semibold uppercase tracking-wider text-text-quiet">Team</h3>
-      <div className="space-y-px" role="group" aria-label="Team">
-        {rows.map((a) => {
-          const w = windowOfAgent(windows, chats?.[a.slug]);
-          return (
-            <div key={a.slug} aria-busy={opening === a.slug || undefined} className={opening === a.slug ? "opacity-60" : undefined}>
-              <TeamRow
-                agent={a}
-                status={w ? statusFor(AGENTS_TMUX_SESSION, w.index) : undefined}
-                selected={selectable && !!w && selected?.session === AGENTS_TMUX_SESSION && selected.index === w.index}
-                onOpen={() => void open(a, w)}
-              />
-            </div>
-          );
-        })}
-      </div>
-    </div>
   );
 }
 

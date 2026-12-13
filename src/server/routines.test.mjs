@@ -4,6 +4,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { deepFreeze } from "./fileSnapshot.mjs";
+import { createStoreBackup } from "./jsonStore.mjs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { statePath } from "../shared/paths.mjs";
 import {
   createRoutinesEngine,
   startRoutinesPoller,
@@ -31,6 +37,13 @@ import {
   RUN_TIMEOUT_MS,
   NEEDS_INPUT_TIMEOUT_MS,
   RETENTION_MS,
+  trimEndedRuns,
+  compactRoutinesStore,
+  loadRoutinesStore,
+  saveRoutinesStore,
+  defaultStoreDeps,
+  FULL_TEXT_MS,
+  REPORT_GRACE_MS,
 } from "./routines.mjs";
 
 const MIN = 60_000;
@@ -38,9 +51,11 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const at = (h, m = 0, s = 0, day = 30) => new Date(2026, 9, day, h, m, s).getTime();
 
-function makeWorld({ concurrency = 2 } = {}) {
+// (reads go through a frozen shared parse by default, so any reader that changes what it was given fails the whole suite)
+function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) {
   const w = {
     t: at(8, 0),
+    sharedLoads: 0,
     store: null,
     memory: new Map(),
     sessions: new Map(),
@@ -57,6 +72,8 @@ function makeWorld({ concurrency = 2 } = {}) {
     newSessions: [],
     projects: [],
     dirs: new Set(["/proj", "/proj/sub", "/home/dev", "/other"]),
+    contextFiles: [],
+    contextFileCalls: [],
     concurrency,
     failures: { create: [], send: [], gen: [] },
     git: { adds: [], removes: [], status: "", ahead: "0", notRepo: false, removeResult: { removed: true } },
@@ -119,7 +136,8 @@ function makeWorld({ concurrency = 2 } = {}) {
   const local = {
     isDirectory: (p) => w.dirs.has(p),
     gitAddWorktree: async ({ cwd, name }) => {
-      if (w.git.notRepo) throw new Error("git exited 128: fatal: not a git repository");
+      if (w.git.notRepo || w.git.unborn) throw new Error("git exited 128: fatal: not a git repository");
+      if (w.git.addFails) throw new Error("git exited 128: fatal: a branch with that name already exists");
       const path = `${cwd}-wt-${w.git.adds.length}`;
       w.git.adds.push({ cwd, name, path });
       w.dirs.add(path);
@@ -131,6 +149,11 @@ function makeWorld({ concurrency = 2 } = {}) {
       return w.git.removeResult;
     },
     git: async (args) => {
+      // `rev-parse --verify` is the question "does this folder have a commit?"
+      if (args.includes("--verify")) {
+        if (w.git.notRepo) throw new Error("git exited 128: fatal: not a git repository (or any of the parent directories): .git");
+        if (w.git.unborn) throw new Error("git exited 1: ");
+      }
       if (args.includes("rev-parse")) return { stdout: "abc123\n" };
       if (args.includes("status")) return { stdout: w.git.status };
       if (args.includes("rev-list")) return { stdout: w.git.ahead };
@@ -161,6 +184,17 @@ function makeWorld({ concurrency = 2 } = {}) {
     save: async (s) => {
       w.store = JSON.parse(JSON.stringify(s));
     },
+    // the read-only parse (production: one shared, frozen value per file change): frozen here too, so a reader that changes it fails loudly
+    ...(shared
+      ? {
+          loadShared: async () => {
+            if (w.beforeLoad) await w.beforeLoad(); // the tests that watch or race the store's reads see these too
+            w.sharedLoads++;
+            return w.store ? deepFreeze(JSON.parse(JSON.stringify(w.store))) : null;
+          },
+        }
+      : {}),
+    backupStore,
     readMemory: async (id) => w.memory.get(id) ?? "",
     writeMemory: async (id, text) => void w.memory.set(id, text),
     removeMemory: async (id) => void w.memory.delete(id),
@@ -182,6 +216,11 @@ function makeWorld({ concurrency = 2 } = {}) {
       return w.generated;
     },
     schedule,
+    contextFiles: async (dir) => {
+      w.contextFileCalls.push(dir);
+      if (w.contextFiles === "throw") throw new Error("disk on fire");
+      return w.contextFiles;
+    },
     agents: {
       routineAgent: async (slug, directory) => {
         w.agentLookups.push({ slug, directory });
@@ -204,6 +243,10 @@ function makeWorld({ concurrency = 2 } = {}) {
       checkupHighlights: async (id) => w.highlightsDb.get(id) ?? [],
       changesForJob: async (id) => w.changesDb.get(id) ?? [],
       outcomeLinesForJob: async (id) => w.outcomeDb.get(id) ?? [],
+    },
+    itemsOfRun: (runId) => {
+      if (w.itemsFail) throw new Error("the tracker couldn't be read");
+      return w.filed?.[runId] ?? [];
     },
     getJob: async (id) => {
       if (w.getJobFails) throw new Error("the job store couldn't be read");
@@ -566,7 +609,7 @@ test("start: a vanished folder fails the run without creating a session", async 
   assert.equal(w.created.length, 0);
 });
 
-test('edit access: runs in a fresh worktree (fail-closed); a non-git folder says so', async () => {
+test('edit access: runs in a fresh worktree; one that can\'t be made fails the run — never the user\'s checkout', async () => {
   const w = makeWorld();
   const r = await w.make({ access: "edit", name: "Dep audit" });
   await w.tickAt(at(9, 0, 5));
@@ -579,12 +622,26 @@ test('edit access: runs in a fresh worktree (fail-closed); a non-git folder says
 
   const x = makeWorld();
   await x.make({ access: "edit" });
-  x.git.notRepo = true;
+  x.git.addFails = true;
   await x.tickAt(at(9, 0, 5));
   assert.equal(x.runs()[0].status, "failed");
-  assert.equal(x.runs()[0].error, '"Make changes" needs a git folder');
   assert.equal(x.created.length, 0, "no fallback to the user's checkout");
 });
+
+for (const [what, flag] of [["is not a git repository", "notRepo"], ["is a repository with no commit yet", "unborn"]]) {
+  test(`edit access: a folder that ${what} is worked in directly — the run starts, no worktree is made`, async () => {
+    const w = makeWorld();
+    const r = await w.make({ access: "edit", name: "Dep audit" });
+    w.git[flag] = true;
+    await w.tickAt(at(9, 0, 5));
+    const run = w.runs(r.id)[0];
+    assert.equal(run.status, "running", run.error);
+    assert.equal(run.worktree ?? null, null);
+    assert.deepEqual(w.git.adds, []);
+    assert.equal(w.created[0].directory, "/proj", "the session works in the folder itself");
+    assert.deepEqual(w.created[0].permission, [{ permission: "*", pattern: "**", action: "allow" }], "the same grants as in a worktree");
+  });
+}
 
 test("edit access: settle removes an untouched worktree, keeps (and notes) one with changes", async () => {
   const { w, run } = await runningRoutine({ access: "edit" });
@@ -868,6 +925,66 @@ test("a deleted run session fails the run; events for other sessions and termina
   assert.equal(w.run(run.id).status, "failed");
 });
 
+test("runFacts: what a taken-over chat is judged by — status, end time, the session; no run is null", async () => {
+  const { w, run } = await runningRoutine();
+  const live = await w.engine.runFacts(run.id);
+  assert.equal(live.ended, false);
+  assert.equal(live.endedAt, null);
+  assert.equal(live.status, "running");
+  assert.equal(live.sessionID, run.sessionID);
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  const over = await w.engine.runFacts(run.id);
+  assert.deepEqual({ status: over.status, ended: over.ended, endedAt: over.endedAt }, { status: "done", ended: true, endedAt: w.t });
+  assert.equal(await w.engine.runFacts("nope"), null);
+});
+
+test("runFacts of a live run does not read the store (the lead brief asks on every model request of a running run)", async () => {
+  const { w, run } = await runningRoutine();
+  let loads = 0;
+  w.beforeLoad = () => void loads++;
+  for (let i = 0; i < 5; i++) {
+    const facts = await w.engine.runFacts(run.id);
+    assert.deepEqual({ ended: facts.ended, endedAt: facts.endedAt, sessionID: facts.sessionID }, { ended: false, endedAt: null, sessionID: run.sessionID });
+  }
+  assert.equal(loads, 0, "answered from the live index");
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  loads = 0;
+  assert.equal((await w.engine.runFacts(run.id)).ended, true, "an ended run leaves the index and is read from the store");
+  assert.equal(loads, 1);
+});
+
+test("a finished run's session taking new turns (the person, or Manta, chatting in it) is never read as run activity", async () => {
+  const { w, run } = await runningRoutine();
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  const sid = run.sessionID;
+  // (the opening prompt a crash-resend would need is dropped once the run is over: the one change a later sweep makes)
+  const settled = (store) => JSON.stringify(store, (k, v) => (k === "openingText" ? undefined : v));
+  const before = settled(w.store);
+  const prompts = w.prompts.length;
+  // a new turn runs and ends, with an ask in the middle, an error, and the session's deletion
+  w.active.add(sid);
+  await w.engine.observeRaw({ type: "form.created", data: { form: { id: "f1", sessionID: sid, fields: [{ title: "Move the work?" }] } } });
+  await w.engine.observeRaw({ type: "permission.asked", data: { id: "p1", sessionID: sid, action: "shell", resources: ["ls"] } });
+  await w.engine.observeLifecycle({ type: "session.error", properties: { sessionID: sid, error: { name: "ApiError", data: { message: "overloaded" } } } });
+  w.active.delete(sid);
+  for (const outcome of ["failed", "interrupted", "succeeded"]) await w.settle(sid, outcome);
+  await w.engine.observeLifecycle({ type: "session.deleted", properties: { sessionID: sid } });
+  await w.engine.drain();
+  // the sweeps and a reconnect, days later
+  w.t += 3 * 24 * 3600_000;
+  await w.engine.onReconnect();
+  await w.engine.sweep();
+  await w.engine.drain();
+  assert.equal(settled(w.store), before, "the run's record is exactly as it was when the run ended");
+  assert.equal(w.store.runs[0].openingText, null, "…apart from the opening prompt, which only a run that has not started could need again");
+  assert.equal(w.prompts.length, prompts, "nothing is re-prompted");
+  assert.deepEqual(w.aborted, [], "nothing is aborted");
+  assert.equal(w.notes.length, 1, "no second notification");
+});
+
 test("a session.error with no execution event after it is settled as failed by the sweep after 60 s", async () => {
   const { w, run } = await runningRoutine();
   await w.engine.observeLifecycle({ type: "session.error", properties: { sessionID: run.sessionID, error: { name: "ApiError", data: { message: "overloaded" } } } });
@@ -1013,6 +1130,178 @@ test("retention: prunes old read runs (deleting their sessions) but never unread
   assert.equal(ids.has(old.id), false);
   assert.ok(ids.has(oldUnread.id) && ids.has(oldKept.id) && ids.has(fresh.id) && ids.has(live.id));
   assert.deepEqual(w.deleted, [old.sessionID]);
+});
+
+// ---- the store kept small: what an ended run no longer needs (the file was 4.7 MB: opening prompts, memory copies, memory changes) ----
+
+const ended = (over = {}) => ({
+  id: "r", routineId: "R", seq: 1, status: "done", queuedAt: 0, endedAt: 0, readAt: 1,
+  openingText: "o".repeat(500), unreadPrompt: "u".repeat(300), memoryAtStart: "m".repeat(400),
+  memoryDiff: { added: ["one", "two", "three", "four", "five"] }, unreadAtStart: [{ id: "x", seq: 0, title: "t", coverage: "full", rev: 1 }],
+  report: { outcome: "findings", title: "T", summary: "S", body: "B".repeat(300) }, ...over,
+});
+const storeOf = (...runs) => ({ routines: [{ id: "R" }], runs });
+
+test("trimEndedRuns: an ended run drops the opening prompt and the unread block once its late-report window is over — never before", () => {
+  const t = 10 * DAY;
+  const within = ended({ endedAt: t - REPORT_GRACE_MS + 1 });
+  assert.equal(trimEndedRuns(storeOf(within), t), 0);
+  assert.equal(within.openingText.length, 500, "a report may still land: nothing is touched");
+  const over = ended({ endedAt: t - REPORT_GRACE_MS - 1 });
+  assert.equal(trimEndedRuns(storeOf(over), t), 1);
+  assert.equal(over.openingText, null);
+  assert.equal(over.unreadPrompt, "");
+  assert.equal(over.memoryAtStart.length, 400, "the memory it started with stays for a week");
+  assert.equal(over.report.body.length, 300, "reports are never trimmed");
+  assert.equal(over.unreadAtStart.length, 1, "the reports it replaced stay listed");
+});
+
+test("trimEndedRuns: a run that is not over is never touched — a crash-resend needs its exact prompt", () => {
+  for (const status of ["queued", "running", "needs_input"]) {
+    const run = ended({ status, endedAt: null, queuedAt: 0, readAt: null });
+    assert.equal(trimEndedRuns(storeOf(run), 30 * DAY), 0, status);
+    assert.equal(run.openingText.length, 500);
+    assert.equal(run.unreadPrompt.length, 300);
+  }
+});
+
+test("trimEndedRuns: a read run older than a week, beyond its routine's newest three, also drops its memory copy and keeps three lines of its memory change; newer, newest and unread ones keep theirs", () => {
+  const t = 40 * DAY;
+  const old = (seq, over = {}) => ended({ id: `r${seq}`, seq, endedAt: t - FULL_TEXT_MS - DAY + seq, ...over });
+  const runs = [old(1), old(2), old(3), old(4), old(5, { readAt: null }), ended({ id: "recent", seq: 0, endedAt: t - FULL_TEXT_MS + DAY })];
+  // seqs 3, 4, 5 are the routine's newest three (seq 0 is the recent one's but it is the OLDEST by seq)
+  trimEndedRuns(storeOf(...runs), t);
+  const by = Object.fromEntries(runs.map((r) => [r.id, r]));
+  for (const id of ["r1", "r2"]) {
+    assert.equal(by[id].memoryAtStart, "", id);
+    assert.deepEqual(by[id].memoryDiff, { added: ["one", "two", "three"] }, id);
+  }
+  for (const id of ["r3", "r4", "r5", "recent"]) assert.equal(by[id].memoryAtStart.length, 400, `${id} keeps its memory copy`);
+  assert.equal(by.r5.memoryDiff.added.length, 5);
+  assert.equal(by.recent.memoryDiff.added.length, 5);
+  assert.equal(by.r1.report.body.length, 300);
+});
+
+test("trimEndedRuns: idempotent, and a long memory-change line is cut", () => {
+  const t = 40 * DAY;
+  const runs = [1, 2, 3, 4].map((seq) => ended({ id: `r${seq}`, seq, endedAt: t - 10 * DAY, memoryDiff: { added: ["x".repeat(500)] } }));
+  assert.equal(trimEndedRuns(storeOf(...runs), t), 4);
+  assert.equal(runs[0].memoryDiff.added[0].length, 200);
+  assert.equal(trimEndedRuns(storeOf(...runs), t), 0);
+});
+
+test("trimming keeps the roll-up and the crash-resend working: a live run keeps its exact prompt, an ended one keeps what it replaced", async () => {
+  const { w, r } = await rolled();
+  const a = await endRun(w, await startRun(w, r), { title: "A" });
+  const b = await startRun(w, r); // handed A's unread report
+  const sent = w.prompts.at(-1).text;
+  assert.equal(w.run(b.id).openingText, sent);
+  w.t += 5 * MIN;
+  await w.engine.sweep();
+  assert.equal(w.run(b.id).openingText, sent, "the sweep leaves a running run alone");
+  assert.match(w.run(b.id).unreadPrompt, /### Run #1 /);
+  const before = w.prompts.length;
+  delete w.run(b.id).submittedAt;
+  w.userMessages.set(b.sessionID, []);
+  await w.engine.onReconnect();
+  assert.equal(w.prompts.length, before + 1);
+  assert.equal(w.prompts.at(-1).text, sent, "a crash-resend is identical");
+  const done = await endRun(w, w.run(b.id), { title: "B" });
+  assert.deepEqual(done.folds, [{ id: a.id, seq: 1 }]);
+  w.t += 5 * MIN;
+  await w.engine.sweep();
+  const end = w.run(b.id);
+  assert.equal(end.openingText, null);
+  assert.equal(end.unreadPrompt, "");
+  assert.deepEqual(end.folds, [{ id: a.id, seq: 1 }], "the roll-up record stands");
+  assert.deepEqual(end.unreadAtStart, [{ id: a.id, seq: 1, title: "A", coverage: "full", rev: 1 }]);
+  assert.deepEqual(w.run(a.id).foldedInto, { id: b.id, seq: 2 });
+  assert.notEqual(w.run(a.id).readAt, null);
+  assert.equal(end.report.title, "B");
+});
+
+// ---- the first destructive rewrite is preceded by a copy of the original ----
+
+test("the first trim is preceded by the one-time backup — asked before anything is changed — and a store with nothing to trim never asks", async () => {
+  const seen = [];
+  const w = makeWorld({ backupStore: { ensure: async () => (seen.push(JSON.stringify(w.store)), { ok: true, status: "created" }) } });
+  const r = await w.make();
+  const run = await finishedRun(w, r, { outcome: "nothing" });
+  w.t += 30_000;
+  await w.engine.sweep(); // (the run ended 30 s ago, inside its late-report window: nothing to trim yet)
+  const before = seen.length;
+  w.t += 5 * MIN;
+  const stored = JSON.stringify(w.store);
+  await w.engine.sweep();
+  assert.equal(w.run(run.id).openingText, null, "trimmed");
+  assert.equal(seen.length, before + 1, "asked once for it");
+  assert.equal(seen.at(-1), stored, "…while the store still held the original text");
+  await w.engine.sweep();
+  assert.equal(seen.length, before + 1, "nothing left to trim: not asked again");
+});
+
+test("no backup → nothing is rewritten, the sweep goes on, and the next sweep tries again", async () => {
+  let ok = false;
+  const asked = [];
+  const w = makeWorld({ backupStore: { ensure: async () => (asked.push(1), ok ? { ok: true, status: "created" } : { ok: false, error: "no space left on device" }) } });
+  const r = await w.make();
+  const run = await finishedRun(w, r, { outcome: "nothing" });
+  w.t += 5 * MIN;
+  const before = JSON.stringify(w.store);
+  await w.engine.sweep();
+  assert.equal(JSON.stringify(w.store), before, "not a byte of the store changed");
+  assert.equal(asked.length, 1);
+  ok = true;
+  await w.engine.sweep();
+  assert.equal(w.run(run.id).openingText, null);
+});
+
+test("compactRoutinesStore: the first migration leaves the ORIGINAL file beside the store, once, and the production wiring points at the state home", async () => {
+  assert.equal(defaultStoreDeps.backupStore.path, statePath("routines.json"));
+  const d = mkdtempSync(join(tmpdir(), "routines-backup-"));
+  const path = join(d, "routines.json");
+  const t = Date.now();
+  const run = (seq, over = {}) => ({ id: `r${seq}`, routineId: "R", seq, status: "done", queuedAt: t - 40 * DAY, endedAt: t - 40 * DAY, readAt: t - 39 * DAY, openingText: "o".repeat(300), unreadPrompt: "", memoryAtStart: "m".repeat(200), memoryDiff: null, report: { outcome: "nothing", title: "t", summary: "", body: "" }, notes: [], ...over });
+  const original = JSON.stringify({ version: 1, routines: [{ id: "R", name: "Digest", prompt: "p", rollUp: true, agent: null }], runs: [run(1), run(2), run(3), run(4)] }, null, 2);
+  writeFileSync(path, original);
+  const engine = createRoutinesEngine({ load: () => loadRoutinesStore(path), save: (s) => saveRoutinesStore(s, path), backupStore: createStoreBackup(path), readMemory: async () => "", writeMemory: async () => {}, oc: {}, tmux: { listProjects: async () => [] }, local: {}, push: {} });
+  const out = await compactRoutinesStore(engine, path);
+  assert.equal(out.error, undefined);
+  assert.ok(out.after < out.before, "migrated");
+  const backups = readdirSync(d).filter((n) => n.includes(".pre-compact-"));
+  assert.equal(backups.length, 1);
+  assert.equal(readFileSync(join(d, backups[0]), "utf-8"), original);
+  await compactRoutinesStore(engine, path);
+  assert.deepEqual(readdirSync(d).filter((n) => n.includes(".pre-compact-")), backups);
+  rmSync(d, { recursive: true });
+});
+
+test("trimming is written but not announced: no page changes, so nobody is told to re-read", async () => {
+  const w = makeWorld();
+  const r = await w.make();
+  const run = await finishedRun(w, r, { outcome: "nothing" });
+  w.t += 5 * MIN;
+  w.published.length = 0;
+  await w.engine.sweep();
+  assert.equal(w.run(run.id).openingText, null, "it was trimmed");
+  assert.deepEqual(w.published, []);
+});
+
+test("shared reads: listing, the summary and a run's detail read the shared parse and never reorder or change it", async () => {
+  const w = makeWorld({ shared: true });
+  const a = await w.make({ name: "Zeta" });
+  const b = await w.make({ name: "Alpha" });
+  await finishedRun(w, a, { outcome: "findings" });
+  w.t += 5 * MIN;
+  w.sharedLoads = 0;
+  const names = (await w.engine.list()).map((x) => x.name);
+  assert.deepEqual(names, ["Alpha", "Zeta"], "sorted for the page");
+  assert.deepEqual(w.store.routines.map((x) => x.name), ["Zeta", "Alpha"], "…without reordering the stored list");
+  const summary = await w.engine.summary();
+  assert.equal(summary.unread, 1);
+  assert.ok(w.sharedLoads >= 2, "both reads came from the shared parse");
+  assert.equal((await w.engine.get(a.id)).routine.id, a.id);
+  assert.ok(b.id);
 });
 
 test("retention: beyond the newest 200 runs per routine only removable ones go", async () => {
@@ -2035,6 +2324,40 @@ test("agent: re-saving the current agent after it became unavailable is accepted
   await assert.rejects(w.engine.update(r.id, { agent: "nobody" }), /No agent named @nobody/);
 });
 
+test("context report: a run records the instruction files of the folder it runs in, the agent's instructions, the brief and the run prompt; it is on the wire", async () => {
+  const w = makeWorld();
+  w.contextFiles = [{ kind: "global-agents-md", name: "/g/AGENTS.md", bytes: 6000 }, { kind: "agents-md", name: "/proj/AGENTS.md", bytes: 292000 }];
+  w.agentsDb.set("seo", { key: "agent-seo", seat: "Check hreflang first.", instructionsBytes: 2100 });
+  const r = await w.make({ agent: "seo" });
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(r.id)[0];
+  assert.deepEqual(w.contextFileCalls, ["/proj"]);
+  const rep = w.run(run.id).contextReport;
+  const by = (kind) => rep.sources.filter((s) => s.kind === kind).map((s) => s.bytes);
+  assert.deepEqual(by("agents-md"), [292000]);
+  assert.deepEqual(by("global-agents-md"), [6000]);
+  assert.deepEqual(by("agent-instructions"), [2100]);
+  assert.deepEqual(by("seat-brief"), [Buffer.byteLength("Check hreflang first.")]);
+  const text = w.prompts[0].text;
+  assert.deepEqual(by("run-prompt"), [Buffer.byteLength(text) - Buffer.byteLength("Check hreflang first.")], "everything the opening message carries but the brief");
+  assert.equal(rep.bytes, 292000 + 6000 + 2100 + Buffer.byteLength(text));
+  assert.deepEqual(runWire(w.run(run.id)).contextReport, rep);
+});
+
+test("context report: a run with no agent still records its files and prompt; an unreadable folder listing never fails the run", async () => {
+  const w = makeWorld();
+  w.contextFiles = [{ kind: "agents-md", name: "/proj/AGENTS.md", bytes: 10 }];
+  const r = await w.make();
+  await w.tickAt(at(9, 0, 10));
+  const rep = w.run(w.runs(r.id)[0].id).contextReport;
+  assert.deepEqual(rep.sources.map((s) => s.kind), ["agents-md", "run-prompt"]);
+  const w2 = makeWorld();
+  w2.contextFiles = "throw";
+  const r2 = await w2.make();
+  await w2.tickAt(at(9, 0, 10));
+  assert.equal(w2.run(w2.runs(r2.id)[0].id).status !== "failed", true);
+});
+
 test("agent: an old stored routine (no agent field) reads as null", async () => {
   const w = makeWorld();
   const r = await w.make();
@@ -2149,17 +2472,22 @@ test("refresh: only the agents engine can make one — the charter is fixed, the
   await assert.rejects(w.engine.createInternal({ kind: "prompt", agentSlug: "seo", name: "r", cron: "0 9 * * *", directory: "/proj" }), /agent-refresh/);
 });
 
+/** An internal routine takes only a new schedule and on/off: every other patch is refused, it can't move into a chat, and deleting it is allowed. */
+async function refusesEveryEditButTheSchedule(w, routine, patches) {
+  for (const patch of patches) {
+    await assert.rejects(w.engine.update(routine.id, patch), /Only the schedule and on\/off/, JSON.stringify(patch));
+  }
+  await assert.rejects(w.engine.moveToChat(routine.id, { type: "new" }), /can't run inside a chat/);
+  assert.deepEqual(await w.engine.remove(routine.id), { deleted: true });
+}
+
 test("refresh: the editor can switch it on or off and move its time, and nothing else; deleting it is allowed", async () => {
   const { w, routine } = await refreshWorld();
   const off = await w.engine.update(routine.id, { enabled: false });
   assert.equal(off.enabled, false);
   assert.equal(off.nextRunAt, null);
   assert.equal((await w.engine.update(routine.id, { cron: "30 10 5 * *" })).cron, "30 10 5 * *");
-  for (const patch of [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }, { agent: "seo" }, { model: null }]) {
-    await assert.rejects(w.engine.update(routine.id, patch), /Only the schedule and on\/off/, JSON.stringify(patch));
-  }
-  await assert.rejects(w.engine.moveToChat(routine.id, { type: "new" }), /can't run inside a chat/);
-  assert.deepEqual(await w.engine.remove(routine.id), { deleted: true });
+  await refusesEveryEditButTheSchedule(w, routine, [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }, { agent: "seo" }, { model: null }]);
 });
 
 test("refresh: the run creates a headless session with no prompt, starts the agents engine's task under it, and stores the job id with submittedAt", async () => {
@@ -2327,11 +2655,7 @@ test("check-up: the editor can switch it on or off and move its time, and nothin
   const { w, routine } = await checkupWorld();
   assert.equal((await w.engine.update(routine.id, { enabled: false })).enabled, false);
   assert.equal((await w.engine.update(routine.id, { cron: "30 10 * * 1" })).cron, "30 10 * * 1");
-  for (const patch of [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }]) {
-    await assert.rejects(w.engine.update(routine.id, patch), /Only the schedule and on\/off/, JSON.stringify(patch));
-  }
-  await assert.rejects(w.engine.moveToChat(routine.id, { type: "new" }), /can't run inside a chat/);
-  assert.deepEqual(await w.engine.remove(routine.id), { deleted: true });
+  await refusesEveryEditButTheSchedule(w, routine, [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }]);
 });
 
 test("check-up: the run creates a headless session with no prompt and starts the agents engine's check-up task under it", async () => {
@@ -2344,6 +2668,46 @@ test("check-up: the run creates a headless session with no prompt and starts the
   assert.equal(run.jobId, "job_c1");
   assert.ok(run.submittedAt != null);
   assert.equal(w.created[0].metadata.manta.routineId, routine.id);
+});
+
+test("check-up: a manual run may carry a lookback of 7 to 35 days to the check-up, for that run only; the scheduled run and a plain manual run carry none", async () => {
+  const { w, routine } = await checkupWorld();
+  const manual = await w.engine.runNow(routine.id, { windowDays: 35 });
+  await w.engine.drain();
+  assert.equal(manual.run.windowDays, 35, "the run says what it was asked");
+  assert.deepEqual(w.checkupCalls, [{ runId: manual.run.id, runSessionId: w.run(manual.run.id).sessionID, windowDays: 35 }]);
+  await w.engine.settleFromJob({ id: w.run(manual.run.id).jobId, status: "done", result: "Done." });
+
+  const plain = await w.engine.runNow(routine.id);
+  await w.engine.drain();
+  assert.equal(plain.run.windowDays, undefined);
+  assert.deepEqual(w.checkupCalls[1], { runId: plain.run.id, runSessionId: w.run(plain.run.id).sessionID }, "no lookback key at all");
+  await w.engine.settleFromJob({ id: w.run(plain.run.id).jobId, status: "done", result: "Done." });
+
+  await w.tickAt(at(9, 0, 10)); // the schedule fires: it never reads a wider window
+  const scheduled = w.runs(routine.id).find((r) => r.trigger === "scheduled");
+  assert.ok(scheduled, "the scheduled run started");
+  assert.equal(scheduled.windowDays, undefined);
+  assert.deepEqual(w.checkupCalls[2], { runId: scheduled.id, runSessionId: scheduled.sessionID });
+});
+
+test("check-up: a lookback outside 7 to 35 days, a lookback on any other routine, and one asked of a run already waiting are refused with a sentence and start nothing", async () => {
+  const { w, routine } = await checkupWorld();
+  for (const windowDays of [6, 36, 12.5, "28", null]) await assert.rejects(w.engine.runNow(routine.id, { windowDays }), /whole number of days from 7 to 35/, String(windowDays));
+  assert.equal(w.runs(routine.id).length, 0);
+  const ordinary = await w.make({ name: "Ordinary" });
+  await assert.rejects(w.engine.runNow(ordinary.id, { windowDays: 28 }), /only the team check-up/i);
+  assert.equal(w.runs(ordinary.id).length, 0);
+
+  const busy = await checkupWorld({ concurrency: 1 });
+  await busy.w.engine.runNow(busy.routine.id); // takes the one slot
+  await busy.w.engine.drain();
+  const waiting = await busy.w.engine.runNow(busy.routine.id);
+  assert.equal(waiting.run.status, "queued");
+  await assert.rejects(busy.w.engine.runNow(busy.routine.id, { windowDays: 28 }), /already waiting/i);
+  assert.equal(busy.w.runs(busy.routine.id).length, 2, "no third run, and the waiting one is untouched");
+  assert.equal(busy.w.run(waiting.run.id).windowDays, undefined);
+  assert.deepEqual(busy.w.checkupCalls.map((c) => c.windowDays), [undefined]);
 });
 
 test("check-up: a refused task fails the run with that sentence; the 30-minute timeout never ends a run that has a task", async () => {
@@ -2487,6 +2851,29 @@ test("liveRunStarts: a running run's session id → the instant that run started
   assert.ok(started.startedAt > 0);
   assert.deepEqual(await w.engine.liveRunStarts(), { [started.sessionID]: started.startedAt });
   assert.equal(done.sessionID in (await w.engine.liveRunStarts()), false);
+});
+
+test("a report links the items its run filed, by number and title; none filed adds nothing; an unreadable tracker still files the report and says so", async () => {
+  const filedBody = async (filed, body = "- a\n- b", { fail = false } = {}) => {
+    const { w, run } = await runningRoutine();
+    w.filed = { [run.id]: filed };
+    w.itemsFail = fail;
+    await w.report(run.sessionID, { body });
+    return { text: w.run(run.id).report.body, w, run };
+  };
+  const two = [{ number: 12, project: "p", title: "Slow signup" }, { number: 13, project: "p", title: "Broken link" }];
+  assert.equal((await filedBody(two)).text, "- a\n- b\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
+  // a second call for the same run says the same, once
+  const again = await filedBody(two);
+  await again.w.report(again.run.sessionID, { body: "- a" });
+  assert.equal(again.w.run(again.run.id).report.body, "- a\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
+  // seven items: five shown, the rest counted; an item with no project has no number; no body is fine
+  const seven = Array.from({ length: 7 }, (_, i) => ({ number: i === 0 ? null : i, project: i === 0 ? null : "p", title: `T${i}` }));
+  assert.equal((await filedBody(seven, "")).text, "**Filed in the tracker:** T0; #1 T1; #2 T2; #3 T3; #4 T4; and 2 more");
+  assert.equal((await filedBody([], "- plain")).text, "- plain");
+  const broken = await filedBody(two, "- still filed", { fail: true });
+  assert.equal(broken.text, "- still filed");
+  assert.match(broken.w.logs.join("\n"), /couldn't list the items run .* filed: the tracker couldn't be read/);
 });
 
 test("recentRuns: the runs of ordinary routines since a time with their routine's name and folder, status as running / done / didnt-finish, the run's own title never its raw error; housekeeping and never-started runs are left out", async () => {

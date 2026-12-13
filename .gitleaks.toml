@@ -78,6 +78,10 @@ paths = [
   # ("lit-key-123456", "tok-123456789"). Audited 2026-11-24.
   '''src/server/agentsArchitect\.test\.mjs''',
   '''src/server/research\.test\.mjs''',
+  # Still-running command redaction: fake tokens the job-end facts must redact
+  # ("STORE_KEY=abcd1234efgh5678", "sk-exampleSecret123"). Audited 2026-12-05.
+  '''src/server/delegateV2Jobs\.test\.mjs''',
+  '''src/shared/jobEndFacts\.test\.mjs''',
 
   # --- Anthropic beta-flag names ("interleaved-thinking-2025-05-14" etc.) trip
   # generic-api-key next to a `BETAS` identifier. Public header values, audited

@@ -23,6 +23,7 @@ export const WEB_OFF = 'The source "web" is turned off in Settings → Research 
 export const VERBATIM_WORDS = 6;
 const PRIVATE_TEXT_MAX = 400_000; // characters of one private answer compared against
 const FOLDER_MIN = 4;
+const SLOW_CHECK_MS = 2000;
 
 const TOOLS = new Set(["websearch", "webfetch", "research_search", "research_fetch"]);
 
@@ -98,7 +99,7 @@ function splitUrl(raw) {
  * @param {Function} [deps.createScanner]                 createSecretScanner-shaped
  * @param {()=>Promise<boolean>} [deps.webEnabled]       is the `web` research source on? Off → `websearch` is refused with a sentence (AC-1.6)
  */
-export function createOutsideCheck({ loadSecrets, privateAnswers = async () => [], folderOf = async () => null, record = () => {}, createScanner = createSecretScanner, webEnabled = async () => true, log = console } = {}) {
+export function createOutsideCheck({ loadSecrets, privateAnswers = async () => [], folderOf = async () => null, record = () => {}, createScanner = createSecretScanner, webEnabled = async () => true, log = console, now = Date.now, slowMs = SLOW_CHECK_MS } = {}) {
   /** The refusal kind for this request, or null when it is clean. Throws `Unavailable` when it can't be checked. */
   async function kindOf({ sessionID, input }) {
     const isUrl = typeof input?.url === "string";
@@ -170,6 +171,17 @@ export function createOutsideCheck({ loadSecrets, privateAnswers = async () => [
    * input. A refusal is recorded as `{ kind, tool }`.
    */
   async function check(req) {
+    const started = now();
+    try {
+      return await checkOnce(req);
+    } finally {
+      // slow under load is what the plugin's 5 s budget used to turn into a refusal: say so in the journal (the tool and the time, never the text)
+      const took = now() - started;
+      if (took >= slowMs) log.warn?.(`[research] outside check slow: ${TOOLS.has(req?.tool) ? req.tool : "?"} took ${took} ms`);
+    }
+  }
+
+  async function checkOnce(req) {
     try {
       if (!req || typeof req !== "object" || !TOOLS.has(req.tool) || !req.input || typeof req.input !== "object") throw new Unavailable("malformed request");
       // the web source is off: the built-in search is refused here, in the one place every session kind passes through (the plugin's hook)

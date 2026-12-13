@@ -313,6 +313,89 @@ test("cache staleness predicts against the configured TTL, falling back to 5m", 
   assert.equal(subs(five, "cache")[0].payload.ttlMs, 5 * 60_000);
 });
 
+test("cache staleness, never chosen: a conversation predicts 1h (re-emitted once known), a child / non-conversation 5m, an explicit choice wins", async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const ttls = (events) => subs(events, "cache").map((e) => e.payload.ttlMs);
+  const HOUR = 3_600_000;
+  const FIVE = 5 * 60_000;
+  const asked = [];
+  const isConversation = async (sid) => (asked.push(sid), sid === SID);
+
+  // a root, non-internal session: 5m until known, then 1h (the frame is re-emitted with the new TTL)
+  const chat = [];
+  const a = createStreamInterpreter({ publish: (e) => chat.push(e), now: () => 500_000, readCacheTtl: async () => null, isConversation });
+  await flush();
+  a.interpret(ev("session.step.ended", STEP));
+  await flush();
+  assert.deepEqual(ttls(chat), [FIVE, HOUR]);
+  assert.deepEqual(asked, [SID], "asked once for the session");
+  a.interpret(ev("session.step.ended", { ...STEP, assistantMessageID: "msg_a2" }));
+  await flush();
+  assert.deepEqual(asked, [SID], "an answer is fixed for the session's life: never asked again");
+
+  // a session the interpreter saw created under a parent is a child: 5m, no lookup
+  const kid = [];
+  asked.length = 0;
+  const b = createStreamInterpreter({ publish: (e) => kid.push(e), now: () => 500_000, readCacheTtl: async () => null, isConversation });
+  await flush();
+  b.interpret(ev("session.created", { sessionID: "ses_kid", parentID: SID }));
+  b.interpret(ev("session.step.ended", { sessionID: "ses_kid", ...STEP }));
+  await flush();
+  assert.deepEqual(subs(kid, "cache").map((e) => e.payload.ttlMs), [FIVE]);
+  assert.deepEqual(asked, []);
+
+  // a session that is not a conversation (e.g. internal-marked) stays 5m
+  const other = [];
+  const c = createStreamInterpreter({ publish: (e) => other.push(e), now: () => 500_000, readCacheTtl: async () => null, isConversation: async () => false });
+  await flush();
+  c.interpret(ev("session.step.ended", STEP));
+  await flush();
+  assert.deepEqual(ttls(other), [FIVE]);
+
+  // an explicit choice applies to everything, and is not even looked up
+  asked.length = 0;
+  const explicit = [];
+  const d = createStreamInterpreter({ publish: (e) => explicit.push(e), now: () => 500_000, readCacheTtl: async () => "5m", isConversation });
+  await flush();
+  d.interpret(ev("session.step.ended", STEP));
+  await flush();
+  assert.deepEqual(ttls(explicit), [FIVE]);
+  assert.deepEqual(asked, []);
+
+  // a lookup that fails leaves the session at 5m (never a guess of 1h)
+  const failing = [];
+  const f = createStreamInterpreter({ publish: (e) => failing.push(e), now: () => 500_000, readCacheTtl: async () => null, isConversation: async () => { throw new Error("opencode down"); } });
+  await flush();
+  f.interpret(ev("session.step.ended", STEP));
+  await flush();
+  assert.deepEqual(ttls(failing), [FIVE]);
+});
+
+test("cache staleness: many sessions asking at once never put more than 4 session reads in flight, and every one is answered in the end", async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  let inFlight = 0;
+  let peak = 0;
+  const answered = [];
+  const isConversation = async (sid) => {
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    await flush();
+    inFlight--;
+    answered.push(sid);
+    return true;
+  };
+  const frames = [];
+  const interp = createStreamInterpreter({ publish: (e) => frames.push(e), now: () => 500_000, readCacheTtl: async () => null, isConversation });
+  await flush();
+  const sids = Array.from({ length: 12 }, (_, i) => `ses_many_${i}`);
+  for (const sid of sids) interp.interpret(ev("session.step.ended", { sessionID: sid, ...STEP }));
+  for (let i = 0; i < 20; i++) await flush();
+  assert.equal(peak, 4);
+  assert.equal(answered.length, 12);
+  const last = new Map(subs(frames, "cache").map((e) => [e.sessionId, e.payload.ttlMs]));
+  assert.ok(sids.every((sid) => last.get(sid) === 3_600_000), "each session ends on the 1h prediction");
+});
+
 // ---- tools ----
 
 const called = (id, name, input, extra = {}) => [
@@ -817,4 +900,55 @@ test("D2 context: measured against the resolved model, and re-emitted when the s
   const n = subs(events, "context").length;
   interp.reemitContext(SID); // nothing changed → deduped
   assert.equal(subs(events, "context").length, n);
+});
+
+// ---- what a long-lived session keeps (2026-11-30 memory investigation) ----
+// A session lives as long as its window does, and every tool call of it used to stay in `st.tools` WITH its whole input
+// (a file written, a diff, a script) for the life of the session. After a tool has ended its input is of no use to anyone: the
+// transcript holds it, and the one thing the entry still does is dedupe a repeated event.
+
+test("an ended tool keeps no input and no output text; the activity tap still saw the input when it ended", () => {
+  const { interp } = make();
+  const seen = [];
+  interp.onActivity?.((r) => { if (r.type === "toolEnded") seen.push(r.input); });
+  const big = { filePath: "/w/a.ts", content: "x".repeat(50_000) };
+  for (const e of called("t1", "write", big)) interp.interpret(e);
+  assert.equal(interp.getState(SID).tools.get("t1").input.content.length, 50_000, "while it runs the input is held");
+  interp.interpret(success("t1", "wrote it"));
+  assert.deepEqual(interp.getState(SID).tools.get("t1").input, {}, "after it ended nothing of the input is kept");
+  if (seen.length) assert.equal(seen[0].content.length, 50_000, "the activity tap got the full input at the end");
+});
+
+test("a session that ran thousands of tools keeps a bounded tail of small ended entries", () => {
+  const { interp } = make();
+  for (let i = 0; i < 1500; i++) {
+    for (const e of called(`t${i}`, "write", { content: "y".repeat(10_000) })) interp.interpret(e);
+    interp.interpret(success(`t${i}`, "ok"));
+  }
+  const tools = interp.getState(SID).tools;
+  assert.ok(tools.size <= 500, `kept ${tools.size} tools`);
+  assert.ok(tools.has("t1499"), "the newest is kept");
+  assert.ok([...tools.values()].every((t) => JSON.stringify(t.input).length < 100), "none of them holds an input");
+});
+
+test("a tool still running is never dropped by the bound", () => {
+  const { interp } = make();
+  for (const e of called("long", "shell", { command: "sleep 9999" })) interp.interpret(e);
+  for (let i = 0; i < 700; i++) {
+    for (const e of called(`t${i}`, "write", { content: "z" })) interp.interpret(e);
+    interp.interpret(success(`t${i}`, "ok"));
+  }
+  assert.ok(interp.getState(SID).tools.has("long"));
+  assert.equal(interp.getState(SID).tools.get("long").input.command, "sleep 9999");
+});
+
+test("a finished shell call retains no command text: not in its input and not in its presentation hint", () => {
+  const { interp, events } = make();
+  const command = "echo " + "c".repeat(50_000);
+  for (const e of called("sh1", "shell", { command })) interp.interpret(e);
+  assert.ok(subs(events, "toolStarted").some((e) => (e.payload.toolPresentationHint ?? "").length > 1000), "the card header carried the command while it ran");
+  interp.interpret(success("sh1", "done"));
+  const kept = JSON.stringify([...interp.getState(SID).tools.values()]);
+  assert.ok(!kept.includes("cccccccccc"), `command text kept: ${kept.length} characters`);
+  assert.ok(kept.length < 1000, `${kept.length} characters kept for one finished call`);
 });

@@ -33,7 +33,7 @@ import {
   type Attachment,
   resolveActiveModel,
 } from "./chatShared";
-import { baseModelId, isFastModelId, shortModelName } from "./chatUtils";
+import { baseModelId, composerResources, isFastModelId, shortModelName } from "./chatUtils";
 import { ModelPicker } from "./ModelPicker";
 import { MeasureColumn } from "./MeasureColumn";
 import {
@@ -155,6 +155,7 @@ export function InputArea({
   setChatAutoAllow,
   showHandoffMode = false,
   agentChat = false,
+  webhookCount = 0,
   metaHint,
   voice,
   models,
@@ -193,8 +194,6 @@ export function InputArea({
   onHistoryDown,
   onQueuePop,
   onPaste,
-  textareaAriaLabel,
-  placeholderOverride,
   sendBusy = false,
   sendHeld = false,
   onCancelHeldSend,
@@ -206,9 +205,9 @@ export function InputArea({
   submit: () => void;
   // ⌥Enter / Alt+Enter: "After this turn" (a busy send with delivery:"queue";
   // idle it is an ordinary send). Supplied only by a surface whose running
-  // sends go through the session's pending list — absent (the CTO conversation,
-  // whose queue is server-owned admission) the chord is not handled here, and
-  // the running hint, Send label and placeholder keep their historical copy.
+  // sends go through the session's pending list — absent, the chord is not
+  // handled here, and the running hint, Send label and placeholder keep their
+  // historical copy.
   onSubmitAfterTurn?: () => void;
   abort: () => void;
   running: boolean;
@@ -235,12 +234,14 @@ export function InputArea({
   chatAutoAllow: boolean;
   setChatAutoAllow: (v: boolean) => Promise<void>;
   // Auto-handoff: show the "Handoff: auto|suggest|off" control beside the trust
-  // toggle. Chat sessions only — the CTO conversation shares this composer and
-  // has nothing to hand off.
+  // toggle. Chat sessions only.
   showHandoffMode?: boolean;
-  // An agent's conversation (profile v5): no plan chip, trust row or schedules / secrets / webhooks buttons. The model picker, voice,
-  // attachments, the usage dial, `@` / `/` and Send / Stop stay: it composes like any session.
+  // An agent's conversation (profile v5): no plan chip, trust row or secrets button; ⏰ schedules and 🪝 webhooks only while the
+  // conversation has one (`composerResources`). The model picker, voice, attachments, the usage dial, `@` / `/` and Send / Stop stay:
+  // it composes like any session.
   agentChat?: boolean;
+  /** How many inbound webhooks wake this session (an agent's conversation shows 🪝 only while there is one). */
+  webhookCount?: number;
   // A routine run replaces the dial + ⏰/🔑/🪝 toolbar (they act on a chat window a run does not have) with one hint line.
   metaHint?: string;
   // The whole voice hook result (BET-836): the recording session state
@@ -305,19 +306,6 @@ export function InputArea({
   onHistoryDown: () => void;
   onQueuePop: () => void;
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
-  // Accessible name for the message textarea. Optional because a session
-  // composer leaves the field unnamed and relies on its placeholder — but a
-  // surface that must be locatable by a STABLE name regardless of the running
-  // placeholder (the CTO conversation, whose tests + a11y target the field by
-  // "Message the CTO") supplies one. Purely additive: unset preserves the
-  // historical session behaviour byte-for-byte.
-  textareaAriaLabel?: string;
-  // Override the resting/running placeholder text. The CTO surface's admission
-  // seam replaces the placeholder with hold/queue copy that has no equivalent
-  // on a session composer (there is no server-owned queue there), so it is
-  // computed by the host and passed in. Unset → the session's own two-state
-  // placeholder (compose / "Message the agent…" while running) is used.
-  placeholderOverride?: string;
   // True while a send into a running turn is in flight (the session composer's
   // steer path): the send button is disabled so a second click can't double up.
   sendBusy?: boolean;
@@ -329,14 +317,15 @@ export function InputArea({
   // Slash-command highlight + the "Run in background" box (v2-next Stage B).
   // Supplied only by a surface that runs slash commands itself (the session
   // composer): the host resolves the token against its command list and owns
-  // the checkbox state, because its send path reads it. Absent (the CTO
-  // conversation) → no highlight and no box, byte-for-byte as before.
+  // the checkbox state, because its send path reads it. Absent → no highlight
+  // and no box.
   slash?: {
     token: SlashToken | null;
     background: boolean;
     onBackgroundChange: (v: boolean) => void;
   };
 }) {
+  const resources = composerResources({ agentChat, scheduleCount, webhookCount });
   const { voiceEnabled, voiceRecording, voiceProcessing, voiceAnnouncement } =
     voice;
   const {
@@ -601,11 +590,7 @@ export function InputArea({
             }
           }}
           onPaste={onPaste}
-          placeholder={
-            placeholderOverride ??
-            (running ? BUSY_PLACEHOLDER : "Reply, or describe the next task…")
-          }
-          aria-label={textareaAriaLabel}
+          placeholder={running ? BUSY_PLACEHOLDER : "Reply, or describe the next task…"}
           rows={1}
           spellCheck={false}
           className="block w-full resize-none bg-transparent text-text text-prose focus:outline-none placeholder:text-text-faint font-sans min-w-0"
@@ -784,12 +769,13 @@ export function InputArea({
               ↓ {Math.round(optSavingPct)}% <span className="tx-faint">this conversation</span>
             </span>
           )}
-          {!agentChat && (
+          {(resources.schedules || resources.secrets || resources.webhooks) && (
             <SessionToolbar
               scheduleCount={scheduleCount}
               onSchedules={onSchedules}
               onSecrets={onSecrets}
               onWebhooks={onWebhooks}
+              show={resources}
             />
           )}
         </span>

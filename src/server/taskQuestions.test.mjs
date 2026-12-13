@@ -51,7 +51,7 @@ async function rig({ jobs = [JOB()] } = {}) {
   const root = await mkdtemp(join(tmpdir(), "task-questions-"));
   const state = { now: T0, inMutex: 0, violations: [] };
   const calls = { reply: [], deliver: [], milestone: [], publish: [], readMessage: [] };
-  const fail = { reply: null, deliver: null, readMessage: null };
+  const fail = { reply: null, deliver: null, readMessage: null, strict: null };
   const mutex = createMutex();
   const guarded = {
     runExclusive: (fn) =>
@@ -89,6 +89,12 @@ async function rig({ jobs = [JOB()] } = {}) {
     rootJobOf: (j) => j.rootJobId ?? j.architect?.rootJobId ?? j.id,
     loadRecords: async () => {
       noMutex("loadRecords");
+      return records.map((r) => structuredClone(r));
+    },
+    loadRecordsStrict: async () => {
+      noMutex("loadRecordsStrict");
+      if (fail.strict) throw fail.strict;
+      await out.onStrictRead?.();
       return records.map((r) => structuredClone(r));
     },
     deliverToTask: async (root, text, opts) => {
@@ -691,6 +697,113 @@ test("sweep: a continue-pending answer on a deferred round is the engine's to se
   await r.write([stored({ state: "answered", answeredAt: T0, answer: [["a"]], delivery: "continue-pending" })]);
   await r.tq.sweep();
   assert.equal(r.calls.deliver.length, 0);
+  await r.cleanup();
+});
+
+// ---------------------------------------------------------------------------
+// sweep: a question nothing can answer any more is retired (Needs you must not keep it forever)
+// ---------------------------------------------------------------------------
+
+test("sweep: an open question whose task no longer exists lapses — gone from the open list, one hint, and answering it refuses with the reason", async () => {
+  const r = await rig({ jobs: [] });
+  await r.write([stored()]);
+  assert.equal((await r.tq.listOpen({})).length, 1, "open before the sweep");
+  r.state.now = T0 + 5 * MIN;
+  await r.tq.sweep();
+  const [q] = await r.stored();
+  assert.deepEqual([q.state, q.lapsedAt, q.error], ["lapsed", T0 + 5 * MIN, "Its task no longer exists"]);
+  assert.deepEqual(await r.tq.listOpen({}), []);
+  assert.equal(r.tq.hasOpen("job1"), false);
+  assert.equal(r.calls.publish.filter((p) => p.state === "lapsed").length, 1);
+  const res = await r.tq.answer(q.id, [["a"]]);
+  assert.deepEqual([res.ok, res.error], [false, "Its task no longer exists"]);
+  const dis = await r.tq.dismiss(q.id);
+  assert.deepEqual([dis.ok, dis.error], [false, "Its task no longer exists"]);
+  assert.equal(r.calls.deliver.length, 0, "nothing was sent to a task that is gone");
+  assert.deepEqual(r.state.violations, []);
+  await r.cleanup();
+});
+
+test("sweep: a question whose task still exists — running or finished — stays open, and answering it still continues the task", async () => {
+  const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "delivered" }), JOB({ id: "r2", rootJobId: "r2", childSessionID: "ses_2" }), JOB({ id: "r3b", rootJobId: "r3", attempt: 2 })] });
+  await r.write([
+    stored({ id: "tq_1111111111111111" }),
+    stored({ id: "tq_2222222222222222", rootJobId: "r2", jobId: "r2" }),
+    stored({ id: "tq_3333333333333333", rootJobId: "r3", jobId: "r3" }), // the asking round was pruned; a later round of the task remains
+  ]);
+  r.state.now = T0 + 5 * MIN;
+  await r.tq.sweep();
+  assert.deepEqual((await r.stored()).map((q) => q.state), ["open", "open", "open"]);
+  r.out.deliverResult = { delivery: "continue" };
+  const res = await r.tq.answer("tq_1111111111111111", [["a"]]);
+  assert.equal(res.ok, true);
+  assert.equal(r.calls.deliver[0].root, "job1");
+  assert.equal((await r.stored())[0].state, "answered");
+  await r.cleanup();
+});
+
+test("sweep: nothing lapses for a task being gone when the jobs store can't be read (unknown proves nothing)", async () => {
+  const r = await rig({ jobs: [] });
+  await r.write([stored()]);
+  r.fail.strict = new Error("the jobs store is unreadable");
+  r.state.now = T0 + 5 * MIN;
+  await r.tq.sweep();
+  assert.equal((await r.stored())[0].state, "open");
+  await r.cleanup();
+});
+
+test("sweep: an open question older than 7 days lapses even though its task exists; one just inside the limit stays", async () => {
+  const r = await rig();
+  await r.write([
+    stored({ id: "tq_1111111111111111", askedAt: T0 }),
+    stored({ id: "tq_2222222222222222", askedAt: T0 + 2 * DAY }),
+  ]);
+  r.state.now = T0 + 7 * DAY + MIN;
+  await r.tq.sweep();
+  const [old, young] = await r.stored();
+  assert.deepEqual([old.state, old.error], ["lapsed", "It was left unanswered for 7 days"]);
+  assert.equal(young.state, "open");
+  await r.cleanup();
+});
+
+test("sweep: a question being answered (delivering) or answered and waiting to be sent is never retired, even with its task gone or very old", async () => {
+  const r = await rig({ jobs: [] });
+  await r.write([
+    stored({ id: "tq_1111111111111111", delivering: { messageID: "msg_a", at: T0 + 7 * DAY }, answer: [["a"]], sent: { messageID: "msg_a", text: "A" } }),
+    stored({ id: "tq_2222222222222222", state: "answered", answeredAt: T0, answer: [["a"]], delivery: "continue-pending" }),
+    stored({ id: "tq_3333333333333333", state: "answered", answeredAt: T0, delivery: "steer" }),
+  ]);
+  r.state.now = T0 + 7 * DAY + MIN;
+  await r.tq.sweep();
+  assert.deepEqual((await r.stored()).map((q) => q.state), ["open", "answered", "answered"]);
+  await r.cleanup();
+});
+
+test("sweep: a question stored while the sweep was reading the jobs is left for the next pass (its task may be newer than that read)", async () => {
+  const r = await rig({ jobs: [] });
+  await r.write([stored({ id: "tq_1111111111111111" })]);
+  r.out.onStrictRead = async () => {
+    r.out.onStrictRead = null; // once
+    const list = await r.stored();
+    await r.write([...list, stored({ id: "tq_2222222222222222", rootJobId: "newer", jobId: "newer" })]);
+  };
+  await r.tq.sweep();
+  assert.deepEqual((await r.stored()).map((q) => q.state), ["lapsed", "open"]);
+  await r.tq.sweep();
+  assert.deepEqual((await r.stored()).map((q) => q.state), ["lapsed", "lapsed"], "the next pass judges it");
+  await r.cleanup();
+});
+
+test("store: a lapsed question is kept 7 days from when it lapsed, then dropped", async () => {
+  const r = await rig();
+  await r.write([
+    stored({ id: "tq_1111111111111111", state: "lapsed", askedAt: T0 - 20 * DAY, lapsedAt: T0 - DAY, error: "Its task no longer exists" }),
+    stored({ id: "tq_2222222222222222", state: "lapsed", askedAt: T0 - 20 * DAY, lapsedAt: T0 - 8 * DAY, error: "Its task no longer exists" }),
+  ]);
+  await r.capture(FORM({ id: "frm_n" })); // any write prunes
+  const ids = (await r.stored()).map((q) => q.id);
+  assert.ok(ids.includes("tq_1111111111111111"));
+  assert.ok(!ids.includes("tq_2222222222222222"));
   await r.cleanup();
 });
 

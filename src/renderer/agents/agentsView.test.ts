@@ -71,7 +71,7 @@ describe("cellView", () => {
   it("each state has a label, a dot tone and the box's own detail", () => {
     expect(cellView(cell({ state: "working", detail: "4/7 · 1 question" }))).toMatchObject({ kind: "cell", title: "Weekly audit", line: "Working · 4/7 · 1 question", tone: "running", openable: true });
     expect(cellView(cell({ state: "needs-you", detail: "" }))).toMatchObject({ line: "Needs you", tone: "warn" });
-    expect(cellView(cell({ state: "done" }))).toMatchObject({ line: "Done · 11 issues", tone: "ok" });
+    expect(cellView(cell({ state: "done" }))).toMatchObject({ line: "Ended · 11 issues", tone: "ok" });
     expect(cellView(cell({ state: "failed", detail: "Gmail token" }))).toMatchObject({ line: "Failed · Gmail token", tone: "error" });
   });
   it("an idle cell has no task to open", () => {
@@ -96,21 +96,21 @@ describe("reviewPart", () => {
 
 describe("tabs", () => {
   const ids = (p: object) => profileTabs(p).map((t) => t.id);
-  it("lists Overview, Skills, Seats, Learned, History, Research, Settings — in that order", () => {
-    expect(ids({ learned: [] })).toEqual(["overview", "skills", "seats", "learned", "history", "research", "settings"]);
+  it("lists Overview, Conversations, Skills, Seats, Learned, History, Research, Settings — in that order", () => {
+    expect(ids({ learned: [] })).toEqual(["overview", "conversations", "skills", "seats", "learned", "history", "research", "settings"]);
   });
-  it("Learned only when the box sends the agent's rules (even none) and never for the lead; the Architect has no Seats", () => {
-    expect(ids({})).toEqual(["overview", "skills", "seats", "history", "research", "settings"]);
-    expect(ids({ learned: [], info: { role: "lead" } })).toEqual(["overview", "skills", "seats", "history", "research", "settings"]);
+  it("Learned only when the box sends the agent's rules (even none) and never for the lead; the Architect has no Seats and no Conversations (it has none of its own)", () => {
+    expect(ids({})).toEqual(["overview", "conversations", "skills", "seats", "history", "research", "settings"]);
+    expect(ids({ learned: [], info: { role: "lead" } })).toEqual(["overview", "conversations", "skills", "seats", "history", "research", "settings"]);
     expect(ids({ learned: [], info: { role: "architect" } })).toEqual(["overview", "skills", "learned", "history", "research", "settings"]);
-    expect(ids({ info: { role: "specialist" } })).toEqual(["overview", "skills", "seats", "history", "research", "settings"]);
+    expect(ids({ info: { role: "specialist" } })).toEqual(["overview", "conversations", "skills", "seats", "history", "research", "settings"]);
   });
   it("there is no Tests tab: the trial runs are part of History", () => {
     expect(ids({ learned: [], trials: [{}] })).not.toContain("tests");
   });
   it("arrows move with wrap, Home and End jump, anything else is not a tab key", () => {
     const all = ids({ learned: [] }) as ProfileTab[];
-    expect(nextTab("overview", "ArrowRight", all)).toBe("skills");
+    expect(nextTab("overview", "ArrowRight", all)).toBe("conversations");
     expect(nextTab("settings", "ArrowRight", all)).toBe("overview");
     expect(nextTab("overview", "ArrowLeft", all)).toBe("settings");
     expect(nextTab("seats", "Home", all)).toBe("overview");

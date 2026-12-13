@@ -40,6 +40,8 @@ import {
   buildPreviousEntries,
   carriableAttachments,
   creatingRecord,
+  earlierPartOf,
+  type EarlierPartView,
   describeHandoffError,
   draftRecordFor,
   eventOfRecord,
@@ -62,6 +64,8 @@ export interface HandoffPanel {
   preamble: string | null;
   /** Replacement predecessors + branch origin, newest first. */
   previous: PreviousSessionEntry[];
+  /** The "Earlier part" a continued conversation folds at its top (replacements only); null when it was never continued. */
+  earlier: EarlierPartView | null;
   /** The previous session being viewed read-only in this pane, or null. */
   previousView: PreviousView | null;
   openPrevious: (id: string) => void;
@@ -283,7 +287,9 @@ export function useHandoffPanel(args: {
     [sessionId],
   );
 
-  return { pinned, preamble, previous, previousView, openPrevious, closePrevious, create };
+  const earlier = useMemo(() => earlierPartOf(previous, creating), [previous, creating]);
+
+  return { pinned, preamble, previous, earlier, previousView, openPrevious, closePrevious, create };
 }
 
 /** Session titles for the "Continued from" notice and the Previous sessions list. */

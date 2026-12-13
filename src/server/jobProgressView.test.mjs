@@ -165,7 +165,7 @@ test("the signature ignores asOf only", () => {
 test("ceiling arithmetic and formatting", () => {
   assert.equal(initialCeilingMs({}), 4 * 3_600_000);
   assert.equal(initialCeilingMs({ maxDurationMinutes: 90 }), 90 * 60_000);
-  assert.equal(initialCeilingMs({ sweepAllowanceMs: 300_000 }), 300_000, "the CTO's allowance is the ceiling");
+  assert.equal(initialCeilingMs({ sweepAllowanceMs: 300_000 }), 300_000, "the sweep allowance is the ceiling");
   assert.equal(initialCeilingMs({ sweepAllowanceMs: 300_000, maxDurationMinutes: 600 }), 300_000);
   assert.equal(formatDuration(4 * 3_600_000), "4 hours");
   assert.equal(formatDuration(9_000_000), "2 hours 30 minutes");
@@ -176,7 +176,7 @@ test("ceiling arithmetic and formatting", () => {
   assert.equal(validateMaxDurationMinutes(undefined), null);
 });
 
-test("a legacy running record gets every new field (the CTO's allowance as its ceiling)", () => {
+test("a legacy running record gets every new field (its sweep allowance as its ceiling)", () => {
   const legacy = { id: "j", status: "running", sweepAllowanceMs: 90 * 60_000 };
   const j = withLivenessDefaults(legacy);
   assert.equal(j.ceilingMs, 90 * 60_000);

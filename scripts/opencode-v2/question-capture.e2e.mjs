@@ -32,6 +32,7 @@ import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { MODES } from "../../src/shared/autonomyShared.mjs";
+import { ocReadDeps } from "./oc-read-deps.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
@@ -140,11 +141,7 @@ try {
     rejectPermission: (a) => oc.rejectPermission?.(a),
     listQuestions: (sid) => oc.listQuestions(sid),
     listPermissions: (sid) => oc.listPermissions(sid),
-    readSession: (sid) => oc.readSession(sid),
-    listActiveIds: () => oc.listActiveSessionIds(),
-    listChildSessions: (sid) => oc.listChildSessions(sid),
-    listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o),
-    listInbox: (sid) => oc.listInbox(sid),
+    ...ocReadDeps(oc),
     cancelInboxItem: (sid, id) => oc.cancelInboxItem(sid, id),
     createChildSession: (i) => oc.createSession(i),
     moveSession: (sid, dir) => oc.moveSession(sid, dir),
@@ -157,7 +154,6 @@ try {
       posted.push({ sid, body });
       return oc.postSynthetic(sid, body);
     },
-    isCtoConversationSession: async () => false,
     openCommandWindows: () => [],
     oc,
   });

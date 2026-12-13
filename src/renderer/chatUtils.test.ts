@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  uncertainChatSendCopy,
+  offeredBuiltinCommands,
+  MANTA_BUILTIN_COMMANDS,
   createEntryMotionState,
   updateEntryMotion,
   markReconciledFromOptimistic,
@@ -12,7 +15,6 @@ import {
   chartAxisTicks,
   formatBytes,
   describeSavedFile,
-  voiceUiEnabled,
   expiryLabel,
   formatDuration,
   formatClockTime,
@@ -28,6 +30,7 @@ import {
   describeRewriteButton,
   shouldClearMissingModel,
   describeCatchUpPill,
+  composerResources,
   findSessionTitle,
   formatHiddenTodosSummary,
   summarizeTodoProgress,
@@ -364,19 +367,6 @@ describe("describeSavedFile", () => {
 });
 
 // ===== expiryLabel =====
-
-describe("voiceUiEnabled (BET-1191)", () => {
-  it("is off when the build flag is unset or any value other than '1'", () => {
-    expect(voiceUiEnabled(undefined)).toBe(false);
-    expect(voiceUiEnabled("")).toBe(false);
-    expect(voiceUiEnabled("0")).toBe(false);
-    expect(voiceUiEnabled("true")).toBe(false);
-  });
-
-  it("is on when the build flag is exactly '1'", () => {
-    expect(voiceUiEnabled("1")).toBe(true);
-  });
-});
 
 describe("expiryLabel", () => {
   const NOW = 1_700_000_000_000;
@@ -2262,6 +2252,10 @@ describe("projectForNavKey", () => {
   it("resolves window and job keys to their session", () => {
     expect(projectForNavKey("win:better-ui:3")).toBe("better-ui");
     expect(projectForNavKey("job:better-ui:4")).toBe("better-ui");
+  });
+
+  it("resolves a workspace's row in the Projects list to its session", () => {
+    expect(projectForNavKey("conv:better-ui")).toBe("better-ui");
   });
 
   it("returns null for pin keys (the caller resolves pins)", () => {
@@ -4805,5 +4799,40 @@ describe("usage reset helpers", () => {
     it("is null for a missing instant", () => {
       expect(formatResetTooltip(undefined, undefined, now)).toBeNull();
     });
+  });
+});
+
+// ===== composerResources: which of ⏰ / 🔑 / 🪝 the composer shows =====
+
+describe("composerResources", () => {
+  it("a normal chat shows all three, whatever exists", () => {
+    expect(composerResources({ agentChat: false, scheduleCount: 0, webhookCount: 0 })).toEqual({ schedules: true, secrets: true, webhooks: true });
+  });
+  it("an agent's conversation shows none while it has no follow-up and no webhook", () => {
+    expect(composerResources({ agentChat: true, scheduleCount: 0, webhookCount: 0 })).toEqual({ schedules: false, secrets: false, webhooks: false });
+  });
+  it("⏰ appears only while a follow-up exists, 🪝 only while a webhook exists; 🔑 never", () => {
+    expect(composerResources({ agentChat: true, scheduleCount: 2, webhookCount: 0 })).toEqual({ schedules: true, secrets: false, webhooks: false });
+    expect(composerResources({ agentChat: true, scheduleCount: 0, webhookCount: 1 })).toEqual({ schedules: false, secrets: false, webhooks: true });
+    expect(composerResources({ agentChat: true, scheduleCount: 1, webhookCount: 1 })).toEqual({ schedules: true, secrets: false, webhooks: true });
+  });
+});
+
+describe("offeredBuiltinCommands — what the slash list offers", () => {
+  it("everything where a new conversation can be started", () => {
+    expect(offeredBuiltinCommands(true).map((c) => c.name)).toEqual(MANTA_BUILTIN_COMMANDS.map((c) => c.name));
+  });
+  it("no /clear in a specialist's conversation, the others unchanged", () => {
+    const names = offeredBuiltinCommands(false).map((c) => c.name);
+    expect(names).not.toContain("clear");
+    expect(names).toEqual(MANTA_BUILTIN_COMMANDS.map((c) => c.name).filter((n) => n !== "clear"));
+  });
+});
+
+describe("uncertainChatSendCopy", () => {
+  it("does not claim a prompt was unsent when the connection lost its acknowledgement", () => {
+    expect(uncertainChatSendCopy(new TypeError("Failed to fetch"))).toBe("Couldn't confirm this was sent — check pending messages");
+    expect(uncertainChatSendCopy(new DOMException("deadline", "TimeoutError"))).toBe("Couldn't confirm this was sent — check pending messages");
+    expect(uncertainChatSendCopy(new Error("Permission denied"))).toBeNull();
   });
 });

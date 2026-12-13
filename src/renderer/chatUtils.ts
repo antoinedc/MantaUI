@@ -487,6 +487,16 @@ export function formatAge(elapsedMs: number): string {
   return `${days}d`;
 }
 
+// ===== Which resource buttons the composer shows (agent conversations) =====
+//
+// ⏰ schedules / 🔑 secrets / 🪝 webhooks sit beside the usage dial. A normal chat shows all three. An agent's conversation shows ⏰ and
+// 🪝 only while it HAS one (a follow-up or an inbound hook the agent set up: the buttons only list and cancel, so one that exists must
+// stay cancellable) and never 🔑 (a secret added here would never reach the tasks the conversation starts: those are other sessions).
+export function composerResources(o: { agentChat: boolean; scheduleCount: number; webhookCount: number }): { schedules: boolean; secrets: boolean; webhooks: boolean } {
+  if (!o.agentChat) return { schedules: true, secrets: true, webhooks: true };
+  return { schedules: o.scheduleCount > 0, secrets: false, webhooks: o.webhookCount > 0 };
+}
+
 // ===== Quote selection → composer (BET-1351) =====
 //
 // Normalises a transcript selection into ONE middle-truncated blockquote line
@@ -615,6 +625,14 @@ export const MANTA_BUILTIN_COMMANDS: BuiltinCommand[] = [
   { name: "help", description: "Show available commands" },
 ];
 export const MANTA_BUILTIN_NAMES = new Set(MANTA_BUILTIN_COMMANDS.map((c) => c.name));
+
+/**
+ * The built-ins a conversation OFFERS (the slash list and /help). A specialist agent's conversation has no /clear: the box gives a specialist no
+ * new conversation, so offering it would offer something that can only refuse. (Typing it anyway is refused in the panel, with the reason.)
+ */
+export function offeredBuiltinCommands(canStartNew: boolean): BuiltinCommand[] {
+  return canStartNew ? [...MANTA_BUILTIN_COMMANDS] : MANTA_BUILTIN_COMMANDS.filter((c) => c.name !== "clear");
+}
 
 /**
  * The four todo states the ActiveTodos card renders, normalized.
@@ -1868,6 +1886,7 @@ export function resolvePin(
 export function projectForNavKey(key: string | null): string | null {
   if (!key) return null;
   if (key.startsWith("group:")) return key.slice("group:".length);
+  if (key.startsWith("conv:")) return key.slice("conv:".length); // a workspace's row in the Projects list (live feedback, phase 3)
   if (key.startsWith("win:") || key.startsWith("job:")) {
     const rest = key.slice(4);
     const colon = rest.lastIndexOf(":");
@@ -4246,25 +4265,6 @@ export function releaseUserScrollIntent(intent: UserScrollIntent, now: number): 
   intent.pointerScrolled = false;
 }
 
-// ===== On-call CTO voice UI build flag (BET-1191) =====
-//
-// The voice-call feature is being rebuilt on a different stack; until then its
-// UI is hidden unless explicitly enabled at build/dev time. `voiceUiEnabled` is
-// the PURE predicate (off unless the flag is exactly "1"), so it can be
-// unit-tested by passing the env value in; `voiceUi` is THE single call site
-// that reads `import.meta.env` — every consumer consults `voiceUi`, never the
-// flag directly.
-
-/** BET-1191 — hide the on-call CTO voice UI unless `VITE_MANTA_VOICE === "1"`.
- *  Pure: pass the build-time env value in, don't mock the build environment. */
-export function voiceUiEnabled(voiceFlag: string | undefined): boolean {
-  return voiceFlag === "1";
-}
-
-/** The one read of the build-time flag. Off by default; a developer turns the
- *  voice UI on with `VITE_MANTA_VOICE=1 npm run dev`. */
-export const voiceUi: boolean = voiceUiEnabled(import.meta.env.VITE_MANTA_VOICE);
-
 /** The distinct provider ids behind the verdict's excluded endpoint keys —
  *  the providers the banner's inline reset covers. */
 export function providersFromExcludedKeys(excluded: string[] | undefined | null): string[] {
@@ -4313,3 +4313,12 @@ export function describeCatchUpPill(args: { state: CatchUpPillState }): CatchUpP
 /** Shown in the send-error strip when a catch-up fails while a send is held. */
 export const CATCH_UP_HELD_FAILED_COPY =
   "Not sent: couldn't load the latest steps. Retry, or press Enter to send anyway.";
+/** A network failure after posting is not evidence that the box rejected the
+ * prompt. Keep the existing send flow, but never label that uncertainty sent. */
+export function uncertainChatSendCopy(error: unknown): string | null {
+  const e = error as { name?: string; message?: string } | null;
+  const message = e?.message ?? String(error);
+  return ["AbortError", "TimeoutError"].includes(e?.name ?? "") || /failed to fetch|fetch failed|networkerror|network request failed|couldn't confirm this was sent/i.test(message)
+    ? "Couldn't confirm this was sent — check pending messages"
+    : null;
+}

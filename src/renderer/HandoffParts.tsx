@@ -20,7 +20,7 @@ import { Card } from "./Card";
 import { Pill } from "./Pill";
 import { renderMarkdown } from "./MarkdownBody";
 import { ClampedMarkdown } from "./ClampedMarkdown";
-import { normalizeHandoffMode } from "./handoff";
+import { normalizeHandoffMode, type EarlierPartView } from "./handoff";
 import { describeHandoffWriter, describeRewriteButton } from "./chatUtils";
 import { useHandoffRecord, useHandoffSession } from "./handoffStore";
 import {
@@ -373,6 +373,48 @@ export const CarriedContextBlock = memo(function CarriedContextBlock({ preamble 
         )}
       </div>
     </div>
+  );
+});
+
+const dayMonth = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+
+/**
+ * A continued conversation's "Earlier part" (docs/screens/agents/conversations-combined-v2.html `.cont`): one quiet line at the top of
+ * the transcript, ruled on both sides, that opens (a native `<details>`: find-in-page, keyboard and screen readers come with it) to
+ * the summary that was carried over, with the way to READ the earlier part itself — the ordinary read-only "previous session" view
+ * with its Back to current bar — and any parts older still.
+ */
+export const EarlierPartFold = memo(function EarlierPartFold({ earlier, onOpen }: { earlier: EarlierPartView; onOpen: (id: string) => void }) {
+  const when = dayMonth(earlier.at);
+  return (
+    <details className="group/fold text-meta text-text-faint" data-testid="earlier-part">
+      <summary className="flex cursor-pointer list-none items-center gap-3 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="h-px flex-1 bg-border-subtle group-open/fold:bg-accent" />
+        <span>
+          Earlier part · until {when} ·{" "}
+          <span className="underline underline-offset-2 group-open/fold:no-underline" data-testid="earlier-part-toggle">
+            Show summary
+          </span>
+        </span>
+        <span aria-hidden="true" className="h-px flex-1 bg-border-subtle group-open/fold:bg-accent" />
+      </summary>
+      <div className="mt-2 rounded-md bg-bg-elev p-3 text-label text-text-muted" data-testid="earlier-part-body">
+        <p className="m-0 mb-1 text-meta text-text-faint">
+          This conversation filled up on {when} and continued in a fresh session.{earlier.summary ? " Summary of the earlier part:" : ""}
+        </p>
+        {earlier.summary && <div className="break-words">{renderMarkdown(earlier.summary)}</div>}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button tone="default" onClick={() => onOpen(earlier.nearest.id)} title="Reads the earlier part here, read-only">
+            Open earlier part
+          </Button>
+          {earlier.older.map((p) => (
+            <Button key={p.id} tone="ghost" onClick={() => onOpen(p.id)} title={p.title ? `Reads “${p.title}” here, read-only` : "Reads this older part here, read-only"}>
+              Open an older part · {dayMonth(p.at)}
+            </Button>
+          ))}
+        </div>
+      </div>
+    </details>
   );
 });
 

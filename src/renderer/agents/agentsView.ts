@@ -17,12 +17,16 @@ export const SEAT_BRIEF_MAX = 4000;
 
 // ---- which page is showing ----
 
-/** null = closed. Needs you is its own page (Fleet redesign): the Fleet page, the Needs you page, or one agent's profile. */
+/**
+ * null = closed. Needs you is its own page (Fleet redesign): the Fleet page, the Needs you page, the Conversations page, or one agent's
+ * profile (always opens on its Overview).
+ */
 export type AgentsView = null | { page: "fleet" } | { page: "needs" } | { page: "profile"; slug: string };
 
-export type ProfileTab = "overview" | "skills" | "seats" | "learned" | "history" | "research" | "settings";
+export type ProfileTab = "overview" | "conversations" | "skills" | "seats" | "learned" | "history" | "research" | "settings";
 const TAB_LABEL: Record<ProfileTab, string> = {
   overview: "Overview",
+  conversations: "Conversations",
   skills: "Skills",
   seats: "Seats",
   learned: "Learned",
@@ -32,13 +36,15 @@ const TAB_LABEL: Record<ProfileTab, string> = {
 };
 
 /**
- * The tabs a profile shows, in this order: Overview, Skills, Seats, Learned, History, Research, Settings. The Architect works in every
- * project, so it has no Seats; Learned is shown when the box sends the agent's rules (even none), never for the lead. Trial runs are
- * part of History, so there is no Tests tab.
+ * The tabs a profile shows, in this order: Overview, Conversations, Skills, Seats, Learned, History, Research, Settings. The Architect
+ * works in every project, so it has no Seats and (it has no conversation of its own) no Conversations; Learned is shown when the box
+ * sends the agent's rules (even none), never for the lead. Trial runs are part of History, so there is no Tests tab.
  */
 export function profileTabs(profile: { learned?: ReadonlyArray<unknown>; info?: { role?: string } }): ReadonlyArray<{ id: ProfileTab; label: string }> {
   const role = profile.info?.role;
-  const ids: ProfileTab[] = ["overview", "skills"];
+  const ids: ProfileTab[] = ["overview"];
+  if (role !== "architect") ids.push("conversations");
+  ids.push("skills");
   if (role !== "architect") ids.push("seats");
   if (Array.isArray(profile.learned) && role !== "lead") ids.push("learned");
   ids.push("history", "research", "settings");
@@ -102,7 +108,7 @@ export function cellView(cell: FleetCell | null | undefined): CellView {
     case "needs-you":
       return { kind: "cell", title: cell.title, line: withDetail("Needs you"), tone: "warn", openable: !!cell.jobId };
     case "done":
-      return { kind: "cell", title: cell.title, line: withDetail("Done"), tone: "ok", openable: !!cell.jobId };
+      return { kind: "cell", title: cell.title, line: withDetail("Ended"), tone: "ok", openable: !!cell.jobId };
     case "failed":
       return { kind: "cell", title: cell.title, line: withDetail("Failed"), tone: "error", openable: !!cell.jobId };
     default:
@@ -130,7 +136,7 @@ export function reviewPart(r: NeedsYouReview): BackgroundResultPart {
 
 const ROLE_LABEL: Record<AgentProfile["info"]["role"], string> = { lead: "Lead", architect: "Architect", specialist: "Specialist" };
 
-/** The header's one line: `@seo · Specialist · Edits code · Auto` (and where it works, for Manta and the Architect). */
+/** The header's one line: `@dev · Specialist · Edits code · Auto` (and where it works, for Manta and the Architect). */
 export function factsLine(profile: AgentProfile): string[] {
   const { info } = profile;
   const facts = [`@${info.slug}`, ROLE_LABEL[info.role] ?? "Specialist", info.isolation === "worktree" ? "Edits code" : "Read-only", info.model || "Auto"];

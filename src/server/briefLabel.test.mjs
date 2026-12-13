@@ -3,7 +3,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { buildLabelPrompt, parseLabel, labelKey, sameKind, validateLabel, sanitizeWhy, LABEL_PROMPT_VERSION } from "./briefLabel.mjs";
+import { buildLabelPrompt, parseLabel, labelKey, sameKind, validateLabel, LABEL_PROMPT_VERSION } from "./briefLabel.mjs";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/briefSimilarity.json", import.meta.url), "utf-8"));
 const LABELS_URL = new URL("./fixtures/briefLabels.json", import.meta.url);
@@ -11,7 +11,7 @@ const recorded = existsSync(LABELS_URL) ? JSON.parse(readFileSync(LABELS_URL, "u
 const LABEL_KINDS = ["paraphrase", "templated", "hard-negative", "negative"];
 
 /** The label as the box stores it: only when the server-side validation accepts it for THAT brief. */
-const acceptedLabel = (label, raw) => (typeof label === "string" && validateLabel(label, { kind: "handoff", texts: [raw.title, raw.brief] }).ok ? label : null);
+const acceptedLabel = (label, raw) => (typeof label === "string" && validateLabel(label, { texts: [raw.title, raw.brief] }).ok ? label : null);
 
 /** Precision / recall of "same label ⇒ same kind of work" over the fixture's pairs, for one recorded pass. */
 function measure(pass) {
@@ -98,7 +98,7 @@ describe("the server accepts the recorded labels (validation must not cost the t
       for (const p of fixture.pairs) {
         for (const side of ["a", "b"]) {
           const label = pass.labels[`${p.id}.${side}`];
-          const v = validateLabel(label, { kind: "handoff", texts: [p[side].title, p[side].brief] });
+          const v = validateLabel(label, { texts: [p[side].title, p[side].brief] });
           all++;
           if (v.ok) ok++;
           else rejected.set(label, v.reason);
@@ -114,7 +114,7 @@ describe("a label can only carry generic words (AC-4.9: no private brief text in
     title: "Draft the Acme contract summary",
     brief: "Our customer Acme Freight signed a confidential contract. Contact jane.doe@acme.example about billing.int.acme.lan, see /home/jane/acme/contract.pdf and write the release notes for Project Kestrel v2.",
   };
-  const handoff = (label, b = brief) => validateLabel(label, { kind: "handoff", texts: [b.title, b.brief] });
+  const handoff = (label, b = brief) => validateLabel(label, { texts: [b.title, b.brief] });
 
   test("generic verb + kind labels pass, also when the brief says the same generic words", () => {
     for (const l of ["write release notes", "fix flaky test", "bump dependency", "set up monitoring alert", "write end-to-end test", "review pull request"]) {
@@ -141,26 +141,6 @@ describe("a label can only carry generic words (AC-4.9: no private brief text in
     assert.equal(handoff("write the very long release notes summary").ok, false);
     assert.equal(handoff("notes writing").ok, false, "not verb-first");
     assert.equal(handoff("secret customer contract").ok, false, "not verb-first, and not generic words");
-  });
-
-  test("an offer label may use only common words or words of the cluster's own validated labels", () => {
-    const o = (label, allowed = ["write release notes"]) => validateLabel(label, { kind: "offer", texts: [brief.title, brief.brief], allowedLabels: allowed });
-    assert.equal(o("weekly release notes").ok, true);
-    assert.equal(o("release notes").ok, true);
-    assert.equal(o("Secret customer Acme contract").ok, false);
-    assert.equal(o("quarterly zorblax report").ok, false, "a word that is neither common nor in a validated label");
-    assert.equal(o("zorblax report", ["write zorblax report"]).ok, true, "a word a validated label already carries");
-    assert.equal(o("weekly release notes for 2026").ok, false);
-    assert.equal(o("one two three four five six seven").ok, false, "more than 6 words");
-  });
-
-  test("the 'why' sentence is kept when it is plain and dropped when it carries a brief-specific word", () => {
-    const texts = [brief.title, brief.brief];
-    assert.equal(sanitizeWhy("It needs its own tone and could run every week.", { texts }), "It needs its own tone and could run every week.");
-    assert.equal(sanitizeWhy("Acme's contract needs its own tone.", { texts }), "");
-    assert.equal(sanitizeWhy("Send it to jane.doe@acme.example.", { texts }), "");
-    assert.equal(sanitizeWhy("The files live in /home/jane/acme.", { texts }), "");
-    assert.equal(sanitizeWhy("", { texts }), "");
   });
 });
 

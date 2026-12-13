@@ -508,9 +508,8 @@ describe("last-active session persistence (restored on refresh/relaunch)", () =>
   });
 });
 
-// resolveAgentMentions — shared by the session composer and the CTO
-// conversation, so a drift here would silently change what "@agent" means on
-// one surface only.
+// resolveAgentMentions — shared by every composer, so a drift here
+// would silently change what "@agent" means on one surface only.
 describe("resolveAgentMentions", () => {
   const m = (name: string) => ({ id: `m-${name}`, name });
 

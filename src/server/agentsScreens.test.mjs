@@ -56,7 +56,11 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
   const make = (over = {}) =>
     createAgentsEngine({
       ...baseEngineDeps({ root, templatesDir, config, w }),
-      branchState: async (i) => (w.branchCalls.push(i), w.branches[i.branch] ?? "unmerged"),
+      branchState: async (i) => {
+        w.branchCalls.push(i);
+        if (w.branchGate) await w.branchGate;
+        return w.branchState ? w.branchState(i) : (w.branches[i.branch] ?? "unmerged");
+      },
       oc: { listMessages: async () => [], readSession: async () => ({ state: "found", session: { id: "ses", directory: "/repo/site" } }) },
       delegate: {
         startJob: async (i) => (w.startJobs.push(i), w.startResult),
@@ -456,6 +460,54 @@ test("seats: a dispatch appends the brief without its frontmatter; into a projec
   }
 });
 
+test("context report: a dispatch names the parts of its prompt (seat brief, chat excerpt) and the agent's instructions, with their sizes", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await f.engine.seatAdd({ slug: "dev", project: SITE, brief: "Use pnpm." });
+    await f.engine.dispatch(dispatchInput());
+    const parts = Object.fromEntries(f.w.startJobs[0].contextParts.map((p) => [p.kind, p.bytes]));
+    assert.equal(parts["seat-brief"], Buffer.byteLength("Use pnpm."));
+    const compiled = await readFile(join(f.root, "dev", ".compiled.md"), "utf-8");
+    assert.equal(parts["agent-instructions"], Buffer.byteLength(compiled), "the agent's compiled instructions (its own text and the skills index)");
+    assert.equal(parts["learned-preferences"], undefined, "nothing learned yet: no part");
+    assert.equal(parts["chat-excerpt"], undefined, "no conversation excerpt here");
+    // whatever the parts claim to be inside the prompt really fits in it
+    const inside = f.w.startJobs[0].contextParts.filter((p) => p.kind !== "agent-instructions").reduce((n, p) => n + p.bytes, 0);
+    assert.ok(inside < Buffer.byteLength(f.w.startJobs[0].prompt));
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("trialDispatch: the prompt of a trial case is the one a real task of that agent in that project gets (same seat brief and learned rules), parts included", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await f.engine.seatAdd({ slug: "dev", project: SITE, brief: "Use pnpm." });
+    await f.engine.dispatch(dispatchInput({ text: "fix the build" }));
+    const real = f.w.startJobs[0].prompt;
+    const trial = await f.engine.trialDispatch({ agentSlug: "dev", project: SITE, task: "fix the build" });
+    assert.equal(trial.prompt, real);
+    const kinds = trial.parts.map((p) => p.kind).sort();
+    assert.deepEqual(kinds, ["seat-brief"]);
+    // a project the agent has no seat in, an unknown agent, a malformed project: just the task and the rules, never a throw
+    const bare = await f.engine.trialDispatch({ agentSlug: "dev", project: API, task: "t" });
+    assert.doesNotMatch(bare.prompt, /Your brief for this project/);
+    const nobody = await f.engine.trialDispatch({ agentSlug: "nobody", project: SITE, task: "t" });
+    assert.equal(nobody.prompt, "t");
+    // a draft's own brief replaces the saved seat in the prompt and in the parts
+    const drafted = await f.engine.trialDispatch({ agentSlug: "dev", project: SITE, task: "fix the build", seat: "Proposed brief." });
+    assert.match(drafted.prompt, /Your brief for this project:\nProposed brief\./);
+    assert.doesNotMatch(drafted.prompt, /Use pnpm/);
+    assert.equal(drafted.parts.find((p) => p.kind === "seat-brief").bytes, Buffer.byteLength("Proposed brief."));
+    const odd = await f.engine.trialDispatch({ agentSlug: "dev", project: "../x", task: "t" });
+    assert.doesNotMatch(odd.prompt, /Your brief/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // the fleet read model (§5.3), needs you (§2.1), the recap (§6.4)
 // ---------------------------------------------------------------------------
@@ -702,7 +754,7 @@ test("needs you: a pending change carries the project of the task that proposed 
   const f = await fixture();
   try {
     await f.engine.init();
-    f.w.jobs = [job({ id: "arch1", agent: "agent-architect", parentDirectory: "/repo/api" })];
+    f.w.jobs = [job({ id: "arch1", agent: "agent-dev", parentDirectory: "/repo/api" })];
     await f.putChanges([
       change({ id: "from-task", state: "pending", needsClick: true, reason: "ask", releasedAt: T0 - 1000, createdAt: T0 - 1000, decidedAt: null, origin: { kind: "job", jobId: "arch1", rootJobId: "arch1", attempt: 1 } }),
       change({ id: "from-chat", state: "pending", needsClick: true, reason: "ask", releasedAt: T0 - 2000, createdAt: T0 - 2000, decidedAt: null, origin: { kind: "chat" } }),
@@ -765,6 +817,28 @@ test("needs you: a task that ended 'blocked' with no question for the user (a re
   }
 });
 
+test("the topics' open-decision test answers exactly as Needs you does, before and after the task is marked Done", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [
+      job({ id: "no-question", endedBlocked: true, decision: undefined, finishedAt: T0 - 3000 }),
+      job({ id: "asks", endedBlocked: true, decision: DECISION, createdAt: T0 - 1800_000, finishedAt: T0 - 1000 }),
+    ];
+    const open = async () => {
+      const test = await f.engine.openDecisionTest();
+      return f.w.jobs.filter((j) => test(j)).map((j) => j.id);
+    };
+    assert.deepEqual(await open(), ["asks"]);
+    assert.deepEqual((await f.engine.needsYou()).reviews.map((r) => r.jobId), await open());
+    await f.engine.reviewDone("asks");
+    assert.deepEqual(await open(), [], "marked Done in Needs you: not a decision any more");
+    assert.deepEqual((await f.engine.needsYou()).reviews.map((r) => r.jobId), await open());
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("needs you: a decision item carries the question itself — text, options with their descriptions, multiple — not only the task's report", async () => {
   const f = await fixture();
   try {
@@ -784,6 +858,115 @@ test("needs you (P1): the list never depends on git, so a failing branch check c
     await f.engine.init();
     f.w.jobs = [job({ id: "mine", filesChanged: 3, branch: "b/mine" }), job({ id: "blocked", endedBlocked: true, decision: DECISION })];
     assert.deepEqual((await f.engine.needsYou()).reviews.map((r) => r.jobId), ["blocked"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---- the branch verdict is remembered and asked in the background (the box's main thread spent a fifth of its time in git for it) ----
+
+const endedAt = (i) => ({ finishedAt: T0 - (i + 1) * 3_600_000, createdAt: T0 - (i + 2) * 3_600_000 });
+const inProject = async (f) => Object.fromEntries((await f.engine.projectRecentEnded(SITE)).map((e) => [e.id, e.inProject]));
+const gated = (w, state = (i) => w.branches[i.branch] ?? "unmerged") => {
+  let release;
+  w.branchGate = new Promise((r) => (release = r));
+  w.branchState = state;
+  return () => release();
+};
+
+test("branch verdicts: a page never waits for git — it answers with what is known, the check runs in the background, and the page is told to re-read", async () => {
+  const hints = [];
+  const f = await fixture({ extra: { onFleetChanged: () => hints.push(Date.now()) } });
+  try {
+    await f.engine.init();
+    f.w.branches = { "b/a": "landed" };
+    f.w.jobs = [job({ id: "a", filesChanged: 2, branch: "b/a", ...endedAt(0) })];
+    const release = gated(f.w);
+    hints.length = 0;
+    const first = await Promise.race([inProject(f), new Promise((r) => setTimeout(() => r("waited for git"), 1000))]);
+    assert.deepEqual(first, { a: "unknown" }, "git has not answered: nothing is claimed, and the read did not wait for it");
+    assert.equal(hints.length, 0, "nothing changed yet");
+    release();
+    await f.engine.branchChecksIdle();
+    assert.equal(hints.length, 1, "the verdict changed what the page shows: the Fleet hint tells it to re-read");
+    assert.deepEqual(await inProject(f), { a: "yes" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("branch verdicts: landed is remembered for good — git is never asked about that branch again", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.branches = { "b/a": "landed" };
+    f.w.jobs = [job({ id: "a", filesChanged: 2, branch: "b/a", ...endedAt(0) })];
+    await inProject(f);
+    await f.engine.branchChecksIdle();
+    assert.equal(f.w.branchCalls.length, 1);
+    f.w.branches = { "b/a": "unmerged" }; // a branch never un-lands: whatever git would say now is not asked
+    for (const days of [0, 1, 3, 6]) { // (the list shows the last 7 days)
+      f.w.clock = T0 + days * DAY;
+      assert.deepEqual(await inProject(f), { a: "yes" });
+      await f.engine.branchChecksIdle();
+    }
+    assert.equal(f.w.branchCalls.length, 1);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("branch verdicts: unmerged is asked again only after minutes (and the old answer is served meanwhile); a failed check is retried after a minute", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [job({ id: "m", filesChanged: 2, branch: "b/m", ...endedAt(0) }), job({ id: "u", filesChanged: 2, branch: "b/u", ...endedAt(1) })];
+    f.w.branches = { "b/u": "unknown" };
+    await inProject(f);
+    await f.engine.branchChecksIdle();
+    assert.equal(f.w.branchCalls.length, 2);
+    const calls = (branch) => f.w.branchCalls.filter((c) => c.branch === branch).length;
+    f.w.clock = T0 + 30_000; // the old rule asked again after 30 s
+    assert.deepEqual(await inProject(f), { m: "no", u: "unknown" });
+    await f.engine.branchChecksIdle();
+    assert.equal(calls("b/m"), 1, "unmerged: not asked again after 30 s");
+    assert.equal(calls("b/u"), 1, "unknown: not retried after 30 s");
+    f.w.clock = T0 + 90_000;
+    await inProject(f);
+    await f.engine.branchChecksIdle();
+    assert.equal(calls("b/m"), 1, "unmerged: not asked again after 90 s");
+    assert.equal(calls("b/u"), 2, "unknown: retried after a minute");
+    f.w.clock = T0 + 6 * 60_000;
+    f.w.branches = { "b/m": "landed", "b/u": "unknown" }; // somebody merged it
+    assert.deepEqual(await inProject(f), { m: "no", u: "unknown" }, "the old answer is served while the new one is asked");
+    await f.engine.branchChecksIdle();
+    assert.equal(calls("b/m"), 2);
+    assert.deepEqual(await inProject(f), { m: "yes", u: "unknown" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("branch verdicts: at most two git checks run at a time, however many branches a page asks about", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = Array.from({ length: 7 }, (_, i) => job({ id: `j${i}`, filesChanged: 2, branch: `b/j${i}`, ...endedAt(i) }));
+    let running = 0;
+    let peak = 0;
+    const release = gated(f.w, async () => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      return "unmerged";
+    });
+    await inProject(f);
+    release();
+    await f.engine.branchChecksIdle();
+    assert.equal(f.w.branchCalls.length, 7, "every branch was checked");
+    assert.equal(peak, 2, "…two at a time");
+    assert.ok(Object.values(await inProject(f)).every((v) => v === "no"));
   } finally {
     await f.cleanup();
   }
@@ -826,6 +1009,8 @@ test("fleet recap (P1): Manta-handed tasks are one line per agent, a user's fail
       job({ id: "hf", requestedBy: "manta", status: "failed", error: "x", ...at, finishedAt: T0 - 6800_000 }),
       job({ id: "mf", name: "ship it", status: "failed", error: "x", ...at, finishedAt: T0 - 6700_000 }),
     ];
+    await f.engine.fleet(); // git is asked in the background: the first read has no verdicts yet
+    await f.engine.branchChecksIdle();
     const recap = (await f.engine.fleet()).recap;
     assert.deepEqual(recap.lines, [
       "Manta handed 4 requests to agents",
@@ -866,8 +1051,9 @@ test("fleetTasks (agents:tasks): in-progress and paused tasks, today's ended one
     assert.equal(t.ended[1].sentence, "It stopped to ask for your decision. It's in Needs you.");
     assert.equal(t.full, false);
     assert.ok(t.cap >= 1);
-    // the landed branch is the sentence once nothing is waiting
+    // the landed branch is the sentence once nothing is waiting (git answers in the background: the first read above asked)
     await f.putChanges([]);
+    await f.engine.branchChecksIdle();
     assert.equal((await f.engine.fleetTasks()).ended[0].sentence, "Its changes are in the project.");
     // after Done, the decision no longer says it is in Needs you
     await f.engine.reviewDone("blocked");
@@ -954,6 +1140,8 @@ test("projectRecentEnded (§13.2): each ended task says whether its changes are 
       job({ id: "report", filesChanged: 0, ...at(3) }),
       job({ id: "failed", status: "failed", error: "x", filesChanged: 2, branch: "b/landed", ...at(4) }),
     ];
+    await f.engine.projectRecentEnded("site-aaaaaaaaaa"); // git is asked in the background: the first read has no verdicts yet
+    await f.engine.branchChecksIdle();
     const by = Object.fromEntries((await f.engine.projectRecentEnded("site-aaaaaaaaaa")).map((e) => [e.id, e.inProject]));
     assert.deepEqual(by, { landed: "yes", unmerged: "no", unclear: "unknown", report: "unknown", failed: "unknown" });
   } finally {
@@ -1427,7 +1615,8 @@ test("agents.refresh: starts the Architect's task for @slug under the run's head
     assert.equal(input.specialist, true);
     assert.match(input.prompt, /Refresh @dev: check the research it rests on and propose only changes your research supports\./);
     assert.doesNotMatch(input.prompt, /Research library/, "the research guidance lives once, in the agent's base block, not in the task");
-    assert.match(input.prompt, /Current file of @dev/, "the Architect's context names the agent");
+    assert.match(input.prompt, /Named in the request: @dev[^\n]*agent_read/, "the Architect's context names the agent and points to agent_read");
+    assert.doesNotMatch(input.prompt, /Current file of @dev/);
     assert.equal(input.isolation, "none");
     await f.engine.refresh("dev", { runId: "run2", runSessionId: "ses_run2" });
     assert.equal(f.w.newSessions.length, 1, "and not again once it exists");
@@ -1460,7 +1649,7 @@ import { DECISION_MARKER } from "./taskDecision.mjs";
 
 test("lead brief: a teammate's question is shown by the app and never asked again; the old decision-block instruction stays for the fallback", () => {
   const brief = buildLeadBrief({ body: "You are Manta.", roster: [] });
-  assert.match(brief, /A teammate's question is shown to the user as a card in this chat; never ask it again or answer it\. The server sends the answer to the task\./);
+  assert.match(brief, /A teammate's own question appears to the user as a card in this chat; don't ask it again or answer it, since the server sends the answer to the task\./);
   assert.match(brief, new RegExp(DECISION_MARKER));
 });
 
@@ -1504,65 +1693,139 @@ test("fleetTasks says whether the box can refresh a project's summary (`summaryR
   }
 });
 
-test("reportProjectSummarySeen hands the report to the writer and returns its answer; with no writer (or one that cannot take reports) it answers {ok:false}, never throws", async () => {
-  const got = [];
-  const f = await fixture({ extra: { projectSummaries: { viewAll: async () => ({}), reportSeen: async (input) => (got.push(input), { ok: true, recorded: 1, ignored: 0 }) } } });
-  try {
-    await f.engine.init();
-    const report = { seen: [{ slug: "site-aaaaaaaaaa", writtenAt: 5, via: "view" }] };
-    assert.deepEqual(await f.engine.reportProjectSummarySeen(report), { ok: true, recorded: 1, ignored: 0 });
-    assert.deepEqual(got, [report]);
-  } finally {
-    await f.cleanup();
-  }
-  const old = await fixture({ extra: { projectSummaries: { viewAll: async () => ({}) } } });
-  try {
-    await old.engine.init();
-    const r = await old.engine.reportProjectSummarySeen({ seen: [] });
-    assert.equal(r.ok, false);
-    assert.equal(typeof r.error, "string");
-  } finally {
-    await old.cleanup();
-  }
-});
+// ---- the Architect's tasks are team maintenance, not a project's work (2026-12-01) ----
 
-test("projectJobEvents: the box's tasks as timeline events by project — started and ended, who asked, the project of each task's folder", async () => {
-  const f = await fixture({});
+const architectJob = (over = {}) =>
+  job({ agent: "agent-architect", startedFrom: "lead-handoff", project: { slug: "site-aaaaaaaaaa", name: "Site" }, parentDirectory: "/repo/site", title: "Rebuild the SEO agent", ...over });
+
+test("Architect tasks (agents:tasks): a running or ended Architect task started with a project is in NO project — its row has no project, it lists no project and counts toward none; where it runs is unchanged", async () => {
+  const f = await fixture();
   try {
     await f.engine.init();
-    const out = await f.engine.projectJobEvents(0);
-    assert.equal(typeof out, "object");
-    for (const list of Object.values(out)) for (const e of list) assert.ok(["task-started", "task-ended"].includes(e.kind));
+    f.w.jobs = [
+      architectJob({ id: "arch-run", status: "running", finishedAt: null, startedAt: T0 - 600_000 }),
+      architectJob({ id: "arch-done", finishedAt: T0 - 1000 }),
+    ];
+    const t = await f.engine.fleetTasks();
+    assert.deepEqual(t.running.map((r) => [r.jobId, r.project, r.projectName]), [["arch-run", null, null]], "its row is in no project");
+    assert.deepEqual(t.ended.map((e) => [e.jobId, e.project]), [["arch-done", null]], "Ended today still lists it");
+    assert.deepEqual(t.projects, [], "an Architect task alone makes no project show up");
+    assert.equal(f.w.jobs[0].parentDirectory, "/repo/site", "the record still says where it runs");
+    // with real project work beside it, the project shows only that work
+    f.w.jobs.push(job({ id: "dev-run", status: "running", finishedAt: null, startedAt: T0 - 300_000 }));
+    const both = await f.engine.fleetTasks();
+    assert.deepEqual(both.running.filter((r) => r.project === "site-aaaaaaaaaa").map((r) => r.jobId), ["dev-run"]);
+    assert.deepEqual(both.running.filter((r) => r.project === null).map((r) => r.jobId), ["arch-run"]);
   } finally {
     await f.cleanup();
   }
 });
 
-test("lookupProject is the READ-ONLY 'which project is this folder?' the summary timeline uses: it never registers a folder, and a folder in no project (or a broken registry) is null", async () => {
-  const identified = [];
-  const dirs = { "/repo/site": "site-aaaaaaaaaa" };
-  const registry = { identify: async (d) => (identified.push(d), dirs[d] ? { slug: dirs[d] } : null), lookup: async (d) => (dirs[d] ? { slug: dirs[d] } : null), list: async () => [] };
-  const f = await fixture({ extra: { registry } });
+test("Architect tasks (summary writer): projectRecentEnded never lists them, whatever project they were started in", async () => {
+  const f = await fixture();
   try {
     await f.engine.init();
-    identified.length = 0;
-    assert.equal(await f.engine.lookupProject("/repo/site"), "site-aaaaaaaaaa");
-    assert.equal(await f.engine.lookupProject("/scratch/elsewhere"), null);
-    assert.equal(await f.engine.lookupProject(""), null);
-    assert.equal(await f.engine.lookupProject(undefined), null);
-    assert.deepEqual(identified, [], "identify (which registers) was never called");
-    registry.lookup = async () => {
-      throw new Error("registry unreadable");
-    };
-    assert.equal(await f.engine.lookupProject("/repo/site"), null);
+    f.w.jobs = [architectJob({ id: "arch", finishedAt: T0 - 1000 }), job({ id: "dev-done", finishedAt: T0 - 2000 })];
+    assert.deepEqual((await f.engine.projectRecentEnded("site-aaaaaaaaaa")).map((e) => e.id), ["dev-done"]);
   } finally {
     await f.cleanup();
   }
-  const bare = await fixture({ extra: { registry: { identify: async () => null, list: async () => [] } } });
+});
+
+test("Architect tasks (agents:needs-you): a decision of an Architect task, or a change it proposed, belongs to no project (so it is not a project's 'waiting on you')", async () => {
+  const f = await fixture();
   try {
-    await bare.engine.init();
-    assert.equal(await bare.engine.lookupProject("/repo/site"), null, "a registry with no read-only lookup answers null, never registers");
+    await f.engine.init();
+    f.w.jobs = [architectJob({ id: "arch-blocked", endedBlocked: true, decision: DECISION, finishedAt: T0 - 1000 }), job({ id: "dev-blocked", endedBlocked: true, decision: DECISION, finishedAt: T0 - 2000 })];
+    await f.putChanges([change({ id: "pr-arch", state: "pending", needsClick: true, reason: "ask", releasedAt: T0 - 1000, createdAt: T0 - 1000, decidedAt: null, origin: { kind: "job", jobId: "arch-blocked", rootJobId: "arch-blocked", attempt: 1 } })]);
+    const ny = await f.engine.needsYou();
+    assert.deepEqual(ny.reviews.map((r) => [r.jobId, r.project]), [["arch-blocked", null], ["dev-blocked", "site-aaaaaaaaaa"]]);
+    assert.equal(ny.changeProjects["pr-arch"], null);
+    // and agents:tasks lists no project for the Architect's decision either
+    const t = await f.engine.fleetTasks();
+    assert.deepEqual(t.projects.map((p) => p.slug), ["site-aaaaaaaaaa"], "only the Dev task's project");
   } finally {
-    await bare.cleanup();
+    await f.cleanup();
+  }
+});
+
+test("projectRecentEnded (stale claims): a task that stopped on a decision nobody is waiting on any more says so — only a decision still open reads as 'in Needs you'", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [
+      job({ id: "open", endedBlocked: true, decision: DECISION, finishedAt: T0 - 1000, createdAt: T0 - 5000 }),
+      job({ id: "closed", endedBlocked: true, decision: DECISION, finishedAt: T0 - 2000, createdAt: T0 - 5000 }),
+      job({ id: "bare", endedBlocked: true, finishedAt: T0 - 3000, createdAt: T0 - 5000 }),
+    ];
+    await f.engine.reviewDone("closed");
+    const by = Object.fromEntries((await f.engine.projectRecentEnded("site-aaaaaaaaaa")).map((e) => [e.id, e.sentence]));
+    assert.match(by.open, /in Needs you/);
+    for (const id of ["closed", "bare"]) {
+      assert.match(by[id], /nothing is waiting on you for it/i, id);
+      assert.doesNotMatch(by[id], /^It stopped to ask for a decision\.$/, id);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("branch state (stale claims): a branch that was SQUASH-merged is landed — its tip is not an ancestor of anything, but its change is in the project — including when the pushed branch is ahead of the local one; a branch with extra work still is not", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "branch-squash-"));
+  const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe", encoding: "utf8" }).trim();
+  const commit = async (file, text, msg) => {
+    await writeFile(join(dir, file), text);
+    git("add", ".");
+    git("commit", "-qm", msg);
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    await commit("a.txt", "1\n", "one");
+    // feat/squashed: two commits, then squash-merged into main, and main moved on afterwards
+    git("checkout", "-qb", "feat/squashed");
+    await commit("b.txt", "2\n", "two");
+    await commit("c.txt", "3\n", "three");
+    git("checkout", "-q", "main");
+    git("merge", "--squash", "feat/squashed");
+    git("commit", "-qm", "squash feat/squashed (#1)");
+    await commit("b.txt", "2 and later changes\n", "later work on the same file");
+    // feat/pushed: the local branch is one commit behind what was pushed and squash-merged
+    git("checkout", "-qb", "feat/pushed", "HEAD~2");
+    await commit("d.txt", "4\n", "four");
+    const localTip = git("rev-parse", "HEAD");
+    await commit("e.txt", "5\n", "five");
+    const pushedTip = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/feat/pushed", pushedTip);
+    git("reset", "-q", "--hard", localTip);
+    git("checkout", "-q", "main");
+    git("merge", "--squash", pushedTip);
+    git("commit", "-qm", "squash feat/pushed (#2)");
+    // feat/rebased: the local branch is the pushed work re-created with other hashes (a rebase): equal by patch, so the same verdict
+    git("checkout", "-q", "-b", "feat/rebased", pushedTip);
+    git("commit", "-q", "--amend", "--no-edit", "--date", "2020-01-01T00:00:00");
+    git("update-ref", "refs/remotes/origin/feat/rebased", pushedTip);
+    git("checkout", "-q", "main");
+    // feat/more: its squashed part landed, but it has one more commit that did not
+    git("checkout", "-qb", "feat/more", "HEAD~1");
+    await commit("f.txt", "6\n", "six");
+    const moreSquashed = git("rev-parse", "HEAD");
+    await commit("g.txt", "7\n", "seven");
+    git("checkout", "-q", "main");
+    git("merge", "--squash", moreSquashed);
+    git("commit", "-qm", "squash feat/more first part (#3)");
+    // feat/never: never merged
+    git("checkout", "-qb", "feat/never", "HEAD~1");
+    await commit("h.txt", "8\n", "eight");
+    git("checkout", "-q", "main");
+    const { defaultBranchState } = await import("./agents.mjs");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/squashed" }), "landed", "squash-merged, and main changed the same file since");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/pushed" }), "landed", "the pushed branch was squashed; the local one is an ancestor of it");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/rebased" }), "landed", "the pushed branch was squashed; the local one is the same work with other hashes");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/more" }), "unmerged", "one commit never landed");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/never" }), "unmerged");
+    assert.equal(git("branch", "--list", "feat/squashed"), "feat/squashed", "nothing was created or moved: the branch is still there");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

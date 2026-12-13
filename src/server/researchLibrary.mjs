@@ -18,6 +18,8 @@ import { randomBytes } from "node:crypto";
 import MiniSearch from "minisearch";
 import { getDomain } from "tldts";
 import { statePath } from "../shared/paths.mjs";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { QUERY_MAX } from "../shared/architectSources.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 
@@ -155,6 +157,17 @@ export function independentSources(findings, { projectScope = false } = {}) {
 }
 
 const collapse = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+/** The general research shipped with Manta (researchLibrarySeed.json), so a new box doesn't start from nothing. Never throws. */
+export function loadShippedResearch(log = console) {
+  try {
+    const doc = JSON.parse(readFileSync(fileURLToPath(new URL("./researchLibrarySeed.json", import.meta.url)), "utf-8"));
+    return Array.isArray(doc?.entries) ? doc.entries.filter((e) => e?.scope === "global" && typeof e.topic === "string") : [];
+  } catch (e) {
+    log.warn?.(`[research-library] couldn't read the shipped entries: ${e?.message ?? e}`);
+    return [];
+  }
+}
+
 const topicKey = (topic) => collapse(topic).toLowerCase();
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 const sameScope = (a, b) => (a === "global" ? b === "global" : b !== "global" && a?.project === b?.project);
@@ -181,13 +194,21 @@ function dedupeFindings(list) {
  * @param {(b:object, tool:string)=>Promise<{childSessionID?:string, project?:string, agent?:string, refused?:string}>} deps.bind
  * @param {(childSessionID:string, sourceId:string)=>Promise<{text:string,url?:string|null,finalUrl?:string|null,private?:boolean}|null>} deps.getSource
  * @param {string} [deps.root]  ~/.manta/research-library
+ * @param {object[]} [deps.seed]  entries shipped with Manta: present on every box unless the box holds an entry of the same topic and scope
  */
-export function createResearchLibrary({ bind, getSource, root = statePath("research-library"), fs = fsPromises, now = Date.now, log = console } = {}) {
+export function createResearchLibrary({ bind, getSource, root = statePath("research-library"), fs = fsPromises, now = Date.now, log = console, seed = [] } = {}) {
   const file = join(root, "library.json");
   const lock = createMutex();
 
-  /** The stored entries. A missing file is an empty library; an unreadable one throws (never mistaken for empty). */
+  /** The box's entries plus the shipped ones it doesn't override (same topic and scope). */
   async function load() {
+    const own = await loadOwn();
+    const extra = seed.filter((s) => !own.some((e) => topicKey(e.topic) === topicKey(s.topic) && sameScope(s.scope, e.scope)));
+    return extra.length ? [...own, ...extra] : own;
+  }
+
+  /** The stored entries. A missing file is an empty library; an unreadable one throws (never mistaken for empty). */
+  async function loadOwn() {
     let text;
     try {
       text = await fs.readFile(file, "utf-8");

@@ -24,7 +24,7 @@ import { AgentWho, EndedRow, EndedSection, TaskGroupView, TaskRow } from "./Flee
 import { StopTaskDialog } from "./StopTaskDialog";
 import { ProjectsView } from "./FleetProjects";
 import type { SeenReport } from "./summarySeen";
-import { buildProjectsOverview, fallbackAgentName, fleetHeaderCounts, groupTasks, isTaskRow, needsTop, readBanner, readFleetBy, resumeBlockedReason, rowKey, saveFleetBy, type FleetBy } from "./fleetView";
+import { buildProjectsOverview, decisionsCard, fallbackAgentName, fleetHeaderCounts, groupTasks, isTaskRow, needsTop, readBanner, readFleetBy, resumeBlockedReason, rowKey, saveFleetBy, type FleetBy } from "./fleetView";
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { useOpenTask } from "./useOpenTask";
 import { AgentBadge } from "../AgentBadge";
@@ -212,6 +212,9 @@ export function FleetPage({
   // Projects, on a box that sends `projects`: the director's overview (FleetProjects.tsx). An older box, and the Agents view, keep today's rows.
   const overview = data && by === "projects" ? buildProjectsOverview({ tasks: data, needs: needs.data, agentName }) : null;
   const top = overview ? null : needsTop(needs.data, agentName);
+  // Projects: the decisions card (from Needs you alone).
+  const projectNameOf = (slug: string | null) => (slug ? data?.projects?.find((p) => p.slug === slug)?.name ?? null : null);
+  const decisions = overview ? decisionsCard(needs.data, agentName, projectNameOf, now) : null;
   const groups = data && !overview ? groupTasks(data.running, by, agentName) : [];
   const counts = data ? (overview ? overview.header : fleetHeaderCounts(data.running)) : "";
 
@@ -301,7 +304,7 @@ export function FleetPage({
                 )}
 
                 {overview ? (
-                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} onReportSeen={reportSeen} />
+                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} decisions={decisions} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} onReportSeen={reportSeen} budget={data.budget} />
                 ) : (
                   <>
                   {data.running.length > 0 ? (

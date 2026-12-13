@@ -10,6 +10,7 @@ import { createAgentsEngine, AGENTS_TMUX_SESSION, AGENT_CHANGE_OFF } from "./age
 import { renderSourceMd } from "./agentSkills.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
+import { createHandoffClusters } from "./handoffClusters.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const T0 = Date.parse("2026-11-30T09:00:00Z");
@@ -46,7 +47,6 @@ async function fixture({ templates = ["dev", "manta", "architect"], level = "aut
       templatesDir,
       home: "/h",
       now: () => w.clock,
-      isGitRepo: async () => true,
       branchState: async (i) => w.branches[i.branch] ?? "unmerged",
       editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }),
       reload: async () => ({ ok: true, reloaded: true }),
@@ -172,10 +172,53 @@ test("the fact sheet: finished branches that waited more than a day without land
     const finished = (id, hoursAgo, extra = {}) => task({ id, rootJobId: id, branch: `agent/dev/${id}`, filesChanged: 3, createdAt: T0 - hoursAgo * H - 600_000, startedAt: T0 - hoursAgo * H - 600_000, finishedAt: T0 - hoursAgo * H, ...extra });
     f.w.jobs = [finished("old", 52), finished("handed", 30, { requestedBy: "manta", name: "handed work" }), finished("landed", 60), finished("recent", 3), finished("nofiles", 70, { filesChanged: 0 }), finished("failed", 70, { status: "failed" })];
     f.w.branches = { "agent/dev/landed": "landed" };
-    const sheet = await f.engine.factSheet();
+    const sheet = await f.engine.factSheet(); // a COLD cache: the check-up waits for the checks it queues
     assert.deepEqual(sheet.unmergedBranches.map((b) => b.branch).sort(), ["agent/dev/handed", "agent/dev/old"]);
     const old = sheet.unmergedBranches.find((b) => b.branch === "agent/dev/old");
     assert.deepEqual({ agent: old.agent, task: old.task, files: old.files, hours: old.hoursSinceFinished, project: old.project }, { agent: "dev", task: "fix the build", files: 3, hours: 52, project: "site" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the fact sheet waits for git — boundedly, two checks at a time — so a cold cache still reports the unmerged branches", async () => {
+  let running = 0;
+  let peak = 0;
+  const calls = [];
+  const f = await fixture({
+    extra: {
+      branchState: async (i) => {
+        calls.push(i.branch);
+        running++;
+        peak = Math.max(peak, running);
+        await new Promise((r) => setTimeout(r, 15));
+        running--;
+        return "unmerged";
+      },
+    },
+  });
+  try {
+    await f.engine.init();
+    f.w.jobs = ["a", "b", "c", "d", "e"].map((id, i) => task({ id, rootJobId: id, branch: `agent/dev/${id}`, filesChanged: 3, createdAt: T0 - (30 + i) * H - 600_000, startedAt: T0 - (30 + i) * H - 600_000, finishedAt: T0 - (30 + i) * H }));
+    const sheet = await f.engine.factSheet();
+    assert.deepEqual(sheet.unmergedBranches.map((b) => b.branch).sort(), ["agent/dev/a", "agent/dev/b", "agent/dev/c", "agent/dev/d", "agent/dev/e"]);
+    assert.equal(peak, 2, "the wait does not lift the two-at-a-time limit");
+    assert.equal(calls.length, 5, "each branch asked once");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the fact sheet's wait for git has a bound: a check that never answers leaves its branch out and the sheet still comes back", async () => {
+  const f = await fixture({ extra: { branchWaitMs: 40, branchState: (i) => (i.branch.endsWith("/hung") ? new Promise(() => {}) : Promise.resolve("unmerged")) } });
+  try {
+    await f.engine.init();
+    const at = (id) => task({ id, rootJobId: id, branch: `agent/dev/${id}`, filesChanged: 3, createdAt: T0 - 31 * H - 600_000, startedAt: T0 - 31 * H - 600_000, finishedAt: T0 - 31 * H });
+    f.w.jobs = [at("hung"), at("fine")];
+    const t0 = Date.now();
+    const sheet = await f.engine.factSheet();
+    assert.ok(Date.now() - t0 < 5000, "it came back");
+    assert.deepEqual(sheet.unmergedBranches.map((b) => b.branch), ["agent/dev/fine"]);
   } finally {
     await f.cleanup();
   }
@@ -237,15 +280,15 @@ test("agents.checkup: starts the Architect's routine round under the run's headl
     assert.equal(input.agent, "agent-architect");
     assert.equal(input.targetProject, AGENTS_TMUX_SESSION);
     assert.equal(input.deliverResult, false);
-    assert.deepEqual(input.architect, { mode: "routine" });
+    assert.deepEqual(input.architect, { mode: "checkup" }, "the weekly check-up only suggests: its round is stamped so what it proposes waits for a click");
     assert.equal(input.specialist, true);
     assert.equal(input.isolation, "none");
     assert.match(input.prompt, /Check the team: propose only changes the facts and your research support \(max 3\)/);
     assert.match(input.prompt, /BEGIN FACT SHEET/);
     assert.match(input.prompt, /"slug": "dev"/);
     assert.doesNotMatch(input.prompt, /Research library/, "the research guidance lives once, in the agent's base block, not in the task");
-    assert.match(input.prompt, /Current file of @dev/, "an agent with something to look at comes with its file");
-    assert.match(input.prompt, /Learned preferences of @dev[^\n]*\n- \[lr_[0-9a-f]{8}\] \(site\) Keep PRs small\./);
+    assert.match(input.prompt, /Named in the request: @dev[^\n]*agent_read/, "an agent with something to look at is named, to be read with agent_read");
+    assert.doesNotMatch(input.prompt, /Current file of @dev|Learned preferences of @dev/, "its file and learned rules are not put in the brief");
     assert.match(input.prompt, /Preferences the user has shown/, "the Architect's own learned rules, as in any task");
     assert.match(input.prompt, /Cite the page you read\./);
     // the highlights are kept for the routine's report
@@ -264,5 +307,93 @@ test("agents.checkup: starts the Architect's routine round under the run's headl
     await assert.rejects(noArch.engine.checkup({ runId: "r", runSessionId: "s" }), /The Architect isn't available/);
   } finally {
     await noArch.cleanup();
+  }
+});
+
+const REPEATED = [{ label: "write release notes", last7: 2, last30: 4, agents: ["dev"] }];
+
+test("the fact sheet carries the repeated kinds of work the counter knows, as facts under team.repeatedWork; the check-up's brief shows them", async () => {
+  const f = await fixture({ extra: { handoffClusters: { facts: async () => REPEATED } } });
+  try {
+    await f.engine.init();
+    const sheet = await f.engine.factSheet();
+    assert.deepEqual(sheet.team.repeatedWork, REPEATED);
+    await f.engine.checkup({ runId: "run1", runSessionId: "ses_run" });
+    const prompt = f.w.startJobs[0].prompt;
+    assert.match(prompt, /"repeatedWork": \[/);
+    assert.match(prompt, /"label": "write release notes"/);
+    assert.match(prompt, /repeatedWork lists kinds of work handed to an agent again and again[^\n]*facts[^\n]*not a request/i);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---- no text of any brief reaches the Architect's prompt through the repeated-work fact ----
+
+const TOKEN = ["ghp", "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5"].join("_"); // a fake GitHub token: the shape a secret scanner knows
+const PASSPHRASE = "correct   horse  battery   staple"; // a stored passphrase: repeated spaces, which the scanner can't match once whitespace is collapsed
+
+/** The real counter over in-memory stores; three handoffs of one kind are counted through `noteHandoff`, the way the box does it. */
+async function countedWith(briefs) {
+  let doc = null;
+  const counter = createHandoffClusters({
+    store: { load: async () => (doc ? JSON.parse(JSON.stringify(doc)) : null), save: async (d) => void (doc = JSON.parse(JSON.stringify(d))) },
+    suppressStore: { load: async () => null, save: async () => assert.fail("only read") },
+    generate: async () => "write release notes",
+    now: () => T0,
+    log: { warn: () => {} },
+  });
+  for (const [i, brief] of briefs.entries()) counter.noteHandoff({ jobId: `j${i}`, title: `Notes ${i}`, brief, chat: "ses_chat", agent: "dev" });
+  await counter.idle();
+  return { counter, stored: () => JSON.stringify(doc) };
+}
+
+async function checkupPrompt(counter) {
+  const f = await fixture({ extra: { handoffClusters: counter } });
+  try {
+    await f.engine.init();
+    await f.engine.checkup({ runId: "run1", runSessionId: "ses_run" });
+    return f.w.startJobs[0].prompt;
+  } finally {
+    await f.cleanup();
+  }
+}
+
+test("no brief text reaches the check-up's prompt, not a credential, not a whitespace-padded passphrase, not a plain sentence; the label and the counts do", async () => {
+  const briefs = [
+    `Write the release notes. The key is ${TOKEN}, use it for the upload.`,
+    `Write the release notes. The vault passphrase is ${PASSPHRASE} so keep it quiet.`,
+    "Summarise the merged pull requests for the Halvorsen Freight customers.",
+  ];
+  const { counter, stored } = await countedWith(briefs);
+  assert.deepEqual(Object.keys((await counter.facts())[0]).sort(), ["agents", "label", "last30", "last7"]);
+  const prompt = await checkupPrompt(counter);
+  for (const piece of [TOKEN, TOKEN.slice(0, 16), PASSPHRASE, "correct", "horse", "battery", "staple", "Halvorsen", "vault", "merged pull requests"]) {
+    // a single word is matched as a word: the check-up's own instruction now says "correction" (the summaries' corrections)
+    const found = (text) => (/^\w+$/.test(piece) ? new RegExp(`\\b${piece}\\b`).test(text) : text.includes(piece));
+    assert.ok(!found(prompt), `not in the prompt: ${piece}`);
+    assert.ok(!found(stored()), `not in the store: ${piece}`);
+  }
+  assert.doesNotMatch(prompt, /"briefs"/);
+  assert.match(prompt, /"label": "write release notes"/);
+  assert.match(prompt, /"last30": 3/);
+  assert.match(prompt, /"last7": 3/);
+  assert.match(prompt, /"agents": \[\s*"dev"\s*\]/);
+});
+
+test("the fact sheet without a counter, or with one that can't be read, has no repeated work and everything else still stands", async () => {
+  const none = await fixture();
+  const broken = await fixture({ extra: { handoffClusters: { facts: async () => { throw new Error("the cluster files can't be read"); } } } });
+  try {
+    for (const f of [none, broken]) {
+      await f.engine.init();
+      f.w.jobs = [task({ id: "a", rootJobId: "a" })];
+      const sheet = await f.engine.factSheet();
+      assert.deepEqual(sheet.team.repeatedWork, []);
+      assert.equal(sheet.agents.find((a) => a.slug === "dev").tasks.d30.run, 1);
+    }
+  } finally {
+    await none.cleanup();
+    await broken.cleanup();
   }
 });

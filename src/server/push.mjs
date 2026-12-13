@@ -37,7 +37,7 @@ import { planPageUrl } from "../shared/planMode.mjs";
 import { publicBaseUrl } from "./gatewayRegister.mjs";
 import * as tmux from "./tmux.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
-import { loadJobs } from "./delegate.mjs";
+import { loadJobsShared as loadJobs } from "./delegate.mjs"; // read-only lookups: the shared snapshot
 import { createSeenIdFilter } from "./seenIds.mjs";
 import { isPlanExitQuestion } from "./questionsDecorator.mjs";
 
@@ -201,12 +201,6 @@ export function setDesktopPresence({ idleSeconds, lockedSeconds } = {}, now = Da
 
 export function getDesktopPresence() {
   return _desktop;
-}
-// Minimal read hook for the Adaptive CTO evidence layer (§5.4): the epoch-ms
-// of the last desktop heartbeat (0 before the first beat). Purely additive —
-// the CTO reads this, it never writes the shared store.
-export function getLastDesktopHeartbeat() {
-  return _desktop.lastSeen;
 }
 /** The epoch-ms instant at which this desktop is "away". Two conditions, ONE
  * answer (min): whichever trips first wins, so a machine that locks after 2 min
@@ -407,7 +401,7 @@ export function classifyPushEvent(evt, ctx) {
       // A MessageAbortedError is NOT a failure — it's what the lifecycle
       // adapter emits when V2 reports an interrupted turn
       // (`session.execution.interrupted`): the user's Stop, or an internal
-      // interrupt (seat retry, delegate pause, usage stop, CTO). Neither flavour
+      // interrupt (seat retry, delegate pause, usage stop). Neither flavour
       // should ever notify, and the name is the server's only signal, so the
       // push is dropped for ANY MessageAbortedError. The error name sits at
       // properties.error.name.
@@ -676,7 +670,7 @@ async function dispatchNotification(payload, now = Date.now()) {
  * native app deep-links a tap to that session, so a caller must never pass a
  * synthetic id just to influence the notification-shade tag (BET-1465 review:
  * doing so opened a tap onto a session that doesn't exist). A caller with no
- * real session to attribute the notify to (e.g. a background CTO suggestion)
+ * real session to attribute the notify to (e.g. a background suggestion)
  * should instead pass an explicit `tag` — this OVERRIDES the tag only; the
  * default `notify-${sessionID ?? "global"}` formula below is unchanged for
  * every existing caller that doesn't pass one.
@@ -687,6 +681,8 @@ async function dispatchNotification(payload, now = Date.now()) {
  *
  * @param {{message:string, title?:string, urgent?:boolean, sessionID?:string, tag?:string, routineRunId?:string}} args
  */
+let requestAttachmentReader = null;
+export function setRequestAttachmentReader(reader) { requestAttachmentReader = reader; }
 export async function fireNotify({ message, title, urgent, sessionID, tag, routineRunId } = {}) {
   const sid = typeof sessionID === "string" ? sessionID : null;
   const label = await resolveSessionLabel(sid);
@@ -961,6 +957,9 @@ export async function firePush(evt) {
     if (type === "session.error" && sid) _pending.delete(sid);
 
     if (!payload) return;
+    if (payload.kind === "done" && requestAttachmentReader) {
+      if (await requestAttachmentReader(sid)) return;
+    }
 
     // Suppress an unresolvable notification: no tmux window stamps this
     // sessionID (label is null), so it's a SUBAGENT child session (it inherited

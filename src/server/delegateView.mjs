@@ -35,9 +35,9 @@ export class ReadOnlyJobError extends Error {
 
 const MODELS_TTL_MS = 5 * 60 * 1000;
 
-/** A background job's session is read-only EXCEPT a CTO work worker (correlation.kind "work"). */
+/** A background job's session is read-only. */
 export function isReadOnlyJob(job) {
-  return !!job && job.correlation?.kind !== "work";
+  return !!job;
 }
 
 /** "providerID/modelID" split on the FIRST "/" (model ids contain slashes, provider ids do not). */
@@ -143,9 +143,29 @@ export function createDelegateView({ loadJobs, listProjects, listModels, now = D
     return Array.isArray(r) ? r : [];
   }
 
+  // childSessionID -> its records, built once per record list. The box's list is a shared snapshot that keeps its identity
+  // until the store file changes, so the per-window `delegate:job-for-session` calls stop scanning every record each time.
+  const byChild = new WeakMap(); // record list -> Map<childSessionID, record[]>
+  function recordsByChild(list) {
+    let idx = byChild.get(list);
+    if (!idx) {
+      idx = new Map();
+      for (const j of list) {
+        const id = j?.childSessionID;
+        if (typeof id !== "string" || !id) continue;
+        const group = idx.get(id);
+        if (group) group.push(j);
+        else idx.set(id, [j]);
+      }
+      byChild.set(list, idx);
+    }
+    return idx;
+  }
+
   async function jobFor(sessionId) {
     if (typeof sessionId !== "string" || !sessionId) return null;
-    return newestRecordFor(await readJobs(), sessionId);
+    const group = recordsByChild(await readJobs()).get(sessionId);
+    return group ? newestRecordFor(group, sessionId) : null;
   }
 
   return {

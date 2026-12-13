@@ -10,11 +10,12 @@
 //
 // That is not hypothetical. Three instances shipped to main:
 //   - `adapterForProviderID` (BET-1536 S4) — crashed every boot.
-//   - `loadJobs` in the tool-scan surfaces seam — threw inside a bare catch,
-//     so the CTO health card blamed an "unavailable config surface" and the
-//     tool scan silently never completed.
-//   - `join` in ctoSearchIndex + `WORK_STAGES` in ctoWorkTools — both sitting
-//     in error paths, so they were invisible until the error path was taken.
+//   - `loadJobs` in a background health-scan seam — threw inside a bare catch,
+//     so the health card blamed an "unavailable config surface" and the
+//     scan silently never completed.
+//   - `join` in a search-index module + `WORK_STAGES` in a work-tools module —
+//     both sitting in error paths, so they were invisible until the error path
+//     was taken.
 //
 // The through-line: each one lived on a rarely-exercised branch (a catch, a
 // validation guard, a fallback), which is exactly where tests are thinnest and

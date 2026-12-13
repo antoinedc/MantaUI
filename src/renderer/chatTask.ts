@@ -6,6 +6,7 @@
 
 import type { DelegateJob, OpencodePart } from "../shared/types";
 import { outcomeOfJob } from "../shared/fleetOutcome.mjs";
+import { isEndFactLine } from "../shared/jobEndFacts.mjs";
 import { endedBadge, type BadgeTone } from "./agents/fleetView";
 import { NEEDS_DECISION_LABEL } from "./backgroundRun";
 
@@ -56,7 +57,10 @@ export function taskBranchLine(job: Pick<DelegateJob, "branch"> & { isolation?: 
   return { kind: "branch", text: job.branch };
 }
 
-/** The result text without the header lines the server writes (`[background job …]`, `Project: …`): the card's chip already says it. */
+/**
+ * The result text without the header lines the server writes (`[background job …]`, `Project: …`) and the end facts after them (the agent's
+ * own line, commands still running): the card's chip already says the state, and the card shows neither.
+ */
 export function cleanResultText(text: string | null | undefined): string {
   const raw = typeof text === "string" ? text : "";
   const lines = raw.split("\n");
@@ -64,6 +68,7 @@ export function cleanResultText(text: string | null | undefined): string {
   if (/^\[background job .*\]$/.test(lines[0] ?? "")) i++;
   if (/^Project: /.test(lines[i] ?? "")) i++;
   if (i === 0) return raw;
+  while (isEndFactLine(lines[i])) i++;
   return lines.slice(i).join("\n").replace(/^(?:[ \t]*\n)+/, "");
 }
 
@@ -123,33 +128,4 @@ export function friendlyRefusal(sentence: string, ctx: { project: string }): str
     if (m) return say(m, ctx);
   }
   return /agent_(projects|start_task)/.test(s) ? "The request was refused." : s;
-}
-
-// ---- Clear conversation, refused while tasks started from the conversation run (spec FR-012, design §5) ----
-
-/** The box's refusal sentence, for the dialog that opens already refused (singular and plural). */
-export function clearRefusalSentence(agentName: string, n: number): string {
-  const one = n === 1;
-  return `${agentName} has ${n} task${one ? "" : "s"} running from this conversation; wait for ${one ? "it" : "them"} or stop ${one ? "it" : "them"} first.`;
-}
-
-/** A sentence with a full stop at its end (the box's refusal carries none). */
-export const withStop = (sentence: string): string => (/[.!?]$/.test(sentence.trim()) ? sentence.trim() : `${sentence.trim()}.`);
-
-export type BlockingTask = { key: string; title: string; project: string | null; status: string };
-
-/**
- * The tasks that stop Clear for conversation `sessionId`: its running or paused chat tasks (the job store), then the starts still on
- * their way (an `agent_start_task` call that has not answered yet: "Starting…"). `starting` comes from the transcript's tool parts.
- */
-export function blockingChatTasks(
-  jobs: Record<string, DelegateJob>,
-  sessionId: string,
-  starting: ReadonlyArray<{ key: string; title: string; project: string | null }>,
-): BlockingTask[] {
-  const live = Object.values(jobs ?? {})
-    .filter((j) => isChatTask(j) && j.parentSessionID === sessionId && !j.supersededBy && (j.status === "running" || j.status === "paused"))
-    .sort((a, b) => a.createdAt - b.createdAt)
-    .map((j) => ({ key: j.id, title: j.title?.trim() || j.name, project: j.project?.name ?? null, status: j.status === "paused" ? "Paused by you" : "In progress" }));
-  return [...live, ...starting.map((s) => ({ ...s, status: "Starting…" }))];
 }

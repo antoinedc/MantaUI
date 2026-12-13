@@ -7,14 +7,14 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createResearchLibrary, RESEARCH_GUIDANCE, LIBRARY_MAX_ENTRIES, independentSources, THIN_SOURCE_MIN } from "./researchLibrary.mjs";
+import { createResearchLibrary, loadShippedResearch, RESEARCH_GUIDANCE, LIBRARY_MAX_ENTRIES, independentSources, THIN_SOURCE_MIN } from "./researchLibrary.mjs";
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.parse("2026-11-24T12:00:00Z");
 
 const call = (extra = {}) => ({ sessionID: "ses_a", messageID: "msg_1", callID: "call_1", ...extra });
 
-async function fixture({ caller = { child: "ses_a", project: "proj-1", agent: "seo" }, sources = {} } = {}) {
+async function fixture({ caller = { child: "ses_a", project: "proj-1", agent: "seo" }, sources = {}, seed = [] } = {}) {
   const base = await mkdtemp(join(tmpdir(), "research-lib-test-"));
   const state = { caller, clock: T0, binds: [], sources: { ...sources } };
   const lib = createResearchLibrary({
@@ -26,6 +26,7 @@ async function fixture({ caller = { child: "ses_a", project: "proj-1", agent: "s
     getSource: async (child, id) => state.sources[`${child}:${id}`] ?? null,
     now: () => state.clock,
     log: { warn() {} },
+    seed,
   });
   return {
     lib,
@@ -791,5 +792,23 @@ test("stats: an unreadable library throws (never reads as empty)", async () => {
     await assert.rejects(f.lib.stats("seo"), /library/i);
   } finally {
     await f.cleanup();
+  }
+});
+
+test("shipped entries: a new box finds them; the box's own entry of the same topic and scope wins; the shipped file loads and holds only general entries", async () => {
+  const shipped = { id: "rl_shipped00001", topic: "Pricing page layout", scope: "global", summary: "Shipped summary.", findings: [{ claim: "Show the price early." }], shelfLifeDays: 90, shelfLifeWhy: "x", shelfLifeVerified: true, sourceCount: 3, thin: false, createdAt: T0, checkedAt: T0, checkedBy: "architect" };
+  const f = await fixture({ seed: [shipped] });
+  try {
+    const found = await f.lib.find(call({ query: "pricing page" }));
+    assert.ok(found.entries?.some((e) => e.id === "rl_shipped00001") || JSON.stringify(found).includes("Shipped summary"), "a new box sees the shipped entry");
+    await assert.rejects(readFile(f.file, "utf-8"), "nothing is written by reading");
+  } finally {
+    await f.cleanup();
+  }
+  const real = loadShippedResearch({ warn() {} });
+  assert.ok(real.length >= 20, "the shipped file loads");
+  for (const e of real) {
+    assert.equal(e.scope, "global");
+    assert.doesNotMatch(JSON.stringify(e), /this box|hexproof|cantina|\/home\//i, `${e.topic} is not general`);
   }
 });

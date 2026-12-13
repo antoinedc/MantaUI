@@ -27,7 +27,7 @@ import { startPoller } from "./startPoller.mjs";
 import { createOcClient, statusError, plainError } from "./opencodeClient.mjs";
 import { beginInternalSession } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
-import { assistantCompletion, classifyModelErrorCode } from "./ctoRunOutcome.mjs";
+import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
 import { endpointAttempts, newAttemptId } from "./endpointAttempts.mjs";
@@ -165,7 +165,44 @@ async function ocFetch(url, init) {
   return (ocTransport ?? pooledOcRequest)(url, await withAuth(init));
 }
 
-function pooledOcRequest(url, init) {
+// ---- reused-connection reset retry (GET / HEAD only) ----
+function isReusedSocketReset(err, req, responded, method, signal) {
+  return (
+    req.reusedSocket === true &&
+    !responded &&
+    !signal?.aborted &&
+    (method === "GET" || method === "HEAD") &&
+    (err?.code === "ECONNRESET" || /socket hang up/i.test(String(err?.message ?? "")))
+  );
+}
+
+const reuseResets = { retried: 0, failed: 0 };
+let reuseResetTimer = null;
+
+/** Test-only: the counters behind the `[oc] reused connection reset` line. */
+export function _reuseResetStats() {
+  return { ...reuseResets };
+}
+
+// Counts are kept in memory and reported as ONE line a minute while there is something to report (no per-request log). The timer
+// is unref'd and stops itself after a quiet minute.
+function noteReuseReset(kind) {
+  reuseResets[kind] += 1;
+  if (reuseResetTimer) return;
+  reuseResetTimer = setInterval(() => {
+    if (reuseResets.retried === 0 && reuseResets.failed === 0) {
+      clearInterval(reuseResetTimer);
+      reuseResetTimer = null;
+      return;
+    }
+    console.log(`[oc] reused connection reset: retried ${reuseResets.retried}, failed ${reuseResets.failed} (last minute)`);
+    reuseResets.retried = 0;
+    reuseResets.failed = 0;
+  }, 60_000);
+  reuseResetTimer.unref?.();
+}
+
+function pooledOcRequest(url, init, retried = false) {
   return new Promise((resolve, reject) => {
     const method = (init?.method ?? "GET").toString();
     /** @type {Record<string, string>} */
@@ -173,7 +210,9 @@ function pooledOcRequest(url, init) {
     if (init?.headers) {
       for (const [k, v] of Object.entries(init.headers)) headers[k] = String(v);
     }
+    let responded = false;
     const req = http.request(url, { method, headers, agent: ocAgent, signal: init?.signal }, (msg) => {
+      responded = true;
       const body = new ReadableStream({
         start(controller) {
           msg.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk)));
@@ -207,7 +246,21 @@ function pooledOcRequest(url, init) {
         }),
       );
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      // opencode closes an idle keep-alive connection ~5 s after its last response; when this process's event loop lags, a
+      // pooled socket whose close has not been processed yet is handed out and the request is reset (the race Node documents
+      // for `request.reusedSocket`). Nothing reached opencode's handler, so an idempotent request is safe to send once more —
+      // on a different socket. A reset on a FRESH connection means opencode is down or dropping work: that still fails.
+      if (!retried && isReusedSocketReset(err, req, responded, method, init?.signal)) {
+        noteReuseReset("retried");
+        pooledOcRequest(url, init, true).then(resolve, (second) => {
+          noteReuseReset("failed");
+          reject(second);
+        });
+        return;
+      }
+      reject(err);
+    });
     const bodyInit = init?.body;
     if (bodyInit != null && method !== "GET" && method !== "HEAD") {
       req.write(bodyInit);
@@ -287,7 +340,7 @@ const { call: ocCall } = createOcClient({ send: (url, init) => ocFetch(url, init
  */
 // opencode requires an ABSOLUTE directory: given `~/projects/x` it resolves
 // the tilde against its own server cwd ($HOME), persisting the corrupt
-// `/home/dev/~/projects/x`. resolveProjectCwd-fed callers (/clear) pass tilde
+// `/home/<user>/~/projects/x`. resolveProjectCwd-fed callers (/clear) pass tilde
 // paths. The server runs ON the opencode host, so `expandTilde` from
 // src/shared/paths.mjs expands against this process's own $HOME before
 // opencode sees the path.
@@ -322,8 +375,8 @@ export async function createSession({ directory, title = "", permission, metadat
   // An already-V2 ruleset (a session's own `permissions`, copied verbatim to a
   // child) wins over the Manta-spelled one.
   if (Array.isArray(permissions) && permissions.length > 0) body.permissions = permissions;
-  // P3a1 (unified-cto-spec §3.1): a free-form `metadata` object stamped at
-  // create — the role-session identity marker; it round-trips verbatim through
+  // A free-form `metadata` object stamped at
+  // create — a session identity marker; it round-trips verbatim through
   // GET /api/session/{id}. Only plain objects are forwarded.
   if (metadata !== undefined) {
     if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata)) {
@@ -568,11 +621,11 @@ const isMessageRecord = (m) => isConversation(m) || (m?.type === "synthetic" && 
  * unread for a later call, which starts from a later bookmark. Never reads past the 10,000-record ceiling.
  *
  * @param {string} sessionId
- * @param {{ after?: {at:number, id:string}|null, max?: number }} [opts]  `after` = the bookmark (a message's `time.created` and id)
+ * @param {{ after?: {at:number, id:string}|null, max?: number, includeRecords?: boolean }} [opts]  `after` = the bookmark (a message's `time.created` and id)
  * @returns {Promise<{ messages: any[], hasMore: boolean, olderNotRead: boolean }>} `hasMore`: newer messages than the returned
  *   ones exist; `olderNotRead`: the record ceiling was hit before the bookmark was reached (the span's start is unknown)
  */
-export async function listMessagesSince(sessionId, { after = null, max = 2000 } = {}) {
+export async function listMessagesSince(sessionId, { after = null, max = 2000, includeRecords = false } = {}) {
   const cap = Number.isFinite(max) && max > 0 ? Math.floor(max) : 2000;
   const isAfter = (r) => {
     if (!after) return true;
@@ -617,8 +670,9 @@ export async function listMessagesSince(sessionId, { after = null, max = 2000 } 
       break;
     }
   }
-  const messages = mapTimeline(buf.reverse(), { sessionID: sessionId, directory: await directoryForTitles(sessionId) });
-  return { messages, hasMore, olderNotRead: !reached };
+  const chronological = buf.reverse();
+  const messages = mapTimeline(chronological, { sessionID: sessionId, directory: await directoryForTitles(sessionId) });
+  return { messages, hasMore, olderNotRead: !reached, ...(includeRecords ? { records: chronological.map((r) => ({ id: r.id, type: r.type, createdAt: r.time?.created, toolCallIds: r.type === "assistant" ? (r.content ?? []).filter((c) => c.type === "tool").map((c) => c.id) : [] })) } : {}) };
 }
 
 /** Fetch a single message by id (GET /api/session/{id}/message/{messageID}).
@@ -710,6 +764,22 @@ export function getCommandCorrelator() {
 // index.mjs installs the durable store, so a bare import never touches state;
 // with no store nothing is recorded, which reads as "not user-authored".
 let promptOrigins = null;
+let requestObserver = null;
+/** Bookkeeping only: never changes delivery/model/permissions or owns a send. */
+export function setRequestObserver(observer) { requestObserver = observer; }
+// Topics (consolidated work, phase 3a): the one hook that records which topic a person's message belongs to, called at the chokepoint BEFORE the
+// message is posted. With a `topicId` its failure is the send's failure (nothing is posted); without one it is bookkeeping and only logged.
+let topicSendHook = null;
+export function setTopicSendHook(hook) { topicSendHook = hook ?? null; }
+async function observeRequest(method, fact) {
+  try { await requestObserver?.[method]?.(fact); }
+  catch (e) {
+    console.warn("[opencode] request bookkeeping failed:", e?.code ?? "unavailable");
+    // The send remains independent, but a failed metadata write must also
+    // invalidate the tracking read, including when SQLite cannot write an error.
+    requestObserver?.onError?.(fact, e);
+  }
+}
 
 /**
  * Install the durable prompt-origin store (or null). index.mjs, at boot. Besides `record`, a store may carry `isBusy(sessionId) → boolean|null`:
@@ -735,10 +805,11 @@ export function setPromptOrigins(store) {
  * either). It is a server-set input: only callers inside manta-server pass it.
  * @param {string} sessionId
  * @param {{ text: string, id?: string, files?: any[], agents?: any[], skills?: any[], delivery?: "steer"|"queue" }} body
- * @param {{ signal?: AbortSignal, origin?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
+ * `sourceRef` is the id of the sender of a background prompt (a schedule job, hook, cap job, session, routine, tracker item), recorded beside the origin.
+ * @param {{ signal?: AbortSignal, origin?: string, sourceRef?: string, topicId?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
  * @returns {Promise<import("./opencodeClient.mjs").HttpFailure|null>} null once accepted; the refusal (a non-2xx) otherwise
  */
-async function postPrompt(sessionId, body, { signal, origin = "unknown", idCheck } = {}) {
+async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceRef, idCheck, topicId } = {}) {
   // Was the session running when the user sent this? Read before the request: a steer / queue delivery only exists while it runs; an
   // idle send takes the store's own view (null = not known, nothing is claimed). Only a user prompt carries it.
   let busy;
@@ -751,32 +822,46 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", idCheck
   }
   const callerChoseId = typeof body.id === "string" && body.id !== "";
   const id = callerChoseId ? body.id : mintPromptId();
+  if (topicSendHook && origin === "user") {
+    try {
+      await topicSendHook({ sessionId, messageId: id, topicId: topicId ?? null, origin });
+    } catch (e) {
+      if (topicId) throw e;
+      console.warn("[opencode] topic bookkeeping failed:", e?.message ?? e);
+    }
+  }
   // Only a `user` origin is evidence, so only it needs the check: can that id already exist? A minted id cannot; a
   // caller's might. Checked BEFORE the send (afterwards it always exists) — `idCheck` lets the caller start it
   // alongside other work (see sendPrompt); otherwise it runs here.
   let mayRecord = true;
   if (promptOrigins && callerChoseId && origin === "user") mayRecord = ((await (idCheck ?? readMessageStrict(sessionId, id, { signal }))).state === "missing");
+  const requestFact = { sessionId, messageId: id, text: body.text, origin, mayRecord };
+  await observeRequest("beforePrompt", requestFact);
   commandCorrelator.registerPromptId(sessionId, id);
   // (A transport failure / abort throws past here with the id still registered:
   // the server may have accepted it after all.)
   /** @type {import("./opencodeClient.mjs").HttpFailure|null} */
   let refused = null;
-  await ocCall("postPrompt", (c, o) => c.session.prompt({ ...body, sessionID: sessionId, id }, o), {
+  try { await ocCall("postPrompt", (c, o) => c.session.prompt({ ...body, sessionID: sessionId, id }, o), {
     signal,
     ignoreBody: true,
     onHttpError: (f) => {
       refused = f;
     },
-  });
+  }); } catch (e) {
+    await observeRequest("afterPrompt", { ...requestFact, outcome: "unknown" });
+    throw e;
+  }
   if (refused && refused.status >= 400 && refused.status < 500) commandCorrelator.unregisterPromptId(sessionId, id);
   if (!refused && mayRecord) {
     try {
-      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin, ...(busy !== undefined ? { busy } : {}) });
+      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin, ...(sourceRef ? { sourceRef } : {}), ...(busy !== undefined ? { busy } : {}) });
     } catch (e) {
       // Recording is evidence bookkeeping: a failure must never fail the user's (already accepted) message.
       console.warn("[opencode] could not record the prompt origin:", e?.message ?? e);
     }
   }
+  await observeRequest("afterPrompt", { ...requestFact, outcome: !refused ? "accepted" : refused.status >= 400 && refused.status < 500 ? "refused" : "unknown" });
   return refused;
 }
 
@@ -829,12 +914,12 @@ function fileInputs(attachments) {
  * session inbox and returns immediately; the response streams via the event
  * stream). The model/agent are session state in V2 (see syncSessionControls).
  *
- * `messageID` (P3a2, unified-cto-spec §8.3) is the caller-supplied identity:
+ * `messageID` is the caller-supplied identity:
  * opencode persists it verbatim as the user message id (V2 also treats it as an
  * idempotency key — re-posting the same id never enqueues twice), readable back
  * via getMessage/listMessages — the delivery receipt.
  *
- * `signal` (P3a2) bounds the call through the ACTUAL transport. Aborting the
+ * `signal` bounds the call through the ACTUAL transport. Aborting the
  * client request does NOT prove the server didn't accept; the admission layer
  * classifies an abort as uncertainty (unknown), never a refusal.
  *
@@ -846,9 +931,11 @@ function fileInputs(attachments) {
  * `origin` (default "unknown", see promptOrigins.mjs) is who authored the
  * message; only the `opencode:prompt` RPC handler passes "user".
  *
- * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, signal?: AbortSignal }} opts
+ * `topicId` (a person's send into one of a project chat's topics) is recorded by the topic hook BEFORE the post (setTopicSendHook).
+ *
+ * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, signal?: AbortSignal }} opts
  */
-export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, signal }) {
+export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, signal }) {
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
   const idCheck = promptOrigins && messageID && origin === "user" ? readMessageStrict(sessionId, messageID, { signal }) : undefined;
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
@@ -867,7 +954,7 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   if (messageID) body.id = messageID;
   if (delivery) body.delivery = delivery;
 
-  const refused = await postPrompt(sessionId, body, { signal, origin, idCheck });
+  const refused = await postPrompt(sessionId, body, { signal, origin, sourceRef, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
   if (refused) {
     const err = /** @type {Error & { status?: number, retryAfterMs?: number }} */ (new Error(`opencode sendPrompt ${refused.status}: ${refused.text}`));
     // Mirror the usage-meter HTTP error shape (usageAdapters/httpError.mjs):
@@ -905,8 +992,8 @@ export async function abortSession(sessionId, { signal } = {}) {
 /**
  * Interrupt with an explicit resume policy. `resume:true` is the USER's Stop:
  * V2 ends the turn, then runs pending STEERING input while queued prompts stay
- * parked. Every internal caller (seat retry, delegate pause, admission, usage
- * stop, CTO) keeps `abortSession` (resume=false).
+ * parked. Every internal caller (seat retry, delegate pause, usage
+ * stop) keeps `abortSession` (resume=false).
  * @param {string} sessionId
  * @param {{ resume?: boolean, signal?: AbortSignal }} [opts]
  */
@@ -982,6 +1069,32 @@ export async function readShellOutput({ shellID, cursor = 0, directory }) {
     : null;
 }
 
+/**
+ * The commands OpenCode lists as running for a folder: `GET /api/shell?location[directory]=<dir>` ("Exited commands are not included").
+ * The list is per FOLDER, not per session; each entry carries `metadata.sessionID` of the session whose `shell` tool started it (the pinned
+ * 2.0.30 binary was probed: docs/superpowers/specs/2026-12-05-honest-trials-job-ends-guidance.opencode-check.md).
+ * Throws on a failed request or an answer that is not a list, so a caller never reads "nothing running" from a failure.
+ * @param {{ directory: string, timeoutMs?: number }} a
+ * @returns {Promise<{ id: string|null, status: string|null, command: string, sessionID: string|null, startedAt: number|null }[]>}
+ */
+export async function listRunningShells({ directory, timeoutMs = 4000 }) {
+  if (typeof directory !== "string" || directory === "") throw new Error("listRunningShells: directory required");
+  const body = await ocCall("listRunningShells", (c, o) => c.shell.list({ location: { directory } }, o), {
+    signal: AbortSignal.timeout(timeoutMs),
+    onHttpError: (f) => {
+      throw plainError("listRunningShells", f);
+    },
+  });
+  if (!Array.isArray(body?.data)) throw new Error("opencode listRunningShells: unexpected answer");
+  return body.data.map((s) => ({
+    id: typeof s?.id === "string" ? s.id : null,
+    status: typeof s?.status === "string" ? s.status : null,
+    command: typeof s?.command === "string" ? s.command : "",
+    sessionID: typeof s?.metadata?.sessionID === "string" ? s.metadata.sessionID : null,
+    startedAt: Number.isFinite(s?.time?.started) ? s.time.started : null,
+  }));
+}
+
 /** Ask opencode for a session's real status. Throws on non-2xx / network error
  *  so callers can leave their state untouched.
  *  @param {string} sessionId
@@ -1048,6 +1161,66 @@ export async function listSessions(directory, { signal } = {}) {
     if (!cursor || !Array.isArray(body?.data) || body.data.length < 100) break;
   }
   return out;
+}
+
+/** Pages `listSessionsSince` will follow before it gives up: 2000 × 100 = 200 000 sessions, far beyond any 35-day window. */
+export const SESSIONS_SINCE_MAX_PAGES = 2000;
+
+/** Times one page of `listSessionsSince` is retried after a transient failure (so 4 attempts), with the delay doubling from `retryDelayMs`: 250, 500, 1000 ms. */
+const SESSIONS_SINCE_PAGE_RETRIES = 3;
+const TRANSIENT_NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT"]);
+
+/** A dropped connection or an opencode that answered 502/503 for a moment: worth asking the same page again. */
+function isTransientPageError(e) {
+  for (let err = e, depth = 0; err && depth < 4; err = err.cause, depth++) {
+    if (TRANSIENT_NETWORK_CODES.has(err.code) || /socket hang up/i.test(String(err.message))) return true;
+    if (err.httpStatus === 502 || err.httpStatus === 503) return true;
+  }
+  return false;
+}
+
+/**
+ * Every session updated at or after `sinceMs`, newest update first, children and helper sessions included (the caller filters).
+ * opencode's session list is ordered by `time.updated` (its page cursor is anchored on the last session's id and update time), so the walk
+ * follows the cursor until the first session older than `sinceMs` and stops there: nothing further down can be newer. Unlike `listSessions`
+ * (the 500 newest, which on a busy box is a couple of days) it covers the whole window; it THROWS when the window is not reached within
+ * `SESSIONS_SINCE_MAX_PAGES` pages, never returning a silently short list. A session with no update time can't be placed and is kept.
+ * A 35-day walk is ~130 requests, so one page that hits a dropped connection (ECONNRESET, socket hang up, ETIMEDOUT) or a 502/503 is asked
+ * again from the same cursor up to `SESSIONS_SINCE_PAGE_RETRIES` times; once those are used up the error is thrown as it came.
+ * @param {number} sinceMs  epoch milliseconds
+ * @param {{ signal?: AbortSignal, retryDelayMs?: number }} [opts]  `retryDelayMs`: the first retry's delay (doubles each time; default 250)
+ */
+export async function listSessionsSince(sinceMs, { signal, retryDelayMs = 250 } = {}) {
+  if (!Number.isFinite(sinceMs)) throw new Error("listSessionsSince: a start time is required");
+  const out = [];
+  let cursor = null;
+  for (let page = 0; page < SESSIONS_SINCE_MAX_PAGES; page++) {
+    let body;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        body = await ocCall(
+          "listSessionsSince",
+          (c, o) => c.session.list({ limit: 100, ...(cursor ? { cursor } : { order: "desc" }) }, o),
+          { signal, onHttpError: (f) => { throw Object.assign(plainError("listSessionsSince", f), { httpStatus: f.status }); } },
+        );
+        break;
+      } catch (e) {
+        if (attempt >= SESSIONS_SINCE_PAGE_RETRIES || signal?.aborted || !isTransientPageError(e)) throw e;
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs * 2 ** attempt));
+      }
+    }
+    const data = Array.isArray(body?.data) ? body.data : [];
+    for (const s of data) {
+      const updated = s?.time?.updated;
+      if (typeof updated === "number" && updated < sinceMs) return out;
+      const mapped = sessionFromV2(s);
+      rememberSessionDirectory(mapped.id, mapped.directory);
+      out.push(mapped);
+    }
+    cursor = body?.cursor?.next ?? null;
+    if (!cursor || data.length < 100) return out; // a short page is the last one
+  }
+  throw new Error(`listSessionsSince: the sessions since ${new Date(sinceMs).toISOString()} didn't end within ${SESSIONS_SINCE_MAX_PAGES} pages`);
 }
 
 /** One session record, mapped; null on miss/error. */
@@ -1140,8 +1313,8 @@ export async function sessionExists(sessionId) {
 }
 
 /**
- * Read one session record with an EXPLICIT three-state outcome. The durable
- * CTO binding (ctoBinding.mjs) needs the distinction sessionExists collapses:
+ * Read one session record with an EXPLICIT three-state outcome. Callers that
+ * need the distinction sessionExists collapses read it here:
  * only a definitive 404 proves absence; anything else is "unknown" and must
  * never be read as "gone". Returns the FULL record (including `metadata`) so
  * callers can verify an identity marker stamped at create.
@@ -1503,13 +1676,13 @@ const DENY_ALL_TOOLS = Object.freeze([Object.freeze({ action: "*", resource: "*"
  * rather than error.
  *
  * Unlike generateText this runs a REAL session (an agent, tools, a pinned
- * model), which the Adaptive CTO's ephemeral sessions (BET-1378) and the W8
+ * model), which the background model runner's sessions (BET-1378) and the W8
  * health probes need — so it stays. It is the ONE create→prompt→poll→read→
  * delete primitive; a second copy must not be built.
  *
  * `onCreated(sid)` (optional) is awaited right AFTER create and BEFORE the
  * prompt is sent, so a caller that must track the session while it runs (the
- * CTO's `activeEphemeral` set, BET-1378) can record it before the model
+ * runner's `activeEphemeral` set, BET-1378) can record it before the model
  * starts, and clean it up in its own finally around this call.
  *
  * Parameters (one options object):
@@ -3397,10 +3570,8 @@ export async function listReferences() {
  * Invoke a slash command inside a session (POST /api/session/{id}/command
  * {name, text}); the expanded template arrives as the next user message.
  *
- * P3a3 (spec §8.3): the CTO admission queue admits slash commands too. V2's
- * command route takes no message id, so — unlike a prompt — a command carries
- * no delivery receipt; the admission engine's reconciliation treats it as
- * unknown (never resent), the safe direction.
+ * V2's command route takes no message id, so — unlike a prompt — a command
+ * carries no delivery receipt.
  *
  * `noSync` skips the model/agent sync (N2): a command whose definition always
  * runs in the background makes its own child session, and the parent's
@@ -3825,4 +3996,3 @@ export async function pollClaudeLogin({
     restore,
   };
 }
-

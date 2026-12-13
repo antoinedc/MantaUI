@@ -35,7 +35,7 @@ function doneAfter(ms: number | null): string | null {
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
 }
 
-/** "Working · 1 question" / "Done · 6 min" / "Failed" — the state of the shown round, plus the task's open questions. */
+/** "Working · 1 question" / "Ended · 6 min" / "Failed" — the state of the shown round, plus the task's open questions. */
 export function taskStateText(job: Pick<DelegateJob, "status" | "view">, box: number, openQuestions: number): string {
   let text: string;
   switch (job.status) {
@@ -47,7 +47,7 @@ export function taskStateText(job: Pick<DelegateJob, "status" | "view">, box: nu
       break;
     case "done": {
       const took = doneAfter(job.view ? elapsedMs(job.view, box) : null);
-      text = took ? `Done · ${took}` : "Done";
+      text = took ? `Ended · ${took}` : "Ended";
       break;
     }
     case "failed":

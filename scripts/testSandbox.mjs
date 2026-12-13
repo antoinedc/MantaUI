@@ -30,7 +30,7 @@
 // the coordinator ran this preload first — the node 20 behavior, which is what
 // CI pins via setup-node — every child therefore saw the ALREADY-SET
 // MANTA_STATE_HOME and reused it, so all concurrent test-file processes shared
-// ONE sandbox and raced on the same stores (e.g. the cto ledger): a test
+// ONE sandbox and raced on the same stores (e.g. a shared ledger file): a test
 // asserting exact ledger contents intermittently observed rows appended by a
 // different file's process. Newer runners (node ≥ 22) spawn children before
 // their own `--import` preload evaluates, so each child created a fresh root —
@@ -109,3 +109,7 @@ export function sandboxStateHome() {
 // it before the first test file is evaluated (module-level `statePath(...)`
 // constants are therefore computed against the sandbox, not against $HOME).
 sandboxStateHome();
+
+// Shared store snapshots (src/server/fileSnapshot.mjs) are frozen all the way down under the test runners, so a read-only
+// caller that mutates one fails a test instead of corrupting every other reader; production freezes the list + records only.
+process.env.MANTA_FREEZE_SNAPSHOTS = "1";

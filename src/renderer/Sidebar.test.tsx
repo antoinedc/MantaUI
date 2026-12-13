@@ -28,8 +28,6 @@ const BASE_PROPS = {
   onNewProject: () => {},
   onNewSessionInProject: () => {},
   onOpenResumeModal: () => {},
-  onOpenCto: () => {},
-  ctoState: null,
   onOpenRoutines: () => {},
   routinesBadge: { needsYou: 0, unread: 0 },
   agentsView: null,

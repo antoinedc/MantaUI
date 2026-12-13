@@ -14,10 +14,12 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Ban, Check, MessageSquare } from "lucide-react";
-import type { AgentChange, AgentProfile as Profile } from "../../shared/types";
+import type { AgentChange, AgentProfile as Profile, AgentTrackerLine } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
 import { PageColumn } from "../RoutinesParts";
+import { conversationsOf } from "../agentConversations";
+import { AgentConversationsTab } from "./AgentConversationsTab";
 import { AgentHistory } from "./AgentHistory";
 import { AgentLearned } from "./AgentLearned";
 import { AgentOverview } from "./AgentOverview";
@@ -27,8 +29,11 @@ import { AgentSettings } from "./AgentSettings";
 import { AgentSkills } from "./AgentSkills";
 import { AgentsHeader, Crumbs } from "./AgentsParts";
 import { appliedHistory, errText, factsLine, nextTab, profileTabs, type ProfileTab } from "./agentsView";
+import { useAgentConversations } from "./useAgentConversations";
 import { useAgentsRead, type AgentsRead } from "./useAgentsRead";
+import { newConversation } from "./conversationActions";
 import { openChatWindow } from "./useOpenTask";
+import { trackerLineText } from "./trackerView";
 
 const TAB_CLASS =
   "relative flex-none whitespace-nowrap py-2 text-text-faint hover:text-text aria-selected:text-text aria-selected:font-medium " +
@@ -66,6 +71,17 @@ function UseLine({ label, icon, text, empty }: { label: string; icon: ReactNode;
   );
 }
 
+/** "In the tracker: sorts new items and chases stuck ones in Ronda." under the description (docs/screens/tracker/design.md §4); nothing when the agent does nothing there. */
+function TrackerLine({ line }: { line: AgentTrackerLine | undefined }) {
+  const said = trackerLineText(line);
+  if (!said) return null;
+  return (
+    <p data-testid="profile-tracker" title={said.full ?? undefined} className="m-0 mt-2 max-w-[68ch] text-label leading-[1.45] text-text-muted">
+      {said.text}
+    </p>
+  );
+}
+
 export function AgentProfile({
   slug,
   onBack,
@@ -81,7 +97,10 @@ export function AgentProfile({
   const history = useAgentsRead<AgentChange[]>(() => window.api.agentsHistory({ slug }), slug);
   const fleet = useAgentsRead(() => window.api.agentsFleet(), 0);
   const projects = useAgentsRead(() => window.api.agentsProjects(), 0);
+  // the tab's count only (no last lines: the tab reads those itself when it is shown)
+  const conversations = useAgentConversations();
   const [tab, setTab] = useState<ProfileTab>("overview");
+  const [startingNew, setStartingNew] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [openingChat, setOpeningChat] = useState(false);
   const base = useId();
@@ -156,6 +175,24 @@ export function AgentProfile({
     }
   };
 
+  // Only Manta (the lead) can start a conversation here. A specialist's Chat opens the latest one it already has, so it shows only when it
+  // has one (the box refuses to make a first one, and its existing conversations stay readable on the Conversations tab).
+  const isLead = info.role === "lead";
+  const hasConversation = conversationsOf(conversations.data, slug).length > 0;
+
+  const startNew = async () => {
+    if (startingNew) return;
+    setStartingNew(true);
+    setActionError(null);
+    try {
+      await newConversation(slug);
+    } catch (e) {
+      setActionError(`Couldn't start a new conversation with ${info.name || slug}: ${errText(e)}`);
+    } finally {
+      setStartingNew(false);
+    }
+  };
+
   const header = (
     <div className="flex flex-col gap-6">
       <div className="flex items-start gap-4" data-testid="profile-header">
@@ -170,16 +207,26 @@ export function AgentProfile({
             </div>
           )}
           <p className="m-0 mt-3 max-w-[68ch] text-prose text-text">{info.description}</p>
+          {!info.error && <TrackerLine line={p.tracker} />}
         </div>
         {!info.error && (
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
             {isArchitect ? (
               <span className="max-w-[12.5rem] pt-1 text-right text-meta leading-snug text-text-faint">Works through Manta: ask in any chat.</span>
             ) : (
-              <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={`Opens your conversation with ${info.name || slug}`}>
-                <MessageSquare size={14} aria-hidden="true" />
-                Chat
-              </Button>
+              <>
+                {isLead && (
+                  <Button tone="default" loading={startingNew} onClick={() => void startNew()} title={`Starts a fresh conversation with ${info.name || slug}; the others stay listed`}>
+                    New conversation
+                  </Button>
+                )}
+                {(isLead || hasConversation) && (
+                  <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={isLead ? `Opens your conversation with ${info.name || slug}` : `Opens your latest conversation with ${info.name || slug}`}>
+                    <MessageSquare size={14} aria-hidden="true" />
+                    Chat
+                  </Button>
+                )}
+              </>
             )}
           </div>
         )}
@@ -213,6 +260,7 @@ export function AgentProfile({
   const shownTabs = profileTabs(p);
   const live = history.data ? appliedHistory(history.data).length : null;
   const count: Partial<Record<ProfileTab, number | null>> = {
+    conversations: conversationsOf(conversations.data, slug).length || null,
     skills: (p.skills ?? []).length || null,
     seats: p.seats.length,
     learned: (p.learned ?? []).filter((r) => !r.archived).length || null,
@@ -269,6 +317,8 @@ export function AgentProfile({
           ))}
         </div>
         {panel("overview", <AgentOverview name={info.name || slug} instructions={p.instructions ?? ""} />)}
+        {/* read only while this tab is showing: the list asks the box for each conversation's last line */}
+        {panel("conversations", tab === "conversations" ? <AgentConversationsTab agent={{ slug, name: info.name || slug, color: info.color }} /> : null)}
         {panel("skills", <AgentSkills name={info.name || slug} skills={p.skills ?? []} />)}
         {panel("seats", <AgentSeats profile={p} projects={projects.data ?? null} fleet={fleet.data ?? null} onChanged={reloadAll} />)}
         {panel(

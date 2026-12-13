@@ -54,7 +54,7 @@ describe("webGuard: what is asked", () => {
     assert.deepEqual(calls[0].body, { sessionID: "ses_1", tool: "websearch", input: { query: "postgres queue library" } });
     assert.deepEqual(calls[1].body, { sessionID: "ses_1", tool: "webfetch", input: { url: "https://example.com/docs" } });
     assert.ok(calls[0].init.signal instanceof AbortSignal, "a timeout is armed");
-    assert.equal(WEB_GUARD_TIMEOUT_MS, 5000);
+    assert.ok(WEB_GUARD_TIMEOUT_MS >= 15_000, "the budget is not the 5 s that real answers overran");
   });
 
   test("any other tool is not the guard's business: nothing is asked", async () => {
@@ -100,6 +100,40 @@ describe("webGuard: the verdict (AC-2.8) and failing closed (AC-2.9b)", () => {
 
   test("a refusal without a sentence still refuses, with the 'couldn't check' one", async () => {
     await assert.rejects(guardWith(json({ ok: false })).guard.beforeExecute({ tool: "websearch", sessionID: "s", input: { query: "x" } }), { message: CHECK_UNAVAILABLE });
+  });
+});
+
+describe("webGuard: the time budget (the 'Couldn't check this query' failures of a loaded box)", () => {
+  // Evidence (opencode's own message store, 2026-11-28 and -30): 23 of 78 websearch calls failed with the "couldn't check" sentence, every
+  // one after 5.0–6.0 s — the old budget — while manta-server answered its own probes in 0.5–4.8 s and successful calls took up to 7.6 s.
+  // The check itself is mechanical and answers in milliseconds when the server is idle: the budget, not the check, was the failure.
+  const jsonOk = () => ({ ok: true, status: 200, json: async () => ({ ok: true }) });
+
+  test("a public query whose check is answered after 6 s (a busy manta-server) is allowed; one that is never answered is still refused when the budget ends", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const asked = [];
+    const guard = createWebGuard({
+      fetch: (url, init) =>
+        new Promise((resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+          asked.push(() => resolve(jsonOk()));
+        }),
+      base: () => "http://manta.test",
+      headers: () => ({}),
+    });
+    const slow = guard.beforeExecute({ tool: "websearch", sessionID: "s", input: { query: "in-app survey response rate benchmark" } });
+    t.mock.timers.tick(6_000);
+    asked[0]();
+    await slow; // allowed: 6 s is inside the budget
+    const never = guard.beforeExecute({ tool: "websearch", sessionID: "s", input: { query: "anything" } });
+    const refused = assert.rejects(never, { message: CHECK_UNAVAILABLE });
+    t.mock.timers.tick(WEB_GUARD_TIMEOUT_MS);
+    await refused; // fail closed once the budget is spent
+  });
+
+  test("the budget can be set; a fast answer clears its timer", async () => {
+    const guard = createWebGuard({ fetch: async () => jsonOk(), base: () => "http://manta.test", headers: () => ({}), timeoutMs: 50 });
+    await guard.beforeExecute({ tool: "websearch", sessionID: "s", input: { query: "x" } });
   });
 });
 

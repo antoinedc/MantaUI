@@ -6,13 +6,16 @@
 //                  host is normalised the same way (scheme, credentials and
 //                  `.git` stripped, host lowercased) into `host/path`; no
 //                  remote → `path:<realpath of the main worktree>`; a directory
-//                  outside any repo → the pseudo-project `box`.
+//                  outside any repo → its own project `path:<realpath>` (a
+//                  handbook folder), except the box user's home, the filesystem
+//                  root and Manta's own folders → the pseudo-project `box`.
 //   slug           `<name>-<h>` — pinned in `slugFor`.
 //
 // Pure functions + a resolver/registry over an injected git runner and fs.
 
 import { createHash } from "node:crypto";
 import { realpath as fsRealpath, stat as fsStat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename } from "node:path";
 import { detectForge, repoKey } from "../../shared/forge.mjs";
 
@@ -94,11 +97,14 @@ const BOX_PROJECT = Object.freeze({ canonicalId: BOX_ID, name: "Box", repoRoot: 
 
 /**
  * Resolve a directory to its project identity.
- * deps: git (a gitRunner), realpath, isDirectory, now, cacheMs.
+ * deps: git (a gitRunner), realpath, isDirectory, now, cacheMs, staleMs (0: off), home, isBoxFolder.
+ * `isBoxFolder(realDir)`: folders that belong to no project besides the home folder and the filesystem root (Manta's own folders).
+ * `staleMs`: for that long AFTER an answer expired it is still returned at once while one lookup in the background renews it — a
+ * folder's project almost never changes, and the Fleet page must not wait for git on every cache expiry.
  * `resolve(dir)` → `{ canonicalId, name, repoRoot, kind: "remote"|"path"|"box" }`
  * or null when the directory no longer exists / cannot be read.
  */
-export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory, now = Date.now, cacheMs = 5 * 60_000 } = {}) {
+export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory, now = Date.now, cacheMs = 5 * 60_000, staleMs = 0, home = homedir(), isBoxFolder = () => false } = {}) {
   const isDir =
     isDirectory ??
     (async (p) => {
@@ -109,6 +115,7 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
       }
     });
   const cache = new Map(); // dir → { at, value }
+  const inFlight = new Map(); // dir → the lookup under way: concurrent askers about one folder share it
 
   // A git failure is NEVER read as "not a repository" unless git says so: a timeout, a dubious-ownership refusal or a
   // locked repo says nothing about what the directory is, and a wrong `box`/`path:` identity would be permanent.
@@ -125,6 +132,24 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
   }
   const NOT_A_REPO = Symbol("not-a-repo");
 
+  /** The folders that are no project of their own: the filesystem root, the box user's home (as written and as it really is), Manta's own folders. */
+  async function isBox(dir) {
+    const homes = [home];
+    try {
+      homes.push(await realpath(home));
+    } catch {
+      /* the plain path stands */
+    }
+    return dir === "/" || homes.includes(dir) || isBoxFolder(dir);
+  }
+
+  /** A folder outside any repository is a project of its own, keyed by its real path: `git init` there later keeps the same id (the remote-less path id). */
+  function plainFolderProject(dir) {
+    const id = `path:${dir}`;
+    // no repository means no root commit to look up (a later `git init` resolves through the repository branch above)
+    return { canonicalId: id, name: basename(dir), repoRoot: dir, kind: "path", pathId: id, rootCommit: null };
+  }
+
   /** The identity, or TRANSIENT when git could not answer (never cached, retried by the next caller). */
   async function resolveUncached(directory) {
     if (!(await isDir(directory))) return null;
@@ -134,10 +159,17 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
     } catch {
       return null;
     }
-    const top = await gitOut(dir, ["rev-parse", "--show-toplevel"]);
-    if (top === NOT_A_REPO) return { ...BOX_PROJECT };
+    // these folders are no project whatever git says about them (a home folder under version control is a dotfiles setup, not a project)
+    if (await isBox(dir)) return { ...BOX_PROJECT };
+    // the three questions are independent: asked together (a cold lookup used to wait for four git runs one after another, and
+    // the Fleet page asks about several folders at once); the answers are read in the same order as before
+    const [top, wtOut, names] = await Promise.all([
+      gitOut(dir, ["rev-parse", "--show-toplevel"]),
+      gitOut(dir, ["worktree", "list", "--porcelain"]),
+      gitOut(dir, ["remote"]),
+    ]);
+    if (top === NOT_A_REPO) return plainFolderProject(dir);
     if (top === TRANSIENT || String(top).trim() === "") return TRANSIENT;
-    const wtOut = await gitOut(dir, ["worktree", "list", "--porcelain"]);
     if (wtOut === TRANSIENT || wtOut === NOT_A_REPO) return TRANSIENT;
     const wt = parseMainWorktree(wtOut);
     let root = wt ?? top.trim();
@@ -146,7 +178,6 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
     } catch {
       /* keep as reported */
     }
-    const names = await gitOut(dir, ["remote"]);
     if (names === TRANSIENT || names === NOT_A_REPO) return TRANSIENT;
     const remoteName = pickRemoteName(names.split("\n"));
     if (remoteName) {
@@ -179,11 +210,29 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
       const t = now();
       const hit = cache.get(directory);
       if (hit && t - hit.at < cacheMs) return hit.value;
-      const value = await resolveUncached(directory);
+      const lookup = () => {
+        let pending = inFlight.get(directory);
+        if (!pending) {
+          pending = resolveUncached(directory)
+            .then((value) => {
+              if (value !== TRANSIENT && value !== null) {
+                cache.set(directory, { at: t, value });
+                if (cache.size > 2000) cache.delete(cache.keys().next().value);
+              }
+              return value;
+            })
+            .finally(() => inFlight.delete(directory));
+          inFlight.set(directory, pending);
+        }
+        return pending;
+      };
+      // an answer that expired a moment ago is served while ONE lookup renews it (the renewal's failure changes nothing)
+      if (hit && staleMs > 0 && t - hit.at < cacheMs + staleMs) {
+        lookup().catch(() => {});
+        return hit.value;
+      }
+      const value = await lookup();
       if (value === TRANSIENT) return null;
-      if (value === null) return null;
-      cache.set(directory, { at: t, value });
-      if (cache.size > 2000) cache.delete(cache.keys().next().value);
       return value;
     },
     invalidate(directory) {

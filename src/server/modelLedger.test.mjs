@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { tokensSent, aggregate, aggregateEndpointStats, aggregateBySession, aggregateDailySeries, aggregateHourlySeries, endpointSummary, _resetEndpointSummaryCache, fetchLedgerRows } from "./modelLedger.mjs";
+import { readSessionMetaFor, tokensSent, aggregate, aggregateEndpointStats, aggregateBySession, aggregateDailySeries, aggregateHourlySeries, endpointSummary, _resetEndpointSummaryCache, fetchLedgerRows } from "./modelLedger.mjs";
 import { _resetDbHandle } from "./opencodeDb.mjs";
 import { _setWorkerFactory, _shutdownOffload } from "./dbOffload.mjs";
 import { Worker } from "node:worker_threads";
@@ -1009,7 +1009,17 @@ test("fetchLedgerRows: absent/null cost+token fields aggregate to 0 exactly as t
       const w = await viaWorker.fetchRows(shared, 0);
       assert.equal(w.length, 9);
       assert.deepEqual(sortRows(w), sortRows(await inline.fetchRows(shared, 0)));
-      const latest = await viaWorker.latestBySession(shared, ["s1", "nope"]);
+      // The main thread's own handle is never used for it: the session list (every session of a 34 GB history) and the rows are read in the worker.
+      const seen = [];
+      const prepare = shared.prepare.bind(shared);
+      shared.prepare = (sql) => (seen.push(sql), prepare(sql));
+      let latest;
+      try {
+        latest = await viaWorker.latestBySession(shared, ["s1", "nope"]);
+      } finally {
+        shared.prepare = prepare;
+      }
+      assert.deepEqual(seen.filter((q) => /session_v2|session_message/.test(q)), [], "nothing is read on the main thread");
       assert.equal(latest.size, 1);
       assert.equal(latest.get("s1").completedMs, 1008 + 8, "highest completedMs wins");
     } finally {
@@ -1019,6 +1029,23 @@ test("fetchLedgerRows: absent/null cost+token fields aggregate to 0 exactly as t
       _resetDbHandle();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("readSessionMetaFor reads just the sessions asked about (not the whole history), in chunks", async (t) => {
+    if (skip(t)) return;
+    const f = memDb();
+    for (let i = 0; i < 1000; i++) f.session(`s${i}`);
+    const asked = [];
+    const prepare = f.db.prepare.bind(f.db);
+    f.db.prepare = (sql) => {
+      const stmt = prepare(sql);
+      return { all: (...a) => (asked.push(a.length), stmt.all(...a)) };
+    };
+    const ids = Array.from({ length: 450 }, (_, i) => `s${i * 2}`);
+    const meta = readSessionMetaFor(f.db, [...ids, "ghost", "s0"]);
+    assert.equal(meta.size, 450, "the ghost is not a session, the repeat counts once");
+    assert.deepEqual(asked, [400, 51], "two chunked queries of the ids asked about");
+    assert.deepEqual(meta.get("s2"), { parentId: null, agent: "build", directory: "/w" });
   });
 
   test("ledger cache: latestBySession picks the newest completed row per session at any age", async (t) => {

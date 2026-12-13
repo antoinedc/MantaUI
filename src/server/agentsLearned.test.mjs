@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, cp, access, readdir } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentTemplatesBase } from "./fixtures/agentTemplatesDir.mjs";
 import { createAgentsEngine, buildDispatchPrompt, buildArchitectContext, fleetRecapEntries, pruneChangeRecords, CHANGE_MAX, LEARNED_CHANGE_MAX } from "./agents.mjs";
 import { parseLearned, quoteHash, ALL_SCOPE } from "./agentLearning.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
@@ -17,11 +18,7 @@ const exists = (p) => access(p).then(() => true, () => false);
 const T0 = Date.parse("2026-11-27T10:00:00Z");
 
 async function fixture({ level = "tell", changeLevel = "ask" } = {}) {
-  const base = await mkdtemp(join(tmpdir(), "agents-learned-"));
-  const root = join(base, "agents");
-  const templatesDir = join(base, "templates");
-  await mkdir(templatesDir, { recursive: true });
-  for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
+  const { base, root, templatesDir } = await agentTemplatesBase("agents-learned-", REAL_TEMPLATES);
   const w = { level, changeLevel, clock: T0, started: [], pubs: [], policyThrows: false, jobs: [], messages: [] };
   const projects = { "/proj/site": "site", "/proj/blog": "blog" };
   const engine = createAgentsEngine({
@@ -29,7 +26,6 @@ async function fixture({ level = "tell", changeLevel = "ask" } = {}) {
     templatesDir,
     home: "/h",
     now: () => w.clock,
-    isGitRepo: async () => true,
     editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }),
     reload: async () => ({ ok: true, reloaded: true }),
     log: { warn: () => {} },
@@ -41,8 +37,7 @@ async function fixture({ level = "tell", changeLevel = "ask" } = {}) {
     publish: (p) => w.pubs.push(p),
     registry: { identify: async (dir) => (projects[dir] ? { slug: projects[dir] } : null), list: async () => [] },
     oc: { listMessages: async () => w.messages, readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }) },
-    isManagedSession: async () => false,
-    isCtoSessionStrict: async () => false,
+    jobSessionState: async () => "none",
     configGet: async () => ({ chatAutoAllow: true }),
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
     delegate: { loadRecordsStrict: async () => w.jobs, loadRecords: async () => w.jobs, startJob: async (a) => (w.started.push(a), { ok: true, job: { id: "job_x" } }) },
@@ -297,16 +292,13 @@ test("the profile lists the agent's rules (every scope, archived flagged); histo
   }
 });
 
-test("the Architect's context lists a named agent's learned rules, with their ids, as data", async () => {
+test("the Architect's context does not carry a named agent's learned rules: agent_read gives them, with their ids", () => {
   const text = buildArchitectContext({
-    roster: [{ slug: "dev", name: "Dev", description: "d", isolation: "worktree" }],
-    named: [{ slug: "dev", text: "---\nname: Dev\n---\nBody", hash: "h1", learned: [{ id: "lr_00000001", scope: "site", rule: "Keep PRs small.", quote: "PRs should stay `small`", whyIsInferred: true, archived: false }, { id: "lr_00000002", scope: "_all", rule: "Old.", quote: "q", archived: true }] }],
+    roster: [{ slug: "dev", name: "Dev", description: "d", isolation: "worktree", hash: "h1" }],
+    named: [{ slug: "dev", text: "---\nname: Dev\n---\nBody", hash: "h1", learned: [{ id: "lr_00000001", scope: "site", rule: "Keep PRs small.", quote: "q" }] }],
   });
-  const block = text.slice(text.indexOf("BEGIN TEAM DATA"), text.indexOf("END TEAM DATA"));
-  assert.match(block, /Learned preferences of @dev/);
-  assert.match(block, /\[lr_00000001\] \(site\) Keep PRs small\./);
-  assert.ok(!block.includes("lr_00000002"), "an archived rule isn't offered");
-  assert.ok(!block.includes("`small`"), "no backticks from a quote");
+  assert.doesNotMatch(text, /Learned preferences of @dev|lr_00000001|Keep PRs small/);
+  assert.match(text, /Named in the request: @dev \(Dev\)[^\n]*learned preferences/);
 });
 
 test("the Fleet recap says a rule was learned, with the user's setting", () => {

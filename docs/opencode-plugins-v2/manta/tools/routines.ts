@@ -13,7 +13,7 @@ const ROLL_UP_HELP =
   "true (default): while the user hasn't read the last report, each run receives the unread reports and its report replaces them, so the user reads one up-to-date report. false: every run adds its own report.";
 
 const AGENT_HELP =
-  "Optional: the slug of one of the user's agents (e.g. \"seo\") whose role the runs take; each run also gets that agent's brief for the folder's project. Omit for none. On update, null clears it.";
+  "Optional: the slug of one of the user's agents (a slug from the roster) whose role the runs take; each run also gets that agent's brief for the folder's project. Omit for none. On update, null clears it.";
 const agentSchema = (): Record<string, unknown> => ({ type: ["string", "null"], description: AGENT_HELP });
 
 const when = (ms: unknown): string =>
@@ -144,7 +144,7 @@ export const tools: ToolDef[] = [
       "ONLY inside a routine run: file the run's result. Call it exactly once, as your last action. " +
       "outcome 'findings' when something deserves the user's attention, otherwise 'nothing'. " +
       "`memory` is the COMPLETE updated notes for the next run (baselines, what you are watching, " +
-      "what to ignore; under 60 lines); omit it to keep the notes unchanged. " +
+      "what to ignore; under 60 lines; not a list of open issues: file each actionable finding with tracker_file, and this report links the items you filed); omit it to keep the notes unchanged. " +
       "If your prompt lists reports the user hasn't read, your report replaces them: cover what is new, still open and resolved.",
     input: input(
       {

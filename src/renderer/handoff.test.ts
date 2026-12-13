@@ -26,6 +26,7 @@ import {
   selectPinnedHandoffs,
   shouldLoadDraft,
   shouldSwitchPane,
+  earlierPartOf,
 } from "./handoff";
 
 function rec(over: Partial<HandoffRecord> = {}): HandoffRecord {
@@ -260,5 +261,26 @@ describe("previous sessions", () => {
     const b = rec({ id: "b", successorId: "ses_new", state: "failed", createdAt: 2 });
     expect(creatingRecord([a, b], "ses_new")?.id).toBe("a");
     expect(creatingRecord([b], "ses_new")).toBeNull();
+  });
+});
+
+describe("earlierPartOf (a continued conversation's 'Earlier part')", () => {
+  const prev = (id: string, at: number, kind: "previous" | "branched-from" = "previous") => ({ id, kind, at, title: `T ${id}` });
+  const creating = { how: "clear" as const, text: "  ## Goal\nship it  ", createdAt: 50 };
+  it("is the newest earlier part with the summary that was carried over, and the parts older still", () => {
+    const v = earlierPartOf([prev("p2", 200), prev("p1", 100)], creating)!;
+    expect(v.nearest.id).toBe("p2");
+    expect(v.older.map((p) => p.id)).toEqual(["p1"]);
+    expect(v.summary).toBe("## Goal\nship it");
+    expect(v.at).toBe(200);
+  });
+  it("a conversation that was never continued has none; a branch is not an earlier part", () => {
+    expect(earlierPartOf([], null)).toBeNull();
+    expect(earlierPartOf([prev("b", 5, "branched-from")], creating)).toBeNull();
+    expect(earlierPartOf([prev("b", 5, "branched-from"), prev("p1", 4)], creating)!.nearest.id).toBe("p1");
+  });
+  it("a summary only counts from the replacement that created this session; no record, no summary (the part is still reachable)", () => {
+    expect(earlierPartOf([prev("p1", 1)], null)!.summary).toBe("");
+    expect(earlierPartOf([prev("p1", 1)], { ...creating, how: "new-session" as never })!.summary).toBe("");
   });
 });

@@ -15,7 +15,7 @@
     "pair": "node scripts/manta-pair.mjs",
     "pack": "node scripts/release/pack.mjs",
     "pack:desktop": "electron-vite build && electron-builder --config electron-builder.yml",
-    "test": "vitest run && node --import ./scripts/testSandbox.mjs --test src/server/*.test.mjs src/server/**/*.test.mjs src/shared/*.test.mjs src/gateway/*.test.mjs scripts/*.test.mjs scripts/lib/*.test.mjs scripts/release/*.test.mjs scripts/visual/*.test.mjs scripts/optimizer/*.test.mjs scripts/opencode-v2/*.test.mjs scripts/fleet-summary-eval/*.test.mjs",
+    "test": "vitest run && node --import ./scripts/testSandbox.mjs --test src/server/*.test.mjs src/server/**/*.test.mjs src/shared/*.test.mjs src/gateway/*.test.mjs scripts/*.test.mjs scripts/lib/*.test.mjs scripts/release/*.test.mjs scripts/visual/*.test.mjs scripts/optimizer/*.test.mjs scripts/opencode-v2/*.test.mjs scripts/audit/unhobbling/*.test.mjs scripts/audit/tokens/*.test.mjs scripts/fleet-summary-eval/*.test.mjs",
     "test:server": "node --import ./scripts/testSandbox.mjs --test src/server/*.test.mjs src/server/**/*.test.mjs src/shared/*.test.mjs src/gateway/*.test.mjs scripts/lib/*.test.mjs scripts/optimizer/*.test.mjs",
     "test:watch": "vitest",
     "test:opencode-v2": "node scripts/opencode-v2/plugin-pack.e2e.mjs",
@@ -48,6 +48,7 @@
     "@opencode/client": "2.0.30",
     "@secretlint/core": "14.0.1",
     "@uiw/react-codemirror": "^4.25.12",
+    "ajv": "8.20.0",
     "async-mutex": "0.5.0",
     "croner": "^10.0.1",
     "diff": "9.0.0",
@@ -84,7 +85,7 @@
     "unist-util-visit": "^5.1.0",
     "unpdf": "^2.2.2",
     "web-push": "^3.6.7",
-    "ws": "^8.20.1",
+    "ws": "^8.23.1",
     "yaml": "^2.9.0"
   },
   "devDependencies": {

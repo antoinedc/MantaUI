@@ -4,7 +4,8 @@
 // so a capture reads the same whenever it is taken.
 
 import { nowMs } from "../clock.js";
-import type { AgentChange, AgentFleet, AgentResearchLine, AgentInfo, AgentProfile, FleetEnded, FleetProject, FleetTask, FleetTasks, NeedsYou, ProjectSummaryRefreshResult, TaskQuestion } from "../../shared/types.js";
+import { auditNeeds, auditTasks } from "../agents/fleetAudit.fixture.mjs";
+import type { AgentChange, AgentConversation, AgentFleet, AgentResearchLine, AgentInfo, AgentProfile, FleetEnded, FleetProject, FleetTask, FleetTasks, NeedsYou, ProjectSummaryRefreshResult, TaskQuestion } from "../../shared/types.js";
 
 const HOUR = 3_600_000;
 const MIN = 60_000;
@@ -25,6 +26,36 @@ const agent = (slug: string, name: string, color: string, over: Partial<AgentInf
   seats: [],
   ...over,
 });
+
+const asConversation = (id: string, slug: string, title: string, ageMs: number, projects: Array<[string, string]>, line: string, now: number, over: Partial<AgentConversation> = {}): AgentConversation => ({
+  id,
+  slug,
+  title,
+  createdAt: now - ageMs - HOUR,
+  updatedAt: now - ageMs,
+  parts: 1,
+  earlierIds: [],
+  projects: projects.map(([slug2, name]) => ({ slug: slug2, name })),
+  line,
+  ...over,
+});
+
+/**
+ * The agents' conversations (docs/screens/agents/conversations-combined-v2.html): five with Manta (one continued after a handoff, one in
+ * two projects, two that only talked), three with Dev, one with SEO. Served only with `&conversations`, so the committed agents-*
+ * baselines (whose sidebar would otherwise gain a row) don't move; without it the channel reads as "an older box".
+ */
+export const demoConversations = (now: number): AgentConversation[] => [
+  asConversation("ses_demo_m1", "manta", "Rethinking agent conversations", 3 * MIN, [["manta-0a1b2c3d4e", "Manta"]], "I’ve asked Product Designer for a v2 of the mockup.", now),
+  asConversation("ses_demo_m2", "manta", "LLM orchestration layer architecture", 2 * HOUR, [], "The layer owns retries; adapters report typed failures.", now, { parts: 2, earlierIds: ["ses_demo_m2_old"] }),
+  asConversation("ses_demo_m3", "manta", "Fix CI cache misses", 5 * HOUR, [["ronda-1b2c3d4e5f", "Ronda"], ["manta-0a1b2c3d4e", "Manta"]], "Handed to Dev in both projects; Manta merged, Ronda in review.", now),
+  asConversation("ses_demo_m4", "manta", "Bookface agent source location", 26 * HOUR, [], "The source lives in the shared tools folder, not in the agent.", now),
+  asConversation("ses_demo_m5", "manta", "Release notes for 0.0.41", 4 * 24 * HOUR, [["manta-0a1b2c3d4e", "Manta"]], "Draft is in CHANGELOG.md.", now),
+  asConversation("ses_demo_d1", "dev", "Fix the flaky upload test", 5 * MIN, [["ronda-1b2c3d4e5f", "Ronda"]], "The upload test also fails on main. Fix it there too?", now),
+  asConversation("ses_demo_d2", "dev", "Explain the session graph", 3 * 24 * HOUR, [], "Nesting comes only from task records, parent ids and explicit links.", now),
+  asConversation("ses_demo_d3", "dev", "Speed up search results", 4 * 24 * HOUR, [["ronda-1b2c3d4e5f", "Ronda"]], "Added an index; search is 6× faster.", now),
+  asConversation("ses_demo_s1", "seo", "Sitemap audit for the marketing site", 6 * HOUR, [["manta-0a1b2c3d4e", "Manta"]], "Found 14 pages missing from the sitemap.", now),
+];
 
 export const demoAgentList: AgentInfo[] = [
   agent("manta", "Manta", "oklch(60% 0.15 285)", { role: "lead", builtIn: true, description: "Leads every chat and hands work to the other agents." }),
@@ -367,11 +398,11 @@ export function demoHistory(now: number): AgentChange[] {
 
 // ---- Fleet → Projects overview (docs/screens/fleet/projects-overview.html): `?demo&state=agents&scenario=busy|waiting|quiet` ----
 // The plain `agents` state keeps the older rows view (its visual baseline is v10); a `scenario` switches Fleet to the Projects overview's data.
-export type ProjectsScenario = "busy" | "waiting" | "quiet";
+export type ProjectsScenario = "busy" | "waiting" | "quiet" | "audit";
 export function demoProjectsScenario(): ProjectsScenario | null {
   if (typeof window === "undefined") return null;
   const v = new URLSearchParams(window.location.search).get("scenario");
-  return v === "busy" || v === "waiting" || v === "quiet" ? v : null;
+  return v === "busy" || v === "waiting" || v === "quiet" || v === "audit" ? v : null;
 }
 
 const MANTA = { project: "manta-0a1b2c3d4e", projectName: "Manta" };
@@ -394,6 +425,8 @@ function demoRefreshMode(): { ms: number; fail: boolean } | null {
 }
 
 export function demoProjectsTasks(now: number, scenario: ProjectsScenario): FleetTasks {
+  // the synthetic acceptance box (docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md §8): invented names, shared with the audit tests and captures
+  if (scenario === "audit") return auditTasks(now);
   const base = demoFleetTasks(now);
   const run = (over: Partial<FleetTask> & Pick<FleetTask, "jobId" | "title" | "agentSlug" | "project" | "projectName">): FleetTask => ({
     rootJobId: over.jobId,
@@ -472,6 +505,7 @@ export function demoProjectsTasks(now: number, scenario: ProjectsScenario): Flee
 }
 
 export function demoProjectsNeeds(now: number, scenario: ProjectsScenario): NeedsYou {
+  if (scenario === "audit") return auditNeeds(now);
   const needs = demoNeedsYou(now);
   const asked: TaskQuestion = { ...question(now), project: TENANTURE.project };
   if (scenario === "waiting") return { ...needs, questions: [], changes: [], changeProjects: {}, count: 1 };
@@ -514,9 +548,11 @@ export const demoAgentsApi = {
   agentsTaskResearch: ok([]),
   agentsChangesForJob: ok([]),
   agentsOpenChat: () => Promise.reject(new Error("Not available in the demo.")),
+  agentsOpenProjectChat: () => Promise.reject(new Error("Not available in the demo.")),
   agentsSettingsSet: () => Promise.reject(new Error("Not available in the demo.")),
   agentsClearChat: () => Promise.reject(new Error("Not available in the demo.")),
   agentsChats: ok({}),
+  agentsConversations: () => Promise.resolve(typeof window !== "undefined" && new URLSearchParams(window.location.search).has("conversations") ? { conversations: demoConversations(nowMs()) } : null),
   agentsApprovedModels: ok(["anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5", "openai/gpt-6-sol"]),
   agentsQuestionAnswer: () => Promise.reject(new Error("Not available in the demo.")),
   agentsQuestionDismiss: () => Promise.reject(new Error("Not available in the demo.")),

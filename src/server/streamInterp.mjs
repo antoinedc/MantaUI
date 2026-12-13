@@ -33,6 +33,7 @@
 // from the per-step `session.step.ended` tokens instead (the size of the last
 // request, which is what the context bar means).
 
+import { effectiveCacheTtl } from "../shared/cacheTtlPolicy.mjs";
 import {
   classifyFinish,
   describeTruncation,
@@ -68,12 +69,10 @@ import { isDelegateTool, isHandoffToolPart, isAgentChangeToolPart } from "./tran
 import { buildContextPayload } from "./sessionContext.mjs";
 import { randomUUID } from "node:crypto";
 
-// opencode stamps its cache breakpoints with no `ttl`, so Anthropic applies
-// its default 5-minute TTL — measured on the wire, see AppConfig.cacheTtl.
-// This is the fallback the device stream predicts staleness against, used only
-// while/unless the interpreter resolves the TTL opencode is actually
-// configured to send (see `readCacheTtl` in createStreamInterpreter below).
-const TTL_DEFAULT = "5m";
+// How many sessions' conversation-or-not answers are remembered (oldest dropped; an answer is cheap to ask again).
+const MAX_CONVERSATION_KINDS = 2000;
+// At most this many session reads for that question are in flight at once.
+const MAX_KIND_LOOKUPS = 4;
 
 // At most one `messageChanged` frame per (session, message) per this window,
 // with the trailing edge guaranteed (a change that lands inside the window is
@@ -92,6 +91,7 @@ export const SHELL_POLL_MS = 250;
 // Bounds of the in-flight streamed-text store (`inFlightText`).
 export const IN_FLIGHT_MAX_CHARS = 200_000; // per part
 export const IN_FLIGHT_MAX_SESSIONS = 64;
+const ENDED_TOOLS_KEPT = 500; // per session, see releaseEndedTool
 
 // ---------------------------------------------------------------------------
 // The pending-user-message list (K2/K3) — pure core.
@@ -195,13 +195,16 @@ export function createStreamInterpreter({
   publish,
   now = () => Date.now(),
   contextLimitFor = () => null,
-  // Resolves the cache TTL opencode is actually configured to send ("5m" |
-  // "1h"), or null when nothing is set / it can't be read (non-fatal). Injected
-  // like contextLimitFor so the interpreter stays pure/testable; production
-  // wires providers.readCacheTtl. The device stream predicts staleness against
-  // this — the SAME value the desktop SessionHeader pill reads — so the two
-  // pills agree on a 1h box instead of the device always assuming 5m.
+  // Resolves the cache TTL the USER chose ("5m" | "1h"), or null when they never did / it can't be read (non-fatal).
+  // Injected like contextLimitFor so the interpreter stays pure/testable; production wires the stored choice. The device
+  // stream predicts staleness against the same TTL the desktop SessionHeader pill reads, so the two pills agree.
+  // With no choice the TTL depends on the session (see `isConversation`).
   readCacheTtl = async () => null,
+  // Is this session a CONVERSATION (no parent, not Manta-internal)? Resolves true / false, or null when it can't be read.
+  // Only asked while the user never chose a cache TTL: then a conversation's cache lives 1 hour and background work's
+  // 5 minutes (src/shared/cacheTtlPolicy.mjs), so the stale-cache prediction has to know which this is. Production wires
+  // `conversationKindOf(oc.readSession, sid)`; without it every session reads as 5 minutes, as before.
+  isConversation = async () => null,
   // Reads a running shell's output from `cursor` on: `{ output, cursor }`. The
   // shell resource is scoped to the session's directory (`evt.location`).
   // null disables live shell tailing (the full output still arrives at the end).
@@ -260,6 +263,50 @@ export function createStreamInterpreter({
   // synchronous, so resolve it in the background and read the memoized label
   // here; "5m" stays the fallback until/unless a configured value lands.
   let cacheTtlLabel = null;
+  // sid -> true | false (is a conversation), resolved once per session in the background and fixed for its life.
+  const conversationKind = new Map();
+  const conversationAsked = new Set();
+  /** The TTL label this session's requests carry: the user's choice, else 1h for a conversation, 5m otherwise / not known yet. */
+  function cacheTtlFor(sid) {
+    const kind = cacheTtlLabel ? null : knownConversation(sid);
+    return effectiveCacheTtl({ chosen: cacheTtlLabel, conversation: kind });
+  }
+  function knownConversation(sid) {
+    if (childParent.has(sid)) return false; // learned from `session.created {parentID}`
+    if (conversationKind.has(sid)) return conversationKind.get(sid);
+    if (!conversationAsked.has(sid)) {
+      conversationAsked.add(sid);
+      kindQueue.push(sid);
+      pumpKindQueue();
+    }
+    return null;
+  }
+  // A connect snapshot can name hundreds of sessions at once: each is one read of opencode, so only a few run at a time.
+  const kindQueue = [];
+  let kindInFlight = 0;
+  function pumpKindQueue() {
+    while (kindInFlight < MAX_KIND_LOOKUPS && kindQueue.length > 0) {
+      const sid = kindQueue.shift();
+      kindInFlight++;
+      void (async () => {
+        let kind = null;
+        try {
+          kind = await isConversation(sid);
+        } catch {
+          /* non-fatal: stays unknown (5m) and is asked again at the next idle edge */
+        }
+        if (typeof kind === "boolean") {
+          conversationKind.set(sid, kind);
+          if (conversationKind.size > MAX_CONVERSATION_KINDS) conversationKind.delete(conversationKind.keys().next().value);
+          const st = sessions.get(sid);
+          if (st) emitCache(sid, st); // deduped: only a changed TTL reaches a client
+        }
+        conversationAsked.delete(sid);
+        kindInFlight--;
+        pumpKindQueue();
+      })();
+    }
+  }
   void (async () => {
     try {
       const label = await readCacheTtl();
@@ -422,7 +469,7 @@ export function createStreamInterpreter({
     const payload = computeStaleCache({
       lastCompleted: st.lastCompleted,
       now: nowMs,
-      ttlMs: selectCacheTtlMs(cacheTtlLabel ?? TTL_DEFAULT),
+      ttlMs: selectCacheTtlMs(cacheTtlFor(sid)),
       cachedTokens: st.cachedTokens,
       running: st.running,
     });
@@ -649,6 +696,21 @@ export function createStreamInterpreter({
       status: ok ? "completed" : "error",
     });
     noteMessageChanged(sid, d.assistantMessageID ?? tool.messageID);
+    releaseEndedTool(st, tool);
+  }
+
+  // A session lives as long as its window, and every tool call used to stay in `st.tools` with its whole input (a written
+  // file, a diff, a script) for that whole time. Once a tool has ended the entry only has to dedupe a repeated event and
+  // answer the subagent count, so the input and any output text are let go, and only a bounded tail of ended entries is kept.
+  function releaseEndedTool(st, tool) {
+    tool.input = {};
+    delete tool.output;
+    tool.hint = null; // the card header IS the command for a shell call: its last frame and ledger update are already out
+    if (st.tools.size <= ENDED_TOOLS_KEPT) return;
+    for (const [id, t] of st.tools) {
+      if (st.tools.size <= ENDED_TOOLS_KEPT) break;
+      if (t.ended && !t.poll) st.tools.delete(id);
+    }
   }
 
   // ---- the pending-user-message list (K3) ---------------------------------------
@@ -1367,7 +1429,7 @@ export function createStreamInterpreter({
             payload: computeStaleCache({
               lastCompleted: st.lastCompleted,
               now: now(),
-              ttlMs: selectCacheTtlMs(cacheTtlLabel ?? TTL_DEFAULT),
+              ttlMs: selectCacheTtlMs(cacheTtlFor(sid)),
               cachedTokens: st.cachedTokens,
               running: st.running,
             }),

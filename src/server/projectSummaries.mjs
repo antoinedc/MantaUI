@@ -21,6 +21,12 @@ import { buildProjectsOverview, decisionsOf } from "../shared/fleetProjects.mjs"
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { buildTimeline, excerptTargets, newSinceOf, OWNER_MESSAGE_KINDS, TIMELINE_WINDOW_MS } from "./projectTimeline.mjs";
 
+/**
+ * The version of what writes a summary (the rules and the inputs of the prompt). Stored with every entry; an entry written by an older
+ * version is rewritten once, at once, and is not shown meanwhile — so a change to the writer takes effect on every stored text, with no
+ * manual step.
+ */
+export const WRITER_VERSION = 4;
 export const TITLE_MAX_CHARS = 60;
 export const SHORT_MAX_CHARS = 200;
 export const SHORT_MAX_SENTENCES = 2;
@@ -41,7 +47,7 @@ const SCHEDULED_MAX = 10;
 const CHECKLIST_MAX = 10;
 const OVERVIEW_MAX = 600;
 const PAUSED_MAX = 5;
-/** The seen-report batching the box applies: a report that only moves "when it was seen" forward by less than this stays in memory (relevance spec §11.1). */
+/** A report that only moves "when it was seen" forward by less than this stays in memory (relevance spec §11.1). */
 export const SEEN_DISK_MIN_MS = 5 * 60_000;
 export const SEEN_REPORTS_MAX = 50;
 /** The bus kinds that feed the 30 s debounce: the Fleet hint, a routine changing / finishing a run, a scheduled task changing (§13.4), and the
@@ -268,24 +274,24 @@ const byNextRun = (a, b) => (Number.isFinite(a.nextAt) ? a.nextAt : Infinity) - 
 
 const ROLE = [
   "You write where one software project stands, for its owner, a director who does not read code.",
-  "The owner last saw an earlier version of this summary, or none: lead with what matters now and with what is new to them.",
+  "Lead with what matters now and with what is new to the owner.",
 ].join("\n");
 
 const RULES = [
   "Writing rules:",
   "Write in outcomes, not mechanics: no file names, endpoints, branches, code names, tool names or model names.",
-  "Say only what the data shows. If you are not sure, say less.",
-  "Say \"waiting on you\" when a decision is open.",
+  "Say only what the data shows. Every claim in the title, summary and bullets must be backed by a line in the data below; if no line shows it, leave it out. You are given no earlier text: never repeat anything from memory.",
+  "Waiting on you: say it only when the data lists an entry under \"Decisions waiting for the owner\" (or an open question, which never blocks the work). An ended, stopped or failed task is never waiting on you, whatever its line says about a decision. Never say that a merge, a review or an approval awaits the owner (\"awaits your merge\", \"needs your approval\") unless it is a listed decision. With no such entry, say nothing that reads as waiting on the owner.",
   "Finished, shipped or merged: say a task is finished, shipped or merged only when its line says it ended done. Say its changes are merged or in the project only when that line says \"in the project: yes\" (no: it finished but its changes are not in the project yet; unknown: you cannot say). Do not talk about releases or deployments.",
   "Routines and scheduled tasks (R1, S1, ...): mention them plainly and only where they say something, such as the last result or what runs next. Never say that nothing is going on, or that nothing is planned or scheduled, while a routine or scheduled task is listed.",
   "What leads the title and the short summary, in this order:",
-  "1. A decision waiting on the owner leads.",
+  "1. A decision listed as waiting on the owner leads.",
   "2. Otherwise lead with the work the owner most recently started or redirected, if it is in this stretch. A message from the owner that changes direction counts as the owner's new work, even inside an existing task: read its excerpt and decide.",
-  "3. Otherwise lead with the work running now: started by the owner first, then by Manta or an agent, then routine runs.",
+  "3. Otherwise lead with the work running now: work the owner wrote into first, then work started by Manta or an agent, then routine runs.",
   "4. A result that ended in this stretch with little after it may share the title with the new work (for example \"Speaker names done; audio check running\"). A result from an earlier stretch with newer events after it never leads while newer work exists.",
   "5. Nothing running and nothing waiting: lead with the newest result, even if it is old, then what is set to run. A routine or scheduled run leads only when nothing else happened in this stretch.",
   "6. Judge how old something is by \"this stretch / earlier\" and \"after it\", not by hours alone: an event with many events after it is old news.",
-  "7. Write for what changed since the owner last SAW the summary, not since the last automatic rewrite: lead with the most important of those changes. Keep the seen title's wording when nothing new since then changes what leads; rewrite it when something does. Do not present what the owner already saw as news. If the owner has not seen a summary yet, write it fresh from the data.",
+  "7. Write for what changed since the owner last SAW a summary: events tagged new are after the summary they saw. Lead with the most important of those; do not present an untagged event as news. If the owner has not seen a summary yet, or it is not known, write it fresh from the data. You are given no text of any earlier summary.",
   "8. The short summary adds the next most important point (often the result just before the new work, or what is waiting); it never repeats the title.",
   "Every sentence at most 25 words. Plain words a director would use.",
   "Answer with JSON only, no other text: {\"title\": string, \"summary\": string, \"details\": [string, ...], \"phrases\": {\"T1\": string, ...}}.",
@@ -300,18 +306,21 @@ const CLOSING = "Now write the JSON for this project. Lead with what matters now
 
 const WORDS_IN_PROJECT = new Set(["yes", "no", "unknown"]);
 
-/** Who started a piece of work, in the words the writer reads (a kind the box doesn't know says nothing). */
+/**
+ * Who started a piece of work, in the words the writer reads — ONLY from what the box recorded: a prompt recorded as the owner's own (`you`),
+ * a handoff recorded as requested by Manta, a task an agent started from its own conversation, a routine, a schedule. A task or run with no
+ * such record has no `by`: nothing is said about who asked, and it is never presented as the owner's.
+ */
 export const BY_WORDS = Object.freeze({
   you: "you",
-  "manta-for-you": "Manta, for you",
-  manta: "Manta on its own",
+  "manta-handoff": "Manta, handing it off from a chat",
   "agent-chat": "an agent, from its own conversation",
   routine: "a routine",
   schedule: "a scheduled task",
 });
 const byWords = (by) => (typeof by === "string" ? (BY_WORDS[by] ?? "") : "");
 const stretchWords = (s) => (s === "this" ? "this stretch" : "earlier");
-const NEW_TAG = "new since the owner last saw the summary";
+const NEW_TAG = "new since the owner last saw a summary";
 const EVENT_LINE_MAX = 320;
 
 /**
@@ -370,43 +379,34 @@ function lineOf(head, tail) {
 /** The room the scheduled-work digest may take (10 routines + 10 scheduled tasks at ≤ 160 characters each fit whole). */
 const SCHEDULED_BUDGET = 3600;
 
-/** The text the owner last saw, as the writer reads it (the title, the short summary and the bullets). */
-const textBlock = (t) =>
-  [t.title ? `  Title: ${clip(t.title, TITLE_MAX_CHARS + 20)}` : "", t.short ? `  Summary: ${clip(t.short, SHORT_MAX_CHARS + 40)}` : "", ...((t.details ?? []).length > 0 ? ["  More details:", ...t.details.map((b) => `    - ${clip(b, BULLET_MAX_CHARS + 20)}`)] : [])]
-    .filter(Boolean)
-    .join("\n");
-
 /**
- * What the reader already has (§5.4): the text the owner last SAW with when it was seen and written and which timeline events are new since;
- * never a text nobody saw (`never`); on a box that has never received a report, the previous text labelled as not known to be seen (`unknown`).
+ * What the owner already has (§5.4): only WHEN they last saw a summary of this project and which timeline events came after the input snapshot of
+ * that summary — never any text of a summary (`seenState`: "seen" | "never" | "unknown"; the writer is given no earlier prose in any state).
  */
-function seenBlock({ seen, seenState, previous, newSince, timeline, now }) {
-  if (seenState === "seen" && seen && (seen.title || seen.short)) {
+function seenBlock({ seen, seenState, newSince, timeline, now }) {
+  if (seenState === "seen" && seen) {
     const ids = (timeline ?? []).filter((e) => newSince.has(e.n)).map((e) => `E${e.n}`);
     return [
       "What the owner already saw:",
-      `  The owner last saw this summary ${agoText(now - seen.seenAt)} (written ${agoText(now - seen.writtenAt)}):`,
-      textBlock(seen),
-      ids.length > 0 ? `  New since the owner last saw it: ${ids.join(", ")}.` : "  Nothing new since the owner last saw it.",
+      `  The owner last saw a summary of this project ${agoText(now - seen.seenAt)}, written from what had happened up to ${agoText(now - seen.snapshotAt)}. You are not given its text.`,
+      ids.length > 0 ? `  New since then: ${ids.join(", ")}.` : "  Nothing new since then.",
     ].join("\n");
   }
-  if (seenState === "unknown" && previous && (previous.short || previous.title)) {
-    const when = Number.isFinite(previous.writtenAt) ? ` (written ${agoText(now - previous.writtenAt)}; not known whether the owner saw it)` : " (not known whether the owner saw it)";
-    return `What the owner already saw:\n  Previous text${when}:\n${textBlock(previous)}`;
-  }
-  return "What the owner already saw:\n  The owner has not seen a summary of this project yet. Every event counts as new.";
+  if (seenState === "never") return "What the owner already saw:\n  The owner has not seen a summary of this project yet. Every event counts as new.";
+  return "What the owner already saw:\n  It is not known whether the owner has seen a summary of this project; no event is marked new.";
 }
 
 /**
  * The prompt for one project. The data blocks are capped at 8,000 characters. The scheduled-work digest (routines, scheduled tasks — at most
  * 10 of each, one line each) is built FIRST and kept whole: the user wants scheduled work always in the writer's context. What gives way under
- * a big input is, in order: the project briefing, the oldest timeline events (never one that is new since the owner last saw the summary), the
- * running tasks' checklists, then the oldest running rows. Every list line is short. Never a diff, file content, branch name, transcript or
- * result text; owner text only as the short screened excerpts already on the timeline events.
+ * a big input is, in order: the project briefing, the oldest timeline events (never one that is new since the owner last saw a summary), the
+ * wording of every event line, the running tasks' checklists, then the oldest running rows, then the oldest events that ARE new fold into one
+ * "not listed" line (the newest stays). Every list line is short. Never a diff, file content, branch name, transcript or result text; owner text
+ * only as the short screened excerpts already on the timeline events; no text of an earlier summary.
  *
  * Layout: role · `<project-data>` { now · timeline · rhythm · set to run · about · what the owner already saw } · rules · output shape · closing line.
- * @param {object} input `timeline` (events with `n`, `stretch`, `after`), `rhythm`, `seen`, `seenState` ("seen" | "never" | "unknown"), `newSince`
- *   (event numbers) are the relevance facts (spec §11); the rest is as before.
+ * @param {object} input `timeline` (events with `n`, `stretch`, `after`), `rhythm`, `seen` (`{seenAt, snapshotAt}`), `seenState`, `newSince` (event
+ *   numbers) are the relevance facts (spec §11); the rest is as before.
  */
 export function buildPrompt(input) {
   const now = input.now ?? Date.now();
@@ -414,7 +414,8 @@ export function buildPrompt(input) {
   const followups = [...(input.followups ?? [])].sort(byNextRun).slice(0, SCHEDULED_MAX);
   const runningAll = input.running ?? [];
   const timelineAll = [...(input.timeline ?? [])].sort((a, b) => a.n - b.n);
-  const newSince = new Set(input.seenState === "never" ? timelineAll.map((e) => e.n) : (input.newSince ?? []));
+  const seenState = input.seenState ?? "unknown";
+  const newSince = new Set(seenState === "never" ? timelineAll.map((e) => e.n) : seenState === "seen" ? (input.newSince ?? []) : []);
 
   // the scheduled-work digest (bounded by its own count and line caps; only a pathological input is trimmed, latest next run first)
   const schedText = (f, r) => {
@@ -432,7 +433,7 @@ export function buildPrompt(input) {
     sched = schedText(f, r);
   }
 
-  const seen = seenBlock({ seen: input.seen, seenState: input.seenState ?? "unknown", previous: input.previous, newSince, timeline: timelineAll, now });
+  const seen = seenBlock({ seen: input.seen, seenState, newSince, timeline: timelineAll, now });
   const rhythm = rhythmLine(input.rhythm, now);
 
   const nowBlock = (items, rows) => {
@@ -453,7 +454,7 @@ export function buildPrompt(input) {
   };
   const timelineBlock = (kept, level, collapsed) => {
     const lines = kept.map((e) => `  ${eventLine(e, now, newSince.has(e.n), level)}`);
-    if (collapsed > 0) lines.push(`  (${collapsed} older ${collapsed === 1 ? "event that is" : "events that are"} new since the owner last saw the summary ${collapsed === 1 ? "is" : "are"} not listed)`);
+    if (collapsed > 0) lines.push(`  (${collapsed} older ${collapsed === 1 ? "event that is" : "events that are"} new since the owner last saw a summary ${collapsed === 1 ? "is" : "are"} not listed)`);
     return kept.length > 0
       ? `Timeline of this project, newest first (E1 is the newest; "after it: N" is how many things happened after that one; "this stretch" = the current run of work):\n${lines.join("\n")}\n${rhythm}`
       : `Timeline of this project: nothing recorded in the last 14 days.\n${rhythm}`;
@@ -463,10 +464,10 @@ export function buildPrompt(input) {
   const assemble = (st) => [nowBlock(st.items, st.rows).slice(0, st.nowCap), timelineBlock(st.timeline, st.level, st.collapsed), sched, about(st.overview), seen].filter(Boolean).join("\n\n");
   let state = { overview: true, timeline: timelineAll, level: 0, collapsed: 0, items: CHECKLIST_MAX, rows: runningAll.length, nowCap: Infinity };
   let data = assemble(state);
-  // give way in this order: the briefing, the oldest timeline events that are NOT new since the owner last saw the summary, the wording of every event
+  // give way in this order: the briefing, the oldest timeline events that are NOT new since the owner last saw a summary, the wording of every event
   // line (two steps shorter), the checklists (10 → 3 → 0 items), the oldest running rows (the newest is kept), then the oldest events that ARE new fold
-  // into one "not listed" line (their ids still close the last-seen block); the newest stays. The scheduled-work digest and the last-seen block are never
-  // cut: if the Now block alone is still too long it is the Now block's end that is trimmed, last of all.
+  // into one "not listed" line; the newest stays. The scheduled-work digest and the seen block are never cut: if the Now block alone is still too
+  // long it is the Now block's end that is trimmed, last of all.
   const oldestDroppable = (list) => {
     for (let i = list.length - 1; i >= 0; i--) if (!newSince.has(list[i].n)) return i;
     return -1;
@@ -496,7 +497,8 @@ export function buildPrompt(input) {
  * What a rewrite depends on (§6.4, §13.4): the running rows (key, title, line, checklist done / total), the ended tasks (id, outcome,
  * in-the-project word), the open decision and question ids, each routine's id / cadence / last run (id, status) and each scheduled task's
  * id / cadence / label, and the ids of the owner's own messages in the window (relevance spec §7). Not the running minutes, the next-run times
- * (they move after every run), the ages and "after it" counts (they change every minute), what the owner has seen, and not the previous text.
+ * (they move after every run), the ages and "after it" counts (they change every minute) and what the owner has seen. The writer's version is
+ * not part of it: an older version is its own reason to rewrite (see `isCurrent`).
  */
 export function fingerprintOf({ running = [], paused = [], ended = [], decisions = [], questions = [], routines = [], followups = [], userPrompts = [] }) {
   const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -521,23 +523,21 @@ export function fingerprintOf({ running = [], paused = [], ended = [], decisions
 
 const emptyDoc = () => ({ version: 2, projects: {} });
 
-/** A stored copy of a summary's text (what the owner saw, or the version before the current one): title, short summary, bullets, when it was written. */
-function normalizeText(t) {
-  if (!t || typeof t !== "object" || !Number.isFinite(t.writtenAt)) return null;
-  const title = typeof t.title === "string" && t.title !== "" ? t.title : null;
-  const short = typeof t.short === "string" && t.short !== "" ? t.short : null;
-  if (!title && !short) return null;
-  return { title, short, details: Array.isArray(t.details) ? t.details.filter((b) => typeof b === "string") : [], writtenAt: t.writtenAt };
+/**
+ * The metadata of a summary the owner saw (or of the one before the current): `writtenAt` (which version), `snapshotAt` (the instant the inputs it was
+ * written from stood at — the cutoff for "new since they saw it", NOT the time the model call ended) and, for a seen one, `seenAt` and `via`. No text.
+ */
+function normalizeMeta(m, seen) {
+  if (!m || typeof m !== "object" || !Number.isFinite(m.writtenAt) || !Number.isFinite(m.snapshotAt)) return null;
+  if (!seen) return { writtenAt: m.writtenAt, snapshotAt: m.snapshotAt };
+  return Number.isFinite(m.seenAt) ? { writtenAt: m.writtenAt, snapshotAt: m.snapshotAt, seenAt: m.seenAt, via: m.via === "refresh" ? "refresh" : "view" } : null;
 }
 
-/** The text of an entry as a copy: what `seen` and `priorText` keep. */
-const textOfEntry = (e) => ({ title: e.title, short: e.short, details: [...(e.details ?? [])], writtenAt: e.writtenAt });
-
-/** One entry in the v2 shape. A v1 entry's `text` reads as `short`, with no title and no bullets. `seen` / `priorText` are optional (an older file has neither). */
+/** One entry in the v2 shape. A v1 entry's `text` reads as `short`, with no title and no bullets. `snapshotAt`, `seen`, `prior` are optional. */
 function normalizeEntry(e) {
   if (!e || typeof e !== "object") return null;
-  const seenText = normalizeText(e.seen);
-  const prior = normalizeText(e.priorText);
+  const seenMeta = normalizeMeta(e.seen, true);
+  const priorMeta = normalizeMeta(e.prior, false);
   return {
     title: typeof e.title === "string" && e.title !== "" ? e.title : null,
     short: typeof e.short === "string" ? e.short : typeof e.text === "string" ? e.text : null,
@@ -545,10 +545,12 @@ function normalizeEntry(e) {
     writtenAt: Number.isFinite(e.writtenAt) ? e.writtenAt : null,
     phrases: e.phrases && typeof e.phrases === "object" && !Array.isArray(e.phrases) ? { ...e.phrases } : {},
     fingerprint: typeof e.fingerprint === "string" ? e.fingerprint : null,
+    writerVersion: Number.isFinite(e.writerVersion) ? e.writerVersion : null,
     failedAt: Number.isFinite(e.failedAt) ? e.failedAt : null,
     failure: typeof e.failure === "string" ? e.failure : null,
-    ...(seenText && Number.isFinite(e.seen.seenAt) ? { seen: { ...seenText, seenAt: e.seen.seenAt, via: e.seen.via === "refresh" ? "refresh" : "view" } } : {}),
-    ...(prior ? { priorText: prior } : {}),
+    ...(Number.isFinite(e.snapshotAt) ? { snapshotAt: e.snapshotAt } : {}),
+    ...(seenMeta ? { seen: seenMeta } : {}),
+    ...(priorMeta ? { prior: priorMeta } : {}),
   };
 }
 
@@ -567,6 +569,9 @@ export function createSummaryStore({ path }) {
   };
 }
 
+/** Written by this version of the writer? An older one (or a file from before versions existed) is stale: rewritten, and shown nowhere. */
+const isCurrent = (e) => e?.writerVersion === WRITER_VERSION;
+
 const agoText = (ms) => {
   const min = Math.max(0, Math.round(ms / 60_000));
   if (min < 60) return min <= 1 ? "just now" : `${min} minutes ago`;
@@ -582,6 +587,8 @@ const agoText = (ms) => {
  * @param {() => Promise<object>} deps.readNeeds `agents:needs-you`
  * @param {(slug: string) => string} deps.agentName
  * @param {(slug: string) => Promise<Array<{id: string, title: string, outcome: string, sentence: string, endedAt: number, inProject?: "yes"|"no"|"unknown"}>>} deps.recentEnded newest first
+ * @param {() => Promise<Record<string, Array<object>>>} [deps.recentEndedAll] the same for every project at once, by slug: a pass reads it ONCE
+ *   instead of calling `recentEnded` per project (each call re-reads every task and asks git)
  * @param {() => Promise<Record<string, {routines: Array<{id: string, name: string, cron: string, nextAt: number|null, lastRun: {id: string, status: string, title: string|null}|null}>, followups: Array<{id: string, label: string, chat: string, cron: string, recurring: boolean, nextAt: number|null}>}>>} [deps.readScheduled]
  *   the ENABLED routines and scheduled tasks of every project, by slug (housekeeping routines never in it); read once per pass
  * @param {(row: object) => Array<{text: string, status?: string, done?: boolean}>} [deps.checklistOf]
@@ -599,6 +606,7 @@ const agoText = (ms) => {
  */
 export function createProjectSummaries(deps) {
   const { store, readTasks, readNeeds, agentName, recentEnded, resolveWriter, generate, publish } = deps;
+  const recentEndedAll = deps.recentEndedAll ?? null;
   const projectActivity = deps.projectActivity ?? null;
   const userExcerpt = deps.userExcerpt ?? (async () => null);
   const checklistOf = deps.checklistOf ?? (() => []);
@@ -634,7 +642,7 @@ export function createProjectSummaries(deps) {
           if (entry) doc.projects[slug] = entry;
         }
       }
-      // the stamp of the first "seen" report the box ever received: from then on a text nobody saw is never given as what the owner has (§5.4)
+      // the stamp of the first "seen" report the box ever received: from then on a project whose summary nobody saw is "never seen", not "not known"
       if (Number.isFinite(raw?.seenReportsSince)) doc.seenReportsSince = raw.seenReportsSince;
       noteSaved(doc);
     } catch (e) {
@@ -661,12 +669,15 @@ export function createProjectSummaries(deps) {
     });
 
   function viewOf(slug, d) {
-    const e = d.projects[slug];
+    const stored = d.projects[slug];
     const isWriting = writing.has(slug);
-    if (!e && !isWriting) return null;
+    // an entry of an older writer shows no text: it may state something the project has outlived. It is rewritten on the next check;
+    // until then the page shows its facts only (and a failed or running rewrite is still reported).
+    const e = isCurrent(stored) ? stored : null;
+    if (!e && !isWriting && stored?.failedAt == null) return null;
     const short = typeof e?.short === "string" && e.short !== "" ? e.short : null;
     return {
-      state: isWriting ? "writing" : e?.failedAt != null ? "failed" : "ready",
+      state: isWriting ? "writing" : stored?.failedAt != null ? "failed" : "ready",
       text: short, // = short: an older renderer still shows one line (§13.5)
       title: typeof e?.title === "string" ? e.title : null,
       short,
@@ -692,10 +703,10 @@ export function createProjectSummaries(deps) {
     return out;
   }
 
-  /** The owner-facing words for a Fleet row's `askedBy` (a chat row is the owner's own). */
+  /** The owner-facing source of a Fleet row's start, from what the box recorded (`askedBy`); a row with no such record says nothing (never "you"). */
   const byOfAsked = (row) => {
     const by = row?.askedBy?.by;
-    return by === "manta" ? "manta-for-you" : by === "routine" || by === "agent-chat" || by === "you" ? by : row?.kind === "chat" ? "you" : null;
+    return by === "manta" ? "manta-handoff" : by === "routine" || by === "agent-chat" ? by : null;
   };
 
   /**
@@ -732,16 +743,23 @@ export function createProjectSummaries(deps) {
     return out;
   }
 
-  async function inputsOf(section, needs, sched, activityOf = null) {
+  /**
+   * @param {number} snapshotAt the instant the pass began, BEFORE anything was read: the summary written from these inputs reflects at least everything
+   *   up to it, so it is the cutoff for "new since the owner saw it" — never the (later) time the model call ended, which would count a message sent
+   *   while it was writing as already seen
+   */
+  async function inputsOf(section, needs, sched, endedAll = null, activityOf = null, snapshotAt = now()) {
     let ended = [];
     try {
-      ended = ((await recentEnded(section.slug)) ?? []).slice(0, ENDED_MAX);
+      ended = ((endedAll ? endedAll[section.slug] : await recentEnded(section.slug)) ?? []).slice(0, ENDED_MAX);
     } catch (e) {
       log("[project-summaries] couldn't read the ended tasks:", e?.message ?? e);
     }
     const activity = activityOf ? await activityOf(section.slug) : { events: [], stamps: [] };
     const { timeline, rhythm } = buildTimeline(taskEventsOf(activity.events, ended), { stamps: activity.stamps, now: now() });
     const startedBy = new Map(activity.events.filter((e) => e.kind === "task-started" && e.jobId).map((e) => [e.jobId, e.by]));
+    // a chat the owner wrote into (a message the box recorded as theirs): the only way a running chat is "the owner's"
+    const ownerSessions = new Set(activity.events.filter((e) => OWNER_MESSAGE_KINDS.includes(e.kind) && e.sessionId).map((e) => e.sessionId));
     const stretchOf = (at) => (rhythm.stretchStartedAt == null || at >= rhythm.stretchStartedAt ? "this" : "earlier");
     const running = [...section.running].sort((a, b) => b.startedAt - a.startedAt).map((r, i) => ({
       key: r.key || r.jobId,
@@ -753,7 +771,7 @@ export function createProjectSummaries(deps) {
       minutes: Math.max(0, Math.round((now() - r.startedAt) / 60_000)),
       branch: r.branch ?? null,
       sessionId: r.sessionId ?? null,
-      by: startedBy.get(r.jobId) ?? byOfAsked(r),
+      by: startedBy.get(r.jobId) ?? byOfAsked(r) ?? (r.sessionId && ownerSessions.has(r.sessionId) ? "you" : null),
       stretch: Number.isFinite(r.startedAt) && r.startedAt > 0 ? stretchOf(r.startedAt) : null,
     }));
     let overview = "";
@@ -770,7 +788,7 @@ export function createProjectSummaries(deps) {
     const followups = [...(sched?.followups ?? [])].sort(byNextRun).slice(0, SCHEDULED_MAX).map((f, i) => ({ n: i + 1, id: f.id, label: f.label, chat: f.chat, cron: f.cron, recurring: f.recurring !== false, cadence: describeCadence(f.cron, f.recurring !== false), nextAt: f.nextAt ?? null }));
     // the ids of the owner's own messages in the window: new chats and steers make the summary due (§7); the excerpts themselves are read only at write time
     const userPromptIds = activity.events.filter((e) => OWNER_MESSAGE_KINDS.includes(e.kind) && e.messageId).map((e) => e.messageId);
-    return { running, paused, ended, decisions, questions, overview, routines, followups, timeline, rhythm, userPromptIds };
+    return { running, paused, ended, decisions, questions, overview, routines, followups, timeline, rhythm, userPromptIds, snapshotAt };
   }
 
   /** What `fingerprintOf` reads from an inputs object. */
@@ -813,6 +831,7 @@ export function createProjectSummaries(deps) {
     if (stopped) return;
     const started = [];
     await passLock.runExclusive(async () => {
+      const snapshotAt = now(); // before anything is read: see `inputsOf`
       let tasks;
       let needs;
       try {
@@ -827,26 +846,37 @@ export function createProjectSummaries(deps) {
       const candidates = candidatesOf(overview, scheduled, tasks);
       const activityOf = activityReader();
       const d = await load();
+      let endedAll = null; // read once, only when a project is due
       for (const section of candidates) {
         if (claimed.has(section.slug) || claimed.size >= MAX_IN_FLIGHT) continue;
         const entry = d.projects[section.slug];
         const stamp = now();
         const stored = typeof entry?.short === "string" && entry.short !== "" && Number.isFinite(entry.writtenAt);
-        if (stored && stamp - entry.writtenAt < SUCCESS_INTERVAL_MS) continue;
+        // an entry of an older writer is due now (it is not shown meanwhile), whatever its age or fingerprint
+        const stale = stored && !isCurrent(entry);
+        if (stored && !stale && stamp - entry.writtenAt < SUCCESS_INTERVAL_MS) continue;
         if (entry?.failedAt != null && stamp - entry.failedAt < FAILURE_RETRY_MS) continue;
-        if (section.gated && !(await ownerWroteSince(activityOf, section.slug, stored ? entry.writtenAt : 0))) continue;
-        const inputs = await inputsOf(section, needs, scheduled[section.slug], activityOf);
+        if (recentEndedAll && endedAll === null) {
+          try {
+            endedAll = (await recentEndedAll()) ?? {};
+          } catch (e) {
+            log("[project-summaries] couldn't read the ended tasks:", e?.message ?? e);
+            endedAll = false; // read per project below
+          }
+        }
+        if (section.gated && !(await ownerWroteSince(activityOf, section.slug, stored ? (entry.snapshotAt ?? entry.writtenAt) : 0))) continue;
+        const inputs = await inputsOf(section, needs, scheduled[section.slug], endedAll || null, activityOf, snapshotAt);
         const fp = fingerprintOf(fingerprintInputs(inputs));
         // an entry with no title was written by version 1: it is rewritten once, still under the 15-minute rule above
-        if (stored && entry.title && entry.fingerprint === fp) continue;
+        if (stored && !stale && entry.title && entry.fingerprint === fp) continue;
         claimed.add(section.slug);
-        started.push(attempt(section, inputs, fp, stored ? entry : null));
+        started.push(attempt(section, inputs, fp));
       }
     });
     await Promise.all(started);
   }
 
-  async function attempt(section, inputs, fp, previous) {
+  async function attempt(section, inputs, fp) {
     const slug = section.slug;
     try {
       const newest = inputs.running.find((r) => r.sessionId) ?? null;
@@ -865,6 +895,7 @@ export function createProjectSummaries(deps) {
       // the short excerpts of the owner's own messages (≤ 6, only for the newest events that carry one): read now, used for this prompt, never stored
       const timeline = await withExcerpts(inputs.timeline);
       const d = await load();
+      // what the owner saw is metadata only: when, and the input snapshot of that summary (the cutoff). Never its text.
       const seen = d.projects[slug]?.seen ?? null;
       const seenState = seen ? "seen" : d.seenReportsSince != null ? "never" : "unknown";
       const prompt = buildPrompt({
@@ -876,12 +907,11 @@ export function createProjectSummaries(deps) {
         rhythm: inputs.rhythm,
         seen,
         seenState,
-        newSince: seen ? newSinceOf(timeline, seen.writtenAt) : [],
+        newSince: seen ? newSinceOf(timeline, seen.snapshotAt) : [],
         decisions: inputs.decisions.map((x) => (x.at > 0 ? `${clip(x.title, 120)} (waiting ${agoText(now() - x.at).replace(/ ago$/, "")})` : x.title)),
         questions: inputs.questions.map((q) => q.text),
         routines: inputs.routines,
         followups: inputs.followups,
-        previous: previous ? { title: previous.title, short: previous.short, details: previous.details, writtenAt: previous.writtenAt } : null,
         now: now(),
       });
       const call = (w) => generate({ instruction: prompt.text, model: { providerID: w.providerID, modelID: w.modelID } });
@@ -926,7 +956,7 @@ export function createProjectSummaries(deps) {
       writing.delete(slug);
       await mutate((d) => {
         const old = d.projects[slug];
-        const hadText = old && typeof old.short === "string" && old.short !== "" && Number.isFinite(old.writtenAt);
+        const hadText = old && typeof old.short === "string" && old.short !== "" && Number.isFinite(old.writtenAt) && Number.isFinite(old.snapshotAt);
         d.projects[slug] = {
           title: title.text,
           short: short.text,
@@ -934,11 +964,13 @@ export function createProjectSummaries(deps) {
           writtenAt: now(),
           phrases,
           fingerprint: fp,
+          writerVersion: WRITER_VERSION,
           failedAt: null,
           failure: null,
-          // what the owner saw stays; the version this one replaces is kept so a late report for it can still be matched (§5.4)
+          snapshotAt: inputs.snapshotAt,
+          // what the owner saw stays; the version this one replaces keeps its metadata so a late report for it can still be matched (§5.4)
           ...(old?.seen ? { seen: old.seen } : {}),
-          ...(hadText ? { priorText: textOfEntry(old) } : old?.priorText ? { priorText: old.priorText } : {}),
+          ...(hadText ? { prior: { writtenAt: old.writtenAt, snapshotAt: old.snapshotAt } } : old?.prior ? { prior: old.prior } : {}),
         };
       });
       publish();
@@ -952,29 +984,26 @@ export function createProjectSummaries(deps) {
   /** The newest ≤ 6 owner messages on the timeline get their excerpt (a failed or refused read leaves the event without one). */
   async function withExcerpts(timeline) {
     const targets = new Set(excerptTargets(timeline).map((e) => e.n));
-    const out = [];
-    for (const e of timeline) {
-      if (!targets.has(e.n)) {
-        out.push(e);
-        continue;
-      }
-      let excerpt = null;
-      try {
-        excerpt = await userExcerpt(e.sessionId, e.messageId);
-      } catch {
-        excerpt = null;
-      }
-      out.push(typeof excerpt === "string" && excerpt.trim() !== "" ? { ...e, excerpt: excerpt.trim().slice(0, 140) } : e);
-    }
-    return out;
+    return Promise.all(
+      timeline.map(async (e) => {
+        if (!targets.has(e.n)) return e;
+        let excerpt = null;
+        try {
+          excerpt = await userExcerpt(e.sessionId, e.messageId);
+        } catch {
+          excerpt = null;
+        }
+        return typeof excerpt === "string" && excerpt.trim() !== "" ? { ...e, excerpt: excerpt.trim().slice(0, 140) } : e;
+      }),
+    );
   }
 
   /**
    * `agents:project-summary-seen` (relevance spec §5.4, §11.1): the desktop says a project's summary was on screen (or freshly shown after a manual
-   * refresh). A report for the current text or the one before it keeps a COPY of that text as what the owner saw, with the box's own receipt time;
-   * anything else (an older or unknown version, an unknown project, a malformed item) is ignored and counted. A report never writes a summary, never
-   * touches the fingerprint or the throttle, and one that only moves the time forward by under 5 minutes stays in memory (the file is written when
-   * the text, the first-ever report or a bigger step changes). Returns a result — never throws.
+   * refresh). A report for the current version or the one before it records the box's own receipt time and that version's input snapshot — metadata,
+   * no text; anything else (an older or unknown version, a version the page does not show, an unknown project, a malformed item) is ignored and
+   * counted. A report never writes a summary, never touches the fingerprint or the throttle, and one that only moves the time forward by under 5
+   * minutes stays in memory (the file is written when the version, the first-ever report or a bigger step changes). Returns a result — never throws.
    * @param {{seen?: Array<{slug: string, writtenAt: number, via: "view"|"refresh"}>}} input
    * @returns {Promise<{ok: true, recorded: number, ignored: number} | {ok: false, error: string}>}
    */
@@ -996,8 +1025,9 @@ export function createProjectSummaries(deps) {
           continue;
         }
         const e = Object.hasOwn(d.projects, slug) ? d.projects[slug] : null;
-        const text = !e ? null : e.writtenAt === writtenAt && e.short ? textOfEntry(e) : e.priorText?.writtenAt === writtenAt ? e.priorText : null;
-        if (!text || (e.seen && e.seen.writtenAt > writtenAt)) {
+        // the version reported: the current one (only while the page shows it: its writer is current) or the one before it
+        const version = !e ? null : e.writtenAt === writtenAt && e.short && isCurrent(e) && Number.isFinite(e.snapshotAt) ? { writtenAt, snapshotAt: e.snapshotAt } : e.prior?.writtenAt === writtenAt ? e.prior : null;
+        if (!version || (e.seen && e.seen.writtenAt > writtenAt)) {
           ignored += 1;
           continue;
         }
@@ -1005,7 +1035,7 @@ export function createProjectSummaries(deps) {
           if (at - (seenOnDisk.get(slug) ?? 0) >= SEEN_DISK_MIN_MS || (via === "refresh" && e.seen.via !== "refresh")) persist = true;
           e.seen = { ...e.seen, seenAt: at, via };
         } else {
-          e.seen = { ...text, details: [...(text.details ?? [])], seenAt: at, via };
+          e.seen = { writtenAt: version.writtenAt, snapshotAt: version.snapshotAt, seenAt: at, via };
           persist = true;
         }
         if (d.seenReportsSince == null) {
@@ -1064,6 +1094,7 @@ export function createProjectSummaries(deps) {
     let started = null;
     let refusal = null;
     await passLock.runExclusive(async () => {
+      const snapshotAt = now(); // before anything is read: see `inputsOf`
       if (claimed.has(slug)) {
         refusal = { ok: true, alreadyWriting: true };
         return;
@@ -1089,13 +1120,10 @@ export function createProjectSummaries(deps) {
         refusal = { ok: false, error: "Manta is busy writing other summaries — try again in a moment." };
         return;
       }
-      const d = await load();
-      const entry = d.projects[slug];
-      const stored = typeof entry?.short === "string" && entry.short !== "" && Number.isFinite(entry.writtenAt);
-      const inputs = await inputsOf(section, needs, scheduled[slug], activityReader());
+      const inputs = await inputsOf(section, needs, scheduled[slug], null, activityReader(), snapshotAt);
       const fp = fingerprintOf(fingerprintInputs(inputs));
       claimed.add(slug);
-      started = attempt(section, inputs, fp, stored ? entry : null);
+      started = attempt(section, inputs, fp);
     });
     if (refusal) return refusal;
     try {

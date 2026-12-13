@@ -138,13 +138,20 @@ test("scheduler: MAX_PER_TICK caps a tick with 5 candidates", async () => {
   assert.deepEqual(compactCalls, ["s1", "s2"]);
 });
 
-test("scheduler: disabled pass-through → no compaction", async () => {
+test("scheduler: disabled pass-through → no compaction, and the candidates (a tmux read + the ledger) are not even listed", async () => {
+  let listed = 0;
+  let on = false;
   const { scheduler, compactCalls } = makeScheduler({
-    listCandidates: async () => [candidate("s1")],
-    enabled: () => false,
+    listCandidates: async () => (listed++, [candidate("s1")]),
+    enabled: () => on,
   });
   await scheduler.tick();
   assert.deepEqual(compactCalls, []);
+  assert.equal(listed, 0, "off: nothing can be compacted, so nothing is listed every minute");
+  on = true; // the switch is read per tick
+  await scheduler.tick();
+  assert.equal(listed, 1);
+  assert.deepEqual(compactCalls, ["s1"]);
 });
 
 test("scheduler: busy blocks a candidate (isBusy during evaluation)", async () => {

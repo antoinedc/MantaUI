@@ -1,6 +1,6 @@
 // wiring.mjs — builds the knowledge parts that sit on top of the engine's foundation and wires them
 // to each other (spec §5, §6.6, §8): capture, correction detector, repository writer, skill trial +
-// learned skills, blackboard import, CTO mirror and the weekly notice.
+// learned skills and the weekly notice.
 //
 // The engine calls `createKnowledgeParts(ctx, d)` once, from `init()`, with the foundation handles
 // (`ctx`: state, store, registry, sessionMap, queue, budget, changes, scanner, settings, git, dir, now, log,
@@ -8,8 +8,7 @@
 // db worker, notifications). It returns what the engine needs:
 //   layerDeps      handed to the curator layer as `deps.corrections | repoWriter | skills`
 //   observeRaw(ev) fed every raw opencode event (capture activity, trial completion)
-//   maintain()     one pass from the maintenance poller (capture tick, blackboard import, weekly notice)
-//   mirrorCtoFact  the live `cto_fact` mirror (§5.4)
+//   maintain()     one pass from the maintenance poller (capture tick, weekly notice)
 //   capabilities() what is on, for `status().parts`
 //
 // Each part is OFF when its collaborators are absent (reported, never a crash). No part is built when `d`
@@ -17,8 +16,6 @@
 
 import { createCapture, createCaptureMessageSource, makeReportCost } from "./capture.mjs";
 import { createCorrectionDetector, createUserMessageReader } from "./corrections.mjs";
-import { createBlackboardImport, createKeyResolver } from "./blackboardImport.mjs";
-import { createCtoMirror } from "./ctoMirror.mjs";
 import { createWeeklyNotice } from "./weeklyNotice.mjs";
 import { forgeFindOpenPullRequest, forgeGetPullRequest } from "../forge/index.mjs";
 import { createRepoWriter } from "./repoWriter.mjs";
@@ -147,10 +144,10 @@ export function createSkillEvidence({ state, queue, store, settings, now = Date.
  * @param {object} d    collaborators from manta-server:
  *   runEphemeral, resolveModelForClass, configGet,
  *   oc {listMessages, createSession, sendPrompt, abortSession, deleteSessionRaw?}, local {gitAddWorktree, gitRemoveWorktree},
- *   runDbTask, listTmuxProjects, isUserAuthored(messageID), getSession, isCtoSession, summariesFor(sessionID) (the handoff
+ *   runDbTask, isUserAuthored(messageID), getSession, summariesFor(sessionID) (the handoff
  *   engine's delivered summaries; optional), oc.listMessagesSince (optional: catch-up reads forward from the bookmark),
  *   forge {findOpenPullRequest, createPullRequest, updatePullRequest, repoAccess?, getPullRequest?}, resolveToken,
- *   fireNotify, skillsDir, factsDir?, remoteUrlFor?
+ *   fireNotify, skillsDir, remoteUrlFor?
  */
 export function createKnowledgeParts(ctx, d = {}) {
   const { state, store, registry, sessionMap, queue, budget, changes, scanner, settings, git, dir, now = Date.now, log = console.warn } = ctx;
@@ -178,7 +175,6 @@ export function createKnowledgeParts(ctx, d = {}) {
       scanner,
       isUserAuthored,
       getSession: d.getSession,
-      isCtoSession: d.isCtoSession,
       now,
       log,
     });
@@ -267,20 +263,6 @@ export function createKnowledgeParts(ctx, d = {}) {
     layerDeps.skills = skills;
   }
 
-  // ---- blackboard import + live CTO mirror (§5.4, §6.1) ----------------------------------------------
-  let blackboard = null;
-  let mirror = null;
-  if (d.listTmuxProjects) {
-    const resolver = createKeyResolver({ listTmuxProjects: d.listTmuxProjects, registry, sessionMap, now });
-    blackboard = createBlackboardImport({ state, queue, changesLog: changes, resolver, factsDir: d.factsDir, now, log });
-    mirror = createCtoMirror({ resolver, queue, settings, log });
-    caps.blackboardImport = "on";
-    caps.ctoMirror = "on";
-  } else {
-    caps.blackboardImport = off("no tmux project list");
-    caps.ctoMirror = off("no tmux project list");
-  }
-
   // ---- the ONE weekly summary notification (the curator and the tidy-up send none) ------------------------
   let weekly = null;
   if (d.fireNotify) {
@@ -290,7 +272,7 @@ export function createKnowledgeParts(ctx, d = {}) {
 
   return {
     layerDeps,
-    handles: { capture, trial, blackboard, mirror, weekly, skills: layerDeps.skills, corrections: layerDeps.corrections, repoWriter: layerDeps.repoWriter },
+    handles: { capture, trial, weekly, skills: layerDeps.skills, corrections: layerDeps.corrections, repoWriter: layerDeps.repoWriter },
     /** Raw opencode events (any `session.*`): capture's activity tracking and the trial's completion. */
     observeRaw(ev) {
       capture?.observeRaw(ev);
@@ -300,7 +282,6 @@ export function createKnowledgeParts(ctx, d = {}) {
     async maintain() {
       const steps = [
         ["capture", () => capture?.tick()],
-        ["blackboard import", async () => (blackboard && !blackboard.isDone() ? blackboard.run({ budgetMs: 2_000 }) : null)],
         ["weekly notice", () => weekly?.tick()],
       ];
       for (const [name, fn] of steps) {
@@ -311,8 +292,6 @@ export function createKnowledgeParts(ctx, d = {}) {
         }
       }
     },
-    /** `cto_fact` → note (fire-and-forget at the call site). */
-    mirrorCtoFact: (fact) => (mirror ? mirror.mirrorCtoFact(fact) : Promise.resolve({ enqueued: false, reason: "off" })),
     capabilities: () => ({
       ...caps,
       corrections: layerDeps.corrections ? "on" : off("no model runner or db worker"),

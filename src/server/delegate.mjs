@@ -15,8 +15,7 @@
 // EVERY job is `engine:"v2"` (opencode-v2-next, Stage C): a real V2 child
 // session, completing from the child's RAW execution outcome (observeRaw →
 // settleV2Job) and reporting exactly ONE result to its parent — as a V2
-// synthetic (N7) for an ordinary parent, or through promptDelivery + the CTO
-// admission redirect when the parent is the CTO conversation. observeEvent (the
+// synthetic (N7). observeEvent (the
 // lifecycle-adapted stream) is kept only to adopt background `task` subagents
 // and to find a pausing job's tool-step boundary. There is no other completion
 // path: a record with no `engine` can only be a leftover of a pre-C2 box and
@@ -30,7 +29,8 @@
 // Sessions Manta merely observes (origin "observed", found by the active-session
 // reconciler) are track-only: they never count toward the cap and never get a result posted.
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -39,7 +39,8 @@ import { statePath } from "../shared/paths.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
 import { decisionLines, decisionFromForm, waitingLine, TASK_GONE, TASK_PAUSED } from "./taskDecision.mjs";
-import { readJsonSync, writeJsonAtomic, createMutex } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
+import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import {
   readProgressRecord as defaultReadProgress,
   clearProgress as defaultClearProgress,
@@ -95,6 +96,12 @@ import {
 } from "./autonomy.mjs";
 import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
+import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
+import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
+import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS } from "./jobRetention.mjs";
+import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
+
+const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
 
 // ---------------------------------------------------------------------------
 // Constants (mirrors capabilities.mjs exactly — reuse, do not diverge)
@@ -159,11 +166,10 @@ const PROGRESS_FLUSH_MS = 60_000;
 // the pause window is generous.
 const PAUSE_KEEP_MS = 7 * 24 * 60 * 60_000;
 // Terminal jobs are retained this long, OR until 50 records, whichever bites
-// first. The window + worktree are NEVER removed by the sweeper — only by an
+// first (jobRetention.mjs: the check-up reads the same numbers). The window + worktree are NEVER removed by the sweeper — only by an
 // explicit delete.
-const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60_000;
-const MAX_TERMINAL_JOBS = 50;
-const MAX_SUPERSEDED_PER_SESSION = 5;
+// Every continued round of a session is a new record and the one before it is `superseded`: only the live round's direct predecessor is
+// kept (the pair is what a rollback and the `continues` link need), and only while its successor is still in the store (applyRetention).
 // Activity-summary poller cadence (updates `activity` for running jobs only).
 const ACTIVITY_INTERVAL_MS = 10_000;
 // Sweeper cadence (matches capabilities.mjs SWEEP_INTERVAL_MS).
@@ -200,8 +206,30 @@ export async function loadJobsStrict(path = STORE_PATH) {
   return parsed.jobs;
 }
 
+// The shared, frozen, parsed job list for READ-ONLY callers (see fileSnapshot.mjs): re-read only when the file changed.
+// A caller that mutates the records and saves them must use `loadJobs` (its own fresh parse), never this.
+const jobsSnapshot = createFileSnapshotCache({
+  select: (parsed) => (Array.isArray(parsed?.jobs) ? parsed.jobs : []),
+  validate: (parsed) => Array.isArray(parsed?.jobs),
+});
+export async function loadJobsShared(path = STORE_PATH) {
+  return jobsSnapshot.get(path, EMPTY_JOBS);
+}
+/**
+ * `loadJobsStrict` for READ-ONLY callers: the same shared snapshot, and the same refusal (a missing file is `[]`, anything else
+ * that isn't a well-formed store throws), so the lead's checks and the Needs you / Fleet / conversations reads stop re-parsing the
+ * whole file per call without ever reading an unreadable store as an empty one.
+ */
+export async function loadJobsStrictShared(path = STORE_PATH) {
+  return jobsSnapshot.getStrict(path, EMPTY_JOBS);
+}
+const EMPTY_JOBS = Object.freeze([]);
+export const jobsSnapshotStats = () => jobsSnapshot.stats;
+
 export async function saveJobs(jobs, path = STORE_PATH) {
-  await writeJsonAtomic(path, JSON.stringify({ jobs }, null, 2));
+  // compact: the file is read by programs only, and indenting it cost a third of its size
+  await writeJsonAtomic(path, JSON.stringify({ jobs }));
+  jobsSnapshot.invalidate(path); // the shared snapshot too: an mtime can repeat within one clock tick
   ownerIndexCache.delete(path); // every in-process write drops the index (an mtime can repeat within one clock tick)
 }
 
@@ -228,17 +256,14 @@ function genId() {
  * omitted entirely when `worktree` is null (parent cwd was not a repo). Do not
  * add anything else and do not make it configurable.
  */
-export function buildJobPrompt({ prompt, worktree, branch, facts, ceilingMs, readOnly = false, allowPr = true, autonomy = "", specialist = false }) {
+export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly = false, allowPr = true, autonomy = "", specialist = false }) {
   const head = String(prompt ?? "").trim();
-  const factsSection =
-    facts && String(facts).trim().length > 0
-      ? "\n\n---\nRelevant project context (from the CTO blackboard):\n" + String(facts).trim() + "\n"
-      : "";
   const limit = formatDuration(Number.isFinite(ceilingMs) && ceilingMs > 0 ? ceilingMs : DEFAULT_CEILING_MS);
-  // A read-only job (an agent with isolation "none") changes nothing, so there is nothing to commit.
+  // Only a job in its own worktree is told to commit: a read-only job changes nothing, and a job in a folder with no worktree
+  // is told nothing about git (it works out for itself what the folder is).
   const budget =
     `Time: this job is stopped after ${limit} of work (and earlier if it makes no\n` +
-    (readOnly
+    (readOnly || !worktree
       ? "progress for 15 minutes).\n\n"
       : "progress for 15 minutes). Commit your work as you go so nothing is lost if it\n" + "is stopped.\n\n") +
     "Progress: keep your todo list current — it is shown to the user as your\n" +
@@ -269,8 +294,7 @@ export function buildJobPrompt({ prompt, worktree, branch, facts, ceilingMs, rea
           : "When you are done, end with your answer: a short summary of what you found and recommend."
         : specialist
           ? "When you are done, write a short summary of what you changed and why."
-          : "When you are done, end with a short summary of what you changed and why.") +
-      factsSection
+          : "When you are done, end with a short summary of what you changed and why.")
     );
   }
   return (
@@ -289,8 +313,7 @@ export function buildJobPrompt({ prompt, worktree, branch, facts, ceilingMs, rea
         "Never merge, never force-push, and never touch any other checkout.\n\n") +
     autonomySection +
     budget +
-    (specialist ? "When you are done, write a short summary of what you changed and why." : "When you are done, end with a short summary of what you changed and why.") +
-    factsSection
+    (specialist ? "When you are done, write a short summary of what you changed and why." : "When you are done, end with a short summary of what you changed and why.")
   );
 }
 
@@ -298,17 +321,21 @@ export function buildJobPrompt({ prompt, worktree, branch, facts, ceilingMs, rea
  * The completion message delivered to the parent session. The Branch/Worktree
  * lines are omitted when there is no worktree. On failure `<result>` is
  * replaced by `Error: <error>`. A job that ended `done` while its model state was
- * `blocked` says "needs a decision" instead of "done"; a job ended by the engine
+ * `blocked` says "needs a decision" instead of "ended"; a job ended by the engine
  * (stalled / time limit) carries a `Reason:` line; milestones the job reported
  * are listed. Built from the record alone, so a retry (or `clearProgress`) can't change it.
  */
 export function buildCompletionText(job) {
   const name = job?.name ?? "";
   const status = job?.status ?? "done";
-  const word = status === "done" && job?.endedBlocked === true ? "needs a decision" : status;
+  // the box's own word for a normal end is "ended": what the work amounts to is the agent's to say (its own line below)
+  const word = status === "done" ? (job?.endedBlocked === true ? "needs a decision" : "ended") : status;
   const lines = [`[background job "${name}" ${word}]`];
   // a task an agent started from its own conversation says which project it ran in (the agent's report names it)
   if (typeof job?.project?.name === "string" && job.project.name) lines.push(`Project: ${job.project.name.replace(/[\r\n]+/g, " ")}`);
+  // the agent's own one-liner, then what the box saw still running when the job ended (a fact, never a verdict)
+  if (status === "done" && job?.endedBlocked !== true && typeof job?.endLine === "string" && job.endLine) lines.push(`${END_LINE_PREFIX}${job.endLine}`);
+  lines.push(...commandsLines(job?.commandsAtEnd, job?.finishedAt));
   if (job?.worktree) {
     const changed = job?.filesChanged == null ? "0" : String(job.filesChanged);
     lines.push(`Branch: ${job.branch ?? ""} (${changed} files changed)`);
@@ -603,6 +630,24 @@ export function resolveOwner(projects, sessionID) {
   return null;
 }
 
+// The tmux session (workspace) that holds a folder: the one whose first folder or a window's folder IS it, else the one with the
+// deepest window / folder that contains it (a worktree of the project, a subfolder). Used when the asking chat has no window of its
+// own — its window was given to another chat or closed — so the job's window still lands in the project the work is for. Pure.
+export function resolveDirectoryOwner(projects, directory) {
+  if (!Array.isArray(projects) || typeof directory !== "string" || !directory) return null;
+  const dir = directory.length > 1 ? directory.replace(/\/+$/, "") : directory;
+  let best = null;
+  for (const p of projects) {
+    const paths = [p.defaultCwd, ...(p.windows || []).map((w) => w?.paneCurrentPath)].filter((x) => typeof x === "string" && x);
+    for (const raw of paths) {
+      const path = raw.length > 1 ? raw.replace(/\/+$/, "") : raw;
+      const depth = path === dir ? Infinity : dir.startsWith(`${path}/`) ? path.length : -1;
+      if (depth > (best?.depth ?? -1)) best = { depth, tmuxSession: p.tmuxSession };
+    }
+  }
+  return best ? { tmuxSession: best.tmuxSession } : null;
+}
+
 // Resolve the real parent for a forge-triggered delegate job (BET-844, spec
 // §3.4⑥). A forge event has no user session to inherit from, so the job's
 // window must land in the tmux project on this box that OWNS the repo checkout
@@ -655,9 +700,32 @@ function toWireRecord({ displayParentID: _retired, basePermission: _base, projec
 }
 
 // a result that carries a raw record (start / continue / resume) goes out the way a listed one does
+// The tracker's launch (src/server/tracker): its dispatcher mints a task's ids when a label commits, so a crash between the label and
+// the launch can neither lose the launch nor start a second task. `input.premint` carries those ids, `input.tracker` says which item and
+// label the task serves (the tracker finds its handler's rights from it). Both are validated here; nothing else may name a job's id.
+const PREMINT_ID = { jobId: /^job_[A-Za-z0-9-]{8,80}$/, childSessionId: /^ses_[A-Za-z0-9-]{8,80}$/, launchMessageId: /^msg_[A-Za-z0-9-]{8,80}$/, completionMessageId: /^msg_[A-Za-z0-9-]{8,80}$/ };
+function premintOf(input) {
+  const p = input?.premint;
+  if (!p || typeof p !== "object") return null;
+  return Object.entries(PREMINT_ID).every(([k, re]) => typeof p[k] === "string" && re.test(p[k])) ? { jobId: p.jobId, childSessionId: p.childSessionId, launchMessageId: p.launchMessageId, completionMessageId: p.completionMessageId } : null;
+}
+function trackerRefOf(input) {
+  const t = input?.tracker;
+  if (!t || typeof t !== "object") return null;
+  const keys = ["itemId", "labelId", "label", "dispatchId", "project"];
+  return keys.every((k) => typeof t[k] === "string" && t[k]) && Number.isInteger(t.round) ? { itemId: t.itemId, labelId: t.labelId, label: t.label, round: t.round, dispatchId: t.dispatchId, project: t.project } : null;
+}
+export const TRACKER_TOOLS = Object.freeze(["tracker_file", "tracker_read", "tracker_suggest", "tracker_comment", "tracker_label", "tracker_set"]);
+/** The tracker tools a task's ruleset lets through: every specialist's task may file, read, suggest and set (to close what it filed and clear what it asked: the box refuses the rest); a task the dispatcher started for a label may use all six (the box decides what each caller may do). */
+const SPECIALIST_TRACKER_TOOLS = Object.freeze(["tracker_file", "tracker_read", "tracker_suggest", "tracker_set"]);
+const trackerAllows = (job, { specialist = false, architect = false } = {}) =>
+  trackerRefOf(job) || (specialist && !architect)
+    ? (trackerRefOf(job) ? TRACKER_TOOLS : SPECIALIST_TRACKER_TOOLS).map((permission) => ({ permission, pattern: "*", action: "allow" }))
+    : [];
+
 const wireResult = (res) => (res && typeof res === "object" && res.job && typeof res.job === "object" ? { ...res, job: toWireRecord(res.job) } : res);
 
-export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobs, readProgress = defaultReadProgress, jobViews = null } = {}) {
+export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobsShared, readProgress = defaultReadProgress, jobViews = null } = {}) {
   const jobs = await load();
   // `sessionIDs` (auto-handoff §6.3): the whole replacement chain of the asked-for session.
   const wanted = Array.isArray(sessionIDs) ? new Set(sessionIDs) : null;
@@ -679,7 +747,7 @@ export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobs
   );
 }
 
-export async function getJob(id, { load = loadJobs, readProgress = defaultReadProgress, jobViews = null } = {}) {
+export async function getJob(id, { load = loadJobsShared, readProgress = defaultReadProgress, jobViews = null } = {}) {
   const jobs = await load();
   const job = jobs.find((j) => j.id === id);
   if (!job) return null;
@@ -735,7 +803,7 @@ function findStampedWindow(projects, childSessionID) {
 // The tmux project that owns a directory: an exact match on a project's cwd or a window's
 // path wins; otherwise the most specific project path that contains the directory; last, a
 // window inside it (the same direction resolveForgeOwner matches). "/" never owns anything.
-function ownerByDirectory(projects, directory) {
+export function ownerByDirectory(projects, directory) {
   const dir = trimSlashes(directory);
   if (typeof dir !== "string" || !dir.startsWith("/")) return null;
   let best = null;
@@ -935,7 +1003,6 @@ export async function adoptExistingSession(input, deps = {}) {
         origin,
         link: null,
         actor: "user",
-        correlation: null,
         sweepAllowanceMs: null,
         permission: null,
         status: "running",
@@ -1099,7 +1166,7 @@ function unroutableError(structured, src) {
  * this wrapper THROWS `Error` with `.code = "no-healthy-endpoint"` and
  * `.excluded` (endpoint keys) so the caller fails its operation instead of
  * dispatching on a model the router knows is dead. startJob refuses the spawn
- * before any window exists; the CTO's defaultResolveModel lets it fail the run.
+ * before any window exists.
  *
  * @param {object} [input]
  * @param {object|null} [input.incumbent]  the model the code would have used today
@@ -1217,7 +1284,7 @@ export function chooseSubagentModel({
   console.log(describeDecision(decision, { surface: "sub", agent }));
   // BET-1535 (S3): a no-healthy-endpoint verdict is a typed failure, not a
   // model. It must reach the operation — the spawn refuses (before any window
-  // exists) and the CTO resolver fails the run — instead of silently
+  // exists) — instead of silently
   // substituting the incumbent (possibly the excluded endpoint) or the box
   // default. The never-throw contract covers routing EXCEPTIONS only (caught
   // above, incumbent returned); the verdict propagates as a typed error the
@@ -1258,11 +1325,61 @@ function launchRefusal(jobs, parentSessionID) {
   return null;
 }
 
+// A new launch is refused when the SAME work is already going: a task Manta runs (running — an unconfirmed launch counts too, it may
+// well be running) for the same agent, in the same project, with the same title or the very same brief. The rule is deliberately this
+// simple and this narrow: a different title and brief is a different task, a finished task is never a duplicate, and an explicit
+// continuation (`continueJob` / `delegate_send`) is another code path altogether and is never asked. A launch that carries the
+// tracker's pre-minted ids names its own idempotency and is not asked either.
+export const ALREADY_RUNNING = "ALREADY_RUNNING";
+const normText = (s) => String(s ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+// The project is the RESOLVED project (`projectKey` / `project.slug`) when both sides have one, else the same folder.
+const sameProject = (a, b) => (a.slug && b.slug ? a.slug === b.slug : !!(a.dir && b.dir && a.dir === b.dir));
+const projectKeyOf = (slug, dir) => ({ slug: typeof slug === "string" && slug ? slug : null, dir: dir ? resolvePath(String(dir)) : null });
+// The brief the caller wrote, as a short key: the dispatch prompt around it (project brief, learned rules, a chat excerpt) differs from one
+// launch to the next, so the stored key — not the prompt — is what two launches are compared by.
+const briefKeyOf = (text) => {
+  const t = normText(text);
+  return t ? createHash("sha1").update(t).digest("hex").slice(0, 16) : null;
+};
+
+/**
+ * The running task a new launch duplicates, or null. `input` is the launch's own input (`agent`, `title`, `project`), `prompt` its brief.
+ * @returns {{ job: object, error: string }|null}
+ */
+export function findDuplicateLaunch(jobs, { input, prompt, parentDirectory }, now = Date.now()) {
+  if (input?.premint !== undefined) return null;
+  const agent = typeof input?.agent === "string" && input.agent.trim() ? input.agent.trim() : V2_JOB_AGENT;
+  const wanted = projectKeyOf(input?.projectKey ?? input?.project?.slug, parentDirectory);
+  const title = normText(initialTitle(input, prompt).title);
+  const brief = briefKeyOf(input?.taskBrief ?? prompt);
+  const twin = (Array.isArray(jobs) ? jobs : []).find(
+    (j) =>
+      j?.status === "running" &&
+      j.origin === "delegate" &&
+      completionOwnerOf(j) === "manta" &&
+      !j.supersededBy &&
+      j.launchState !== "request-reserved" &&
+      (j.agent ?? V2_JOB_AGENT) === agent &&
+      sameProject(wanted, projectKeyOf(j.projectKey ?? j.project?.slug, j.parentDirectory)) &&
+      ((title && normText(j.title) === title) || (brief && (j.briefKey ?? briefKeyOf(j.prompt)) === brief)),
+  );
+  if (!twin) return null;
+  const minutes = Math.max(0, Math.round((now - (twin.startedAt ?? twin.createdAt ?? now)) / 60_000));
+  const unconfirmed = twin.launchState !== "running" ? "; its launch isn't confirmed yet, Manta is checking it" : "";
+  return {
+    job: twin,
+    error: `already running: ${twin.agentName ? `${twin.agentName}'s ` : ""}"${twin.title || twin.name}" (${twin.id}), started ${minutes} min ago${unconfirmed}. Nothing was started; wait for its result instead of starting it again (if this is different work, give it a different title and brief)`,
+  };
+}
+
 export const ADMIT_STORE_ERROR = "Couldn't read the task list; try again";
 
 // The store read of a registration that carries an `admit` check: strict (an unreadable store is a refusal, never an
 // empty list that gets saved over). A test-injected `load` is used as given; production has none and reads strictly.
 const admitLoader = (deps) => deps.loadStrict ?? (deps.load ? deps.load : loadJobsStrict);
+// The same strict read for a caller that only LOOKS (the lead's checks, Needs you, Fleet, conversations): production serves it from the
+// shared snapshot instead of parsing the whole file per call; it is frozen, so a registration — which saves what it read — keeps `admitLoader`.
+const readOnlyStrictLoader = (deps) => deps.loadStrict ?? (deps.load ? deps.load : () => loadJobsStrictShared(deps.storePath ?? STORE_PATH));
 
 // Run the caller's admission check under the jobs lock. A string refuses with it; a throw is a refusal too.
 async function runAdmit(admit, jobs, ...extra) {
@@ -1274,9 +1391,7 @@ async function runAdmit(admit, jobs, ...extra) {
   }
 }
 
-// The job name — an explicit `name` (e.g. the work item's objective, so CTO
-// workers aren't all "you-are-the-implementation") wins over the first words of
-// the prompt.
+// The job name — an explicit `name` wins over the first words of the prompt.
 function jobNameFor(input, prompt) {
   return (typeof input?.name === "string" && slugifyProjectName(input.name.trim().split(/\s+/).slice(0, 6).join(" "))) ||
     deriveName(prompt);
@@ -1310,13 +1425,30 @@ function titleLater(job, text, deps) {
   })();
 }
 
-// Create the job's worktree + record its baseSha. A worktree failure continues
+/**
+ * A folder with nothing to make a separate checkout from (no repository, or one with no commit yet): the work runs in the folder
+ * itself, with no worktree and no branch. A git answer that isn't a fact about the folder (a timeout, a refusal) is not
+ * a decision either way: the worktree is tried as for any repository, and its failure refuses where isolation is required.
+ */
+async function startsInFolder(directory, { gitRun }) {
+  if (typeof gitRun !== "function") return false;
+  try {
+    return hasNothingToBranchFrom(await checkoutState((args) => gitRun(["-C", directory, ...args])));
+  } catch (e) {
+    console.warn(`[delegate] couldn't tell whether ${directory} has a commit; trying a worktree:`, e?.message ?? e);
+    return false;
+  }
+}
+
+// Create the job's worktree + record its baseSha. A folder with no commit to branch
+// from (see `startsInFolder`) runs in place. Otherwise a worktree failure continues
 // with worktree = branch = baseSha = null and cwd = parentDirectory — UNLESS the
 // caller demands isolation (§8.1: for implementation work, isolationRequired is
 // true and a worktree failure must fail BEFORE prompting, never fall back to the
 // original repository directory), which returns `{ refusal }`.
 async function prepareWorktree({ input, name, parentDirectory }, deps) {
   const { gitAddWorktree, gitRun } = deps;
+  if (await startsInFolder(parentDirectory, deps)) return { worktree: null, branch: null, baseSha: null, cwd: parentDirectory, startedBare: true };
   let worktree = null;
   let branch = null;
   let baseSha = null;
@@ -1344,6 +1476,14 @@ async function prepareWorktree({ input, name, parentDirectory }, deps) {
     cwd = parentDirectory;
   }
   if (worktree) {
+    const checkout = currentRequestLaunch()?.checkout;
+    if (checkout) {
+      // The input commit came from the trusted snapshot collector, never from
+      // a model-supplied path. A fix starts at C1, not a stale Dev branch.
+      await gitRun(["-C", worktree, "checkout", "-B", branch, checkout.commitSha]);
+      const { stdout } = await gitRun(["-C", worktree, "status", "--porcelain", "--untracked-files=all"]);
+      if (String(stdout).trim()) throw new Error("The prepared request checkout is not clean");
+    }
     try {
       const { stdout } = await gitRun(["-C", worktree, "rev-parse", "HEAD"]);
       baseSha = String(stdout ?? "").trim() || null;
@@ -1365,8 +1505,7 @@ async function prepareWorktree({ input, name, parentDirectory }, deps) {
  *        unmatchable value fails the delegation loudly naming candidates.
  *        `modelHint` — optional SUGGESTED model (same forms as `model`). Unlike
  *        `model` it does NOT switch Auto off: it is the router's incumbent, so
- *        usage-aware routing may replace it. Used by the CTO for models it
- *        chose itself (only a user-named model is passed as `model`).
+ *        usage-aware routing may replace it (only a user-named model is passed as `model`).
  *        `subagent_type` (BET-1275 11a) — the job's own intent declaration; Auto
  *        routing applies this agent's tier floor instead of a hardcoded
  *        "general". Absent/blank maps to "general".
@@ -1380,6 +1519,9 @@ async function prepareWorktree({ input, name, parentDirectory }, deps) {
   *        chooseSubagentModel only as a test seam)
  */
 export async function startJob(input, deps = {}) {
+  if (!currentRequestLaunch() && TRACKING_FIELDS.some((k) => input?.[k] !== undefined)) return { ok: false, code: "unavailable", error: "Request-bound delegation must use the delivery adapter" };
+  // An untracked launch marks the same boundary a tracked one does (see `beginLaunch` below): a refusal before it started nothing.
+  currentUntrackedLaunch()?.arm?.();
   const { listModels, configGet = async () => ({}), listSnapshots = () => [] } = deps;
   // listRoutableModels defaults its `models` argument to the REAL opencode.mjs
   // listModels whenever it is handed `undefined` — so passing an absent reader
@@ -1448,8 +1590,8 @@ export async function startJob(input, deps = {}) {
     requestedModel = `${deliverModel.providerID}/${deliverModel.modelID}`;
   }
 
-  // A model HINT (distinct from a named model): a caller's own suggestion —
-  // e.g. the CTO picking a worker model on its own initiative — that Auto
+  // A model HINT (distinct from a named model): a caller's own suggestion
+  // that Auto
   // routing may override. It is NOT the off switch. It becomes the router's
   // incumbent, so with routing off (or no survivor) the job runs on it exactly
   // as a named model would, and with routing on the usage-aware router decides
@@ -1575,7 +1717,7 @@ export async function startJob(input, deps = {}) {
 
   const effectiveModel = input?.model ? deliverModel : routedModel;
 
-  // Every job — the CTO's workers included — is a real V2 child session moved
+  // Every job is a real V2 child session moved
   // into its worktree, completing from raw execution outcomes.
   return wireResult(await startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel }, deps));
 }
@@ -1728,8 +1870,12 @@ export async function observeEvent(evt, deps = {}) {
   // A pause was requested and this running job's child just finished a tool: its
   // step boundary. Only the interrupt happens here — the child's raw
   // `interrupted` outcome is what parks the job (finishV2Job).
+  // Only a finished tool can be that boundary, and only a running job's own session can be pausing: both are known without the
+  // store (the event, and the live index of running jobs), so every other part update returns before touching it.
+  if (!isToolStepBoundary(evt?.properties?.part)) return;
+  if (deps.liveness && deps.liveness.jobIdOf(sid) == null) return;
   const job = (await load()).find((j) => j.childSessionID === sid && j.status === "running");
-  if (job?.pauseRequested && isToolStepBoundary(evt?.properties?.part)) {
+  if (job?.pauseRequested) {
     await interruptForPause(job, deps);
   }
 }
@@ -1774,9 +1920,11 @@ async function countFilesChanged(job, deps) {
 // The commit the job's branch is at when its round ends (the learner reads what the user committed AFTER it, Architect v2 §5.1). null when
 // there is no worktree or git can't say; only a real commit id is kept.
 async function readEndHead(job, deps) {
-  if (!job.worktree || typeof deps.gitRun !== "function") return null;
+  // the worktree's head; for a task that began in a folder with no commit, that folder's head (its first commit)
+  const directory = job.worktree ?? (job.startedBare ? job.executionDirectory ?? job.parentDirectory : null);
+  if (!directory || typeof deps.gitRun !== "function") return null;
   try {
-    const out = await deps.gitRun(["-C", job.worktree, "rev-parse", "HEAD"]);
+    const out = await deps.gitRun(["-C", directory, "rev-parse", "HEAD"]);
     const sha = String(out?.stdout ?? "").trim();
     return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
   } catch {
@@ -2024,6 +2172,14 @@ export async function sweepDelegateJobs(deps = {}) {
   }
 }
 
+// The one-time copy made before a release first rewrites the store destructively (per store file, remembered for the process).
+const jobsBackups = new Map();
+const jobsBackupFor = (deps) => {
+  const path = deps.storePath ?? STORE_PATH;
+  if (!jobsBackups.has(path)) jobsBackups.set(path, createStoreBackup(path));
+  return deps.backupStore ?? jobsBackups.get(path);
+};
+
 // Retention prune: re-read the store fresh so the prune cannot clobber a write a concurrent
 // writer persisted while this sweep was inspecting a stale snapshot.
 //
@@ -2034,21 +2190,92 @@ export async function sweepDelegateJobs(deps = {}) {
 // (its window belongs to the successor).
 async function persistRetention({ load, save, deps }, nowMs) {
   const peek = (await load()) ?? [];
-  if (peek.length === 0) return;
-  for (const j of applyRetention(peek, nowMs).pruned) {
+  if (peek.length === 0) return { pruned: 0, slimmed: 0 };
+  const plan = applyRetention(peek, nowMs);
+  if (plan.pruned.length > 0 || plan.slimmed > 0) {
+    // Before ANYTHING is removed (a window closed, a record dropped, a field slimmed): the original, once. No copy → no rewrite, retried next sweep.
+    const backup = await jobsBackupFor(deps ?? {}).ensure();
+    if (!backup.ok) return { pruned: 0, slimmed: 0, skipped: backup.error };
+  }
+  for (const j of plan.pruned) {
     if (j.worktree) continue;
     await withSessionResources(j.childSessionID, async () => {
       const live = ((await load()) ?? []).find((x) => x.id === j.id) ?? j;
       if (!live.supersededBy) await closeJobWindowLocked(live, deps ?? {});
     });
   }
-  await jobsLock.runExclusive(async () => {
+  return jobsLock.runExclusive(async () => {
     const jobs = await load();
-    if (jobs.length === 0) return;
-    const { retained, pruned } = applyRetention(jobs, nowMs);
-    if (pruned.length === 0) return;
+    if (jobs.length === 0) return { pruned: 0, slimmed: 0 };
+    const { retained, pruned, slimmed } = applyRetention(jobs, nowMs);
+    if (pruned.length === 0 && slimmed === 0) return { pruned: 0, slimmed: 0 };
     await save(retained);
+    return { pruned: pruned.length, slimmed };
   });
+}
+
+/**
+ * Boot: bring a store written by an older release down to what the retention rules keep today (superseded copies, the fields a finished
+ * record no longer needs) and remove the temp files an interrupted write left beside it. The sweep does the same every minute; this
+ * makes the first read after an upgrade already small instead of waiting for it. Idempotent (a second run changes nothing) and never
+ * throws: a store that can't be read or written is reported and left exactly as it was. The first time it would rewrite anything, the
+ * original is copied beside it (`delegate-jobs.json.pre-compact-<date>`, never overwritten); when that copy can't be made nothing is
+ * rewritten (`skipped`), here or by the sweep, until it can.
+ */
+export async function compactJobsStore(deps = {}) {
+  const path = deps.storePath ?? STORE_PATH;
+  const load = deps.load ?? (() => loadJobs(path));
+  const save = deps.save ?? ((jobs) => saveJobs(jobs, path));
+  const sizeOf = () => {
+    try {
+      return statSync(path).size;
+    } catch {
+      return null; // no store yet
+    }
+  };
+  try {
+    const before = sizeOf();
+    const { pruned, slimmed, skipped } = await persistRetention({ load, save, deps }, (deps.now ?? Date.now)());
+    const leftovers = await removeStaleTempFiles(path);
+    if (skipped) return { pruned, slimmed, leftovers, skipped }; // (reported by the backup; the server starts as usual)
+    if (pruned > 0 || slimmed > 0 || leftovers > 0) {
+      console.log(`[delegate] compacted the jobs store: ${pruned} records dropped, ${slimmed} slimmed, ${before ?? 0} → ${sizeOf() ?? 0} bytes, ${leftovers} leftover temp files removed`);
+    }
+    return { pruned, slimmed, leftovers };
+  } catch (e) {
+    console.warn("[delegate] compacting the jobs store failed (it is left as it was):", e?.message ?? e);
+    return { pruned: 0, slimmed: 0, leftovers: 0, error: String(e?.message ?? e) };
+  }
+}
+
+// What a record no longer needs once it has ended. Every field named here is read only while a record is LAUNCHING or paused (never by a
+// finished one), and a continued round's new record keeps its own copy of whatever it inherits:
+//   • `permission` — the ruleset the child session is CREATED with (launchDelegate); a finished record's child exists (a resume writes a
+//     recomputed one), and a continuation re-uses that child. It was the biggest field in the store (~11 KB a record, 81 distinct values).
+//   • `launch.text` — the opening prompt, resent only while the launch is unconfirmed (it repeats `prompt` and the task footer). `launch.messageId`
+//     / `continuation` / `model` stay: they say which message belongs to which round.
+// A record superseded by a confirmed successor is history, so it also drops what only a continuation or a resume of ITS OWN round could use
+// (`basePermission`, `projectPatterns`, `autonomyPolicy` — the successor inherited its own copies) and the progress strip.
+// `prompt` and `result` stay: they are the round's own text (the learner and the cards read them).
+const SUPERSEDED_DROPS = ["basePermission", "projectPatterns", "autonomyPolicy", "activity"];
+
+/**
+ * The slim form of a record, or the SAME object when there is nothing to drop. Pure; idempotent.
+ * @param {object} j
+ * @param {boolean} superseded  nothing can continue or resume THIS record any more (its successor is confirmed)
+ */
+export function slimJobRecord(j, superseded = false) {
+  if (!j || typeof j !== "object" || !isTerminal(j) || j.launchState !== "running") return j;
+  const dropKeys = ["permission", ...(superseded ? SUPERSEDED_DROPS : [])].filter((k) => j[k] !== undefined);
+  const trimLaunch = j.launch && typeof j.launch === "object" && (j.launch.text !== undefined || j.launch.restore !== undefined);
+  if (dropKeys.length === 0 && !trimLaunch) return j;
+  const out = { ...j };
+  for (const k of dropKeys) delete out[k];
+  if (trimLaunch) {
+    const { text: _t, restore: _r, ...keep } = j.launch;
+    out.launch = keep;
+  }
+  return out;
 }
 
 function applyRetention(jobs, nowMs) {
@@ -2061,26 +2288,12 @@ function applyRetention(jobs, nowMs) {
   // result has not been posted to its parent yet is never pruned either.
   // A superseded record's resources belong to its successor: `cleanedUp:false` never keeps it.
   const keeps = (j) => (j.cleanedUp === false && !j.supersededBy) || j.completionDelivery === "pending" || j.completionDelivery === "deferred";
-  const isTerm = (j) => j.status === "done" || j.status === "failed" || j.status === "stopped";
+  const isTerm = isTerminal;
   const pruned = new Set();
   for (const j of jobs) {
     if (isTerm(j) && j.finishedAt != null && j.finishedAt < cutoff && !keeps(j)) pruned.add(j.id);
   }
   let out = jobs.filter((j) => !pruned.has(j.id));
-  // Every resumed turn of a long-lived session is a new record; the superseded ones are history of ONE session,
-  // so they neither count toward the cap nor survive past the newest few per session.
-  const supersededBySession = new Map();
-  for (const j of out) {
-    if (!isTerm(j) || !j.supersededBy) continue;
-    const list = supersededBySession.get(j.childSessionID) ?? [];
-    list.push(j);
-    supersededBySession.set(j.childSessionID, list);
-  }
-  for (const list of supersededBySession.values()) {
-    list.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
-    for (const j of list.slice(MAX_SUPERSEDED_PER_SESSION)) if (!keeps(j)) pruned.add(j.id);
-  }
-  out = out.filter((j) => !pruned.has(j.id));
   const terminal = out.filter((j) => isTerm(j) && !j.supersededBy);
   if (terminal.length > MAX_TERMINAL_JOBS) {
     const sorted = [...terminal].sort((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0));
@@ -2093,7 +2306,46 @@ function applyRetention(jobs, nowMs) {
     for (const id of dropped) pruned.add(id);
     out = out.filter((j) => !dropped.has(j.id));
   }
-  return { retained: out, pruned: jobs.filter((j) => pruned.has(j.id)) };
+  // Every resumed turn of a long-lived session is a new record; the superseded ones are history of ONE session, so they never count
+  // toward the cap. One survives per session — the record that came right before the live one, which a rollback hands back — and only
+  // while the record that superseded it is still here: a superseded record whose successor is gone is a leftover nothing links to.
+  // (Pruned until nothing changes, so ONE pass leaves a store a second pass would not touch, whatever order the records finished in.)
+  const remaining = new Set(out.map((j) => j.id));
+  const supersededRecords = out.filter((j) => isTerm(j) && j.supersededBy);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const j of supersededRecords) {
+      if (pruned.has(j.id) || keeps(j) || remaining.has(j.supersededBy)) continue;
+      pruned.add(j.id);
+      remaining.delete(j.id);
+      changed = true;
+    }
+  }
+  const supersededBySession = new Map();
+  for (const j of supersededRecords) {
+    if (pruned.has(j.id)) continue;
+    const list = supersededBySession.get(j.childSessionID) ?? [];
+    list.push(j);
+    supersededBySession.set(j.childSessionID, list);
+  }
+  for (const list of supersededBySession.values()) {
+    const superseded = new Set(list.map((j) => j.id));
+    const newest = (a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || (b.attempt ?? 1) - (a.attempt ?? 1);
+    // the one whose successor is not itself superseded is the live round's predecessor; failing that, the newest
+    const keeper = [...list].sort(newest).find((j) => !superseded.has(j.supersededBy)) ?? [...list].sort(newest)[0];
+    for (const j of list) if (j !== keeper && !keeps(j)) pruned.add(j.id);
+  }
+  out = out.filter((j) => !pruned.has(j.id));
+  // slim what is left (a superseded record only when its successor has confirmed its launch: until then a rollback restores it whole)
+  const live = new Map(out.map((j) => [j.id, j]));
+  let slimmed = 0;
+  const retained = out.map((j) => {
+    const successor = j.supersededBy ? live.get(j.supersededBy) : null;
+    const next = slimJobRecord(j, !!successor && successor.launchState === "running");
+    if (next !== j) slimmed++;
+    return next;
+  });
+  return { retained, pruned: jobs.filter((j) => pruned.has(j.id)), slimmed };
 }
 
 export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS } = {}) {
@@ -2126,6 +2378,19 @@ async function withRunningJob(id, deps, fn, { allowPaused = false } = {}) {
   });
 }
 
+// What the request keeps about a job that ended (its code version, its end). Tracking never stands in the way of the job's result: a
+// failure here is logged and the result is delivered anyway. (The cleanup that follows still needs the evidence, so it stays held
+// until the next pass records it.)
+async function retainRequestEvidence(job, deps) {
+  if (!job.requestTracking) return;
+  try {
+    if (!deps.requestDelivery) throw new Error("request tracking is not connected");
+    await deps.requestDelivery.afterJobEnded(job);
+  } catch (e) {
+    console.warn(`[delegate] couldn't record the request evidence of ${job.id}; its result is delivered anyway:`, e?.message ?? e);
+  }
+}
+
 // A job reached a final state (finished, failed, timed out or stopped by the user): the agents engine releases the
 // proposals its Architect round held and answers with one Outcome line per proposal; those lines are stored on the record
 // BEFORE the result is built and delivered to the parent, so the parent is told what really happened. Never breaks the
@@ -2133,8 +2398,9 @@ async function withRunningJob(id, deps, fn, { allowPaused = false } = {}) {
 //
 // Then, for EVERY job (not only the Architect's), `afterJobEnded(job)` — the one hook a consumer such as the routines engine uses to settle a run
 // from its task. It runs here, after the Architect's proposals were released, because this is the one place both terminal paths
-// (`finishV2Job` and `stopJob`) go through; `onJobTerminal` is not that place (`stopJob` never calls it, and it runs before the release).
+// (`finishV2Job` and `stopJob`) go through.
 async function notifyJobEnded(job, deps) {
+  await retainRequestEvidence(job, deps);
   if (typeof deps.onJobEnded === "function" && job?.architect) {
     try {
       const ended = await deps.onJobEnded(job);
@@ -2224,10 +2490,7 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
  * force defaults to false. If gitRemoveWorktree returns {removed:false,
  * reason:"dirty"}, keep the worktree AND keep the job record, and return that
  * reason so the UI can explain it. The engine's own paths NEVER pass
- * force: true; the ONLY caller allowed to is the §12 CTO cleanup override
- * (ctoWorkTools workCleanup with overrideDirty:true — the user explicitly
- * accepted destroying uncommitted changes and the file list is preserved as
- * evidence first).
+ * force: true.
  */
 export async function deleteJob(id, deps = {}, opts = {}) {
   const { load = loadJobs } = deps;
@@ -2258,6 +2521,11 @@ async function deleteJobLocked(id, lockedChild, deps, opts) {
     if (idx === -1) return { ok: false, error: "not found" };
     let job = jobs[idx];
     if (job.childSessionID !== lockedChild) return { moved: true };
+    if (job.requestTracking) {
+      if (!isTerminal(job)) return { ok: false, error: "Stop the request-bound job before deleting it" };
+      if (!deps.requestDelivery) return { ok: false, error: "Request evidence must be retained before deleting this job" };
+      await deps.requestDelivery.afterJobEnded(job);
+    }
 
     // A superseded run's window and worktree belong to its successor: only the record goes.
     if (job.supersededBy) {
@@ -2385,8 +2653,7 @@ async function cancelPendingHandoffOf(id, statuses, deps = {}) {
 
 /**
  * @returns {Promise<number>} the box-wide count of currently `running` jobs.
- * Paused jobs are excluded (they do not consume a cap slot). Exposed for the
- * CTO engine's own sub-cap accounting, which needs the global running read.
+ * Paused jobs are excluded (they do not consume a cap slot).
  */
 export async function runningJobCount(deps = {}) {
   const { load = loadJobs } = deps;
@@ -2460,9 +2727,14 @@ export async function resumeJob(id, deps = {}) {
   let preparedResume = null;
   {
     const peek = (await load()).find((j) => j.id === id);
+    if (peek?.requestTracking && !currentRequestLaunch()) {
+      if (peek.status !== "paused") return { ok: false, error: "job not paused", status: peek.status };
+      if (!deps.requestDelivery) return { ok: false, code: "unavailable", error: "Request-bound resume isn't connected" };
+      return deps.requestDelivery.resume(peek, () => resumeJob(id, deps));
+    }
     if (peek?.status === "paused") {
       // The resumed attempt's child session id, minted now because its rules name the secrets folder of that session.
-      const nextChildId = mintSessionId();
+      const nextChildId = currentRequestLaunch()?.operation.childSessionId ?? mintSessionId();
       // A specialist's task (Agents Phase 3 §4): the resumed child is a FRESH session, so it gets the CURRENT settings —
       // the final ruleset is recomputed from the base it started with. A task from before the settings existed has no
       // base to recompute from.
@@ -2485,7 +2757,7 @@ export async function resumeJob(id, deps = {}) {
           // the Architect's ruleset comes from its own builder on resume too: nothing survives from the old attempt but the stamp
           permission: peek.architect
             ? normalizeJobRuleset(buildArchitectRuleset({ policy: current.policy, agentDir: peek.agentDir ?? null, home: homeDir, projectPatterns: pp, sessionID: nextChildId }), { allowQuestion: true })
-            : normalizeJobRuleset([...base, ...jobRules(current.policy, { home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId })], { allowQuestion: true }),
+            : normalizeJobRuleset([...base, ...jobRules(current.policy, { home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId }), ...trackerAllows(peek, { specialist: true })], { allowQuestion: true }),
           text: taskPromptSection(current.policy, project.promptEntries),
         };
       }
@@ -2536,15 +2808,14 @@ export async function resumeJob(id, deps = {}) {
 // ---------------------------------------------------------------------------
 // Boot reconciliation of pre-C2 records
 //
-// Before Stage C2 a CTO-dispatched job was a legacy record (no `engine`) that
+// Before Stage C2 a job was a legacy record (no `engine`) that
 // completed from the idle/busy event pairing — a path that no longer exists. A
 // box upgraded while one was unfinished leaves it in the store, once:
 //   • `running` → `failed: "interrupted by upgrade"`. Nothing can finish it any
 //     more, and its child may still be spending. It is made V2-shaped, its child
 //     interrupted, and it ends through the SAME terminal transition every job
 //     uses (finishV2Job) — so a Manta-owned job reports its one result to its
-//     parent exactly as before (through admission for the CTO conversation, N7
-//     otherwise), the CTO's work envelope hears its outcome (onJobTerminal), and
+//     parent exactly as before (N7), and
 //     the worktree is cleaned up like any finished job's.
 //   • `paused` → upgraded IN PLACE to a V2 paused record, so the user can still
 //     resume it (on the V2 path: a fresh child in the same worktree).
@@ -3051,6 +3322,40 @@ function segmentEvidence(live, next, deps, nowMs) {
 }
 
 /**
+ * The commands the job's session had started and OpenCode still lists as running, read when the job ends. The list is per folder, so it is read
+ * for the folder the job ran in (its worktree) and filtered to the job's own session. `undefined`: nothing to say (nothing running, or no reader);
+ * `{ checked: false }`: the read failed, so the result says it could not be checked. Never throws.
+ */
+async function readCommandsAtEnd(job, deps) {
+  if (typeof deps.listRunningShells !== "function" || !job.childSessionID) return undefined;
+  const dirs = [...new Set([job.executionDirectory, job.worktree].filter((d) => typeof d === "string" && d !== ""))];
+  if (dirs.length === 0 && typeof job.parentDirectory === "string" && job.parentDirectory) dirs.push(job.parentDirectory);
+  if (dirs.length === 0) return undefined;
+  try {
+    const shells = (await Promise.all(dirs.map((d) => deps.listRunningShells(d)))).flat();
+    // a command line can carry a secret the agent typed (a header, a token): each of this session's commands goes through the box's secret
+    // scanner BEFORE it is cut to its first line, then through the shared pattern pass for credential forms the scanner has no rule for;
+    // with no scanner, or one that can't run, the command is withheld rather than shown
+    const ours = shells.filter((x) => x?.status === "running" && x.sessionID === job.childSessionID);
+    const scanned = await Promise.all(
+      ours.map(async (x) => {
+        try {
+          const out = typeof deps.redactText === "function" ? await deps.redactText(String(x.command ?? "")) : null;
+          return { ...x, command: typeof out === "string" && out ? out : COMMAND_WITHHELD };
+        } catch {
+          return { ...x, command: COMMAND_WITHHELD };
+        }
+      }),
+    );
+    const running = runningCommandsOf(scanned, job.childSessionID);
+    return running.length > 0 ? { checked: true, running } : undefined;
+  } catch (e) {
+    console.warn(`[delegate] couldn't read the commands still running for ${job.id}:`, e?.message ?? e);
+    return { checked: false, running: [] };
+  }
+}
+
+/**
  * Make a V2 job terminal. ONE write holds the status, the result and — for a job
  * whose result Manta posts — the minted `completionMessageId` with
  * `completionDelivery:"pending"`, so a crash right after can never lose the
@@ -3085,6 +3390,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   // The record is re-checked under the lock, so a racing finish still produces
   // exactly one terminal write.
   let result = null;
+  let endLine = null; // the agent's own one-liner for this round
   let filesChanged = null;
   const endHead = await readEndHead(job, deps); // the branch head at the end of this round, before cleanup removes the worktree
   let actions = null; // a specialist's told / blocked / exceeded actions (Agents Phase 3 §5), read from this attempt's transcript
@@ -3115,6 +3421,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
         console.warn("[delegate] result fallback failed:", e?.message ?? e);
       }
     }
+    if (completionOwnerOf(job) === "manta") endLine = endLineOf({ messages: attemptMessages(job, messages), resultText });
     if (wantsActions && messages) {
       try {
         actions = actionsOf(job, messages, deps, resultText);
@@ -3133,6 +3440,10 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       console.warn("[delegate] reading a task's waiting questions failed:", e?.message ?? e);
     }
   }
+
+  // What the job's session still had running when it ended, read BEFORE the lock (one opencode read must not hold up every job write) and
+  // never a reason to delay or change the end: a failed read is recorded as "couldn't check".
+  const commandsAtEnd = completionOwnerOf(job) === "manta" && !(interrupted && job.pauseRequested) ? await readCommandsAtEnd(job, deps) : undefined;
 
   let paused = null;
   let guardSkipped = false;
@@ -3176,6 +3487,9 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       status: outcome.status,
       error: outcome.status === "done" ? null : (outcome.error ?? null),
       result: outcome.status === "done" ? result : null,
+      // this round's own one-liner and its commands still running (a continuation never keeps the earlier round's)
+      endLine: outcome.status === "done" ? endLine : undefined,
+      commandsAtEnd,
       filesChanged: outcome.status === "done" ? filesChanged : null,
       finishedAt: endedAt,
       endHead: endHead ?? undefined,
@@ -3203,7 +3517,6 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   if (guardSkipped) return { ok: true, skipped: "guard" };
   if (paused) {
     pauseInterrupts.delete(paused.id);
-    await recordBudgetSpend(paused, deps); // outside the jobs lock (§17.14)
     // an Architect's round that is parked stops the trial runs it started (they cost money and hold a copy of a project), as when it ends
     if (paused.architect && typeof deps.onJobPaused === "function") {
       try {
@@ -3215,17 +3528,9 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     return { ok: true, paused: true, status: "paused" };
   }
   if (!updated) return { ok: true, alreadyTerminal: true };
-  await recordBudgetSpend(updated, deps); // the final record catches the rest (§5.4)
   const endedAs = updated.status;
   if (segment) void deps.livenessLog.appendSegment(segment);
 
-  if (typeof deps.onJobTerminal === "function") {
-    try {
-      await deps.onJobTerminal(updated);
-    } catch (e) {
-      console.warn(`[delegate] onJobTerminal failed for ${updated.id}:`, e?.message ?? e);
-    }
-  }
   await notifyJobEnded(updated, deps);
   if (updated.childSessionID) {
     try {
@@ -3398,6 +3703,10 @@ async function finishV2CleanupLocked(job, deps) {
   const { load = loadJobs } = deps;
   const live = ((await load()) ?? []).find((j) => j.id === job.id);
   if (live?.supersededBy) return;
+  if (job.requestTracking) {
+    if (!deps.requestDelivery) throw new Error("Request evidence must be retained before job cleanup");
+    await deps.requestDelivery.afterJobEnded(live ?? job);
+  }
   await dropResumeRestore(job, deps, { heldSession: job.childSessionID });
   // A session Manta only observes never loses a worktree (a script may prompt it again): its
   // window closes, and a worktree it inherited and still holds keeps the record from pruning.
@@ -3441,6 +3750,7 @@ export function buildResultSynthetic(job) {
       state: STATE_FOR_STATUS[job.status] ?? job.status,
       manta: {
         jobId: job.id,
+        ...(job.requestTracking ? { requestTracking: job.requestTracking } : {}),
         name: displayTitle(job),
         // the model the task ran on: the transcript keeps it after the job record is pruned
         ...(jobModelOf(job) ? { model: jobModelOf(job) } : {}),
@@ -3470,66 +3780,19 @@ export function buildResultSynthetic(job) {
  * steers a running parent turn), `resume:true`, the job's persisted
  * `completionMessageId` (a retry after an uncertain POST admits once). Marks the
  * record `delivered` on success and `abandoned` when the parent is gone (404);
- * any other failure leaves it `pending` for the next retry (sweep / boot). A CTO
- * conversation parent keeps the admission path (`deliver`), never N7.
+ * any other failure leaves it `pending` for the next retry (sweep / boot).
  */
 export async function deliverJobResult(id, deps = {}) {
-  const { load = loadJobs, postSynthetic, deliver, isCtoConversationSession } = deps;
+  const { load = loadJobs, postSynthetic } = deps;
   if (deliveringIds.has(id)) return { ok: true, skipped: "in-flight" };
   deliveringIds.add(id);
   try {
     const job = (await load()).find((j) => j.id === id);
     if (!job || !isTerminal(job) || job.completionDelivery !== "pending") return { ok: true, skipped: "not-pending" };
+    await retainRequestEvidence(job, deps);
     const markIfPending = (completionDelivery) =>
       patchJob(id, { completionDelivery }, deps, { onlyIf: (j) => j.completionDelivery === "pending" });
 
-    // Which route is decided from facts, never guessed: the CTO's tracked-work
-    // workers (correlation.kind "work") are dispatched with the CTO conversation
-    // as their completion parent, so they ALWAYS go through admission — even when
-    // classifying the session fails open (the conversation store unreadable),
-    // which would otherwise post their result straight into the CTO conversation
-    // past its admission queue. Anything else asks the classifier, and a
-    // classifier that cannot answer leaves the result pending for the next retry
-    // rather than risking the wrong route.
-    let cto = job.correlation?.kind === "work";
-    if (!cto) {
-      try {
-        cto = !!(await isCtoConversationSession?.(job.parentSessionID));
-      } catch (e) {
-        console.warn(`[delegate] could not classify the parent of ${id} (will retry):`, e?.message ?? e);
-        return { ok: false, error: String(e?.message ?? e) };
-      }
-    }
-    if (cto) {
-      // The CTO conversation keeps promptDelivery + its admission redirect. The
-      // job's persisted `completionMessageId` is the admission dedupe identity
-      // (`ctoKey`), so a retry of this very result — after a refusal, or a boot
-      // mid-delivery — is recognised and admitted once, whatever the text.
-      //
-      // Marking `delivered` after this call is safe because `deliver` NEVER
-      // rejects (promptDelivery.mjs: the redirect and every send failure are
-      // caught inside it) and says what happened in its RESULT: a redirect result
-      // means admission durably holds the result (queued, or already settled under
-      // that id, `deduped`); only an explicit refusal (`rejected`, or neither
-      // delivered nor queued) leaves the record `pending` for the next retry.
-      let outcome;
-      try {
-        outcome = await deliver?.({ sessionId: job.parentSessionID, text: buildCompletionText(job), ctoKey: job.completionMessageId });
-      } catch (e) {
-        console.warn(`[delegate] completion delivery failed for ${id}:`, e?.message ?? e);
-        return { ok: false, error: String(e?.message ?? e) };
-      }
-      if (outcome && (outcome.rejected === true || (outcome.delivered === false && outcome.queued === false && !outcome.deduped))) {
-        if (!loggedDeliveryFailures.has(id)) {
-          loggedDeliveryFailures.add(id);
-          console.warn(`[delegate] result delivery for ${id} to the CTO conversation was refused (will retry):`, outcome.error ?? "not queued");
-        }
-        return { ok: false, error: String(outcome.error ?? "not queued") };
-      }
-      loggedDeliveryFailures.delete(id);
-      await markIfPending("delivered");
-      return { ok: true, delivered: true };
-    }
     if (typeof postSynthetic !== "function") return { ok: false, error: "no synthetic poster" };
     try {
       await postSynthetic(job.parentSessionID, buildResultSynthetic(job));
@@ -3559,7 +3822,7 @@ export async function deliverJobResult(id, deps = {}) {
 /** Retry every result still `pending` (the sweeper tick and boot). Sequential; a failure never stops the rest. */
 export async function retryPendingDeliveries(deps = {}) {
   const { load = loadJobs } = deps;
-  if (typeof deps.postSynthetic !== "function" && typeof deps.deliver !== "function") return 0;
+  if (typeof deps.postSynthetic !== "function") return 0;
   const pending = (await load()).filter((j) => isTerminal(j) && j.completionDelivery === "pending");
   for (const j of pending) {
     try {
@@ -4054,6 +4317,124 @@ async function resumeUnsentLaunch(job, deps) {
 }
 
 /**
+ * A request-bound launch writes its reservation record, and the job's own record replaces it, all under the jobs lock and before any
+ * child session is created. So a reservation seen under the lock belongs to no launch: the process died (or the removal failed) before
+ * the job was bound, and it never had a session. It is taken back — it counts toward the running-jobs cap and is polled for a session
+ * that doesn't exist — and the request is told its launch never started. Idempotent.
+ */
+export async function settleLeftoverReservation(job, deps) {
+  const { load = loadJobs, save = saveJobs, publish } = deps;
+  const taken = await jobsLock.runExclusive(async () => {
+    const jobs = await load();
+    const live = jobs.find((j) => j.id === job.id);
+    if (!live || live.launchState !== "request-reserved" || live.status !== "running") return false;
+    // (the request first: a failure leaves the record, and the next pass settles both)
+    if (live.requestTracking?.operationId) {
+      if (!deps.requestDelivery) return false;
+      try {
+        deps.requestDelivery.abandonReservation(live.requestTracking.operationId, "The task's launch was never completed; nothing was started");
+      } catch (e) {
+        if (e?.code !== "not_found") throw e; // an operation the request store no longer has has nothing to settle
+      }
+    }
+    await save(jobs.filter((j) => j.id !== job.id));
+    return true;
+  });
+  if (taken) publish?.({ kind: "delegate.updated", payload: { id: job.id, status: "deleted" } });
+}
+
+// ---- an unconfirmed launch is settled, never left "unknown" -----------------------------------------------------------------------
+// A launch whose create or opening prompt got no answer is kept `uncertain`: nothing proves the request was NOT admitted. That proof never
+// arrived on its own (a lost create left the record "running" for 38 hours; an opening prompt that never landed did too), the record held one of
+// the box's running slots, and the caller, told "unconfirmed", started the same work again. So after a short grace the sweep decides:
+//  • the session was never created (a clean 404)         → the launch is released;
+//  • the opening prompt is absent (clean reads, in the order inbox → user messages → active set, and the session itself readable):
+//      within RESEND_UNTIL the SAME prompt is sent again under its own message id (opencode admits an id once), so the work starts as the
+//      caller intended; later than that it is too late to start it unasked, and the launch is released.
+// RELEASING NEVER DELETES ANYTHING. No snapshot of three services can exclude a late admission, or someone typing into the job's window, so the
+// sweep never removes a session, a window or a worktree: the record stays (failed, `launchState: "never_started"`, kept from retention) and
+// still points at whatever exists; only the running slot, the "running" rows and the request operation (never_started, retryable by its id)
+// are given back. An unreadable source proves nothing: nothing here acts on a read that failed.
+export const UNCERTAIN_GRACE_MS = 3 * 60_000;
+export const UNCERTAIN_RESEND_UNTIL_MS = 30 * 60_000;
+const UNCERTAIN_RESENDS_MAX = 4; // per process: a restart inside the window starts the count again (the same message id bounds what that costs)
+const uncertainResends = new Map(); // job id → re-sends tried by this process
+
+const isFirstLaunch = (j, states = ["uncertain"]) => !!j?.launch && !j.launch.continuation && !j.launch.restore && completionOwnerOf(j) === "manta" && j.status === "running" && states.includes(j.launchState);
+const clockOf = (deps) => (deps.now ?? (() => Date.now()))();
+const graceOf = (deps) => deps.uncertainGraceMs ?? UNCERTAIN_GRACE_MS;
+
+/**
+ * The child holds no user message and no inbox item beyond Manta's own move, is not running, and can itself be read — each read succeeded.
+ * Read in the order an admitted prompt travels in reverse (inbox, then the timeline it moves to, then the active set) so one that moves
+ * between two reads is seen by the later one.
+ */
+async function launchProvenUnadmitted(job, deps) {
+  if (["listInbox", "listRawTimeline", "listActiveIds", "readSession"].some((k) => typeof deps[k] !== "function")) return false;
+  try {
+    const child = job.childSessionID;
+    const inbox = await deps.listInbox(child);
+    const users = await deps.listRawTimeline(child, { type: "user" });
+    const active = await deps.listActiveIds();
+    const rs = await deps.readSession(child);
+    if (!Array.isArray(inbox) || !Array.isArray(users) || !Array.isArray(active) || rs?.state !== "found") return false;
+    return inbox.every((i) => i?.type === "move") && users.length === 0 && !active.includes(child);
+  } catch {
+    return false; // an unreadable source proves nothing
+  }
+}
+
+async function liveRecord(id, deps) {
+  return ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === id) ?? null;
+}
+
+/** Give back what an unconfirmed launch holds, keeping the session, window and worktree and a record that points at them. */
+async function releaseLaunch(job, message, deps) {
+  const released = await patchJob(
+    job.id,
+    { status: "failed", launchState: "never_started", error: message, endReason: "never-started", finishedAt: clockOf(deps), completionDelivery: "not-needed", cleanedUp: false, cleanupReason: "kept" },
+    deps,
+    { onlyIf: (j) => isFirstLaunch(j, ["uncertain", "submitting"]) && j.submittedAt === job.submittedAt }, // the LIVE record, atomically with the write (`submitting`: a reconcile that claimed the send and was refused before it went out)
+  );
+  if (!released) return false;
+  deps.liveness?.drop(job.id);
+  abandonRequestOf(released, message, deps);
+  return true;
+}
+
+async function settleNeverCreated(job, deps) {
+  if (clockOf(deps) - (job.createdAt ?? clockOf(deps)) < graceOf(deps)) return false;
+  const live = await liveRecord(job.id, deps);
+  if (!live || !isFirstLaunch(live) || live.submittedAt != null || inLaunch.has(live.id) || resuming.has(live.id)) return false;
+  const rs = await deps.readSession(live.childSessionID);
+  if (rs?.state !== "missing") return false; // found: the recovery finishes it; anything else proves nothing
+  console.warn(`[delegate] ${live.id}: its session was never created; the launch is released as never started (nothing was deleted)`);
+  return releaseLaunch(live, "The task's session was never created; nothing was started. Retry it by its operation id", deps);
+}
+
+async function settleUnadmitted(job, deps) {
+  if (!job.submittedAt || clockOf(deps) - job.submittedAt < graceOf(deps) || inLaunch.has(job.id) || resuming.has(job.id)) return;
+  resuming.add(job.id);
+  try {
+    const live = await liveRecord(job.id, deps);
+    if (!live || !isFirstLaunch(live) || live.submittedAt == null || !(await launchProvenUnadmitted(live, deps))) return;
+    // (the record may move while the reads run: the release re-checks the LIVE record atomically with its write, and a re-send of the same id is idempotent)
+    if (clockOf(deps) - live.submittedAt <= (deps.uncertainResendUntilMs ?? UNCERTAIN_RESEND_UNTIL_MS)) {
+      const tries = (uncertainResends.get(live.id) ?? 0) + 1;
+      if (tries > UNCERTAIN_RESENDS_MAX) return;
+      uncertainResends.set(live.id, tries);
+      // (a refusal of the re-send releases the launch inside submitCommand; an unknown answer stays unconfirmed for the next check)
+      await submitCommand(live, deps, { resend: true });
+      return;
+    }
+    console.warn(`[delegate] ${live.id}: the opening prompt never reached its session; the launch is released as never started (nothing was deleted)`);
+    await releaseLaunch(live, "The task's opening prompt never reached it; nothing was started. Retry it by its operation id", deps);
+  } finally {
+    resuming.delete(job.id);
+  }
+}
+
+/**
  * Re-check every unfinished job (boot, reconnect, each sweep).
  * Sequential: a box with a handful of background rows must not fan out reads.
  */
@@ -4067,6 +4448,10 @@ export async function reconcileV2Jobs(deps = {}) {
   const targets = (await load()).filter((j) => j.status === "running" && j.childSessionID);
   for (let job of targets) {
     try {
+      if (job.launchState === "request-reserved") {
+        await settleLeftoverReservation(job, deps);
+        continue;
+      }
       if (inLaunch.has(job.id) || resuming.has(job.id)) continue;
       // A record still mid-launch that no launch in THIS process owns was cut off
       // (a restart): what happened to its requests is unknown, so say so.
@@ -4082,9 +4467,12 @@ export async function reconcileV2Jobs(deps = {}) {
       if (completionOwnerOf(job) === "manta" && job.submittedAt == null && (job.launchState === "creating" || job.launchState === "uncertain")) {
         const rs = await deps.readSession(job.childSessionID);
         if (rs.state === "found") await resumeUnsentLaunch(job, deps);
+        // the session was never created (a lost create): after the grace the launch provably never started
+        else if (rs.state === "missing" && job.launchState === "uncertain") await settleNeverCreated(job, deps);
         continue;
       }
       await settleV2Job(job, deps);
+      if (job.launchState === "uncertain" && job.submittedAt != null) await settleUnadmitted(job, deps);
     } catch (e) {
       console.warn(`[delegate] reconcile of ${job.id} failed:`, e?.message ?? e);
     }
@@ -4169,7 +4557,7 @@ function pinRefusal(job) {
   return Object.assign(new Error(`Couldn't attach ${name}'s notes to the task; nothing was sent to it`), { status: 400, pinRefused: true });
 }
 
-async function submitCommand(job, deps, { reconciled = false, undo = {} } = {}) {
+async function submitCommand(job, deps, { reconciled = false, undo = {}, resend = false } = {}) {
   const delegate = !!job.launch;
   const continuation = !!job.launch?.continuation;
   const run = job.commandRun ?? {};
@@ -4200,7 +4588,14 @@ async function submitCommand(job, deps, { reconciled = false, undo = {} } = {}) 
       });
     }
   } catch (e) {
-    if (isDefiniteRefusal(e)) {
+    // A re-send of the same message id answered "conflict" means opencode already holds it: that is not a refusal, and nothing is rolled back
+    // on it (the next check finds the message and confirms the launch).
+    if (resend && isDefiniteRefusal(e) && e?.status !== 409) {
+      // a refused RE-SEND: the launch is released, never rolled back — a refusal of the retry says nothing about the first send, so the session stays
+      await releaseLaunch(job, `The opening prompt was refused when it was sent again (${String(e?.message ?? e)}); nothing was started. Retry it by its operation id`, deps);
+      return { ok: false, error: String(e?.message ?? e) };
+    }
+    if (!resend && isDefiniteRefusal(e)) {
       // A delegate whose launch was finished by a RECONCILE (not by the call that
       // started it) was reported to its caller as started: it must not vanish, so
       // it ends `failed` with its one result — unless it is a resume, which simply
@@ -4214,8 +4609,15 @@ async function submitCommand(job, deps, { reconciled = false, undo = {} } = {}) 
         else await rollbackContinuation(job, deps, undo);
       } else if (reconciled && delegate && !job.launch.restore && !e?.pinRefused) {
         await finishV2Job(job, "failed", `could not start: ${String(e?.message ?? e)}`, deps);
+      } else if (reconciled && delegate && !job.launch.restore) {
+        // A launch a RECONCILE was finishing (a lost create that landed) and that was refused before anything was sent (its notes couldn't be
+        // attached): the launch is released, never rolled back — the sweep deletes nothing — so the record, session, window and worktree stay,
+        // the slot is freed and the request's operation can be retried by its id.
+        await releaseLaunch(job, `${String(e?.message ?? e)}; nothing was started. Retry it by its operation id`, deps);
       } else {
-        await rollbackLaunch(job, deps);
+        // A refused opening prompt admitted nothing: once the child, window, worktree and record are all taken back, the request's
+        // operation never started (see `settleRefusedLaunch`).
+        settleRefusedLaunch(job, String(e?.message ?? e), await rollbackLaunch(job, deps));
       }
       return { ok: false, error: String(e?.message ?? e) };
     }
@@ -4333,7 +4735,6 @@ function continueRefusal(jobs, id, { prompt, sessionID }, deps) {
   const chain = typeof deps.replacementChain === "function" ? deps.replacementChain(job.parentSessionID) : null;
   const mine = typeof sessionID === "string" && !!sessionID && (sessionID === job.parentSessionID || (Array.isArray(chain) && chain.includes(sessionID)));
   if (!mine) return { ok: false, status: 403, error: "that job belongs to another session" };
-  if (job.correlation) return { ok: false, status: 403, error: "that job is managed by the CTO" };
   if (job.supersededBy && jobs.some((j) => j.id === job.supersededBy)) {
     const newest = newestRecordFor(jobs, job.childSessionID);
     const eligible = newest && newest.origin !== "observed" && completionOwnerOf(newest) === "manta";
@@ -4361,6 +4762,21 @@ function continueRefusal(jobs, id, { prompt, sessionID }, deps) {
  * @returns {Promise<{ok:true, job:object, uncertain?:true}|{ok:false, status:number, error:string}>}
  */
 export async function continueJob(id, input, deps = {}) {
+  if (currentRequestLaunch()) {
+    const jobs = await readOnlyStrictLoader(deps)();
+    const prior = continueRefusal(jobs, id, { prompt: input?.prompt, sessionID: input?.sessionID }, deps);
+    if (!prior.ok) return prior;
+    const old = prior.job;
+    // A tracked round has a new attempt/child. The agent engine still checks
+    // ownership and the same current autonomy before reaching this point.
+    return startJob({ ...old, ...input, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
+      prompt: input.prompt, permission: old.basePermission ?? old.permission, model: input.model ?? old.launch?.model,
+      ...(old.specialist ? { autonomy: {
+        load: async () => { const current = await currentAutonomyPolicy(deps); if (!current.ok) throw new Error(current.error); return current.policy; },
+        check: (policy) => policyKey(policy) !== old.autonomyKey ? POLICY_CHANGED : isWriterJob(old) && decideAutonomy("edit_code", policy) === "never" ? CODE_OFF : null,
+      } } : {}),
+      isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none" }, deps);
+  }
   return wireResult(await continueJobRecord(id, input, deps));
 }
 
@@ -4450,7 +4866,6 @@ async function continueJobRecord(id, input, deps) {
         ...inherited,
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
-        budgetRecorded: null, // the successor's usage restarts at 0: so does its cursor
         id: genId(),
         attempt: (old.attempt ?? 1) + 1,
         continues: old.id,
@@ -4810,7 +5225,6 @@ export async function startCommandJob(input, deps = {}) {
       origin: "command",
       link: null,
       actor: "user",
-      correlation: null,
       sweepAllowanceMs: null,
       permission: null,
       status: "running",
@@ -4922,14 +5336,14 @@ function livenessFieldsAtLaunch(ceilingMs) {
 
 // ---- delegate jobs on V2 (Stage C1) ---------------------------------------
 //
-// Every job — the CTO's workers included — is a real V2
+// Every job is a real V2
 // child session: created under the parent with a client-minted id, moved into the
 // job's worktree, given a window, and sent its opening prompt. It completes from the
 // child's raw execution outcome (settleV2Job — the same evaluator B's wrapped runs
 // use) and reports ONE result through N7, whatever route it takes to a terminal state.
 
-/** The mode an Architect round is stamped with: build / plan (a lead's hand-off), routine (a refresh or check-up), else unknown. */
-export const architectModeOf = (mode) => (mode === "build" || mode === "plan" || mode === "routine" ? mode : "unknown");
+/** The mode an Architect round is stamped with: build / plan (a lead's hand-off), routine (a monthly refresh), checkup (the weekly check-up: it only suggests), else unknown. */
+export const architectModeOf = (mode) => (mode === "build" || mode === "plan" || mode === "routine" || mode === "checkup" ? mode : "unknown");
 
 // The agent every delegate child runs. Today's jobs always ran the default agent; a
 // child created under a parent would otherwise be free to inherit a plan-mode one.
@@ -4981,6 +5395,33 @@ async function loadStartPolicy(input, deps) {
 }
 
 /**
+ * The context report of a new task (contextReport.mjs): the AGENTS.md files opencode loads for the folder it runs in, the named parts
+ * of its prompt that the caller says it carries (`input.contextParts`: seat brief, learned preferences, research rules, chat excerpt…),
+ * the rest of the prompt as the request, and everything the launch wrapped around the prompt as the job boilerplate. Sizes only. A
+ * failure to read the files never blocks the launch: the report then carries what is known without them.
+ */
+async function taskContextReport({ input, prompt, launchText, directory, now, deps }) {
+  const given = (Array.isArray(input?.contextParts) ? input.contextParts : []).filter((p) => p && typeof p.kind === "string" && Number.isFinite(p.bytes) && p.bytes > 0);
+  const inPrompt = given.filter((p) => !OUTSIDE_PROMPT_KINDS.has(p.kind)).reduce((n, p) => n + p.bytes, 0);
+  const promptBytes = bytesOf(String(prompt ?? "").trim());
+  let files = [];
+  try {
+    files = await (deps.contextFiles ?? ((dir) => instructionFiles({ directory: dir, home: deps.home })))(directory);
+  } catch (e) {
+    console.warn("[delegate] couldn't measure the instruction files of a new task:", e?.message ?? e);
+  }
+  return buildReport({
+    now,
+    files,
+    parts: [
+      ...given.map(({ kind, bytes, name }) => ({ kind, bytes, name })),
+      { kind: "request", bytes: Math.max(0, promptBytes - inPrompt) },
+      { kind: "job-boilerplate", bytes: Math.max(0, bytesOf(launchText) - promptBytes) },
+    ],
+  });
+}
+
+/**
  * Register a delegate job and launch it (spec C1 steps 1–5).
  *
  * Everything before the first network call happens under the jobs lock: the nesting
@@ -5013,7 +5454,11 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (projectPatternsNow.error) return { ok: false, error: projectPatternsNow.error };
   }
 
-  const reg = await jobsLock.runExclusive(async () => {
+  // `reserved.id` is set once a request-bound launch wrote its reservation record. Everything from there to the job's own record
+  // (the worktree, the prompt, the request preparation) runs before any child session exists, so a failure in it leaves nothing
+  // started: the reservation is taken back at once (it would otherwise count as a running job forever) and the request is told the launch
+  // never started — and, when the request's own preparation was the cause, that the work may start without it.
+  const registerJob = async (reserved) => {
     let jobs;
     try {
       jobs = await (typeof input?.admit === "function" ? admitLoader(deps) : load)();
@@ -5021,6 +5466,10 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       if (typeof input?.admit === "function") return { ok: false, error: ADMIT_STORE_ERROR };
       throw e;
     }
+    // the same work is already going (decided under the registration lock, so two launches can't both pass it) — asked BEFORE the box-wide cap:
+    // a duplicate on a full box is still a duplicate, and the lead must hear "already running", not "no slot"
+    const twin = findDuplicateLaunch(jobs, { input, prompt, parentDirectory }, now());
+    if (twin) return { ok: false, code: ALREADY_RUNNING, jobId: twin.job.id, error: twin.error };
     const refused = launchRefusal(jobs, parentSessionID);
     if (refused) return refused;
     // The caller's admission check (a generic hook: a refusal leaves nothing allocated) runs BEFORE anything is allocated, so a
@@ -5030,24 +5479,51 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       if (refusal) return { ok: false, error: refusal };
     }
     const name = jobNameFor(input, prompt);
+    const tracked = currentRequestLaunch();
+    // a launch carrying ids that already name a job is the same launch: never a second job
+    const preminted = premintOf(input);
+    if (input?.premint !== undefined && !preminted) return { ok: false, error: "the launch carries ids that are not valid" };
+    if (preminted && jobs.some((j) => j.id === preminted.jobId || j.childSessionID === preminted.childSessionId)) return { ok: false, code: "ALREADY_STARTED", jobId: preminted.jobId, error: "a task with these ids already exists" };
 
     // Which workspace hosts the window — resolved before anything is created.
     let tmuxSession = input?.targetProject ?? null;
     if (!tmuxSession) {
-      const owner = resolveOwner(await listProjects(), parentSessionID);
+      // the asking chat's own window; failing that (it has none) the workspace that holds the folder the work is for
+      const projects = await listProjects();
+      const owner = resolveOwner(projects, parentSessionID) ?? resolveDirectoryOwner(projects, parentDirectory);
       if (!owner) return { ok: false, error: `could not resolve the tmux session owning ${parentSessionID}` };
       tmuxSession = owner.tmuxSession;
     }
 
+    if (tracked) {
+      await tracked.delivery.validateDirectory(parentDirectory, tracked.requestTracking);
+      tracked.beginLaunch();
+      const prior = jobs.find((j) => j.id === tracked.operation.jobId);
+      if (prior) return { ok: false, code: "START_UNKNOWN", error: "The request launch already has a reservation; reconcile it before continuing" };
+      // BEFORE git/worktree/session effects. A crash here leaves an honest
+      // reservation, not a new identity on retry. Only the request reconciler
+      // may adopt it; the ordinary unsent-launch recovery cannot guess.
+      const reservation = { id: tracked.operation.jobId, childSessionID: tracked.operation.childSessionId,
+        inputHash: tracked.inputHash,
+        parentSessionID, parentDirectory, requestTracking: tracked.requestTracking,
+        engine: "v2", origin: "delegate", completionOwner: "manta", status: "running",
+        launchState: "request-reserved", launch: { messageId: tracked.operation.launchMessageId },
+        completionMessageId: tracked.operation.resultMessageId, createdAt: now(), startedAt: now() };
+      jobs.push(reservation);
+      await save(jobs);
+      reserved.id = reservation.id;
+    } else currentUntrackedLaunch()?.beginLaunch?.();
     // An agent with isolation "none" works read-only in the parent's own folder: no worktree is made at all.
     const readOnly = input?.isolation === "none";
     const wt = readOnly
       ? { worktree: null, branch: null, baseSha: null, cwd: parentDirectory }
       : await prepareWorktree({ input, name, parentDirectory }, deps);
     if (wt.refusal) return wt.refusal;
-    const { worktree, branch, baseSha } = wt;
-    if (specialist && worktree && isInsideMantaFolders(resolvePath(worktree), home)) {
-      if (gitRemoveWorktree) {
+    const { worktree, branch, baseSha, startedBare } = wt;
+    // an editing task never runs under Manta's own folders: in its worktree, or in the folder itself when it has no worktree
+    const editsIn = worktree ?? (readOnly ? null : parentDirectory);
+    if (specialist && editsIn && isInsideMantaFolders(resolvePath(editsIn), home)) {
+      if (worktree && gitRemoveWorktree) {
         try {
           await gitRemoveWorktree({ path: worktree, force: false });
         } catch {
@@ -5077,25 +5553,51 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // grants → read-only / worktree default); the base itself is kept so a resume can recompute the final ruleset.
     const agentDir = typeof input?.agentDir === "string" && input.agentDir ? input.agentDir : null;
     // The child session's id is minted before its rules: the rules name the secrets folder of exactly this session.
-    const childSessionID = mintSessionId();
-    const jobPermission = architect
+    const childSessionID = tracked?.operation.childSessionId ?? preminted?.childSessionId ?? mintSessionId();
+    let jobPermission = architect
       ? normalizeJobRuleset(buildArchitectRuleset({ policy: autonomyNow, agentDir, home, projectPatterns: projectPatternsNow, sessionID: childSessionID }), { allowQuestion: true })
       : specialist
         ? normalizeJobRuleset([...(basePermission ?? []), ...jobRules(autonomyNow, { home, agentDir, projectPatterns: projectPatternsNow, sessionID: childSessionID })], { allowQuestion: true })
         : basePermission;
+    if (tracked) jobPermission = [...(jobPermission ?? []),
+      { permission: "request_context", pattern: "*", action: "allow" },
+      { permission: "request_report", pattern: "*", action: "allow" },
+    ];
+    {
+      const allows = trackerAllows(input, { specialist, architect });
+      if (allows.length) jobPermission = [...(jobPermission ?? []), ...allows];
+    }
     // THE execution directory, resolved once and persisted: the worktree, or the
     // parent's own directory when none could be made and isolation isn't required.
-    const executionDirectory = worktree ?? parentDirectory;
+    const executionDirectory = readOnly && tracked?.checkout ? tracked.checkout.directory : worktree ?? parentDirectory;
+    if (readOnly && tracked?.checkout) jobPermission.push({ permission: "external_directory", pattern: `${executionDirectory}/**`, action: "allow" });
 
     const t = now();
     const launchModel = toDeliverModel(effectiveModel);
     const ceilingMs = initialCeilingMs({ sweepAllowanceMs: input?.sweepAllowanceMs, maxDurationMinutes: input?.maxDurationMinutes });
-    const jobId = genId();
+    const launchText = buildJobPrompt({
+      prompt,
+      worktree,
+      branch,
+      ceilingMs,
+      readOnly,
+      allowPr: input?.allowPr !== false,
+      autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : "",
+      specialist,
+    }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}.\nrequest_context lists this request's scoped inputs. Output that isn't committed is not recorded as a code version. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
+    const contextReport = await taskContextReport({ input, prompt, launchText, directory: executionDirectory, now: t, deps });
+    const jobId = tracked?.operation.jobId ?? preminted?.jobId ?? genId();
     const job = {
       id: jobId,
+      ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash, requestCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
+      // started without a request because none could be attached (the work is never held for tracking)
+      ...(!tracked && currentUntrackedLaunch() ? { requestUntracked: { reason: currentUntrackedLaunch().reason } } : {}),
       name,
       ...initialTitle(input, prompt),
       prompt,
+      // what two launches are compared by (findDuplicateLaunch) and the project the work runs in (the lead's running-work list)
+      ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
+      ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
       model: requestedModel ?? null,
       requestedModel: requestedModel ?? null,
       parentSessionID,
@@ -5106,10 +5608,13 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       worktree,
       branch,
       baseSha,
+      // the task works in a folder that had no commit to branch from: its first commit is its code version (`endHead`)
+      ...(startedBare ? { startedBare: true } : {}),
       origin: "delegate",
       link: input?.link ?? null,
       actor: input?.actor ?? "user",
-      correlation: input?.correlation ?? null,
+      // the item and label this task serves, when the tracker's dispatcher started it
+      ...(trackerRefOf(input) ? { tracker: trackerRefOf(input) } : {}),
       sweepAllowanceMs: input?.sweepAllowanceMs ?? null,
       permission: jobPermission,
       ...(specialist
@@ -5131,7 +5636,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       // a task an agent started from its own conversation (agent chat tasks): the project it runs in, where it started, the project its
       // knowledge pin must be (the launch is refused otherwise) and the seat it owes once its launch is confirmed
       ...(seatAddedOf(input?.project, "slug", "name") ? { project: seatAddedOf(input.project, "slug", "name") } : {}),
-      ...(input?.startedFrom === "agent-chat" ? { startedFrom: "agent-chat" } : {}),
+      // "lead-handoff": the lead handed it to a project other than its chat's (agents `handoff` with `project`)
+      ...(input?.startedFrom === "agent-chat" || input?.startedFrom === "lead-handoff" ? { startedFrom: input.startedFrom } : {}),
       ...(typeof input?.knowledgeProject === "string" && input.knowledgeProject ? { knowledgeProject: input.knowledgeProject } : {}),
       ...(seatAddedOf(input?.seatOwed) ? { seatOwed: seatAddedOf(input.seatOwed) } : {}),
       // never post this job's result (a refresh task runs under a headless session nobody reads); inherited by every round
@@ -5142,10 +5648,6 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
       ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
       ...(input?.allowPr === false ? { allowPr: false } : {}),
-      // Background work budget (spec 2026-11-17 §17.14): set for overnight dispatches (`actor:"cto"` alone does not
-      // identify them). The cursor is what has already been booked against the shared budget.
-      budgetWorkType: typeof input?.budgetWorkType === "string" && input.budgetWorkType ? input.budgetWorkType : null,
-      budgetRecorded: null,
       status: "running",
       activity: null,
       createdAt: t,
@@ -5160,31 +5662,30 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       launchState: "creating",
       submittedAt: null,
       // minted once per JOB: a resume keeps it, so the job's one result has one id
-      completionMessageId: mintMessageId(),
+      completionMessageId: tracked?.operation.resultMessageId ?? preminted?.completionMessageId ?? mintMessageId(),
       completionDelivery: null,
       agent: jobAgent,
       executionDirectory,
       // what the launch sends, persisted so a reconcile can finish a launch this
       // process never got to (and a resume reuses the first attempt's model)
       launch: {
-        text: buildJobPrompt({
-          prompt,
-          worktree,
-          branch,
-          ceilingMs,
-          readOnly,
-          allowPr: input?.allowPr !== false,
-          autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : "",
-          specialist,
-        }),
+        text: launchText,
         model: launchModel,
-        messageId: mintMessageId(),
+        messageId: tracked?.operation.launchMessageId ?? preminted?.launchMessageId ?? mintMessageId(),
       },
+      // which instruction sources this task started with, and how big each is (spec 2026-11-30-project-context-architecture §4 step 1)
+      contextReport,
       ...livenessFieldsAtLaunch(ceilingMs),
     };
     inLaunch.add(job.id); // from the moment it exists: a sweep must never read it as cut off
+    let recordingRequest = false;
     try {
-      await save([...jobs, job]);
+      if (tracked) {
+        recordingRequest = true;
+        await tracked.delivery.jobPrepared(job);
+        recordingRequest = false;
+      }
+      await save([...jobs.filter((j) => j.id !== job.id), job]);
       deps.liveness?.rootChanged(job);
     } catch (e) {
       inLaunch.delete(job.id);
@@ -5195,10 +5696,32 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
           /* best-effort; the failed save is the headline error */
         }
       }
-      return { ok: false, error: String(e?.message ?? e) };
+      return { ok: false, error: String(e?.message ?? e), ...(recordingRequest ? { requestPreparationFailed: true } : {}) };
     }
     publish?.({ kind: "delegate.updated", payload: { id: job.id, status: "running", launchState: "creating" } });
     return { ok: true, job };
+  };
+  const launchTicket = currentRequestLaunch();
+  const reg = await jobsLock.runExclusive(async () => {
+    const reserved = { id: null };
+    let out;
+    try {
+      out = await registerJob(reserved);
+    } catch (e) {
+      if (!reserved.id) throw e;
+      out = { ok: false, error: String(e?.message ?? e) };
+    }
+    if (!reserved.id || out.ok) return out;
+    // (a refused or failed tracked launch: no session was created; take the reservation back and say so)
+    const { requestPreparationFailed, ...refusal } = out;
+    try {
+      await save((await load()).filter((j) => !(j.id === reserved.id && j.launchState === "request-reserved")));
+    } catch (e) {
+      // the record stays; the next reconcile finds a reservation no launch owns and takes it back
+      console.warn(`[delegate] couldn't take back the reservation of ${reserved.id}:`, e?.message ?? e);
+    }
+    launchTicket.abandonLaunch({ reason: String(refusal.error ?? "the launch failed"), tracking: requestPreparationFailed === true });
+    return refusal;
   });
   if (!reg.ok) return reg;
   titleLater(reg.job, titleSourceText(input, prompt), deps);
@@ -5216,7 +5739,7 @@ function seatAddedOf(v, a = "project", b = "projectName") {
 
 /**
  * The seat a confirmed launch owed is settled: `seatOwed` is cleared and, only when the caller made the seat file, `seatAdded` says so
- * (the card reads "Added @dev to Ronda"). Idempotent; `{ ok:false }` when the record is gone.
+ * (the card reads "Added @dev to <project>"). Idempotent; `{ ok:false }` when the record is gone.
  */
 async function settleSeat(id, { created = false } = {}, deps = {}) {
   const { load = loadJobs, save = saveJobs, publish } = deps;
@@ -5281,6 +5804,10 @@ async function launchDelegate(job, deps) {
       id: job.childSessionID,
       parentID: job.parentSessionID,
       title: job.name,
+      // OpenCode copies the parent's metadata onto a child created without its own, so a task started under a hidden parent (the tracker's
+      // conversation, stamped `manta.internal`) would itself read as internal: the knowledge pin refuses such a session, and a launch
+      // that must be pinned to its project is then undone. A job's child is its own session, whoever its parent is.
+      metadata: { manta: {} },
       agent: job.agent,
       model: job.launch.model ?? undefined,
       // a job can never wait on a person: its ruleset ends with a `question` deny (a specialist's task may ask: the server captures it)
@@ -5299,8 +5826,7 @@ async function launchDelegate(job, deps) {
   // held back until the move has landed and that execution is over: otherwise its
   // outcome would read as the job finishing.
   // Where the child actually IS decides whether it needs moving: a parent that is
-  // not at the job's own directory (the CTO conversation, which sits wherever the
-  // CTO does, not in the repository a worker is dispatched into) puts it elsewhere.
+  // not at the job's own directory puts it elsewhere.
   const childDirectory = (typeof created?.directory === "string" && created.directory) || job.parentDirectory;
   const trimSlash = (d) => (d.length > 1 ? d.replace(/\/+$/, "") : d);
   if (job.executionDirectory && trimSlash(job.executionDirectory) !== trimSlash(childDirectory)) {
@@ -5360,11 +5886,15 @@ async function launchDelegate(job, deps) {
  * exists), the window, the worktree and the record — or, for a resume, just put the
  * paused job back exactly as it was (its old window was never closed).
  */
+// Resolves `true` when everything the launch made was taken back (a failed session delete or worktree removal leaves a leftover and
+// answers `false`), so a caller never reports a launch as never started while a trace of it may remain.
 async function rollbackDelegateLaunch(job, deps, { childExists = true } = {}) {
+  let complete = true;
   if (childExists && deps.deleteSession && job.childSessionID) {
     try {
       await deps.deleteSession(job.childSessionID);
     } catch (e) {
+      complete = false;
       console.warn(`[delegate] deleting the child of ${job.id} failed:`, e?.message ?? e);
     }
   }
@@ -5372,16 +5902,41 @@ async function rollbackDelegateLaunch(job, deps, { childExists = true } = {}) {
   const restore = job.launch?.restore;
   if (restore) {
     await patchJob(job.id, { ...restore, launch: restore.launch ?? null }, deps);
-    return;
+    return complete;
   }
   if (job.worktree && deps.gitRemoveWorktree) {
     try {
       await deps.gitRemoveWorktree({ path: job.worktree, force: false });
     } catch (e) {
+      complete = false;
       console.warn(`[delegate] removing the worktree of ${job.id} failed:`, e?.message ?? e);
     }
   }
   await removeJobRecord(job.id, deps);
+  return complete;
+}
+
+// A request-bound first launch that was definitely refused and COMPLETELY undone (child, window, worktree, record) sent no prompt: its
+// request operation never started, and retrying it by its id may start it once. Left as it was, the refusal read as "couldn't confirm
+// this started" for good. An incomplete undo, or a resume (which restores its paused job instead), stays unconfirmed. The ticket exists
+// only inside the live launch call, never in a reconcile.
+function settleRefusedLaunch(job, message, undone) {
+  if (undone === true && !job.launch?.restore) currentRequestLaunch()?.abandonLaunch({ reason: message, tracking: false });
+}
+
+/**
+ * The request operation of a launch that is now provably NOT started (its record and session are taken back): never_started, so a retry
+ * by its operation id may start it once. Idempotent; a request store that can't be reached leaves the operation as it was (the request's
+ * own reconcile settles it from the same facts) and says so.
+ */
+function abandonRequestOf(job, message, deps) {
+  const operationId = job?.requestTracking?.operationId;
+  if (!operationId || !deps?.requestDelivery) return;
+  try {
+    deps.requestDelivery.abandonReservation(operationId, message);
+  } catch (e) {
+    if (e?.code !== "not_found") console.warn(`[delegate] couldn't settle the request operation of ${job.id}:`, e?.code ?? e?.message ?? e);
+  }
 }
 
 // A launch that can't go on. Called synchronously by the launch that was refused
@@ -5393,7 +5948,7 @@ async function abandonLaunch(job, message, deps, { childExists = true, reconcile
     await finishV2Job(job, "failed", `could not start: ${message}`, deps);
     return;
   }
-  await rollbackDelegateLaunch(job, deps, { childExists });
+  settleRefusedLaunch(job, message, await rollbackDelegateLaunch(job, deps, { childExists }));
 }
 
 /**
@@ -5464,8 +6019,11 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
     tmuxSession = owner.tmuxSession;
   }
   const prior = withLivenessDefaults(job);
+  const tracked = currentRequestLaunch();
+  if (tracked) tracked.beginLaunch();
   const updated = {
     ...job,
+    ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash } : {}),
     // a new segment: the launch ceiling again (extensions dropped), no end reason; the progress the job made is kept
     ceilingMs: prior.baseCeilingMs,
     baseCeilingMs: prior.baseCeilingMs,
@@ -5511,9 +6069,10 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
     launch: {
       text: prepared.text,
       model: job.launch?.model ?? null,
-      messageId: mintMessageId(),
+      messageId: tracked?.operation.launchMessageId ?? mintMessageId(),
       restore: {
         status: "paused",
+        ...(job.requestTracking ? { requestTracking: job.requestTracking } : {}),
         childSessionID: job.childSessionID,
         attempt: job.attempt ?? 1,
         tmuxSession: job.tmuxSession ?? null,
@@ -5547,6 +6106,12 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
   jobs[idx] = updated;
   inLaunch.add(updated.id);
   try {
+    if (tracked) updated.permission = [...(updated.permission ?? []),
+      { permission: "request_context", pattern: "*", action: "allow" },
+      { permission: "request_report", pattern: "*", action: "allow" },
+      ...((updated.requestCheckout ?? updated.requestReviewCheckout) ? [{ permission: "external_directory", pattern: `${updated.executionDirectory}/**`, action: "allow" }] : []),
+    ];
+    if (tracked) await tracked.delivery.jobPrepared(updated);
     await save(jobs);
     deps.liveness?.rootChanged(updated);
   } catch (e) {
@@ -5650,7 +6215,7 @@ const modelStringOf = (m) => (m?.providerID && (m.id ?? m.modelID) ? `${m.provid
 
 /**
  * @param {object} deps readSession, listActiveIds, listProjects, listRawTimeline, load, now, plus
- *   the optional predicates isInternalSession / isCtoConversationSession / deferSettlement, and
+ *   the optional predicates isInternalSession / deferSettlement, and
  *   everything adoptExistingSession needs.
  * @returns {{ reconcile: () => Promise<{adopted:number}|{skipped:string}>, seenCount: () => number }}
  */
@@ -5708,7 +6273,7 @@ export function createActiveSessionReconciler(deps = {}) {
     // d. Manta's own helper sessions
     if (isMarkedInternal(session)) return skip(sid);
     try {
-      if ((await deps.isInternalSession?.(sid)) || (await deps.isCtoConversationSession?.(sid))) return skip(sid);
+      if (await deps.isInternalSession?.(sid)) return skip(sid);
     } catch {
       return false; // a provenance store that can't answer fails closed
     }
@@ -5906,6 +6471,25 @@ async function handleQuestion(form, deps) {
 }
 
 /**
+ * Add a context source that is only known after launch to the report of the job whose current child session is `sessionID`.
+ * Idempotent (the same kind is replaced); `false` when no job owns the session or the part is empty. Never throws.
+ */
+export async function noteContextPart(sessionID, part, deps = {}) {
+  if (typeof sessionID !== "string" || !sessionID || !part || !(part.bytes > 0)) return false;
+  try {
+    const jobs = await (deps.load ?? loadJobs)();
+    const hit = jobs.find((j) => j.childSessionID === sessionID && j.supersededBy == null);
+    if (!hit) return false;
+    const same = (hit.contextReport?.sources ?? []).find((s) => s.kind === part.kind && (s.name ?? "") === (part.name ?? ""));
+    if (same && same.bytes === Math.floor(part.bytes)) return true;
+    return !!(await patchJob(hit.id, (live) => ({ contextReport: withPart(live.contextReport, part, (deps.now ?? Date.now)()) }), { ...deps, publish: undefined }));
+  } catch (e) {
+    console.warn("[delegate] couldn't note a context part:", e?.message ?? e);
+    return false;
+  }
+}
+
+/**
  * A server-set progress label on a RUNNING round (Architect v2 §3.4: "Trial running · case 2 of 3"), shown as the task card's
  * headline while fresh. `label: null` clears it, but only when the current label is still one that starts with `clearPrefix`
  * (a model's own report since then is kept).
@@ -6069,95 +6653,6 @@ async function judgeLiveness(job, deps) {
   await endChild(res);
 }
 
-/**
- * How a job's tokens split when its cost is unknown or partial (so the budget cannot price them from the session's own
- * cost and the real per-kind split is not kept on the job). A tool-using agent session is dominated by cache reads
- * (the same context re-sent every step), which are billed at a tenth of the input rate: pricing a bare total 90/10
- * input/output (the budget's default for a size-only estimate) would charge several times what such a job costs.
- * The mix is an approximation, deliberately on the high side for output. Fractions sum to 1.
- */
-const BUDGET_PARTIAL_MIX = Object.freeze({ cacheRead: 0.9, cacheWrite: 0.05, output: 0.03, input: 0.02 });
-
-function estimateTokenKinds(total) {
-  const t = Math.max(0, Math.round(total));
-  const cacheRead = Math.round(t * BUDGET_PARTIAL_MIX.cacheRead);
-  const cacheWrite = Math.round(t * BUDGET_PARTIAL_MIX.cacheWrite);
-  const output = Math.round(t * BUDGET_PARTIAL_MIX.output);
-  return { input: Math.max(0, t - cacheRead - cacheWrite - output), output, cacheRead, cacheWrite };
-}
-
-const budgetBooking = new Map(); // jobId → the booking in flight (bookings of one job run one after another)
-
-/**
- * Book a job's spend against the shared background budget (spec 2026-11-17 §5.4, §17.14), INCREMENTALLY: the delta of
- * `jobProgress.usage` past the persisted cursor `budgetRecorded {tokens, usd}`. Only jobs started as budgeted work
- * (`budgetWorkType`, the overnight dispatches) are booked; any other job returns before the jobs lock is touched.
- * The delta is computed under the jobs lock, RECORDED outside it (record never throws), and the cursor is advanced
- * only AFTER the record — a crash in between re-books one delta on the next sweep rather than losing it. Bookings of
- * one job are serialised so a sweep and the terminal transition never read the same cursor.
- *   - Cost known and complete: the session's own cost is the money (`usd`, never negative); the tokens then only count
- *     against the plan windows, and the usd cursor moves to the new total.
- *   - Cost unknown or partial: no usd is booked and the usd cursor stays put; the tokens are priced by the budget from
- *     an estimated per-kind split (`BUDGET_PARTIAL_MIX`, cache-read weighted).
- * `inLedger: true`: the job's session persists, so the model ledger counts it. Never throws.
- */
-function recordBudgetSpend(job, deps) {
-  if (!job?.budgetWorkType || typeof deps.recordBackgroundUsage !== "function") return Promise.resolve();
-  const prev = budgetBooking.get(job.id) ?? Promise.resolve();
-  const run = prev.then(() => bookBudgetSpend(job.id, deps));
-  const tail = run.finally(() => {
-    if (budgetBooking.get(job.id) === tail) budgetBooking.delete(job.id);
-  });
-  budgetBooking.set(job.id, tail);
-  return run;
-}
-
-async function bookBudgetSpend(jobId, deps) {
-  const { load = loadJobs, save = saveJobs } = deps;
-  try {
-    const claim = await jobsLock.runExclusive(async () => {
-      const jobs = (await load()) ?? [];
-      const job = jobs.find((j) => j.id === jobId);
-      if (!job || !job.budgetWorkType) return null;
-      const usage = job.jobProgress?.usage ?? {};
-      const cursor = job.budgetRecorded ?? {};
-      const cursorTokens = Math.max(0, Number(cursor.tokens) || 0);
-      const cursorUsd = Math.max(0, Number(cursor.usd) || 0);
-      const tokens = Math.max(0, Math.round(Number(usage.tokens) || 0));
-      const cost = typeof usage.costUsd === "number" && Number.isFinite(usage.costUsd) ? usage.costUsd : null;
-      const complete = cost !== null && !usage.costPartial;
-      const dTokens = tokens - cursorTokens;
-      const dUsd = complete ? Math.max(0, cost - cursorUsd) : 0;
-      if (dTokens <= 0 && !(dUsd > 0)) return null;
-      return {
-        next: { tokens: Math.max(tokens, cursorTokens), usd: complete ? Math.max(cost, cursorUsd) : cursorUsd },
-        booking: {
-          workType: job.budgetWorkType,
-          model: job.launch?.model ?? job.requestedModel ?? job.model ?? null,
-          usage: complete ? Math.max(0, dTokens) : estimateTokenKinds(dTokens),
-          ...(complete ? { usd: dUsd } : {}),
-          inLedger: true,
-        },
-      };
-    });
-    if (!claim) return;
-    await deps.recordBackgroundUsage(claim.booking);
-    await jobsLock.runExclusive(async () => {
-      const jobs = (await load()) ?? [];
-      const idx = jobs.findIndex((j) => j.id === jobId);
-      if (idx === -1) return;
-      const cur = jobs[idx].budgetRecorded ?? {};
-      jobs[idx] = {
-        ...jobs[idx],
-        budgetRecorded: { tokens: Math.max(claim.next.tokens, Number(cur.tokens) || 0), usd: Math.max(claim.next.usd, Number(cur.usd) || 0) },
-      };
-      await save(jobs);
-    });
-  } catch (e) {
-    console.warn(`[delegate] booking ${jobId} against the background budget failed:`, e?.message ?? e);
-  }
-}
-
 /** Fold usage / the last-progress time / the file count into a running job's record (once a sweep, at most one write). */
 async function refreshJobProgress(job, deps) {
   const clock = deps.now ?? (() => Date.now());
@@ -6176,7 +6671,6 @@ async function refreshJobProgress(job, deps) {
     if (jp === cur.jobProgress && !lastChanged) return null;
     return { jobProgress: jp, ...(lastChanged ? { lastProgressAt: last } : {}) };
   });
-  await recordBudgetSpend(job, deps); // outside the jobs lock (§17.14)
 }
 
 async function sweepLiveness(skipIds, deps) {
@@ -6303,7 +6797,8 @@ export function createDelegateEngine(baseDeps) {
       epoch: baseDeps.epoch,
       liveness,
       publish: (evt) => baseDeps.publish?.(evt),
-      load: async () => (await (baseDeps.load ?? loadJobs)()) ?? [],
+      // read-only (finds one record and builds its view): the shared snapshot, unless a loader is injected
+      load: async () => (await (baseDeps.load ?? (() => loadJobsShared(baseDeps.storePath ?? STORE_PATH)))()) ?? [],
       setTimer,
       clearTimer,
     });
@@ -6324,10 +6819,10 @@ export function createDelegateEngine(baseDeps) {
     }
   }
   const deps = { ...baseDeps, liveness, jobViews, livenessLog: baseDeps.livenessLog ?? null, lifecycleGet: (sid) => lifecycle.get(sid), onSubagentClaim: noteClaim };
-  // Every running job is known to the index before the first event can arrive for it.
-  Promise.resolve()
+  // Every running job is known to the index before the first event can arrive for it. (The events that decide from the index wait for this.)
+  const liveReady = Promise.resolve()
     .then(async () => liveness.syncRoots((await (deps.load ?? loadJobs)()) ?? []))
-    .catch(() => {});
+    .catch((e) => console.warn("[delegate] couldn't prime the live index of running jobs:", e?.message ?? e));
   const activeReconciler = createActiveSessionReconciler(deps);
 
   async function adoptCandidate(childId) {
@@ -6385,6 +6880,11 @@ export function createDelegateEngine(baseDeps) {
     const sid = raw.data?.sessionID;
     const type = raw.type;
     const outcome = rawOutcome(type);
+    // Every session of the box — hidden one-shots, chats, subagents — raises these events; only a running job's own session or one of its
+    // wrapped descendants matters, and both are known without the store (the live index of running jobs, the descendant index). The sweep
+    // re-checks every running job from opencode's own state, so an event this skips costs a minute at worst, never a job.
+    await liveReady;
+    if (liveness.jobIdOf(sid) == null && !treeIndex.has(sid)) return;
     const jobs = await (deps.load ?? loadJobs)();
     for (const job of jobs) {
       if (job.status !== "running" || !job.childSessionID) continue;
@@ -6433,8 +6933,17 @@ export function createDelegateEngine(baseDeps) {
     // still applied so the catch-all deny keeps an unscoped job from asking.
     let resolvedTools = tools;
     if (!trustMode && tools.length > 0) {
+      // (a duplicate is refused BEFORE the approval card too: the user must not be asked to approve work that will be refused)
+      let twin = null;
+      try {
+        twin = findDuplicateLaunch((await (deps.loadStrict ?? deps.load ?? (() => loadJobsStrictShared(deps.storePath ?? STORE_PATH)))()) ?? [], { input, prompt: String(input?.prompt ?? ""), parentDirectory: input?.parentDirectory }, nowFn());
+      } catch {
+        /* an unreadable list only skips this early look: the registration re-checks under its lock and refuses on an unreadable store itself */
+      }
+      if (twin) return { ok: false, code: ALREADY_RUNNING, jobId: twin.job.id, error: twin.error };
       const approval = approvals.create({
-        parentSessionID: input.parentSessionID,
+        // the card shows in the chat the user is looking at: a task started for a hidden conversation names the visible chat to ask in
+        parentSessionID: input.approvalSessionID ?? input.parentSessionID,
         name: deriveName(input.prompt),
         prompt: input.prompt,
         tools,
@@ -6465,6 +6974,8 @@ export function createDelegateEngine(baseDeps) {
     addJobMilestone: (rootJobId, text) => addJobMilestone(rootJobId, text, deps),
     /** A server-set progress label on a running round (null clears one that starts with `clearPrefix`). */
     setJobLabel: (id, label, opts) => setJobLabel(id, label, opts, deps),
+    /** A part of a task's context that is known only after it started (the knowledge briefing), added to the report of the job that owns `sessionID`. `true` when it did. */
+    noteContextPart: (sessionID, part) => noteContextPart(sessionID, part, deps),
     /** The question store's engine is created AFTER this one (it needs this engine's functions): hand it over here. */
     setTaskQuestions: (taskQuestions) => {
       deps.taskQuestions = taskQuestions;
@@ -6476,6 +6987,7 @@ export function createDelegateEngine(baseDeps) {
     resumeJob: (id) => resumeJob(id, deps),
     runningJobCount: () => runningJobCount(deps),
     reconcileJobsOnBoot: () => reconcileJobsOnBoot(deps),
+    compactStore: () => compactJobsStore(deps),
     // Boot / (re)connect: the authoritative re-check of every unfinished V2 job
     // and the retry of every result not yet posted to its parent.
     reconcileV2: async () => {
@@ -6553,9 +7065,25 @@ export function createDelegateEngine(baseDeps) {
     liveness,
     jobViews,
     /** The raw job records (no progress reads) — the cheap read behind the read-only-job guard. */
-    loadRecords: async () => (await (deps.load ?? loadJobs)()) ?? [],
+    // Read-only callers only (the shared, frozen snapshot): anything that mutates + saves must use its own fresh `load`.
+    loadRecords: async () => (await (deps.load ?? (() => loadJobsShared(deps.storePath ?? STORE_PATH)))()) ?? [],
     /** The raw job records, throwing when the store can't be read (a missing file is `[]`) — the lead's checks use it. */
-    loadRecordsStrict: async () => (await admitLoader(deps)()) ?? [],
+    loadRecordsStrict: async () => (await readOnlyStrictLoader(deps)()) ?? [],
+    /**
+     * Is `sessionId` the child session of a Manta-owned job (a record that is not merely observed and whose result Manta posts)? `"live"`
+     * while that job runs or is paused, `"ended"` once every record for the session is done / failed / stopped, `"none"` when it is no job's.
+     * Throws when the store can't be read. A running job's session (or one below it) is answered from the live index with no store read;
+     * `memoryOnly` stops there: `"live"` or `null` (not known live — ask again without it). The lead asks this on every model request of a
+     * job's session, so the common case must cost nothing.
+     */
+    jobSessionState: async (sessionId, { memoryOnly = false } = {}) => {
+      const liveId = liveness.jobIdOf(sessionId);
+      if (liveId && liveness.get(liveId)?.owner === "manta") return "live";
+      if (memoryOnly) return null;
+      const mine = ((await readOnlyStrictLoader(deps)()) ?? []).filter((j) => j?.childSessionID === sessionId && j.origin !== "observed" && completionOwnerOf(j) === "manta");
+      if (mine.length === 0) return "none";
+      return mine.every(isTerminal) ? "ended" : "live";
+    },
     startSweeper: (opts) => startSweeper(deps, opts),
     startActivityPoller: (opts) => startActivityPoller(deps, opts),
     approvals,

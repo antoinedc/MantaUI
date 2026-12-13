@@ -190,45 +190,54 @@ export function SessionToolbar({
   onSchedules,
   onSecrets,
   onWebhooks,
+  show = { schedules: true, secrets: true, webhooks: true },
 }: {
   scheduleCount: number;
   onSchedules: () => void;
   onSecrets: () => void;
   onWebhooks: () => void;
+  /** Which of the three buttons are rendered (an agent's conversation shows only the ones that have something to cancel). */
+  show?: { schedules: boolean; secrets: boolean; webhooks: boolean };
 }) {
   const cnum =
     "font-mono text-[11px] leading-none font-semibold text-text-muted tabular-nums";
   return (
     <span className="flex items-center gap-2 text-meta">
-      <button
-        onClick={onSchedules}
-        className={mbtn}
-        title="View / cancel scheduled tasks"
-        aria-label="schedules"
-      >
-        <Clock size={16} strokeWidth={2} aria-hidden="true" />
-        {scheduleCount > 0 && (
-          <span className={cnum} aria-hidden="true">
-            {scheduleCount}
-          </span>
-        )}
-      </button>
-      <button
-        onClick={onSecrets}
-        className={mbtn}
-        title="Manage secrets the agent can use (values never enter the chat)"
-        aria-label="secrets"
-      >
-        <Key size={16} strokeWidth={2} aria-hidden="true" />
-      </button>
-      <button
-        onClick={onWebhooks}
-        className={mbtn}
-        title="View / revoke inbound webhooks (external events that wake this session)"
-        aria-label="webhooks"
-      >
-        <Webhook size={16} strokeWidth={2} aria-hidden="true" />
-      </button>
+      {show.schedules && (
+        <button
+          onClick={onSchedules}
+          className={mbtn}
+          title="View / cancel scheduled tasks"
+          aria-label="schedules"
+        >
+          <Clock size={16} strokeWidth={2} aria-hidden="true" />
+          {scheduleCount > 0 && (
+            <span className={cnum} aria-hidden="true">
+              {scheduleCount}
+            </span>
+          )}
+        </button>
+      )}
+      {show.secrets && (
+        <button
+          onClick={onSecrets}
+          className={mbtn}
+          title="Manage secrets the agent can use (values never enter the chat)"
+          aria-label="secrets"
+        >
+          <Key size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+      {show.webhooks && (
+        <button
+          onClick={onWebhooks}
+          className={mbtn}
+          title="View / revoke inbound webhooks (external events that wake this session)"
+          aria-label="webhooks"
+        >
+          <Webhook size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
     </span>
   );
 }

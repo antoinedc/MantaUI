@@ -30,63 +30,77 @@ export function createProjectActivity({ promptRows, jobEvents, routineRuns, sess
   return async function projectActivity(sinceMs) {
     const out = {};
     const slot = (slug) => (out[slug] ??= { events: [], stamps: [] });
-    const dirCache = new Map();
-    const projectOf = async (dir) => {
-      if (typeof dir !== "string" || !dir) return null;
-      if (!dirCache.has(dir)) {
-        let slug = null;
-        try {
-          slug = (await projectOfDirectory(dir)) || null;
-        } catch {
-          slug = null;
-        }
-        dirCache.set(dir, slug);
-      }
-      return dirCache.get(dir);
-    };
 
-    // 1. the owner's prompts, scheduled prompts, and every other prompt's time
-    try {
-      const read = promptRows(sinceMs);
-      for (const r of read?.rows ?? []) {
-        const info = sessionInfo(r.sessionID);
-        const slug = await projectOf(info?.directory);
-        if (!slug) continue;
-        const title = String(info?.title ?? "").trim() || NO_TITLE;
-        const s = slot(slug);
-        s.stamps.push(r.at);
-        if (r.origin === "user") {
-          if (r.first) s.events.push({ kind: "session-started", at: r.at, by: "you", title, sessionId: r.sessionID, messageId: r.messageID });
-          else s.events.push({ kind: "steer", at: r.at, by: "you", title, sessionId: r.sessionID, messageId: r.messageID, whileWorking: r.busy });
-        } else if (r.origin === "schedule") {
-          s.events.push({ kind: "scheduled-run", at: r.at, by: "schedule", title, sessionId: r.sessionID, messageId: r.messageID });
-        }
+    // The three reads start together; a failed one leaves its part empty and the other two stand (never a stopped pass).
+    const guarded = async (what, read, fallback) => {
+      try {
+        return (await read()) ?? fallback;
+      } catch (e) {
+        log(`[project-activity] couldn't read the ${what}:`, e?.message ?? e);
+        return fallback;
       }
-      // every other origin: a time on the project of its session (no folder / no project: dropped, never guessed)
-      for (const st of read?.stamps ?? []) {
-        const slug = await projectOf(sessionInfo(st.sessionID)?.directory);
-        if (slug) slot(slug).stamps.push(st.at);
+    };
+    const [prompts, jobs, runs] = await Promise.all([
+      guarded("prompts", async () => promptRows(sinceMs), { rows: [], stamps: [] }),
+      guarded("tasks", () => jobEvents(sinceMs), {}),
+      guarded("routine runs", () => routineRuns(sinceMs), []),
+    ]);
+
+    // Every folder the sessions and runs name is placed on its project ALL AT ONCE, one lookup per distinct folder — never one await per row.
+    const infoOf = new Map();
+    const infoFor = (sessionId) => {
+      if (!infoOf.has(sessionId)) infoOf.set(sessionId, sessionInfo(sessionId));
+      return infoOf.get(sessionId);
+    };
+    const dirs = new Set();
+    for (const r of prompts.rows ?? []) dirs.add(infoFor(r.sessionID)?.directory);
+    for (const st of prompts.stamps ?? []) dirs.add(infoFor(st.sessionID)?.directory);
+    for (const run of Array.isArray(runs) ? runs : []) dirs.add(run.directory);
+    const slugOfDir = new Map();
+    await Promise.all(
+      [...dirs]
+        .filter((dir) => typeof dir === "string" && dir)
+        .map(async (dir) => {
+          let slug = null;
+          try {
+            slug = (await projectOfDirectory(dir)) || null;
+          } catch {
+            slug = null;
+          }
+          slugOfDir.set(dir, slug);
+        }),
+    );
+    const projectOf = (dir) => (typeof dir === "string" && dir ? (slugOfDir.get(dir) ?? null) : null);
+
+    // 1. the owner's prompts, scheduled prompts, and every other prompt's time. The owner's words: ONLY a prompt the box recorded with the `user`
+    // origin; any other origin (and a prompt with no record) is never the owner's.
+    for (const r of prompts.rows ?? []) {
+      const info = infoFor(r.sessionID);
+      const slug = projectOf(info?.directory);
+      if (!slug) continue;
+      const title = String(info?.title ?? "").trim() || NO_TITLE;
+      const s = slot(slug);
+      s.stamps.push(r.at);
+      if (r.origin === "user") {
+        if (r.first) s.events.push({ kind: "session-started", at: r.at, by: "you", title, sessionId: r.sessionID, messageId: r.messageID });
+        else s.events.push({ kind: "steer", at: r.at, by: "you", title, sessionId: r.sessionID, messageId: r.messageID, whileWorking: r.busy });
+      } else if (r.origin === "schedule") {
+        s.events.push({ kind: "scheduled-run", at: r.at, by: "schedule", title, sessionId: r.sessionID, messageId: r.messageID });
       }
-    } catch (e) {
-      log("[project-activity] couldn't read the prompts:", e?.message ?? e);
+    }
+    // every other origin: a time on the project of its session (no folder / no project: dropped, never guessed)
+    for (const st of prompts.stamps ?? []) {
+      const slug = projectOf(infoFor(st.sessionID)?.directory);
+      if (slug) slot(slug).stamps.push(st.at);
     }
 
     // 2. the tasks (already by project)
-    try {
-      for (const [slug, events] of Object.entries((await jobEvents(sinceMs)) ?? {})) if (Array.isArray(events)) slot(slug).events.push(...events);
-    } catch (e) {
-      log("[project-activity] couldn't read the tasks:", e?.message ?? e);
-    }
+    for (const [slug, events] of Object.entries(jobs ?? {})) if (Array.isArray(events)) slot(slug).events.push(...events);
 
     // 3. routine runs: one event per run, at its end (at its start while it still runs)
-    try {
-      for (const run of (await routineRuns(sinceMs)) ?? []) {
-        const slug = await projectOf(run.directory);
-        if (!slug) continue;
-        slot(slug).events.push({ kind: "routine-run", at: run.endedAt ?? run.startedAt, by: "routine", title: run.name, outcome: run.status, runId: run.id });
-      }
-    } catch (e) {
-      log("[project-activity] couldn't read the routine runs:", e?.message ?? e);
+    for (const run of Array.isArray(runs) ? runs : []) {
+      const slug = projectOf(run.directory);
+      if (slug) slot(slug).events.push({ kind: "routine-run", at: run.endedAt ?? run.startedAt, by: "routine", title: run.name, outcome: run.status, runId: run.id });
     }
     // each project is capped on its own: its newest events (for the timeline and the steers collapse) and its newest times (for the rhythm)
     for (const p of Object.values(out)) {

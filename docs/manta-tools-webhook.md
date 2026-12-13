@@ -287,7 +287,7 @@ is its sibling.
 
 ```bash
 cp <repo>/docs/opencode-tools/webhook.ts ~/.config/opencode/tools/webhook.ts
-cat <repo>/docs/opencode-tools/AGENTS.md >> ~/.config/opencode/AGENTS.md   # add ## manta webhooks guidance
+cat <repo>/docs/opencode-tools/GUIDANCE.md >> ~/.config/opencode/AGENTS.md   # add ## manta webhooks guidance
 systemctl --user restart opencode-serve
 ```
 

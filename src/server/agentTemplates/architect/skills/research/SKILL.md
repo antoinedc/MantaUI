@@ -37,6 +37,8 @@ A shared, dated library holds what earlier tasks researched. Every agent uses it
 - **Save what you learn** with `research_library_save({topic, summary, findings, shelfLifeDays, shelfLifeWhy,
   shelfLifeVerified, scope})`: one entry per topic, topics as free text naming the subject. Findings with a quote and
   `sourceId` are checked by the server. Use `keep` to carry earlier findings over when you only add what changed.
+  Saving an existing topic replaces it: carry every earlier finding over with `keep` unless a source you read contradicts
+  it (say which). When the entry is full, save the new findings as a narrower topic of their own instead of dropping old ones.
 - **Set the shelf life from evidence**, never from habit: how fast the field changes, change logs, release or update
   cadence. Give the days and a one-line why. If you can't tell: 30 days, `shelfLifeVerified: false`.
 - **Scope.** Anything from a private source, or about one project's own site or data, is saved with scope `project`
@@ -71,9 +73,30 @@ rules. If you can't reach that, say so in the summary.
    numbers or a concrete failure beats an opinion. Note the date: advice older than a year in a fast field is suspect.
 3. The user's own sources from your source list, as their descriptions say.
 
+## The craft of the subject
+
+The agent should work the way an expert human does. Ask first: if a person set out to become excellent at this job, what would
+they study, and whose practice would they copy? Then look for it:
+- **The best material of the field:** recognised practitioners and their published methods, canonical books and frameworks (and
+  good summaries of them), playbooks and worked examples from organisations known for doing it well, standards, and proven
+  skills. Primary and authoritative sources over listicles and SEO pages.
+- **The process experts follow:** the steps and their order, what they check, what a good deliverable contains, the common
+  mistakes, how they tell good from near-miss.
+- **Recent first, foundations too.** Search specifically for what changed lately in the field (your model can't know anything
+  after its training cut-off). Don't skip the established foundations because the model "knows" them: you can't tell what it
+  was trained on, and the method the agent follows is the one in its instructions and skills.
+- **How experts check their work, in the actual material.** Experts open the real code, data or page before they claim anything,
+  and verify before claiming: what do they open, what do they check, and how? They look for the problem behind the request and
+  report what the request didn't mention. Capture this as method, not only process steps: an agent that follows a good process but
+  never looks at the real material stays shallow.
+- **It must reach the agent.** Admit rules and skills that carry method (how to do the work, step by step, and the shape of the
+  deliverable), not only guardrails. Put depth in skills the agent reads when needed, not in longer instructions.
+- Save this as its own library entry (the subject's method), apart from the team set-up entry, so other agents and later
+  refreshes reuse it.
+
 ## Two topics
 
-Every task has two topics to research: the subject of the agent (its field), and how this agent fits the team,
+Every task has two topics to research: the craft of the agent's subject (above), and how this agent fits the team,
 including how agents for this kind of job are set up: routing between agents, what happens before and after this agent's
 work, and the effect of the change on the agents around it (whose requests shift, which routing lines stop fitting, gaps
 or double coverage). Look in the library first for each,
@@ -90,6 +113,8 @@ refused; the answer arrives as the next round of the same task, and the words in
 ## Questions first
 
 Before searching, write 5–10 questions an expert would ask and a generalist would miss:
+- How do the best practitioners do this job, step by step, and what do they produce?
+- What would someone training to be excellent at this study, and where do experts disagree?
 - What do people in this field get wrong most often, and how does it show?
 - Which steps are always needed, and which only in some situations (and which situations)?
 - What does good output look like, concretely? What is a common near-miss?

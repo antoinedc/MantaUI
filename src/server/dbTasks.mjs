@@ -15,7 +15,7 @@
 // degrades to "the newest part of the answer" instead of "nothing" or "a frozen
 // server".
 
-import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsSync } from "./modelLedger.mjs";
+import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
 const MAXT = 8_640_000_000_000_000; // beyond any epoch ms
@@ -96,7 +96,7 @@ export function scanWindows(db, o) {
   return { rows, complete: true, limited: false, resumeAt: null, windows };
 }
 
-/** The generic worker entry: a plain `sql` over time windows (ctoSearch, tool scan, message search). */
+/** The generic worker entry: a plain `sql` over time windows (contextSearch, tool scan, message search). */
 function windowedRows(db, args) {
   return scanWindows(db, { ...args, deadlineAt: Date.now() + intOr(args.budgetMs, 15_000) });
 }
@@ -171,9 +171,9 @@ function ledgerScan(db, { items, pageRows = 100, budgetMs = 3_000 }) {
   return { results, processed };
 }
 
-/** The newest ledger rows of each session in `items` ([{id, meta}]), any age. */
-function ledgerLatest(db, { items }) {
-  return { results: items.map((it) => ({ id: it.id, entries: latestRowsSync(db, it.id, it.meta) })) };
+/** The newest ledger rows of each of `ids` that is a session (its metadata is read here too, for just those ids), any age. */
+function ledgerLatestFor(db, { ids }) {
+  return { results: latestRowsForSessions(db, ids) };
 }
 
 /**
@@ -200,4 +200,171 @@ function sessionsInRange(db, { start, end, slackMs = 10 * 60 * 1000 }) {
   return out;
 }
 
-export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatest };
+/**
+ * Which of `ids` hold no message at all, and when each session was created: one primary-key read and one indexed `LIMIT 1` seek on
+ * (session_id, time_created) per id — never a count. A session that does not exist is simply absent from the answer.
+ * @returns {{ results: Record<string, { empty: boolean, createdAt: number|null }> }}
+ */
+function sessionEmptiness(db, { ids }) {
+  const session = db.prepare("SELECT time_created FROM session_v2 WHERE id = ?");
+  const any = db.prepare("SELECT 1 AS x FROM session_message WHERE session_id = ? LIMIT 1");
+  const results = {};
+  for (const id of Array.isArray(ids) ? ids : []) {
+    const s = session.get(id);
+    if (!s) continue;
+    results[id] = { empty: any.get(id) === undefined, createdAt: typeof s.time_created === "number" ? s.time_created : null };
+  }
+  return { results };
+}
+
+/**
+ * Facts about sessions for the topic planner (consolidated work, phase 2): one primary-key read, one `LIMIT 1` emptiness seek and the metadata
+ * marker per id (`parent`, folder, title, times, routine / internal marks), and — when `scanHomes` — the ids of every top-level session whose folder
+ * ends in `/home` (an agent's or Manta's own home; the caller decides which). Also the whole table's size, so the report can say how many sessions it
+ * leaves alone. A session that does not exist is absent. A box whose session table has no `metadata` column answers without it.
+ */
+function topicSessionFacts(db, { ids = [], scanHomes = false }) {
+  const hasMetadata = db.prepare("PRAGMA table_info(session_v2)").all().some((c) => c.name === "metadata");
+  const session = db.prepare(`SELECT parent_id, directory, title, agent, time_created, time_updated${hasMetadata ? ", metadata" : ""} FROM session_v2 WHERE id = ?`);
+  const any = db.prepare("SELECT 1 AS x FROM session_message WHERE session_id = ? LIMIT 1");
+  const homeIds = scanHomes ? db.prepare("SELECT id FROM session_v2 WHERE parent_id IS NULL AND directory LIKE '%/home'").all().map((r) => String(r.id)) : [];
+  const sessions = {};
+  for (const id of new Set([...(Array.isArray(ids) ? ids : []), ...homeIds])) {
+    const s = session.get(id);
+    if (!s) continue;
+    let routineId = null;
+    let internal = ["title", "compaction", "summary"].includes(s.agent);
+    try {
+      const md = s.metadata ? JSON.parse(s.metadata) : null;
+      routineId = typeof md?.manta?.routineId === "string" && md.manta.routineId ? md.manta.routineId : null;
+      if (md?.manta?.internal === true) internal = true;
+    } catch {
+      /* unreadable metadata: not marked */
+    }
+    sessions[id] = {
+      parentID: s.parent_id || null,
+      directory: s.directory || "",
+      title: s.title ?? "",
+      createdAt: typeof s.time_created === "number" ? s.time_created : null,
+      updatedAt: typeof s.time_updated === "number" ? s.time_updated : null,
+      empty: any.get(id) === undefined,
+      routineId,
+      internal,
+    };
+  }
+  const totals = { sessions: Number(db.prepare("SELECT count(*) AS n FROM session_v2").get().n), topLevel: Number(db.prepare("SELECT count(*) AS n FROM session_v2 WHERE parent_id IS NULL").get().n) };
+  return { sessions, homeIds, totals };
+}
+
+/**
+ * The human messages of these sessions, oldest first, for the topic planner: id, time, text cut to `maxChars`, and the first line of the answer
+ * that followed (the first text among the first 4 assistant rows between this message and the next human one, cut to `answerChars`; read for the newest
+ * `answersFor` messages of a session only, older ones carry an empty answer). Only `user`-type rows
+ * are read as messages; the answer is one bounded lookup per message on the (session, type, seq) index. Stops at `budgetMs`: `complete:false`
+ * means the lists are NOT whole (the caller must not plan from them).
+ * @returns {{ sessions: Record<string, { id: string, at: number, text: string, answer: string }[]>, complete: boolean }}
+ */
+const ANSWER_ROWS = 4;
+function topicUnitMessages(db, { sessionIds = [], maxChars = 600, answerChars = 240, answersFor = 400, budgetMs = 10_000 }) {
+  const deadlineAt = Date.now() + intOr(budgetMs, 10_000);
+  const users = db.prepare("SELECT id, seq, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq");
+  // The first text of the turn that answered, looked for in its first few assistant rows only: a long turn's rows can be megabytes of tool output,
+  // and reading them all for one line of excerpt made a 2,800-message conversation take half a minute cold.
+  const answer = db.prepare(
+    `SELECT substr(json_extract(j.value, '$.text'), 1, ?) AS t FROM
+       (SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? AND seq < ? ORDER BY seq LIMIT ${ANSWER_ROWS}) m,
+       json_each(m.data, '$.content') j
+     WHERE json_extract(j.value, '$.type') = 'text' LIMIT 1`,
+  );
+  const out = {};
+  for (const sid of Array.isArray(sessionIds) ? sessionIds : []) {
+    const rows = users.all(intOr(maxChars, 600), sid);
+    const list = [];
+    for (let i = 0; i < rows.length; i++) {
+      if (Date.now() >= deadlineAt) return { sessions: out, complete: false };
+      const r = rows[i];
+      const next = i + 1 < rows.length ? rows[i + 1].seq : Number.MAX_SAFE_INTEGER;
+      // only the newest `answersFor` messages get an answer excerpt: the planner sends no more than that to the model (older ones are summed up as "earlier"), and a
+      // 3,000-message conversation has megabytes of tool output between its messages
+      const a = i >= rows.length - intOr(answersFor, 400) ? answer.get(intOr(answerChars, 240), sid, r.seq, next)?.t : undefined;
+      list.push({ id: String(r.id), at: r.time_created, text: typeof r.text === "string" ? r.text : "", answer: typeof a === "string" ? a : "" });
+    }
+    out[sid] = list;
+  }
+  return { sessions: out, complete: true };
+}
+
+/**
+ * Small, indexed reads for the live topics engine (consolidated work, phase 3a). Each `op` is a handful of `LIMIT`ed seeks on the (session, type, seq) /
+ * (session, time) indexes — never a scan of a conversation:
+ * - `texts`: the text of the named user messages (cut to `maxChars`);
+ * - `humansBefore`: the newest `limit` user messages at or before `at`, newest first (the message a launch came from);
+ * - `firstAfter`: the first assistant / synthetic message after `at` in any of `sessionIds` (the "since you were here" divider);
+ * - `assistantAfter` / `userBefore`: the first assistant message after a user message / the last user message before an assistant one;
+ * - `lastExchanges`: the first lines of the newest `n` user messages, oldest first;
+ * - `lastAnswer`: the first text of the newest assistant message that has one (among the newest four).
+ * @returns {object}
+ */
+function topicHistory(db, args) {
+  const cut = intOr(args.maxChars, 600);
+  const seqOf = (sid, id) => db.prepare("SELECT seq FROM session_message WHERE session_id = ? AND id = ?").get(sid, id)?.seq;
+  switch (args.op) {
+    case "texts": {
+      const q = db.prepare("SELECT substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND id = ? AND type = 'user'");
+      const texts = {};
+      for (const id of (Array.isArray(args.ids) ? args.ids : []).slice(0, 50)) {
+        const r = q.get(cut, args.sessionId, id);
+        if (r && typeof r.text === "string") texts[id] = r.text;
+      }
+      return { texts };
+    }
+    case "humansBefore": {
+      const rows = db
+        .prepare("SELECT id, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' AND time_created <= ? ORDER BY seq DESC LIMIT ?")
+        .all(cut, args.sessionId, intOr(args.at, 0), Math.min(20, intOr(args.limit, 8)));
+      return { rows: rows.map((r) => ({ id: String(r.id), at: r.time_created, text: typeof r.text === "string" ? r.text : "" })) };
+    }
+    case "firstAfter": {
+      const q = db.prepare("SELECT id, time_created FROM session_message WHERE session_id = ? AND type IN ('assistant', 'synthetic') AND time_created > ? ORDER BY time_created LIMIT 1");
+      let best = null;
+      for (const sid of (Array.isArray(args.sessionIds) ? args.sessionIds : []).slice(0, 12)) {
+        const r = q.get(sid, intOr(args.at, 0));
+        if (r && (!best || r.time_created < best.at)) best = { id: String(r.id), at: r.time_created };
+      }
+      return { first: best };
+    }
+    case "assistantAfter": {
+      const seq = seqOf(args.sessionId, args.messageId);
+      if (seq === undefined) return { id: null };
+      const r = db.prepare("SELECT id FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? ORDER BY seq LIMIT 1").get(args.sessionId, seq);
+      return { id: r ? String(r.id) : null };
+    }
+    case "userBefore": {
+      const seq = seqOf(args.sessionId, args.messageId);
+      if (seq === undefined) return { id: null };
+      const r = db.prepare("SELECT id FROM session_message WHERE session_id = ? AND type = 'user' AND seq < ? ORDER BY seq DESC LIMIT 1").get(args.sessionId, seq);
+      return { id: r ? String(r.id) : null };
+    }
+    case "lastAnswer": {
+      const r = db
+        .prepare(
+          `SELECT substr(json_extract(j.value, '$.text'), 1, ?) AS t FROM
+             (SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 4) m,
+             json_each(m.data, '$.content') j
+           WHERE json_extract(j.value, '$.type') = 'text' LIMIT 1`,
+        )
+        .get(cut, args.sessionId);
+      return { text: typeof r?.t === "string" ? r.t : "" };
+    }
+    case "lastExchanges": {
+      const rows = db
+        .prepare("SELECT substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq DESC LIMIT ?")
+        .all(cut, args.sessionId, Math.min(6, intOr(args.n, 3)));
+      return { lines: rows.reverse().map((r) => String(r.text ?? "").split("\n")[0].trim()).filter(Boolean) };
+    }
+    default:
+      throw new Error(`unknown topicHistory op ${args.op}`);
+  }
+}
+
+export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, topicSessionFacts, topicUnitMessages, topicHistory };

@@ -1,0 +1,204 @@
+// wiring.test.mjs — the planner as the box builds it: real readers, stand-ins for everything it must not write. Plus the one RPC channel.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createFixtureDb } from "../fixtures/opencodeV2DbFixture.mjs";
+import { createRequestStore } from "../requests/store.mjs";
+import { TASKS } from "../dbTasks.mjs";
+import { buildHandlers, handleRpcRequest } from "../rpc.mjs";
+import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
+import { createTopicsEngine } from "./wiring.mjs";
+import { createTopicStore } from "./store.mjs";
+import { PLANNER_VERSION } from "./unitPlan.mjs";
+import { READ_BUDGET_MS } from "./migration.mjs";
+
+const forbidden = (name) => () => {
+  throw new Error(`the sorting plan must never call ${name}`);
+};
+
+async function box({ now, onDbTask } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "topics-wiring-"));
+  const fx = await createFixtureDb({
+    sessions: [{ id: "ses_a", directory: "/w/envie", title: "Envie chat", timeCreated: 1, timeUpdated: 2 }],
+    messages: [{ id: "m1", sessionId: "ses_a", timeCreated: 1000, data: { role: "user" } }, { id: "m2", sessionId: "ses_a", timeCreated: 2000, data: { role: "user" } }],
+    parts: [{ id: "p1", messageId: "m1", sessionId: "ses_a", timeCreated: 1000, data: { type: "text", text: "fix the thing" } }, { id: "p2", messageId: "m2", sessionId: "ses_a", timeCreated: 2000, data: { type: "text", text: "and the other" } }],
+  });
+  const db = new DatabaseSync(fx.dbPath);
+  const requestPath = join(dir, "requests.sqlite");
+  const rs = createRequestStore({ path: requestPath });
+  rs.available();
+  rs.close();
+  const calls = { lookup: [] };
+  const registry = { lookup: async (d) => (calls.lookup.push(d), { slug: "envie" }), identify: forbidden("registry.identify"), register: forbidden("registry.register"), save: forbidden("registry.save") };
+  const engine = createTopicsEngine({
+    projects: () => [{ tmuxSession: "envie", windows: [{ opencodeSessionId: "ses_a", name: "Envie chat" }] }],
+    loadJobs: async () => [],
+    runSessionIds: async () => [],
+    loadScheduleJobs: async () => [],
+    registry,
+    promptOrigins: { getRecord: () => null, userSessions: () => ({ sessions: new Set(), since: null }) },
+    commandOf: () => null,
+    handoff: { chainOf: (s) => [s], successorOf: () => null },
+    agentHomes: async () => ({ roots: [join(dir, "agents")], leads: ["manta"] }),
+    windowStatus: () => ({}),
+    runDbTask: async (task, args, opts) => (onDbTask?.(task, args, opts), TASKS[task](db, args)),
+    summaryModel: { resolveCheapWriter: forbidden("the writer (nothing here needs the model)") },
+    oc: { generateTextStrict: forbidden("oc.generateTextStrict") },
+    backgroundBudget: { check: forbidden("backgroundBudget.check"), record: forbidden("backgroundBudget.record") },
+    options: { store: createTopicStore({ path: join(dir, "topics", "state.sqlite") }), requestStorePath: requestPath, reportFile: join(dir, "topics", "migration-report.md"), delayMs: 0, log: () => {}, ...(now ? { now } : {}) },
+  });
+  return { dir, engine, requestPath, calls, done: () => { engine.stop(); engine.store.close(); db.close(); fx.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+
+test("once the migration is applied the planner starts no new run, however much time passes: no daily re-plan, no model call", async () => {
+  const clock = { now: Date.now() };
+  const b = await box({ now: () => clock.now });
+  try {
+    await b.engine.sweep(); // the first plan (carried to the end by one or more sweeps)
+    for (let i = 0; i < 20 && !b.engine.store.latestRun({ finishedOnly: true }); i++) await b.engine.sweep();
+    assert.ok(b.engine.store.latestRun({ finishedOnly: true }), "the first run finished");
+    await b.engine.live.applyLatest();
+    assert.ok(b.engine.store.appliedRun());
+    const runs = () => b.engine.store.rowCounts().topic_migration;
+    const before = runs();
+    b.engine.start();
+    for (const days of [2, 9]) {
+      clock.now += days * 24 * 3600_000;
+      await b.engine.sweep();
+      await b.engine.sweep();
+    }
+    assert.equal(runs(), before, "no new run");
+    assert.equal(b.engine.store.appliedRun().mode, "apply");
+  } finally {
+    b.done();
+  }
+});
+
+test("a plan run writes only the topic store and its report: the request store is byte-for-byte as it was, at version 4, and the registry is only ever asked", async () => {
+  const b = await box();
+  try {
+    const before = readFileSync(b.requestPath);
+    const mtime = statSync(b.requestPath).mtimeMs;
+    const r = await b.engine.planner.runToCompletion();
+    assert.equal(r.finished, true);
+    assert.ok(before.equals(readFileSync(b.requestPath)));
+    assert.equal(statSync(b.requestPath).mtimeMs, mtime);
+    const raw = new DatabaseSync(b.requestPath, { readOnly: true });
+    assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 4);
+    raw.close();
+    assert.deepEqual(b.calls.lookup, ["/w/envie"]);
+    assert.equal(existsSync(join(b.dir, "topics", "state.sqlite")), true);
+    assert.match(readFileSync(join(b.dir, "topics", "migration-report.md"), "utf8"), /^# Sorting report/);
+    assert.equal(statSync(join(b.dir, "topics", "migration-report.md")).mode & 0o777, 0o600);
+    // (a read-only connection to a write-ahead-log database may create that file's own -shm / -wal companions when no writer has it open: they are not data)
+    assert.deepEqual(readdirSync(b.dir).filter((f) => !/^requests\.sqlite-(shm|wal)$/.test(f)).sort(), ["requests.sqlite", "topics"], "nothing else was created in the box's folder");
+    // nothing was applied
+    assert.deepEqual(b.engine.store.rowCounts().topic, 0);
+    assert.equal(b.engine.store.latestRun().mode, "plan");
+  } finally {
+    b.done();
+  }
+});
+
+test("migration() answers the newest finished run with its report, a named run, or nothing yet", async () => {
+  const b = await box();
+  try {
+    assert.deepEqual(b.engine.migration({}), { run: null, report: null });
+    await b.engine.planner.runToCompletion();
+    const latest = b.engine.migration({});
+    assert.equal(latest.run.mode, "plan");
+    assert.equal(latest.report.plan.totals.units, 1);
+    assert.equal(b.engine.migration({ runId: latest.run.runId }).run.runId, latest.run.runId);
+    assert.deepEqual(b.engine.migration({ runId: "run_nope" }), { run: null, report: null });
+  } finally {
+    b.done();
+  }
+});
+
+async function rpc(handlers, channel, body = "{}") {
+  const req = new EventEmitter();
+  req.headers = {};
+  let status;
+  const response = new Promise((resolve) => {
+    handleRpcRequest(handlers, channel, req, { writeHead: (s) => { status = s; }, end: (data) => resolve({ status, body: JSON.parse(String(data)) }) });
+  });
+  req.emit("data", body);
+  req.emit("end");
+  return response;
+}
+
+test("topics:migration over /rpc: the report, a named run, none yet, an unwired box, and an unreadable store as a safe sentence", async () => {
+  const b = await box();
+  try {
+    const h = buildHandlers(stubRpcDeps({ oc: {}, topics: b.engine }));
+    assert.deepEqual((await rpc(h, "topics:migration")).body.result, { run: null, report: null });
+    await b.engine.planner.runToCompletion();
+    const latest = await rpc(h, "topics:migration", JSON.stringify({ args: [{}] }));
+    assert.equal(latest.status, 200);
+    const runId = latest.body.result.run.runId;
+    assert.equal(latest.body.result.report.plan.plannerVersion, PLANNER_VERSION);
+    assert.equal((await rpc(h, "topics:migration", JSON.stringify({ args: [{ runId }] }))).body.result.run.runId, runId);
+    assert.deepEqual((await rpc(h, "topics:migration", JSON.stringify({ args: [{ runId: "run_nope" }] }))).body.result, { run: null, report: null });
+
+    const off = await rpc(buildHandlers(stubRpcDeps({ oc: {} })), "topics:migration");
+    assert.equal(off.status, 503);
+
+    const broken = buildHandlers(stubRpcDeps({ oc: {}, topics: { migration: () => { throw new Error("EACCES /home/private/topics/state.sqlite"); } } }));
+    const r = await rpc(broken, "topics:migration");
+    assert.equal(r.status, 500);
+    assert.deepEqual(r.body, { error: "Couldn't read the sorting report" });
+    assert.ok(!JSON.stringify(r.body).includes("private"));
+  } finally {
+    b.done();
+  }
+});
+
+test("on a box whose applied run is an older planner's: the sweep makes the copy first, starts the re-sort run, applies it, and then the planner is over; nothing else changes", async () => {
+  const clock = { now: Date.now() };
+  const b = await box({ now: () => clock.now });
+  try {
+    // the first sorting, as an older release made it
+    await b.engine.planner.runToCompletion();
+    await b.engine.live.applyLatest();
+    b.engine.store.write(({ run }) => run("UPDATE topic_migration SET version = 1"));
+    assert.equal(b.engine.store.appliedRun().version, 1);
+    const copyOf = () => readdirSync(join(b.dir, "topics")).filter((f) => f.startsWith("state.sqlite.pre-resort-v"));
+    assert.deepEqual(copyOf(), [], "no copy yet");
+    clock.now += 60_000;
+    b.engine.start();
+    for (let i = 0; i < 10 && b.engine.store.appliedRun().version < PLANNER_VERSION; i++) await b.engine.sweep();
+    assert.equal(b.engine.store.appliedRun().version, PLANNER_VERSION, "the re-sort run is the applied one");
+    assert.equal(copyOf().length, 1, "the copy was made");
+    assert.match(copyOf()[0], /^state\.sqlite\.pre-resort-v2-\d{4}-\d\d-\d\d$/);
+    const run = b.engine.store.appliedRun();
+    assert.equal(b.engine.store.resortOf(run.runId).fromRunId !== run.runId, true);
+    assert.match(b.engine.store.resortOf(run.runId).backup, /pre-resort-v2/);
+    // once applied and nothing waits, the planner starts nothing more, however much time passes
+    const runs = b.engine.store.rowCounts().topic_migration;
+    for (const days of [2, 9]) {
+      clock.now += days * 24 * 3600_000;
+      await b.engine.sweep();
+    }
+    assert.equal(b.engine.store.rowCounts().topic_migration, runs);
+    assert.equal(copyOf().length, 1);
+  } finally {
+    b.done();
+  }
+});
+
+test("the planner reads a conversation's messages with a generous budget (a chat of 55 handoffs and 3,000 messages needs 15 s cold), and the worker is allowed longer than the read", async () => {
+  const seen = [];
+  const b = await box({ onDbTask: (task, args, opts) => task === "topicUnitMessages" && seen.push([args.budgetMs, opts.timeoutMs]) });
+  try {
+    await b.engine.planner.runToCompletion();
+    assert.ok(seen.length > 0);
+    for (const [budget, timeout] of seen) assert.deepEqual([budget >= 30_000, timeout > budget], [true, true]);
+    assert.deepEqual(seen[0], [READ_BUDGET_MS, READ_BUDGET_MS + 15_000]);
+  } finally {
+    b.done();
+  }
+});
