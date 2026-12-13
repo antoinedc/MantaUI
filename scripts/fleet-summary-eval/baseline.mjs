@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
-/** origin/main when this branch was last merged with it (the commit `docs` and the report name). */
+/** The main commit whose summary writer is the baseline (origin/main when this branch was brought up to date; the later merge of #1909 does not touch the writer). */
 export const BASELINE_REF = "722a9819";
 export const BASELINE_FILE = "src/server/projectSummaries.mjs";
 
