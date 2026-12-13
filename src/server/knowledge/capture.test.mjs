@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_BACKLOG_WINDOWS_PER_DAY, MAX_INPUT_CHARS, SUMMARY_CLIP, buildCaptureInput, createCapture, createCaptureMessageSource, dropDeliveredPreamble, extractJson, makeReportCost, parseCaptureNotes, planCatchup, splitWindows } from "./capture.mjs";
+import { MAX_BACKLOG_WINDOWS_PER_DAY, MAX_INPUT_CHARS, RETRY_MS, SUMMARY_CLIP, buildCaptureInput, createCapture, createCaptureMessageSource, dropDeliveredPreamble, extractJson, makeReportCost, parseCaptureNotes, planCatchup, splitWindows } from "./capture.mjs";
 import { applyPreamble } from "../handoff/engine.mjs";
 import { createQueue } from "./queue.mjs";
 import { memState, tmpDir } from "./testHelpers.mjs";
@@ -955,4 +955,51 @@ test("the scanner probe sends a non-empty text", async () => {
   seen.length = 0;
   await r.cap.captureSession("ses_1", { backlogStep: true });
   assert.equal(seen[0], "x");
+});
+
+// ---- a deleted session stops being tracked; a read that merely failed is retried ----------------------------
+
+const NOT_FOUND_READ = () => new Error('opencode listMessages 404: {"name":"SessionNotFoundError"}'); // what oc.listMessages throws (no `status`)
+const rejecting = (counter, err) => async () => (counter.n++, Promise.reject(err()));
+
+test("a catch-up session whose conversation was deleted (confirmed missing) is forgotten on the first failed read and never read again", async () => {
+  const reads = { n: 0 };
+  const r = await rig({ messages: [], answer: ANSWER, over: { readSince: rejecting(reads, NOT_FOUND_READ), sessionState: async () => "missing" } });
+  r.state.db.prepare("INSERT INTO capture_session (session_id, last_event_at, dirty, cursor_at, cursor_id, backlog_since) VALUES ('ses_1', 1, 0, 5, 'msg_5', 1)").run();
+  const first = await r.cap.captureSession("ses_1", { backlogStep: true });
+  assert.equal(first.skipped, "session-deleted");
+  assert.equal(cursorOf(r), undefined, "its row is gone");
+  assert.equal(r.cap._tracked("ses_1"), null);
+  for (let i = 0; i < 3; i++) {
+    r.advance(RETRY_MS + MIN);
+    await r.cap.tick();
+  }
+  assert.equal(reads.n, 1, "no further reads");
+});
+
+test("a failed read of a session that is not confirmed missing (lookup says found, unknown, or throws) is retried later and keeps its row", async () => {
+  for (const sessionState of [async () => "found", async () => "unknown", async () => { throw new Error("ECONNRESET"); }]) {
+    const reads = { n: 0 };
+    const r = await rig({ messages: [], answer: ANSWER, over: { readSince: rejecting(reads, () => new Error("opencode listMessages 503: busy")), sessionState } });
+    r.state.db.prepare("INSERT INTO capture_session (session_id, last_event_at, dirty, cursor_at, cursor_id, backlog_since) VALUES ('ses_1', 1, 0, 5, 'msg_5', 1)").run();
+    assert.equal((await r.cap.captureSession("ses_1", { backlogStep: true })).skipped, "read-failed");
+    assert.ok(cursorOf(r), "row kept");
+    r.advance(RETRY_MS + MIN);
+    await r.cap.captureSession("ses_1", { backlogStep: true });
+    assert.equal(reads.n, 2, "tried again after the backoff");
+  }
+});
+
+test("an idle session whose read fails with a confirmed-missing conversation is forgotten too", async () => {
+  const reads = { n: 0 };
+  const r = await rig({ messages: [], answer: ANSWER, over: { readSince: rejecting(reads, NOT_FOUND_READ), sessionState: async () => "missing" } });
+  r.cap.observeRaw(ev("session.execution.started"));
+  r.cap.observeRaw(ev("session.execution.succeeded"));
+  r.advance(11 * MIN);
+  await r.cap.tick();
+  assert.equal(r.cap._tracked("ses_1"), null);
+  assert.equal(cursorOf(r), undefined);
+  r.advance(RETRY_MS + MIN);
+  await r.cap.tick();
+  assert.equal(reads.n, 1);
 });

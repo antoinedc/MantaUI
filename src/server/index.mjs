@@ -2318,6 +2318,7 @@ const knowledgeEngine = createKnowledgeEngine({
         const r = await oc.readSession(sessionID);
         return r.state === "found" ? r.session : null;
       },
+      sessionState: async (sessionID) => (await oc.readSession(sessionID)).state,
       isCtoSession: (sessionID) => ctoConversation.isConversationSession(sessionID),
       summariesFor: (sessionID) => handoffEngine.summariesFor(sessionID),
       forge: { findOpenPullRequest: forgeFindOpenPullRequest, createPullRequest: forgeCreatePullRequest, updatePullRequest: forgeUpdatePullRequest, repoAccess: forgeRepoAccess },

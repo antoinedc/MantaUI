@@ -178,6 +178,7 @@ export function createKnowledgeParts(ctx, d = {}) {
       scanner,
       isUserAuthored,
       getSession: d.getSession,
+      sessionState: d.sessionState,
       isCtoSession: d.isCtoSession,
       now,
       log,
