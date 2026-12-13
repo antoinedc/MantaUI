@@ -175,6 +175,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     taskResearch: rec("taskResearch", []),
     projects: rec("projects", []),
     refreshProjectSummary: rec("refreshProjectSummary", { ok: true }),
+    reportProjectSummarySeen: rec("reportProjectSummarySeen", { ok: true, recorded: 1, ignored: 0 }),
     trial: rec("trial", { id: "tr_1", cases: [] }),
     trialTranscript: rec("trialTranscript", { text: "t", nextOffset: null }),
     changeFile: rec("changeFile", { before: null, after: "x" }),
@@ -199,6 +200,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
   await handlers["agents:task-research"]({ jobId: "job_1" });
   await handlers["agents:projects"]();
   assert.deepEqual(await handlers["agents:project-summary-refresh"]({ slug: "ronda-d1ab1bd8bd" }), { ok: true });
+  assert.deepEqual(await handlers["agents:project-summary-seen"]({ seen: [{ slug: "ronda-d1ab1bd8bd", writtenAt: 5, via: "view" }] }), { ok: true, recorded: 1, ignored: 0 });
   assert.deepEqual(await handlers["agents:trial"]({ id: "tr_1" }), { id: "tr_1", cases: [] });
   assert.deepEqual(await handlers["agents:trial-transcript"]({ id: "tr_1", case: "main", offset: 20000 }), { text: "t", nextOffset: null });
   assert.deepEqual(await handlers["agents:change-file"]({ id: "ach_1", path: "skills/a/run.sh" }), { before: null, after: "x" });
@@ -222,6 +224,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     ["taskResearch", { jobId: "job_1" }],
     ["projects"],
     ["refreshProjectSummary", { slug: "ronda-d1ab1bd8bd" }],
+    ["reportProjectSummarySeen", { seen: [{ slug: "ronda-d1ab1bd8bd", writtenAt: 5, via: "view" }] }],
     ["trial", { id: "tr_1" }],
     ["trialTranscript", { id: "tr_1", case: "main", offset: 20000 }],
     ["changeFile", { id: "ach_1", path: "skills/a/run.sh" }],

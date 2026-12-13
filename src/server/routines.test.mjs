@@ -2875,3 +2875,21 @@ test("a report links the items its run filed, by number and title; none filed ad
   assert.equal(broken.text, "- still filed");
   assert.match(broken.w.logs.join("\n"), /couldn't list the items run .* filed: the tracker couldn't be read/);
 });
+
+test("recentRuns: the runs of ordinary routines since a time with their routine's name and folder, status as running / done / didnt-finish, the run's own title never its raw error; housekeeping and never-started runs are left out", async () => {
+  const w = makeWorld({ concurrency: 5 });
+  const r = await w.make({ name: "Nightly audit", cron: "0 9 * * *" });
+  await w.engine.createInternal({ kind: "fleet-checkup", name: "Team check-up", cron: "0 9 * * 1", directory: "/proj" });
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(r.id)[0];
+  const running = await w.engine.recentRuns(0);
+  assert.deepEqual(running.map((x) => [x.routineId, x.name, x.directory, x.status]), [[r.id, "Nightly audit", "/proj", "running"]]);
+  assert.ok(running[0].startedAt > 0);
+  assert.equal(running[0].endedAt, null);
+  await w.settle(run.sessionID, "failed", "401 Authorization: Bearer sk-ant-oat01-SECRETSECRETSECRET was refused");
+  const ended = (await w.engine.recentRuns(0))[0];
+  assert.equal(ended.status, "didnt-finish");
+  assert.ok(ended.endedAt >= ended.startedAt);
+  assert.doesNotMatch(JSON.stringify(ended), /Bearer|SECRET/);
+  assert.deepEqual(await w.engine.recentRuns(ended.endedAt + 1), [], "since: only newer runs");
+});

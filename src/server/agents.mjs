@@ -41,7 +41,7 @@ import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
 import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
 import { renderRunningWork } from "./runningWork.mjs";
-import { recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
+import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
 import { rateText } from "./agentTrialGrader.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
@@ -6481,6 +6481,20 @@ export function createAgentsEngine({
     }
   }
 
+  /**
+   * The project a folder belongs to, by the registry's READ-ONLY lookup: it never registers a project or records a path (`identify` does). The summary writer
+   * places a session on a project with it — a chat in a scratch folder must not become a project because a summary asked. null: none, or no way to say.
+   */
+  async function lookupProject(directory) {
+    try {
+      const p = typeof directory === "string" && directory && typeof registry?.lookup === "function" ? await registry.lookup(directory) : null;
+      return p?.slug && PROJECT_RE.test(p.slug) ? p.slug : null;
+    } catch (e) {
+      log.warn?.(`[agents] project lookup failed: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
   /** The block a task of `slug` started in `directory` carries: that project's rules, then the ones for every project ("" when none). */
   async function learnedBlockFor(slug, directory) {
     try {
@@ -7256,6 +7270,42 @@ export function createAgentsEngine({
       return {};
     }
     return out;
+  }
+
+  /**
+   * The tasks' start and end events of EVERY project since `sinceMs`, by project slug — the task half of the summary writer's timeline
+   * (relevance spec 2026-11-30 §5.1). One read of the task records; every task is placed on its project by the SAME `projectSlugOfJob` the Fleet
+   * reads use (so the Architect's tasks, which belong to no project, are never events), all at once over one per-read folder cache; no git, no
+   * model. The "in the project" word of an ended task is not asked here: the writer takes it from `recentEndedAll` (cached landing evidence).
+   * @param {number} sinceMs
+   * @returns {Promise<Record<string, object[]>>}
+   */
+  async function projectJobEvents(sinceMs) {
+    const rounds = newestRounds(await readSpecialistJobs());
+    const projectOf = projectCache();
+    const slugs = await Promise.all(rounds.map((job) => projectSlugOfJob(job, projectOf)));
+    const slugByJob = new Map(rounds.map((job, i) => [job.id, slugs[i]]));
+    return jobEventsOf({
+      rounds,
+      since: Number.isFinite(sinceMs) ? sinceMs : 0,
+      slugOfJob,
+      projectOf: (job) => (slugByJob.get(job.id) ? { slug: slugByJob.get(job.id) } : null),
+    });
+  }
+
+  /**
+   * `agents:project-summary-seen` (relevance spec §11.1): the desktop reports that a project's summary was on screen. The writer keeps what the
+   * owner saw; this never writes a summary or asks a model. Answers `{ok:false, error}` — never throws — when the writer can't take reports.
+   * @param {{seen?: Array<{slug: string, writtenAt: number, via: string}>}} input
+   */
+  async function reportProjectSummarySeen(input) {
+    if (typeof projectSummaries?.reportSeen !== "function") return { ok: false, error: "The summaries are not available on this box yet" };
+    try {
+      return await projectSummaries.reportSeen(input);
+    } catch (e) {
+      log.warn?.(`[agents] a summary-seen report failed: ${e?.message ?? e}`);
+      return { ok: false, error: "Couldn’t record that just now" };
+    }
   }
 
   /** The tasks of one project that ended in the last 7 days, newest first (≤ 15): what the summary writer is told landed. */
@@ -9262,6 +9312,7 @@ export function createAgentsEngine({
     learnedTombstones,
     learnedBlockFor,
     learnedProjectOf,
+    lookupProject,
     learningLevel: learnLevel,
     bindArchitect,
     bindResearcher,
@@ -9286,6 +9337,8 @@ export function createAgentsEngine({
     needsYou,
     fleetTasks,
     refreshProjectSummary,
+    reportProjectSummarySeen,
+    projectJobEvents,
     projectRecentEnded,
     recentEndedAll,
     scheduledByProject,

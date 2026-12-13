@@ -1093,6 +1093,137 @@ test("sendPrompt records the origin only AFTER opencode accepted the message; th
   }
 });
 
+test("FR-004 a user prompt records whether its session was running when it was sent: a steer / queue delivery is busy, an idle send takes the store's own read made BEFORE the request, other origins carry nothing", async () => {
+  const store = originRecorder();
+  const running = new Map();
+  store.isBusy = (sid) => running.get(sid) ?? null;
+  setPromptOrigins(store);
+  try {
+    await withV2(
+      {
+        "GET /api/session/ses_a": { data: SESSION() },
+        "POST /api/session/ses_a/prompt": () => {
+          running.set("ses_a", true); // the send itself makes the session run: it must not be what is read
+          return { data: {} };
+        },
+      },
+      async () => {
+        await sendPrompt({ sessionId: "ses_a", text: "steer", origin: "user", delivery: "steer" });
+        await sendPrompt({ sessionId: "ses_a", text: "later", origin: "user", delivery: "queue" });
+        running.delete("ses_a");
+        await sendPrompt({ sessionId: "ses_a", text: "unknown state", origin: "user" });
+        await sendPrompt({ sessionId: "ses_a", text: "bg", origin: "schedule" });
+      },
+    );
+    const busyOf = (i) => store.rows[i].busy;
+    assert.equal(store.rows.length, 4, JSON.stringify(store.rows));
+    assert.equal(busyOf(0), true, "delivery steer → the session was running");
+    assert.equal(busyOf(1), true, "delivery queue → the session was running");
+    assert.equal(busyOf(2), null, "no state known → unknown");
+    assert.equal("busy" in store.rows[3], false, "a schedule prompt carries no busy");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("a user prompt is recorded as the one that began a chat only when this box created the chat and nothing was sent into it before (positive evidence, never inferred)", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    await withV2(
+      {
+        "POST /api/session": () => ({ data: SESSION({ id: "ses_new" }) }),
+        "GET /api/session/ses_new": { data: SESSION({ id: "ses_new" }) },
+        "GET /api/session/ses_old": { data: SESSION({ id: "ses_old" }) },
+        "POST /api/session/ses_new/prompt": { data: {} },
+        "POST /api/session/ses_old/prompt": { data: {} },
+      },
+      async () => {
+        await createSession({ directory: "/work/proj" });
+        await sendPrompt({ sessionId: "ses_new", text: "start", origin: "user" });
+        await sendPrompt({ sessionId: "ses_new", text: "second", origin: "user" });
+        // a chat the box did not create (it predates this process, or was resumed after its history was pruned)
+        await sendPrompt({ sessionId: "ses_old", text: "resumed", origin: "user" });
+      },
+    );
+    assert.equal(store.rows.length, 3);
+    assert.equal(store.rows[0].fresh, true, "the first message into a chat this box created");
+    assert.equal("fresh" in store.rows[1], false, "the second message into it");
+    assert.equal("fresh" in store.rows[2], false, "a chat nobody saw created");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("anything sent into a fresh chat first — an automation's prompt, a slash command — uses up the evidence, so the owner's later message is not 'a new chat'", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    await withV2(
+      {
+        "POST /api/session": () => ({ data: SESSION({ id: "ses_sch" }) }),
+        "GET /api/session/ses_sch": { data: SESSION({ id: "ses_sch" }) },
+        "POST /api/session/ses_sch/prompt": { data: {} },
+        "POST /api/session/ses_sch/command": null,
+      },
+      async () => {
+        await createSession({ directory: "/work/proj" });
+        await sendPrompt({ sessionId: "ses_sch", text: "scheduled", origin: "schedule" });
+        await sendPrompt({ sessionId: "ses_sch", text: "owner", origin: "user" });
+        await createSession({ directory: "/work/proj" }); // the same fake answers again: the chat is fresh once more, then a command goes in first
+        await runCommand({ sessionId: "ses_sch", command: "init", arguments: "" });
+        await sendPrompt({ sessionId: "ses_sch", text: "after the command", origin: "user" });
+      },
+    );
+    assert.deepEqual(store.rows.map((r) => [r.origin, "fresh" in r]), [["schedule", false], ["user", false], ["user", false]]);
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("a refused (4xx) first prompt leaves the chat fresh for the next one; an answer that may have been accepted does not (never claim a start without evidence)", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    let status = 400;
+    await withV2(
+      {
+        "POST /api/session": () => ({ data: SESSION({ id: "ses_r" }) }),
+        "GET /api/session/ses_r": { data: SESSION({ id: "ses_r" }) },
+        "POST /api/session/ses_r/prompt": () => new Response("no", { status }),
+      },
+      async () => {
+        await createSession({ directory: "/work/proj" });
+        await sendPrompt({ sessionId: "ses_r", text: "refused", origin: "user" }).catch(() => {}); // 400: definitely not accepted
+        status = 200;
+        await sendPrompt({ sessionId: "ses_r", text: "again", origin: "user" });
+        status = 503; // fresh again after a new chat; this one may or may not have been accepted
+        await createSession({ directory: "/work/proj" });
+        await sendPrompt({ sessionId: "ses_r", text: "maybe", origin: "user" }).catch(() => {});
+        status = 200;
+        await sendPrompt({ sessionId: "ses_r", text: "later", origin: "user" });
+      },
+    );
+    assert.deepEqual(store.rows.map((r) => [r.fresh === true]), [[true], [false]], "the refused one is not recorded; the next one began the chat; after the uncertain one nothing claims a start");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("FR-004 an idle user send records busy=false from the state read before the request", async () => {
+  const store = originRecorder();
+  store.isBusy = () => false;
+  setPromptOrigins(store);
+  try {
+    await withV2({ "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } }, async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "hi", origin: "user" });
+    });
+    assert.equal(store.rows[0].busy, false);
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
 test("the id check runs only for a user origin, and alongside the session-controls sync rather than after it", async () => {
   const store = originRecorder();
   setPromptOrigins(store);

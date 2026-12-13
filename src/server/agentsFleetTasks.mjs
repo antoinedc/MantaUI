@@ -321,6 +321,41 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
   return { asOf: now, running, ended, cap, full: boxRunning >= cap };
 }
 
+/**
+ * The task events of every project for the summary writer's timeline (relevance spec 2026-11-30 §5.1): for each agent task a "started" event and,
+ * once it is over, an "ended" one, newest first inside each project, only what falls inside the window. `by` is who started it, from what the record
+ * itself says and nothing else: `manta-handoff` (a handoff the record says Manta requested), `agent-chat` (an agent from its own conversation) or
+ * `routine`; a task with no such record has NO `by` — it is never presented as the owner's (what the owner wrote is on the timeline as the owner's
+ * own recorded messages). An ended event carries its outcome word only; its "in the project" word is asked of git by the writer for the tasks it reads
+ * (`recentEndedOf`), never here. Titles and times only — no error text, result or branch.
+ * @param {object} a
+ * @param {object[]} a.rounds the newest round of every task
+ * @param {number} a.since
+ * @param {(job) => string|null} a.slugOfJob
+ * @param {(job) => {slug: string}|null} a.projectOf
+ * @returns {Record<string, object[]>} by project slug
+ */
+export function jobEventsOf({ rounds, since, slugOfJob, projectOf }) {
+  const out = {};
+  for (const job of rounds ?? []) {
+    if (job?.specialist !== true) continue;
+    const slug = projectOf(job)?.slug;
+    if (!slug) continue;
+    const asked = askedByOf(job).by;
+    const by = asked === "routine" || asked === "agent-chat" ? asked : asked === "manta" ? "manta-handoff" : null;
+    const title = displayTitle(job);
+    const list = (out[slug] ??= []);
+    const startedAt = startedOf(job);
+    if (startedAt > 0 && startedAt >= since) list.push({ kind: "task-started", at: startedAt, ...(by ? { by } : {}), title, agentSlug: slugOfJob(job) ?? "", jobId: job.id });
+    if (isEnded(job) && Number.isFinite(job.finishedAt) && job.finishedAt >= since) list.push({ kind: "task-ended", at: job.finishedAt, title, outcome: endedOutcome(job).outcome, inProject: "unknown", jobId: job.id });
+  }
+  for (const [slug, list] of Object.entries(out)) {
+    if (list.length === 0) delete out[slug];
+    else list.sort((a, b) => b.at - a.at);
+  }
+  return out;
+}
+
 const PROJECT_RECENT_MS = 7 * 86_400_000;
 
 /**

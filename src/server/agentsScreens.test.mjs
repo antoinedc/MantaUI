@@ -1829,3 +1829,101 @@ test("branch state (stale claims): a branch that was SQUASH-merged is landed —
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// ---- the summary writer's relevance inputs (docs/superpowers/specs/2026-11-30-project-summary-relevance.md) ----
+
+test("reportProjectSummarySeen hands the report to the writer and returns its answer; with no writer (or one that cannot take reports) it answers {ok:false}, never throws", async () => {
+  const got = [];
+  const f = await fixture({ extra: { projectSummaries: { viewAll: async () => ({}), reportSeen: async (input) => (got.push(input), { ok: true, recorded: 1, ignored: 0 }) } } });
+  try {
+    await f.engine.init();
+    const report = { seen: [{ slug: "site-aaaaaaaaaa", writtenAt: 5, via: "view" }] };
+    assert.deepEqual(await f.engine.reportProjectSummarySeen(report), { ok: true, recorded: 1, ignored: 0 });
+    assert.deepEqual(got, [report]);
+  } finally {
+    await f.cleanup();
+  }
+  const old = await fixture({ extra: { projectSummaries: { viewAll: async () => ({}) } } });
+  try {
+    await old.engine.init();
+    const r = await old.engine.reportProjectSummarySeen({ seen: [] });
+    assert.equal(r.ok, false);
+    assert.equal(typeof r.error, "string");
+  } finally {
+    await old.cleanup();
+  }
+});
+
+test("projectJobEvents: tasks are placed by the SAME rule as the Fleet reads (a named project, else the folder's) — the Architect's tasks belong to no project; the recorded request decides `by`, never a role; one folder lookup per folder, all at once", async () => {
+  const lookups = [];
+  let inFlight = 0;
+  let peak = 0;
+  const registry = {
+    identify: async (dir) => {
+      lookups.push(dir);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight -= 1;
+      return { "/repo/site": { slug: "site-aaaaaaaaaa" }, "/repo/api": { slug: "api-bbbbbbbbbb" } }[dir] ?? null;
+    },
+    list: async () => [],
+  };
+  const f = await fixture({ extra: { registry } });
+  try {
+    await f.engine.init();
+    f.w.jobs = [
+      // a handoff Manta requested, from a chat of another project than where it ran: the task's own project wins
+      job({ id: "handoff", status: "running", finishedAt: null, startedAt: T0 - 600_000, requestedBy: "manta", startedFrom: "lead-handoff", project: { slug: "api-bbbbbbbbbb", name: "API" }, parentDirectory: "/repo/api" }),
+      // the Architect, started with a real project: team maintenance, no event anywhere
+      architectJob({ id: "arch-run", status: "running", finishedAt: null, startedAt: T0 - 500_000 }),
+      architectJob({ id: "arch-done", finishedAt: T0 - 1000, startedAt: T0 - 900_000 }),
+      // an old record that still says `actor: "cto"`: the retired role is not read
+      job({ id: "old-cto", status: "running", finishedAt: null, startedAt: T0 - 400_000, actor: "cto" }),
+      // a task with no project of its own, in the other folder: placed by its folder (two folders, looked up together)
+      job({ id: "plain", status: "done", startedAt: T0 - 3_000_000, finishedAt: T0 - 2_000_000, parentDirectory: "/repo/api" }),
+      job({ id: "chat", status: "running", finishedAt: null, startedAt: T0 - 300_000, startedFrom: "agent-chat", project: { slug: "site-aaaaaaaaaa", name: "Site" } }),
+      job({ id: "routine-run", status: "done", startedAt: T0 - 7_000_000, finishedAt: T0 - 6_000_000, deliverResult: false }),
+    ];
+    const out = await f.engine.projectJobEvents(0);
+    const ids = (slug) => (out[slug] ?? []).map((e) => `${e.kind}:${e.jobId}`).sort();
+    assert.deepEqual(ids("api-bbbbbbbbbb"), ["task-ended:plain", "task-started:handoff", "task-started:plain"], "a task that names its project is in it; one that does not is where its folder is");
+    assert.deepEqual(ids("site-aaaaaaaaaa"), ["task-ended:routine-run", "task-started:chat", "task-started:old-cto", "task-started:routine-run"]);
+    assert.equal(JSON.stringify(out).includes("arch-"), false, "no Architect task is an event in any project, whatever project it was started with");
+    const by = Object.fromEntries(Object.values(out).flat().filter((e) => e.kind === "task-started").map((e) => [e.jobId, e.by]));
+    assert.deepEqual(by, { handoff: "manta-handoff", "old-cto": undefined, plain: undefined, chat: "agent-chat", "routine-run": "routine" }, "no recorded request, no `by`: never the owner");
+    assert.equal(peak > 1, true, "the folder lookups run together, not one after another");
+    assert.equal(new Set(lookups).size, lookups.length, "one lookup per distinct folder");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("lookupProject is the READ-ONLY 'which project is this folder?' the summary timeline uses: it never registers a folder, and a folder in no project (or a broken registry) is null", async () => {
+  const identified = [];
+  const dirs = { "/repo/site": "site-aaaaaaaaaa" };
+  const registry = { identify: async (d) => (identified.push(d), dirs[d] ? { slug: dirs[d] } : null), lookup: async (d) => (dirs[d] ? { slug: dirs[d] } : null), list: async () => [] };
+  const f = await fixture({ extra: { registry } });
+  try {
+    await f.engine.init();
+    identified.length = 0;
+    assert.equal(await f.engine.lookupProject("/repo/site"), "site-aaaaaaaaaa");
+    assert.equal(await f.engine.lookupProject("/scratch/elsewhere"), null);
+    assert.equal(await f.engine.lookupProject(""), null);
+    assert.equal(await f.engine.lookupProject(undefined), null);
+    assert.deepEqual(identified, [], "identify (which registers) was never called");
+    registry.lookup = async () => {
+      throw new Error("registry unreadable");
+    };
+    assert.equal(await f.engine.lookupProject("/repo/site"), null);
+  } finally {
+    await f.cleanup();
+  }
+  const bare = await fixture({ extra: { registry: { identify: async () => null, list: async () => [] } } });
+  try {
+    await bare.engine.init();
+    assert.equal(await bare.engine.lookupProject("/repo/site"), null, "a registry with no read-only lookup answers null, never registers");
+  } finally {
+    await bare.cleanup();
+  }
+});
