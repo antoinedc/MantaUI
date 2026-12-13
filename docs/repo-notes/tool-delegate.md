@@ -42,6 +42,18 @@ and worktree all belong to it.
   `/api/delegate/:id/send {prompt, sessionID}` and returns the server's error
   text (not a throw) on a refusal. `execute` returns promptly; the engine owns
   the lifecycle.
+- **A chat stops the jobs it started, and only those.** `delegate_stop` POSTs
+  `/api/delegate/:id/stop {sessionID}` → `stopOwnedJob` (`delegate.mjs`): the caller
+  must be the job's parent session or a session of its handoff chain (`callerOwnsJob`,
+  the one rule `delegate_send` and `delegate_extend` use too), else 403; a job that is
+  not running or paused is a 409 "not running (<status>)", so stopping twice is
+  harmless; then exactly `stopJob`'s semantics. The UI (`delegate:stop`), the sweeper and
+  the CTO call `stopJob` directly (no chat to check). **Job ids are 8 hex characters OR
+  `job_<uuid>`** — a request-tracked job (every `agent_handoff` / `agent_start_task`
+  task) takes the id its durable reservation minted — and `matchDelegateJobPath`
+  (`delegateRoute.mjs`) is the one matcher of the `/api/delegate/:id[/action]` route.
+  Before it accepted `job_<uuid>` those jobs answered 404 to stop / send / extend.
+  `delegate_list` shows the job's `displayTitle` and agent (never the slug in `name`).
 - **One run = one record; `delegate_send` starts another round.** A record is
   never brought back from a terminal state. `delegate_send` (only for the
   caller's own finished, Manta-owned job) appends a NEW record on the same
