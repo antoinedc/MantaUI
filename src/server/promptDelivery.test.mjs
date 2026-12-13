@@ -691,3 +691,121 @@ test("34. an item re-keyed to the live session after a handoff keeps its origin 
   await tick();
   assert.deepEqual(calls, [{ sessionId: "s2", text: "waiting", origin: "plugin", sourceRef: "cap_1" }]);
 });
+
+// ---- scheduleId + isCancelled: a schedule cancelled while its prompt waited ----
+
+const captureWarn = () => {
+  const lines = [];
+  const orig = console.warn;
+  console.warn = (...a) => lines.push(a.join(" "));
+  return { lines, restore: () => (console.warn = orig) };
+};
+
+function makeCancelEngine() {
+  const cancelled = new Set();
+  const made = makeEngine({ isCancelled: (id) => cancelled.has(id) });
+  return { ...made, cancel: (id) => cancelled.add(id) };
+}
+
+test("35. a waiting prompt whose schedule was cancelled is dropped (logged), never sent; others still go out", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "mine", scheduleId: "a", coalesceKey: "sched:a" });
+  await engine.deliver({ sessionId: "s1", text: "other" });
+  cancel("a");
+  const warn = captureWarn();
+  try {
+    boundary(engine, "s1");
+    await tick();
+  } finally {
+    warn.restore();
+  }
+  assert.deepEqual(calls.map((c) => c.text), ["other"]);
+  assert.ok(warn.lines.some((w) => w.includes("s1") && w.includes("a") && /cancel/i.test(w)), JSON.stringify(warn.lines));
+});
+
+test("36. a delivery whose schedule is already cancelled when it arrives is dropped before the send and reports dropped", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  cancel("a");
+  const r = await engine.deliver({ sessionId: "s1", text: "late", scheduleId: "a" });
+  assert.equal(calls.length, 0);
+  assert.equal(r.delivered, false);
+  assert.equal(r.dropped, true);
+});
+
+test("37. A recurring + B one-shot enqueue the same prompt while busy; A fires again; cancel A: B's prompt is still delivered, once", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "a", coalesceKey: "sched:a" });
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "b", coalesceKey: "sched:b" }); // merged into A's waiting item
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "a", coalesceKey: "sched:a" }); // A fires again
+  cancel("a");
+  boundary(engine, "s1");
+  await tick();
+  assert.equal(calls.length, 1, "the merged prompt still stands for B");
+  assert.equal(calls[0].text, "same");
+  assert.deepEqual(calls[0].scheduleIds, ["b"], "what travels on carries only the schedule that still wants it");
+});
+
+test("38. the merge works the other way round too: the twin that arrived second is the one cancelled", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "a", coalesceKey: "sched:a" });
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "b", coalesceKey: "sched:b" });
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "b", coalesceKey: "sched:b" }); // B fires again: refreshes B's own part
+  cancel("b");
+  boundary(engine, "s1");
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].scheduleIds, ["a"]);
+});
+
+test("39. dropped once EVERY schedule that wanted the merged prompt is cancelled", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "a", coalesceKey: "sched:a" });
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "b", coalesceKey: "sched:b" });
+  cancel("a");
+  cancel("b");
+  boundary(engine, "s1");
+  await tick();
+  assert.equal(calls.length, 0);
+});
+
+test("40. a sender with no schedule that merged into the same prompt keeps it alive whatever happens to the schedules", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "a", coalesceKey: "sched:a" });
+  await engine.deliver({ sessionId: "s1", text: "same" }); // e.g. a webhook with identical text
+  cancel("a");
+  boundary(engine, "s1");
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].scheduleIds, undefined, "not every sender is a schedule: nothing on it can be recalled by a cancel");
+});
+
+test("41. repeated firings of one schedule still merge into one waiting prompt, in its queue position, newest text wins", async () => {
+  const { engine, calls } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "v1", scheduleId: "a", coalesceKey: "sched:a" });
+  await engine.deliver({ sessionId: "s1", text: "mid" });
+  await engine.deliver({ sessionId: "s1", text: "v2", scheduleId: "a", coalesceKey: "sched:a" });
+  boundary(engine, "s1");
+  await tick();
+  engine.observeEvent(status("s1", "busy")); // the first drained turn starts
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls.map((c) => c.text), ["v2", "mid"]);
+});
+
+test("42. a schedule cancelled while its prompt is merged does not leave a voided item counting against the queue cap", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  for (let i = 0; i < 20; i++) await engine.deliver({ sessionId: "s1", text: `p${i}`, scheduleId: `s${i}`, coalesceKey: `sched:s${i}` });
+  for (let i = 0; i < 20; i++) cancel(`s${i}`);
+  const r = await engine.deliver({ sessionId: "s1", text: "fresh" });
+  assert.notEqual(r.rejected, true, "the cancelled ones were dropped, so there was room");
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls.map((c) => c.text), ["fresh"]);
+});

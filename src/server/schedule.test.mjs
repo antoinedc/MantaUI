@@ -301,6 +301,7 @@ test("tick fires a job with no kind as prompt (regression for legacy store jobs)
     sessionId: "ses_abc",
     text: "check the deploy",
     coalesceKey: "sched:legacy1",
+    scheduleId: "legacy1",
     origin: "schedule",
     sourceRef: "legacy1",
   });
@@ -369,6 +370,7 @@ test("tick fires a due recurring job and stamps lastFiredMinute", async () => {
     sessionId: "ses_abc",
     text: "check the deploy",
     coalesceKey: "sched:job1",
+    scheduleId: "job1",
     origin: "schedule",
     sourceRef: "job1",
   });
@@ -515,6 +517,7 @@ test("tick fires a job whose directory exists (regression)", async () => {
     sessionId: "ses_abc",
     text: "check the deploy",
     coalesceKey: "sched:job1",
+    scheduleId: "job1",
     origin: "schedule",
     sourceRef: "job1",
   });
@@ -572,6 +575,7 @@ test("tick processes a mix of live and dead-cwd jobs correctly", async () => {
     sessionId: "ses_abc",
     text: "check the deploy",
     coalesceKey: "sched:live1",
+    scheduleId: "live1",
     origin: "schedule",
     sourceRef: "live1",
   });

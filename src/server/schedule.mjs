@@ -24,7 +24,7 @@ import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
-import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
+import { createMutex, readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { startPoller } from "./startPoller.mjs";
 
 const STORE_PATH = statePath("schedule.json");
@@ -238,6 +238,34 @@ function genId() {
   return randomBytes(4).toString("hex"); // 8-char, like Claude Code's CronCreate
 }
 
+// ONE lock around every read-modify-write of the schedule store (create, cancel, the tick's write-back). Without it a
+// cancel that lands while a tick is running is overwritten by the tick's save of its older snapshot: the cancelled job
+// came back and kept firing. Sends are NOT made under it, so a slow delivery never delays a cancel.
+const storeLock = createMutex();
+
+// Ids of jobs cancelled since this process started (ids are random and never reused). A firing checks it synchronously
+// at the last points before it is sent (the tick, and promptDelivery through its `isCancelled` dependency), so a tick that
+// loaded the job before the cancel, or a firing waiting behind a busy turn, is dropped instead of delivered. Memory only:
+// what outlives a restart (a firing held behind a handoff fence, journalled on disk) is recalled by the cancel hook below,
+// and the store itself no longer has the job. Bounded: the oldest ids are forgotten first.
+const CANCELLED_MAX = 1000;
+const cancelledIds = new Set();
+function markCancelled(id) {
+  cancelledIds.delete(id);
+  cancelledIds.add(id);
+  if (cancelledIds.size > CANCELLED_MAX) cancelledIds.delete(cancelledIds.values().next().value);
+}
+export function isJobCancelled(id) {
+  return cancelledIds.has(id);
+}
+
+// Called (awaited) after a cancel is stored, for work the cancel must undo outside this module: index.mjs points it at the
+// handoff admission journal, whose held firings are durable. A confirmed cancellation is keyed by the schedule's id.
+let jobCancelledHook = null;
+export function setJobCancelledHook(fn) {
+  jobCancelledHook = typeof fn === "function" ? fn : null;
+}
+
 // Create + persist a job. Returns { ok, job?, error? }. Pure-ish (I/O via
 // injected load/save) so callers/tests control persistence.
 //
@@ -286,7 +314,6 @@ export async function createJob(
   if (kind !== "prompt" && kind !== "notify")
     return { ok: false, error: `invalid kind "${kind}"` };
 
-  const jobs = await load();
   const createdAt = now().getTime();
   // A one-shot has exactly one due instant. Stamping it at creation is what
   // lets the tick drop a job whose moment has passed instead of leaving a
@@ -309,19 +336,42 @@ export async function createJob(
     ...(typeof routineId === "string" && routineId ? { routineId } : {}),
     ...(typeof preamble === "string" && preamble.trim() ? { preamble } : {}),
   };
-  jobs.push(job);
-  await save(jobs);
+  await storeLock.runExclusive(async () => {
+    const jobs = await load();
+    jobs.push(job);
+    await save(jobs);
+  });
   publish?.({ kind: "schedule.updated", payload: { sessionID } });
   return { ok: true, job };
 }
 
 export async function deleteJob(id, { load = loadJobs, save = saveJobs, publish } = {}) {
-  const jobs = await load();
-  const idx = jobs.findIndex((j) => j.id === id);
-  if (idx === -1) return { ok: true, deleted: false };
-  const [removed] = jobs.splice(idx, 1);
-  await save(jobs);
+  const removed = await storeLock.runExclusive(async () => {
+    const jobs = await load();
+    const idx = jobs.findIndex((j) => j.id === id);
+    if (idx === -1) return null;
+    const [gone] = jobs.splice(idx, 1);
+    // Marked BEFORE the store is written, so no firing can slip out between the stored cancel and the mark; a failed write
+    // takes the mark back (the job is still listed and must keep firing).
+    markCancelled(id);
+    try {
+      await save(jobs);
+    } catch (e) {
+      cancelledIds.delete(id);
+      throw e;
+    }
+    return gone;
+  });
+  if (!removed) return { ok: true, deleted: false };
   publish?.({ kind: "schedule.updated", payload: { sessionID: removed?.sessionID } });
+  if (jobCancelledHook) {
+    try {
+      await jobCancelledHook(id);
+    } catch (e) {
+      // The cancel itself is stored; say plainly that a firing that was already waiting could not be recalled.
+      throw new Error(`Cancelled, but a check of it that was already waiting to be sent could not be recalled: ${e?.message ?? e}`, { cause: e });
+    }
+  }
   return { ok: true, deleted: true };
 }
 
@@ -381,17 +431,16 @@ export function createScheduler({
       const when = now();
       const key = minuteKey(when);
       const jobs = await load();
-      let mutated = false;
-      const survivors = [];
+      // What this tick changed, by job id: `null` removes the job, an object replaces it. Applied to a FRESH read of the
+      // store at the end (never a write-back of the snapshot above), so a job cancelled or created while the tick ran is
+      // not undone.
+      const changes = new Map();
       const firedSessions = new Set();
 
       for (let job of jobs) {
         // Disabled jobs never fire — they were auto-disabled (dead cwd) or
         // manually disabled by the user. Just persist them as-is.
-        if (job.disabled) {
-          survivors.push(job);
-          continue;
-        }
+        if (job.disabled) continue;
 
         const fireable = isJobFireable(job, { directoryExists });
         if (!fireable.ok) {
@@ -401,14 +450,7 @@ export function createScheduler({
           if (fireable.reason === "directory gone") {
             // Auto-disable: persist with disabled flag + reason so the user
             // can see it in the UI and re-enable if they restore the dir.
-            survivors.push({
-              ...job,
-              disabled: true,
-              disabledReason: "directory gone",
-            });
-            mutated = true;
-          } else {
-            survivors.push(job);
+            changes.set(job.id, { ...job, disabled: true, disabledReason: "directory gone" });
           }
           continue;
         }
@@ -426,14 +468,18 @@ export function createScheduler({
             // fields every job already has, stamp it, and let the rule below apply
             // on this same tick. This is why no migration script is needed.
             job = { ...job, dueAt: firstCronMatchAtOrAfter(job.cron, new Date(job.createdAt))?.getTime() ?? null };
-            mutated = true;
+            changes.set(job.id, job);
           }
           if (!job.recurring && typeof job.dueAt === "number" && when.getTime() > job.dueAt) {
             console.warn(`[schedule] drop one-shot ${job.id}: due instant passed without firing`);
-            mutated = true;
-            continue; // not pushed to survivors
+            changes.set(job.id, null);
           }
-          survivors.push(job);
+          continue;
+        }
+        // The job was read before this loop began; a cancel confirmed since then (while an earlier job's send was in
+        // flight) must win over that snapshot.
+        if (isJobCancelled(job.id)) {
+          console.warn(`[schedule] drop firing of ${job.id}: its schedule was cancelled`);
           continue;
         }
         // Fire. Failures are swallowed (logged) so one bad job can't wedge the
@@ -458,6 +504,9 @@ export function createScheduler({
               // Recurring firings of one job coalesce while the session is busy
               // (promptDelivery) instead of stacking into a burst.
               coalesceKey: `sched:${job.id}`,
+              // The schedule's identity: a firing still waiting (behind a busy turn, or held behind a handoff) is dropped,
+              // not delivered late, if this schedule is cancelled in the meantime.
+              scheduleId: job.id,
               // Who sent it (promptOrigins): a routine moved into this chat says so, any other follow-up is a schedule.
               origin: job.routineId ? "routine" : "schedule",
               sourceRef: job.routineId ? job.routineId : job.id,
@@ -470,17 +519,25 @@ export function createScheduler({
           console.warn(`[schedule] fire job ${job.id} failed:`, e?.message ?? e);
         }
         firedSessions.add(job.sessionID);
-        mutated = true;
         if (job.recurring) {
           const fired = { ...job, lastFiredMinute: key };
           if (preambleUsed) delete fired.preamble;
-          survivors.push(fired);
+          changes.set(job.id, fired);
+        } else {
+          changes.set(job.id, null); // one-shot: removed once fired
         }
-        // one-shot: dropped (not pushed to survivors)
       }
 
-      if (mutated) {
-        await save(survivors);
+      if (changes.size) {
+        await storeLock.runExclusive(async () => {
+          const fresh = await load();
+          const next = [];
+          for (const j of fresh) {
+            if (!changes.has(j.id)) next.push(j);
+            else if (changes.get(j.id)) next.push(changes.get(j.id));
+          }
+          await save(next);
+        });
         for (const sid of firedSessions) {
           publish?.({ kind: "schedule.updated", payload: { sessionID: sid } });
         }
