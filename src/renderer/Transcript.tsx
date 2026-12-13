@@ -27,7 +27,7 @@ import { MantaLoader } from "./MantaLoader";
 import { MOTION_FAST } from "./chatMotion";
 import { CardMount } from "./components/CardMount";
 import { DisclosureChevron, ToolActivityList } from "./ToolGroup";
-import { useGroupExpanded } from "./toolGroupExpansion";
+import { setGroupExpanded, useGroupExpanded } from "./toolGroupExpansion";
 import { getRunMap, opencodeMessagesTracked, useRunMap } from "./runEpoch";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import {
@@ -56,7 +56,7 @@ import type { TopicExtra } from "./topics/focus";
 import { applyTopicFilter } from "./topics/focus";
 import { anchorBackgroundCards, type BackgroundCard } from "./backgroundRun";
 import { BackgroundBlockRow, type ReplyDrawing } from "./BackgroundMessages";
-import { planBackground, stabilizePlan, type BackgroundPlan, type SourceNames } from "./backgroundMessages";
+import { planBackground, revealFor, stabilizePlan, type BackgroundPlan, type SourceNames } from "./backgroundMessages";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import type { OpencodeMessage, ProgressRecord, QuestionRequest, TruncationView, VoiceNoteRecord } from "../shared/types";
 import {
@@ -715,9 +715,21 @@ export function Transcript({
       const at = locateVisibleRow(messageId, messages, visibleMessages, layout);
       if (!at) return null;
       const rowId = bgPlan.anchorOf.get(at.rowId) ?? at.rowId;
-      if (rowId === at.rowId && rows === visibleMessages) return at;
-      const index = rows.findIndex((m) => m.info.id === rowId);
-      return index < 0 ? null : { index, rowId };
+      let found: RowLocation | null = at;
+      if (rowId !== at.rowId || rows !== visibleMessages) {
+        const index = rows.findIndex((m) => m.info.id === rowId);
+        found = index < 0 ? null : { index, rowId };
+      }
+      // Inside a folded background block the jump must also open it (the caller decides whether this jump is one that should).
+      const rev = found ? revealFor(bgPlan, at.rowId) : null;
+      if (!found || !rev) return found;
+      return {
+        ...found,
+        reveal: () => {
+          for (const key of rev.open) setGroupExpanded(key, true);
+          return rev.target;
+        },
+      };
     },
     [messages, visibleMessages, layout, bgPlan, rows],
   );

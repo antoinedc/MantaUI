@@ -290,3 +290,64 @@ describe("grouped background updates in the transcript (B)", () => {
     expect(h.container.textContent).toContain("Check 1.");
   });
 });
+
+// A search hit or an artifacts jump addresses a MESSAGE. Inside a folded block that message is not drawn, so the jump opens what hides it and flashes the
+// message itself. These call the locator exactly as ChatPanel's jump does (`rowLocatorRef` → `reveal()`), then look at what is on screen.
+describe("jumping to a message inside a folded background block (search, artifacts)", () => {
+  let h: Harness | null = null;
+  beforeEach(() => resetGroupExpansion());
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+  const check = (n: number, answer: string) => [user(`s${n}`, "Check the review.", { kind: "schedule", ref: "j" }, T0 + n * 60_000), reply(`a${n}`, answer, T0 + n * 60_000 + 1000)];
+  const jump = (id: string): { target: string | null; located: boolean } => {
+    let target: string | null = null;
+    const loc = rowLocatorRef.current?.(id) ?? null;
+    act(() => {
+      target = loc?.reveal?.() ?? null;
+    });
+    return { target, located: loc !== null };
+  };
+  const el = (x: Harness, id: string) => x.container.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+
+  it("a reply that is not the first one inside a closed group: the group and that row open, and the reply is drawn to land on", () => {
+    h = mount(<Transcript {...props([...check(0, "first"), ...check(1, "second"), ...check(2, "needle in the third")])} />);
+    expect(el(h, "a2")).toBeNull(); // closed: no reply is drawn at all
+    const { target } = jump("a2");
+    expect(target).toBe("a2");
+    expect(h.container.querySelector<HTMLElement>('[data-testid="background-group"]')?.hasAttribute("open")).toBe(true);
+    expect(el(h, "a2")?.textContent).toContain("needle in the third");
+    // only the unit holding the hit opened: the other replies stay folded
+    expect(el(h, "a0")).toBeNull();
+    expect(el(h, "a1")).toBeNull();
+  });
+
+  it("the message a user sent (the first of a group, and a later one) opens its group and row so the sent text is drawn", () => {
+    h = mount(<Transcript {...props([...check(0, "first"), ...check(1, "second")])} />);
+    expect(jump("s1").target).toBe("s1");
+    expect(h.container.textContent).toContain("What was sent to Manta");
+    expect(h.container.querySelectorAll('[data-testid="background-source-row"][open]')).toHaveLength(1);
+  });
+
+  it("a single closed source row: its reply opens", () => {
+    h = mount(<Transcript {...props([user("s1", "Check the review.", { kind: "schedule", ref: "j" }), reply("a1", "line one\nthe second line has the hit")])} />);
+    expect(h.container.textContent).not.toContain("the second line has the hit");
+    expect(jump("a1").target).toBe("a1");
+    expect(el(h, "a1")?.textContent).toContain("the second line has the hit");
+  });
+
+  it("an asking row draws its reply already; a hit in what was sent opens that, a hit in the reply opens nothing", () => {
+    const q: QuestionRequest = { id: "q1", sessionID: "s1", questions: [{ question: "Reset?", header: "Reset", options: [{ label: "Reset", description: "" }] }], tool: { messageID: "aw", callID: "c" } };
+    h = mount(<Transcript {...props([user("w1", '[Inbound webhook "ASC" — x]\n\nPayload: {"hit":"in the sent text"}', { kind: "webhook", ref: "h" }), reply("aw", "Apple rejected it.")], { questions: [q] })} />);
+    expect(jump("aw").target).toBe("aw");
+    expect(h.container.textContent).not.toContain("What was sent to Manta");
+    expect(jump("w1").target).toBe("w1");
+    expect(h.container.textContent).toContain("in the sent text");
+  });
+
+  it("a message that is not folded into a background block has nothing to reveal", () => {
+    h = mount(<Transcript {...props([user("u1", "typed"), reply("a1", "answer")])} />);
+    expect(jump("a1")).toEqual({ target: null, located: true });
+  });
+});
