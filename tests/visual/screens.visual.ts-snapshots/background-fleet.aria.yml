@@ -19,7 +19,7 @@
           - group:
             - text: Scheduled check · Not delivered · the chat is gone
             - time: /today \d+:\d+/
-      - paragraph: manta-0a1b2c3d4e
+      - paragraph: Manta
       - list:
         - listitem:
           - group:
