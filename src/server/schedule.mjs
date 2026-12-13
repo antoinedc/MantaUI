@@ -24,10 +24,23 @@ import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
-import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
+import { createMutex, readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { startPoller } from "./startPoller.mjs";
 
 const STORE_PATH = statePath("schedule.json");
+
+// ONE writer at a time for the schedule store: create, delete, the tick's own edits and a routine moving into a chat
+// all read-modify-write the same file, and a tick that saved a stale "survivors" snapshot over a cancellation is how a
+// deleted check came back (background receipts spec 2026-12-13 §2). Serialized in-process (one server owns the file).
+const storeLock = createMutex();
+
+// The authoritative cancellation journal (background/engine.mjs `cancelSchedule`): called INSIDE deleteJob, under the
+// lock and BEFORE the job leaves the store, so a deletion is committed in the receipt journal first and projected to the
+// store second. Installed by index.mjs; tests that do not care leave it unset.
+let cancellationHook = null;
+export function setScheduleCancellationHook(fn) {
+  cancellationHook = typeof fn === "function" ? fn : null;
+}
 
 // Render a 5-field cron expression ("M H D MO *") that fires ONCE at a given
 // absolute instant, interpreted in the box's LOCAL time. The DOW is "*" so the
@@ -286,6 +299,7 @@ export async function createJob(
   if (kind !== "prompt" && kind !== "notify")
     return { ok: false, error: `invalid kind "${kind}"` };
 
+  return storeLock.runExclusive(async () => {
   const jobs = await load();
   const createdAt = now().getTime();
   // A one-shot has exactly one due instant. Stamping it at creation is what
@@ -313,16 +327,30 @@ export async function createJob(
   await save(jobs);
   publish?.({ kind: "schedule.updated", payload: { sessionID } });
   return { ok: true, job };
+  });
 }
 
 export async function deleteJob(id, { load = loadJobs, save = saveJobs, publish } = {}) {
-  const jobs = await load();
-  const idx = jobs.findIndex((j) => j.id === id);
-  if (idx === -1) return { ok: true, deleted: false };
-  const [removed] = jobs.splice(idx, 1);
-  await save(jobs);
-  publish?.({ kind: "schedule.updated", payload: { sessionID: removed?.sessionID } });
-  return { ok: true, deleted: true };
+  return storeLock.runExclusive(async () => {
+    const jobs = await load();
+    const idx = jobs.findIndex((j) => j.id === id);
+    if (idx === -1) return { ok: true, deleted: false };
+    const removed = jobs[idx];
+    // Journal the cancellation first: if this throws nothing was deleted and the caller hears the failure; if the save
+    // below fails afterwards the journal already fences the job (the tick skips it, boot repair removes it).
+    if (cancellationHook) {
+      try {
+        await cancellationHook(removed);
+      } catch (e) {
+        console.warn(`[schedule] cancellation of ${id} could not be recorded:`, e?.message ?? e);
+        return { ok: false, error: "could not record the cancellation; the schedule is still active" };
+      }
+    }
+    jobs.splice(idx, 1);
+    await save(jobs);
+    publish?.({ kind: "schedule.updated", payload: { sessionID: removed?.sessionID } });
+    return { ok: true, deleted: true };
+  });
 }
 
 // `sessionID` may also be an ARRAY of session ids: an auto-handoff replacement chain
@@ -371,8 +399,13 @@ export function createScheduler({
   now = () => new Date(),
   publish,
   directoryExists = existsSync,
+  isCancelled = null,
 } = {}) {
   let inFlight = false;
+
+  // The delivery counts as taken over by its owner unless it says otherwise: a rejected / unavailable / invalid / conflicting
+  // intake means the firing is still OWED (nothing was recorded), so the job keeps it and offers it again.
+  const intakeRefused = (d) => d?.rejected === true || d?.unavailable === true || d?.invalid === true || d?.conflict === true;
 
   async function tick() {
     if (inFlight) return;
@@ -380,74 +413,66 @@ export function createScheduler({
     try {
       const when = now();
       const key = minuteKey(when);
-      const jobs = await load();
-      let mutated = false;
-      const survivors = [];
-      const firedSessions = new Set();
-
-      for (let job of jobs) {
-        // Disabled jobs never fire — they were auto-disabled (dead cwd) or
-        // manually disabled by the user. Just persist them as-is.
-        if (job.disabled) {
-          survivors.push(job);
-          continue;
-        }
-
-        const fireable = isJobFireable(job, { directoryExists });
-        if (!fireable.ok) {
-          console.warn(
-            `[schedule] skip ${job.id}: ${fireable.reason}${job.directory ? " " + job.directory : ""}`,
-          );
-          if (fireable.reason === "directory gone") {
-            // Auto-disable: persist with disabled flag + reason so the user
-            // can see it in the UI and re-enable if they restore the dir.
-            survivors.push({
-              ...job,
-              disabled: true,
-              disabledReason: "directory gone",
-            });
+      // 1. Decide, under the store lock: edits that need no delivery (disable / drop) are saved here, the firings are collected.
+      const due = await storeLock.runExclusive(async () => {
+        const jobs = await load();
+        let mutated = false;
+        const survivors = [];
+        const fire = [];
+        for (let job of jobs) {
+          // A job whose cancellation is journaled but not yet projected to the store never fires; the store catches up here.
+          if (isCancelled?.(job)) {
             mutated = true;
-          } else {
+            continue;
+          }
+          if (job.disabled) {
             survivors.push(job);
+            continue;
           }
-          continue;
-        }
-
-        const due = job.lastFiredMinute !== key && cronMatches(job.cron, when);
-        if (!due) {
-          // A one-shot whose due instant has passed never fires (there is no
-          // catch-up). Dropping it here is what stops a yearless cron re-matching
-          // 12 months later, and is what keeps the store from accumulating
-          // never-fired jobs. `dueAt == null` covers jobs created before this
-          // field existed AND crons with no match in range — those keep the old
-          // behaviour rather than being silently deleted.
-          if (!job.recurring && job.dueAt === undefined) {
-            // Legacy job created before `dueAt` existed: derive it once from the
-            // fields every job already has, stamp it, and let the rule below apply
-            // on this same tick. This is why no migration script is needed.
-            job = { ...job, dueAt: firstCronMatchAtOrAfter(job.cron, new Date(job.createdAt))?.getTime() ?? null };
-            mutated = true;
+          const fireable = isJobFireable(job, { directoryExists });
+          if (!fireable.ok) {
+            console.warn(`[schedule] skip ${job.id}: ${fireable.reason}${job.directory ? " " + job.directory : ""}`);
+            if (fireable.reason === "directory gone") {
+              survivors.push({ ...job, disabled: true, disabledReason: "directory gone" });
+              mutated = true;
+            } else survivors.push(job);
+            continue;
           }
-          if (!job.recurring && typeof job.dueAt === "number" && when.getTime() > job.dueAt) {
-            console.warn(`[schedule] drop one-shot ${job.id}: due instant passed without firing`);
-            mutated = true;
-            continue; // not pushed to survivors
+          // A firing the job still owes (an earlier intake was refused) is offered again under its ORIGINAL minute, whatever the
+          // cron says now: that is what keeps its identity the same across a minute boundary and a restart.
+          const owedMinute = typeof job.owedMinute === "string" ? job.owedMinute : null;
+          const isDue = owedMinute !== null || (job.lastFiredMinute !== key && cronMatches(job.cron, when));
+          if (!isDue) {
+            // A one-shot whose due instant has passed never fires (no catch-up) — see the notes in the git history.
+            if (!job.recurring && job.dueAt === undefined) {
+              job = { ...job, dueAt: firstCronMatchAtOrAfter(job.cron, new Date(job.createdAt))?.getTime() ?? null };
+              mutated = true;
+            }
+            if (!job.recurring && typeof job.dueAt === "number" && when.getTime() > job.dueAt) {
+              console.warn(`[schedule] drop one-shot ${job.id}: due instant passed without firing`);
+              mutated = true;
+              continue;
+            }
+            survivors.push(job);
+            continue;
           }
           survivors.push(job);
-          continue;
+          fire.push({ job, minute: owedMinute ?? key });
         }
-        // Fire. Failures are swallowed (logged) so one bad job can't wedge the
-        // loop or block other due jobs; lastFiredMinute is stamped regardless
-        // to avoid hammering a persistently-failing send every tick.
+        if (mutated) await save(survivors);
+        return fire;
+      });
+
+      // 2. Deliver, outside the lock (a slow delivery must not hold up a cancellation). Each firing then edits ONLY its own job,
+      //    from a fresh read: a job deleted meanwhile stays deleted.
+      const firedSessions = new Set();
+      for (const { job, minute } of due) {
+        let consumed = true;
         let preambleUsed = false;
         try {
           if (job.kind === "notify") {
             if (typeof fireNotify === "function") {
-              await fireNotify({
-                message: job.prompt, // the job's `prompt` carries the notify text
-                urgent: true, // draw attention on every device — that's what "remind me" means
-                sessionID: job.sessionID,
-              });
+              await fireNotify({ message: job.prompt, urgent: true, sessionID: job.sessionID });
             } else {
               console.warn(`[schedule] fire job ${job.id}: kind "notify" but fireNotify was not injected`);
             }
@@ -455,36 +480,42 @@ export function createScheduler({
             const delivery = await sendPrompt({
               sessionId: job.sessionID,
               text: job.preamble ? `${job.preamble}\n\n${job.prompt}` : job.prompt,
-              // Recurring firings of one job coalesce while the session is busy
-              // (promptDelivery) instead of stacking into a burst.
+              // Recurring firings of one job coalesce while the session is busy (promptDelivery) instead of stacking into a burst.
               coalesceKey: `sched:${job.id}`,
               // Who sent it (promptOrigins): a routine moved into this chat says so, any other follow-up is a schedule.
               origin: job.routineId ? "routine" : "schedule",
               sourceRef: job.routineId ? job.routineId : job.id,
+              // The identity of THIS firing: actual job id + creation time + the due minute, the same across a retry or a crash.
+              eventKey: `${job.id}:${job.createdAt}:${minute}`,
+              schedule: { id: job.id, createdAt: job.createdAt, minute, recurring: !!job.recurring },
             });
-            // A rejected delivery never reached the session, so the preamble stays for the
-            // next firing; a queued/coalesced one counts as delivered (promptDelivery owns it).
-            preambleUsed = !!job.preamble && delivery?.rejected !== true;
+            consumed = !intakeRefused(delivery);
+            preambleUsed = !!job.preamble && consumed;
           }
         } catch (e) {
           console.warn(`[schedule] fire job ${job.id} failed:`, e?.message ?? e);
+          consumed = false;
         }
-        firedSessions.add(job.sessionID);
-        mutated = true;
-        if (job.recurring) {
-          const fired = { ...job, lastFiredMinute: key };
-          if (preambleUsed) delete fired.preamble;
-          survivors.push(fired);
-        }
-        // one-shot: dropped (not pushed to survivors)
+        await storeLock.runExclusive(async () => {
+          const jobs = await load();
+          const idx = jobs.findIndex((j) => j.id === job.id && j.createdAt === job.createdAt);
+          if (idx === -1) return; // deleted or replaced while delivering: nothing to put back
+          let next;
+          if (!consumed) {
+            // Never consumed: keep the job and the firing it owes, with the original due minute. A one-shot is NOT dropped.
+            next = { ...jobs[idx], owedMinute: minute };
+          } else if (job.recurring) {
+            next = { ...jobs[idx], lastFiredMinute: key };
+            delete next.owedMinute;
+            if (preambleUsed) delete next.preamble;
+          } else next = null; // one-shot: dropped once the firing is recorded
+          if (next) jobs[idx] = next;
+          else jobs.splice(idx, 1);
+          await save(jobs);
+          firedSessions.add(job.sessionID);
+        });
       }
-
-      if (mutated) {
-        await save(survivors);
-        for (const sid of firedSessions) {
-          publish?.({ kind: "schedule.updated", payload: { sessionID: sid } });
-        }
-      }
+      for (const sid of firedSessions) publish?.({ kind: "schedule.updated", payload: { sessionID: sid } });
     } catch (e) {
       console.warn("[schedule] tick failed:", e?.message ?? e);
     } finally {
@@ -507,7 +538,7 @@ export function createScheduler({
  * @param {string} [opts.storePath]
  * @returns {{ stop: () => void }}
  */
-export function startSchedulePoller({ sendPrompt, fireNotify, publish } = {}, { intervalMs = POLL_MS, storePath } = {}) {
+export function startSchedulePoller({ sendPrompt, fireNotify, publish, isCancelled } = {}, { intervalMs = POLL_MS, storePath } = {}) {
   const path = storePath ?? STORE_PATH;
   const { tick } = createScheduler({
     load: () => loadJobs(path),
@@ -515,6 +546,7 @@ export function startSchedulePoller({ sendPrompt, fireNotify, publish } = {}, { 
     sendPrompt,
     fireNotify,
     publish,
+    isCancelled,
   });
 
   return startPoller(tick, { intervalMs, label: "schedule" });
