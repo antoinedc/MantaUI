@@ -667,6 +667,21 @@ test("a task that has waited more than 2 hours to start is said to Manta once pe
   void id;
 });
 
+test("the Fleet read carries the oldest refused wait of a project (since, why); none when nothing was refused", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Queued item");
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  assert.equal("oldestWait" in w.engine.fleetView().projects[P].work, false, "queued but never refused: nothing to say");
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "The background budget says to wait (level-cap)" });
+  await w.engine.dispatchDue();
+  const since = w.now;
+  w.now += 5 * HOUR;
+  const b = await idOf(w, "Newer item");
+  await w.engine.label(you, { item: b, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  assert.deepEqual(w.engine.fleetView().projects[P].work.oldestWait, { since, kind: "budget" }, "the longest-refused one speaks for the project");
+});
+
 test("a task waiting because every slot is busy, or for another reason, says so", async (t) => {
   const w = world(t);
   const a = await idOf(w, "Slots item");

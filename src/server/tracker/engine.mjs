@@ -1609,7 +1609,7 @@ export function createTrackerEngine({
    * Where each visible open item stands, per project, as facts: every item is in exactly one of
    * `you` (held, waiting for the user), `running` (a handler's task, or the task a chat handed it to, is running), `manta` (a label only Manta handles is open; by label name),
    * `waiting` (a next step is open or queued but nothing runs; `waitingBackground`: how many of them are queued background work, the kind the
-   * background budget can hold back; `waitingMarks`: the labels they wait on), `noNext` (started, nothing open: `noNextItems` are the first
+   * background budget can hold back; `waitingMarks`: the labels they wait on; `oldestWait`: since when, and why (`WAIT_KINDS`), the longest-refused of them has not started — absent when none was refused), `noNext` (started, nothing open: `noNextItems` are the first
    * numbers; `noNextSorting`: how many of them are due for the sorter, which will pick a next step; an older one that ended before sorting came back is not) and `toDo` (not started, nothing open). The first fact that applies wins, in that order.
    */
   function workSplit(t, runningJobIds) {
@@ -1626,6 +1626,9 @@ export function createTrackerEngine({
       dispatchesOf.set(r.itemId, (dispatchesOf.get(r.itemId) ?? new Set()).add(r.state));
       if (r.state === "launched" && runningJobIds?.has(r.jobId)) taskRunning.add(r.itemId);
     }
+    // why a queued task hasn't started, and since when (only a launch that was refused has a reason): the oldest per project is told to the page
+    const waitOf = new Map(); // item id → { since, kind } of its oldest refused waiting launch
+    for (const r of all("SELECT d.item_id AS itemId, w.since AS since, w.kind AS kind FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id WHERE d.state='waiting' ORDER BY w.since DESC")) waitOf.set(r.itemId, { since: Number(r.since), kind: r.kind });
     const mantaLabel = new Map(); // label id → is it a label only Manta handles
     const isManta = (l) => { if (!mantaLabel.has(l.id)) mantaLabel.set(l.id, handlerOf(l, {}) === "manta"); return mantaLabel.get(l.id); };
     const out = {};
@@ -1644,6 +1647,8 @@ export function createTrackerEngine({
       else if (labels.length > 0 || live.size > 0) {
         w.waiting += 1;
         if (live.has("waiting") && !humanLinked(i.id)) w.waitingBackground += 1; // queued, not started: a task already launched (running, paused, just ended) is not held by the budget
+        const waited = waitOf.get(i.id);
+        if (waited && (!w.oldestWait || waited.since < w.oldestWait.since)) w.oldestWait = waited;
         const m = (marks[i.p] ??= new Map());
         for (const name of new Set(labels.map((l) => l.name))) m.set(name, (m.get(name) ?? 0) + 1);
       } else if (i.s === "active") { w.noNext += 1; if (i.sortDue != null) w.noNextSorting += 1; if (w.noNextItems.length < NO_NEXT_LISTED) w.noNextItems.push(i.number); }
