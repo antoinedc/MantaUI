@@ -164,6 +164,25 @@ describe("openTerminalHyperlink", () => {
   });
 });
 
+// Shared setup for the mounted-Terminal suites below.
+function installTerminalApi(api: Record<string, unknown>) {
+  xterm.options.length = 0;
+  useStore.setState({ appToasts: [] } as never);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  (window as unknown as { api: unknown }).api = {
+    ...api,
+    ptySpawn: () => new Promise(() => {}),
+    onPtyEvent: () => () => {},
+    ptyWrite: () => {},
+    ptyResize: () => {},
+  };
+}
+function removeTerminalApi(h: Harness | null) {
+  h?.unmount();
+  delete (window as unknown as { api?: unknown }).api;
+  vi.unstubAllGlobals();
+}
+
 // The helper alone proves nothing about the fix: the bug was xterm's default
 // OSC 8 handler, so what must be pinned is that the Terminal constructor is
 // given a linkHandler that routes to window.api.openExternal.
@@ -172,23 +191,12 @@ describe("Terminal OSC 8 link handler registration", () => {
   const openExternal = vi.fn(async (_url: string) => {});
 
   beforeEach(() => {
-    xterm.options.length = 0;
     openExternal.mockClear();
-    useStore.setState({ appToasts: [] } as never);
-    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-    (window as unknown as { api: unknown }).api = {
-      openExternal,
-      ptySpawn: () => new Promise(() => {}),
-      onPtyEvent: () => () => {},
-      ptyWrite: () => {},
-      ptyResize: () => {},
-    };
+    installTerminalApi({ openExternal });
   });
   afterEach(() => {
-    h?.unmount();
+    removeTerminalApi(h);
     h = null;
-    delete (window as unknown as { api?: unknown }).api;
-    vi.unstubAllGlobals();
   });
 
   function linkHandler() {
@@ -235,36 +243,29 @@ describe("Terminal OSC 8 link handler, paired desktop (real HTTP adapter + prelo
   const popup = vi.fn();
 
   beforeEach(() => {
-    xterm.options.length = 0;
     preloadOpen.mockClear();
     popup.mockClear();
-    useStore.setState({ appToasts: [] } as never);
-    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    installTerminalApi({ ...httpApi });
     vi.stubGlobal("open", popup);
     (window as unknown as { __mantaPreload: unknown }).__mantaPreload = { openExternal: preloadOpen };
-    (window as unknown as { api: unknown }).api = {
-      ...httpApi,
-      ptySpawn: () => new Promise(() => {}),
-      onPtyEvent: () => () => {},
-      ptyWrite: () => {},
-      ptyResize: () => {},
-    };
   });
   afterEach(() => {
-    h?.unmount();
+    removeTerminalApi(h);
     h = null;
-    delete (window as unknown as { api?: unknown }).api;
     delete (window as unknown as { __mantaPreload?: unknown }).__mantaPreload;
-    vi.unstubAllGlobals();
   });
 
-  it("a failing desktop open: one attempt, no popup retry, one error toast that does not show the sign-in link", async () => {
+  async function clickLink() {
     h = mount(<Terminal sessionKey="s1" cwd="~" active={false} />);
     const handler = xterm.options[0].linkHandler as { activate: (e: MouseEvent, uri: string) => void };
     act(() => handler.activate(new MouseEvent("click"), uri));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
+  }
+
+  it("a failing desktop open: one attempt, no popup retry, one error toast that does not show the sign-in link", async () => {
+    await clickLink();
     expect(preloadOpen).toHaveBeenCalledExactlyOnceWith(uri);
     expect(popup).not.toHaveBeenCalled();
     const toasts = (useStore.getState() as unknown as { appToasts: Array<{ tone: string; message: string }> }).appToasts;
@@ -277,12 +278,7 @@ describe("Terminal OSC 8 link handler, paired desktop (real HTTP adapter + prelo
 
   it("a working desktop open: one attempt through the preload, no popup, no toast", async () => {
     preloadOpen.mockImplementationOnce(async () => {});
-    h = mount(<Terminal sessionKey="s1" cwd="~" active={false} />);
-    const handler = xterm.options[0].linkHandler as { activate: (e: MouseEvent, uri: string) => void };
-    act(() => handler.activate(new MouseEvent("click"), uri));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await clickLink();
     expect(preloadOpen).toHaveBeenCalledExactlyOnceWith(uri);
     expect(popup).not.toHaveBeenCalled();
     expect((useStore.getState() as unknown as { appToasts: unknown[] }).appToasts).toHaveLength(0);
@@ -290,12 +286,7 @@ describe("Terminal OSC 8 link handler, paired desktop (real HTTP adapter + prelo
 
   it("web/mobile (no preload): falls back to window.open", async () => {
     delete (window as unknown as { __mantaPreload?: unknown }).__mantaPreload;
-    h = mount(<Terminal sessionKey="s1" cwd="~" active={false} />);
-    const handler = xterm.options[0].linkHandler as { activate: (e: MouseEvent, uri: string) => void };
-    act(() => handler.activate(new MouseEvent("click"), uri));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await clickLink();
     expect(popup).toHaveBeenCalledExactlyOnceWith(uri, "_blank", "noreferrer");
     expect(preloadOpen).not.toHaveBeenCalled();
   });
