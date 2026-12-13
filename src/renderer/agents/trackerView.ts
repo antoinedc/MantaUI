@@ -40,6 +40,20 @@ export function budgetLine(budget: FleetBudgetPause | null | undefined, now: num
   return { lead: off ? "Background work is off." : "Background work is paused.", text: [known ? reason : "", holds].filter(Boolean).join(" ") };
 }
 
+const WAIT_WORDS: Record<string, string> = { budget: "background budget", slots: "all task slots busy" };
+/**
+ * How long the longest-waiting queued task of a project has waited and why, in one phrase: "14 h — background budget". null until it has
+ * waited an hour (a refusal that clears itself in minutes is not news) or when the box doesn't say.
+ */
+export function waitingPhrase(work: FleetProjectWork | null | undefined, now: number): string | null {
+  const w = work?.oldestWait;
+  if (!w || !Number.isFinite(w.since)) return null;
+  const hours = Math.floor((now - w.since) / 3_600_000);
+  if (hours < 1) return null;
+  const waited = hours >= 48 ? `${Math.floor(hours / 24)} days` : `${hours} h`;
+  return `${waited} — ${WAIT_WORDS[w.kind] ?? "couldn’t start"}`;
+}
+
 /** The line under a running row ("For #14 · Second confirmation email"): just "For #14" when the task is titled as its item is. */
 export function itemLineOf(task: Pick<FleetTask, "item" | "title">): { number: number; title: string | null } | null {
   const item = task.item;

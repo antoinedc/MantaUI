@@ -133,7 +133,7 @@ import { createOpencodeService } from "./upgradeV2Service.mjs";
 // outer catch recorded the catch-all `surfaces-unavailable` and the scan never
 // completed — the failure looked like an unavailable config surface rather
 // than a missing import.
-import { startSchedulePoller, createJob, listJobs, deleteJob, loadJobs as loadScheduleJobs } from "./schedule.mjs";
+import { startSchedulePoller, createJob, listJobs, deleteJob, loadJobs as loadScheduleJobs, isJobCancelled, setJobCancelledHook } from "./schedule.mjs";
 import { createKnowledgeEngine } from "./knowledge/engine.mjs";
 import { handleKnowledgeRoute } from "./knowledge/routes.mjs";
 import { createBandOf as createKnowledgeBandOf, createForgeAdapters as createKnowledgeForgeAdapters, createIsUserAuthored as createKnowledgeIsUserAuthored, createIsUserAuthoredRef as createKnowledgeIsUserAuthoredRef, createIsManagedSession as createKnowledgeIsManagedSession, forwardListMessages as forwardKnowledgeListMessages, createKnowledgeRunner, knowledgePaths } from "./knowledge/integration.mjs";
@@ -207,7 +207,7 @@ import { createFleetHint } from "./fleetHints.mjs";
 import { createRequestsEngine } from "./requests/engine.mjs";
 import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
 import { createRequestStore } from "./requests/store.mjs";
-import { createTrackerEngine } from "./tracker/engine.mjs";
+import { createTrackerEngine, retryableEnd } from "./tracker/engine.mjs";
 import { createTrackerRoute } from "./tracker/routes.mjs";
 import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
@@ -726,7 +726,11 @@ const promptDelivery = createPromptDelivery({
   sendPrompt: (args) => handoffEngine.admitPrompt(args),
   resolveTarget: (sid) => handoffEngine.resolveAdmissionTarget(sid),
   getSessionStatus: (sid) => oc.getSessionStatus(sid),
+  // A scheduled firing waiting behind a busy turn is dropped when its schedule is cancelled (see schedule.mjs).
+  isCancelled: isJobCancelled,
 });
+// A cancelled schedule also recalls its firing held in the handoff admission journal (durable, survives a restart).
+setJobCancelledHook((scheduleId) => handoffEngine.dropHeldForSchedule(scheduleId));
 // Re-check sessions that have been "busy" and silent for a long time.
 promptDelivery.startStaleSweep();
 
@@ -3055,7 +3059,7 @@ const trackerEngine = createTrackerEngine({
   },
   jobById: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
   ask: (prompt, opts) => trackerAsk(prompt, opts),
-  isInfrastructureEnd: (job) => job?.endReason === "stalled" || job?.endReason === "time-limit" || job?.error === LOST_RUN_MESSAGE,
+  isInfrastructureEnd: (job) => retryableEnd(job) || job?.error === LOST_RUN_MESSAGE, // a failed end a retry may help (tracker/engine.mjs), plus a run the box lost
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,
   mantaDecision: trackerHost.mantaDecision,
@@ -3067,7 +3071,7 @@ const trackerEngine = createTrackerEngine({
   nudgeState: trackerHost.nudgeState,
   lastReport: trackerHost.lastReport,
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
-  chargeBackground: (job) => backgroundBudget.record({ workType: "agent-trial", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
+  chargeBackground: (job) => backgroundBudget.record({ workType: "tracker-task", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
   onChange: requestHint,
   log: console,
 });

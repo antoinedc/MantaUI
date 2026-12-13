@@ -56,6 +56,6 @@ per row (`BackgroundRowViews.swift`, `BackgroundTranscriptTests` on the Mac). No
   reply, or a live pending question on it (`QuestionRequest.tool.messageID`, remembered for the life of the chat store so an answered question does not fold back).
 - **Names**: the chat's schedules and hooks are read once (`schedule:list`, `webhook:list`) when the transcript first holds a check or hook they could name;
   a failed read leaves the row named from the box's wrapper text or by its label alone. Desktop already holds those lists.
-- **Opened row**: the sent text shows at most 12 lines (desktop: a 200px scroll box).
+- **Opened row**: the sent text is shown in full; the row grows to fit (desktop: a 200px scroll box).
 - **`info.background`** is read too (desktop's rule for a message the box posted); the contract lists only `origin`.
 - **Open for review**: the "didn't reach the chat" row is not built (out of scope), no new controls beyond the two disclosures.

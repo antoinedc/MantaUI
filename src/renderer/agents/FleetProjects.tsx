@@ -22,7 +22,7 @@ import { relativeAgo } from "../jobProgress";
 import { fallbackAgentName, projectFactualLine, runningFor, UNREACHABLE_TITLE, updatedLabel, type DecisionsCard as DecisionsCardView, type ProjectsOverviewView } from "./fleetView";
 import { usableSummary } from "./fleetSummary";
 import { ChangeBudgetLink } from "../BackgroundStatusLine";
-import { budgetLine, idleBecausePaused, type WorkContext } from "./trackerView";
+import { budgetLine, idleBecausePaused, waitingPhrase, type WorkContext } from "./trackerView";
 import type { SeenReport } from "./summarySeen";
 import { useSummarySeen } from "./useSummarySeen";
 
@@ -57,7 +57,7 @@ export type ProjectsViewProps = {
 };
 
 /** One project's status: always words, never colour alone. A decision is the solid red label; "In progress" only while a task runs; open work with nothing running is "Waiting to start". */
-function Status({ status }: { status: Section["status"] }) {
+function Status({ status, waiting }: { status: Section["status"]; waiting?: string | null }) {
   if (status === "waiting") {
     return (
       <span data-testid="fleet-project-status" className="inline-flex min-h-6 items-center gap-[6px] whitespace-nowrap rounded-xs bg-danger px-2 py-[2px] text-meta font-semibold text-on-accent">
@@ -70,7 +70,7 @@ function Status({ status }: { status: Section["status"] }) {
   return (
     <span data-testid="fleet-project-status" title={running ? undefined : "Open work items are waiting; no task is running"} className="inline-flex min-h-6 items-center gap-[6px] whitespace-nowrap text-label font-medium text-text">
       <SessionDot status={running ? "run" : "halted"} />
-      {running ? "In progress" : "Waiting to start"}
+      {running ? `In progress${waiting ? ` · another item waiting ${waiting}` : ""}` : waiting ? `Waiting ${waiting}` : "Waiting to start"}
     </span>
   );
 }
@@ -372,7 +372,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                   <h2 id={id} className={heading}>
                     {s.name}
                   </h2>
-                  <Status status={s.status} />
+                  <Status status={s.status} waiting={waitingPhrase(s.project?.items?.work, now)} />
                   {(updated || onRefreshSummary) && (
                     <span className="ml-auto inline-flex items-center gap-1">
                       {updated && (

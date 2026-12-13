@@ -606,6 +606,58 @@ export function createHandoffEngine(deps = {}) {
     return { ...(await done), messageId: id };
   }
 
+  /**
+   * A schedule was cancelled: recall its firings that are still held (journalled, not yet posted). A held prompt carries
+   * `args.scheduleIds` (the schedules that still want it; absent when any sender behind it is not a schedule); the cancelled id
+   * is removed from it, and the prompt itself goes when none is left. NEVER recalled: an item the drain has begun posting
+   * (`attempted`) or the one a continuation claim is built on — those are dispatched turns, not waiting ones. Persisted before
+   * it returns, so a restart cannot bring a cancelled firing back; a failed persist rejects (the caller says so).
+   * @returns {Promise<number>} how many held prompts were dropped
+   */
+  async function dropHeldForSchedule(scheduleId) {
+    if (typeof scheduleId !== "string" || !scheduleId) return 0;
+    let dropped = 0;
+    let changed = false;
+    const emptied = [];
+    for (const [target, queue] of Object.entries(state.held)) {
+      const claimId = state.continuations[target]?.claim?.messageId;
+      const kept = [];
+      for (const item of queue) {
+        const ids = item.args?.scheduleIds;
+        if (!Array.isArray(ids) || !ids.includes(scheduleId) || item.attempted === true || item.id === claimId) {
+          kept.push(item);
+          continue;
+        }
+        changed = true;
+        const rest = ids.filter((x) => x !== scheduleId);
+        if (rest.length > 0) {
+          item.args = { ...item.args, scheduleIds: rest };
+          kept.push(item);
+        } else {
+          dropped++;
+          // A direct admission still waiting on its own claim (its first journal write may be in flight) must not be left
+          // hanging: its sender (promptDelivery, the scheduler tick behind it) waits for this answer.
+          const w = waiters.get(item.id);
+          if (w) {
+            waiters.delete(item.id);
+            w.resolve({ deliveredTo: target, dropped: true });
+          }
+        }
+      }
+      if (kept.length === queue.length && !queue.some((i) => i.args?.scheduleIds?.includes?.(scheduleId))) continue;
+      // Edit in place: a drain in progress holds this array.
+      queue.splice(0, queue.length, ...kept);
+      if (queue.length === 0) emptied.push(target);
+    }
+    if (!changed) return 0;
+    for (const target of emptied) {
+      if (state.fences[target]) delete state.held[target]; // the fence's own commit / rollback finds nothing to release
+      else if (!draining.has(target)) detach(`drain:${target}`, () => drainHeld(target)); // sees the empty queue: ends the hold
+    }
+    await persist();
+    return dropped;
+  }
+
   /** A slash command is never held: while a handoff owns the session it is refused with a reason the user can act on. */
   function guardCommand(sessionId) {
     const { target } = resolveAdmissionTarget(sessionId);
@@ -2685,6 +2737,7 @@ export function createHandoffEngine(deps = {}) {
     resolveAdmissionTarget,
     admitPrompt: (args) => admit("prompt", args?.sessionId, stripSession(args)),
     admitSynthetic: (sessionId, body) => admit("synthetic", sessionId, body),
+    dropHeldForSchedule,
     guardCommand,
     // operations (§6.2)
     acquireOperation,

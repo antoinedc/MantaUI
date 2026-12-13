@@ -24,6 +24,28 @@ const BATCH_RETRY_MS = 30 * 60_000;
 /** After the background budget says wait, no model call (sorter or chaser) is made for this long; the items stay due. */
 export const BUDGET_RETRY_MS = 5 * 60_000;
 const STALLED_RETRY_MS = 30_000;
+/**
+ * A task that ended without doing its work (cut off, never started, or died at once with nothing done: a plan's usage limit looks like this) is
+ * launched again, up to this many times, each after the delay at its index, so a wall that stays up for hours isn't hammered. Then the user is told.
+ */
+export const RETRY_DELAYS_MS = Object.freeze([15 * 60_000, 45 * 60_000, 120 * 60_000]);
+/** The ends that mean "nothing was done": the task never began, or was cut off. */
+const RETRYABLE_END_REASONS = Object.freeze(["stalled", "time-limit", "never-started"]);
+/**
+ * Is this failed end one a retry may help? Facts only, no text: an end reason of the list above, or a failed task that made no tokens of progress
+ * and left no result (an instant refusal by the provider is exactly that). A failed task that did work is not retried.
+ */
+export function retryableEnd(job) {
+  if (job?.status !== "failed") return false;
+  if (RETRYABLE_END_REASONS.includes(job.endReason)) return true;
+  return job.jobProgress?.usage?.tokens === 0 && !job.result;
+}
+/** A queued task that has waited this long is said to Manta, once per item per `WAIT_NOTE_EVERY_MS`. */
+export const WAIT_NOTE_AFTER_MS = 2 * HOUR;
+export const WAIT_NOTE_EVERY_MS = 12 * HOUR;
+/** Why a launch didn't start (`tracker_wait.kind`), as a fact the launch refusal carries: the background budget said wait, every task slot was busy, or something else (the sentence it gave). */
+export const WAIT_KINDS = Object.freeze({ BUDGET: "budget", SLOTS: "slots", OTHER: "other" });
+const waitKindOf = (code) => (code === "BUDGET" ? WAIT_KINDS.BUDGET : code === "CAPACITY" ? WAIT_KINDS.SLOTS : WAIT_KINDS.OTHER);
 /** A follow-up turn that still isn't in the handler's session this long after it was claimed (and the session is idle) is given up: the item is held. */
 export const NUDGE_GIVE_UP_MS = 5 * 60_000;
 const REPORT_MAX = 600; // the handler's last message, as far as a hold carries it
@@ -73,7 +95,7 @@ export function createTrackerEngine({
   lastReport = null, // ({ sessionId, jobId }) → the handler's last message (text) or null; throws when it can't be read
   instructionsFor = async () => "",
   ask = async () => ({ ok: false, code: "unavailable" }),
-  isInfrastructureEnd = (job) => job?.endReason === "stalled" || job?.endReason === "time-limit",
+  isInfrastructureEnd = retryableEnd, // (job) → does a failed end deserve another try (see RETRY_DELAYS_MS)
   landed = null, // (project, versions[{commitSha, branch, directory}]) → are all of them in the project's default branch (squash merges included)
   onChange = () => {},
   log = noopLog,
@@ -322,11 +344,28 @@ export function createTrackerEngine({
    * marked told as it is handed over. null when nothing waits.
    */
   function takeNotes(project) {
-    const rows = all("SELECT project_slug, key, text FROM tracker_note WHERE told_at IS NULL AND (project_slug=? OR project_slug='') ORDER BY at, rowid LIMIT 5", project ?? "");
-    if (!rows.length) return null;
     const t = now();
-    h.tx(() => { for (const r of rows) run("UPDATE tracker_note SET told_at=? WHERE project_slug=? AND key=? AND told_at IS NULL", t, r.project_slug, r.key); });
+    const rows = [];
+    const waitingSaid = new Set(); // a waiting item is said once per delivery, whatever number of notes are queued for it
+    h.tx(() => {
+      for (const r of all("SELECT project_slug, key, kind, text, data FROM tracker_note WHERE told_at IS NULL AND (project_slug=? OR project_slug='') ORDER BY at, rowid", project ?? "")) {
+        if (rows.length >= 5) break;
+        let text = r.text;
+        if (r.kind === "waiting") {
+          // a wait is news only while it lasts: what was true when the note was queued may not be now, so it is read again here
+          const { dispatchId, itemId } = parse(r.data);
+          const d = dispatchId ? get("SELECT * FROM dispatch WHERE id=? AND state='waiting'", dispatchId) : null;
+          const w = d && wantedEpisode(d) && !itemRow(itemId).held && !waitingSaid.has(itemId) ? get("SELECT kind, reason, since FROM tracker_wait WHERE dispatch_id=?", dispatchId) : null;
+          if (!w) { run("UPDATE tracker_note SET told_at=? WHERE project_slug=? AND key=? AND told_at IS NULL", t, r.project_slug, r.key); continue; } // over (started, closed, held), or already in this delivery
+          waitingSaid.add(itemId);
+          text = waitSentence(itemRow(itemId), w, t);
+        }
+        run("UPDATE tracker_note SET told_at=? WHERE project_slug=? AND key=? AND told_at IS NULL", t, r.project_slug, r.key);
+        rows.push({ ...r, text });
+      }
+    });
     wrote({ kick: false });
+    if (!rows.length) return null;
     return [NOTE_HEAD, ...rows.map((r) => `- ${r.text.replaceAll("{project}", project ?? "")}`)].join("\n");
   }
 
@@ -846,7 +885,8 @@ export function createTrackerEngine({
     AND NOT (l.one_at_a_time=1 AND EXISTS (SELECT 1 FROM dispatch d2 JOIN label l2 ON l2.id=d2.label_id WHERE d2.item_id=d.item_id AND d2.id<>d.id AND d2.state IN ('claimed','launched') AND l2.one_at_a_time=1))`;
   const FROM_ROWS = "FROM dispatch d JOIN item i ON i.id=d.item_id JOIN label l ON l.id=d.label_id";
   function launchable(limit = 20, { onlyDue = true } = {}) {
-    return all(`SELECT d.* ${FROM_ROWS} WHERE ${ELIGIBLE} ORDER BY d.next_at, d.rowid LIMIT ?`, onlyDue ? 1 : 0, now(), now(), limit);
+    // the oldest label first (a retry or a refused row keeps its place), then the earliest due
+    return all(`SELECT d.* ${FROM_ROWS} LEFT JOIN item_label il ON il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round WHERE ${ELIGIBLE} ORDER BY COALESCE(il.added_at, d.next_at), d.next_at, d.rowid LIMIT ?`, onlyDue ? 1 : 0, now(), now(), limit);
   }
   /**
    * Claims one waiting row: the authoritative decision, made in the transaction that marks it claimed, from the facts as they are NOW (a
@@ -940,7 +980,7 @@ export function createTrackerEngine({
       });
       return { dispatchId, state: "waiting", held: true };
     }
-    return release(d, claim.jobId, out?.error ?? "the launch was refused");
+    return release(d, claim.jobId, out?.error ?? "the launch was refused", out?.code);
   }
 
   /** Is the episode a row stands for still wanted: its item open or active, and this round of its label still open? */
@@ -987,6 +1027,7 @@ export function createTrackerEngine({
       if (!d || d.state !== "claimed" || d.job_id !== jobId) return { dispatchId, state: d?.state ?? "gone", stale: true };
       run("UPDATE dispatch SET state='launched' WHERE id=?", dispatchId);
       lastWhy.delete(dispatchId); // a later refusal of this row is news again
+      run("DELETE FROM tracker_wait WHERE dispatch_id=?", dispatchId);
       const i = itemRow(d.item_id);
       if (i.state_category === "open") run("UPDATE item SET state_category='active' WHERE id=?", i.id);
       event(i.id, "work-started", { kind: "system", id: "dispatcher" }, { label: labelRow(d.label_id).name, round: d.round, jobId: d.job_id, handler: d.handler });
@@ -1000,9 +1041,14 @@ export function createTrackerEngine({
    * isn't moving.)
    */
   const lastWhy = new Map(); // dispatch id → the reason last logged for it
-  function release(d, jobId, why) {
-    const released = h.tx(() => run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now() + backoff(d.attempts), d.id, jobId).changes);
+  function release(d, jobId, why, code = null) {
     const reason = String(why ?? "no reason given");
+    // the reason is kept on the row (and since when it has been refused), so a page and the sweep can say why it hasn't started
+    const released = h.tx(() => {
+      const changed = run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now() + backoff(d.attempts), d.id, jobId).changes;
+      if (changed) run("INSERT INTO tracker_wait(dispatch_id,kind,reason,since,last_at) VALUES (?,?,?,?,?) ON CONFLICT(dispatch_id) DO UPDATE SET kind=excluded.kind, reason=excluded.reason, last_at=excluded.last_at", d.id, waitKindOf(code), oneLine(reason, 300), now(), now());
+      return changed;
+    });
     if (released && lastWhy.get(d.id) !== reason) {
       lastWhy.set(d.id, reason);
       const i = itemRow(d.item_id), lab = labelRow(d.label_id);
@@ -1030,6 +1076,80 @@ export function createTrackerEngine({
     wrote({ kick: false });
   }
 
+  /** A task that keeps dying after every allowed retry: the user is told, with what it said (a held item waits for them; nothing launches meanwhile). */
+  function holdRetriesUsed(i, lab, d, tries, job, actor, cause) {
+    const why = oneLine(job.error || job.endReason || "no reason was given", 160);
+    hold(i.id, "user-visible", `The task for "${lab.name}" on #${i.number} stopped ${tries + 1} times (tried again ${tries} times), the last time because: ${why}`, actor, cause, { labelId: lab.id, round: d.round, subject: lab.name });
+  }
+
+  /**
+   * Rows that ended failed BEFORE retries covered their end (or whose end was never judged), with the label still open and nothing running: the
+   * task's record is read once and judged like any end, so work that died silently is retried or put to the user, not left. Each row is looked
+   * at once (an `end-checked` event), so a record the job store has since dropped is not asked about on every pass.
+   */
+  async function retryStrandedEnds() {
+    const rows = all(`SELECT d.* FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='ended' AND d.handler<>'manta' AND i.held IS NULL AND i.state_category IN ('open','active')
+      AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)
+      AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='work-ended' AND json_extract(e.data,'$.jobId')=d.job_id AND json_extract(e.data,'$.status')='failed')
+      AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='end-checked' AND json_extract(e.data,'$.dispatchId')=d.id AND json_extract(e.data,'$.jobId')=d.job_id)`);
+    for (const row of rows) {
+      let job;
+      try { job = await jobById(row.job_id); } catch (e) { log.warn?.(`[tracker] couldn't read the job store for ${row.id}: ${e?.message ?? e}`); continue; }
+      transact(() => {
+        const d = get("SELECT * FROM dispatch WHERE id=?", row.id);
+        const i = d ? itemRow(d.item_id) : null;
+        const lab = d ? labelRow(d.label_id) : null;
+        const open = d && get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", d.item_id, d.label_id, d.round);
+        if (!d || d.state !== "ended" || d.job_id !== row.job_id || !i || i.held || isClosed(i) || !open) return; // moved on while the store was read
+        const actor = { kind: "system", id: "dispatcher" };
+        event(i.id, "end-checked", actor, { dispatchId: d.id, jobId: d.job_id });
+        // A retry needs positive evidence that the task did nothing, and only its record has that (tokens, result, end reason). Records are kept a week: with
+        // none, nobody can tell a task that died at once from one that did its work and then failed, and launching it again could repeat what it did outside.
+        // So it is not launched again; Manta says so once, in its next reply in the project's chats, and the item stays as it is.
+        if (!job) {
+          queueNote(i.project_slug ?? "", `unverified-end:${d.id}:${row.job_id}`, "unverified-end",
+            `The task for items marked "${lab.name}" on #${i.number} "${oneLine(i.title, 80)}" failed, and its record is gone, so nobody can tell whether it had already done part of the work. It was not started again.`);
+          return;
+        }
+        if (job.status !== "failed" || !isInfrastructureEnd(job)) return;
+        const tries = Number(d.relaunched) || 0;
+        if (tries < RETRY_DELAYS_MS.length) {
+          run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, now() + RETRY_DELAYS_MS[tries], mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+          event(i.id, "work-retried", actor, { label: lab.name, round: d.round, retry: tries + 1, in: RETRY_DELAYS_MS[tries], jobId: row.job_id });
+        } else holdRetriesUsed(i, lab, d, tries, job, actor, null);
+      });
+    }
+  }
+
+  /** "14 h" / "3 h" / "40 min": how long a queued task has waited, in the words a person reads. */
+  const waitedText = (ms) => (ms >= HOUR ? `${Math.round(ms / HOUR)} h` : `${Math.max(1, Math.round(ms / 60_000))} min`);
+  const WAIT_BECAUSE = Object.freeze({ [WAIT_KINDS.BUDGET]: "the background budget says wait", [WAIT_KINDS.SLOTS]: "every task slot is busy" });
+  /** What a queued task's wait is, in one line: how long (since the first refusal) and why (the last refusal). `w` has `kind`, `reason`, `since`. */
+  const waitSentence = (i, w, t) => `#${i.number} "${oneLine(i.title, 80)}" has waited ${waitedText(t - w.since)} to start (${WAIT_BECAUSE[w.kind] ?? `the last try failed: ${oneLine(w.reason, 120)}`}).`;
+  /**
+   * A queued task that has been refused for more than `WAIT_NOTE_AFTER_MS` is said to Manta (the existing one-line note, no hold: a held item cannot
+   * launch), once per item per `WAIT_NOTE_EVERY_MS`, with the reason of its last refusal. No model call. Waiting rows that ended up not waiting
+   * (started, ended, dropped) lose their reason here.
+   */
+  function noteLongWaits() {
+    const t = now();
+    h.tx(() => run("DELETE FROM tracker_wait WHERE dispatch_id NOT IN (SELECT id FROM dispatch WHERE state='waiting')"));
+    const rows = all(`SELECT w.dispatch_id AS did, w.kind AS kind, w.reason AS reason, w.since AS since, d.item_id AS itemId FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id JOIN item i ON i.id=d.item_id
+      WHERE d.state='waiting' AND i.held IS NULL AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND w.since<=? ORDER BY w.since`, t - WAIT_NOTE_AFTER_MS);
+    const said = new Set();
+    for (const r of rows) {
+      if (said.has(r.itemId) || !wantedEpisode(get("SELECT * FROM dispatch WHERE id=?", r.did))) continue;
+      said.add(r.itemId);
+      if (get("SELECT MAX(w.noted_at) AS at FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id WHERE d.item_id=?", r.itemId).at > t - WAIT_NOTE_EVERY_MS) continue;
+      const i = itemRow(r.itemId);
+      h.tx(() => {
+        queueNote(i.project_slug, `waiting:${r.did}:${t}`, "waiting", waitSentence(i, r, t), { dispatchId: r.did, itemId: r.itemId });
+        run("UPDATE tracker_wait SET noted_at=? WHERE dispatch_id=?", t, r.did);
+      });
+    }
+    return said.size;
+  }
+
   /** A task the dispatcher started has ended (idempotent: only the live launch of a row counts). */
   async function jobEnded(job) {
     const ref = job?.tracker;
@@ -1049,9 +1169,11 @@ export function createTrackerEngine({
       const infra = job.status === "failed" && isInfrastructureEnd(job);
       // "still open" means THIS round's label: a label closed and added again is a later round's, with a launch of its own
       const open = () => get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", i.id, lab.id, d.round);
-      const relaunch = infra && !fresh.relaunched && open();
+      const tries = Number(fresh.relaunched) || 0; // retries already made (rows from before the count read 0 or 1)
+      const relaunch = infra && tries < RETRY_DELAYS_MS.length && open();
+      const exhausted = infra && !relaunch && tries >= RETRY_DELAYS_MS.length;
       run("UPDATE dispatch SET state='ended' WHERE id=?", d.id);
-      const ended = event(i.id, "work-ended", actor, { label: lab.name, round: d.round, status: job.status, jobId: job.id, ...(relaunch ? { relaunch: true } : {}) });
+      const ended = event(i.id, "work-ended", actor, { label: lab.name, round: d.round, status: job.status, jobId: job.id, ...(relaunch ? { relaunch: true, retry: tries + 1, in: RETRY_DELAYS_MS[tries] } : {}) });
       // A code version is a commit the work left that its checkout didn't have when it started (the same fact the request path records):
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
       // makes the item's code version, so a parallel handler's commit never runs another label's rule.
@@ -1059,7 +1181,10 @@ export function createTrackerEngine({
       if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null }, seats, { labelId: lab.id, round: d.round });
       const stillOpen = open();
       if (stillOpen && relaunch) {
-        run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=1, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", now(), mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+        run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, now() + RETRY_DELAYS_MS[tries], mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+      } else if (stillOpen && exhausted && !itemRow(i.id).held && !isClosed(itemRow(i.id))) {
+        event(i.id, "end-checked", actor, { dispatchId: d.id, jobId: job.id }); // judged here: the later look at ended rows must not hold it again once the user answers
+        holdRetriesUsed(i, lab, d, tries, job, actor, ended);
       } else if (stillOpen && job.status === "done" && !isClosed(itemRow(i.id))) {
         // the decision this end owes is written with the end itself, so a failed read, a restart or a crash right here can't lose it. The session
         // is the one of the attempt that ended (a resume gives the same job a new one)
@@ -1072,6 +1197,8 @@ export function createTrackerEngine({
         // A round still open here is settled by the flow above, which enrolls the item only when it ends with no label (see `label`, a late close)
         markNoNextStep(i.id, lab);
       }
+      // a task's end frees a slot: a launch that was refused for want of one is tried now, not when its back-off (up to 10 minutes) runs out
+      run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at>? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now(), now(), WAIT_KINDS.SLOTS);
       return { handled: true };
     });
     if (settle) await settleEnded(settle.dispatchId, { job, cause: settle.cause });
@@ -1511,7 +1638,7 @@ export function createTrackerEngine({
    * Where each visible open item stands, per project, as facts: every item is in exactly one of
    * `you` (held, waiting for the user), `running` (a handler's task, or the task a chat handed it to, is running), `manta` (a label only Manta handles is open; by label name),
    * `waiting` (a next step is open or queued but nothing runs; `waitingBackground`: how many of them are queued background work, the kind the
-   * background budget can hold back; `waitingMarks`: the labels they wait on), `noNext` (started, nothing open: `noNextItems` are the first
+   * background budget can hold back; `waitingMarks`: the labels they wait on; `oldestWait`: since when, and why (`WAIT_KINDS`), the longest-refused of them has not started — absent when none was refused), `noNext` (started, nothing open: `noNextItems` are the first
    * numbers; `noNextSorting`: how many of them are due for the sorter, which will pick a next step; an older one that ended before sorting came back is not) and `toDo` (not started, nothing open). The first fact that applies wins, in that order.
    */
   function workSplit(t, runningJobIds) {
@@ -1528,6 +1655,9 @@ export function createTrackerEngine({
       dispatchesOf.set(r.itemId, (dispatchesOf.get(r.itemId) ?? new Set()).add(r.state));
       if (r.state === "launched" && runningJobIds?.has(r.jobId)) taskRunning.add(r.itemId);
     }
+    // why a queued task hasn't started, and since when (only a launch that was refused has a reason): the oldest per project is told to the page
+    const waitOf = new Map(); // item id → { since, kind } of its oldest refused waiting launch
+    for (const r of all("SELECT d.item_id AS itemId, w.since AS since, w.kind AS kind FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id WHERE d.state='waiting' ORDER BY w.since DESC")) waitOf.set(r.itemId, { since: Number(r.since), kind: r.kind });
     const mantaLabel = new Map(); // label id → is it a label only Manta handles
     const isManta = (l) => { if (!mantaLabel.has(l.id)) mantaLabel.set(l.id, handlerOf(l, {}) === "manta"); return mantaLabel.get(l.id); };
     const out = {};
@@ -1546,6 +1676,8 @@ export function createTrackerEngine({
       else if (labels.length > 0 || live.size > 0) {
         w.waiting += 1;
         if (live.has("waiting") && !humanLinked(i.id)) w.waitingBackground += 1; // queued, not started: a task already launched (running, paused, just ended) is not held by the budget
+        const waited = waitOf.get(i.id);
+        if (waited && (!w.oldestWait || waited.since < w.oldestWait.since)) w.oldestWait = waited;
         const m = (marks[i.p] ??= new Map());
         for (const name of new Set(labels.map((l) => l.name))) m.set(name, (m.get(name) ?? 0) + 1);
       } else if (i.s === "active") { w.noNext += 1; if (i.sortDue != null) w.noNextSorting += 1; if (w.noNextItems.length < NO_NEXT_LISTED) w.noNextItems.push(i.number); }
@@ -1635,7 +1767,9 @@ export function createTrackerEngine({
       await reconcileDuties();
       await recover();
       await settleHandlerEnds();
+      await retryStrandedEnds();
       await dispatchDue();
+      noteLongWaits();
       await runSortBatches();
       await runChaseBatches();
       await shippedSweep();

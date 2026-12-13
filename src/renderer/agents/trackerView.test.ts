@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FleetBudgetPause, FleetProjectWork, NeedsYouItemWait } from "../../shared/types";
-import { budgetLine, idleBecausePaused, itemLineOf, itemWaitWords, projectList, sinceWhen, trackerLineText } from "./trackerView";
+import { budgetLine, idleBecausePaused, itemLineOf, itemWaitWords, projectList, sinceWhen, trackerLineText, waitingPhrase } from "./trackerView";
 import { itemWaitTitle } from "../../shared/fleetProjects.mjs";
 
 // the words the screens never show (design.md: Must keep)
@@ -108,5 +108,25 @@ describe("what each question the tracker holds says", () => {
     const sentences = [...cases.map(([over]) => itemWaitWords(wait({ ...over, subject: over.subject ?? "needs build", agentNames: over.agentNames ?? ["A", "B"] }), NOW)), itemWaitWords(wait({ reason: "stuck" }), NOW)].flatMap((w) => [w.who, w.lead]);
     sentences.push(trackerLineText({ sort: ["Ronda"], chase: ["Ronda"], handle: [{ label: "needs build", projects: ["Ronda"] }] })?.text ?? "");
     for (const s of sentences) expect(s).not.toMatch(BANNED);
+  });
+});
+
+describe("how long a queued task has waited, and why", () => {
+  const H = 3_600_000;
+  const oldest = (hours: number, kind: "budget" | "slots" | "other") => work({ waiting: 1, oldestWait: { since: NOW - hours * H, kind } });
+  it("says the hours and the reason in plain words", () => {
+    expect(waitingPhrase(oldest(14.4, "budget"), NOW)).toBe("14 h — background budget");
+    expect(waitingPhrase(oldest(3, "slots"), NOW)).toBe("3 h — all task slots busy");
+    expect(waitingPhrase(oldest(5, "other"), NOW)).toBe("5 h — couldn’t start");
+    expect(waitingPhrase(oldest(60, "budget"), NOW)).toBe("2 days — background budget");
+  });
+  it("says nothing before an hour, when the box doesn't say, or for a bad time", () => {
+    expect(waitingPhrase(oldest(0.9, "budget"), NOW)).toBeNull();
+    expect(waitingPhrase(work({ waiting: 1 }), NOW)).toBeNull();
+    expect(waitingPhrase(null, NOW)).toBeNull();
+    expect(waitingPhrase(work({ oldestWait: { since: NaN, kind: "budget" } }), NOW)).toBeNull();
+  });
+  it("uses none of the words the screens never show", () => {
+    expect(waitingPhrase(oldest(14, "budget"), NOW)).not.toMatch(BANNED);
   });
 });
