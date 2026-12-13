@@ -173,6 +173,7 @@ export const DEMO_UNIMPLEMENTED = [
   "onAutoUpdateAvailable",
   "onAutoUpdateDownloaded",
   "onAutoUpdateProgress",
+  "onBackgroundChanged",
   "onBoxUpgrading",
   "onDelegateUpdated",
   "onDesktopNotify",
