@@ -281,7 +281,7 @@ final class BackgroundMessagesTests: XCTestCase {
         let p = plan(sched(1) + fail + sched(2))
         guard case .group(let units) = p.entries[0] else { return XCTFail("\(shape(p))") }
         XCTAssertEqual(units.filter(\.failed).count, 1)
-        XCTAssertEqual(BackgroundGroupSummary.summarize(units).failedCount, 1)
+        XCTAssertEqual(BackgroundGroupSummary.digest(units).failedCount, 1)
     }
 
     func testAnOpenedBlockKeepsItsRowIdentityWhenACheckJoins() {
@@ -310,7 +310,7 @@ final class BackgroundMessagesTests: XCTestCase {
     func testOneLinePerSourceRepeatsAreCountedAndCarryTheNewestReply() {
         let names = BackgroundSourceNames.build(schedules: [schedule("j", label: "App Store review check")], webhooks: [])
         let list = units(chk(1, "j", "Still waiting.") + chk(2, "j", "Still waiting.") + chk(3, "j", "Apple started the review.") + chk(4, "k", "I asked you in the topic.", kind: "tracker"), names: names)
-        let s = BackgroundGroupSummary.summarize(list)
+        let s = BackgroundGroupSummary.digest(list)
         XCTAssertEqual(s.more, 0)
         XCTAssertEqual(s.lines.map { [$0.name, String($0.count), $0.text] },
                        [["App Store review check", "3", "Apple started the review."], ["Tracker question", "1", "I asked you in the topic."]])
@@ -323,7 +323,7 @@ final class BackgroundMessagesTests: XCTestCase {
             return [user("f\(n)", "[MantaUI capability job] job\(n) job \(n) finished with status \"failed\".", origin: ("plugin", "cap\(n)"), at: at), reply("fr\(n)", "failed", at: at + 1000)]
         }
         let list = units(chk(1, "a", "one", kind: "peer") + chk(2, "b", "two", kind: "peer") + fail(3) + fail(4) + chk(5, "c", "three", kind: "peer") + fail(6))
-        let s = BackgroundGroupSummary.summarize(list)
+        let s = BackgroundGroupSummary.digest(list)
         XCTAssertEqual(s.lines.filter(\.failed).count, 3)
         XCTAssertTrue(s.lines.prefix(3).allSatisfy(\.failed))
         XCTAssertEqual(s.lines.count, 3)
@@ -334,7 +334,7 @@ final class BackgroundMessagesTests: XCTestCase {
     func testAFailureIsNotMergedIntoAHealthyRunOfTheSameSender() {
         let ok = [user("o1", "[MantaUI capability job] ios job 1 finished with status \"done\".", origin: ("plugin", "c"), at: t0), reply("ro1", "built", at: t0 + 1000)]
         let bad = [user("o2", "[MantaUI capability job] ios job 2 finished with status \"failed\".", origin: ("plugin", "c"), at: t0 + 60_000), reply("ro2", "broke", at: t0 + 61_000)]
-        let s = BackgroundGroupSummary.summarize(units(ok + bad))
+        let s = BackgroundGroupSummary.digest(units(ok + bad))
         XCTAssertEqual(s.lines.map { [String($0.failed), String($0.count)] }, [["true", "1"], ["false", "1"]])
     }
 
@@ -346,17 +346,17 @@ final class BackgroundMessagesTests: XCTestCase {
 
     // Plugin updates fold by the plugin NAME the sent text carries (desktop's `sourceOf`), not by the origin reference, which is a job id.
     func testTwoRunsOfOnePluginWithDifferentJobIDsAreOneLine() {
-        let s = BackgroundGroupSummary.summarize(units(pluginRun(1, name: "ios", ref: "job-a") + pluginRun(2, name: "ios", ref: "job-b")))
+        let s = BackgroundGroupSummary.digest(units(pluginRun(1, name: "ios", ref: "job-a") + pluginRun(2, name: "ios", ref: "job-b")))
         XCTAssertEqual(s.lines.map { [$0.name, String($0.count), $0.text] }, [["ios", "2", "ios run 2"]])
     }
 
     func testTwoDifferentPluginsWithNoReferenceStaySeparateLines() {
-        let s = BackgroundGroupSummary.summarize(units(pluginRun(1, name: "ios", ref: nil) + pluginRun(2, name: "web", ref: nil)))
+        let s = BackgroundGroupSummary.digest(units(pluginRun(1, name: "ios", ref: nil) + pluginRun(2, name: "web", ref: nil)))
         XCTAssertEqual(s.lines.map { [$0.name, String($0.count)] }, [["ios", "1"], ["web", "1"]])
     }
 
     func testPluginRunsOfOnePluginKeepSuccessesAndFailuresApartAcrossJobIDs() {
-        let s = BackgroundGroupSummary.summarize(units(
+        let s = BackgroundGroupSummary.digest(units(
             pluginRun(1, name: "ios", ref: "job-a") + pluginRun(2, name: "ios", ref: "job-b", status: "failed") + pluginRun(3, name: "ios", ref: "job-c")))
         XCTAssertEqual(s.lines.map { [String($0.failed), String($0.count)] }, [["true", "1"], ["false", "2"]])
     }
@@ -365,11 +365,11 @@ final class BackgroundMessagesTests: XCTestCase {
         let at = t0
         let a = [user("n1", "plugin said hi", origin: ("plugin", "same"), at: at), reply("nr1", "a", at: at + 1000)]
         let b = [user("n2", "plugin said hi", origin: ("plugin", "same"), at: at + 60_000), reply("nr2", "b", at: at + 61_000)]
-        XCTAssertEqual(BackgroundGroupSummary.summarize(units(a + b)).lines.map(\.count), [1, 1])
+        XCTAssertEqual(BackgroundGroupSummary.digest(units(a + b)).lines.map(\.count), [1, 1])
     }
 
     func testAMessageWithNoReferenceMatchesOnlyItself() {
-        XCTAssertEqual(BackgroundGroupSummary.summarize(units(chk(1, "", "a", kind: "schedule") + chk(2, "", "b", kind: "schedule"))).lines.map(\.count), [1, 1])
+        XCTAssertEqual(BackgroundGroupSummary.digest(units(chk(1, "", "a", kind: "schedule") + chk(2, "", "b", kind: "schedule"))).lines.map(\.count), [1, 1])
     }
 
     func testTheDisclosureTellsVoiceOverItsState() {
@@ -378,9 +378,9 @@ final class BackgroundMessagesTests: XCTestCase {
     }
 
     func testTheTimeSpanRunsFromTheFirstEventToTheLast() {
-        XCTAssertEqual(BackgroundGroupSummary.summarize(units(chk(0, "j", "a") + chk(30, "j", "b"))).timeSpan, "20:30 \u{2013} 21:00")
+        XCTAssertEqual(BackgroundGroupSummary.digest(units(chk(0, "j", "a") + chk(30, "j", "b"))).timeSpan, "20:30 \u{2013} 21:00")
         let sameMinute = [user("m1", "x", origin: ("schedule", "j"), at: t0), reply("m1r", "a", at: t0 + 1000), user("m2", "x", origin: ("peer", "k"), at: t0 + 5000), reply("m2r", "b", at: t0 + 6000)]
-        XCTAssertEqual(BackgroundGroupSummary.summarize(units(sameMinute)).timeSpan, "20:30")
+        XCTAssertEqual(BackgroundGroupSummary.digest(units(sameMinute)).timeSpan, "20:30")
     }
 
     // MARK: Assembly

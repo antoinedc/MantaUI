@@ -78,13 +78,13 @@ struct BackgroundSourceNames: Equatable, Sendable {
         var out: [String: BackgroundSourceName] = [:]
         for job in schedules {
             let raw = job.label.isEmpty ? BackgroundText.firstLine(of: job.prompt) : job.label
-            let name = BackgroundText.clip(raw.trimmingCharacters(in: .whitespacesAndNewlines), nameMax)
+            let name = BackgroundText.truncated(raw.trimmingCharacters(in: .whitespacesAndNewlines), nameMax)
             let entry = BackgroundSourceName(name: name.isEmpty ? nil : name, cadence: BackgroundCron.describe(job.cron, recurring: job.recurring))
             out[key(.schedule, job.id)] = entry
             if let routine = job.routineId, !routine.isEmpty { out[key(.schedule, routine)] = entry }
         }
         for hook in webhooks where !hook.label.isEmpty {
-            out[key(.webhook, hook.id)] = BackgroundSourceName(name: BackgroundText.clip(hook.label, nameMax), cadence: nil)
+            out[key(.webhook, hook.id)] = BackgroundSourceName(name: BackgroundText.truncated(hook.label, nameMax), cadence: nil)
         }
         return BackgroundSourceNames(entries: out)
     }
@@ -106,7 +106,7 @@ struct BackgroundSourceNames: Equatable, Sendable {
 // MARK: - Text
 
 enum BackgroundText {
-    static func clip(_ s: String, _ n: Int) -> String {
+    static func truncated(_ s: String, _ n: Int) -> String {
         guard s.count > n else { return s }
         return String(s.prefix(n - 1)).trimmingCharacters(in: .whitespaces) + "\u{2026}"
     }
@@ -185,7 +185,7 @@ enum BackgroundSenderParser {
         case .tracker:
             guard let c = BackgroundText.captures("the item [\u{201C}\"]([^\u{201D}\"]*)[\u{201D}\"]", in: t), let title = c[0] else { return BackgroundSender() }
             let head = title.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? title
-            return BackgroundSender(name: BackgroundText.clip(head.trimmingCharacters(in: .whitespaces), BackgroundSourceNames.nameMax))
+            return BackgroundSender(name: BackgroundText.truncated(head.trimmingCharacters(in: .whitespaces), BackgroundSourceNames.nameMax))
         case .schedule:
             return BackgroundSender()
         }
@@ -203,7 +203,7 @@ enum BackgroundSenderParser {
             body = BackgroundText.replacing(#"^Payload:\s*"#, in: body, with: "")
             body = BackgroundText.replacing("```(json)?", in: body, with: "")
             body = BackgroundText.replacing(#"\s+"#, in: body, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            return BackgroundText.clip(body, 140)
+            return BackgroundText.truncated(body, 140)
         case .plugin:
             body = BackgroundText.replacing(#"^\[MantaUI capability job\]\s*"#, in: body, with: "")
         case .tracker:
@@ -211,7 +211,7 @@ enum BackgroundSenderParser {
         case .schedule:
             break
         }
-        return BackgroundText.clip(BackgroundText.plainFirstLine(body), 140)
+        return BackgroundText.truncated(BackgroundText.plainFirstLine(body), 140)
     }
 }
 
@@ -471,7 +471,7 @@ struct BackgroundGroupSummary: Equatable, Sendable {
     /// One line per source, in order of first appearance; repeats carry their count and the newest reply ("×3 — latest: …").
     /// A failure is its own line and is never merged into a healthy run of the same sender; failures come first and are
     /// always listed, the rest fill what is left of `maxLines`.
-    static func summarize(_ units: [BackgroundUnit]) -> BackgroundGroupSummary {
+    static func digest(_ units: [BackgroundUnit]) -> BackgroundGroupSummary {
         var order: [String] = []
         var byKey: [String: [BackgroundUnit]] = [:]
         for u in units {

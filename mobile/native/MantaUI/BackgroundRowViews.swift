@@ -51,7 +51,7 @@ struct TranscriptBackgroundRow: Equatable, Sendable {
             self.init(id: draft.id, content: .asking(unit))
         case .group(let members):
             let mapped = members.map { Member(unit: $0.unit, replies: $0.replies) }
-            self.init(id: draft.id, content: .group(summary: BackgroundGroupSummary.summarize(mapped.map(\.unit)), members: mapped))
+            self.init(id: draft.id, content: .group(summary: BackgroundGroupSummary.digest(mapped.map(\.unit)), members: mapped))
         }
     }
 
