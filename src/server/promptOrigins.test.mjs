@@ -417,3 +417,26 @@ test("#4 the since time still bounds the read (older rows are not returned), and
   });
   assert.deepEqual(createPromptOrigins({ sqliteModule: null, warn: () => {} }).activitySince(0), { rows: [], stamps: [] });
 });
+
+test("getRecords: many ids in one call, a Map by id, unrecorded ids absent, more than one chunk, duplicates and junk ignored", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  await withStore((s) => {
+    s.record({ messageID: "msg_s", sessionID: "ses_a", origin: "schedule", sourceRef: "job_1" });
+    s.record({ messageID: "msg_u", sessionID: "ses_a", origin: "user" });
+    for (let i = 0; i < 450; i++) s.record({ messageID: `msg_h${i}`, sessionID: "ses_a", origin: "webhook", sourceRef: `hook_${i}` });
+    const ids = ["msg_s", "msg_u", "msg_none", "msg_s", "", null, 7, ...Array.from({ length: 450 }, (_, i) => `msg_h${i}`)];
+    const got = s.getRecords(ids);
+    assert.deepEqual(got.get("msg_s"), { origin: "schedule", sourceRef: "job_1" });
+    assert.deepEqual(got.get("msg_u"), { origin: "user", sourceRef: null });
+    assert.equal(got.has("msg_none"), false);
+    assert.deepEqual(got.get("msg_h449"), { origin: "webhook", sourceRef: "hook_449" });
+    assert.equal(got.size, 452, "one entry per recorded id, however many chunks it took");
+    assert.equal(s.getRecords([]).size, 0);
+    assert.equal(s.getRecords(undefined).size, 0);
+  });
+});
+
+test("getRecords: a store that cannot open answers nothing instead of throwing", async () => {
+  const s = createPromptOrigins({ sqliteModule: null, warn: () => {} });
+  assert.equal(s.getRecords(["msg_a"]).size, 0);
+});

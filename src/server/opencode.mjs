@@ -30,6 +30,7 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
+import { stampPromptOrigins } from "./promptOriginWire.mjs";
 import { endpointAttempts, newAttemptId } from "./endpointAttempts.mjs";
 import { parseRetryAfterMs } from "./usageAdapters/httpError.mjs";
 import { readCodexExpiry, refreshCodexSeat, shouldRefreshCodexAhead } from "./codexRefresh.mjs";
@@ -616,7 +617,7 @@ export async function listMessages(sessionId, opts = {}) {
   let mapped = limit != null && all.length > limit ? all.slice(all.length - limit) : all;
   const context = wantView && mapped.length < all.length ? all : null;
   await hydrateRunningShells(mapped, sessionId);
-  mapped = stampCommandOrigins(mapped, commandCorrelator.originOf);
+  mapped = stampOrigins(stampCommandOrigins(mapped, commandCorrelator.originOf));
   const stripped = mapped.map(stripDuplicateToolOutput);
   // The view is computed over the FULL parts (a truncation reads the step-finish part), then slim may drop parts.
   const viewed = wantView
@@ -702,7 +703,7 @@ export async function getMessage(sessionId, messageId, opts = {}) {
   try {
     const record = await ocCall("getMessage", (c, o) => c.session.message.get({ sessionID: sessionId, messageID: messageId }, o), { onHttpError: () => null });
     if (record === null) return null;
-    const [mapped] = stampCommandOrigins(await hydrateRunningShells(mapTimeline(record ? [record] : [], { sessionID: sessionId, directory: await directoryForTitles(sessionId) }), sessionId), commandCorrelator.originOf);
+    const [mapped] = stampOrigins(stampCommandOrigins(await hydrateRunningShells(mapTimeline(record ? [record] : [], { sessionID: sessionId, directory: await directoryForTitles(sessionId) }), sessionId), commandCorrelator.originOf));
     if (!mapped) return null;
     const stripped = stripDuplicateToolOutput(mapped);
     return opts?.view === true ? annotateSingle(stripped, { ledger: opts.ledger ?? null }) : stripped;
@@ -806,6 +807,9 @@ async function observeRequest(method, fact) {
 export function setPromptOrigins(store) {
   promptOrigins = store ?? null;
 }
+
+/** `info.origin` onto the transcript's background user messages (promptOriginWire.mjs); a box with no origin store sends none. */
+const stampOrigins = (messages) => stampPromptOrigins(messages, typeof promptOrigins?.getRecords === "function" ? (ids) => promptOrigins.getRecords(ids) : null);
 
 /**
  * THE one place manta-server POSTs `/api/session/{id}/prompt`. It always sends a

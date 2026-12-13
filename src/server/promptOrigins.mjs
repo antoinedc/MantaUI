@@ -29,6 +29,7 @@ const SOURCE_REF_MAX = 200;
 export const PROMPT_ORIGIN_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 const BUSY_TIMEOUT_MS = 5000;
+const RECORDS_CHUNK = 400; // well under SQLite's bound-parameter limit
 /** The origins that are events on a project's timeline; every other origin is only a time (for the rhythm). */
 const EVENT_ORIGINS = ["user", "schedule"];
 export const ACTIVITY_EVENT_LIMIT = 10_000;
@@ -199,6 +200,31 @@ export function createPromptOrigins(deps = {}) {
       } catch (e) {
         warn("[promptOrigins] getRecord failed:", e?.message ?? e);
         return null;
+      }
+    },
+
+    /**
+     * The recorded `{origin, sourceRef}` of many messages at once, as a Map keyed by message id (an id with no record is absent). One indexed
+     * query per 400 ids, so a transcript read costs a handful of lookups however long the history. Never throws (a failure answers nothing).
+     */
+    getRecords(messageIDs) {
+      const out = new Map();
+      const ids = [...new Set((Array.isArray(messageIDs) ? messageIDs : []).filter((x) => typeof x === "string" && x))];
+      if (ids.length === 0) return out;
+      const d = open();
+      if (!d) return out;
+      try {
+        const cols = hasSourceRef ? "message_id, origin, source_ref" : "message_id, origin";
+        for (let i = 0; i < ids.length; i += RECORDS_CHUNK) {
+          const chunk = ids.slice(i, i + RECORDS_CHUNK);
+          for (const r of d.prepare(`SELECT ${cols} FROM prompt_origin WHERE message_id IN (${chunk.map(() => "?").join(",")})`).all(...chunk)) {
+            out.set(r.message_id, { origin: r.origin, sourceRef: r.source_ref ?? null });
+          }
+        }
+        return out;
+      } catch (e) {
+        warn("[promptOrigins] getRecords failed:", e?.message ?? e);
+        return new Map();
       }
     },
 

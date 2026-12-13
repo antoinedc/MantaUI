@@ -806,6 +806,48 @@ test("listMessages / getMessage stamp info.command on user messages with a recor
   }
 });
 
+test("listMessages / getMessage stamp info.origin on user messages whose sender the box recorded (background kinds only)", async () => {
+  const asked = [];
+  setPromptOrigins({
+    record: () => true,
+    getRecords: (ids) => (asked.push(ids), new Map([["msg_sched", { origin: "schedule", sourceRef: "job_1" }], ["msg_me", { origin: "user", sourceRef: null }]])),
+  });
+  try {
+    const sched = { id: "msg_sched", type: "user", text: "check the review", time: { created: 1 } };
+    const me = { id: "msg_me", type: "user", text: "hello", time: { created: 2 } };
+    const old = { id: "msg_old", type: "user", text: "from before recording", time: { created: 0 } };
+    const timeline = {
+      "GET /api/session/ses_a": { data: SESSION() },
+      "GET /api/session/ses_a/message": { data: [old, sched, me] },
+      "GET /api/session/ses_a/message/msg_sched": { data: sched },
+    };
+    await withV2(timeline, async () => {
+      const list = await listMessages("ses_a");
+      assert.deepEqual(list.map((m) => m.info.origin), [undefined, { kind: "schedule", ref: "job_1" }, undefined], "a person's message and an unrecorded one carry none");
+      const one = await getMessage("ses_a", "msg_sched");
+      assert.deepEqual(one.info.origin, { kind: "schedule", ref: "job_1" });
+    });
+    assert.ok(asked.length >= 2 && asked.every((ids) => ids.every((i) => i.startsWith("msg_"))));
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("listMessages without an origin store (or an older store with no getRecords) sends no info.origin", async () => {
+  const record = { id: "msg_sched", type: "user", text: "x", time: { created: 1 } };
+  const timeline = { "GET /api/session/ses_a": { data: SESSION() }, "GET /api/session/ses_a/message": { data: [record] } };
+  for (const store of [null, { record: () => true }]) {
+    setPromptOrigins(store);
+    try {
+      await withV2(timeline, async () => {
+        assert.equal((await listMessages("ses_a"))[0].info.origin, undefined);
+      });
+    } finally {
+      setPromptOrigins(null);
+    }
+  }
+});
+
 test("runCommand non-2xx carries err.status (admission: definitive 4xx vs unknown)", async () => {
   await withV2(
     { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/command": () => new Response("bad", { status: 400 }) },
