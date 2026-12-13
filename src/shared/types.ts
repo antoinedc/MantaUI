@@ -1966,6 +1966,9 @@ export const IPC = {
   topicsMove: "topics:move", // ({ sessionId, messageId, toTopicId | null }) → TopicMoveResult
   topicsUndoMove: "topics:undo-move", // ({ undoToken }) → { ok: true } | { ok: false, error }
   topicsSeen: "topics:seen", // ({ sessionId, at, outcomeTopicIds? }) → { ok: true }
+  // ---- Background receipts (spec 2026-12-13-fix-design-background §4; wire shapes in backgroundTypes.ts). An older box rejects "unknown rpc channel" ----
+  backgroundList: "background:list", // ({ sessionId | null, before? }) → { ok: true, items, next, failed } | { ok: false, code }
+  backgroundDetail: "background:detail", // ({ sessionId | null, id }) → { ok: true, text } | { ok: false, code }
   // ---- Agents, Phase 3 (spec docs/superpowers/specs/2026-11-23-agents-phase3-autonomy.md) ----
   agentsAutonomyGet: "agents:autonomy-get", // () → AutonomySettings; an older box rejects "unknown rpc channel"
   agentsAutonomySet: "agents:autonomy-set", // (AgentAutonomy) → AutonomySettings; throws with a human message

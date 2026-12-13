@@ -27,6 +27,7 @@ import { buildProjectsOverview, decisionsCard, fallbackAgentName, fleetHeaderCou
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { useOpenTask } from "./useOpenTask";
 import { AgentBadge } from "../AgentBadge";
+import { FleetBackground } from "../background/FleetBackground";
 
 const SKELETON_DELAY_MS = 150;
 
@@ -267,6 +268,7 @@ export function FleetPage({
         <div className={`min-w-0 flex-1 overflow-y-auto ${detail ? "[@container(max-width:719px)]:hidden" : ""}`}>
           <div data-testid="fleet-column" className="mx-auto w-full max-w-[960px] px-4 pb-10 pt-6 [container-type:inline-size] [@container(min-width:640px)]:px-6">
             {banner && <ReadBannerView banner={banner} testId="fleet-banner" onAction={() => void tasks.reload()} />}
+            <FleetBackground projectName={projectNameOf} />
             {tasks.loading ? (
               slow ? (
                 <Skeleton />
