@@ -266,6 +266,10 @@ struct BackgroundUnit: Equatable, Sendable, Identifiable {
     let id: String
     let kind: BackgroundKind
     let ref: String?
+    /// Who sent it, for folding repeats into one digest line (desktop's `sourceOf`): a plugin job by the plugin NAME its text
+    /// carries (a job id would make every run its own source), any other kind by its `ref`. A message with nothing to say
+    /// who sent it is its own source and never merges with another.
+    let source: String
     /// Manta's reply: the assistant messages after it, in order (settled or still running). Empty until it starts.
     let replyIDs: [String]
     /// The reply asks the user something (a question card is, or was, waiting): the unit is never folded.
@@ -398,6 +402,18 @@ enum BackgroundPlanner {
         return any ? BackgroundPlan(entries: entries, hasBackground: true) : .empty
     }
 
+    /// `kind|who` — the same rule as `sourceOf` in src/renderer/backgroundMessages.ts. The plugin name is the one parsed from the
+    /// sent text (not the resolved display name); the message id is the fallback.
+    static func sourceKey(_ kind: BackgroundKind, ref: String?, pluginName: String?, id: String) -> String {
+        let who: String
+        if kind == .plugin {
+            who = pluginName.flatMap { $0.isEmpty ? nil : "name:\($0)" } ?? "msg:\(id)"
+        } else {
+            who = ref.flatMap { $0.isEmpty ? nil : "ref:\($0)" } ?? "msg:\(id)"
+        }
+        return "\(kind.rawValue)|\(who)"
+    }
+
     private static func makeUnit(_ message: OpencodeMessage, kind: BackgroundKind, replies: [OpencodeMessage], asks: Bool, context: BackgroundPlanContext) -> BackgroundUnit {
         let sent = BackgroundText.sent(by: message)
         let parsed = BackgroundSenderParser.parse(kind, sent)
@@ -411,6 +427,7 @@ enum BackgroundPlanner {
             id: message.info.id,
             kind: kind,
             ref: ref,
+            source: sourceKey(kind, ref: ref, pluginName: parsed.name, id: message.info.id),
             replyIDs: replies.map(\.info.id),
             asks: asks,
             failed: parsed.failed,
@@ -458,7 +475,7 @@ struct BackgroundGroupSummary: Equatable, Sendable {
         var order: [String] = []
         var byKey: [String: [BackgroundUnit]] = [:]
         for u in units {
-            let key = "\(u.kind.rawValue)|\(u.ref ?? "")|\(u.failed ? "bad" : "ok")"
+            let key = "\(u.source)|\(u.failed ? "bad" : "ok")"
             if byKey[key] == nil { order.append(key) }
             byKey[key, default: []].append(u)
         }
@@ -489,6 +506,12 @@ struct BackgroundGroupSummary: Equatable, Sendable {
 
     /// "4 background updates".
     var title: String { "\(count) background updates" }
+}
+
+/// What VoiceOver reads after a disclosure's label. The chevron is hidden from accessibility and the label is a plain button, so
+/// the state has to be said here; it follows `isExpanded` live.
+enum BackgroundDisclosureAccessibility {
+    static func value(isExpanded: Bool) -> String { isExpanded ? "Expanded" : "Collapsed" }
 }
 
 // MARK: - Open / closed state keys

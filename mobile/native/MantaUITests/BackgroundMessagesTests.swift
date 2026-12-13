@@ -338,6 +338,45 @@ final class BackgroundMessagesTests: XCTestCase {
         XCTAssertEqual(s.lines.map { [String($0.failed), String($0.count)] }, [["true", "1"], ["false", "1"]])
     }
 
+    private func pluginRun(_ n: Int, name: String, ref: String?, status: String = "done") -> [OpencodeMessage] {
+        let at = t0 + Double(n) * 60_000
+        let text = "[MantaUI capability job] \(name) job \(n) finished with status \"\(status)\"."
+        return [user("p\(n)", text, origin: ("plugin", ref), at: at), reply("pr\(n)", "\(name) run \(n)", at: at + 1000)]
+    }
+
+    // Plugin updates fold by the plugin NAME the sent text carries (desktop's `sourceOf`), not by the origin reference, which is a job id.
+    func testTwoRunsOfOnePluginWithDifferentJobIDsAreOneLine() {
+        let s = BackgroundGroupSummary.summarize(units(pluginRun(1, name: "ios", ref: "job-a") + pluginRun(2, name: "ios", ref: "job-b")))
+        XCTAssertEqual(s.lines.map { [$0.name, String($0.count), $0.text] }, [["ios", "2", "ios run 2"]])
+    }
+
+    func testTwoDifferentPluginsWithNoReferenceStaySeparateLines() {
+        let s = BackgroundGroupSummary.summarize(units(pluginRun(1, name: "ios", ref: nil) + pluginRun(2, name: "web", ref: nil)))
+        XCTAssertEqual(s.lines.map { [$0.name, String($0.count)] }, [["ios", "1"], ["web", "1"]])
+    }
+
+    func testPluginRunsOfOnePluginKeepSuccessesAndFailuresApartAcrossJobIDs() {
+        let s = BackgroundGroupSummary.summarize(units(
+            pluginRun(1, name: "ios", ref: "job-a") + pluginRun(2, name: "ios", ref: "job-b", status: "failed") + pluginRun(3, name: "ios", ref: "job-c")))
+        XCTAssertEqual(s.lines.map { [String($0.failed), String($0.count)] }, [["true", "1"], ["false", "2"]])
+    }
+
+    func testAPluginMessageWithNoNameMatchesOnlyItself() {
+        let at = t0
+        let a = [user("n1", "plugin said hi", origin: ("plugin", "same"), at: at), reply("nr1", "a", at: at + 1000)]
+        let b = [user("n2", "plugin said hi", origin: ("plugin", "same"), at: at + 60_000), reply("nr2", "b", at: at + 61_000)]
+        XCTAssertEqual(BackgroundGroupSummary.summarize(units(a + b)).lines.map(\.count), [1, 1])
+    }
+
+    func testAMessageWithNoReferenceMatchesOnlyItself() {
+        XCTAssertEqual(BackgroundGroupSummary.summarize(units(chk(1, "", "a", kind: "schedule") + chk(2, "", "b", kind: "schedule"))).lines.map(\.count), [1, 1])
+    }
+
+    func testTheDisclosureTellsVoiceOverItsState() {
+        XCTAssertEqual(BackgroundDisclosureAccessibility.value(isExpanded: false), "Collapsed")
+        XCTAssertEqual(BackgroundDisclosureAccessibility.value(isExpanded: true), "Expanded")
+    }
+
     func testTheTimeSpanRunsFromTheFirstEventToTheLast() {
         XCTAssertEqual(BackgroundGroupSummary.summarize(units(chk(0, "j", "a") + chk(30, "j", "b"))).timeSpan, "20:30 \u{2013} 21:00")
         let sameMinute = [user("m1", "x", origin: ("schedule", "j"), at: t0), reply("m1r", "a", at: t0 + 1000), user("m2", "x", origin: ("peer", "k"), at: t0 + 5000), reply("m2r", "b", at: t0 + 6000)]

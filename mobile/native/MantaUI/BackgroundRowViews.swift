@@ -129,6 +129,7 @@ private struct BackgroundDisclosureStyle: DisclosureGroupStyle {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(BackgroundDisclosureAccessibility.value(isExpanded: configuration.isExpanded))
             if configuration.isExpanded {
                 configuration.content
             }
@@ -297,7 +298,9 @@ private struct BackgroundSentText: View {
                 .textSelection(.enabled)
                 .font(.manta(size: Metrics.type.xs, design: .monospaced))
                 .foregroundColor(tokens.tx3)
-                .lineLimit(12)
+                // The whole text, last line included: it is the one place a person can read exactly what the box sent, and an
+                // opened row has no other control to reach the rest. `fixedSize` makes the transcript cell grow to fit it.
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Metrics.spacing.sp3)
                 .background(tokens.fill, in: RoundedRectangle(cornerRadius: Metrics.radius.md))
