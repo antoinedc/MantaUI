@@ -17,7 +17,7 @@ enum MantaEventKinds {
     static let storeOwned: Set<String> = [
         "heartbeat", "runningSet", "stream",
         "delegate.updated", "delegate.approval.requested", "progress.updated",
-        "accounts.updated", "accounts.moved", "handoff",
+        "accounts.updated", "accounts.moved", "handoff", BackgroundChangedHint.kind,
     ]
 
     /// The box ignores a `kinds` list longer than this (and then delivers everything).

@@ -85,6 +85,10 @@ struct SessionListView: View {
     /// How the list is ordered (spec §3). Device-local; an unrecognised stored
     /// value falls back to `.created`.
     @AppStorage("sessionListOrder") private var listOrder: SessionListOrdering = .created
+    /// Background deliveries the box could not place in any conversation (no reachable chain): a failure nobody
+    /// would otherwise see. Only drawn when there is one; grouped under its project.
+    @StateObject private var orphanBackground = BackgroundReceiptsStore(
+        scope: BackgroundScope(sessionId: nil), api: MantaAPIClient.live())
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -152,7 +156,12 @@ struct SessionListView: View {
             }
             .refreshable { await store.refresh() }
             .safeAreaInset(edge: .bottom) { searchBar }
-            .safeAreaInset(edge: .top) { filterRow }
+            .safeAreaInset(edge: .top) {
+                VStack(spacing: 0) {
+                    filterRow
+                    orphanBackgroundCard
+                }
+            }
             .overlay(alignment: .top) { errorBanner }
             .navigationDestination(for: SessionOpenTarget.self) { target in
                 destination(for: target)
@@ -228,7 +237,10 @@ struct SessionListView: View {
             // stayed that way until a force-quit. `refresh()` coalesces with any
             // in-flight fetch and never clears what is already on screen.
             Task { await store.refresh() }
+            Task { await orphanBackground.refresh() }
         }
+        // Orphan failures: read on open, when the app comes back, on a hint and on every reconnect.
+        .modifier(OrphanBackgroundWiring(store: orphanBackground, eventStore: eventStore, scenePhase: scenePhase))
         // S8 (BET-600): a tapped notification opens the session that fired it,
         // not the list. The push router carries the opencode sessionId; we turn
         // it into the same openTarget the list rows use. onChange covers a
@@ -1101,6 +1113,18 @@ struct SessionListView: View {
         .padding(.bottom, Metrics.spacing.sp2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(tokens.canvas)
+    }
+
+    @ViewBuilder
+    private var orphanBackgroundCard: some View {
+        if orphanBackground.state.isVisible {
+            BackgroundDisclosureView(
+                store: orphanBackground, tokens: tokens, groupsByProject: true, identifier: "background-orphans")
+                .padding(.horizontal, Metrics.spacing.sp3)
+                .padding(.bottom, Metrics.spacing.sp2)
+                .frame(maxWidth: .infinity)
+                .background(tokens.canvas)
+        }
     }
 
     private var searchBar: some View {

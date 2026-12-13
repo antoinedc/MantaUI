@@ -270,6 +270,16 @@ sent an agent chasing a gesture that had already been deleted. Treat any new
   (`setFocus`) before fetching its transcript, which is what makes the box send that session's streamed
   text; the session list clears all focus. `sessionStates` is not `@Published`: react to
   `sessionChanges` / `rowStatusChanges`.
+- **Background receipts** (`BackgroundReceipts.swift` pure + Linux-tested, `BackgroundReceiptsStore.swift`,
+  `BackgroundViews.swift`; spec `docs/specs/consolidated-work/2026-12-13-fix-design-background.md` §4): the box records every
+  delivery it makes on a conversation's behalf; the phone reads `background:list` / `background:detail` and re-reads on a
+  `background.changed` hint (a `storeOwned` kind → `MantaEventStore.backgroundChanges`), on open, on foreground and on every
+  reconnect. One `BackgroundHistoryState` per scope owns the rules (newest-first pages, stale-reply and stale-page discards, a
+  failed or unreadable read keeps the rows, an older box — "unknown rpc channel" — draws nothing). The chat shows ONE
+  `DisclosureGroup` card (failures visible collapsed); a prompt the box CONFIRMED came from a schedule / routine / peer /
+  webhook / plugin draws as a `.background` transcript row (id `bg-<messageID>`), never a human message, a reply, a tracker
+  question or a job result. Orphan failures (`sessionId: null`) show on the session list (iOS has no Fleet page). A malformed
+  receipt is an error, not "no receipts": never skip an item silently.
 - **OS kills are reported through MetricKit**, not Crashlytics: `DiagnosticsReporter` forwards each
   diagnostic to the box (`POST /api/diagnostics/ios`) and logs a Crashlytics non-fatal.
 - **The honest state of error handling:**

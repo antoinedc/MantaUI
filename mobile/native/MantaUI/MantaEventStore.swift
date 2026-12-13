@@ -595,6 +595,12 @@ final class MantaEventStore: ObservableObject {
     /// cannot unsubscribe. The frame still reaches the raw handlers too.
     let handoffUpdates = PassthroughSubject<HandoffBusEvent, Never>()
 
+    /// Fires for every `background.changed` frame: a background-delivery receipt committed in a scope (one
+    /// conversation's chain, or the box's orphans). No body — the observing receipts list re-reads. A `Subject`
+    /// for the same reason as `delegateUpdates`: its observers (a chat's list, the session list's orphan
+    /// section) come and go. A frame whose payload cannot be read still fires, with an unknown scope.
+    let backgroundChanges = PassthroughSubject<BackgroundChangedHint, Never>()
+
     /// Fires for every `progress.updated` frame, with the session id: the model's
     /// own progress report changed (the "Blocked — needs a decision" card reads
     /// it). A `Subject` for the same reason as `delegateUpdates`.
@@ -871,6 +877,7 @@ final class MantaEventStore: ObservableObject {
             }
             if let accountsEvent = AccountsBusEvent.from(frame) { accountsUpdates.send(accountsEvent) }
             if let handoffEvent = HandoffBusEvent.from(frame: frame) { handoffUpdates.send(handoffEvent) }
+            if let backgroundHint = BackgroundChangedHint.from(frame: frame) { backgroundChanges.send(backgroundHint) }
             for registration in rawFrameHandlers where registration.kinds.contains(frame.kind) {
                 registration.handler(frame)
             }
