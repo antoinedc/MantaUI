@@ -704,7 +704,11 @@ export function ChatPanel({
   const rowLocatorRef = useRef<((messageId: string) => RowLocation | null) | null>(null);
   // Scrolls to the row that draws `messageId` and returns that row's message id
   // (the one to flash), or null when the message isn't in the loaded transcript.
-  const scrollToMessage = useCallback((messageId: string, behavior: "smooth" | "auto" = "smooth"): string | null => {
+  // `reveal` is for a jump TO a message (search, artifacts): a message folded into
+  // a background block opens its block and row first, and the id returned is the
+  // message's own (a closed block draws no reply to land on). Restoring a scroll
+  // position (topics) leaves folded blocks as the user left them.
+  const jumpToMessage = useCallback((messageId: string, behavior: "smooth" | "auto", reveal: boolean): { rowId: string; revealed: boolean } | null => {
     const located = rowLocatorRef.current?.(messageId) ?? null;
     // No locator yet (Transcript hasn't rendered): the full-list index is the
     // old behaviour, right whenever nothing has been absorbed.
@@ -712,6 +716,7 @@ export function ChatPanel({
       ? located.index
       : (messagesRef.current ?? []).findIndex((m) => m.info.id === messageId);
     if (idx < 0) return null;
+    const revealedId = reveal ? (located?.reveal?.() ?? null) : null;
     // Detach EXPLICITLY. A jump to an old row is a deliberate "take me there",
     // so the next streamed chunk must not yank the user back to the tail — and
     // it can no longer detach itself as a side effect, because the follow state
@@ -719,8 +724,9 @@ export function ChatPanel({
     // near the bottom re-attaches on its own via the scroll listener.
     setFollowing(false);
     virtuosoRef.current?.scrollToIndex({ index: idx, align: "center", behavior });
-    return located?.rowId ?? messageId;
+    return { rowId: revealedId ?? located?.rowId ?? messageId, revealed: revealedId !== null };
   }, [setFollowing]);
+  const scrollToMessage = useCallback((messageId: string, behavior: "smooth" | "auto" = "smooth"): string | null => jumpToMessage(messageId, behavior, false)?.rowId ?? null, [jumpToMessage]);
 
   // ===== Boundary-routing refs (submit reads these; owned by ChatPanel) =====
   // The per-session model override, Auto flag, routed pill state, applyRouted,
@@ -1433,16 +1439,17 @@ export function ChatPanel({
     (messageId: string, query?: string): boolean => {
       // Flash the row that DRAWS the message, which for a tool-only message
       // absorbed into a run is the run's owner, not the message itself.
-      const rowId = scrollToMessage(messageId);
+      const jumped = jumpToMessage(messageId, "smooth", true);
       // Cancel any pending wait from a previous jump so it can't flash against
       // a row the user has already scrolled past or a transcript they've left.
       messageFlashCancelRef.current?.();
-      messageFlashCancelRef.current = flashMessageRow(rowId ?? messageId, document, query);
+      // A block opened by this jump has not drawn its content yet: the flash (and the search highlight painted into it) waits for that render.
+      messageFlashCancelRef.current = flashMessageRow(jumped?.rowId ?? messageId, document, query, { afterRender: jumped?.revealed === true });
       // "Loaded" is judged against the FULL list, not the visible one: the ⌘F
       // cross-session retry keys off this, and an absorbed message is loaded.
       return (messagesRef.current ?? []).some((m) => m.info.id === messageId);
     },
-    [scrollToMessage],
+    [jumpToMessage],
   );
 
   // Artifacts panel → jump-to-message bridge (BET-660). Scrolls the transcript

@@ -19,7 +19,7 @@ import { DisclosureChevron } from "./ToolGroup";
 import { setGroupExpanded, useGroupExpanded } from "./toolGroupExpansion";
 import type { Block } from "./toolActivity";
 import type { MediaEntry, WidgetEntry } from "./chatUtils";
-import { describeUnit, digestUnits, sentPreview, timeSpan, type BackgroundBlock, type BackgroundKind, type BackgroundUnit, type SourceNames } from "./backgroundMessages";
+import { bgGroupKey, bgRowKey, bgSentKey, describeUnit, digestUnits, sentPreview, timeSpan, type BackgroundBlock, type BackgroundKind, type BackgroundUnit, type SourceNames } from "./backgroundMessages";
 
 const ICONS: Record<BackgroundKind, typeof Clock> = {
   schedule: Clock,
@@ -118,7 +118,7 @@ function SentText({ text }: { text: string }) {
 
 /** One source row: closed = label · name · cadence · time over Manta's first line; open = what was sent, then the whole reply. */
 export const SourceRow = memo(function SourceRow({ unit, names, drawing, storeKey }: { unit: BackgroundUnit; names: SourceNames; drawing: ReplyDrawing; storeKey?: string }) {
-  const key = storeKey ?? `bg:${unit.id}`;
+  const key = storeKey ?? bgRowKey(unit.id);
   const [open] = useGroupExpanded(key);
   const Icon = ICONS[unit.kind];
   const d = describeUnit(unit, names);
@@ -159,7 +159,7 @@ export const SourceRow = memo(function SourceRow({ unit, names, drawing, storeKe
  * reply is drawn in full below it. The question card itself is the transcript tail's, as for any question.
  */
 const AskingRow = memo(function AskingRow({ unit, names, drawing }: { unit: BackgroundUnit; names: SourceNames; drawing: ReplyDrawing }) {
-  const key = `bg:${unit.id}:sent`;
+  const key = bgSentKey(unit.id);
   const [open] = useGroupExpanded(key);
   const Icon = ICONS[unit.kind];
   const d = describeUnit(unit, names);
@@ -192,7 +192,7 @@ const AskingRow = memo(function AskingRow({ unit, names, drawing }: { unit: Back
  * the user scrolls) neither closes it nor moves what is on screen.
  */
 const GroupBlock = memo(function GroupBlock({ units, names, drawing }: { units: ReadonlyArray<BackgroundUnit>; names: SourceNames; drawing: ReplyDrawing }) {
-  const key = `bg:grp:${units[0].id}`;
+  const key = bgGroupKey(units[0].id);
   const [open] = useGroupExpanded(key);
   const failed = units.filter((u) => u.failed).length;
   const { lines, more } = digestUnits(units, names);
