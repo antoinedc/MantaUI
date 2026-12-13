@@ -5,7 +5,7 @@ box: no origin on the wire). Demo state
 `?demo&desktop&state=background-messages&variant=<rows|grouped|old>`, fixture `src/renderer/api/demoBackgroundMessages.ts`. Compared with
 `npm run visual:compare -- <id>` (app left, `proposals.html` right: tab A for `-rows`, tab B for `-grouped*`, tab Today for `-old`; `.chatcol` region). Wire contract: `wire-contract.md`.
 
-Last reviewed: 2026-12-13 (811e4493). Differences left on purpose or open:
+Last reviewed: 2026-12-13 (a51b162f). Differences left on purpose or open:
 
 ## Deliberate
 
