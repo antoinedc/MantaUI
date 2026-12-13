@@ -54,12 +54,12 @@ private final class FakeBackgroundAPI: BackgroundAPI, @unchecked Sendable {
     var details: [BackgroundDetailInput] { lock.lock(); defer { lock.unlock() }; return _details }
 
     func backgroundList(_ input: BackgroundListInput) async throws -> BackgroundListReply {
-        lock.lock(); _lists.append(input); lock.unlock()
+        lock.withLock { _lists.append(input) }
         return try await list(input)
     }
 
     func backgroundDetail(_ input: BackgroundDetailInput) async throws -> BackgroundDetailReply {
-        lock.lock(); _details.append(input); lock.unlock()
+        lock.withLock { _details.append(input) }
         return try await detail(input)
     }
 }
