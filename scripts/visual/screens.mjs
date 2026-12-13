@@ -139,6 +139,7 @@ async function topicsOpenMoveMenu(page) {
 const bgMessagesUrl = (variant) => `/app/index.html?demo&desktop&state=background-messages&variant=${variant}`;
 /** Taller than the desktop default so the whole chat (six rows and an open question) is in view without scrolling. */
 const BGMSG_VIEWPORT = { width: DESKTOP_VIEWPORT.width, height: 1300 };
+const BGMSG_TALL_VIEWPORT = { width: DESKTOP_VIEWPORT.width, height: 1450 };
 const BGMSG_MOCKUP = "docs/screens/background-messages/proposals.html";
 const BGMSG_SURFACES = ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"];
 /** The mockup page: pick the proposal tab and the capture's colour scheme (same pairing the app follows). */
@@ -942,6 +943,52 @@ export const SCREENS = [
     mockupActions: bgMessagesMockup("a"),
     mockupRegion: ".chatcol",
     viewport: BGMSG_VIEWPORT,
+    surfacesClosed: BGMSG_SURFACES,
+  },
+  {
+    id: "background-messages-grouped",
+    title: "Project chat — an evening of background events: runs fold into 'N background updates' blocks (one line per source, ×N, failures listed), the question breaks out, task result keeps its card",
+    url: bgMessagesUrl("grouped"),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="background-group"]',
+    mockup: BGMSG_MOCKUP,
+    mockupReady: "#transcript .divider",
+    mockupActions: bgMessagesMockup("b"),
+    mockupRegion: ".chatcol",
+    viewport: BGMSG_TALL_VIEWPORT,
+    surfacesClosed: BGMSG_SURFACES,
+  },
+  {
+    id: "background-messages-grouped-open",
+    title: "Project chat — the first block opened: each event is its own source row, in order",
+    url: bgMessagesUrl("grouped"),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="background-group"]',
+    actions: async (page) => {
+      await page.locator('[data-testid="background-group"] > summary').first().click();
+      await page.locator('[data-testid="background-group"][open] [data-testid="background-source-row"]').first().waitFor();
+      await page.mouse.move(0, 0);
+    },
+    mockup: BGMSG_MOCKUP,
+    mockupReady: "#transcript .divider",
+    mockupActions: async (page) => {
+      await bgMessagesMockup("b")(page);
+      await page.locator("details.grp > summary").first().click();
+    },
+    mockupRegion: ".chatcol",
+    viewport: BGMSG_TALL_VIEWPORT,
+    surfacesClosed: BGMSG_SURFACES,
+  },
+  {
+    id: "background-messages-old",
+    title: "Project chat — an older box (no origin on the wire): every message drawn as typed text, exactly as before",
+    url: bgMessagesUrl("old"),
+    ready: '[data-screen="session"]',
+    mockup: BGMSG_MOCKUP,
+    mockupReady: "#transcript .divider",
+    mockupActions: bgMessagesMockup("today"),
+    mockupRegion: ".chatcol",
+    viewport: BGMSG_TALL_VIEWPORT,
     surfacesClosed: BGMSG_SURFACES,
   },
   {

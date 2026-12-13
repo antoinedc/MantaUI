@@ -185,3 +185,108 @@ describe("background messages in the transcript (A)", () => {
     expect(rows(h)[0].textContent).toContain("Failed");
   });
 });
+
+describe("grouped background updates in the transcript (B)", () => {
+  let h: Harness | null = null;
+  beforeEach(() => resetGroupExpansion());
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+  const groups = (x: Harness) => [...x.container.querySelectorAll<HTMLElement>('[data-testid="background-group"]')];
+  const check = (n: number, answer: string, ref = "j", kind = "schedule") => [user(`s${n}`, "Check the review.", { kind, ref }, T0 + n * 60_000), reply(`a${n}`, answer, T0 + n * 60_000 + 1000)];
+  const open = (el: HTMLElement) =>
+    act(() => {
+      el.setAttribute("open", "");
+      el.dispatchEvent(new Event("toggle"));
+    });
+  const names = buildSourceNames([{ id: "j", cron: "*/30 * * * *", prompt: "Check", recurring: true, label: "App Store review check", sessionID: "s1", directory: "/", createdAt: 1, lastFiredMinute: null }], []);
+
+  it("a run of checks is ONE block: how many, over what time, one line per source with ×N and the latest reply", () => {
+    h = mount(<Transcript {...props([...check(0, "Still waiting."), ...check(1, "Still waiting."), ...check(2, "Apple started the review."), ...check(3, "Noted.", "p", "peer")], { backgroundNames: names })} />);
+    const [g] = groups(h);
+    expect(groups(h)).toHaveLength(1);
+    expect(g.dataset.count).toBe("4");
+    const t = g.textContent ?? "";
+    expect(t).toContain("4 background updates");
+    expect(t).toContain("20:30 – 20:33");
+    expect(t).toContain("App Store review check ×3 — latest: Apple started the review.");
+    expect(t).toContain("Message from another chat — Noted.");
+    // none of the folded messages is a row of its own
+    for (const id of ["s1", "a1", "s2", "a2", "s3"]) expect(h.container.querySelector(`[data-message-id="${id}"]`)).toBeNull();
+    expect(rows(h)).toHaveLength(0);
+  });
+
+  it("opened, the block lists every event as its own source row, in order", () => {
+    h = mount(<Transcript {...props([...check(0, "one"), ...check(1, "two")], { backgroundNames: names })} />);
+    open(groups(h)[0]);
+    const rs = rows(h);
+    expect(rs.map((r) => r.dataset.messageId)).toEqual(["s0", "s1"]);
+    expect(rs[0].textContent).toContain("one");
+    expect(rs[1].textContent).toContain("two");
+  });
+
+  it("a person's message splits the run into two blocks", () => {
+    h = mount(<Transcript {...props([...check(0, "a"), ...check(1, "b"), user("u1", "thanks"), reply("ar", "np"), ...check(2, "c"), ...check(3, "d")])} />);
+    expect(groups(h)).toHaveLength(2);
+    expect(h.container.textContent).toContain("thanks");
+  });
+
+  it("a failure is always listed in the closed block, in red, with the count in the header", () => {
+    const fail = [user("x1", '[MantaUI capability job] ios-mantaui job abc finished with status "failed".', { kind: "plugin", ref: "c" }, T0 + 5 * 60_000), reply("ax", "The build failed.", T0 + 5 * 60_000 + 1000)];
+    h = mount(<Transcript {...props([...check(0, "a"), ...check(1, "b", "k"), ...check(2, "c", "l", "peer"), ...check(3, "d", "m", "peer"), ...fail])} />);
+    const g = groups(h)[0];
+    expect(g.textContent).toContain("1 failed");
+    const bad = g.querySelector('[data-testid="background-digest"] [data-failed]');
+    expect(bad?.textContent).toContain("ios-mantaui failed");
+    expect(bad?.textContent).toContain("The build failed.");
+    expect(g.textContent).toContain("+");
+    expect(g.textContent).toContain("more");
+  });
+
+  it("an event whose reply asks breaks out of the block, in full, between two blocks", () => {
+    const q: QuestionRequest = { id: "q1", sessionID: "s1", questions: [{ question: "Reset the demo account?", header: "Reset", options: [{ label: "Reset", description: "" }] }], tool: { messageID: "aw", callID: "c" } };
+    const asking = [user("w1", '[Inbound webhook "ASC" — x]', { kind: "webhook", ref: "h" }, T0 + 5 * 60_000), reply("aw", "Apple rejected it. Reset the demo account?", T0 + 5 * 60_000 + 1000)];
+    h = mount(<Transcript {...props([...check(0, "a"), ...check(1, "b"), ...asking, ...check(7, "c"), ...check(8, "d")], { questions: [q] })} />);
+    expect(groups(h)).toHaveLength(2);
+    expect(h.container.querySelector('[data-testid="background-asking"]')?.textContent).toContain("Apple rejected it. Reset the demo account?");
+  });
+
+  it("a check arriving while the block is open updates it in place: still open, one more row, nothing else moves", () => {
+    const base = [...check(0, "a"), ...check(1, "b")];
+    h = mount(<Transcript {...props(base)} />);
+    open(groups(h)[0]);
+    expect(rows(h)).toHaveLength(2);
+    h.rerender(<Transcript {...props([...base, ...check(2, "c")])} />);
+    expect(groups(h)).toHaveLength(1);
+    expect(groups(h)[0].hasAttribute("open")).toBe(true);
+    expect(rows(h).map((r) => r.dataset.messageId)).toEqual(["s0", "s1", "s2"]);
+    expect(groups(h)[0].dataset.count).toBe("3");
+  });
+
+  it("a task result between checks keeps its own card and splits the block", () => {
+    const res = { info: { id: "r1", sessionID: "s1", role: "assistant", background: true, time: { created: T0 + 90_000 } }, parts: [{ id: "r1-p", messageID: "r1", type: "text", text: "Dev finished." }] } as unknown as OpencodeMessage;
+    h = mount(<Transcript {...props([...check(0, "a"), ...check(1, "b"), res, ...check(2, "c")])} />);
+    expect(groups(h)).toHaveLength(1);
+    expect(rows(h)).toHaveLength(1);
+    expect(h.container.textContent).toContain("Dev finished.");
+  });
+
+  it("respects topic focus: only the focused topic's events are grouped", () => {
+    const all = [...check(0, "a"), ...check(1, "b"), ...check(2, "c"), user("u9", "unrelated"), ...check(3, "d")];
+    const focusIds = new Set(["s0", "a0", "s2", "a2"]);
+    const topics = { sessionId: "s1", focusIds, hiddenIds: new Set<string>(), extras: new Map(), resultParts: new Map(), embedResults: false, canMove: false, since: null, scrollToSinceToken: null, firstUse: null, header: null } as unknown as TranscriptProps["topics"];
+    h = mount(<Transcript {...props(all, { topics })} />);
+    expect(groups(h)).toHaveLength(1);
+    expect(groups(h)[0].dataset.count).toBe("2");
+    expect(h.container.textContent).not.toContain("unrelated");
+  });
+
+  it("with no recorded origin (an older box) nothing is grouped: every message is drawn as typed text", () => {
+    const plain = (n: number) => [user(`s${n}`, `Check ${n}.`, undefined, T0 + n * 60_000), reply(`a${n}`, "ok", T0 + n * 60_000 + 1000)];
+    h = mount(<Transcript {...props([...plain(0), ...plain(1), ...plain(2)])} />);
+    expect(groups(h)).toHaveLength(0);
+    expect(rows(h)).toHaveLength(0);
+    expect(h.container.textContent).toContain("Check 1.");
+  });
+});

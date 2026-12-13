@@ -135,7 +135,7 @@ export type BackgroundUnit = {
   failed: boolean;
 };
 
-export type BackgroundBlock = { id: string; type: "single"; unit: BackgroundUnit };
+export type BackgroundBlock = { id: string; type: "single"; unit: BackgroundUnit } | { id: string; type: "group"; units: BackgroundUnit[] };
 
 export type BackgroundPlan = {
   /** What the transcript list draws, in order: the rows left standing, a block's first message standing for the whole block. */
@@ -151,8 +151,12 @@ export const EMPTY_PLAN: BackgroundPlan = { rows: [], blocks: new Map(), anchorO
 const questionToolPart = (m: OpencodeMessage): boolean => m.parts.some((p) => p.type === "tool" && p.tool === "question");
 
 /**
- * Plan the transcript list: each background user message with its reply becomes one source row standing for both. Applied AFTER the topic
- * filter, so a focused topic folds only its own events.
+ * Plan the transcript list: each background user message with its reply becomes one source row standing for both, and consecutive ones that
+ * nothing interrupts fold into one block (proposal B). Applied AFTER the topic filter, so a focused topic folds only its own events.
+ *
+ * A block never spans: a message from a person (any user message that is not a background one), a message the box posted (a task result), or a
+ * background message whose reply asks the user something (that one stands alone, drawn open; the run before it and the run after it are two blocks).
+ * A run of one is a plain source row. Failures stay inside their block and are always listed in its closed form.
  *
  * @param askingMessageIds  ids of assistant messages that hold a pending question (QuestionRequest.tool.messageID)
  */
@@ -193,16 +197,30 @@ export function planBackground(
   const rows: OpencodeMessage[] = [];
   const blocks = new Map<string, BackgroundBlock>();
   const anchorOf = new Map<string, string>();
+  const place = (units: BackgroundUnit[]) => {
+    if (units.length === 0) return;
+    const first = units[0];
+    blocks.set(first.id, units.length === 1 ? { id: first.id, type: "single", unit: first } : { id: first.id, type: "group", units });
+    rows.push(first.user);
+    for (const u of units) for (const m of [u.user, ...u.replies]) if (m.info.id !== first.id) anchorOf.set(m.info.id, first.id);
+  };
+  let run: BackgroundUnit[] = [];
+  const flush = () => {
+    place(run);
+    run = [];
+  };
   for (const it of items) {
     if ("row" in it) {
+      flush();
       rows.push(it.row);
-      continue;
+    } else if (it.unit.asks) {
+      flush();
+      place([it.unit]);
+    } else {
+      run.push(it.unit);
     }
-    const u = it.unit;
-    blocks.set(u.id, { id: u.id, type: "single", unit: u });
-    rows.push(u.user);
-    for (const r of u.replies) anchorOf.set(r.info.id, u.id);
   }
+  flush();
   return { rows, blocks, anchorOf };
 }
 
@@ -218,7 +236,12 @@ export function stabilizePlan(prev: BackgroundPlan | null, next: BackgroundPlan)
   const blocks = new Map<string, BackgroundBlock>();
   for (const [id, b] of next.blocks) {
     const old = prev.blocks.get(id);
-    blocks.set(id, old && sameUnit(old.unit, b.unit) ? old : b);
+    const same =
+      old &&
+      (old.type === "single"
+        ? b.type === "single" && sameUnit(old.unit, b.unit)
+        : b.type === "group" && old.units.length === b.units.length && old.units.every((u, i) => sameUnit(u, b.units[i])));
+    blocks.set(id, same ? old : b);
   }
   return { rows: next.rows, blocks, anchorOf: next.anchorOf };
 }
@@ -245,4 +268,42 @@ export function describeUnit(u: BackgroundUnit, names: SourceNames): SourceLine 
   const reply = plainFirstLine(u.replies.map(textOfAssistant).join("\n")) || null;
   const lead = parsed.detail ?? (name ? null : sentPreview(u.kind, sent) || null);
   return { label: BACKGROUND_LABEL[u.kind], name, cadence: known?.cadence ?? null, time: formatClockTime(u.user.info.time?.created), sent, preview: { lead, reply } };
+}
+
+// ----- the closed block -----
+
+export type DigestLine = { key: string; kind: BackgroundKind; count: number; failed: boolean; name: string; text: string };
+
+/** The same sender, and whether it failed: failures are never merged into a healthy run of the same sender. */
+const digestKey = (u: BackgroundUnit): string => `${u.kind}|${u.ref ?? ""}|${u.failed ? "bad" : "ok"}`;
+
+export const DIGEST_MAX_LINES = 3;
+
+/**
+ * One line per source, in order of first appearance; repeats carry their count and the newest reply ("×3 — latest: …"). Failures come first
+ * and are always listed; the rest fill what is left of `DIGEST_MAX_LINES`, and `more` counts the lines that did not fit.
+ */
+export function digestUnits(units: ReadonlyArray<BackgroundUnit>, names: SourceNames): { lines: DigestLine[]; more: number } {
+  const byKey = new Map<string, BackgroundUnit[]>();
+  for (const u of units) {
+    const k = digestKey(u);
+    byKey.set(k, [...(byKey.get(k) ?? []), u]);
+  }
+  const all: DigestLine[] = [];
+  for (const [key, list] of byKey) {
+    const latest = list[list.length - 1];
+    const d = describeUnit(latest, names);
+    all.push({ key, kind: latest.kind, count: list.length, failed: latest.failed, name: d.name ?? d.label, text: d.preview.reply ?? d.preview.lead ?? "" });
+  }
+  const bad = all.filter((l) => l.failed);
+  const ok = all.filter((l) => !l.failed);
+  const room = Math.max(0, DIGEST_MAX_LINES - bad.length);
+  return { lines: [...bad, ...ok.slice(0, room)], more: Math.max(0, ok.length - room) };
+}
+
+/** "20:30 – 21:30" for a block (just "20:30" when the span is one minute). */
+export function timeSpan(units: ReadonlyArray<BackgroundUnit>): string {
+  const a = formatClockTime(units[0]?.user.info.time?.created);
+  const b = formatClockTime(units[units.length - 1]?.user.info.time?.created);
+  return a && b && a !== b ? `${a} – ${b}` : a || b;
 }
