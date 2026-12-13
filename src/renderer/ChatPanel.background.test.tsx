@@ -13,6 +13,8 @@ import { useStore } from "./store";
 import { writePlanSaved } from "./chatShared";
 import { refreshAgentCatalog } from "./agentCatalog";
 import { installMockApi, resetStore, mount, emitStreamAndFlush, type MockApi, type MockEventBus, type Harness } from "./testHarness";
+import { cap, mockup, report } from "./requests/fixtures.test-support";
+import { backgroundJob } from "./backgroundJob.test-support";
 
 // Count how many times the finished card renders its body (memo-chain check).
 const mdRenders = vi.hoisted(() => ({ count: 0 }));
@@ -42,32 +44,8 @@ const COMMANDS = [
   { name: "deploy", description: "ships it", background: true },
 ];
 
-const job = (over: Record<string, unknown> = {}) => ({
-  id: "job1",
-  name: "/review HEAD~1",
-  prompt: "",
-  model: null,
-  parentSessionID: SID,
-  parentDirectory: "/x",
-  childSessionID: "ses_c1",
-  tmuxSession: "proj",
-  windowIndex: 4,
-  worktree: null,
-  branch: null,
-  baseSha: null,
-  status: "running",
-  activity: null,
-  createdAt: 1,
-  startedAt: 1,
-  finishedAt: null,
-  result: null,
-  error: null,
-  filesChanged: null,
-  origin: "command",
-  completionOwner: "manta",
-  launchState: "running",
-  ...over,
-});
+const job = (over: Record<string, unknown> = {}) =>
+  backgroundJob(SID, { id: "job1", name: "/review HEAD~1", ...over });
 
 const resultMessage = (part: Record<string, unknown> = {}) => ({
   info: { id: "msg_bg1", sessionID: SID, role: "assistant" as const, time: { created: 5 }, background: true },
@@ -561,6 +539,43 @@ describe("ChatPanel background slash commands (Stage B)", () => {
       );
       await press();
       expect(activateWindow).toHaveBeenCalledWith("proj", 9);
+    });
+  });
+  // Fleet layout and chat cleanup (docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md §5): the box still tracks a request in the
+  // background, but chat draws nothing for it, and a job a request is linked to keeps its own cards, with Open session.
+  describe("a job linked to a tracked request", () => {
+    const ask = { info: { id: "msg_ask", sessionID: SID, role: "user" as const, time: { created: 1 } }, parts: [{ id: "p1", messageID: "msg_ask", type: "text", text: "Make a table" }] };
+    const linkedRow = { ...mockup, source: { ...mockup.source, sessionId: SID, span: { ...mockup.source.span, userMessageId: "msg_ask" } }, attempts: { count: 1, current: [{ attemptId: "att_1", operationId: "op_1", requestRevision: 1, status: "started", jobId: "job1", sourceAvailable: true }] } };
+    const tracked = job({ requestTracking: { request: linkedRow.request } });
+    function pretendBox() {
+      localStorage.setItem("manta_server", "https://box.example");
+      localStorage.setItem("manta_token", crypto.randomUUID());
+      return vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => new Response(JSON.stringify({ result: String(url).includes("capabilities") ? cap : report([linkedRow as never]) })));
+    }
+    afterEach(() => vi.restoreAllMocks());
+
+    it("keeps its running card and its Open session, and the chat shows no request card, quote or status", async () => {
+      const fetcher = pretendBox();
+      await open({ opencodeMessages: () => Promise.resolve([ask]) }, { store: { jobs: { ses_c1: tracked } } });
+      await h!.flush();
+      const card = q('[data-testid="background-card"]')!;
+      expect(card.getAttribute("data-kind")).toBe("running");
+      expect(card.querySelector('[data-testid="background-open-session"]')).not.toBeNull();
+      expect(h!.container.querySelectorAll("article, blockquote, .request-card, .request-chat-status")).toHaveLength(0);
+      expect(h!.text()).not.toMatch(/Revision \d|Retained requests|Tracking is partial|Retry tracking|Waiting for an answer/);
+      // the chat does not even read the conversation's requests any more
+      expect(fetcher.mock.calls.map(([u]) => String(u)).filter((u) => u.includes("requests%3Aconversation"))).toEqual([]);
+    });
+
+    it("keeps its finished result card with Open session", async () => {
+      pretendBox();
+      await open({ opencodeMessages: () => Promise.resolve([ask, resultMessage()]) }, { store: { jobs: { ses_c1: tracked } } });
+      await h!.flush();
+      const result = q('[data-testid="background-result-card"]')!;
+      expect(result).not.toBeNull();
+      expect(result.textContent).toContain("RESULT_MARK");
+      expect(result.querySelector('[data-testid="background-open-session"]')).not.toBeNull();
+      expect(q('[data-testid="background-card"]')).toBeNull(); // replaced by its result, as for any job
     });
   });
 });

@@ -9,7 +9,6 @@ export function baseEngineDeps({ root, templatesDir, config, w }) {
     templatesDir,
     home: "/h",
     now: () => w.clock,
-    isGitRepo: async () => true,
     editConfig: fakeConfigWriter(config),
     reload: async () => ({ ok: true, reloaded: true }),
     log: { warn: () => {} },

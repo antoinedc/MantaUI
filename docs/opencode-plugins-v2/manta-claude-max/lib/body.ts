@@ -5,6 +5,7 @@
 // here reads the network or the disk.
 
 import { createHash, randomUUID } from "node:crypto";
+import type { CacheTtl } from "./cachePolicy.ts";
 import { cliVersion, getModelOverride, modelBetas, userAgent } from "./config.ts";
 
 export const SYSTEM_IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude.";
@@ -174,14 +175,37 @@ export function normalizeCacheControl(parsed: any): boolean {
   return true;
 }
 
-/** Text → text wrapper for the exchange. Fails open: anything unparseable is returned as is. */
-export function normalizeCacheControlBody(raw: string): { body: string; changed: boolean } {
+/**
+ * In-place on a parsed Anthropic Messages body: every block-level breakpoint gets `ttl`. Returns true when it changed.
+ * Only OpenCode's own block-level breakpoints are touched: a body that still carries a top-level `cache_control` (an explicit
+ * Settings choice, or automatic caching) is left alone, and so is a body with no breakpoints at all. All breakpoints end up
+ * with the SAME ttl, so Anthropic's ordering rule (a 1h breakpoint must not follow a 5m one) holds, and the count is
+ * unchanged (never more than the 4 Anthropic allows). Run it AFTER normalizeCacheControl.
+ */
+export function setBreakpointTtl(parsed: any, ttl: CacheTtl): boolean {
+  if (!parsed || typeof parsed !== "object" || (parsed.cache_control && typeof parsed.cache_control === "object")) return false;
+  let changed = false;
+  for (const h of collectBreakpoints(parsed)) {
+    if (h.cache_control.ttl === ttl) continue;
+    h.cache_control = { ...h.cache_control, ttl };
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Text → text wrapper for the exchange. Fails open: anything unparseable is returned as is. `ttl` (the session's cache policy,
+ * see cachePolicy.ts) is applied after the fold above; null / absent = the request keeps the lifetime OpenCode built.
+ */
+export function normalizeCacheControlBody(raw: string, ttl: CacheTtl | null = null): { body: string; changed: boolean } {
   try {
     // cheap pre-check: skip the parse for the (common) body with no cache_control at all
     if (!raw.includes('"cache_control"')) return { body: raw, changed: false };
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { body: raw, changed: false };
-    if (!normalizeCacheControl(parsed)) return { body: raw, changed: false };
+    const folded = normalizeCacheControl(parsed);
+    const retimed = ttl ? setBreakpointTtl(parsed, ttl) : false;
+    if (!folded && !retimed) return { body: raw, changed: false };
     return { body: JSON.stringify(parsed), changed: true };
   } catch {
     return { body: raw, changed: false };
@@ -205,6 +229,7 @@ export interface BodyResult {
 export function transformBody(
   raw: string,
   env: Record<string, string | undefined> = process.env,
+  cacheTtl: CacheTtl | null = null,
 ): BodyResult {
   const nameMap = new Map<string, string>();
   try {
@@ -303,6 +328,7 @@ export function transformBody(
       parsed.messages = synthesizeMissingToolResults(parsed.messages);
     }
     normalizeCacheControl(parsed); // after the rewrites above, which drop some breakpoints
+    if (cacheTtl) setBreakpointTtl(parsed, cacheTtl);
     return { body: JSON.stringify(parsed), nameMap, model, rewritten: true };
   } catch {
     return { body: raw, nameMap, model: null, rewritten: false };

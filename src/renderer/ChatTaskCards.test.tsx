@@ -215,12 +215,12 @@ describe("the result card of a task started from an agent's conversation", () =>
     h = mount(<BackgroundResultCard part={p} />);
   };
 
-  it("the same head: title heading, project chip, Done, branch; the result without the server's header lines; Open session →", () => {
+  it("the same head: title heading, project chip, Ended, branch; the result without the server's header lines; Open session →", () => {
     showResult(part());
     expect(q('[data-testid="chat-task-card"]')!.getAttribute("data-kind")).toBe("ended");
     expect(q("h4")!.textContent).toBe(TITLE);
     expect(text('[data-testid="chat-task-project"]')).toBe("Ronda");
-    expect(text('[data-testid="chat-task-status"]')).toBe("Done");
+    expect(text('[data-testid="chat-task-status"]')).toBe("Ended");
     expect(text('[data-testid="chat-task-branch"]')).toBe("agent/dev/fix-flaky-upload-test");
     const body = text('[data-testid="background-result-text"]')!;
     expect(body).toContain("The upload test shared one temp folder");
@@ -233,7 +233,7 @@ describe("the result card of a task started from an agent's conversation", () =>
     showResult(part(), null);
     expect(text('[data-testid="chat-task-project"]')).toBe("Ronda");
     expect(text('[data-testid="chat-task-branch"]')).toBe("agent/dev/fix-flaky-upload-test");
-    expect(text('[data-testid="chat-task-status"]')).toBe("Done");
+    expect(text('[data-testid="chat-task-status"]')).toBe("Ended");
   });
 
   it("Fleet's words for how it ended: Needs a decision, Didn't finish, Stopped by you, Interrupted", () => {

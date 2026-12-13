@@ -57,7 +57,7 @@ describe("chatTaskStatus: Fleet's words", () => {
   });
 
   it("a result with no job in the store is read from its own state", () => {
-    expect(chatTaskStatus({ kind: "ended", state: "completed" }).label).toBe("Done");
+    expect(chatTaskStatus({ kind: "ended", state: "completed" }).label).toBe("Ended");
     expect(chatTaskStatus({ kind: "ended", state: "failed" }).label).toBe("Didn’t finish");
     expect(chatTaskStatus({ kind: "ended", state: "stopped" }).label).toBe("Stopped by you");
     expect(chatTaskStatus({ kind: "ended", state: "completed", endedBlocked: true }).label).toBe("Needs a decision");
@@ -78,6 +78,11 @@ describe("cleanResultText: the card hides the server's header lines, the chip al
     expect(cleanResultText('[background job "fix-it" done]\nProject: Ronda\n\nThe test passed.')).toBe("The test passed.");
     expect(cleanResultText("Project: Ronda\n\nThe test passed.")).toBe("The test passed.");
     expect(cleanResultText('[background job "fix-it" needs a decision]\nProject: Ronda\nBranch: a (2 files changed)\n\nBody')).toBe("Branch: a (2 files changed)\n\nBody");
+  });
+  it("drops the agent's own line and the commands-still-running facts that follow: the card shows neither", () => {
+    const text = '[background job "fix-it" ended]\nProject: Ronda\nIts own line: draft sent to Ana for review\nStill running when it ended: `npm test` (started 12 min before it ended)\nBranch: a (2 files changed)\n\nBody';
+    expect(cleanResultText(text)).toBe("Branch: a (2 files changed)\n\nBody");
+    expect(cleanResultText('[background job "x" failed]\nCouldn\'t check for commands still running\n\nError: boom')).toBe("Error: boom");
   });
   it("leaves any other text alone, including a Project: line that is not first", () => {
     expect(cleanResultText("The test passed.\nProject: Ronda")).toBe("The test passed.\nProject: Ronda");

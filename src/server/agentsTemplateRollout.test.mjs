@@ -36,7 +36,6 @@ async function box(live) {
     templatesDir: TEMPLATES,
     home: "/h",
     retryDelayMs: 0,
-    isGitRepo: async () => true,
     log: { warn: () => {} },
     editConfig: async () => ({ ok: true, changed: false }),
     reload: async () => ({ ok: true }),

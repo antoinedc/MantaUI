@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
-// The session header of an AGENT's conversation: "Dev" (and the conversation's name), no branch chip or Explorer, a Profile button, a
-// New conversation button (no confirmation, no refusal: the old conversation stays listed) and a menu that holds only
+// The session header of an AGENT's conversation: "Dev" (and the conversation's name), no branch chip or Explorer, a Profile button, no
+// way to start another conversation for a specialist (no New conversation button, no stale-cache clear; the lead's keeps both) and a menu that holds only
 // "Summarize earlier messages now" and the ordinary "Delete session" (with its confirmation).
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,7 +36,9 @@ const onNew = vi.fn();
 const onFork = vi.fn();
 const onDelete = vi.fn();
 const onRetryParts = vi.fn();
-const agent = { name: "Dev", onOpenProfile, onNew, earlierParts: 0 as number | null, partsProblem: null as string | null, onRetryParts };
+// a specialist's conversation (no `onNew`) and the lead's (the one that can start another)
+const agent = { name: "Dev", onOpenProfile, earlierParts: 0 as number | null, partsProblem: null as string | null, onRetryParts };
+const leadAgent = { ...agent, name: "Manta", onNew };
 const mountAgent = (over: Record<string, unknown> = {}) =>
   (h = mountSessionHeader({
     sessionId: "ses_dev",
@@ -175,20 +177,41 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(onCompact).toHaveBeenCalledTimes(1);
   });
 
-  it("New conversation is a header button: it starts one at once, with no dialog to confirm", async () => {
+  it("a specialist's header has no New conversation button: nothing in it starts another conversation", async () => {
     mountAgent();
+    expect(byText("New conversation")).toBeUndefined();
+    expect(h!.container.textContent).toMatch(/Profile/);
+    await openMenu();
+    expect(document.body.textContent).not.toMatch(/New conversation/);
+  });
+
+  it("the LEAD's conversation keeps the New conversation header button: it starts one at once, with no dialog to confirm", async () => {
+    mountAgent({ agentConversation: leadAgent });
     await act(async () => byText("New conversation")!.click());
     expect(onNew).toHaveBeenCalledTimes(1);
     expect(onClear).not.toHaveBeenCalled(); // the generic Clear path isn't used
     expect(document.body.querySelector('[role="dialog"], dialog[open]')).toBeNull();
   });
 
-  it("a stale cache offers 'New conversation' (not 'Clear session') and starts one without asking", async () => {
-    mountAgent({
-      ctxBreakdown: { freshInput: 100, cacheRead: 200, cacheWrite: 50, totalInput: 350, pct: 38, hasLimit: true, segments: [] },
-      ctxLimit: 1000,
-      staleCache: { isStale: true, idleMs: 600_000, staleTokens: 250 },
-    });
+  const stale = {
+    ctxBreakdown: { freshInput: 100, cacheRead: 200, cacheWrite: 50, totalInput: 350, pct: 38, hasLimit: true, segments: [] },
+    ctxLimit: 1000,
+    staleCache: { isStale: true, idleMs: 600_000, staleTokens: 250 },
+  };
+
+  it("a stale cache in a specialist's conversation offers no clear / new-conversation action (a plain session still offers Clear session)", async () => {
+    mountAgent(stale);
+    await act(async () => h!.container.querySelector<HTMLElement>(".manta-ctx-pill")!.click());
+    expect(byText("Clear session")).toBeUndefined();
+    expect(byText("New conversation")).toBeUndefined();
+    h!.unmount();
+    mountAgent({ ...stale, agentConversation: undefined, breadcrumb: { project: "proj", window: "win" } });
+    await act(async () => h!.container.querySelector<HTMLElement>(".manta-ctx-pill")!.click());
+    expect(byText("Clear session")).toBeTruthy();
+  });
+
+  it("a stale cache in the lead's conversation offers 'New conversation' (not 'Clear session') and starts one without asking", async () => {
+    mountAgent({ ...stale, agentConversation: leadAgent });
     await act(async () => h!.container.querySelector<HTMLElement>(".manta-ctx-pill")!.click());
     expect(byText("Clear session")).toBeUndefined();
     const buttons = [...document.body.querySelectorAll("button")].filter((b) => (b.textContent ?? "").trim() === "New conversation");

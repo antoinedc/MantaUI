@@ -159,9 +159,9 @@ describe("TaskSidePanel", () => {
     expect(q('[data-testid="task-panel-state"]')?.textContent).toBe("Working · 2 questions");
   });
 
-  it("a finished task reads Done with how long it took; a failed one reads Failed", async () => {
+  it("a finished task reads Ended with how long it took; a failed one reads Failed", async () => {
     await open({ ses_c1: job({ status: "done", view: view({ state: "done", endedAt: T0, startedAt: T0 - 6 * MIN }) }) });
-    expect(q('[data-testid="task-panel-state"]')?.textContent).toBe("Done · 6 min");
+    expect(q('[data-testid="task-panel-state"]')?.textContent).toBe("Ended · 6 min");
     h!.unmount();
     await open({ ses_c1: job({ status: "failed", error: "boom", view: view({ state: "failed", endedAt: T0 }) }) });
     expect(q('[data-testid="task-panel-state"]')?.textContent).toBe("Failed");

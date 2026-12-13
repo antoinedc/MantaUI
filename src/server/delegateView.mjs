@@ -35,9 +35,9 @@ export class ReadOnlyJobError extends Error {
 
 const MODELS_TTL_MS = 5 * 60 * 1000;
 
-/** A background job's session is read-only EXCEPT a CTO work worker (correlation.kind "work"). */
+/** A background job's session is read-only. */
 export function isReadOnlyJob(job) {
-  return !!job && job.correlation?.kind !== "work";
+  return !!job;
 }
 
 /** "providerID/modelID" split on the FIRST "/" (model ids contain slashes, provider ids do not). */

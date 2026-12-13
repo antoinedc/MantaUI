@@ -15,11 +15,6 @@ function rig({ withInterp = true } = {}) {
     setInboxDelivery: async (sid, id, d) => log.push(["setInboxDelivery", sid, id, d]),
     getMessage: async (sid, id) => (log.push(["getMessage", sid, id]), null),
   };
-  const ctoConversation = {
-    isConversationSession: async (sid) => sid === "ses_cto",
-    admitDirect: async (i) => log.push(["admitDirect", i]),
-    admitCommand: async (i) => log.push(["admitCommand", i]),
-  };
   const streamInterp = withInterp
     ? {
         getInbox: async (sid) => (log.push(["getInbox", sid]), { epoch: "e", rev: 3, items: [] }),
@@ -37,7 +32,7 @@ function rig({ withInterp = true } = {}) {
         },
       }
     : null;
-  const handlers = buildHandlers({ oc, ctoConversation, streamInterp, ...stubRpcDeps() });
+  const handlers = buildHandlers({ oc, streamInterp, ...stubRpcDeps() });
   return { handlers, log };
 }
 
@@ -50,37 +45,26 @@ test("opencode:prompt forwards a valid delivery on an ordinary session and refus
   assert.equal(log.length, 2, "an absent delivery is an ordinary idle send");
 });
 
-test("opencode:prompt / run-command on the CTO conversation DROP delivery before admission", async () => {
-  const { handlers, log } = rig();
-  await dispatch(handlers, "opencode:prompt", [{ sessionId: "ses_cto", text: "x", delivery: "queue", messageID: "m1" }]);
-  await dispatch(handlers, "opencode:run-command", [{ sessionId: "ses_cto", command: "c", arguments: "", delivery: "steer" }]);
-  assert.deepEqual(log[0], ["admitDirect", { sessionId: "ses_cto", text: "x", messageID: "m1" }]);
-  assert.deepEqual(log[1], ["admitCommand", { sessionId: "ses_cto", command: "c", arguments: "" }]);
-  assert.ok(!("delivery" in log[0][1]) && !("delivery" in log[1][1]));
-});
-
 test("opencode:run-command forwards delivery on an ordinary session", async () => {
   const { handlers, log } = rig();
   await dispatch(handlers, "opencode:run-command", [{ sessionId: "ses_a", command: "review", arguments: "x", delivery: "steer" }]);
   assert.deepEqual(log[0], ["runCommand", { sessionId: "ses_a", command: "review", arguments: "x", delivery: "steer" }]);
 });
 
-test("opencode:abort is the user's Stop: resume=true on ordinary sessions, resume=false on the CTO conversation", async () => {
+test("opencode:abort is the user's Stop: it resumes the pending steering input (resume=true)", async () => {
   const { handlers, log } = rig();
   await dispatch(handlers, "opencode:abort", ["ses_a"]);
-  await dispatch(handlers, "opencode:abort", ["ses_cto"]);
-  assert.deepEqual(log, [["interrupt", "ses_a", { resume: true }], ["interrupt", "ses_cto", { resume: false }]]);
+  assert.deepEqual(log, [["interrupt", "ses_a", { resume: true }]]);
 });
 
-test("opencode:inbox answers the interpreter snapshot; the CTO conversation is refused loudly", async () => {
+test("opencode:inbox answers the interpreter snapshot", async () => {
   const { handlers, log } = rig();
   assert.deepEqual(await dispatch(handlers, "opencode:inbox", ["ses_a"]), { epoch: "e", rev: 3, items: [] });
   assert.deepEqual(log, [["getInbox", "ses_a"]]);
-  await assert.rejects(dispatch(handlers, "opencode:inbox", ["ses_cto"]), /not available for the CTO conversation/);
   await assert.rejects(dispatch(handlers, "opencode:inbox", [""]), /sessionId is required/);
 });
 
-test("opencode:inbox-cancel wires DELETE + message lookup into the interpreter; refuses CTO and a missing id", async () => {
+test("opencode:inbox-cancel wires DELETE + message lookup into the interpreter; refuses a missing id", async () => {
   const { handlers, log } = rig();
   assert.deepEqual(await dispatch(handlers, "opencode:inbox-cancel", [{ sessionId: "ses_a", id: "msg_1" }]), {
     outcome: "cancelled",
@@ -89,11 +73,10 @@ test("opencode:inbox-cancel wires DELETE + message lookup into the interpreter; 
     restoreText: null,
   });
   assert.deepEqual(log, [["cancelInboxItem", "ses_a", "msg_1"], ["getMessage", "ses_a", "msg_1"], ["cancelInbox", "ses_a", "msg_1"]]);
-  await assert.rejects(dispatch(handlers, "opencode:inbox-cancel", [{ sessionId: "ses_cto", id: "msg_1" }]), /not available for the CTO conversation/);
   await assert.rejects(dispatch(handlers, "opencode:inbox-cancel", [{ sessionId: "ses_a" }]), /id is required/);
 });
 
-test("opencode:inbox-set-delivery wires PATCH + message lookup into the interpreter; validates input; refuses CTO", async () => {
+test("opencode:inbox-set-delivery wires PATCH + message lookup into the interpreter; validates input", async () => {
   const { handlers, log } = rig();
   assert.deepEqual(await dispatch(handlers, "opencode:inbox-set-delivery", [{ sessionId: "ses_a", id: "msg_1", delivery: "steer" }]), {
     outcome: "changed",
@@ -104,7 +87,6 @@ test("opencode:inbox-set-delivery wires PATCH + message lookup into the interpre
   await dispatch(handlers, "opencode:inbox-set-delivery", [{ sessionId: "ses_a", id: "msg_1", delivery: "queue" }]);
   assert.deepEqual(log.at(-1), ["interpSetDelivery", "ses_a", "msg_1", "queue"]);
   const n = log.length;
-  await assert.rejects(dispatch(handlers, "opencode:inbox-set-delivery", [{ sessionId: "ses_cto", id: "msg_1", delivery: "steer" }]), /not available for the CTO conversation/);
   await assert.rejects(dispatch(handlers, "opencode:inbox-set-delivery", [{ sessionId: "ses_a", id: "msg_1", delivery: "now" }]), /delivery must be "steer" or "queue"/);
   await assert.rejects(dispatch(handlers, "opencode:inbox-set-delivery", [{ sessionId: "ses_a", id: "msg_1" }]), /delivery must be "steer" or "queue"/);
   await assert.rejects(dispatch(handlers, "opencode:inbox-set-delivery", [{ sessionId: "ses_a", delivery: "steer" }]), /id is required/);

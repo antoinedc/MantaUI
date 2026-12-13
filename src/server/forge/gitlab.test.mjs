@@ -101,13 +101,13 @@ test("a subgroup project path encodes the FULL owner/repo, never the segments", 
 });
 
 test("listPullRequests head filter narrows the request to the source branch (BET-1422)", async () => {
-  const url = `${projectBase(REPO)}/merge_requests?state=all&source_branch=cto-branch`;
+  const url = `${projectBase(REPO)}/merge_requests?state=all&source_branch=feature-branch`;
   const adapter = createGitlabAdapter(
     fakeRequest({
       [url]: [MR_FIXTURE],
     }),
   );
-  const { data: mrs } = await adapter.listPullRequests(REPO, { state: "all", head: "cto-branch" });
+  const { data: mrs } = await adapter.listPullRequests(REPO, { state: "all", head: "feature-branch" });
   assert.equal(mrs.length, 1);
   assert.equal(mrs[0].headRef, "feature/forge");
 });

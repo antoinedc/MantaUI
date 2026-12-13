@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// The agent profile (profile v5): header with "Use it when / Not for" above the tabs, a New conversation and a Chat button, tabs Overview ·
+// The agent profile (profile v5): header with "Use it when / Not for" above the tabs, a Chat button (a specialist's, only while it has a conversation) and, for Manta, New conversation, tabs Overview ·
 // Conversations · Skills · Seats · Learned · History · Research · Settings, no side column and no pending-change card, and its loading / error / invalid / lead /
 // Architect states.
 
@@ -10,7 +10,6 @@ import type { AgentChange, AgentFleet, AgentInfo, AgentProfile as Profile } from
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { AgentProfile } from "./AgentProfile";
-import type { ProfileTab } from "./agentsView";
 import { buttonIn, changeRecord, clickEl } from "./agentsTestFixtures";
 
 const NOW = 1_800_000_000_000;
@@ -80,7 +79,7 @@ describe("AgentProfile", () => {
     h = null;
   });
 
-  async function open(overrides: Record<string, unknown> = {}, slug = "seo", openOn?: ProfileTab) {
+  async function open(overrides: Record<string, unknown> = {}, slug = "seo") {
     ({ api } = installMockApi({
       agentsProfile: () => Promise.resolve(profile()),
       agentsHistory: () => Promise.resolve(HISTORY),
@@ -91,7 +90,7 @@ describe("AgentProfile", () => {
       agentsAutonomyGet: () => Promise.resolve({ mode: "balanced", overrides: {}, effective: { learn_preference: "tell" } }),
       ...overrides,
     }));
-    h = mount(<AgentProfile slug={slug} tab={openOn} onBack={onBack} onOpenWindow={onOpenWindow} />);
+    h = mount(<AgentProfile slug={slug} onBack={onBack} onOpenWindow={onOpenWindow} />);
     await h.flush();
     await h.flush();
   }
@@ -167,27 +166,47 @@ describe("AgentProfile", () => {
       expect(q('[data-testid="profile-howto"]')!.textContent).toContain("Nothing written yet. Add it in Settings.");
     });
 
-    it("the buttons are New conversation and Chat — no 'Change via Manta', no 'Mention in a chat'", async () => {
-      await open();
+    const SEO_CONV = { id: "ses_1", slug: "seo", title: "Fix the sitemap", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] };
+    const MANTA_INFO = info({ slug: "manta", name: "Manta", role: "lead", isolation: "none" });
+    const asManta = { agentsProfile: () => Promise.resolve(profile({ info: MANTA_INFO })) };
+
+    it("a specialist's only button is Chat, and only while it already has a conversation — no New conversation, no first chat, no 'Change via Manta', no 'Mention in a chat'", async () => {
+      await open({ agentsConversations: () => Promise.resolve({ conversations: [SEO_CONV] }) });
+      const head = q('[data-testid="profile-header"]')!;
+      expect([...head.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["Chat"]);
+      expect(h!.container.textContent).not.toMatch(/New conversation|Change via Manta|Mention in a chat/);
+    });
+
+    it("a specialist with no conversation has no Chat button at all (nothing starts one); older conversations of other agents don't count", async () => {
+      await open({ agentsConversations: () => Promise.resolve({ conversations: [{ ...SEO_CONV, id: "ses_2", slug: "dev" }] }) });
+      expect([...q('[data-testid="profile-header"]')!.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual([]);
+      h!.unmount();
+      await open({ agentsConversations: () => Promise.resolve({ conversations: [] }) });
+      expect(btn("Chat")).toBeUndefined();
+      expect(h!.container.textContent).not.toMatch(/New conversation/);
+    });
+
+    it("Manta (the lead) keeps New conversation and Chat, with or without a conversation", async () => {
+      await open({ ...asManta, agentsConversations: () => Promise.resolve({ conversations: [] }) }, "manta");
       const head = q('[data-testid="profile-header"]')!;
       expect([...head.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["New conversation", "Chat"]);
-      expect(h!.container.textContent).not.toMatch(/Change via Manta|Mention in a chat/);
     });
 
-    it("New conversation starts one with this agent (nothing to confirm); a refusal says why on the page", async () => {
-      await open({ agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) });
+    it("New conversation (Manta's) starts one with nothing to confirm; a refusal says why on the page", async () => {
+      await open({ ...asManta, agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) }, "manta");
       await click(btn("New conversation"));
-      expect(api.calls.agentsClearChat).toEqual([[{ slug: "seo" }]]);
-      expect(q('[data-testid="profile-action-error"]')!.textContent).toBe("Couldn't start a new conversation with SEO: OpenCode didn't start a chat for this agent");
+      expect(api.calls.agentsClearChat).toEqual([[{ slug: "manta" }]]);
+      expect(q('[data-testid="profile-action-error"]')!.textContent).toBe("Couldn't start a new conversation with Manta: OpenCode didn't start a chat for this agent");
     });
 
-    it("Chat opens the agent's current conversation; a refusal says why on the page", async () => {
-      await open({ agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
+    it("Chat opens the agent's latest conversation; a refusal says why on the page", async () => {
+      const conversations = () => Promise.resolve({ conversations: [SEO_CONV] });
+      await open({ agentsConversations: conversations, agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
       await click(btn("Chat"));
       expect(api.calls.agentsOpenChat).toEqual([[{ slug: "seo" }]]);
       expect(onOpenWindow).toHaveBeenCalledWith("manta-agents", 3);
       h!.unmount();
-      await open({ agentsOpenChat: () => Promise.reject(new Error("opencode is not running")) });
+      await open({ agentsConversations: conversations, agentsOpenChat: () => Promise.reject(new Error("opencode is not running")) });
       await click(btn("Chat"));
       expect(q('[data-testid="profile-action-error"]')?.textContent).toContain("opencode is not running");
       expect(q('[data-testid="profile-action-error"]')?.getAttribute("role")).toBe("alert");
@@ -195,7 +214,7 @@ describe("AgentProfile", () => {
 
     it("a window that fails to open is reported too", async () => {
       onOpenWindow.mockRejectedValueOnce(new Error("its chat window did not appear — try again"));
-      await open({ agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
+      await open({ agentsConversations: () => Promise.resolve({ conversations: [SEO_CONV] }), agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
       await click(btn("Chat"));
       expect(q('[data-testid="profile-action-error"]')?.textContent).toContain("did not appear");
     });
@@ -268,12 +287,13 @@ describe("AgentProfile", () => {
       expect(tab("Overview").getAttribute("aria-selected")).toBe("true");
     });
 
-    it("the sidebar's 'All N conversations' opens the Conversations tab, which lists this agent's conversations", async () => {
+    it("the Conversations tab lists this agent's conversations only", async () => {
       const conversations = [
         { id: "ses_1", slug: "seo", title: "Fix the sitemap", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [{ slug: "site", name: "Site" }] },
         { id: "ses_2", slug: "dev", title: "Not SEO's", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] },
       ];
-      await open({ agentsConversations: () => Promise.resolve({ conversations }) }, "seo", "conversations");
+      await open({ agentsConversations: () => Promise.resolve({ conversations }) });
+      await click(tab("Conversations"));
       expect(tab("Conversations").getAttribute("aria-selected")).toBe("true");
       expect(panel("Conversations").hidden).toBe(false);
       expect(qa('[data-testid="conversation-row"]').map((r) => r.getAttribute("data-id"))).toEqual(["ses_1"]);
@@ -383,6 +403,31 @@ describe("AgentProfile", () => {
       expect(api.calls.agentsSettingsSet).toEqual([[{ slug: "seo", field: "name", value: "SEO Pro" }]]);
       expect((api.calls.agentsProfile ?? []).length).toBeGreaterThan(reads);
       expect((api.calls.agentsHistory ?? []).length).toBeGreaterThan(1);
+    });
+  });
+
+  describe("the work tracker's line", () => {
+    it("says what the agent does there, under the description, as plain sentences with project names", async () => {
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: { sort: ["Ronda"], chase: ["Ronda"], handle: [{ label: "needs build", projects: ["Ronda", "MantaUI"] }] } })) });
+      const line = q('[data-testid="profile-tracker"]')!;
+      expect(line.textContent).toBe("In the tracker: sorts new items and chases stuck ones in Ronda; takes items marked “needs build” in Ronda and MantaUI.");
+      const desc = q('[data-testid="profile-header"] p')!;
+      expect(desc.textContent).toBe("Technical SEO and visibility in AI search.");
+      expect(desc.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(line.textContent).not.toMatch(/\b(label|duty|workflow|category|config)\b/i);
+    });
+    it("a long list of projects is cut and the whole list is in its tooltip", async () => {
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: { sort: ["MantaUI", "Capo", "Ronda", "Leasebot"], chase: [], handle: [] } })) });
+      const line = q('[data-testid="profile-tracker"]')!;
+      expect(line.textContent).toBe("In the tracker: sorts new items in MantaUI, Capo and 2 more.");
+      expect(line.getAttribute("title")).toBe("MantaUI, Capo, Ronda and Leasebot");
+    });
+    it("nothing is drawn for an agent with no tracker work, an empty one, or an older box", async () => {
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: undefined })) });
+      expect(q('[data-testid="profile-tracker"]')).toBeNull();
+      h!.unmount();
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: { sort: [], chase: [], handle: [] } })) });
+      expect(q('[data-testid="profile-tracker"]')).toBeNull();
     });
   });
 });

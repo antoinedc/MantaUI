@@ -1,0 +1,51 @@
+Corpus gate, phase 1, fix round 1 — output of `node scripts/sidebar-roles-report.mjs` on the dev box, read-only (tmux list, copies of the job and
+routine stores, the project registry, the OpenCode database opened read-only). Role rules are src/shared/sessionRail.mjs, the same ones the box and
+the desktop use.
+
+What changed in the report this round (owner review, 2026-12-10, section 5):
+- The agents' hidden workspace (manta-agents) is not a rail workspace and is out of the totals. It has a line of its own: Manta's chats outside any
+  project (still listed under the Manta row of the Agents section) and the specialists' conversations (profiles only).
+- Live work started by a hidden session (the tracker's conversation) is shown under its project's led chat — the most recently active drawn chat whose
+  folder belongs to the project (registry paths) — as the box now places it; with no such chat it is listed as one combined "Agent work" line.
+
+How this run compares with the review's re-run at 17:23Z (132 → 56 over every workspace; 92 → 33 in the rail; envie 26 → 2; Leasebot 13 → 4; manta-agents
+40 → 23). Nothing was tuned; the box moved, and the differences are jobs and windows that came and went:
+- Rail total: 91 → 33 here (92 → 33 at 17:23). The "after" number is the same, 33; two rail windows fewer in "before".
+- envie 25 → 2 (26 → 2): the same two chats; one job window fewer. The job records now hold 8 live jobs box-wide; one is tracker-started (project envie),
+  its starter is the hidden tracker session, and it hangs under envie's most recently active chat ("Envie lead dispatch – runner review"), the line above.
+- Leasebot 12 → 4 (13 → 4): one job window less. ronda 7 → 1 (5 → 1): two more job windows (b1–b4 style tasks), under "Agent work · 4" on its chat. The three
+  tracker-started ronda jobs of 17:23 have ended; no live ronda job has a hidden starter now, so none of them is placed by the new rule in this run.
+- manta-agents: 40 windows, the same as the review's 40 (24 Manta chats = its 23 kept + the 1 empty chat, which this line does not hide; 7 specialist conversations,
+  7 jobs, 1 routine run, 1 subagent). It is no longer counted among the rail rows. The 7 specialist conversations are the profile-only ones (dev, seo,
+  product-designer, outbound, delivery-lead, tech-lead, data-analyst); the lead's 38 top-level sessions are the list under the Manta row.
+- The one live job of manta-agents (this task) started from a Manta chat outside any project: no row in the sidebar draws it (the agents' workspace is hidden,
+  as before this phase); Fleet lists it.
+- "Live" here is the job records only (a file read cannot see which subagents are running); the box decides it live.
+
+Sidebar rows before → after, per workspace (read-only report, 2026-12-10T18:09:51.808Z)
+
+workspace               before  after  left the sidebar
+----------------------  ------  -----  ----------------
+envie                       25      2  22 job, 1 subagent
+                                       Agent work · 1 under "Envie lead dispatch – runner review,": needs-build-map-dish-panel-tile (hung there by the box: its starter is a hidden session)
+Leasebot                    12      4  6 routineRun, 2 job
+manta                       10      4  6 job
+cantina                      9      2  6 job, 1 subagent
+ronda                        7      1  4 job, 2 routineRun
+                                       Agent work · 4 under "Ronda pricing model strategy": b2-standalone-app-upgrade-page-w; fix-2-failing-sandbox-node-tests; b1-pro-billing-core-annual-price; b3-mcp-limit-messages-upgrade-li
+Capo                         6      4  2 subagent
+vcto                         5      3  2 subagent
+chevigne                     3      3  
+crypto-otc                   3      2  1 subagent
+plugin-builder               3      2  1 routineRun
+azcat                        2      2  
+bannerman-web-plugins        2      0  1 empty chat, 1 routineRun
+misc                         2      2  
+projects_ethernal-main       2      2  
+
+total (rail workspaces only): 91 rows → 33 rows over 14 workspaces
+
+manta-agents — the agents' workspace, never drawn in the rail, so not in the totals above: 40 windows (24 chat, 7 agentConversation, 7 job, 1 routineRun, 1 subagent).
+  Manta's chats outside any project, still listed under the Manta row of the Agents section: 38 (every top-level session in its home folder, windowed or not).
+  Specialists' conversations, readable from their profiles only (no list in the sidebar, none can be started): 7 (dev 1, seo 1, product-designer 1, outbound 1, delivery-lead 1, tech-lead 1, data-analyst 1).
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): phase-1-fix-round-from-owner → "Understood. I'll title this session and"

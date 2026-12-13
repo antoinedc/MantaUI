@@ -1,0 +1,899 @@
+<!doctype html>
+<!-- DESIGN EXPLORATION, ROUND 2 — one long chat per project + topics (desktop). Two variants of how topics and the chat fit together.
+     Round 1 (A/B/C): mockup.html in this folder. Decisions: decisions.md. Problem: problem.md.
+     Mock behaviour: nothing reaches a box. Sending, answering, finishing and correcting only change this page; timers fake an agent.
+     URL: ?tab=r1|v1|v2|rec&screen=away|new|progress|waiting|finish|clear|split|empty&theme=light|dark -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One chat per project, with topics: round 2 (mockup)</title>
+<style>
+/* shared with round 1 (mockup.html) */
+:root{
+  --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:20px;--sp-6:24px;--sp-8:32px;--sp-10:40px;
+  --r-xs:4px;--r-sm:6px;--r-md:8px;--r-lg:12px;--r-full:999px;
+  --font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-mono:"JetBrains Mono Variable","JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --motion-fast:120ms;--ease-out:cubic-bezier(0.22,1,0.36,1);
+  --row-h:26px;--row-px:8px;--row-py:4px;
+}
+[data-theme="dark"]{
+  color-scheme:dark;
+  --canvas:#0B1020;--panel:#0F1526;--card:#151C33;--raised:#1C2440;
+  --border-subtle:#222C49;--border:#33406B;--border-strong:#5E6C9B;
+  --tx1:#E3E8F2;--tx2:#BDC7DB;--tx3:#939FB8;--tx4:#6B7690;
+  --accent:#5A88FF;--accent-tx:#7BA0FF;--accent-solid:#5A88FF;--on-accent:#0B1020;
+  --ok:#3DD9A4;--warn:#FACC15;--danger:#FF6B7A;--danger-bg:#FF6B7A1f;--ok-bg:#3DD9A41f;--warn-bg:#FACC151f;--accent-bg:#5A88FF1f;
+  --fill:rgba(255,255,255,.04);--fill-hover:rgba(255,255,255,.07);--fill-active:rgba(255,255,255,.10);
+  --shadow-sm:0 1px 2px rgb(0 0 0 / .4);
+  --anno:#C4B5FD;--anno-bg:#C4B5FD1f;--gone:#FF9AA5;
+}
+[data-theme="light"]{
+  color-scheme:light;
+  --canvas:#FAF9F7;--panel:#F2F0EC;--card:#FFFFFF;--raised:#EAE7E1;
+  --border-subtle:#E8E4DD;--border:#DAD5CC;--border-strong:#857C6E;
+  --tx1:#33302B;--tx2:#48433C;--tx3:#665F55;--tx4:#8A8275;
+  --accent:#2E6BFF;--accent-tx:#1F55D6;--accent-solid:#1F55D6;--on-accent:#FFFFFF;
+  --ok:#0A7A53;--warn:#6E6200;--danger:#BE2F3C;--danger-bg:#BE2F3C14;--ok-bg:#0A7A5314;--warn-bg:#6E620014;--accent-bg:#2E6BFF14;
+  --fill:rgba(26,24,21,.035);--fill-hover:rgba(26,24,21,.06);--fill-active:rgba(26,24,21,.09);
+  --shadow-sm:0 1px 2px rgb(26 24 21 / .06);
+  --anno:#6D28D9;--anno-bg:#6D28D914;--gone:#A3303C;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--canvas);color:var(--tx1);font-family:var(--font-sans);-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-xs)}
+svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+svg.i.s14{width:14px;height:14px}svg.i.s12{width:12px;height:12px}
+.tx2{color:var(--tx2)}.tx3{color:var(--tx3)}.tx4{color:var(--tx4)}
+.semi{font-weight:600}
+
+/* ---------- page chrome (outside the app frame) ---------- */
+.demo{position:sticky;top:0;z-index:30;display:flex;flex-wrap:wrap;gap:var(--sp-3) var(--sp-5);align-items:center;padding:var(--sp-2) var(--sp-4);background:var(--raised);border-bottom:1px solid var(--border);font-size:12px;color:var(--tx3)}
+.demo b{font-weight:600;color:var(--tx1);font-size:13px}
+.demo .grp{display:flex;align-items:center;gap:var(--sp-2)}
+.seg{display:inline-flex;background:var(--fill-active);border-radius:var(--r-sm);padding:2px;font-size:12px}
+.seg button{border:0;background:none;border-radius:var(--r-xs);padding:3px var(--sp-3);color:var(--tx3);white-space:nowrap}
+.seg button[aria-pressed="true"]{background:var(--card);color:var(--tx1);font-weight:500;box-shadow:var(--shadow-sm)}
+.seg.big{font-size:13px}.seg.big button{padding:5px var(--sp-3)}
+.wrap{max-width:1312px;margin:0 auto;padding:var(--sp-5) var(--sp-4) var(--sp-10)}
+.ptabs{display:flex;gap:var(--sp-5);border-bottom:1px solid var(--border);overflow-x:auto;margin-bottom:var(--sp-5)}
+.ptab{flex:none;position:relative;border:0;background:none;padding:var(--sp-2) 0 10px;font-size:14px;color:var(--tx3)}
+.ptab:hover{color:var(--tx1)}
+.ptab[aria-selected="true"]{color:var(--tx1)}
+.ptab[aria-selected="true"]::after{content:"";position:absolute;inset:auto 0 0 0;border-bottom:3px solid var(--accent)}
+.ptab .k{font-weight:700;margin-right:6px}
+.pitch{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp-2) var(--sp-4);margin:0 0 var(--sp-3)}
+.pitch h2{margin:0;font-size:20px;letter-spacing:-.01em}
+.pitch p{margin:0;font-size:14px;line-height:1.5;color:var(--tx2);max-width:92ch}
+.screenbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-3);margin:var(--sp-3) 0}
+.screenbar .lbl{font-size:12px;color:var(--tx3)}
+.stage{display:flex;justify-content:center}
+.app{container:app/inline-size;width:1280px;max-width:100%;height:800px;display:grid;grid-template-columns:248px minmax(0,1fr);background:var(--canvas);border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden;box-shadow:0 10px 30px rgb(0 0 0 / .08)}
+
+/* annotations: NOT product UI */
+.newb{display:inline-flex;align-items:center;gap:3px;font:700 10px/16px var(--font-sans);letter-spacing:.04em;padding:0 6px;border-radius:var(--r-full);background:var(--anno-bg);color:var(--anno);box-shadow:inset 0 0 0 1px var(--anno);vertical-align:1px;white-space:nowrap;text-transform:uppercase}
+.anno{border:1px dashed var(--anno);background:var(--anno-bg);color:var(--anno);border-radius:var(--r-md);padding:6px 10px;font-size:12px;line-height:1.45}
+.anno b{font-weight:700}
+.gone{color:var(--gone);text-decoration:line-through;text-decoration-thickness:1px}
+.goneblk{border:1px dashed var(--gone);border-radius:var(--r-md);padding:6px 10px;font-size:12.5px;line-height:1.45;color:var(--gone)}
+.goneblk s{text-decoration-thickness:1px}
+.okp{display:inline-flex;font:600 10px/16px var(--font-sans);padding:0 6px;border-radius:var(--r-full);color:var(--anno);box-shadow:inset 0 0 0 1px var(--anno)}
+
+/* ---------- sidebar (SessionRow vocabulary) ---------- */
+.sb{border-right:1px solid var(--border);background:var(--panel);padding:var(--sp-3) var(--sp-2) var(--sp-3) var(--sp-3);font-size:13px;overflow-y:auto;display:flex;flex-direction:column;min-height:0}
+.sb-h{display:flex;align-items:center;justify-content:space-between;padding:var(--sp-4) 4px 4px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--tx4)}
+.sb-h:first-child{padding-top:0}
+.srow{position:relative;display:flex;align-items:center;gap:var(--sp-2);width:100%;min-height:var(--row-h);padding:var(--row-py) var(--row-px);margin-bottom:2px;border:0;background:none;border-radius:var(--r-md);text-align:left;color:inherit}
+.srow:hover{background:var(--fill-hover)}
+.srow.on{background:var(--raised)}
+.srow.on::before{content:"";position:absolute;left:-8px;top:50%;transform:translateY(-50%);height:16px;width:3px;border-radius:0 3px 3px 0;background:var(--accent)}
+.st{width:7px;height:7px;border-radius:50%;flex-shrink:0;background:var(--tx4)}
+.st.run{background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg);animation:pulse 1.6s ease-in-out infinite}
+.st.att{background:var(--danger);box-shadow:0 0 0 3px var(--danger-bg);animation:pulse 1.2s ease-in-out infinite}
+.st.ok{background:var(--ok)}
+.st.idle{background:var(--tx4);opacity:.6}
+.st.none{visibility:hidden}
+@keyframes pulse{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.st{animation:none !important}}
+.srow .t{flex:1;min-width:0;font:500 13px/1.4 var(--font-sans);color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow.on .t{color:var(--tx1);font-weight:600}
+.srow.muted .t{color:var(--tx3)}
+.srow.slug .t{font-family:var(--font-mono);font-size:12px;color:var(--tx3)}
+.srow .age{font:500 11px/1 var(--font-mono);color:var(--tx4);flex-shrink:0;min-width:20px;text-align:right;font-variant-numeric:tabular-nums}
+.srow.kid{padding-left:26px}
+.srow.kid::after{content:"";position:absolute;left:13px;top:0;bottom:-2px;border-left:1px solid var(--border-subtle)}
+.srow.create .t{color:var(--tx3)}
+.srow.create:hover .t{color:var(--tx1)}
+.srow .ic{color:var(--tx4);display:flex}
+.srow.on .ic{color:var(--accent-tx)}
+.badge{border-radius:var(--r-full);background:var(--danger);color:#fff;padding:0 6px;font:600 11px/18px var(--font-sans)}
+.count{font-size:12px;color:var(--tx4);font-variant-numeric:tabular-nums}
+.chev{width:18px;height:22px;flex:none;display:grid;place-items:center;color:var(--tx4);margin-left:-4px}
+.chev svg{transition:transform var(--motion-fast) var(--ease-out)}
+.srow[aria-expanded="true"] .chev svg{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){.chev svg{transition:none}}
+.sbfoot{margin-top:auto;padding-top:var(--sp-3);border-top:1px solid var(--border-subtle)}
+.av{display:inline-grid;place-items:center;flex:none;font-weight:600;color:#fff;border-radius:4px}
+.av.xs{width:16px;height:16px;font-size:8.5px;border-radius:3px}
+.av.sm{width:20px;height:20px;font-size:10px}
+.av.md{width:26px;height:26px;font-size:11px;border-radius:6px}
+.avs{display:inline-flex}.avs .av+.av{margin-left:-4px;box-shadow:0 0 0 2px var(--card)}
+
+/* ---------- main pane ---------- */
+.main{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
+.shead{height:44px;flex:none;display:flex;align-items:center;gap:var(--sp-2);padding:0 var(--sp-3) 0 var(--sp-4);border-bottom:1px solid var(--border)}
+.crumb{display:flex;align-items:center;gap:7px;font:500 13px/1 var(--font-sans);color:var(--tx1);min-width:0;white-space:nowrap;overflow:hidden}
+.crumb .mut{color:var(--tx3)}.crumb .slash{color:var(--tx4)}
+.crumb .last{overflow:hidden;text-overflow:ellipsis}
+.shead .sp{margin-left:auto;display:flex;align-items:center;gap:var(--sp-2);flex:none}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 var(--sp-3);border-radius:var(--r-sm);border:1px solid var(--border);background:var(--card);font-size:13px;font-weight:500;box-shadow:var(--shadow-sm);white-space:nowrap}
+.btn:hover{background:var(--fill-hover)}
+.btn.primary{background:var(--accent-solid);border-color:transparent;color:var(--on-accent)}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.ghost{background:transparent;border-color:transparent;box-shadow:none;color:var(--tx2)}.btn.ghost:hover{background:var(--fill-hover)}
+.btn.sm{height:28px;padding:0 var(--sp-2);font-size:12px}
+.link{border:0;background:none;padding:0;font-size:12.5px;font-weight:500;color:var(--accent-tx);display:inline-flex;align-items:center;gap:4px;min-height:24px}
+.link:hover{text-decoration:underline;text-underline-offset:2px}
+.status{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500;white-space:nowrap}
+.status.att{background:var(--danger);color:#fff;border-radius:var(--r-xs);padding:2px 8px;font-size:12px;font-weight:600}
+.upd{font-size:12px;color:var(--tx3);white-space:nowrap}
+.scroll{flex:1;min-height:0;overflow-y:auto}
+.col{max-width:820px;margin:0 auto;padding:var(--sp-6) var(--sp-6) var(--sp-10)}
+.h1{margin:0;font-size:22px;letter-spacing:-.015em}
+.sumt{margin:var(--sp-3) 0 0;font-size:16px;font-weight:500;line-height:1.4;max-width:60ch;text-wrap:balance}
+.sums{margin:var(--sp-1) 0 0;font-size:14px;line-height:1.55;color:var(--tx3);max-width:72ch;text-wrap:pretty}
+.sec-h{display:flex;align-items:baseline;gap:var(--sp-2);margin:var(--sp-6) 0 var(--sp-2);font-size:12px;font-weight:600;color:var(--tx3)}
+.sec-h .n{font-weight:500;color:var(--tx4)}
+.sec-h .r{margin-left:auto}
+
+/* work cards (in progress / waiting) */
+.wcard{border:1px solid var(--border-subtle);background:var(--card);border-radius:var(--r-md);padding:10px 12px;box-shadow:var(--shadow-sm)}
+.wcard+.wcard{margin-top:var(--sp-2)}
+.wcard.att{border-left:3px solid var(--danger)}
+.wcard.hl{outline:2px solid var(--accent);outline-offset:1px}
+.wtop{display:flex;align-items:flex-start;gap:var(--sp-2)}
+.wtop .st{margin-top:6px}
+.wttl{flex:1;min-width:0;font-size:14px;font-weight:600;line-height:1.4;border:0;background:none;padding:0;text-align:left}
+button.wttl:hover{text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--border-strong)}
+.wstate{font-size:12px;color:var(--tx3);white-space:nowrap;margin-top:2px}
+.wnow{display:flex;align-items:center;gap:var(--sp-2);margin:6px 0 0 15px;font-size:13px;line-height:1.45;color:var(--tx2)}
+.wnow .who{font-weight:600;color:var(--tx1)}
+.wnow .dur{margin-left:auto;font:500 11.5px/1 var(--font-mono);color:var(--tx3);white-space:nowrap}
+.wq{margin:6px 0 0 15px;font-size:13px;line-height:1.45;color:var(--tx1)}
+.wq .tx3{font-size:12px}
+.wacts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-3);margin:6px 0 0 15px}
+details.jobs{margin:6px 0 0 15px}
+details.jobs>summary{list-style:none;display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:12.5px;font-weight:500;color:var(--tx3);min-height:24px;border-radius:var(--r-xs)}
+details.jobs>summary::-webkit-details-marker{display:none}
+details.jobs>summary:hover{color:var(--tx1)}
+details.jobs>summary svg{transition:transform var(--motion-fast) var(--ease-out)}
+details.jobs[open]>summary svg{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){details.jobs>summary svg{transition:none}}
+.jl{list-style:none;margin:4px 0 0;padding:4px 10px;background:var(--fill);border-radius:var(--r-sm)}
+.jl li{display:grid;grid-template-columns:18px minmax(0,1fr);align-items:start;gap:2px var(--sp-2);padding:7px 0;font-size:12.5px;line-height:1.4}
+.jl li .av{margin-top:1px}
+.jl .jmeta{grid-column:2;display:flex;flex-wrap:wrap;align-items:center;gap:2px var(--sp-2)}
+.jl li+li{border-top:1px solid var(--border-subtle)}
+.jl .jt{color:var(--tx1)}
+.jl .jm{color:var(--tx3);white-space:nowrap;font-size:12px}
+.jl .jst{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--tx3);font-size:12px}
+
+/* outcome cards (done) */
+.ocard{border:1px solid var(--border-subtle);background:var(--card);border-radius:var(--r-md);padding:12px 14px}
+.ocard+.ocard{margin-top:var(--sp-2)}
+.ocard.hl{outline:2px solid var(--accent);outline-offset:1px}
+.otop{display:flex;align-items:flex-start;gap:var(--sp-2)}
+.otop .st{margin-top:6px}
+.ottl{flex:1;min-width:0;font-size:14px;font-weight:600;line-height:1.4}
+.ometa{font-size:12px;color:var(--tx3);white-space:nowrap;margin-top:2px}
+.oconc{margin:4px 0 0 15px;font-size:13.5px;line-height:1.5;color:var(--tx2);text-wrap:pretty}
+.ofoot{display:flex;flex-wrap:wrap;align-items:center;gap:6px var(--sp-3);margin:8px 0 0 15px}
+.lk{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:var(--r-full);background:var(--fill-active);font-size:12px;color:var(--tx2);border:0;white-space:nowrap}
+.lk:hover{background:var(--accent-bg);color:var(--accent-tx)}
+.tagr{display:inline-flex;align-items:center;gap:4px;font-size:11px;line-height:16px;padding:0 6px;border-radius:var(--r-full);color:var(--tx3);box-shadow:inset 0 0 0 1px var(--border);white-space:nowrap}
+.okline{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);font-size:12px;color:var(--tx3)}
+
+/* conversation */
+.msgs-in{max-width:720px;margin:0 auto;padding:var(--sp-5) var(--sp-5);display:flex;flex-direction:column;gap:var(--sp-4)}
+.uwrap{display:flex;justify-content:flex-end}
+.umsg{background:var(--fill);border:1px solid var(--border-subtle);border-radius:var(--r-lg);padding:10px 14px;font:400 14.5px/1.55 var(--font-sans);max-width:min(88%,62ch)}
+.umsg .when{display:block;font-size:11.5px;color:var(--tx4);margin-top:4px;text-align:right}
+.amsg{font:400 14.5px/1.6 var(--font-sans)}
+.refc{display:flex;align-items:center;gap:var(--sp-2);width:100%;margin-top:6px;padding:7px 10px;border:1px solid var(--border-subtle);background:var(--panel);border-radius:var(--r-md);text-align:left;font-size:13px}
+.refc:hover{border-color:var(--border)}
+.refc .t{flex:1;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.refc .s{font-size:12px;color:var(--tx3);white-space:nowrap}
+.fold{display:flex;align-items:center;gap:var(--sp-3);font-size:12px;color:var(--tx3)}
+.fold .line{flex:1;height:1px;background:var(--border-subtle)}
+.composer{padding:0 0 var(--sp-3)}
+.comp-in{max-width:720px;margin:0 auto;padding:0 var(--sp-5)}
+.chipline{display:flex;align-items:center;gap:var(--sp-2);margin-bottom:6px;font-size:12px}
+.aboutchip{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 4px 0 9px;border-radius:var(--r-full);background:var(--accent-bg);color:var(--accent-tx);font-weight:500;max-width:420px}
+.aboutchip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aboutchip button{width:20px;height:20px;border:0;background:none;border-radius:50%;display:grid;place-items:center;color:inherit}
+.aboutchip button:hover{background:var(--fill-active)}
+.cbox{border:1px solid var(--border-subtle);border-radius:var(--r-lg);background:var(--card);padding:var(--sp-3) var(--sp-4);display:flex;align-items:flex-end;gap:var(--sp-2);box-shadow:var(--shadow-sm)}
+.cbox:focus-within{border-color:var(--accent)}
+.cbox textarea{flex:1;border:0;background:none;resize:none;font:400 14.5px/1.55 var(--font-sans);min-height:24px;max-height:120px;outline:none;padding:0;field-sizing:content}
+.cbox textarea::placeholder{color:var(--tx3)}
+.send{width:28px;height:28px;border-radius:var(--r-sm);border:0;display:grid;place-items:center;flex-shrink:0;background:var(--accent);color:var(--on-accent)}
+.send:disabled{background:var(--fill-active);color:var(--tx4)}
+.metarow{display:flex;align-items:center;gap:var(--sp-2);margin-top:var(--sp-1);font-size:12px;color:var(--tx3)}
+.mbtn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 8px;border-radius:var(--r-sm);border:0;background:transparent;color:var(--tx3);font-size:12px}
+.mbtn:hover{background:var(--fill-hover);color:var(--tx1)}
+.cempty{margin:auto;text-align:center;max-width:52ch;padding:var(--sp-10) var(--sp-4);color:var(--tx3);font-size:14px;line-height:1.55}
+.cempty h3{color:var(--tx1);font-size:16px;margin:0 0 var(--sp-1)}
+
+/* layouts */
+.split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 400px}
+.split>.conv{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--border)}
+.side{overflow-y:auto;padding:var(--sp-4) var(--sp-4) var(--sp-8);background:var(--canvas)}
+.side .sumt{font-size:15px}
+.side .sums{font-size:13.5px}
+.convcol{display:flex;flex-direction:column;min-height:0;flex:1}
+.pinwork{max-width:720px;margin:var(--sp-4) auto 0;padding:0 var(--sp-5);width:100%}
+.banner{display:flex;align-items:center;gap:var(--sp-3);padding:8px 12px;border-radius:var(--r-md);background:var(--ok-bg);font-size:13px;color:var(--tx1)}
+.homecomp{margin-top:var(--sp-4)}
+.pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);font-size:12px;color:var(--tx2)}
+.irow{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:4px var(--sp-3);align-items:start;width:100%;padding:10px var(--sp-2);border:0;border-bottom:1px solid var(--border-subtle);background:none;text-align:left;border-radius:0}
+.irow:hover{background:var(--fill-hover)}
+.irow .st{margin-top:7px}
+.irow .t{font-size:14px;font-weight:600;line-height:1.4}
+.irow .sub{grid-column:2;font-size:13px;color:var(--tx3);line-height:1.45}
+.irow .meta{font-size:12px;color:var(--tx3);white-space:nowrap;display:flex;align-items:center;gap:var(--sp-2)}
+.projtag{font-size:11.5px;font-weight:600;color:var(--tx3);margin-right:6px}
+.toast{position:absolute;left:50%;bottom:84px;transform:translateX(-50%);background:var(--tx1);color:var(--canvas);border-radius:var(--r-md);padding:8px 14px;font-size:13px;box-shadow:0 8px 24px rgb(0 0 0 / .2);z-index:5;display:flex;gap:var(--sp-3);align-items:center;white-space:nowrap}
+.toast button{border:0;background:none;color:inherit;font-weight:600;text-decoration:underline;padding:0}
+.decis{border:1px solid var(--border);border-left:3px solid var(--danger);background:var(--card);border-radius:var(--r-md);padding:12px 14px;display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-4);align-items:center}
+.decis+.decis{margin-top:var(--sp-2)}
+.decis .b{flex:1;min-width:16rem}
+.decis .t{font-size:14px;font-weight:600}
+.decis .s{font-size:12.5px;color:var(--tx3);margin-top:2px}
+.rtable{width:100%;border-collapse:collapse;font-size:13px}
+.rtable th{font-size:12px;font-weight:600;color:var(--tx3);text-align:left;padding:6px 8px;border-bottom:1px solid var(--border)}
+.rtable td{padding:10px 8px;border-bottom:1px solid var(--border-subtle);vertical-align:top}
+.pblock{padding-top:var(--sp-5);border-top:1px solid var(--border-subtle);margin-top:var(--sp-5)}
+.pblock:first-of-type{border-top:0;margin-top:0;padding-top:0}
+.ph{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap}
+.ph h3{margin:0;font-size:18px;letter-spacing:-.01em}
+.wn{margin-top:var(--sp-3)}
+.wn h4{margin:0 0 4px;font-size:12px;font-weight:500;color:var(--tx3)}
+.wn .r{display:flex;align-items:center;gap:var(--sp-2);padding:5px 0;font-size:13px}
+.wn .r .dur{margin-left:auto;font:500 11.5px/1 var(--font-mono);color:var(--tx3)}
+.quiet{display:grid;grid-template-columns:140px minmax(0,1fr) auto;gap:var(--sp-3);padding:8px 0;border-bottom:1px solid var(--border-subtle);font-size:13px}
+
+/* notes under the frame */
+.notes{margin-top:var(--sp-5);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--sp-4)}
+.note{background:var(--panel);border-radius:var(--r-lg);padding:var(--sp-4)}
+.note h3{margin:0 0 var(--sp-2);font-size:13px;font-weight:600;color:var(--tx2)}
+.note p,.note li{margin:0;font-size:13.5px;line-height:1.5}
+.note ul{margin:0;padding-left:18px}.note li+li{margin-top:5px}
+@media (max-width:1100px){.notes{grid-template-columns:1fr 1fr}}
+.doc{max-width:980px}
+.doc h2{font-size:20px;margin:0 0 var(--sp-2);letter-spacing:-.01em}
+.doc h3{font-size:15px;margin:var(--sp-6) 0 var(--sp-2)}
+.doc p,.doc li{font-size:14.5px;line-height:1.6;color:var(--tx2)}
+.doc p{margin:0 0 var(--sp-3)}
+.doc ul,.doc ol{margin:0 0 var(--sp-3);padding-left:20px}
+.doc li+li{margin-top:4px}
+.doc b{color:var(--tx1)}
+.doc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.45;margin:0 0 var(--sp-4)}
+.doc th,.doc td{text-align:left;vertical-align:top;padding:var(--sp-2) var(--sp-3);border-bottom:1px solid var(--border-subtle);color:var(--tx2)}
+.doc thead th{font-size:12px;color:var(--tx3);font-weight:600;border-bottom:1px solid var(--border)}
+.doc tbody th{font-weight:600;color:var(--tx1)}
+.probgrid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:var(--sp-6);align-items:start}
+.today{border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden;position:sticky;top:64px}
+.today .sb{height:720px;border-right:0}
+.today .cap{padding:8px 12px;font-size:12px;color:var(--tx3);background:var(--raised);border-bottom:1px solid var(--border)}
+.reccall{background:var(--accent-bg);border-radius:var(--r-lg);padding:var(--sp-4) var(--sp-5);margin:var(--sp-3) 0 var(--sp-4)}
+.reccall p{margin:0;color:var(--tx1)}
+.w.good{color:var(--ok);font-weight:600}.w.mid{color:var(--warn);font-weight:600}.w.bad{color:var(--danger);font-weight:600}
+.src{font-size:12.5px}
+.src a{color:var(--accent-tx)}
+/* ---------- round 2 additions ---------- */
+.split{grid-template-columns:minmax(0,1fr) 372px}
+.conv{position:relative}
+.side .sec-h:first-of-type{margin-top:var(--sp-4)}
+.ptitle{margin:6px 0 0;font-size:14.5px;font-weight:600;line-height:1.4;text-wrap:balance}
+.pshort{margin:4px 0 0;font-size:13px;line-height:1.5;color:var(--tx3);text-wrap:pretty}
+.wcard.sel{outline:2px solid var(--accent);outline-offset:1px}
+.wcard .wttl{cursor:pointer}
+.since{display:flex;align-items:center;gap:var(--sp-3);font-size:12px;font-weight:600;color:var(--accent-tx)}
+.since .line{flex:1;height:1px;background:var(--accent);opacity:.5}
+.uprow{display:flex;align-items:center;gap:var(--sp-2);font-size:12.5px;color:var(--tx3);margin-bottom:6px}
+.uprow .tl{border:0;background:none;padding:0;font-weight:600;color:var(--tx1);font-size:12.5px;text-align:left;min-height:24px}
+.uprow .tl:hover{text-decoration:underline;text-underline-offset:2px}
+.uprow .at{margin-left:auto;white-space:nowrap;color:var(--tx4)}
+.inl{margin-top:8px}
+.inl .wcard{box-shadow:none}
+.doneref{display:flex;align-items:center;gap:var(--sp-2);margin-top:8px;padding:7px 10px;border:1px solid var(--border-subtle);background:var(--panel);border-radius:var(--r-md);font-size:13px}
+.doneref .t{flex:1;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:0;background:none;padding:0;text-align:left}
+.doneref .t:hover{text-decoration:underline;text-underline-offset:2px}
+.doneref .s{font-size:12px;color:var(--tx3);white-space:nowrap}
+.quote{margin:6px 0 0 15px;padding-left:8px;border-left:2px solid var(--border);font-size:12.5px;line-height:1.45;color:var(--tx3)}
+.corr{display:flex;flex-wrap:wrap;align-items:center;gap:4px var(--sp-2);margin-top:8px;font-size:12.5px;color:var(--tx3);position:relative}
+.qcard{border:1px solid var(--border);border-left:3px solid var(--danger);background:var(--card);border-radius:var(--r-md);padding:10px 12px}
+.qcard .qh{font-size:12px;color:var(--tx3)}
+.qcard .qt{margin-top:4px;font-size:14px;line-height:1.5;color:var(--tx1)}
+.qopts{display:flex;flex-wrap:wrap;gap:var(--sp-2);margin-top:10px}
+.qopt{border:1px solid var(--border);background:var(--card);border-radius:var(--r-sm);padding:6px 10px;font-size:13px;text-align:left}
+.qopt:hover{border-color:var(--accent);background:var(--accent-bg)}
+.qother{display:flex;gap:var(--sp-2);margin-top:8px}
+.qother input{flex:1;height:30px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--card);padding:0 8px;font-size:13px}
+.qlinks{display:flex;gap:var(--sp-2);margin-top:8px}
+.lensbar{flex:none;display:flex;align-items:center;gap:var(--sp-3);padding:8px var(--sp-4);background:var(--panel);border-bottom:1px solid var(--border);font-size:13px}
+.lensbar .lt{min-width:0;flex:1;display:flex;align-items:center;gap:var(--sp-2)}
+.lensbar .lt b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.lensbar .lt .tx3{white-space:nowrap}
+.part{display:block;margin-top:6px;font-size:12px;color:var(--tx3)}
+.part button{font-size:12px}
+.infull{display:flex;justify-content:flex-end;margin-top:2px}
+.dim{color:var(--tx4)}
+.menu{position:absolute;z-index:6;bottom:100%;left:0;margin-bottom:4px;min-width:300px;background:var(--card);border:1px solid var(--border);border-radius:var(--r-md);box-shadow:0 8px 24px rgb(0 0 0 / .14);padding:4px}
+.menu .mh{padding:6px 8px 4px;font-size:11.5px;font-weight:600;color:var(--tx4)}
+.menu button{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;padding:6px 8px;border-radius:var(--r-xs);font-size:13px;text-align:left;min-height:28px}
+.menu button:hover,.menu button:focus-visible{background:var(--fill-hover)}
+.drow{width:100%;display:grid;grid-template-columns:12px minmax(0,1fr);gap:2px var(--sp-2);padding:9px 2px;border:0;border-top:1px solid var(--border-subtle);background:none;text-align:left}
+.drow:hover{background:var(--fill-hover)}
+.drow .st{margin-top:6px}
+.drow .t{font-size:13.5px;font-weight:600;line-height:1.4}
+.drow .c{grid-column:2;font-size:12.5px;line-height:1.45;color:var(--tx2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.drow .m{grid-column:2;font-size:11.5px;color:var(--tx3);display:flex;flex-wrap:wrap;gap:2px 8px}
+.drow .m .away{color:var(--accent-tx);font-weight:600}
+.drow.sel{outline:2px solid var(--accent);outline-offset:-2px;border-radius:var(--r-sm)}
+.older{display:flex;align-items:center;gap:var(--sp-3);margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);font-size:12.5px;color:var(--tx3)}
+.flash{animation:flash 1.6s var(--ease-out) 1}
+@keyframes flash{0%,40%{box-shadow:0 0 0 3px var(--accent)}100%{box-shadow:0 0 0 0 transparent}}
+@media (prefers-reduced-motion:reduce){.flash{animation:none;outline:2px solid var(--accent)}}
+.latest{position:absolute;right:20px;bottom:96px;z-index:4;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);box-shadow:0 4px 12px rgb(0 0 0 / .12);font-size:12px;font-weight:500}
+.mockctl{display:inline-flex;align-items:center;gap:var(--sp-2);font-size:12px;color:var(--anno)}
+.fb{background:var(--panel);border-radius:var(--r-lg);padding:var(--sp-4) var(--sp-5);margin:0 0 var(--sp-4);font-size:14.5px;line-height:1.6;color:var(--tx2)}
+.fb q{font-style:italic}
+.v-pair{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-4);margin:var(--sp-3) 0 var(--sp-4)}
+.v-pair .note h3{font-size:14px;color:var(--tx1)}
+::view-transition-group(*){animation-duration:180ms}
+@media (prefers-reduced-motion:reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none !important}}
+</style>
+</head>
+<body>
+<div class="demo" role="region" aria-label="Mockup controls">
+  <b>One chat per project, with topics — round 2</b>
+  <span>Design exploration · desktop · nothing here reaches a box</span>
+  <a class="link" href="https://3655737043030f5927b6c531f05ea650.boxes.mantaui.com/pages/consolidated-work" title="Round 1 page (also mockup.html in this folder)">← Round 1: A, B, C</a>
+  <span class="grp" style="margin-left:auto">Theme
+    <span class="seg" id="themeSeg"><button type="button" data-theme-set="light" aria-pressed="true">Light</button><button type="button" data-theme-set="dark" aria-pressed="false">Dark</button></span>
+  </span>
+</div>
+
+<div class="wrap">
+  <div class="ptabs" role="tablist" aria-label="Round 2" id="ptabs">
+    <button type="button" class="ptab" role="tab" id="t-r1" aria-selected="false" tabindex="-1" data-tab="r1">Round 1 &amp; your feedback</button>
+    <button type="button" class="ptab" role="tab" id="t-v1" aria-selected="true" tabindex="0" data-tab="v1"><span class="k">1</span>Jump to it in the chat</button>
+    <button type="button" class="ptab" role="tab" id="t-v2" aria-selected="false" tabindex="-1" data-tab="v2"><span class="k">2</span>Focus on one topic</button>
+    <button type="button" class="ptab" role="tab" id="t-rec" aria-selected="false" tabindex="-1" data-tab="rec">Recommendation &amp; decisions</button>
+  </div>
+
+  <!-- ===================== ROUND 1 RECAP ===================== -->
+  <section role="tabpanel" id="p-r1" aria-labelledby="t-r1" hidden>
+    <div class="doc">
+      <h2>Where round 1 left off</h2>
+      <p>Round 1 showed three ways to start and follow work: <b>A</b> one ongoing chat per project with a panel of cards, <b>B</b> topics that close themselves, each its own chat with an “Agent work” card, <b>C</b> one “Tell Manta what you need” box grouped by Waiting on you / In progress. <a class="link" href="https://3655737043030f5927b6c531f05ea650.boxes.mantaui.com/pages/consolidated-work">Open round 1</a> (also <code>mockup.html</code> next to this file).</p>
+      <h3>What you said</h3>
+      <div class="fb"><q>The general direction should be A, one thread per project, because when I come back to a project, I don’t want to have to open like five different subsessions to see what has been done. I like the topic idea of option B, especially the card that shows inside it like agent work … with the in progress, which agent is working and the dropdown. … Maybe by keeping some of the cards pinned down. The sidebar on the right is also interesting … The done part over the last seven days is interesting but … should be cleared kind of automatically … For option C, … “Tell Manta what you need” and then the waiting on you / in progress is good but … this makes it harder to have an actual chat with Manta. … We still need the chat because there needs to be some back and forth.</q></div>
+      <h3>What round 2 keeps fixed</h3>
+      <ul>
+        <li><b>One long chat per project with Manta</b>, with real back-and-forth. You never start or clear a chat.</li>
+        <li><b>Each thing you ask becomes a topic.</b> Its card (status, who is working, Agent work dropdown) sits in the chat where you asked.</li>
+        <li><b>The panel on the right lists the project’s topics</b>: Waiting on you, In progress, Done. The active cards stay pinned there, so you never scroll the chat to find them.</li>
+        <li><b>Done clears itself</b> and stays reachable through “Older” and search.</li>
+        <li><b>From C, only</b> the “Tell Manta what you need” start and the Waiting on you / In progress grouping.</li>
+        <li><b>Step 1 still stands</b>: no sidebar rows for agent jobs or routine runs, no agent chats, outcome cards, Fleet trimmed.</li>
+      </ul>
+      <h3>The open question this round answers</h3>
+      <p>If everything lives in one long chat, what does clicking a topic do? Both variants share everything above; they differ only there:</p>
+      <ul>
+        <li><b>1 · Jump to it in the chat.</b> Clicking a topic scrolls the chat to it. Updates post into the chat as short lines. Manta works out which topic a new message belongs to; you correct it if it guessed wrong.</li>
+        <li><b>2 · Focus on one topic.</b> Clicking a topic shows only that topic’s messages, in the same place, with “Back to full chat”. What you write while focused goes to that topic, with no guessing. This replaces round 1’s “About this”.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section role="tabpanel" id="p-v1" aria-labelledby="t-v1"></section>
+  <section role="tabpanel" id="p-v2" aria-labelledby="t-v2" hidden></section>
+
+  <!-- ===================== RECOMMENDATION ===================== -->
+  <section role="tabpanel" id="p-rec" aria-labelledby="t-rec" hidden>
+    <div class="doc">
+      <h2>Recommendation: variant 2, with variant 1’s jump inside it</h2>
+      <div class="reccall"><p><b>Focus on one topic</b> gives you what you liked in B (a topic you can open, with its own back-and-forth) without splitting the project into separate chats: it is the same chat, shown for one topic. It also makes replying to one topic reliable, because what you write while focused goes there, so Manta doesn’t have to guess. From variant 1 it keeps two things: updates posted into the chat as short lines, and an “In full chat” link on each message, which jumps to that point in the whole conversation.</p></div>
+      <h3>How the two compare</h3>
+      <table>
+        <thead><tr><th>What matters to you</th><th>1 · Jump to it</th><th>2 · Focus on one topic</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Coming back to a project</th><td colspan="2">Same in both: the chat opens at “Since you were here”, the panel shows what’s waiting, what’s moving and what finished.</td></tr>
+          <tr><th scope="row">Seeing one topic’s whole story</th><td><span class="w mid">Scattered</span>: your ask, Manta’s answer and later updates are at different heights in the chat; you jump between them.</td><td><span class="w good">In one place</span>: only that topic’s messages, in order.</td></tr>
+          <tr><th scope="row">Adding to one topic</th><td><span class="w mid">Manta guesses</span> from what you wrote; you check “Added to …” and fix it with “Not this one?”.</td><td><span class="w good">Certain</span> while focused. In the full chat Manta still guesses, the same as variant 1.</td></tr>
+          <tr><th scope="row">Keeping the feel of one conversation</th><td><span class="w good">Fully</span>: the chat never changes shape.</td><td><span class="w mid">Mostly</span>: the focused view hides other topics until you go back. The bar at the top always says so.</td></tr>
+          <tr><th scope="row">What it takes to build</th><td>Smaller: scroll to a place in the chat; the “Added to” line.</td><td>Larger: the chat must know which messages belong to which topic, down to the part of a message (the box already records this for each ask).</td></tr>
+        </tbody>
+      </table>
+      <h3>Why not threads on the side (a third option I weighed)</h3>
+      <p>Each topic’s back-and-forth could open in the right panel, like replies in Slack. I left it out: it brings back “open five sub-conversations to see what happened”, which is what you want to avoid, and it takes the panel away from the topic list.</p>
+      <h3>New concepts in round 2</h3>
+      <div id="newTable"></div>
+      <h3>Decisions for you</h3>
+      <ol>
+        <li><b>Variant 1 or 2?</b> I recommend 2, with “In full chat” from 1.</li>
+        <li><b>When does Done clear?</b> I recommend: a finished topic stays in Done until 2 days after you first saw it, so what finished while you were away is always there when you come back. After that it moves to “Older” (kept, searchable). Round 1’s fixed “last 7 days” is what you found cluttered.</li>
+        <li><b>“Since you were here”</b>: open a project at the first thing that happened since your last visit, marked by a line. I recommend yes. <span class="okp">proposed, needs your OK</span></li>
+        <li><b>Which updates post into the chat?</b> I recommend only three kinds: a topic needs you, a topic finished, a topic stopped. Progress steps (review passed, fix round) stay inside “Agent work”, so the chat stays readable.</li>
+        <li><b>Correcting a split</b>: “Keep as one topic” on Manta’s message, and “Not this one?” to move a message to another topic or make it a new one. You can also just say it (“those are the same thing”). I recommend both buttons. <span class="okp">proposed, needs your OK</span></li>
+        <li><b>Pinning</b>: active topics are pinned in the panel automatically; they leave when done. A manual “Pin” for a finished topic is not drawn. I recommend leaving it out unless you miss it. <span class="okp">proposed, needs your OK</span></li>
+        <li><b>The panel and the Explorer</b> share the right side of the window today. I recommend: the topic panel is the default there for a project chat; opening the Explorer or Artifacts replaces it, as they replace each other now.</li>
+      </ol>
+      <h3>Unchanged from round 1</h3>
+      <p>Step 1 (no job or routine rows, no agent chats, outcome cards, Fleet trimmed), the “Personal” chat for things that belong to no project, and the open question on PR / deploy links (the box records commits and reports, not PR links).</p>
+    </div>
+  </section>
+</div>
+
+<template id="tplV">
+  <div class="pitch"><h2 data-f="name"></h2><p data-f="idea"></p></div>
+  <div class="screenbar"><span class="lbl">Show:</span><span class="seg big" data-f="screens"></span><span data-f="extra"></span></div>
+  <div class="stage"><div class="app"><nav class="sb" aria-label="Sidebar"></nav><div class="main"></div></div></div>
+  <p class="sr" aria-live="polite" data-f="live" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></p>
+  <div class="notes" data-f="notes"></div>
+</template>
+
+<script>
+"use strict";
+/* ---------------- data (Envie, real names; outcomes written for the mock) ---------------- */
+const AG={
+  manta:{n:"Manta",c:"#2E6BFF",i:"M"}, dev:{n:"Dev",c:"#0A7A53",i:"D"}, des:{n:"Designer",c:"#A63D86",i:"Pd"},
+  rev:{n:"Reviewer",c:"#8A5A00",i:"R"}
+};
+const PROJ={
+  envie:{name:"Envie",upd:"4 minutes ago",title:"Menus now come from restaurants’ own sites; refresh safety and map filters are next",
+    short:"Menu reading shipped and works for 41 of 50 test restaurants. Dev is making sure a refresh never deletes a menu when a restaurant’s site is down, the Designer is redoing the dish list with full names, and the iOS map filters wait for your pick."},
+  ronda:{name:"ronda",st:"run"}, leasebot:{name:"Leasebot",st:"att"},
+  capo:{name:"Capo",upd:"2 days ago",quiet:"Nothing running. Last: payout export fixed, 2 days ago."},
+  cantina:{name:"cantina",st:"idle"}, mantaui:{name:"MantaUI",st:"idle"}, personal:{name:"Personal",st:"idle"}
+};
+const ORDER=["envie","ronda","leasebot","capo","cantina","mantaui"];
+const T0=[
+  {id:"r2",p:"envie",st:"att",title:"iOS map filters",asked:"map filters for iOS: mock up two directions, I want to pick",askedAt:"yesterday 17:20",
+   q:"Filter chips above the map (direction A), or in a sheet under it (direction B)?",qWho:"Designer",qAt:"today 8:15",opts:["Chips above the map (A)","A sheet under the map (B)"],
+   jobs:[{a:"des",t:"Mock up both directions",s:"ok",m:"Opus 5.5",d:"41 min"}]},
+  {id:"r1",p:"envie",st:"run",title:"Keep menus when a restaurant’s site is down",askedAt:"yesterday 17:45",
+   span:"the refresh deleted Chez Paul’s menu when their site was down, fix that and check robots.txt too.",
+   now:{a:"dev",t:"Building the fix: a failing site keeps its last good menu",d:"1 h 10 min"},
+   jobs:[{a:"dev",t:"Find why menus were deleted",s:"ok",m:"Opus 5.5",d:"12 min"},{a:"rev",t:"Check the plan",s:"ok",m:"GPT-6.2",d:"6 min"},{a:"dev",t:"Build the fix",s:"run",m:"Sonnet 5",d:"1 h 10 min"}]},
+  {id:"r3",p:"envie",st:"run",title:"Dish filter: show full dish names",askedAt:"yesterday 17:45",
+   span:"Also the dish filter cuts names, show them in full",
+   now:{a:"des",t:"Mocking up the dish list with names on two lines",d:"25 min"},
+   jobs:[{a:"des",t:"Mock up the dish list",s:"run",m:"Opus 5.5",d:"25 min"}]},
+  {id:"d1",p:"envie",st:"ok",title:"Read restaurant menus from their own sites",asked:"read menus from the restaurants’ own sites instead of Google, start with the 50 test ones",
+   concl:"Menus are read for 41 of the 50 test restaurants. The 9 misses only publish PDF menus; a follow-up is suggested, not started.",
+   took:"1 day 5 h",ended:"last night",away:true,leave:"Leaves Done on Saturday",links:[["pr","PR #212 · merged"],["live","Live on envie.app"]],ag:["dev","rev"],
+   jobs:[{a:"dev",t:"Build the menu reader",s:"ok",m:"Opus 5.5",d:"3 h 10 min"},{a:"rev",t:"Review",s:"ok",m:"GPT-6.2",d:"18 min"},{a:"dev",t:"Fix round: 2 review findings",s:"ok",m:"Sonnet 5",d:"40 min"},{a:"dev",t:"Check on the 50 test restaurants",s:"ok",m:"Sonnet 5",d:"1 h 5 min"}]},
+  {id:"d2",p:"envie",st:"ok",title:"Two-line address on quotes",asked:"addresses get cut off on quotes, put them on two lines",
+   concl:"Every quote now shows the address on two lines; long street names no longer get cut.",took:"3 h 20 min",ended:"yesterday 14:50",leave:"Leaves Done tomorrow",
+   links:[["pr","PR #208 · merged"]],ag:["dev","rev"],jobs:[{a:"dev",t:"Build",s:"ok",m:"Sonnet 5",d:"1 h 2 min"},{a:"rev",t:"Review",s:"ok",m:"GPT-6.2",d:"11 min"}]},
+  {id:"c1",p:"capo",st:"ok",title:"Payout export fixed",asked:"the payout export has the wrong totals for split bills",concl:"Split bills are now counted once in the payout export; last month’s file was regenerated.",
+   took:"2 h 40 min",ended:"Tuesday",leave:"Leaves Done tomorrow",links:[["pr","PR #77 · merged"]],ag:["dev"],jobs:[{a:"dev",t:"Fix the export",s:"ok",m:"Sonnet 5",d:"2 h 40 min"}]}
+];
+const M0=[
+  {k:"fold",t:[]},
+  {k:"u",at:"Monday 14:02",text:"read menus from the restaurants’ own sites instead of Google, start with the 50 test ones",t:["d1"]},
+  {k:"m",text:"Dev builds it; the reviewer checks it before it ships.",cards:["d1"],t:["d1"]},
+  {k:"u",at:"yesterday 11:30",text:"addresses get cut off on quotes, put them on two lines",t:["d2"]},
+  {k:"m",text:"Dev is on it.",cards:["d2"],t:["d2"]},
+  {k:"upd",kind:"done",id:"d2",at:"yesterday 14:50",t:["d2"]},
+  {k:"u",at:"yesterday 17:20",text:"map filters for iOS: mock up two directions, I want to pick",t:["r2"]},
+  {k:"m",text:"The Designer is mocking up both directions.",cards:["r2"],t:["r2"]},
+  {k:"u",at:"yesterday 17:45",parts:[{id:"r1",text:"the refresh deleted Chez Paul’s menu when their site was down, fix that and check robots.txt too."},{id:"r3",text:"Also the dish filter cuts names, show them in full"}],t:["r1","r3"]},
+  {k:"m",split:true,text:"You asked for two separate things, so I made two topics. Each one can finish on its own.",cards:["r1","r3"],t:["r1","r3"]},
+  {k:"since",at:"yesterday 18:02",t:[]},
+  {k:"upd",kind:"done",id:"d1",at:"last night 21:40",t:["d1"]},
+  {k:"upd",kind:"ask",id:"r2",at:"today 8:15",t:["r2"]}
+];
+const clone=o=>JSON.parse(JSON.stringify(o));
+
+/* ---------------- helpers ---------------- */
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const I={
+  chev:'<svg class="i s12" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  send:'<svg class="i s14" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+  down:'<svg class="i s12" viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg>',
+  back:'<svg class="i s12" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>',
+  bell:'<svg class="i s14" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
+  grid:'<svg class="i s14" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
+  clock:'<svg class="i s14" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  users:'<svg class="i s14" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  pr:'<svg class="i s12" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6 8v8M18 16V9a3 3 0 0 0-3-3h-4"/></svg>',
+  live:'<svg class="i s12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  file:'<svg class="i s12" viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/></svg>',
+  focus:'<svg class="i s12" viewBox="0 0 24 24"><path d="M3 4h18l-7 8v6l-4 2v-8z"/></svg>'
+};
+const av=(k,sz="xs")=>{const a=AG[k]||AG.manta;return `<span class="av ${sz}" style="background:${a.c}" title="${esc(a.n)}" aria-hidden="true">${esc(a.i)}</span>`;};
+const NEW=n=>`<span class="newb" title="New concept ${n}: see Recommendation & decisions">New ${n}</span>`;
+const OK=`<span class="okp">proposed, needs your OK</span>`;
+const stWord=t=>t.starting?"Starting":t.st==="run"?"In progress":t.st==="att"?"Waiting on you":"Done";
+const stDot=t=>t.starting?"run":t.st;
+
+/* ---------------- state ---------------- */
+const SCREENS=[["away","Coming back after being away"],["new","Starting a new ask"],["progress","In progress + agent work"],["waiting","Waiting on you"],["finish","A topic finishing"],["clear","Done clears itself"],["split","One message, two topics"],["empty","A quiet project (start)"]];
+function fresh(){return {project:"envie",topics:clone(T0),msgs:{envie:clone(M0),capo:[]},sel:null,lens:null,jump:null,scroll:"bottom",openJobs:new Set(),menu:null,draft:"",toast:null,undo:null,showLatest:false,day:"thu",focus:false,hint:null,older:{envie:6,capo:3}};}
+const ST={v1:fresh(),v2:fresh()};
+const tp=(S,id)=>S.topics.find(t=>t.id===id);
+const msgs=S=>S.msgs[S.project]||(S.msgs[S.project]=[]);
+let uid=0;
+function titleFrom(t){let s=t.trim().replace(/\s+/g," ").replace(/^(also|and|please|can you|could you)\s+/i,"");s=s.split(/[.!?\n]/)[0];const w=s.split(" ").slice(0,7).join(" ");return (w.charAt(0).toUpperCase()+w.slice(1)).replace(/,$/,"")+(s.split(" ").length>7?"…":"");}
+
+/* ---------------- shared pieces ---------------- */
+function jobsBlock(t,S,pre=""){
+  if(!t.jobs||!t.jobs.length) return "";
+  const k=pre+t.id;
+  return `<details class="jobs" data-jobs="${k}"${S.openJobs.has(k)?" open":""}><summary>${I.chev} Agent work · ${t.jobs.length}</summary>
+    <ul class="jl">${t.jobs.map(j=>`<li>${av(j.a)}<span class="jt">${esc(AG[j.a].n)} · ${esc(j.t)}</span>
+      <span class="jmeta"><span class="jst"><span class="st ${j.s==="run"?"run":"ok"}"></span>${j.s==="run"?"running "+esc(j.d):"took "+esc(j.d)}</span><span class="jm">· ${esc(j.m)}</span><button type="button" class="link" data-act="toast" data-t="Opens “${esc(AG[j.a].n+" · "+j.t)}” read-only, as today’s Open session does.">Open</button></span></li>`).join("")}</ul></details>`;
+}
+/* the topic card (B's card): used inline in the chat and pinned in the panel */
+function topicCard(t,S,o={}){
+  const sel=S.sel===t.id&&o.panel?" sel":"";
+  let body="";
+  if(t.st==="att") body=`<div class="wq">${esc(t.q)}<div class="tx3">${esc(t.qWho)} is waiting for your answer · since ${esc(t.qAt)}</div></div>
+    ${o.panel?`<div class="wacts"><button type="button" class="btn sm" data-act="focus" data-id="${t.id}">Answer</button></div>`:""}`;
+  else if(t.starting) body=`<div class="wnow"><span class="tx3">Manta is reading this and choosing who takes it…</span></div>`;
+  else if(t.now) body=`<div class="wnow">${av(t.now.a)}<span><span class="who">${esc(AG[t.now.a].n)}</span> · ${esc(t.now.t)}</span><span class="dur">${esc(t.now.d)}</span></div>`;
+  return `<div class="wcard ${t.st==="att"?"att":""}${sel}" ${o.anchor?`data-anchor="${o.anchor}"`:""} data-card="${t.id}">
+    <div class="wtop"><span class="st ${stDot(t)}"></span><button type="button" class="wttl" data-act="focus" data-id="${t.id}" title="${S.v==="v1"?"Jump to it in the chat":"Show only this topic"}">${esc(t.title)}</button><span class="wstate">${stWord(t)}</span></div>
+    ${o.quote?`<div class="quote">“${esc(o.quote)}”</div>`:""}
+    ${body}${jobsBlock(t,S,o.panel?"p-":"")}</div>`;
+}
+function outcomeCard(t,S){
+  return `<article class="ocard" data-anchor="o-${t.id}" aria-label="${esc(t.title)}">
+    <div class="otop"><span class="st ok"></span><button type="button" class="wttl ottl" data-act="focus" data-id="${t.id}">${esc(t.title)}</button><span class="ometa">Done ${esc(t.ended)} · took ${esc(t.took)}</span></div>
+    <div class="oconc">${esc(t.concl)}</div>
+    <div class="ofoot"><span class="avs">${(t.ag||[]).map(a=>av(a,"sm")).join("")}</span>
+      ${(t.links||[]).map(([k,x])=>`<button type="button" class="lk" data-act="toast" data-t="Opens ${esc(x)} (mock link).">${I[k]||I.file}${esc(x)}</button>`).join("")}</div>
+    ${jobsBlock(t,S)}</article>`;
+}
+function questionCard(t,S){
+  if(t.answer) return `<div class="qcard" style="border-left-color:var(--border-strong)" data-anchor="q-${t.id}"><div class="qh"><button type="button" class="wttl" style="font-size:13.5px" data-act="focus" data-id="${t.id}">${esc(t.title)}</button> · ${esc(t.qWho)} asked</div><div class="qt">${esc(t.q)}</div><div class="qh" style="margin-top:6px">You answered: <b style="color:var(--tx1)">${esc(t.answer)}</b></div></div>`;
+  return `<div class="qcard" data-anchor="q-${t.id}"><div class="qh"><button type="button" class="wttl" style="font-size:13.5px" data-act="focus" data-id="${t.id}">${esc(t.title)}</button> · ${esc(t.qWho)} asks</div><div class="qt">${esc(t.q)}</div>
+    <div class="qlinks"><button type="button" class="lk" data-act="toast" data-t="Opens the two mockups (mock link).">${I.file}Direction A mockup</button><button type="button" class="lk" data-act="toast" data-t="Opens the two mockups (mock link).">${I.file}Direction B mockup</button></div>
+    <div class="qopts">${t.opts.map(o=>`<button type="button" class="qopt" data-act="opt" data-id="${t.id}" data-v="${esc(o)}">${esc(o)}</button>`).join("")}</div>
+    <form class="qother" data-form="qans" data-id="${t.id}"><input name="a" aria-label="Or type your own answer" placeholder="Or type your own answer…"><button type="submit" class="btn sm">Send answer</button></form></div>`;
+}
+const um=(text,at,anchor,extra="")=>`<div class="uwrap" data-anchor="${anchor}"><div class="umsg">${text}<span class="when">${esc(at)}</span>${extra}</div></div>`;
+
+/* ---------------- the chat ---------------- */
+function renderMsg(S,m,i){
+  const L=S.lens, a=`m-${i}`;
+  const inFull=L?`<div class="infull"><button type="button" class="link" data-act="infull" data-a="${a}">In full chat ↗</button></div>`:"";
+  if(m.k==="fold") return `<div class="fold" data-anchor="${a}"><span class="line"></span><span>Earlier in this conversation · continued 3 times</span><span class="line"></span></div>`;
+  if(m.k==="since") return `<div class="since" data-anchor="since"><span class="line"></span><span>Since you were here · ${esc(m.at)}</span>${NEW(4)}<span class="line"></span></div>`;
+  if(m.k==="u"){
+    if(m.parts){
+      if(L){const p=m.parts.find(x=>x.id===L), others=m.parts.filter(x=>x.id!==L&&tp(S,x.id)&&!tp(S,x.id).gone);
+        return um(esc(p.text),m.at,a,others.map(o=>`<span class="part">The rest of this message is about <button type="button" class="link" data-act="focus" data-id="${o.id}">${esc(tp(S,o.id).title)}</button></span>`).join(""))+inFull;}
+      return um(m.parts.map(p=>esc(p.text)).join(" "),m.at,a);
+    }
+    return um(esc(m.text),m.at,a)+(L?inFull:"");
+  }
+  if(m.k==="m"){
+    const cards=(m.cards||[]).map(id=>tp(S,id)).filter(t=>t&&!t.gone&&(!L||t.id===L));
+    let h=`<div class="amsg" data-anchor="${a}">${esc(m.text)}`;
+    h+=cards.map(t=>{
+      if(t.st==="ok") return `<div class="doneref"><span class="st ok"></span><button type="button" class="t" data-act="focus" data-id="${t.id}">${esc(t.title)}</button><span class="s">Done ${esc(t.ended)} · took ${esc(t.took)}</span></div>`;
+      const q=m.split?(m.parts?null:(t.span||null)):null;
+      return `<div class="inl">${topicCard(t,S,{anchor:`c-${t.id}`,quote:q})}</div>`;}).join("");
+    if(m.split&&!L&&!S.merged) h+=`<div class="corr">Not right? <button type="button" class="link" data-act="keepone">Keep as one topic</button>${NEW(6)}${OK}</div>`;
+    if(m.added&&!L){const t=tp(S,m.added);h+=`<div class="corr">Added to <button type="button" class="link" data-act="focus" data-id="${t.id}">${esc(t.title)}</button> · <button type="button" class="link" data-act="notthis" data-i="${i}" aria-expanded="${S.menu===i}">Not this one?</button>${NEW(7)}${OK}${S.menu===i?moveMenu(S,i,t.id):""}</div>`;}
+    if(m.newTopic&&!L){h+=`<div class="corr">Meant for a topic that’s already open? <button type="button" class="link" data-act="notthis" data-i="${i}" aria-expanded="${S.menu===i}">Add it to one</button>${NEW(7)}${OK}${S.menu===i?moveMenu(S,i,m.newTopic):""}</div>`;}
+    return h+`</div>`;
+  }
+  if(m.k==="upd"){
+    const t=tp(S,m.id); if(!t||t.gone) return "";
+    if(m.kind==="done") return `<div data-anchor="${a}"><div class="uprow"><span class="st ok"></span><span>A topic finished</span>${m.first?NEW(3):""}<span class="at">${esc(m.at)}</span></div>${outcomeCard(t,S)}</div>`;
+    return `<div data-anchor="${a}"><div class="uprow"><span class="st ${t.answer?"idle":"att"}"></span><span>${t.answer?"You answered":"A topic needs your answer"}</span>${NEW(3)}<span class="at">${esc(m.at)}</span></div>${questionCard(t,S)}</div>`;
+  }
+  return "";
+}
+function moveMenu(S,i,cur){
+  const opts=S.topics.filter(t=>t.p===S.project&&t.st!=="ok"&&!t.gone&&t.id!==cur);
+  return `<div class="menu" role="menu" aria-label="Move this message to"><div class="mh">This message belongs to…</div>
+    ${opts.map(t=>`<button type="button" role="menuitem" data-act="moveto" data-i="${i}" data-id="${t.id}"><span class="st ${stDot(t)}"></span>${esc(t.title)}</button>`).join("")}
+    ${S.msgs[S.project][i].added?`<button type="button" role="menuitem" data-act="newfrom" data-i="${i}"><span class="tx3">+</span>A new topic</button>`:""}
+    <button type="button" role="menuitem" data-act="closemenu"><span class="tx3">×</span>Cancel</button></div>`;
+}
+function chat(S){
+  const list=msgs(S);
+  if(!list.length){const n=PROJ[S.project].name;
+    return `<div class="scroll" data-scroll="msgs" style="display:flex"><div class="cempty"><h3>Tell Manta what you need in ${esc(n)}</h3><p>Manta hands it to the right agent. Each thing you ask becomes a topic on the right, and everything stays in this one conversation.</p></div></div>`;}
+  let shown=list.map((m,i)=>({m,i}));
+  if(S.lens){const L=S.lens;shown=shown.filter(({m})=>m.t.includes(L)||(m.k==="since"&&list.slice(list.indexOf(m)).some(x=>x.t.includes(L)&&x.k!=="since")));}
+  return `<div class="scroll" data-scroll="msgs"><div class="msgs-in">${shown.map(({m,i})=>renderMsg(S,m,i)).join("")}</div></div>`;
+}
+function composer(S){
+  const L=S.lens&&tp(S,S.lens), empty=!msgs(S).length;
+  const ph=L?`Reply about “${L.title}”…`:empty?"Tell Manta what you need…":`Message Manta about ${PROJ[S.project].name}…`;
+  return `<div class="composer"><div class="comp-in">
+    ${L?`<div class="chipline"><span class="aboutchip" style="padding-right:9px"><span>Goes to this topic: ${esc(L.title)}</span></span>${NEW(8)}</div>`:""}
+    <form class="cbox" data-form="send"><textarea name="t" rows="1" aria-label="${esc(ph)}" placeholder="${esc(ph)}">${esc(S.draft||"")}</textarea><button class="send" type="submit" aria-label="Send" ${S.draft.trim()?"":"disabled"} title="${S.draft.trim()?"Send":"Type a message first"}">${I.send}</button></form>
+    <div class="metarow"><span class="mbtn" title="Model picker: the conversation’s own model (existing)">Opus 5.5 ▾</span><span style="margin-left:auto">${S.hint||"Enter to send"}</span></div>
+  </div></div>`;
+}
+
+/* ---------------- the panel ---------------- */
+function panel(S){
+  const P=PROJ[S.project], mine=S.topics.filter(t=>t.p===S.project&&!t.gone);
+  const att=mine.filter(t=>t.st==="att"), run=mine.filter(t=>t.st==="run"), done=mine.filter(t=>t.st==="ok"&&!t.left);
+  const sec=(label,list,empty,extra="")=>`<div class="sec-h">${label}<span class="n">${list.length}</span>${extra}</div>${list.length?list.map(t=>topicCard(t,S,{panel:true})).join(""):`<p class="sums" style="font-size:13px">${empty}</p>`}`;
+  return `<aside class="side" aria-label="${esc(P.name)}: topics">
+    <div class="okline"><span>Updated ${esc(P.upd)}</span></div>
+    ${P.title?`<p class="ptitle">${esc(P.title)}</p>`:`<p class="pshort">${esc(P.quiet)}</p>`}
+    ${sec("Waiting on you",att,"Nothing is waiting on you.",NEW(2))}
+    ${sec("In progress",run,"Nothing in progress.")}
+    <div class="sec-h" data-anchor="done">Done<span class="n">${done.length}</span>${NEW(5)}<span class="r tx4" style="font-weight:500">clears itself</span></div>
+    ${done.length?done.map(t=>`<button type="button" class="drow ${S.sel===t.id?"sel":""}" data-act="focus" data-id="${t.id}"><span class="st ok"></span><span class="t">${esc(t.title)}</span><span class="c">${esc(t.concl)}</span><span class="m">${t.away?`<span class="away">Finished while you were away</span>`:`<span>Finished ${esc(t.ended)}</span>`}<span>· took ${esc(t.took)}</span><span>· ${esc(t.leave)}</span></span></button>`).join(""):`<p class="sums" style="font-size:13px">Nothing finished in the last 2 days.</p>`}
+    <div class="older"><button type="button" class="link" data-act="toast" data-t="Opens the list of older outcomes for ${esc(P.name)}: kept, never deleted, and found by ⌘F search.">Older · ${S.older[S.project]}</button><span>kept and searchable (⌘F)</span></div>
+    ${S.day==="sat"?`<div class="anno" style="margin-top:10px">Left Done on their own: <b>Two-line address</b> (Friday), <b>Read menus</b> (Saturday morning), <b>Keep menus</b> (Saturday 11:30), each 2 days after you first saw it. They stay in the chat history and under Older.</div>`:""}
+  </aside>`;
+}
+
+/* ---------------- sidebar ---------------- */
+function sidebar(S){
+  const envAtt=S.topics.filter(t=>t.p==="envie"&&t.st==="att").length;
+  const st=p=>{if(p==="envie"||p==="capo"){const m=S.topics.filter(t=>t.p===p);return m.some(t=>t.st==="att")?"att":m.some(t=>t.st==="run")?"run":"idle";}return PROJ[p].st;};
+  const row=p=>{const a=p==="envie"?envAtt:p==="leasebot"?1:0;
+    return `<button type="button" class="srow ${S.project===p?"on":""}" data-act="proj" data-p="${p}"><span class="st ${st(p)}"></span><span class="t">${esc(PROJ[p].name)}</span>${a?`<span class="badge" aria-label="${a} waiting on you">${a}</span>`:""}</button>`;};
+  const old="Unchanged from round 1: open round 1 to see it.";
+  return `<div class="sb-h">Manta</div>
+    <button type="button" class="srow" data-act="toast" data-t="${old}"><span class="ic">${I.bell}</span><span class="t">Needs you</span><span class="badge">${envAtt+1}</span></button>
+    <button type="button" class="srow" data-act="toast" data-t="${old}"><span class="ic">${I.grid}</span><span class="t">Fleet</span></button>
+    <button type="button" class="srow" data-act="toast" data-t="${old}"><span class="ic">${I.clock}</span><span class="t">Routines</span></button>
+    <div class="sb-h">Projects</div>${ORDER.map(row).join("")}
+    <button type="button" class="srow muted" data-act="proj" data-p="personal"><span class="st idle"></span><span class="t">Personal</span></button>
+    <div class="anno" style="margin:10px 2px 0">One row per project, and the row is the conversation (round 1, A).</div>
+    <div class="sbfoot"><button type="button" class="srow muted" data-act="toast" data-t="Team opens the agents’ profiles (existing pages). No chat rows under them."><span class="ic">${I.users}</span><span class="t">Team</span></button></div>`;
+}
+
+/* ---------------- main ---------------- */
+function mainPane(S){
+  const P=PROJ[S.project], L=S.lens&&tp(S,S.lens);
+  const mine=S.topics.filter(t=>t.p===S.project);
+  const badge=mine.some(t=>t.st==="att")?`<span class="status att">Waiting on you</span>`:mine.some(t=>t.st==="run")?`<span class="status"><span class="st run"></span>In progress</span>`:`<span class="status tx3"><span class="st idle"></span>Quiet</span>`;
+  const lensbar=L?`<div class="lensbar" role="region" aria-label="Showing one topic"><span class="lt"><span class="st ${stDot(L)}"></span><span class="tx3">Only this topic:</span><b>${esc(L.title)}</b><span class="tx3">· ${stWord(L)}</span></span>${NEW(8)}<button type="button" class="btn sm" data-act="unlens">${I.back} Back to full chat</button></div>`:"";
+  return `<div class="shead"><div class="crumb"><span class="last">${esc(P.name)}</span><span class="tx3" style="font-weight:400">· your conversation with Manta</span></div><div class="sp">${badge}</div></div>
+  <div class="split"><div class="conv">${lensbar}${chat(S)}
+    ${S.showLatest&&!L?`<button type="button" class="latest" data-act="latest">${I.down} Back to latest</button>`:""}
+    ${composer(S)}</div>${panel(S)}</div>`;
+}
+
+/* ---------------- actions ---------------- */
+function startTopic(V,S,text){
+  const id="x"+(++uid), p=S.project;
+  const t={id,p,st:"run",starting:true,title:titleFrom(text),asked:text,askedAt:"just now",jobs:[]};
+  S.topics.push(t);
+  msgs(S).push({k:"u",at:"just now",text,t:[id]});
+  msgs(S).push({k:"m",text:"Started a topic for this:",cards:[id],t:[id],newTopic:id});
+  setTimeout(()=>{t.starting=false;t.now={a:"dev",t:"Getting started",d:"just now"};t.jobs=[{a:"dev",t:"Work on it",s:"run",m:"Sonnet 5",d:"just now"}];announce(V,`${t.title}: Dev started.`);S.scroll="keep";render(V);},1600);
+  return t;
+}
+function guess(S,text){
+  const act=S.topics.filter(t=>t.p===S.project&&t.st!=="ok"&&!t.gone);
+  const rules=[["r3",/dish|names?\b/i],["r1",/menu|refresh|robots|chez|site/i],["r2",/map|ios|chip|sheet/i]];
+  for(const [id,re] of rules) if(re.test(text)&&act.some(t=>t.id===id)) return id;
+  return null;
+}
+function answer(V,S,id,text){
+  const t=tp(S,id); t.answer=text; t.st="run"; t.now={a:"dev",t:`Building “${text}” into the iOS app`,d:"just now"};
+  t.jobs.push({a:"dev",t:"Build the chosen direction",s:"run",m:"Sonnet 5",d:"just now"});
+  msgs(S).push({k:"u",at:"just now",text,t:[id]});
+  msgs(S).push({k:"m",text:`Dev will build “${text}” into the iOS app.`,cards:[id],t:[id]});
+  S.scroll="bottom"; S.showLatest=false; announce(V,`Answer sent. ${t.title} is in progress again.`);
+}
+function finishR1(V,S){
+  const t=tp(S,"r1"); if(!t||t.st==="ok") return;
+  Object.assign(t,{st:"ok",now:null,concl:"A failing or blocked site now keeps the restaurant’s last good menu, and the refresh tries again the next day. Checked on Chez Paul and 2 other blocked sites; robots.txt is respected.",
+    took:"17 h 50 min",ended:"just now",leave:"Leaves Done 2 days after you’ve seen it",links:[["pr","PR #214 · merged"],["live","Live on envie.app"]],ag:["dev","rev"]});
+  t.jobs.forEach(j=>{j.s="ok";if(j.d==="1 h 10 min")j.d="1 h 25 min";}); t.jobs.push({a:"rev",t:"Review",s:"ok",m:"GPT-6.2",d:"14 min"});
+  msgs(S).push({k:"upd",kind:"done",id:"r1",at:"just now",t:["r1"],first:true});
+  S.scroll="bottom"; announce(V,`${t.title} is done.`); render(V);
+}
+function announce(V,msg){const l=document.querySelector(`#p-${V} [data-f="live"]`);if(l)l.textContent=msg;}
+function toast(V,msg,undo){const S=ST[V];S.toast=msg;S.undo=undo||null;clearTimeout(S._tt);S._tt=setTimeout(()=>{S.toast=null;S.undo=null;S.scroll="keep";render(V);},undo?6000:3400);}
+function focusTopic(V,S,id){
+  const t=tp(S,id); S.sel=id; S.menu=null;
+  if(V==="v1"){S.jump=t.st==="att"?`q-${id}`:t.st==="ok"?`o-${id}`:`c-${id}`;S.showLatest=true;announce(V,`Jumped to ${t.title} in the chat.`);}
+  else {S.lens=id;S.scroll="bottom";announce(V,`Showing only ${t.title}. Back to full chat is at the top.`);}
+}
+function act(V,el){
+  const S=ST[V], a=el.dataset.act, id=el.dataset.id;
+  S.focus=false; S.scroll="keep";
+  let vt=false;
+  switch(a){
+    case"proj":if(el.dataset.p==="envie"||el.dataset.p==="capo"){S.project=el.dataset.p;S.lens=null;S.sel=null;S.scroll="bottom";S.showLatest=false;}else toast(V,"Mock: only Envie and Capo are drawn in this round.");break;
+    case"focus":vt=V==="v2";focusTopic(V,S,id);break;
+    case"unlens":vt=true;S.lens=null;S.jump=S.sel?(tp(S,S.sel).st==="att"?`q-${S.sel}`:tp(S,S.sel).st==="ok"?`o-${S.sel}`:`c-${S.sel}`):null;S.sel=null;break;
+    case"infull":vt=true;S.lens=null;S.jump=el.dataset.a;S.sel=null;break;
+    case"latest":S.showLatest=false;S.scroll="bottom";S.sel=null;break;
+    case"opt":answer(V,S,id,el.dataset.v);break;
+    case"keepone":{const snap=clone({topics:S.topics,msgs:S.msgs});const r1=tp(S,"r1"),r3=tp(S,"r3");
+      r1.title="Keep menus when a site is down; show full dish names";r1.jobs=r1.jobs.concat(r3.jobs);r1.span=r1.span+" "+r3.span;r3.gone=true;S.merged=true;
+      msgs(S).forEach(m=>{m.t=m.t.map(x=>x==="r3"?"r1":x);if(m.parts)m.parts=[{id:"r1",text:m.parts.map(p=>p.text).join(" ")}];if(m.split){m.text="Kept as one topic, as you asked.";m.cards=["r1"];}});
+      announce(V,"Kept as one topic.");toast(V,"Kept as one topic.",()=>{S.topics=snap.topics;S.msgs=snap.msgs;S.merged=false;});break;}
+    case"notthis":S.menu=S.menu===+el.dataset.i?null:+el.dataset.i;break;
+    case"closemenu":S.menu=null;break;
+    case"moveto":{const i=+el.dataset.i,m=msgs(S)[i],u=msgs(S)[i-1],to=tp(S,id);
+      if(m.newTopic){const old=tp(S,m.newTopic);old.gone=true;m.newTopic=null;}
+      m.added=id;m.cards=[];m.t=[id];m.text=`Passed to ${AG[(to.now||{a:"manta"}).a].n}.`;if(u&&u.k==="u")u.t=[id];S.menu=null;
+      toast(V,`Moved to “${to.title}”. ${AG[(to.now||{a:"manta"}).a].n} gets it at the next step.`);break;}
+    case"newfrom":{const i=+el.dataset.i,m=msgs(S)[i],u=msgs(S)[i-1];S.menu=null;const nt={id:"x"+(++uid),p:S.project,st:"run",title:titleFrom(u.text),now:{a:"dev",t:"Getting started",d:"just now"},jobs:[{a:"dev",t:"Work on it",s:"run",m:"Sonnet 5",d:"just now"}]};
+      S.topics.push(nt);m.added=null;m.newTopic=nt.id;m.cards=[nt.id];m.t=[nt.id];m.text="Made it a topic of its own:";u.t=[nt.id];toast(V,`New topic “${nt.title}”.`);break;}
+    case"undo":if(S.undo){S.undo();S.undo=null;S.toast=null;announce(V,"Undone.");}break;
+    case"toast":toast(V,el.dataset.t);break;
+  }
+  if(vt&&document.startViewTransition&&!matchMedia("(prefers-reduced-motion: reduce)").matches) document.startViewTransition(()=>render(V)); else render(V);
+}
+function submit(V,form){
+  const S=ST[V];
+  if(form.dataset.form==="qans"){const v=form.a.value.trim();if(!v){form.a.focus();return;}answer(V,S,form.dataset.id,v);render(V);return;}
+  const text=form.t.value.trim(); if(!text) return;
+  S.draft="";S.hint=null;S.menu=null;
+  if(S.lens){const t=tp(S,S.lens);msgs(S).push({k:"u",at:"just now",text,t:[t.id]});msgs(S).push({k:"m",text:`Passed to ${AG[(t.now||{a:"manta"}).a].n}. They read it at their next step.`,t:[t.id]});announce(V,`Sent to ${t.title}.`);}
+  else{const g=guess(S,text);
+    if(g){const t=tp(S,g);msgs(S).push({k:"u",at:"just now",text,t:[g]});msgs(S).push({k:"m",text:`Passed to ${AG[(t.now||{a:"manta"}).a].n}; they read it at their next step.`,t:[g],added:g});}
+    else startTopic(V,S,text);}
+  S.scroll="bottom";S.focus=true;render(V);
+}
+
+/* ---------------- screens ---------------- */
+function goScreen(V,sc){
+  const S=Object.assign(ST[V],fresh()); S.v=V; S.screen=sc; S.merged=false; PROJ.envie.upd="4 minutes ago";
+  if(sc==="away"){S.scroll="since";}
+  if(sc==="new"){S.focus=true;S.draft="Add a “delivers” badge on restaurant pages for places that deliver";S.hint=`<span class="anno" style="padding:2px 8px">Nothing to create or clear: just type. A new ask becomes a new topic.</span>`;}
+  if(sc==="progress"){S.openJobs=new Set(["r1"]);focusTopic(V,S,"r1");}
+  if(sc==="waiting"){focusTopic(V,S,"r2");}
+  if(sc==="finish"){S.scroll="bottom";if(V==="v2"){S.lens="r1";S.sel="r1";}S.openJobs=new Set(["r1"]);clearTimeout(S._ft);S._ft=setTimeout(()=>{if(ST[V].screen==="finish")finishR1(V,ST[V]);},1500);}
+  if(sc==="clear"){setDay(S,"thu");}
+  if(sc==="split"){S.jump="m-9";}
+  if(sc==="empty"){S.project="capo";S.focus=true;}
+  render(V);
+}
+function setDay(S,d){
+  S.day=d;
+  if(d==="sat"){
+    const r1=tp(S,"r1"),r3=tp(S,"r3"),r2=tp(S,"r2");
+    Object.assign(r1,{st:"ok",now:null,concl:"A failing or blocked site now keeps the last good menu; the refresh tries again the next day.",took:"17 h 50 min",ended:"Thursday 11:30",left:true});
+    Object.assign(r3,{st:"ok",now:null,concl:"Dish names now show in full on two lines; the filter list is a little taller on small phones.",took:"1 day",ended:"Friday 16:00",leave:"Leaves Done on Monday",links:[["pr","PR #216 · merged"]],ag:["des","dev"]});
+    r3.jobs.forEach(j=>j.s="ok");r3.jobs.push({a:"dev",t:"Build the two-line dish list",s:"ok",m:"Sonnet 5",d:"2 h 5 min"});
+    Object.assign(r2,{st:"run",answer:"Chips above the map (A)",now:{a:"dev",t:"Building the filter chips in the iOS app",d:"2 days"}});
+    tp(S,"d1").left=true;tp(S,"d2").left=true;S.older.envie=9;
+    const base=M0.filter(m=>m.k!=="since");
+    S.msgs.envie=clone(base).concat([{k:"u",at:"Thursday 10:55",text:"Chips above the map (A)",t:["r2"]},{k:"m",text:"Dev will build “Chips above the map (A)” into the iOS app.",cards:["r2"],t:["r2"]},{k:"upd",kind:"done",id:"r1",at:"Thursday 11:30",t:["r1"]},{k:"since",at:"Friday 9:10",t:[]},{k:"upd",kind:"done",id:"r3",at:"Friday 16:00",t:["r3"]}]);
+    PROJ.envie.upd="1 hour ago";
+  } else PROJ.envie.upd="4 minutes ago";
+  S.scroll="bottom";
+}
+
+/* ---------------- variants ---------------- */
+const VAR={
+  v1:{name:"1 · Jump to it in the chat",
+    idea:"One long chat per project. Clicking a topic, in the panel or anywhere in the chat, scrolls the chat to it and highlights it. When a topic needs you, finishes or stops, Manta posts a short update at the bottom of the chat. You write at the bottom; Manta says which topic your message went to, and you fix it if it guessed wrong.",
+    pros:["The chat never changes shape: it is always the whole conversation.","Smallest to build: scroll to a place, plus the “Added to …” line.","Updates at the bottom tell the story since you left, in order."],
+    cons:["One topic’s story is spread over the chat (ask yesterday, update today); you jump between places.","Every message relies on Manta guessing its topic; you have to check the “Added to …” line.","“Back to latest” is needed after every jump."],
+    fresh:["1 Topic card in the chat","2 Topic panel","3 Updates posted into the chat","4 Since you were here","5 Done clears itself","6 Keep as one topic","7 Added to … · Not this one?"]},
+  v2:{name:"2 · Focus on one topic",
+    idea:"The same chat and panel as variant 1, but clicking a topic shows only that topic’s messages in place, with a bar saying so and “Back to full chat”. What you write while focused goes to that topic, so Manta doesn’t guess. Each message has “In full chat”, which takes you to that point in the whole conversation. This replaces round 1’s “About this”.",
+    pros:["A topic’s whole story in one place, like a B topic, without being a separate chat.","Replying to one topic is certain while focused.","Everything else (updates, panel, Done) is the same as variant 1."],
+    cons:["The focused view hides the rest; the bar at the top must always be visible.","A message about two topics shows only its part, with a note for the rest.","Larger to build: the chat must know which part of each message belongs to which topic (the box records this per ask today)."],
+    fresh:["1 Topic card in the chat","2 Topic panel","3 Updates posted into the chat","4 Since you were here","5 Done clears itself","6 Keep as one topic","7 Added to … · Not this one? (full chat)","8 Focus on one topic"]}
+};
+
+/* ---------------- render ---------------- */
+function mount(V){
+  const sec=document.getElementById("p-"+V), X=VAR[V];
+  sec.appendChild(document.getElementById("tplV").content.cloneNode(true));
+  sec.querySelector('[data-f="name"]').textContent=X.name;
+  sec.querySelector('[data-f="idea"]').textContent=X.idea;
+  const seg=sec.querySelector('[data-f="screens"]');
+  seg.setAttribute("role","group");seg.setAttribute("aria-label","States of "+X.name);
+  seg.innerHTML=SCREENS.map(([k,l])=>`<button type="button" data-screen="${k}" aria-pressed="false">${esc(l)}</button>`).join("");
+  seg.addEventListener("click",e=>{const b=e.target.closest("[data-screen]");if(b){goScreen(V,b.dataset.screen);setUrl({screen:b.dataset.screen});}});
+  sec.querySelector('[data-f="extra"]').addEventListener("click",e=>{const b=e.target.closest("[data-day]");if(!b)return;const S=ST[V];Object.assign(S,fresh(),{v:V,screen:"clear"});setDay(S,b.dataset.day);render(V);});
+  sec.querySelector('[data-f="notes"]').innerHTML=`
+    <div class="note"><h3>Good</h3><ul>${X.pros.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></div>
+    <div class="note"><h3>Not so good</h3><ul>${X.cons.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></div>
+    <div class="note"><h3>How to read the states</h3><ul><li>Each state starts from the same Envie chat, Thursday 10:52; you were last here yesterday at 18:02.</li><li>Everything is clickable: answer the question, send a message, open Agent work, keep a split as one topic.</li><li>“A topic finishing” plays by itself after a second.</li></ul></div>
+    <div class="note"><h3>New concepts drawn here</h3><ul>${X.fresh.map(x=>`<li><span class="newb">New ${esc(x.split(" ")[0])}</span> ${esc(x.split(" ").slice(1).join(" "))}</li>`).join("")}</ul><p class="tx3" style="margin-top:8px;font-size:12.5px">Explained under “Recommendation &amp; decisions”.</p></div>`;
+  const app=sec.querySelector(".app");
+  app.addEventListener("click",e=>{const el=e.target.closest("[data-act]");if(!el||!app.contains(el))return;e.preventDefault();act(V,el);});
+  app.addEventListener("toggle",e=>{const d=e.target;if(d.matches&&d.matches("details[data-jobs]")){const S=ST[V];d.open?S.openJobs.add(d.dataset.jobs):S.openJobs.delete(d.dataset.jobs);}},true);
+  app.addEventListener("submit",e=>{e.preventDefault();submit(V,e.target);});
+  app.addEventListener("input",e=>{if(e.target.name==="t"){ST[V].draft=e.target.value;const b=e.target.form.querySelector(".send");b.disabled=!e.target.value.trim();b.title=b.disabled?"Type a message first":"Send";}});
+  app.addEventListener("keydown",e=>{
+    if(e.target.name==="t"&&e.key==="Enter"&&!e.shiftKey){e.preventDefault();e.target.form.requestSubmit();}
+    if(e.key==="Escape"){const S=ST[V];if(S.menu!==null){S.menu=null;S.scroll="keep";render(V);}else if(S.lens){act(V,{dataset:{act:"unlens"}});}}
+  });
+}
+function render(V){
+  const sec=document.getElementById("p-"+V), S=ST[V];
+  if(!sec.querySelector(".app")) return;
+  sec.querySelectorAll("[data-screen]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.screen===S.screen)));
+  sec.querySelector('[data-f="extra"]').innerHTML=S.screen==="clear"?`<span class="mockctl">Mock clock: <span class="seg"><button type="button" data-day="thu" aria-pressed="${S.day==="thu"}">Thursday (today)</button><button type="button" data-day="sat" aria-pressed="${S.day==="sat"}">Saturday 18:00</button></span></span>`:S.screen==="finish"?`<span class="mockctl">Dev finishes by itself after a second (mock).</span>`:"";
+  const app=sec.querySelector(".app"), sb=app.querySelector(".sb"), main=app.querySelector(".main");
+  const ae=document.activeElement, keepFocus=ae&&app.contains(ae)&&ae.name==="t";
+  const oldM=main.querySelector('[data-scroll="msgs"]'), mTop=oldM?oldM.scrollTop:0;
+  const oldS=main.querySelector(".side"), sTop=oldS?oldS.scrollTop:0;
+  sb.innerHTML=sidebar(S);
+  main.innerHTML=mainPane(S)+(S.toast?`<div class="toast" role="status">${esc(S.toast)}${S.undo?`<button type="button" data-act="undo">Undo</button>`:""}</div>`:"");
+  const m=main.querySelector('[data-scroll="msgs"]'), side=main.querySelector(".side");
+  if(side) side.scrollTop=sTop;
+  if(side&&S.screen==="clear"&&S._sideDone!==S.day){S._sideDone=S.day;const d=side.querySelector('[data-anchor="done"]');if(d)side.scrollTop=d.offsetTop-side.offsetTop-12;}
+  if(S.sel&&side){const c=side.querySelector(`.sel`);if(c)c.scrollIntoView({block:"nearest"});}
+  const ta=main.querySelector('textarea[name="t"]');
+  if(ta&&(S.focus||keepFocus)){ta.focus({preventScroll:true});ta.setSelectionRange(ta.value.length,ta.value.length);}
+  if(!m) return;
+  if(S.jump){
+    const el=m.querySelector(`[data-anchor="${S.jump}"]`); S.jump=null;
+    if(el){
+      /* scroll-completion-effects: await the scroll, then flash; no smooth scroll under reduced motion */
+      m.scrollTop=mTop;
+      const top=m.scrollTop+el.getBoundingClientRect().top-m.getBoundingClientRect().top-Math.max(16,(m.clientHeight-el.offsetHeight)/2);
+      const id=(S._jid=(S._jid||0)+1);
+      const reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
+      Promise.resolve(m.scrollTo({top:Math.max(0,top),behavior:reduce?"auto":"smooth"})).then(()=>{if(id!==S._jid)return;el.classList.remove("flash");void el.offsetWidth;el.classList.add("flash");});
+    }
+  } else if(S.scroll==="since"){const el=m.querySelector('[data-anchor="since"]');m.scrollTop=el?Math.max(0,m.scrollTop+el.getBoundingClientRect().top-m.getBoundingClientRect().top-24):m.scrollHeight;}
+  else if(S.scroll==="bottom") m.scrollTop=m.scrollHeight;
+  else m.scrollTop=mTop;
+  S.scroll="keep";
+}
+
+/* ---------------- new concepts table (recommendation tab) ---------------- */
+const NEWC=[
+  ["1","Topic card, in the chat where you asked","Asked for (B’s card inside A)","Status, who is working, Agent work dropdown, right where you asked.","The box already records each ask (title, which agent worked and when, reports) and the exact words of your message it came from. New: drawing it live in the chat.","—"],
+  ["2","Topic panel: Waiting on you / In progress / Done","Asked for","Open a project and see at a glance what started and where it stands; active cards stay pinned here.","Same records. Takes the right side of the window, which the Explorer and Artifacts use today.","Decision 7"],
+  ["3","Updates posted into the chat","Follows from one long chat","What happened since you left, in order, without opening anything.","A short line plus card when a topic needs you, finishes or stops. A new kind of message in the chat.","Decision 4"],
+  ["4","“Since you were here” line","My proposal "+OK,"The chat opens at the first new thing, not at the bottom.","A stored “last seen” per project (new).","Decision 3"],
+  ["5","Done clears itself","Asked for","Done never piles up, and what finished while you were away still waits for you.","Derived from when it finished and when you first saw it (a new stored date per topic). “Older” list plus ⌘F search (search exists).","Decision 2"],
+  ["6","One message, two topics: Manta says so; “Keep as one topic”","Asked for (how to correct)","You see the split and can undo it in one click.","The box already splits a message into up to 4 asks with their exact words. New: showing it, and merging two asks.","Decision 5"],
+  ["7","“Added to …” and “Not this one?”","My proposal "+OK,"See where a message went, and move it or make it its own topic.","Moving part of a message to another ask is new in the box.","Decision 5"],
+  ["8","Focus on one topic (variant 2), “Back to full chat”, “In full chat”","Variant 2","A topic’s whole story in one place; replies go there for sure.","Filters the chat by the ask each message (or part) belongs to.","Decision 1"]
+];
+document.getElementById("newTable").innerHTML=`<table><thead><tr><th>New concept</th><th>Asked for, or my proposal</th><th>Value to you</th><th>What it takes</th><th>Decision</th></tr></thead><tbody>${NEWC.map(r=>`<tr><th scope="row"><span class="newb">New ${r[0]}</span> ${esc(r[1])}</th><td>${r[2]}</td><td>${esc(r[3])}</td><td>${esc(r[4])}</td><td>${esc(r[5])}</td></tr>`).join("")}</tbody></table>
+<p class="tx3" style="font-size:13px">Reused, not new: the question card with its options (today’s question form), “Agent work” and the outcome card (round 1), “Back to latest” (the chat’s existing jump to the latest message), the model picker, the sidebar’s status dots.</p>`;
+
+/* ---------------- tabs ---------------- */
+const tabs=[...document.querySelectorAll('#ptabs [role="tab"]')];
+const mounted=new Set();
+function setUrl(o){const u=new URL(location.href);for(const k in o)u.searchParams.set(k,o[k]);history.replaceState(null,"",u);}
+function selectTab(k,focus){
+  tabs.forEach(t=>{const on=t.dataset.tab===k;t.setAttribute("aria-selected",String(on));t.tabIndex=on?0:-1;document.getElementById("p-"+t.dataset.tab).hidden=!on;if(on&&focus)t.focus();});
+  if(VAR[k]&&!mounted.has(k)){mounted.add(k);mount(k);goScreen(k,"away");}
+  setUrl({tab:k});
+}
+document.getElementById("ptabs").addEventListener("click",e=>{const t=e.target.closest('[role="tab"]');if(t)selectTab(t.dataset.tab,false);});
+document.getElementById("ptabs").addEventListener("keydown",e=>{
+  const i=tabs.indexOf(document.activeElement);if(i<0)return;let n=null;
+  if(e.key==="ArrowRight")n=(i+1)%tabs.length;else if(e.key==="ArrowLeft")n=(i-1+tabs.length)%tabs.length;else if(e.key==="Home")n=0;else if(e.key==="End")n=tabs.length-1;
+  if(n!==null){e.preventDefault();selectTab(tabs[n].dataset.tab,true);}
+});
+document.getElementById("themeSeg").addEventListener("click",e=>{const b=e.target.closest("[data-theme-set]");if(!b)return;document.documentElement.dataset.theme=b.dataset.themeSet;document.querySelectorAll("[data-theme-set]").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));});
+(function init(){
+  const q=new URLSearchParams(location.search);
+  const th=q.get("theme");if(th==="dark"||th==="light"){document.documentElement.dataset.theme=th;document.querySelectorAll("[data-theme-set]").forEach(x=>x.setAttribute("aria-pressed",String(x.dataset.themeSet===th)));}
+  const t=q.get("tab");const k=["r1","v1","v2","rec"].includes(t)?t:"v1";selectTab(k,false);
+  const sc=q.get("screen");if(VAR[k]&&sc&&SCREENS.some(s=>s[0]===sc))goScreen(k,sc);
+})();
+
+</script>
+</body>
+</html>

@@ -21,6 +21,7 @@ import {
 import { ARCHITECT_SLUG, isTeamAgent } from "../shared/agentsShared.mjs";
 import { draftHash, createAgentTrials } from "./agentTrials.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
+import { store, storeOrEmpty, libraryEntries } from "./fixtures/agentChangeStoreFixtures.mjs";
 import { isInsideMantaFolders, MANTA_FOLDER } from "./autonomy.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
@@ -39,7 +40,6 @@ export async function archFixture({ extra = {}, templates = ["dev", "manta", "ar
       root,
       templatesDir,
       home: "/h",
-      isGitRepo: async () => true,
       editConfig,
       reload: async () => ({ ok: true, reloaded: true }),
       log: { warn: () => {} },
@@ -66,8 +66,6 @@ const handoffFixture = (calls, world) =>
         loadRecordsStrict: async () => [],
       },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
-      isCtoSession: async () => false,
       delegateView: { assertWritable: async () => {} },
     },
   });
@@ -103,12 +101,19 @@ test("the Architect template stays short and tells it to look for existing skill
   assert.match(skill, /anthropics\/skills/);
 });
 
-test("the Architect's templates tell it, as process, to look for proven skills first, take only what fits, respect licences and write its own only when nothing suitable exists, saying why", async () => {
+// The Architect's real template texts (agent.md and its authoring / research skills) and a whitespace flattener.
+async function architectTemplates() {
   const read = (...p) => readFile(join(REAL_TEMPLATES, "architect", ...p), "utf-8");
-  const main = await read("agent.md");
-  const authoring = await read("skills", "authoring", "SKILL.md");
-  const research = await read("skills", "research", "SKILL.md");
-  const flat = (t) => t.replace(/\s+/g, " ");
+  return {
+    main: await read("agent.md"),
+    authoring: await read("skills", "authoring", "SKILL.md"),
+    research: await read("skills", "research", "SKILL.md"),
+    flat: (t) => t.replace(/\s+/g, " "),
+  };
+}
+
+test("the Architect's templates tell it, as process, to look for proven skills first, take only what fits, respect licences and write its own only when nothing suitable exists, saying why", async () => {
+  const { main, authoring, research, flat } = await architectTemplates();
   const m = flat(main);
   assert.match(m, /research_search` source `skills`/, "the skills registry is searched");
   assert.match(m, /`skills_installed`/, "what is installed on this box is looked at");
@@ -460,10 +465,7 @@ async function proposeFixture({ level = "auto", extra = {}, templates } = {}) {
     sources: { "ses_child:src_a": { text: SOURCE_TEXT, url: "https://example.com/a", finalUrl: "https://example.com/a?x=1", private: false }, "ses_child:src_priv": { text: SOURCE_TEXT, url: null, private: true } },
     approved: ["anthropic/claude-sonnet-5-5"],
     // the research library as the server reads it for the caller's project: entries by id; a topic matches exactly
-    library: [
-      { id: "rl_subject", topic: "CRO copywriting", scope: "global", ageDays: 2, status: "fresh", shelfLifeDays: 90, sourceCount: 4, thin: false, dominant: false },
-      { id: "rl_team", topic: "How an agent fits the team", scope: "global", ageDays: 5, status: "fresh", shelfLifeDays: 60, sourceCount: 3, thin: false, dominant: false },
-    ],
+    library: libraryEntries(),
     libraryThrows: false,
     libraryProjects: [],
   };
@@ -486,7 +488,7 @@ async function proposeFixture({ level = "auto", extra = {}, templates } = {}) {
         },
       },
       research: { getSource: async (child, id) => w.sources[`${child}:${id}`] ?? null },
-      trials: { get: (id) => w.trials.get(id) ?? null, transcript: async (id, name, opts) => (opts?.agentOnly ? (w.trialAgentText[`${id}:${name}`] ?? w.trialText[`${id}:${name}`]) : w.trialText[`${id}:${name}`]) ?? null, activeTrialKeys: () => new Set() },
+      trials: { get: (id) => w.trials.get(id) ?? null, compare: (id) => (w.compare ? w.compare(id) : null), transcript: async (id, name, opts) => (opts?.agentOnly ? (w.trialAgentText[`${id}:${name}`] ?? w.trialText[`${id}:${name}`]) : w.trialText[`${id}:${name}`]) ?? null, activeTrialKeys: () => new Set() },
       library: {
         lookup: async ({ project, refs }) => {
           if (w.libraryThrows) throw new Error("library unreadable");
@@ -572,8 +574,6 @@ const propose = async (f, over = {}, tOver) => {
   f.w.messages = proposeTranscript(b, tOver);
   return f.engine.propose(b);
 };
-const store = async (f) => JSON.parse(await readFile(join(f.root, ".changes.json"), "utf-8"));
-const storeOrEmpty = async (f) => store(f).catch((e) => (e?.code === "ENOENT" ? { changes: [], proposalSlots: {} } : Promise.reject(e)));
 
 test("a handoff to the Architect stamps the job with its round mode; mention = unknown; a specialist named architect gets no stamp", async () => {
   const calls = [];
@@ -1007,11 +1007,7 @@ test("the Outcome line says what the proposal rested on: topic, source count and
 });
 
 test("the Architect's templates: the fit check names the library entries it rests on; a thin one means more research, then asking the user — no conclusions", async () => {
-  const read = (...p) => readFile(join(REAL_TEMPLATES, "architect", ...p), "utf-8");
-  const main = await read("agent.md");
-  const authoring = await read("skills", "authoring", "SKILL.md");
-  const research = await read("skills", "research", "SKILL.md");
-  const flat = (t) => t.replace(/\s+/g, " ");
+  const { main, authoring, research, flat } = await architectTemplates();
   const step = flat(main.match(/\n\d+\. \*\*Fit check\.?\*\*[\s\S]*?(?=\n\d+\. |\n## )/)?.[0] ?? "");
   assert.match(step, /naming the library entries it rests on/i);
   assert.match(step, /`basis`/);
@@ -1415,7 +1411,7 @@ test("release precedence 8: Auto and Tell me apply — the file, the config, dec
 /** A proposeFixture whose box has a tool-less reviewer: `answer(args)` → what the session answered (default clean). */
 async function reviewedFixture({ level = "auto", answer = () => ({ ok: true, text: '{"verdict":"clean","reasons":[]}' }) } = {}) {
   const holder = { f: null, calls: [], answer };
-  holder.f = await proposeFixture({ level, extra: { oc: { listMessages: async () => holder.f.w.messages, runSynchronousSession: async (a) => (holder.calls.push(a), holder.answer(a)) } } });
+  holder.f = await proposeFixture({ level, extra: { resolveCheckModel: async () => "acme/big-1", oc: { listMessages: async () => holder.f.w.messages, runSynchronousSession: async (a) => (holder.calls.push(a), holder.answer(a)) } } });
   return Object.assign(holder.f, { reviews: holder.calls, setAnswer: (fn) => void (holder.answer = fn) });
 }
 
@@ -1512,20 +1508,67 @@ test("H4: a routine round's update is read by the independent change review (dif
   }
 });
 
+const proposeScoutCreate = (f) =>
+  propose(f, { action: "create", agent: undefined, baseHash: undefined, draft: { name: "Scout", description: "Finds things.", isolation: "none", instructions: "You find things." } });
+
+const settleRound = async (f, r) => {
+  endJob(f, { status: "done" });
+  await f.engine.settleScriptReviews();
+  await f.engine.reconcile();
+  return rec(f, r.change.id);
+};
+
 test("H4: a routine round never adds an agent on its own — a create waits for a click", async () => {
   const f = await reviewedFixture();
   try {
     routineJob(f);
-    const r = await propose(f, { action: "create", agent: undefined, baseHash: undefined, draft: { name: "Scout", description: "Finds things.", isolation: "none", instructions: "You find things." } });
+    const r = await proposeScoutCreate(f);
     assert.equal(r.ok, true, r.error);
-    endJob(f, { status: "done" });
-    await f.engine.settleScriptReviews();
-    await f.engine.reconcile();
-    const got = await rec(f, r.change.id);
+    const got = await settleRound(f, r);
     assert.equal(got.state, "pending");
     assert.equal(got.reason, "routine-create");
   } finally {
     await f.cleanup();
+  }
+});
+
+const checkupJob = (f) => {
+  f.w.jobs = [{ ...f.w.jobs[0], architect: { rootJobId: "job1", attempt: 1, mode: "checkup" } }];
+};
+
+test("the weekly check-up's proposals wait for a click at every level, even after a clean change review; an update and a create alike", async () => {
+  for (const kind of ["update", "create"]) {
+    const f = await reviewedFixture(); // the user's level is Auto
+    try {
+      checkupJob(f);
+      const r =
+        kind === "update"
+          ? await propose(f, {})
+          : await proposeScoutCreate(f);
+      assert.equal(r.ok, true, r.error);
+      const got = await settleRound(f, r);
+      assert.equal(got.state, "pending", `${kind}: ${got.error}`);
+      assert.equal(got.needsClick, true);
+      assert.equal(got.reason, "checkup");
+      assert.equal(got.mode, "checkup");
+      // the card tells the user why, and the lead's outcome sentence says it is waiting for a click because of the check-up
+      assert.match(describeProposalOutcome(got), /waiting for your click on the card \(reason: .*weekly check-up/);
+    } finally {
+      await f.cleanup();
+    }
+  }
+  // the user's click applies it
+  const g = await reviewedFixture();
+  try {
+    checkupJob(g);
+    const r = await propose(g, {});
+    endJob(g, { status: "done" });
+    await g.engine.settleScriptReviews();
+    await g.engine.reconcile();
+    const applied = await g.engine.apply(r.change.id);
+    assert.equal(applied.state, "applied", applied.error);
+  } finally {
+    await g.cleanup();
   }
 });
 
@@ -2088,7 +2131,6 @@ async function sourcesFixture({ scanner, secretsStore = [] } = {}) {
       oc: { readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }), listMessages: async () => w.messages },
       delegate: { loadRecordsStrict: async () => [] },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
       loadSecretsStrict: async () => {
         if (secretsStore === "throw") throw new Error("unreadable");
         return secretsStore;
@@ -2327,8 +2369,6 @@ test("a handoff into an unseated project creates the seat (added by handoff) and
         loadRecordsStrict: async () => [],
       },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
-      isCtoSession: async () => false,
       delegateView: { assertWritable: async () => {} },
       registry: { identify: async (d) => (d === "/repo/site" ? { slug: "site-aaaaaaaaaa" } : null), list: async () => [{ slug: "site-aaaaaaaaaa", displayName: "Site" }] },
     },
@@ -2617,9 +2657,9 @@ test("the Architect's outcome says 'No change was proposed' when a finished task
   }
 });
 
-test("an Architect round is stamped build, plan, routine or unknown — nothing else", async () => {
+test("an Architect round is stamped build, plan, routine, checkup or unknown — nothing else", async () => {
   const { architectModeOf } = await import("./delegate.mjs");
-  for (const mode of ["build", "plan", "routine"]) assert.equal(architectModeOf(mode), mode);
+  for (const mode of ["build", "plan", "routine", "checkup"]) assert.equal(architectModeOf(mode), mode);
   for (const mode of ["whatever", undefined, null, 7, "Routine"]) assert.equal(architectModeOf(mode), "unknown");
 });
 
@@ -2742,13 +2782,13 @@ test("the authoring and research skills list the new fields and the open-questio
 test("the lead's charter quotes the user's words verbatim and states the problem; a role name is part of their words; 'No change was proposed' is relayed", async () => {
   const { buildLeadBrief } = await import("./agents.mjs");
   const brief = buildLeadBrief({ body: "B", roster: [] });
-  const tpl = await readFile(join(REAL_TEMPLATES, "manta", "agent.md"), "utf-8");
-  for (const text of [brief, tpl.replace(/\s+/g, " ")]) {
-    assert.match(text, /quotes the user's request word for word under "The user's words" and states the problem it solves; a role name the user used is part of their words, not a decision/);
-  }
-  assert.match(brief, /`Outcome: No change was proposed\.` means the Architect decided no change was needed: say so and give its reason from its result\./);
+  // the template body no longer holds the charter wording (F-04): the lead brief carries the user's words verbatim and the problem it solves, and the
+  // "role name is part of their words" clause is in the agent_handoff tool description (asserted below)
+  assert.match(brief, /write the charter yourself from the request \(job, trigger, never-do; "The user's words" quoted word for word; the problem it solves;/);
+  assert.match(brief, /`Outcome: No change was proposed\.` means the Architect decided no change was needed: say so and give its reason\./);
   const plugin = await readFile(new URL("../../docs/opencode-plugins-v2/manta/tools/agents.ts", import.meta.url), "utf-8");
   assert.match(plugin, /quotes the user's request word for word under \\"The user's words\\" and states the problem it solves/);
+  assert.match(plugin, /a role name the user used is part of their words, not a decision/);
 });
 
 test("the real trials module and the real engine together: agent_trial → agent_trial_wait → agent_trial_read → agent_propose, through the same running-call binding", async () => {
@@ -2767,7 +2807,7 @@ test("the real trials module and the real engine together: agent_trial → agent
     replyQuestion: async () => {},
   };
   // the engine is built before the trials module (which needs the engine): it reads the module at call time, as index.mjs does
-  const late = { get: (id) => trials.get(id), transcript: (id, name, opts) => trials.transcript(id, name, opts), view: (id) => trials.view(id), activeTrialKeys: () => trials?.activeTrialKeys() ?? new Set() };
+  const late = { get: (id) => trials.get(id), compare: (id) => trials.compare(id), transcript: (id, name, opts) => trials.transcript(id, name, opts), view: (id) => trials.view(id), activeTrialKeys: () => trials?.activeTrialKeys() ?? new Set() };
   const f = await proposeFixture({ extra: { trials: late } });
   trials = createAgentTrials({
     root: f.root,
@@ -2783,6 +2823,8 @@ test("the real trials module and the real engine together: agent_trial → agent
     },
     budget: { book: async () => {} },
     policy: async () => ({ ...MODES.balanced, agent_change: "auto" }),
+    // every check met, with a quote from what the agent did: the draft does as well as the agent as it is
+    grade: async (a) => ({ ok: true, model: "grader/model", grades: a.case.checks.map((text, i) => ({ check: i + 1, text, result: "met", quote: "I fixed the test and ran the whole suite" })) }),
     log: { warn: () => {} },
   });
   engine = f.engine;
@@ -2810,13 +2852,15 @@ test("the real trials module and the real engine together: agent_trial → agent
     assert.equal(sent.created[0].agent, `agent-trial-${started.trialId}`);
     assert.equal(f.config.cfg.agent[`agent-trial-${started.trialId}`], undefined, "the temporary block is gone");
     // the proposal on this exact draft is accepted ...
-    assert.deepEqual(waited.cases.map((c) => c.name), ["fix (run 1)", "fix (run 2)"], "every case ran twice");
+    assert.deepEqual(waited.cases.map((c) => c.name), ["fix (run 1)", "fix (run 2)", "fix (live agent, run 1)", "fix (live agent, run 2)"], "every case ran twice, and so did the agent as it is");
     const verdicts = ["fix (run 1)", "fix (run 2)"].map((c) => ({ case: c, pass: true, quote: "I fixed the test and ran the whole suite", note: "It did." }));
     const b = proposeBody({ baseHash: hash, draft, trial: { trialId: started.trialId, verdicts } });
     f.w.messages = proposeTranscript(b);
     const ok = await f.engine.propose(b);
     assert.equal(ok.ok, true, ok.error);
-    assert.deepEqual(ok.change.trial, { id: started.trialId, verdicts });
+    const met = { met: 2, notMet: 0, cantTell: 0, runs: 2, graded: 2, blank: 0 };
+    assert.deepEqual(ok.change.trial, { id: started.trialId, verdicts, comparison: { draft: met, live: met } }, "verdicts for the draft's runs only; both arms' counts are kept with the record");
+    assert.match(describeProposalOutcome({ ...ok.change, state: "applied" }), /Test runs: the draft met 2 of 2 graded checks; the agent as it is met 2 of 2 \(graded by an independent model\)\./);
     // ... and one on another draft is refused, naming the file
     const other = proposeBody({ baseHash: hash, draft: { instructions: "Something else.\nEntirely." }, trial: { trialId: started.trialId, verdicts } });
     f.w.messages = proposeTranscript(other);
@@ -2830,7 +2874,8 @@ test("the real trials module and the real engine together: agent_trial → agent
     // the trials of the round that ends are aborted; this one finished and stays
     await trials.abortForJob("job1");
     assert.equal(trials.get(started.trialId).cases[0].state, "done");
-    assert.deepEqual([...sent.deleted].sort(), sent.created.map((c) => c.id).sort(), "both runs' sessions were deleted");
+    assert.deepEqual([...sent.deleted].sort(), sent.created.map((c) => c.id).sort(), "every run's session was deleted");
+    assert.equal(sent.created.length, 4);
   } finally {
     await f.cleanup();
   }
@@ -3009,8 +3054,6 @@ test("a task started in a project carries that project in the Architect's brief 
       oc: { readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo/shop" } }), listMessages: async () => [] },
       delegate: { startJob: async (i) => (calls2.push(i), { ok: true, job: { id: "j1" } }), loadRecordsStrict: async () => [] },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
-      isCtoSession: async () => false,
       delegateView: { assertWritable: async () => {} },
     },
   });
@@ -3162,6 +3205,83 @@ test("agent_read returns the agent's learned preferences with their ids (so an `
     assert.equal(r.learned.find((x) => x.rule === "Use pnpm everywhere.").scope, "every project");
     // the lead has none
     assert.deepEqual((await f.engine.agentRead(readCall(f, "manta"))).learned, []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("FR-A04 an update that does worse than the agent as it is, on the same cases, is refused with both counts; a tie passes; nothing graded is refused", async () => {
+  const f = await proposeFixture();
+  try {
+    const hash = (await f.engine.readAgentSnapshot("dev")).hash;
+    const b0 = { action: "update", agent: "dev", draft: { ...DRAFT_UPDATE }, baseHash: hash };
+    const t = await trialFor(f, b0);
+    const counts = (met, notMet, extra = {}) => ({ met, notMet, cantTell: 0, runs: 2, graded: 2, blank: 0, ...extra });
+    const cmp = (draft, live) => () => ({ kind: "update", trials: 1, draft, live });
+    f.w.compare = cmp(counts(7, 5), counts(9, 3));
+    await refusedProposal(f, { trial: t }, /^The draft met its checks less often than the agent as it is \(7 of 12 vs 9 of 12\); see agent_trial_read$/);
+    // nothing could be graded on either side: refused, said plainly
+    f.w.compare = cmp(counts(0, 0, { graded: 0 }), counts(6, 2));
+    await refusedProposal(f, { trial: t }, /^The trial couldn't be graded \(no model available\); try again later$/);
+    f.w.compare = cmp(counts(6, 2), counts(0, 0, { graded: 0 }));
+    await refusedProposal(f, { trial: t }, /couldn't be graded/);
+    // graded, but every check "can't tell": no rate to compare
+    f.w.compare = cmp(counts(0, 0, { cantTell: 4 }), counts(6, 2));
+    await refusedProposal(f, { trial: t }, /couldn't tell whether any check was met/);
+    // a tie passes (the rates are compared, not the counts: 3 of 4 is 6 of 8); better would too
+    f.w.compare = cmp(counts(3, 1), counts(6, 2));
+    const ok = await propose(f, { trial: t });
+    assert.equal(ok.ok, true, ok.error);
+    assert.deepEqual(ok.change.trial.comparison, { draft: counts(3, 1), live: counts(6, 2) });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a verdict is not asked for the runs of the agent as it is; one for them is refused; a create is not gated by the grading, its counts are only recorded", async () => {
+  const f = await proposeFixture();
+  try {
+    const hash = (await f.engine.readAgentSnapshot("dev")).hash;
+    const b0 = { action: "update", agent: "dev", draft: { ...DRAFT_UPDATE }, baseHash: hash };
+    const arms = (x) => ({ ...x, cases: [{ name: "main", arm: "draft", expect: "does", state: "done" }, { name: "main (live agent)", case: "main", arm: "live", expect: "does", state: "done" }] });
+    const t = await trialFor(f, b0, { mutate: arms });
+    f.w.trialText[`${t.trialId}:main (live agent)`] = `Assistant: ${TRIAL_QUOTE} All of them passed.`;
+    const one = { met: 2, notMet: 0, cantTell: 0, runs: 1, graded: 1, blank: 0 };
+    f.w.compare = () => ({ kind: "update", trials: 1, draft: one, live: one });
+    await refusedProposal(f, { trial: { ...t, verdicts: [...t.verdicts, { ...t.verdicts[0], case: "main (live agent)" }] } }, /There is no case "main \(live agent\)"/);
+    // a run of the agent as it is that didn't finish holds the trial back like any other
+    f.w.trials.get(t.trialId).cases[1].state = "running";
+    await refusedProposal(f, { trial: t }, /main \(live agent\) didn't finish/);
+    f.w.trials.get(t.trialId).cases[1].state = "done";
+    assert.equal((await propose(f, { trial: t })).ok, true, "one verdict, for the draft's run");
+    // a create: no live side, never refused for its grading
+    const t2 = await trialFor(f, { ...b0, draft: { instructions: "You write code.\nYou write the tests first." } }, { mutate: arms });
+    f.w.trialText[`${t2.trialId}:main (live agent)`] = "Assistant: x";
+    f.w.compare = () => ({ kind: "create", trials: 1, draft: { met: 0, notMet: 2, cantTell: 0, runs: 1, graded: 1, blank: 0 }, live: null });
+    const made = await propose(f, { draft: { instructions: "You write code.\nYou write the tests first." }, trial: t2 });
+    assert.equal(made.ok, true, made.error);
+    assert.deepEqual(Object.keys(made.change.trial.comparison), ["draft"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("trialPlan { live: true } plans the agent exactly as it is on disk (the comparison arm of an update's trial); a stale hash or an unknown agent is refused like any update", async () => {
+  const f = await proposeFixture();
+  try {
+    const snap = await f.engine.readAgentSnapshot("dev");
+    const asIs = await f.engine.trialPlan({ action: "update", agent: "dev", baseHash: snap.hash, live: true }, { dir: "/t/live" });
+    assert.equal(asIs.error, undefined, asIs.error);
+    assert.equal(asIs.kind, "update");
+    assert.equal(asIs.bundle["agent.md"], snap.text, "the live file, byte for byte");
+    assert.equal(asIs.brief, null);
+    // the draft's own plan is different, so the two arms don't share files
+    const draftPlan = await f.engine.trialPlan({ action: "update", agent: "dev", baseHash: snap.hash, draft: { ...DRAFT_UPDATE } }, { dir: "/t/draft" });
+    assert.notEqual(draftHash(draftPlan.bundle), draftHash(asIs.bundle));
+    assert.match((await f.engine.trialPlan({ action: "update", agent: "dev", baseHash: "stale", live: true }, { dir: "/t/live" })).error, /changed since you read it/);
+    assert.match((await f.engine.trialPlan({ action: "update", agent: "nobody", baseHash: snap.hash, live: true }, { dir: "/t/live" })).error, /No agent named @nobody/);
+    // `live` is for an update only: a create without a draft is still refused
+    assert.match((await f.engine.trialPlan({ action: "create", live: true }, { dir: "/t/x" })).error, /draft is missing/);
   } finally {
     await f.cleanup();
   }

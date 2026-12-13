@@ -49,7 +49,7 @@ async function world(t) {
       const p = JSON.parse(instruction.split("PACKET=")[1]);
       if (p.source.userMessageId) {
         const revise = p.source.text === "Revise only the mockup";
-        return JSON.stringify({ v: 1, intents: [{ kind: revise ? "revise" : "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: revise ? p.candidates.find((r) => r.sourceSpans[0].userMessageId === "h1").request.requestId : null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] });
+        return JSON.stringify({ v: 1, intents: [{ kind: revise ? "revise" : "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: revise ? p.candidates.find((r) => r.sourceSpans[0].userMessageId === "h1").request.requestId : null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null }] });
       }
       const source = answerSources.get(p.source.messageId) ?? "h1";
       const selected = p.requests.find((r) => r.userSources[0].userMessageId === source);
@@ -334,7 +334,7 @@ test("registered bound-child journal receipts retain their own source and cannot
   const requests = (await w.rpc("requests:conversation", { sessionId: "lead" })).requests;
   const row = requests.find((r) => r.source.span.userMessageId === "h1");
   const sibling = requests.find((r) => r.source.span.userMessageId === "h2");
-  const operation = w.store.reserveOperation({ sessionId: "lead", messageId: "dispatch", callId: "dispatch-call", agent: "dev", stage: "develop", source: row.source.span, inputEvidenceIds: [] });
+  const operation = w.store.reserveOperation({ sessionId: "lead", messageId: "dispatch", callId: "dispatch-call", agent: "dev", source: row.source.span, inputEvidenceIds: [] });
   const path = join(w.root, "child.html"); await writeFile(path, HTML1);
   const context = { sessionID: operation.childSessionId, messageID: "child-output", callID: "child-call" };
   w.rows.push({ info: { id: context.messageID, sessionID: context.sessionID, role: "assistant", time: { created: Date.now() } },

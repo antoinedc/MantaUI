@@ -401,6 +401,9 @@ test("userCommits: the MESSAGES of commits made on the task's branch after it en
     git("a@agent.test", "add", ".");
     git("a@agent.test", "commit", "-q", "-m", "base");
     const base = git("a@agent.test", "rev-parse", "HEAD");
+    // the repository's default branch is whatever git records as origin/HEAD (here it is called main)
+    git("a@agent.test", "update-ref", "refs/remotes/origin/main", base);
+    git("a@agent.test", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     git("a@agent.test", "checkout", "-q", "-b", "agent/dev/x");
     await writeFile(join(dir, "f.txt"), "one\ntwo\n");
     git("a@agent.test", "commit", "-q", "-am", "Added two");
@@ -430,6 +433,9 @@ test("userCommits: the MESSAGES of commits made on the task's branch after it en
     assert.match(after, /Fix wording/);
     assert.equal(await read({ ...job, endHead: undefined }), null, "no recorded head, no comparison");
     assert.equal(await read({ ...job, branch: "gone" }), null, "a branch that is gone says nothing");
+    // no origin/HEAD: no branch name is guessed, so nothing is read (the merged-in work could not be told apart from the user's)
+    git("a@agent.test", "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+    assert.equal(await read(job), null, "no recorded default branch, no commits read");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

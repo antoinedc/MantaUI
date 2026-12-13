@@ -817,6 +817,28 @@ test("needs you: a task that ended 'blocked' with no question for the user (a re
   }
 });
 
+test("the topics' open-decision test answers exactly as Needs you does, before and after the task is marked Done", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [
+      job({ id: "no-question", endedBlocked: true, decision: undefined, finishedAt: T0 - 3000 }),
+      job({ id: "asks", endedBlocked: true, decision: DECISION, createdAt: T0 - 1800_000, finishedAt: T0 - 1000 }),
+    ];
+    const open = async () => {
+      const test = await f.engine.openDecisionTest();
+      return f.w.jobs.filter((j) => test(j)).map((j) => j.id);
+    };
+    assert.deepEqual(await open(), ["asks"]);
+    assert.deepEqual((await f.engine.needsYou()).reviews.map((r) => r.jobId), await open());
+    await f.engine.reviewDone("asks");
+    assert.deepEqual(await open(), [], "marked Done in Needs you: not a decision any more");
+    assert.deepEqual((await f.engine.needsYou()).reviews.map((r) => r.jobId), await open());
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("needs you: a decision item carries the question itself — text, options with their descriptions, multiple — not only the task's report", async () => {
   const f = await fixture();
   try {
@@ -1627,7 +1649,7 @@ import { DECISION_MARKER } from "./taskDecision.mjs";
 
 test("lead brief: a teammate's question is shown by the app and never asked again; the old decision-block instruction stays for the fallback", () => {
   const brief = buildLeadBrief({ body: "You are Manta.", roster: [] });
-  assert.match(brief, /A teammate's question is shown to the user as a card in this chat; never ask it again or answer it\. The server sends the answer to the task\./);
+  assert.match(brief, /A teammate's own question appears to the user as a card in this chat; don't ask it again or answer it, since the server sends the answer to the task\./);
   assert.match(brief, new RegExp(DECISION_MARKER));
 });
 

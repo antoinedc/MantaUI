@@ -31,3 +31,6 @@ bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/researchSources.test.mjs:git
 bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/research/outsideQuery.test.mjs:generic-api-key:8
 bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/research/outsideQuery.test.mjs:github-pat:53
 bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/research/outsideQuery.test.mjs:github-pat:55
+b9e89d86d1e73ee47b7282c5e1279cf6d8cbf98e:src/server/agentsCheckup.test.mjs:github-pat:335
+b9e89d86d1e73ee47b7282c5e1279cf6d8cbf98e:src/server/handoffClusters.test.mjs:generic-api-key:225
+eac10a0bca1e28d70150705df2d6ef466ca1b0e7:src/server/agentsCheckup.test.mjs:github-pat:334

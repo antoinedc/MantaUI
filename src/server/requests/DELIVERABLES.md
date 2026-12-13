@@ -2,12 +2,10 @@
 
 This module starts at `bb26a913`. It is not a standalone pilot.
 `artifactsIntegration.mjs` now composes these modules with the core backend
-from `9f34b94f`; `index.mjs` registers that composition. Renderer, handoff and
-deployment/fixture tools remain owned by their integration workers.
-This registrar serves artifact receipts; it does not implement
-`requests:target-view` or pretend a captured build is a currently serving
-fixture. The fixture worker still needs its fixed, live-manifest-checked reader
-and target-generation binding from spec §10.1 before B can pass.
+from `9f34b94f`; `index.mjs` registers that composition. Renderer and handoff
+remain owned by their integration workers.
+This registrar serves artifact receipts only. Spec `2026-12-05-request-tracking-without-workflow.md` removed the test-target viewer and the fixture it
+read: a private view is always a captured receipt (`requests:viewer-status` stays for it, `requests:target-view` is gone).
 
 ## Registered core composition
 
@@ -38,7 +36,7 @@ only `artifacts`, preserving any independently registered `delivery` adapter.
   the upgrade gate. `tools()` is the shared real file/page HTTP handler; both
   tool twins' message/call context reaches capture, and failures are awaited.
 - The server runs cleanup at boot/every five minutes and disposes the private
-  store/ticket maps at exit. No renderer, consent, handoff or fixture behavior
+  store/ticket maps at exit. No renderer, handoff or delivery-workflow behavior
   is introduced by this composition.
 
 Authenticated client/desktop seam: continue using existing `requests:*` RPC.

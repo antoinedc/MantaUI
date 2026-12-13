@@ -209,6 +209,23 @@ test("fence check-and-set is atomic with the admission reservation: an admission
 
 // ---- held admissions: order and target -----------------------------------------------
 
+test("held while fenced: a background prompt keeps its origin and sourceRef in the journal and when it is released", async () => {
+  const w = standardWorld();
+  const r = await readyRecord(w);
+  const p = pausedAt(w, "create");
+  const start = p.engine.start(r.id, START_SEND);
+  await p.reached;
+  await p.engine.admitPrompt({ sessionId: "ses_p", text: "scheduled tick", messageID: "msg_bg", origin: "schedule", sourceRef: "job_7" });
+  const journalled = JSON.parse(w.disk.json).held.ses_p[0].args;
+  assert.equal(journalled.origin, "schedule");
+  assert.equal(journalled.sourceRef, "job_7");
+  p.release();
+  const out = await start;
+  const post = w.posts.find((x) => x.target === out.successorId && x.id === "msg_bg");
+  assert.equal(post.args.origin, "schedule");
+  assert.equal(post.args.sourceRef, "job_7");
+});
+
 test("held while fenced → released IN ORDER to the successor after the accepted send (commit)", async () => {
   const w = standardWorld();
   const r = await readyRecord(w);

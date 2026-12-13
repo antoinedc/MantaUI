@@ -24,7 +24,7 @@ describe("findLinks", () => {
 
   it.each([
     ["mantaui.com"],
-    ["cto.useronda.com"],
+    ["app.useronda.com"],
     ["mantaui.com/downloads"],
     ["app.tryethernal.com/docs/api"],
     ["foo.app/x"],

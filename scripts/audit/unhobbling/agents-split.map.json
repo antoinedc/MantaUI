@@ -1,0 +1,610 @@
+{
+ "sourceRef": "c3137416736d915a4ee7388b909b702926b451d9",
+ "edits": [
+  {
+   "find": "- **Cap of five concurrent `running` jobs** box-wide (`MAX_RUNNING_JOBS`);\n  a sixth is refused with a clear error (do not retry).",
+   "replace": "- **Cap of ten concurrent `running` jobs** box-wide (`MAX_RUNNING_JOBS`, `delegate.mjs`);\n  an eleventh is refused with a clear error (do not retry)."
+  }
+ ],
+ "sections": [
+  {
+   "heading": "## NEVER STUB A CONTROL TO DO NOTHING",
+   "dest": "core",
+   "rules": [
+    {
+     "only": "**Former violation, fixed",
+     "dest": "history:origins"
+    }
+   ]
+  },
+  {
+   "heading": "## NEVER ADD A CONTROL OR WORKFLOW STEP THE USER DIDN'T APPROVE",
+   "dest": "core",
+   "rules": [
+    {
+     "only": "**Origin (2026-12-04):**",
+     "dest": "history:origins"
+    }
+   ]
+  },
+  {
+   "heading": "## REQUEST TRACKING RECORDS FACTS, NEVER A WORKFLOW",
+   "dest": "core",
+   "rules": [
+    {
+     "only": "**Where tracking shows",
+     "dest": "area:src/renderer/agents"
+    },
+    {
+     "only": "**Code versions are pinned commits",
+     "dest": "area:src/server/requests"
+    }
+   ]
+  },
+  {
+   "heading": "## Work-item tracker (box side, `src/server/tracker/`)",
+   "dest": "area:src/server/tracker"
+  },
+  {
+   "heading": "## Layout",
+   "dest": "core"
+  },
+  {
+   "heading": "## Native iOS app \u2014 see `mobile/native/AGENTS.md`",
+   "dest": "core"
+  },
+  {
+   "heading": "## Build / run",
+   "dest": "core",
+   "rules": [
+    {
+     "from": "**BET-559 retired the mobile/web client",
+     "dest": "history:retired-mobile"
+    },
+    {
+     "from": "**CI runs on fresh GitHub-hosted runners",
+     "dest": "note:ci-and-merge"
+    }
+   ]
+  },
+  {
+   "heading": "## Keybindings",
+   "dest": "note:keybindings"
+  },
+  {
+   "heading": "## File transfer",
+   "dest": "note:file-transfer"
+  },
+  {
+   "heading": "## File explorer (clickable paths + in-app viewer)",
+   "dest": "area:src/renderer/explorer"
+  },
+  {
+   "heading": "## Mobile / web client (`src/server/`) \u2014 BET-559: web client retired",
+   "dest": "note:server-and-auth",
+   "rules": [
+    {
+     "only": "**Mobile-native shell (RETIRED",
+     "dest": "history:retired-mobile"
+    },
+    {
+     "only": "**Reshaping shared components for mobile (RETIRED",
+     "dest": "history:retired-mobile"
+    }
+   ]
+  },
+  {
+   "heading": "## Desktop transport (HTTP-only)",
+   "dest": "note:server-and-auth"
+  },
+  {
+   "heading": "## Auto-rename (session titles) \u2014 BET-1018",
+   "dest": "note:auto-rename-oneshots"
+  },
+  {
+   "heading": "## Web Push notifications (`src/server/push.mjs`)",
+   "dest": "note:web-push"
+  },
+  {
+   "heading": "## Scheduled prompts \u2014 MantaUI-native AI tool (`src/server/schedule.mjs`)",
+   "dest": "note:tool-schedule"
+  },
+  {
+   "heading": "## Serve page \u2014 MantaUI-native AI tool (`src/server/servePage.mjs`)",
+   "dest": "note:tool-serve-page"
+  },
+  {
+   "heading": "## Peer awareness \u2014 MantaUI-native AI tool (`src/server/peers.mjs`)",
+   "dest": "note:tool-peers"
+  },
+  {
+   "heading": "## Notifications + the `notify` tool (`src/server/push.mjs`)",
+   "dest": "note:tool-notify"
+  },
+  {
+   "heading": "## Secrets \u2014 MantaUI-native AI tool (`src/server/secrets.mjs`)",
+   "dest": "note:tool-secrets"
+  },
+  {
+   "heading": "## Background delegation \u2014 MantaUI-native AI tool (`src/server/delegate.mjs`)",
+   "dest": "note:tool-delegate"
+  },
+  {
+   "heading": "## Routines \u2014 MantaUI-native AI tool (`src/server/routines.mjs`)",
+   "dest": "note:tool-routines"
+  },
+  {
+   "heading": "## App control \u2014 MantaUI-native AI tool (`src/server/appControl.mjs`)",
+   "dest": "note:tool-app-control"
+  },
+  {
+   "heading": "## Manta Optimizer (`src/server/optimizer/`) \u2014 phase 1 shipped, phase 2 in flight",
+   "dest": "area:src/server/optimizer"
+  },
+  {
+   "heading": "## OpenCode V2 cutover / upgrade (`src/server/upgradeV2*.mjs`)",
+   "dest": "note:opencode-v2-upgrade",
+   "rules": [
+    {
+     "only": "**Per-event work must be proportional",
+     "dest": "area:src/server/handoff"
+    }
+   ]
+  },
+  {
+   "heading": "## Mouse mode \u2014 design decision, do not re-litigate",
+   "dest": "note:terminal"
+  },
+  {
+   "heading": "## Tmux config approach \u2014 drop-in, no surprises",
+   "dest": "note:terminal"
+  },
+  {
+   "heading": "## State",
+   "dest": "core"
+  },
+  {
+   "heading": "## Patterns worth knowing",
+   "dest": "note:cwd-inheritance",
+   "rules": [
+    {
+     "only": "- **HTTP 500-body contract",
+     "dest": "core"
+    },
+    {
+     "from": "- **Messages sent while the agent is working",
+     "dest": "note:chat-inbox"
+    },
+    {
+     "from": "- **Slash-command highlight",
+     "dest": "note:chat-composer"
+    },
+    {
+     "from": "- **One PTY per active project",
+     "dest": "note:terminal"
+    },
+    {
+     "from": "- **Chat transcript pin-to-bottom",
+     "dest": "note:chat-scroll"
+    }
+   ]
+  },
+  {
+   "heading": "## New-project dialog (`Sidebar.tsx`)",
+   "dest": "note:new-project-dialog"
+  },
+  {
+   "heading": "## Per-window activity poller (`src/server/status.mjs`)",
+   "dest": "note:status-poller"
+  },
+  {
+   "heading": "## Status freshness + the `/events` filter (spec 2026-11-17-ios-stability-and-status-freshness)",
+   "dest": "note:status-poller"
+  },
+  {
+   "heading": "## Chat-mode windows",
+   "dest": "note:chat-mode-server",
+   "rules": [
+    {
+     "from": "- **The renderer consumes box-interpreted",
+     "dest": "note:chat-transcript-ui"
+    },
+    {
+     "from": "**Stale prompt-cache",
+     "dest": "note:chat-cache-ttl"
+    },
+    {
+     "only": "**History note:** BET-1334",
+     "dest": "history:cache-ttl"
+    },
+    {
+     "from": "**Composer meta row",
+     "dest": "note:chat-transcript-ui"
+    },
+    {
+     "only": "**Transcript row memoization",
+     "dest": "core"
+    },
+    {
+     "from": "**One global event stream, Basic auth",
+     "dest": "note:chat-mode-server"
+    }
+   ]
+  },
+  {
+   "heading": "## Subagent rendering (read-only, Phase 1)",
+   "dest": "note:subagent-rendering"
+  },
+  {
+   "heading": "## Voice / speech-to-text (Groq)",
+   "dest": "note:voice"
+  },
+  {
+   "heading": "## File upload paths (chat-mode)",
+   "dest": "note:file-transfer"
+  },
+  {
+   "heading": "## Subagent management \u2014 auto-register + activation toggle (BET-123)",
+   "dest": "note:subagents-settings"
+  },
+  {
+   "heading": "## iOS crash reporting \u2014 Firebase Crashlytics (replaced PLCrashReporter)",
+   "dest": "note:ios-crashlytics"
+  },
+  {
+   "heading": "## iOS release / TestFlight (Codemagic \u2014 the WORKING mechanism)",
+   "dest": "note:ios-testflight"
+  },
+  {
+   "heading": "## Release & CD pipeline \u2014 TAG-DRIVEN, one manual step",
+   "dest": "note:release-pipeline",
+   "rules": [
+    {
+     "only": "**UPGRADES ARE ALWAYS AUTOMATIC",
+     "dest": "core"
+    },
+    {
+     "only": "**Guidance sync",
+     "dest": "note:guidance-sync"
+    },
+    {
+     "from": "### iOS (`ios-v*`) \u2014 Codemagic",
+     "dest": "note:release-targets"
+    },
+    {
+     "from": "### Staging channel",
+     "dest": "note:release-staging"
+    },
+    {
+     "from": "### Prod box topology",
+     "dest": "note:release-box-install"
+    },
+    {
+     "from": "### A release is identified by its COMMIT",
+     "dest": "area:scripts/release"
+    },
+    {
+     "from": "### The box tells Anthropic",
+     "dest": "note:release-box-runtime"
+    }
+   ]
+  },
+  {
+   "heading": "## macOS box (BET-274) \u2014 design decisions, do not re-derive",
+   "dest": "note:macos-box"
+  },
+  {
+   "heading": "## Plugins \u2014 YAML manifests (v2, BET-189)",
+   "dest": "note:yaml-plugins"
+  },
+  {
+   "heading": "## Mobile CSS hook-class contract (BET-415) \u2014 RETIRED (BET-559)",
+   "dest": "note:renderer-visual-gate"
+  },
+  {
+   "heading": "## Testing",
+   "dest": "core"
+  },
+  {
+   "heading": "## Custom opencode commands",
+   "dest": "core"
+  },
+  {
+   "heading": "## Work tracking (Multica)",
+   "dest": "note:multica-board"
+  },
+  {
+   "heading": "## Agents: learned preferences and the weekly team check-up (Architect v2 PR D)",
+   "dest": "note:agents-learning-checkup"
+  },
+  {
+   "heading": "## Projects that aren't git repositories (2026-12-05)",
+   "dest": "note:agents-handoff-and-tasks"
+  },
+  {
+   "heading": "## Launch visibility: unconfirmed launches settle, the same work isn't started twice, the lead sees what runs (2026-12-08)",
+   "dest": "note:agents-handoff-and-tasks"
+  },
+  {
+   "heading": "## Agents are written for any project; project facts go in a brief (`draft.brief`)",
+   "dest": "note:agents-architect"
+  },
+  {
+   "heading": "## The Architect's harness: `agent_read`, two runs per case, research in trials, no model names (2026-11-30)",
+   "dest": "note:agents-architect"
+  },
+  {
+   "heading": "## Fleet summaries: what the writer may claim, the Architect, speed (2026-12-01)",
+   "dest": "note:agents-fleet-and-profile"
+  },
+  {
+   "heading": "## Agent profile, Team section and the agent conversation (profile v5)",
+   "dest": "note:agents-fleet-and-profile"
+  },
+  {
+   "heading": "## Agents have many conversations (sidebar rows, profile tab, Conversations page)",
+   "dest": "note:agents-fleet-and-profile"
+  },
+  {
+   "heading": "## An agent starts tasks from its own conversation (agent chat tasks)",
+   "dest": "note:agents-fleet-and-profile"
+  },
+  {
+   "heading": "## Task context report (`src/server/contextReport.mjs`)",
+   "dest": "note:agents-handoff-and-tasks"
+  },
+  {
+   "heading": "## Where a handoff runs: `project` on `agent_handoff` (2026-11-30)",
+   "dest": "note:agents-handoff-and-tasks"
+  },
+  {
+   "heading": "## Repeated work is a check-up fact, never an offer (`src/server/handoffClusters.mjs`)",
+   "dest": "note:agents-learning-checkup"
+  },
+  {
+   "heading": "## The check-up reads short summaries of the week's conversations (`src/server/checkupSummaries.mjs`)",
+   "dest": "note:agents-learning-checkup"
+  },
+  {
+   "heading": "## Research layer \u2014 sources in Settings, one outside-query check, the base block (slices 1\u20132)",
+   "dest": "note:research-layer"
+  },
+  {
+   "heading": "## Open work (as of 2026-05-18)",
+   "dest": "history:open-work"
+  }
+ ],
+ "coreLimitBytes": 25000,
+ "coreHead": "agents-core-head.md",
+ "preamble": "core",
+ "areas": {
+  "src/server/tracker": {
+   "title": "Work-item tracker (src/server/tracker/)"
+  },
+  "src/server/requests": {
+   "title": "Request tracking: pinned code versions (src/server/requests/)"
+  },
+  "src/server/optimizer": {
+   "title": "Manta Optimizer (src/server/optimizer/)"
+  },
+  "src/server/handoff": {
+   "title": "Handoff engine: per-event work (src/server/handoff/)"
+  },
+  "src/renderer/agents": {
+   "title": "Fleet page: where request tracking shows (src/renderer/agents/)"
+  },
+  "src/renderer/explorer": {
+   "title": "File explorer (src/renderer/explorer/)"
+  },
+  "scripts/release": {
+   "title": "Release identity and the pinned opencode binary (scripts/release/)"
+  }
+ },
+ "notes": {
+  "ci-and-merge": {
+   "title": "CI, the main ruleset and macOS install smoke",
+   "trigger": "workflows, required checks, main ruleset, install smoke, git sync"
+  },
+  "keybindings": {
+   "title": "Keybindings",
+   "trigger": "a keyboard shortcut or the voice key"
+  },
+  "file-transfer": {
+   "title": "File transfer, outbox and upload paths",
+   "trigger": "upload, drag-drop, paste, screenshot, send_file, outbox, download"
+  },
+  "server-and-auth": {
+   "title": "Server modules, auth gate and desktop transport",
+   "trigger": "a new /api route or opencode tool (Bearer auth), pairing, tunnel"
+  },
+  "terminal": {
+   "title": "Terminal, PTY, tmux and mouse mode",
+   "trigger": "Terminal.tsx, xterm, PTY, tmux config, mouse"
+  },
+  "auto-rename-oneshots": {
+   "title": "Auto-rename and model one-shots (generateText)",
+   "trigger": "a model one-shot (title, summary, label); hidden-session rule"
+  },
+  "web-push": {
+   "title": "Push notifications (push.mjs): routing, presence",
+   "trigger": "push, desktop presence, notification routing"
+  },
+  "tool-schedule": {
+   "title": "schedule tool",
+   "trigger": "schedule.mjs, schedule_* tools, cron"
+  },
+  "tool-serve-page": {
+   "title": "serve_page tool",
+   "trigger": "servePage.mjs, serve_page, pages CSP"
+  },
+  "tool-peers": {
+   "title": "peers tool",
+   "trigger": "peers.mjs, peers_* tools"
+  },
+  "tool-notify": {
+   "title": "notify tool",
+   "trigger": "the notify tool, its routing matrix"
+  },
+  "tool-secrets": {
+   "title": "secrets tool",
+   "trigger": "secrets.mjs, secret_* tools, ~/.manta-secrets"
+  },
+  "tool-delegate": {
+   "title": "delegate tool and the background-job engine",
+   "trigger": "delegate.mjs, background jobs, job cap, worktrees, Fleet task rows"
+  },
+  "tool-routines": {
+   "title": "routines",
+   "trigger": "routines.mjs, routine_* tools"
+  },
+  "tool-app-control": {
+   "title": "app-control tools",
+   "trigger": "appControl.mjs, manta_* tools"
+  },
+  "opencode-v2-upgrade": {
+   "title": "OpenCode V2 upgrade flow and heavy DB reads",
+   "trigger": "upgradeV2*.mjs, history DB readers, dbTasks, main-thread work"
+  },
+  "cwd-inheritance": {
+   "title": "Project cwd resolution (resolveProjectCwd)",
+   "trigger": "creating a tmux window or opencode session, ~ in a cwd"
+  },
+  "chat-inbox": {
+   "title": "Messages sent while the agent works (inbox, steer)",
+   "trigger": "sending while the agent works, pending card, Stop"
+  },
+  "chat-composer": {
+   "title": "Composer: slash commands, todos, model persistence",
+   "trigger": "slash-command highlight, Run in background, todo card, model choice"
+  },
+  "chat-scroll": {
+   "title": "Transcript pin-to-bottom (follow state)",
+   "trigger": "transcript scrolling, jump-to-latest, Virtuoso"
+  },
+  "new-project-dialog": {
+   "title": "New-project dialog (Sidebar.tsx)",
+   "trigger": "Sidebar new-project dialog, worktree fan-out"
+  },
+  "status-poller": {
+   "title": "Activity poller, status freshness, /events filter",
+   "trigger": "status.mjs, sidebar status dots, /events kinds"
+  },
+  "chat-mode-server": {
+   "title": "Chat-mode windows: opencode client, config writer, event stream",
+   "trigger": "opencode.mjs, opencode.jsonc writes, V2 endpoints, event stream"
+  },
+  "chat-transcript-ui": {
+   "title": "Chat transcript: frames, ContextBar, composer meta, streaming",
+   "trigger": "stream frames, ContextBar, streaming text, tool output"
+  },
+  "chat-cache-ttl": {
+   "title": "Prompt-cache TTL setting and the stale-cache pill",
+   "trigger": "cacheTtl, 1h cache, stale-cache pill, cache_control"
+  },
+  "subagent-rendering": {
+   "title": "Subagent rendering in the transcript",
+   "trigger": "task tool card, child sessions, subagent frames"
+  },
+  "voice": {
+   "title": "Voice / speech-to-text",
+   "trigger": "mic button, voice.ts, Groq"
+  },
+  "subagents-settings": {
+   "title": "Subagent management (Settings \u2192 AI)",
+   "trigger": "SubagentsCard, subagent agent blocks"
+  },
+  "ios-crashlytics": {
+   "title": "iOS crash reporting (Crashlytics)",
+   "trigger": "Crashlytics, dSYM, reading iOS crashes"
+  },
+  "ios-testflight": {
+   "title": "iOS release / TestFlight (Codemagic)",
+   "trigger": "codemagic.yaml, TestFlight, iOS signing, MARKETING_VERSION"
+  },
+  "release-pipeline": {
+   "title": "Release pipeline: tags, targets, how to cut a release",
+   "trigger": "release tags, which workflow a tag fires, how to cut a release"
+  },
+  "release-targets": {
+   "title": "Per-target release detail (iOS, desktop, Windows, website, gateway)",
+   "trigger": "mac/win/web/gateway deploys, desktop update feed, update checks"
+  },
+  "release-staging": {
+   "title": "Staging channel and the staging test box",
+   "trigger": "staging deploy, the staging test box"
+  },
+  "release-box-install": {
+   "title": "Prod box topology, clean install, sudo strategy",
+   "trigger": "install.sh, installer preflight, sudo strategy, prod box layout"
+  },
+  "release-box-runtime": {
+   "title": "Claude Code version claim, OOM heap snapshot, deploy verification",
+   "trigger": "ANTHROPIC_CLI_VERSION, heap snapshots, verifying a deploy"
+  },
+  "guidance-sync": {
+   "title": "Guidance sync (GUIDANCE.md \u2192 ~/.config/opencode/AGENTS.md)",
+   "trigger": "editing docs/opencode-tools/GUIDANCE.md, GUIDANCE.history"
+  },
+  "macos-box": {
+   "title": "macOS box decisions (BET-274)",
+   "trigger": "macOS install, LaunchAgents, darwin-arm64"
+  },
+  "yaml-plugins": {
+   "title": "YAML plugins (pluginManifest, capExecutor)",
+   "trigger": "plugin manifests, capExecutor, plugin.write"
+  },
+  "renderer-visual-gate": {
+   "title": "manta-* hook classes and the visual gate",
+   "trigger": "removing a manta-* class, tests/visual selectors"
+  },
+  "multica-board": {
+   "title": "Multica board and its CI sweeps",
+   "trigger": "multica scripts, issue sweeps, agent-branch-pr"
+  },
+  "agents-learning-checkup": {
+   "title": "Learned preferences, weekly check-up, repeated work",
+   "trigger": "agentLearning, the check-up, handoffClusters, checkupSummaries"
+  },
+  "agents-handoff-and-tasks": {
+   "title": "Non-git projects, launch visibility, handoff project, context report",
+   "trigger": "agent_handoff, launch settling, non-git folders, contextReport"
+  },
+  "agents-architect": {
+   "title": "Architect: project briefs, agent_read, trials",
+   "trigger": "agent_propose, agent_trial, briefs, trial harness"
+  },
+  "agents-fleet-and-profile": {
+   "title": "Fleet summaries, agent profile, many conversations, chat tasks",
+   "trigger": "Fleet data, agent profile, agent conversations, agent_start_task"
+  },
+  "research-layer": {
+   "title": "Research layer: sources, outside-query check, adapters",
+   "trigger": "research_search/fetch, researchSources, outside-query check"
+  }
+ },
+ "history": {
+  "origins": {
+   "title": "Origins of two rules (stub controls, unapproved controls)",
+   "trigger": ""
+  },
+  "retired-mobile": {
+   "title": "Retired mobile/web client and bundle pipeline (BET-559)",
+   "trigger": ""
+  },
+  "cache-ttl": {
+   "title": "History of the cacheTtl setting (BET-1334 / BET-1336)",
+   "trigger": ""
+  },
+  "open-work": {
+   "title": "Open work list as of 2026-05-18",
+   "trigger": ""
+  }
+ },
+ "readmeIntro": "# Repo notes (moved out of the root AGENTS.md)\n\nThe root `AGENTS.md` used to hold 379 KB of area notes that every session loaded. It is now a short core plus these files. Text was moved, not rewritten\n(`scripts/audit/unhobbling/split-agents.mjs --check` proves every block of the old file is in exactly the files named below), except one correction:\nthe running-jobs cap is ten (`MAX_RUNNING_JOBS`), not five.\n\n- **Nested `AGENTS.md`** (`<dir>/AGENTS.md`): OpenCode loads one when the agent first reads a file under that directory (probed on the pinned 2.0.30:\n  `scripts/opencode-v2/nested-agents.e2e.mjs`). Listed in the core.\n- **`docs/repo-notes/<name>.md`**: read on demand; the core's table says when. Directories like `src/server/` are too broad to host a note.\n- **`docs/history/`**: origin stories and retired designs. Never loaded; read only to learn why.\n- A reference like \"see the section 'Subagent rendering'\" in a moved text means the heading of the OLD file: find it in the table below.",
+ "preambleRules": [
+  {
+   "only": "**Runtime note (the code hasn't fully caught up",
+   "dest": "note:server-and-auth"
+  }
+ ]
+}

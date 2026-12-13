@@ -350,8 +350,6 @@ type State = {
   // Auto-rename chat-mode windows from the conversation (opt-in). See
   // AppConfig.autoRenameSessions.
   autoRenameSessions: boolean;
-  // "Suggest agents for repeated work": on unless the box config says false. See AppConfig.agentSuggestions.
-  agentSuggestions: boolean;
   // BET-738: show the composer usage dial even when every window is under
   // 70% (the dial's normal "quiet unless it matters" threshold). Settings-
   // only — rides the generic configUpdate path. See AppConfig.alwaysShowUsage.
@@ -403,21 +401,16 @@ type State = {
   optInModels: string[];
   // User-added skill registry URLs (written to remote opencode.jsonc on save).
   skillRegistryUrls: string[];
-  // Anthropic prompt cache TTL — drives the "/clear to save Nk tokens"
-  // pill in ChatPanel's footer. Display-only (manta doesn't set the actual
-  // cache_control.ttl on requests — opencode does); must match opencode's
-  // setting. Defaults to "1h".
-  cacheTtl: "5m" | "1h";
+  // Anthropic prompt cache TTL the user chose; null = never chosen (conversations 1 hour, background work 5 minutes —
+  // src/shared/cacheTtlPolicy.mjs). The real TTL is set on the request by the box; the stale-cache pill is
+  // predicted there per session. Used here for the Settings control and the sidebar's age tint.
+  cacheTtl: "5m" | "1h" | null;
   // Voice / Groq STT. `groqApiKey` is the gating signal — empty string
   // means voice features are unavailable and the mic button stays hidden.
   // The transcription model defaults to "" so the main/server picks the
   // built-in default (whisper-large-v3-turbo).
   groqApiKey: string;
   voiceTranscriptionModel: string;
-  openaiApiKey: string;
-  // On-call CTO feature (BET-1166). Nested block mirrors AppConfig#cto; the
-  // call window + settings read it off the store.
-  cto: AppConfig["cto"];
   // Model routing (BET-1215). Nested block mirrors AppConfig#modelRouting;
   // Settings reads it off the store (config-only — no wiring yet).
   modelRouting: AppConfig["modelRouting"];
@@ -452,8 +445,8 @@ type State = {
   // the sense that navigating to a real session (setActive) clears it.
   activeDraftId: string | null;
   // Bumped on every user navigation to a session or a draft (setActive / createDraft /
-  // setActiveDraft) — even onto the one already active — so full-pane views (CTO,
-  // Routines) can step aside. Selection state alone can't say "the user clicked the
+  // setActiveDraft) — even onto the one already active — so full-pane views
+  // (Routines, Agents) can step aside. Selection state alone can't say "the user clicked the
   // session that was already selected".
   navSeq: number;
   drafts: NewSessionDraft[];
@@ -469,10 +462,8 @@ type State = {
   // sessionName -> windowIndex -> status
   status: Record<string, Record<number, WindowStatusUI>>;
   // opencode sessionId -> accumulated cost (USD), read off the same
-  // `opencodeListSessions` response as the `lastMessageAt` backfill. Feeds the
-  // CTO panel's Now-rail `project · cost · elapsed` line (§10.4). Absent when
-  // the box hasn't reported a cost yet — the renderer omits the segment.
-  sessionCost: Record<string, number | undefined>;
+  // `opencodeListSessions` response as the `lastMessageAt` backfill. Absent when
+  // the box hasn't reported a cost yet.
   // Background-delegation jobs keyed by childSessionID (BET-381). Drives the
   // sidebar's per-row activity second line (desktop + mobile). Fed by the
   // single app-level 10s poll — see JobRow comment above.
@@ -867,7 +858,6 @@ export const useStore = create<State>((set, get) => ({
   pairLinkError: null,
   chatAutoAllow: false,
   autoRenameSessions: false,
-  agentSuggestions: true,
   alwaysShowUsage: false,
   optimizerEnabled: false,
   hiddenStatusItems: [],
@@ -882,11 +872,9 @@ export const useStore = create<State>((set, get) => ({
   deactivatedMainModels: [],
   optInModels: [],
   skillRegistryUrls: [],
-  cacheTtl: "5m",
+  cacheTtl: null,
   groqApiKey: "",
   voiceTranscriptionModel: "",
-  openaiApiKey: "",
-  cto: undefined,
   modelRouting: undefined,
   shareAnalytics: true,
   theme: "system",
@@ -901,7 +889,6 @@ export const useStore = create<State>((set, get) => ({
   autoSubmitPrompt: null,
   seedPrompt: null,
   status: {},
-  sessionCost: {},
   jobs: {},
   jobSkew: {},
   liveRunning: {},
@@ -1160,7 +1147,6 @@ export const useStore = create<State>((set, get) => ({
       onboardingSkipped: c.onboardingSkipped ?? false,
       chatAutoAllow: c.chatAutoAllow ?? false,
       autoRenameSessions: c.autoRenameSessions ?? false,
-      agentSuggestions: c.agentSuggestions !== false,
       alwaysShowUsage: c.alwaysShowUsage ?? false,
       optimizerEnabled: c.optimizerEnabled === true,
       hiddenStatusItems: Array.isArray(c.hiddenStatusItems) ? c.hiddenStatusItems : [],
@@ -1175,13 +1161,10 @@ export const useStore = create<State>((set, get) => ({
       deactivatedMainModels: c.deactivatedMainModels ?? [],
       optInModels: Array.isArray(c.optInModels) ? c.optInModels : [],
       skillRegistryUrls: c.skillRegistryUrls ?? [],
-      // Absent/unknown → "5m": opencode always requests Anthropic's default
-      // 5-minute TTL (see AppConfig.cacheTtl), so 5m is the honest fallback.
-      cacheTtl: c.cacheTtl === "1h" ? "1h" : "5m",
+      // Only a stored "5m" / "1h" is a choice; absent/unknown → null = never chosen (see AppConfig.cacheTtl).
+      cacheTtl: c.cacheTtl === "1h" || c.cacheTtl === "5m" ? c.cacheTtl : null,
       groqApiKey: c.groqApiKey ?? "",
       voiceTranscriptionModel: c.voiceTranscriptionModel ?? "",
-      openaiApiKey: c.openaiApiKey ?? "",
-      cto: c.cto ? { ...c.cto } : undefined,
       modelRouting: c.modelRouting ? { ...c.modelRouting } : undefined,
       shareAnalytics: c.shareAnalytics ?? true,
       pinnedWindows: Array.isArray(c.pinnedWindows) ? c.pinnedWindows : [],
@@ -1693,7 +1676,6 @@ export const useStore = create<State>((set, get) => ({
     if (dirs.size === 0) return;
     if (!window.api.opencodeListSessions) return;
     const updatedBySessionId = new Map<string, number>();
-    const costBySessionId = new Map<string, number | undefined>();
     await runWithConcurrency(
       [...dirs],
       OPENCODE_FANOUT_CONCURRENCY,
@@ -1705,16 +1687,13 @@ export const useStore = create<State>((set, get) => ({
             if (typeof updated === "number" && updated > 0) {
               updatedBySessionId.set(s.id, updated);
             }
-            if (typeof s.cost === "number" && Number.isFinite(s.cost)) {
-              costBySessionId.set(s.id, s.cost);
-            }
           }
         } catch {
           // Per-directory failure is non-fatal — best-effort backfill.
         }
       },
     );
-    if (updatedBySessionId.size === 0 && costBySessionId.size === 0) return;
+    if (updatedBySessionId.size === 0) return;
     set((prev) => {
       let changed = false;
       const next: Record<string, Record<number, WindowStatusUI>> = {
@@ -1742,12 +1721,7 @@ export const useStore = create<State>((set, get) => ({
           changed = true;
         }
       }
-      const sessionCost = costBySessionId.size
-        ? { ...prev.sessionCost, ...Object.fromEntries(costBySessionId) }
-        : prev.sessionCost;
-      const costChanged = costBySessionId.size > 0;
-      changed = changed || costChanged;
-      return changed ? { status: next, ...(costChanged ? { sessionCost } : {}) } : prev;
+      return changed ? { status: next } : prev;
     });
   },
 
@@ -1822,12 +1796,19 @@ export const useStore = create<State>((set, get) => ({
 
 // Convenience hook: flat list of all (project, window) tuples for Cmd+1..9. Window rows only, in the order the
 // sidebar shows them (the box's session tree when it sent one); window-less (virtual) rows have no tuple.
-export function flatSessions(projects: Project[]): Array<{
+export function flatSessions(
+  projects: Project[],
+  open?: { project: string | null; windowIndex: number | undefined; now?: number },
+): Array<{
   project: Project;
   window: TmuxWindow;
 }> {
   const out: Array<{ project: Project; window: TmuxWindow }> = [];
-  for (const p of projects) for (const w of windowsInRailOrder(p)) out.push({ project: p, window: w });
+  for (const p of projects) {
+    // With `open` (the keyboard paths) only the rows the sidebar draws are listed, the open one included; without it, every window.
+    const ctx = open ? { openWindowIndex: open.project === p.tmuxSession ? open.windowIndex : null, now: open.now ?? Date.now() } : undefined;
+    for (const w of windowsInRailOrder(p, ctx)) out.push({ project: p, window: w });
+  }
   return out;
 }
 

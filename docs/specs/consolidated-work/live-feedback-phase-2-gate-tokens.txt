@@ -1,0 +1,3 @@
+Live feedback, one-time re-sort: gate run tokens. Code at 686c6984. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.
+
+AI use of runs 1 and 2 (fresh calls): 38 calls, 153510 tokens in, 24317 out, 177827 in all.

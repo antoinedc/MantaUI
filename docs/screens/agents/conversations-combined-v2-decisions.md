@@ -70,6 +70,20 @@ Your guess was right for both: nobody schedules or wires a webhook from an agent
 - search on the page (not asked for; the agent filter covers it);
 - the "not listed until the first message" rule.
 
+## Amendment (2026-12-05): "All N conversations" expands in the sidebar
+
+Replaces "older ones drop into 'All N conversations' (its profile tab)" above.
+
+1. **Collapsed (default):** unchanged: the three newest conversations, then "All N conversations" (only when the agent has more than three), then "New conversation".
+2. **"All N conversations" no longer opens the profile.** It shows every conversation of that agent inline (same rows, newest first) and the row becomes "Show less".
+3. **"Show less"** goes back to the three newest. "New conversation" is the last row in both states.
+4. **State:** per agent, in memory only (gone on reload; no setting, nothing stored). Closing and reopening the agent's chevron keeps it.
+5. A selected conversation that is hidden when collapsed needs no special handling.
+6. The profile's Conversations tab stays where it is, reached from the profile itself; only the sidebar row stops linking to it.
+7. **Accessibility:** the toggle is a native button with `aria-expanded` and `aria-controls` pointing at the agent's conversation list.
+
+No other change: no new setting, counter, animation or screen.
+
 ## Open decisions
 
 1. **⏰ / 🪝 only while one exists**, or keep them always hidden and show the agent's follow-ups elsewhere, such as Routines. Recommended: only while one exists. It's the smallest fix that leaves nothing uncancellable.

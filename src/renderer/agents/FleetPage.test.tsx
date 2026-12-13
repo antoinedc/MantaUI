@@ -298,7 +298,7 @@ describe("FleetPage", () => {
     expect(rows[0].textContent).toContain("Dev");
     expect(rows[0].textContent).toContain("mantaui · 40m ago");
     expect(rows[0].textContent).toContain("Its changes are in the project.");
-    expect(rows.map((r) => q(`[data-job="${r.dataset.job}"] [data-testid="fleet-ended-badge"]`)?.textContent)).toEqual(["Done", "Didn’t finish", "Interrupted", "Stopped by you"]);
+    expect(rows.map((r) => q(`[data-job="${r.dataset.job}"] [data-testid="fleet-ended-badge"]`)?.textContent)).toEqual(["Ended", "Didn’t finish", "Interrupted", "Stopped by you"]);
     expect(byLabel("Open session: Give skill trials more disk space")).toBeTruthy();
     expect(text()).not.toMatch(/\bNew\b/);
     expect(text()).not.toMatch(/Undo|Earlier days|Should have asked/);
@@ -553,6 +553,20 @@ describe("FleetPage", () => {
     expect(d.textContent).toContain("It ran out of time.");
     expect(d.textContent).toContain("6 files changed");
     expect(d.textContent).not.toMatch(/branch/i);
+  });
+
+  it("an ended row shows the agent's own line where the box's sentence was, and a short extra line when commands were still running; Details show both", async () => {
+    const stillRunning = "Still running when it ended: `npm test` (started 12 min before it ended)";
+    await open({ tasks: read(tasksData({ ended: [ended({ jobId: "own", title: "Draft the outreach email", sentence: "draft sent to Ana for review", stillRunning }), ended({ jobId: "plain", title: "Plain one" })] })) });
+    const row = q('[data-job="own"]')!;
+    expect(row.textContent).toContain("draft sent to Ana for review");
+    expect(row.textContent).not.toContain("Its report is in the chat that asked.");
+    expect(row.querySelector('[data-testid="fleet-ended-still-running"]')?.textContent).toBe(stillRunning);
+    expect(q('[data-job="plain"]')!.querySelector('[data-testid="fleet-ended-still-running"]')).toBeNull();
+    await click(byLabel("Details: Draft the outreach email"));
+    const d = q('[data-testid="fleet-details"]')!;
+    expect(d.textContent).toContain("Ended. draft sent to Ana for review");
+    expect(d.querySelector('[data-testid="fleet-details-still-running"]')?.textContent).toBe(stillRunning);
   });
 
   it("an ended task whose only fact is the branch shows no facts line", async () => {
@@ -811,7 +825,8 @@ describe("FleetPage", () => {
       await open({ tasks: read(overview()), needs: read(decision) });
       expect(q('[data-testid="fleet-header-counts"]')?.textContent).toBe("3 active projects · 2 agents on 4 tasks");
       expect(q('[data-testid="fleet-calm"]')).toBeNull();
-      expect(q('[data-testid="fleet-needs-card"]')).toBeNull(); // the page-top decisions card is gone in Projects
+      expect(q('[data-testid="fleet-needs-card"]')).toBeNull(); // Projects has its own decisions card (fleet-decisions), not the one-line card of the rows view
+      expect(q('[data-testid="fleet-decisions"]')).not.toBeNull();
       h!.unmount();
       await open({ tasks: read(overview()), needs: read(needs()) });
       expect(q('[data-testid="fleet-calm"]')).toBeNull();
@@ -936,13 +951,15 @@ describe("FleetPage", () => {
       expect(text()).not.toContain("Hidden question?");
     });
 
-    it("AC-26/27: rows with no project sit under 'Not in a project' (no summary); decisions with no project show one 'Not tied to a project' card on top", async () => {
+    it("AC-26/27: rows with no project sit under 'Not in a project' (no summary); a decision with no project is a row of the decisions card, with no project name", async () => {
       const loose = task({ jobId: "l1", title: "Loose task", project: null, projectName: null });
       const ask = { id: "cq", slug: "pd", agentName: "Product Designer", sessionId: "s", question: "Which colour?", options: [], askedAt: NOW - 3 * MIN };
       await open({ tasks: read(overview({ running: [loose] , projects: [] })), needs: read(needs({ chatQuestions: [ask] })) });
-      const top = q('[data-testid="fleet-untied"]')!;
-      expect(top.textContent).toContain("Not tied to a project");
+      const top = q('[data-testid="fleet-decisions"]')!;
+      expect(top.textContent).toContain("1 decision is waiting for you");
       expect(top.textContent).toContain("Which colour?");
+      expect(top.textContent).toContain("Product Designer · 3 minutes ago");
+      expect(q('[data-testid="fleet-untied"]')).toBeNull(); // the old "Not tied to a project" section is this card now
       expect(top.compareDocumentPosition(q('[data-testid="fleet-project-none"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(q('[data-testid="fleet-project-none"]')?.textContent).toContain("Not in a project");
       expect(q('[data-testid="fleet-project-none"]')?.textContent).toContain("Loose task");
@@ -978,28 +995,20 @@ describe("FleetPage", () => {
       expect(b.title).toBe("Unavailable until the box is reachable");
     });
 
-    // ----- round 7/8: title, short summary, More details (spec §13) -----
+    // ----- round 7/8: title and short summary (spec §13; the More details disclosure is gone) -----
     const SHORT = "Exports now carry speaker names. The audio test is waiting for your call.";
     const BULLETS = ["Decision waiting: more time for the audio check, or drop it?", "Speaker names now appear in every export.", "A weekly dependency check runs on Friday at 9:00."];
     const v2 = (over: Partial<NonNullable<FleetProject["summary"]>> = {}): NonNullable<FleetProject["summary"]> => ({ state: "ready", text: SHORT, title: "Speaker names done; audio check waits on you", short: SHORT, details: BULLETS, writtenAt: NOW - 12 * MIN, phrases: {}, ...over });
     const v2overview = (over: Partial<FleetTasks> = {}) => overview({ projects: [proj("mantaui", "MantaUI", { summary: v2({ title: "Two agent features ready to ship" }) }), proj("ethernal", "Ethernal"), proj("capo", "Capo", { summary: v2() }), proj("poly", "Polymarket-mm"), proj("ronda", "Ronda")], ...over });
     const before = (a: Element | null, b: Element | null) => !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     const more = (slug: string) => q(`[data-project="${slug}"] details[data-testid="fleet-more"]`) as HTMLDetailsElement | null;
-    const toggle = async (d: HTMLDetailsElement, open: boolean) => {
-      await act(async () => {
-        d.open = open;
-        d.dispatchEvent(new Event("toggle"));
-      });
-      await h!.flush();
-    };
 
-    it("AC-33: a stored v2 entry shows, in order: title, short summary, a collapsed native More details with the bullets as a list, then the decision card and Working now", async () => {
+    it("AC-33: a stored v2 entry shows, in order: title, short summary, then the decision card and Working now — no More details, however many bullets the box sent", async () => {
       await open({ tasks: read(v2overview()), needs: read(decision) });
       const sec = section("capo");
       const title = sec.querySelector('[data-testid="fleet-title"]');
       const short = sec.querySelector('[data-testid="fleet-short"]');
       const by = sec.querySelector('[data-testid="fleet-summary-by"]');
-      const d = more("capo")!;
       const card = sec.querySelector('[data-testid="fleet-decision"]');
       const working = sec.querySelector('[data-testid="fleet-working"]');
       expect(title?.textContent).toBe("Speaker names done; audio check waits on you");
@@ -1008,15 +1017,13 @@ describe("FleetPage", () => {
       expect(before(sec.querySelector("h2"), title)).toBe(true);
       expect(before(title, short)).toBe(true);
       expect(sec.querySelector('[data-testid="fleet-summary"] [data-testid="fleet-summary-by"]')).toBeNull(); // nothing sits under the summary
-      expect(before(short, d)).toBe(true);
-      expect(before(d, card)).toBe(true);
+      expect(before(short, card)).toBe(true);
       expect(before(card, working)).toBe(true);
-      // native disclosure: <details> / <summary>, collapsed, "More details", the bullets as a list, no headings inside
-      expect(d.tagName).toBe("DETAILS");
-      expect(d.open).toBe(false);
-      expect(d.querySelector(":scope > summary")?.textContent?.trim()).toBe("More details");
-      expect([...d.querySelectorAll("ul > li")].map((li) => li.textContent)).toEqual(BULLETS);
-      expect(d.querySelector("h1,h2,h3,h4,h5,h6")).toBeNull();
+      // nothing but the title and the short summary in the summary column: no second paragraph, no disclosure, none of the bullets
+      expect([...sec.querySelector('[data-testid="fleet-summary"]')!.children].map((c) => c.getAttribute("data-testid"))).toEqual(["fleet-title", "fleet-short"]);
+      expect(sec.querySelectorAll("details")).toHaveLength(0);
+      expect(sec.textContent).not.toContain("More details");
+      for (const b of BULLETS) expect(sec.textContent).not.toContain(b);
       // the title is a styled paragraph, not a heading: the project's name stays the section's heading
       expect(title?.tagName).toBe("P");
       expect([...sec.querySelectorAll("h1,h2,h3,h4")].map((e) => e.textContent)).not.toContain("Speaker names done; audio check waits on you");
@@ -1033,7 +1040,7 @@ describe("FleetPage", () => {
         expect((row.lastElementChild as HTMLElement).className).toContain("ml-auto");
         expect(by.className).toContain("text-meta");
         expect(by.className).toContain("text-text-muted");
-        expect(by.title).toMatch(/Written by Manta/);
+        expect(by.getAttribute("title")).toBeNull(); // only the relative freshness, no "by Manta" attribution
         expect(section(slug).querySelectorAll('[data-testid="fleet-summary-by"]')).toHaveLength(1);
       }
       expect(section("ethernal").querySelector('[data-testid="fleet-summary-by"]')).toBeNull();
@@ -1067,21 +1074,6 @@ describe("FleetPage", () => {
       expect(q('[data-project="mantaui"] [data-testid="fleet-question"]')?.className).toContain("mt-4");
     });
 
-    it("AC-33: More details keeps its state across a re-render (a new read) and one project's toggle never changes another's", async () => {
-      await open({ tasks: read(v2overview()), needs: read(decision) });
-      await toggle(more("mantaui")!, true);
-      expect(more("mantaui")!.open).toBe(true);
-      expect(more("capo")!.open).toBe(false);
-      h!.rerender(<FleetPage tasks={read(v2overview({ asOf: NOW + 1 }))} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);
-      await h!.flush();
-      expect(more("mantaui")!.open).toBe(true);
-      expect(more("capo")!.open).toBe(false);
-      await toggle(more("mantaui")!, false);
-      h!.rerender(<FleetPage tasks={read(v2overview({ asOf: NOW + 2 }))} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);
-      await h!.flush();
-      expect(more("mantaui")!.open).toBe(false);
-    });
-
     it("AC-33: no bullets → no More details; the title and short summary still show", async () => {
       await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: v2({ details: [] }) }), proj("ethernal", "Ethernal")] })), needs: read(needs()) });
       expect(q('[data-project="mantaui"] [data-testid="fleet-title"]')?.textContent).toBeTruthy();
@@ -1111,7 +1103,7 @@ describe("FleetPage", () => {
         await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: v2({ state }) })] })), needs: read(needs()) });
         expect(q('[data-project="mantaui"] [data-testid="fleet-title"]')?.textContent).toBe("Speaker names done; audio check waits on you");
         expect(q('[data-project="mantaui"] [data-testid="fleet-short"]')?.textContent).toBe(SHORT);
-        expect([...more("mantaui")!.querySelectorAll("li")]).toHaveLength(3);
+        expect(more("mantaui")).toBeNull();
         expect(q('[data-project="mantaui"] [data-testid="fleet-summary-by"]')?.textContent).toContain("Updated 12 minutes ago");
       }
     });
@@ -1148,17 +1140,17 @@ describe("FleetPage", () => {
       expect(single.className).not.toContain("before:rounded-full");
     });
 
-    it("review 2: no divider above the first project when nothing sits above it; later projects keep theirs; a card above (Not tied to a project) brings it back", async () => {
+    it("review 2: no divider above the first project, with or without the decisions card above it (the card keeps its own spacing); later projects keep theirs", async () => {
       await open({ tasks: read(overview()), needs: read(needs()) });
       const [first, ...rest] = sections();
       expect(first.className).not.toContain("border-t");
       expect(rest.length).toBeGreaterThan(0);
       for (const sec of rest) expect(sec.className).toContain("border-t");
       h!.unmount();
-      const ask = { id: "cq", slug: "pd", agentName: "Product Designer", sessionId: "s", question: "Which colour?", options: [], askedAt: NOW - 3 * MIN };
-      await open({ tasks: read(overview()), needs: read(needs({ chatQuestions: [ask] })) });
-      expect(q('[data-testid="fleet-untied"]')).not.toBeNull();
-      for (const sec of sections()) expect(sec.className).toContain("border-t");
+      await open({ tasks: read(overview()), needs: read(decision) });
+      expect(q('[data-testid="fleet-decisions"]')).not.toBeNull();
+      expect(sections()[0].className).not.toContain("border-t");
+      for (const sec of sections().slice(1)) expect(sec.className).toContain("border-t");
     });
 
     it("review 4: In progress uses the sidebar's blue pulsing running dot (the shared SessionDot), not a green one", async () => {
@@ -1185,17 +1177,6 @@ describe("FleetPage", () => {
       expect(several.className).toContain("before:-translate-y-1/2");
       expect(several.className).toContain("pl-3");
       expect(several.className).not.toContain("before:top-[7px]");
-    });
-
-    it("review 2: More details is one step smaller (text-meta, a 10px chevron) and sits 4px under the summary", async () => {
-      await open({ tasks: read(v2overview()), needs: read(decision) });
-      const d = more("capo")!;
-      const summary = d.querySelector(":scope > summary")!;
-      expect(d.className).toContain("mt-1");
-      expect(d.className).not.toContain("mt-2");
-      expect(summary.className).toContain("text-meta");
-      expect(summary.className).not.toContain("text-label");
-      expect(summary.querySelector("svg")!.getAttribute("width")).toBe("10");
     });
 
     describe("compact layout (about half the spacing, on the existing scale)", () => {
@@ -1225,22 +1206,11 @@ describe("FleetPage", () => {
         expect(section("mantaui").querySelector('button[aria-label^="Open session"]')).toBeNull();
       });
 
-      it("More details bullets sit 2px apart (py-px, was py-[2px])", async () => {
+      it("Working now sits 12px (mt-3, was mt-6) under what is above it", async () => {
         await open({ tasks: read(v2overview()), needs: read(decision) });
-        const li = more("capo")!.querySelector("ul > li")!;
-        expect(li.className).toContain("py-px");
-        expect(li.className).not.toContain("py-[2px]");
-      });
-
-      it("Working now sits 12px (mt-3, was mt-6) under what is above it, and the details box adds 1px (mb-px, was mb-1)", async () => {
-        await open({ tasks: read(v2overview()), needs: read(decision) });
-        const sec = section("capo");
-        const working = sec.querySelector<HTMLElement>('[data-testid="fleet-working"]')!;
+        const working = section("capo").querySelector<HTMLElement>('[data-testid="fleet-working"]')!;
         expect(working.className).toContain("mt-3");
         expect(working.className).not.toContain("mt-6");
-        const box = more("capo")!.querySelector<HTMLElement>(":scope > div")!;
-        expect(box.className).toContain("mb-px");
-        expect(box.className).not.toMatch(/(^|\s)mb-1(\s|$)/);
       });
 
       it("the space above each project's divider is 16px (gap-4, was gap-8); the rule and the padding under it stay", async () => {

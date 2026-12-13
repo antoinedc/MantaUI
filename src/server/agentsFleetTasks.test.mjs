@@ -141,12 +141,44 @@ test("endedOutcome: what the box recorded decides the badge and the sentence", (
   assert.deepEqual(o(job({ branch: "b", filesChanged: 0 }), { verdict: "unmerged" }), ["done", "Its report is in the chat that asked."]);
 });
 
+test("endedOutcome: an ordinary end shows the agent's own line instead of the box's sentence; what the box knows stays", () => {
+  const ctx = { verdict: null, proposalWaiting: false, stillNeedsYou: false };
+  const line = "draft sent to Ana for review";
+  assert.equal(endedOutcome(job({ endLine: line }), ctx).sentence, line);
+  assert.equal(endedOutcome(job({ endLine: line, branch: "b", filesChanged: 3 }), { ...ctx, verdict: "landed" }).sentence, line);
+  assert.equal(endedOutcome(job({ endLine: line, deliverResult: false }), ctx).sentence, line);
+  // facts the box knows keep their own words: the user's stop, a failure, a decision waiting, a proposal waiting
+  assert.equal(endedOutcome(job({ endLine: line, status: "stopped", error: "stopped by user" }), ctx).sentence, "You stopped it. What it had done so far is kept.");
+  assert.equal(endedOutcome(job({ endLine: line, status: "failed", error: "boom" }), ctx).sentence, "It hit a problem and stopped.");
+  assert.equal(endedOutcome(job({ endLine: line, endedBlocked: true }), ctx).sentence, "It stopped to ask for a decision.");
+  assert.equal(endedOutcome(job({ endLine: line }), { ...ctx, proposalWaiting: true }).sentence, "It suggests a change that needs your approval.");
+  // no line recorded (an older record): the box's sentence, as before
+  assert.equal(endedOutcome(job(), ctx).sentence, "Its report is in the chat that asked.");
+});
+
+test("endedOutcome: commands still running at the end are a short extra line, on any kind of end", () => {
+  const ctx = { verdict: null, proposalWaiting: false, stillNeedsYou: false };
+  const commandsAtEnd = { checked: true, running: [{ command: "npm test", startedAt: NOW - 12 * MIN }] };
+  const done = endedOutcome(job({ commandsAtEnd, finishedAt: NOW }), ctx);
+  assert.equal(done.stillRunning, "Still running when it ended: `npm test` (started 12 min before it ended)");
+  assert.equal(endedOutcome(job({ commandsAtEnd, finishedAt: NOW, status: "failed", error: "boom" }), ctx).stillRunning, done.stillRunning);
+  assert.equal("stillRunning" in endedOutcome(job(), ctx), false);
+  assert.equal("stillRunning" in endedOutcome(job({ commandsAtEnd: { checked: false, running: [] } }), ctx), false, "'couldn't check' is the result's line, not a row's");
+});
+
 test("endedOutcome: the technical record keeps the facts the sentence leaves out", () => {
   const ctx = { verdict: "landed", proposalWaiting: false, stillNeedsYou: false };
   assert.equal(endedOutcome(job({ status: "failed", endReason: "time-limit", error: "x", filesChanged: 1, branch: "agent/dev/x" }), ctx).facts, "Hit its time limit · 1 file changed · branch agent/dev/x (in the project)");
   assert.equal(endedOutcome(job({ status: "failed", error: "boom\nsecond line" }), ctx).facts, "Failed: boom");
   assert.equal(endedOutcome(job({ status: "stopped", error: "stopped by user" }), ctx).facts, "Stopped by you");
-  assert.equal(endedOutcome(job(), ctx).facts, "No files changed");
+  assert.equal(endedOutcome(job({ worktree: "/wt/x", branch: "agent/dev/x", filesChanged: 0 }), ctx).facts, "No files changed · branch agent/dev/x (in the project)");
+  assert.equal(endedOutcome(job({ isolation: "none" }), ctx).facts, "No files changed", "a read-only task changed nothing");
+});
+
+test("endedOutcome: a task that worked in the folder itself (no checkout of its own) is never said to have changed no files", () => {
+  const inPlace = endedOutcome(job({ isolation: "worktree", worktree: null, branch: null, filesChanged: null }), { verdict: null });
+  assert.doesNotMatch(inPlace.facts, /files? changed/i);
+  assert.equal(inPlace.outcome, "done");
 });
 
 test("shapeFleetTasks: an ended row carries who asked, the project and the branch", () => {

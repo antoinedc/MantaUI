@@ -35,7 +35,7 @@ struct ProviderEndpointForm: View {
 
     private var endpointSection: some View {
         Section {
-            TextField("Name (e.g. VoskaAI)", text: $model.name)
+            TextField("Name (e.g. My provider)", text: $model.name)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .disabled(model.isBusy)

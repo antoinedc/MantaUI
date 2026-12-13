@@ -177,8 +177,8 @@ export function AutonomyCard() {
           <p id={helpId} className="m-0 text-meta text-text-faint max-w-[62ch]">
             What your agents may do on their own. Manta and the agents it hands work to are instructed to follow this: each action is
             explained to them, they are told to stop when unsure, and every task is asked to report what it did or was blocked from.
-            Blocking only catches obvious commands, such as <code>gh pr merge</code>, <code>fly deploy</code> or the deploy scripts
-            listed on a project's "Actions in this project" page; an agent that goes another way can get around it. Changes apply to
+            Blocking only catches obvious commands, such as <code>gh pr merge</code> or the deploy commands listed on a project's
+            "Actions in this project" page; an agent that goes another way can get around it. Changes apply to
             new chats.
           </p>
 

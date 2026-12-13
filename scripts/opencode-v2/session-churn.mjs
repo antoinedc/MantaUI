@@ -48,7 +48,7 @@ const SEED_JOBS = Number(opt("seed-jobs", 0));
 const CHATS = Number(opt("chats", 0));
 const TURNS = Number(opt("turns", 0));
 // --seed-db S,M: a synthetic opencode V2 history DB (S sessions, M assistant messages of ~3 KB spread over the last 30 days)
-// that the server's history readers (model ledger, optimizer summary, search index, CTO) are pointed at via MANTA_OPENCODE_DB.
+// that the server's history readers (model ledger, optimizer summary, search index) are pointed at via MANTA_OPENCODE_DB.
 const SEED_DB = opt("seed-db", "");
 const SNAP_DIR = opt("snapshots", "");
 const MAX_KB_PER_SESSION = Number(opt("max-kb-per-session", 200));

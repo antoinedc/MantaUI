@@ -6,6 +6,7 @@
 
 import type { DelegateJob, OpencodePart } from "../shared/types";
 import { outcomeOfJob } from "../shared/fleetOutcome.mjs";
+import { isEndFactLine } from "../shared/jobEndFacts.mjs";
 import { endedBadge, type BadgeTone } from "./agents/fleetView";
 import { NEEDS_DECISION_LABEL } from "./backgroundRun";
 
@@ -56,7 +57,10 @@ export function taskBranchLine(job: Pick<DelegateJob, "branch"> & { isolation?: 
   return { kind: "branch", text: job.branch };
 }
 
-/** The result text without the header lines the server writes (`[background job …]`, `Project: …`): the card's chip already says it. */
+/**
+ * The result text without the header lines the server writes (`[background job …]`, `Project: …`) and the end facts after them (the agent's
+ * own line, commands still running): the card's chip already says the state, and the card shows neither.
+ */
 export function cleanResultText(text: string | null | undefined): string {
   const raw = typeof text === "string" ? text : "";
   const lines = raw.split("\n");
@@ -64,6 +68,7 @@ export function cleanResultText(text: string | null | undefined): string {
   if (/^\[background job .*\]$/.test(lines[0] ?? "")) i++;
   if (/^Project: /.test(lines[i] ?? "")) i++;
   if (i === 0) return raw;
+  while (isEndFactLine(lines[i])) i++;
   return lines.slice(i).join("\n").replace(/^(?:[ \t]*\n)+/, "");
 }
 

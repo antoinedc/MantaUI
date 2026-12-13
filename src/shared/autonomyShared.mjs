@@ -39,7 +39,7 @@ export const DEFAULT_MODE = "balanced";
 export const KIND_LABELS = Object.freeze({
   edit_code: "change code (yourself or through an agent, on its own branch)",
   handoff: "hand work to your team's agents",
-  merge: "merge changes into the main branch",
+  merge: "merge work into another branch",
   deploy: "deploy or release anything",
   publish: "publish anything others can see",
   send_external: "send messages or data to people or services outside this box",
@@ -54,7 +54,7 @@ export const KIND_LABELS = Object.freeze({
 export const KIND_TITLES = Object.freeze({
   edit_code: "Change code",
   handoff: "Hand work to agents",
-  merge: "Merge into the main branch",
+  merge: "Merge work into another branch",
   deploy: "Deploy or release",
   publish: "Publish something others can see",
   send_external: "Send something outside (email, posts, comments)",
@@ -72,9 +72,9 @@ export const MODE_TITLES = Object.freeze({ cautious: "Cautious", balanced: "Bala
 export const KIND_DEFINITIONS = Object.freeze({
   edit_code: "change code = edit files in a project, on a branch other than the main one.",
   handoff: "hand off = give a piece of work to one of your team's agents.",
-  merge: "merge = anything that puts changes on the main/default branch: merging a pull request, pushing to main or master, fast-forwarding them. It is not bringing main into your own branch (git merge origin/main, git pull, a rebase onto main): that is just updating your branch.",
+  merge: "merge = putting work into a branch other than the one it was made on: merging a pull or merge request, pushing commits onto another branch, fast-forwarding another branch. It is not bringing another branch into your own (git merge, git pull, a rebase): that is just updating your branch.",
   deploy:
-    "deploy or release = anything that changes what people see on a live site, app or service, or ships a version: deploy or release scripts (npm run deploy, make ship, ./scripts/deploy*.sh), hosting tools and their APIs (fly, vercel, wrangler, netlify, a curl to a hosting API), pushing a release tag or pushing to a branch that CI deploys from, uploading an app build, publishing a package.",
+    "deploy or release = anything that changes what people see on a live site, app or service, or ships a version: the project's own deploy or release commands, a hosting provider's command-line tool or API, pushing a release tag or pushing to a branch that CI deploys from, uploading an app build, publishing a package.",
   publish:
     "publish = making something visible to others that was not before: a public page or gist, a new or newly public repository, a hosted preview link, a public post. Pushing your own work branch is not publishing; releasing a package counts as deploy.",
   send_external:
