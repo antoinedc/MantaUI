@@ -173,9 +173,9 @@ export function createPromptDelivery({
       kept.push(it);
     }
     if (kept.length === queue.length) return queue;
-    if (kept.length) pending.set(sessionId, kept);
-    else pending.delete(sessionId);
-    return kept;
+    queue.splice(0, queue.length, ...kept); // in place: callers hold this array
+    if (queue.length === 0) pending.delete(sessionId);
+    return queue;
   }
 
   const scheduleIdsOf = (item) => (item.contribs.every((c) => c.scheduleId) ? item.contribs.map((c) => c.scheduleId) : undefined);
@@ -380,8 +380,8 @@ export function createPromptDelivery({
     // merges instead of also sending immediately.
     // Waiting prompts whose schedules were cancelled go first, so a new delivery is never merged into one about to be
     // dropped and a voided one never counts against the cap.
-    const waiting = pending.get(sessionId);
-    const q = waiting?.length ? dropCancelled(sessionId, waiting) : (waiting ?? []);
+    const q = pending.get(sessionId) ?? [];
+    if (q.length) dropCancelled(sessionId, q);
     const contrib = { text, model, origin, sourceRef, ...(coalesceKey ? { coalesceKey } : {}), ...(scheduleId ? { scheduleId } : {}) };
     // A recurring sender's newer firing supersedes its own waiting one
     // (keeps the queue position); identical text+model is never queued twice.
