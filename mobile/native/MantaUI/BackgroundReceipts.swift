@@ -432,7 +432,7 @@ struct BackgroundHistoryState: Equatable, Sendable {
     /// them (it shares a receipt with what was loaded); when more than a page arrived in between, the
     /// join is lost and the list restarts from page one rather than show a hole.
     private mutating func mergeFirstPage(_ page: BackgroundPage) {
-        let head = Self.unique(page.items)
+        let head = Self.deduplicated(page.items)
         guard !items.isEmpty else {
             items = head
             next = page.next
@@ -474,7 +474,7 @@ struct BackgroundHistoryState: Equatable, Sendable {
         switch outcome {
         case .reply(.page(let page)):
             let known = Set(items.map(\.id))
-            items += Self.unique(page.items).filter { !known.contains($0.id) }
+            items += Self.deduplicated(page.items).filter { !known.contains($0.id) }
             next = page.next
             failed = page.failed
             moreError = nil
@@ -526,7 +526,7 @@ struct BackgroundHistoryState: Equatable, Sendable {
 
     // MARK: Helpers
 
-    private static func unique(_ receipts: [BackgroundReceipt]) -> [BackgroundReceipt] {
+    private static func deduplicated(_ receipts: [BackgroundReceipt]) -> [BackgroundReceipt] {
         var seen = Set<String>()
         return receipts.filter { seen.insert($0.id).inserted }
     }
