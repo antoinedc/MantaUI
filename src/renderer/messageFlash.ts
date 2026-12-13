@@ -80,6 +80,12 @@ export function flashMessageRow(
       ? CSS.escape(messageId)
       : messageId;
   const selector = `[data-message-id="${escapedId}"]`;
+  // A block that stands for its first message carries that message's id, and the row drawn inside it carries the same one: the INNERMOST element
+  // is the message itself (a closed block has only the outer one, and that is what flashes then).
+  const find = (): Element | null => {
+    const all = root.querySelectorAll(selector);
+    return all.length > 0 ? all[all.length - 1] : null;
+  };
 
   const applyFlash = (el: Element) => {
     el.classList.add("manta-message-flash");
@@ -95,7 +101,7 @@ export function flashMessageRow(
   const check = () => {
     pollTimer = null;
     if (cancelled) return;
-    const el = root.querySelector(selector);
+    const el = find();
     if (el) {
       applyFlash(el);
       return;
@@ -111,7 +117,7 @@ export function flashMessageRow(
     cancelled = true;
     if (pollTimer !== null) clearTimeout(pollTimer);
     if (removeTimer !== null) clearTimeout(removeTimer);
-    root.querySelector(selector)?.classList.remove("manta-message-flash");
+    find()?.classList.remove("manta-message-flash");
     clearHighlight?.();
     clearHighlight = null;
   };

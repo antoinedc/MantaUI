@@ -4,7 +4,7 @@
 // (`info.origin`), the transcript draws it as one quiet source row with Manta's reply folded under it. Mounted tests, because the wiring
 // (which messages become rows, what Virtuoso is handed, what stays open) is where this could break, not the pure planning.
 
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act, createRef } from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
 import { mount, type Harness } from "./testHarness";
@@ -14,6 +14,7 @@ import type { OpencodeMessage, QuestionRequest } from "../shared/types";
 import type { EntryMotionState } from "./chatUtils";
 import { viewed } from "./testRunViews";
 import { buildSourceNames } from "./backgroundMessages";
+import { flashMessageRow } from "./messageFlash";
 
 const T0 = new Date(2026, 11, 13, 20, 30).getTime();
 const motionStateRef: React.MutableRefObject<EntryMotionState | null> = { current: null };
@@ -328,6 +329,39 @@ describe("jumping to a message inside a folded background block (search, artifac
     expect(jump("s1").target).toBe("s1");
     expect(h.container.textContent).toContain("What was sent to Manta");
     expect(h.container.querySelectorAll('[data-testid="background-source-row"][open]')).toHaveLength(1);
+  });
+
+  // The group stands for its first message in the list (it carries that id) and the row inside it carries the same id: the flash must land on the
+  // message the user asked for, not on the whole group around it.
+  describe("the flash lands on the requested message only", () => {
+    afterEach(() => vi.useRealTimers());
+    const flashed = (x: Harness) => [...x.container.querySelectorAll<HTMLElement>(".manta-message-flash")];
+    const flashAfterJump = (id: string) => {
+      jump(id);
+      vi.useFakeTimers();
+      flashMessageRow(id, document, undefined, { afterRender: true });
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+    };
+
+    it("the first sent message of a group: that row flashes, not the group", () => {
+      h = mount(<Transcript {...props([...check(0, "first"), ...check(1, "second")])} />);
+      flashAfterJump("s0");
+      const hit = flashed(h);
+      expect(hit).toHaveLength(1);
+      expect(hit[0].dataset.testid).toBe("background-source-row");
+      expect(hit[0].dataset.messageId).toBe("s0");
+    });
+
+    it("a later sent message of a group: that row flashes, not the group", () => {
+      h = mount(<Transcript {...props([...check(0, "first"), ...check(1, "second")])} />);
+      flashAfterJump("s1");
+      const hit = flashed(h);
+      expect(hit).toHaveLength(1);
+      expect(hit[0].dataset.testid).toBe("background-source-row");
+      expect(hit[0].dataset.messageId).toBe("s1");
+    });
   });
 
   it("a single closed source row: its reply opens", () => {
