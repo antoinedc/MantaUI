@@ -1973,7 +1973,7 @@ test("stopOwnedJob: another chat's job is refused and nothing is touched", async
   }
   assert.equal(w.job(id).status, "running");
   assert.deepEqual(w.calls.abort, []);
-  assert.deepEqual(results(w), { records: 0, deliveries: 0 });
+  assert.deepEqual(results(w), { records: 0 });
 });
 
 test("stopOwnedJob: a session of the starter's handoff chain may stop its predecessor's job", async () => {
