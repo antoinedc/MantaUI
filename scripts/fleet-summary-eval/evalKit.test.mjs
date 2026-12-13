@@ -477,3 +477,35 @@ test("promptfooconfig.yaml lists exactly the scenarios S1…S17 plus the calibra
   assert.equal(cfg.outputPath, "scripts/fleet-summary-eval/out/results.json");
   assert.equal(cfg.defaultTest.assert[0].value, "JSON.parse(output).pass === true");
 });
+
+// ---- the deterministic prompt comparison (no model) ----
+import { candidateChecks, compareScenarioPrompt, formatPromptReport } from "./promptReport.mjs";
+
+const fakeMain = { ref: "abc1234", buildPrompt: (input) => ({ text: `<project-data>\nmain ${input.name}\n</project-data>` }) };
+
+test("promptReport: in every scenario the candidate's prompt keeps the decisions and the scheduled context, invents no merge, carries no earlier prose, leads with the newest, and tags exactly what is new", () => {
+  const rows = SCENARIOS.map((s) => compareScenarioPrompt(s, fakeMain));
+  assert.equal(rows.length, 17);
+  for (const r of rows) assert.deepEqual(r.checks.filter((c) => !c.ok), [], `${r.id}`);
+  assert.equal(rows.find((r) => r.id === "S3").candidate.excerpts, 1);
+  assert.equal(rows.find((r) => r.id === "S9").candidate.seen, "last seen, with the input snapshot");
+  assert.equal(rows.find((r) => r.id === "S1").candidate.seen, "never seen a summary");
+  const md = formatPromptReport(rows, { baselineRef: "abc1234", writerVersion: 3 });
+  assert.match(md, /\| S1 A result just ended and a new task started \|/);
+  assert.match(md, /All 17 scenarios × 8 checks hold\./);
+});
+
+test("promptReport: the checks catch what they are for — a lost decision, a lost routine, an invented merge, a leaked earlier summary, a wrong new-since tag", () => {
+  const s8 = scenarioById("S8");
+  const good = buildScenarioPrompt(s8, "current").text;
+  assert.deepEqual(candidateChecks(s8, good).filter((c) => !c.ok), []);
+  const failing = (s, text) => candidateChecks(s, text).filter((c) => !c.ok).map((c) => c.id);
+  assert.ok(failing(s8, good.replace(s8.decisions[0].title, "")).includes("decisions kept"));
+  const s7 = scenarioById("S7");
+  assert.ok(failing(s7, buildScenarioPrompt(s7, "current").text.replace(s7.routines[0].name, "")).includes("scheduled context kept"));
+  const s9 = scenarioById("S9");
+  const text9 = buildScenarioPrompt(s9, "current").text;
+  assert.ok(failing(s9, `${text9}\n${s9.seen.title}`).includes("no earlier prose"));
+  assert.ok(failing(s9, text9.replace(/in the project: no/g, "in the project: yes")).includes("no merge invented"));
+  assert.ok(failing(s9, text9.replace(/ · new since the owner last saw a summary/g, "")).includes("new-since tags"));
+});
