@@ -44,7 +44,7 @@ was right: none of that was reconstructed from the records.
 
 Worst-scenario recovery charge added to the "after" total: 0 (no extra model admission in any scenario). Routing model tokens: 0 (there is no routing model).
 
-* **Latest window** (after the cutoff, grows as the box runs): 6 events (4 schedule, 1 task result, 1 tracker), cost 11.4181576 → 11.4181576, turns 6 → 6. Flat, as it should be: nothing in it follows a cancellation. Complete, not partial.
+* **Latest window** (after the cutoff, grows as the box runs): 7 events (5 schedule, 1 task result, 1 tracker; one more arrived while this round ran), cost 13.5747818 → 13.5747818, turns 7 → 7. Flat, as it should be: nothing in it follows a cancellation. Complete, not partial.
 * **Not available** (kept apart, never counted as saving or loss): 15 tracker prompts and 39 task results whose message is not in the history DB under the recorded id (the design counted 38; one more job has finished since; 35 of the 39 finished at or before the cutoff).
 * **Conversation led status** over all 300 events: 205 ordinary chats, 71 in an internal session whose routine run had ended before the event (led, per `classify`), 6 ended task sessions; 12 `unknown` (the event is older than the lead's folder) and 6 `unknown` (a child session whose job record was pruned) go through the existing path.
 * **Ordinary repeats still run**: 189 schedule firings are delivered unchanged. Identical ordinary polls are not savings.

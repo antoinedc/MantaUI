@@ -1,11 +1,11 @@
 {
  "cutoff": 1797123706262,
  "includeRecent": true,
- "extractedMs": 1000,
+ "extractedMs": 26323,
  "partial": false,
  "coverage": {
-  "promptOriginRows": 246,
-  "events": 300,
+  "promptOriginRows": 247,
+  "events": 301,
   "missingInHistory": 15,
   "jobsInStore": 93,
   "jobsMissingInHistory": 39,
@@ -18,13 +18,13 @@
   },
   "conversationsLed": {
    "unknown:lead-not-yet-created": 12,
-   "led:ordinary-chat": 205,
+   "led:ordinary-chat": 206,
    "led:ended-routine-run": 71,
    "unknown:child-session-no-job-record": 6,
    "led:ended-task-session": 6
   },
   "scheduleGeneration": {
-   "reconstructed": 198,
+   "reconstructed": 199,
    "no-create-call": 1,
    "create-in-another-conversation": 1
   },
@@ -162,13 +162,13 @@
  },
  "latest": {
   "overall": {
-   "events": 6,
-   "delivered": 6,
+   "events": 7,
+   "delivered": 7,
    "missing": 0,
-   "beforeCost": 11.4181576,
-   "afterCost": 11.4181576,
-   "beforeTurns": 6,
-   "afterTurns": 6,
+   "beforeCost": 13.5747818,
+   "afterCost": 13.5747818,
+   "beforeTurns": 7,
+   "afterTurns": 7,
    "changed": 0,
    "credited": 0,
    "examples": 0,
@@ -199,13 +199,13 @@
     "unpriced": 0
    },
    "schedule": {
-    "events": 4,
-    "delivered": 4,
+    "events": 5,
+    "delivered": 5,
     "missing": 0,
-    "beforeCost": 9.010479,
-    "afterCost": 9.010479,
-    "beforeTurns": 4,
-    "afterTurns": 4,
+    "beforeCost": 11.1671032,
+    "afterCost": 11.1671032,
+    "beforeTurns": 5,
+    "afterTurns": 5,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -238,13 +238,13 @@
  },
  "all": {
   "overall": {
-   "events": 300,
-   "delivered": 285,
+   "events": 301,
+   "delivered": 286,
    "missing": 15,
-   "beforeCost": 261.760277,
-   "afterCost": 260.9554542,
-   "beforeTurns": 285,
-   "afterTurns": 279,
+   "beforeCost": 263.9169012,
+   "afterCost": 263.1120784,
+   "beforeTurns": 286,
+   "afterTurns": 280,
    "changed": 11,
    "credited": 6,
    "examples": 5,
@@ -311,13 +311,13 @@
     "unpriced": 0
    },
    "schedule": {
-    "events": 200,
-    "delivered": 200,
+    "events": 201,
+    "delivered": 201,
     "missing": 0,
-    "beforeCost": 185.2922386,
-    "afterCost": 184.4874158,
-    "beforeTurns": 200,
-    "afterTurns": 194,
+    "beforeCost": 187.4488628,
+    "afterCost": 186.64404,
+    "beforeTurns": 201,
+    "afterTurns": 195,
     "changed": 11,
     "credited": 6,
     "examples": 5,
@@ -1086,14 +1086,14 @@
    "webhook": 0,
    "peer": 2,
    "plugin": 5,
-   "schedule": 189
+   "schedule": 190
   }
  },
  "recovery": {
   "refusal": {
-   "accepted": 314,
-   "sends": 413,
-   "distinctMessageIds": 284,
+   "accepted": 316,
+   "sends": 414,
+   "distinctMessageIds": 285,
    "retries": 129,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
@@ -1101,18 +1101,18 @@
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 280,
+    "posted": 281,
     "cancelled": 29,
-    "folded": 5
+    "folded": 6
    },
    "maxSettleS": 3335,
    "charge": 0,
    "unpricedExtra": 0
   },
   "lost": {
-   "accepted": 314,
-   "sends": 294,
-   "distinctMessageIds": 294,
+   "accepted": 316,
+   "sends": 295,
+   "distinctMessageIds": 295,
    "retries": 0,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
@@ -1120,37 +1120,37 @@
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 294,
+    "posted": 295,
     "cancelled": 15,
-    "folded": 5
+    "folded": 6
    },
    "maxSettleS": 3340,
    "charge": 0,
    "unpricedExtra": 0
   },
   "swallow": {
-   "accepted": 314,
-   "sends": 377,
-   "distinctMessageIds": 285,
-   "retries": 92,
+   "accepted": 316,
+   "sends": 379,
+   "distinctMessageIds": 286,
+   "retries": 93,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
    "restarts": 0,
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 282,
+    "posted": 283,
     "cancelled": 27,
-    "folded": 5
+    "folded": 6
    },
    "maxSettleS": 3335,
    "charge": 0,
    "unpricedExtra": 0
   },
   "concurrent": {
-   "accepted": 314,
-   "sends": 302,
-   "distinctMessageIds": 302,
+   "accepted": 316,
+   "sends": 303,
+   "distinctMessageIds": 303,
    "retries": 0,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
@@ -1158,47 +1158,47 @@
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 302,
+    "posted": 303,
     "cancelled": 9,
-    "folded": 3
+    "folded": 4
    },
    "maxSettleS": 3335,
    "charge": 0,
    "unpricedExtra": 0
   },
   "restart": {
-   "accepted": 314,
-   "sends": 302,
-   "distinctMessageIds": 302,
+   "accepted": 316,
+   "sends": 303,
+   "distinctMessageIds": 303,
    "retries": 0,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
-   "restarts": 70,
+   "restarts": 71,
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 302,
+    "posted": 303,
     "cancelled": 9,
-    "folded": 3
+    "folded": 4
    },
    "maxSettleS": 3335,
    "charge": 0,
    "unpricedExtra": 0
   },
   "crash": {
-   "accepted": 314,
-   "sends": 294,
-   "distinctMessageIds": 294,
+   "accepted": 316,
+   "sends": 295,
+   "distinctMessageIds": 295,
    "retries": 0,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
-   "restarts": 814,
+   "restarts": 818,
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 294,
+    "posted": 295,
     "cancelled": 15,
-    "folded": 5
+    "folded": 6
    },
    "maxSettleS": 3340,
    "charge": 0,
@@ -1208,61 +1208,61 @@
  "scenarioErrors": {},
  "baseVariants": [
   {
-   "accepted": 314,
-   "sends": 295,
+   "accepted": 316,
+   "sends": 296,
    "retries": 0,
    "extraAdmissions": 0,
    "dangling": 0,
    "duplicateAdmittedIds": 0,
    "states": {
-    "posted": 295,
+    "posted": 296,
     "cancelled": 15,
-    "folded": 4
+    "folded": 5
    },
    "legacy": 18,
    "failedVisible": 0
   },
   {
-   "accepted": 314,
-   "sends": 295,
+   "accepted": 316,
+   "sends": 296,
    "retries": 0,
    "extraAdmissions": 0,
    "dangling": 0,
    "duplicateAdmittedIds": 0,
    "states": {
-    "posted": 295,
+    "posted": 296,
     "cancelled": 15,
-    "folded": 4
+    "folded": 5
    },
    "legacy": 18,
    "failedVisible": 0
   },
   {
-   "accepted": 314,
-   "sends": 295,
+   "accepted": 316,
+   "sends": 296,
    "retries": 0,
    "extraAdmissions": 0,
    "dangling": 0,
    "duplicateAdmittedIds": 0,
    "states": {
-    "posted": 295,
+    "posted": 296,
     "cancelled": 15,
-    "folded": 4
+    "folded": 5
    },
    "legacy": 18,
    "failedVisible": 0
   },
   {
-   "accepted": 314,
-   "sends": 295,
+   "accepted": 316,
+   "sends": 296,
    "retries": 0,
    "extraAdmissions": 0,
    "dangling": 0,
    "duplicateAdmittedIds": 0,
    "states": {
-    "posted": 295,
+    "posted": 296,
     "cancelled": 15,
-    "folded": 4
+    "folded": 5
    },
    "legacy": 18,
    "failedVisible": 0
@@ -1364,7 +1364,7 @@
    {
     "id": "coverage-reported",
     "ok": true,
-    "detail": "events=300"
+    "detail": "events=301"
    },
    {
     "id": "strictly-lower-cost",
@@ -1389,7 +1389,7 @@
    {
     "id": "ordinary-repeats-still-run",
     "ok": true,
-    "detail": "189 schedule firings of uncancelled or later-than-claim jobs are delivered unchanged"
+    "detail": "190 schedule firings of uncancelled or later-than-claim jobs are delivered unchanged"
    },
    {
     "id": "every-changed-event-has-a-full-proof-record",
@@ -1404,7 +1404,7 @@
    {
     "id": "latest-window-complete-and-reported",
     "ok": true,
-    "detail": "events 6, cost 11.4181576 → 11.4181576, turns 6 → 6"
+    "detail": "events 7, cost 13.5747818 → 13.5747818, turns 7 → 7"
    },
    {
     "id": "latest-window-no-regression",

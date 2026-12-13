@@ -1,7 +1,7 @@
 scenario,accepted,sends,distinct_message_ids,retries,extra_model_admissions,extra_admission_charge,unpriced_extra,restarts,dangling,failed_visible,max_settle_s,posted,folded,cancelled,failed
-refusal,314,413,284,129,0,0,0,0,0,0,3335,280,5,29,0
-lost,314,294,294,0,0,0,0,0,0,0,3340,294,5,15,0
-swallow,314,377,285,92,0,0,0,0,0,0,3335,282,5,27,0
-concurrent,314,302,302,0,0,0,0,0,0,0,3335,302,3,9,0
-restart,314,302,302,0,0,0,0,70,0,0,3335,302,3,9,0
-crash,314,294,294,0,0,0,0,814,0,0,3340,294,5,15,0
+refusal,316,414,285,129,0,0,0,0,0,0,3335,281,6,29,0
+lost,316,295,295,0,0,0,0,0,0,0,3340,295,6,15,0
+swallow,316,379,286,93,0,0,0,0,0,0,3335,283,6,27,0
+concurrent,316,303,303,0,0,0,0,0,0,0,3335,303,4,9,0
+restart,316,303,303,0,0,0,0,71,0,0,3335,303,4,9,0
+crash,316,295,295,0,0,0,0,818,0,0,3340,295,6,15,0
