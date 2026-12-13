@@ -633,7 +633,16 @@ export function createHandoffEngine(deps = {}) {
         if (rest.length > 0) {
           item.args = { ...item.args, scheduleIds: rest };
           kept.push(item);
-        } else dropped++;
+        } else {
+          dropped++;
+          // A direct admission still waiting on its own claim (its first journal write may be in flight) must not be left
+          // hanging: its sender (promptDelivery, the scheduler tick behind it) waits for this answer.
+          const w = waiters.get(item.id);
+          if (w) {
+            waiters.delete(item.id);
+            w.resolve({ deliveredTo: target, dropped: true });
+          }
+        }
       }
       if (kept.length === queue.length && !queue.some((i) => i.args?.scheduleIds?.includes?.(scheduleId))) continue;
       // Edit in place: a drain in progress holds this array.

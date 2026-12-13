@@ -638,6 +638,22 @@ test("30. a send answered {held:true} (parked behind a transition fence) is not 
   assert.equal(engine.isBusy("s1"), false);
 });
 
+test("30b. a send answered {dropped:true} (recalled by a cancel while held) posts nothing, leaves the session idle, and the caller learns it was dropped", async () => {
+  const calls = [];
+  const engine = createPromptDelivery({
+    sendPrompt: async (args) => {
+      calls.push(args.text);
+      return calls.length === 1 ? { deliveredTo: "s1", dropped: true } : undefined;
+    },
+  });
+  const a = await engine.deliver({ sessionId: "s1", text: "one" });
+  assert.deepEqual(a, { delivered: false, queued: false, dropped: true });
+  assert.equal(engine.isBusy("s1"), false, "no turn started, so the session is not left busy");
+  const b = await engine.deliver({ sessionId: "s1", text: "two" });
+  assert.equal(b.delivered, true, "the next prompt goes out straight away");
+  assert.deepEqual(calls, ["one", "two"]);
+});
+
 // ---------------------------------------------------------------------------
 // Who sent it (promptOrigins): origin + sourceRef ride every delivery
 // ---------------------------------------------------------------------------

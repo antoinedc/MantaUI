@@ -235,6 +235,13 @@ export function createPromptDelivery({
         }
         return; // a busy event arrived meanwhile: the session is really running
       }
+      if (sent && typeof sent === "object" && sent.dropped === true) {
+        // Recalled by a cancel while it waited behind a handoff: nothing was posted, no turn starts, so the session is not busy.
+        item.voided = true;
+        clearAwaiting(sessionId);
+        busy.delete(sessionId);
+        continue;
+      }
       item.sent = true;
       if (sent && typeof sent === "object" && sent.held === true) {
         // Parked behind a transition fence: no turn starts on this id, so this

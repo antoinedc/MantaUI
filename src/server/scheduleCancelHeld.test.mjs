@@ -103,3 +103,66 @@ test("when the held firing cannot be recalled the cancel says so (the cancel its
     setJobCancelledHook(null);
   }
 });
+
+test("cancelled while the FIRST admission to an armed handoff is still being journalled: it never posts, its delivery settles as dropped, the chat is not left busy and the scheduler keeps ticking", async () => {
+  const w = standardWorld();
+  w.addSession("ses_other");
+  // The journal write can be held open, so the cancel can land inside it.
+  let block = null;
+  const engine = w.build({
+    save: async (snap) => {
+      if (block) await block.p;
+      w.disk.json = JSON.stringify(snap);
+    },
+  });
+  const r = await readyRecord(w, { engine });
+  const armed = await engine.start(r.id, { how: "clear", disposition: "armed", origin: "auto" });
+  const succ = armed.successorId;
+  assert.ok(engine._state.continuations[succ].preamble, "precondition: the successor is armed and nothing is fenced");
+
+  const delivery = wire(engine);
+  const store = memoryStore();
+  const results = [];
+  const callsFor = new Map();
+  const sendPrompt = async (a) => {
+    callsFor.set(a.sessionId, (callsFor.get(a.sessionId) ?? 0) + 1);
+    const res = await delivery.deliver(a);
+    results.push([a.sessionId, res]);
+    return res;
+  };
+  try {
+    const a = await createJob({ prompt: "check A", sessionID: "ses_p", cron: "*/5 * * * *" }, store);
+    const b = await createJob({ prompt: "check B", sessionID: "ses_other", cron: "*/5 * * * *" }, store);
+    const sched = createScheduler({ ...store, sendPrompt, now: () => at(5) });
+
+    block = gate(); // the first journal write after the handoff was armed
+    const tick1 = sched.tick();
+    await settle();
+    assert.deepEqual(journal(w), [], "precondition: A's firing is not durable yet — its journal write is in flight");
+    assert.equal(engine._state.held[succ]?.length, 1, "precondition: A's firing is queued in memory, claiming the preamble");
+
+    const cancel = deleteJob(a.job.id, store); // lands inside that write
+    block.open();
+    assert.deepEqual(await cancel, { ok: true, deleted: true });
+
+    const done = await Promise.race([tick1.then(() => "settled"), new Promise((r) => setTimeout(() => r("stalled"), 1500))]);
+    assert.equal(done, "settled", "the tick must not wait forever on a delivery that was dropped");
+    await settle();
+
+    assert.deepEqual(results.find(([sid]) => sid === "ses_p")?.[1]?.dropped, true, "A's delivery settles as dropped");
+    assert.ok(![...w.accepted(succ), ...w.accepted("ses_p")].some((m) => m.text.includes("check A")), "A never posts");
+    assert.equal(delivery.isBusy(succ), false, "the chat is not left busy");
+    assert.equal(delivery.isBusy("ses_p"), false);
+    assert.deepEqual(engine._state.held, {});
+    assert.equal(engine._runtime.releasing.size, 0, "the hold ended");
+    assert.deepEqual(w.accepted("ses_other").map((m) => m.text), ["check B"], "B in another chat fired once");
+
+    // later ticks continue: B is reached again (it waits behind its own running turn), A is gone
+    await createScheduler({ ...store, sendPrompt, now: () => at(10) }).tick();
+    assert.equal(callsFor.get("ses_other"), 2, "the next tick reached B again");
+    assert.equal(callsFor.get("ses_p"), 1, "A is not fired again");
+    assert.equal(w.accepted("ses_other").length, 1);
+  } finally {
+    setJobCancelledHook(null);
+  }
+});
