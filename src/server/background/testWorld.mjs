@@ -75,8 +75,8 @@ export function createWorld(opts = {}) {
     store,
     now: w.now,
     warn: opts.warn ?? (() => {}),
-    uuid: () => `id-${++n}`,
-    mint: () => `msg_${++n}`,
+    uuid: () => `${opts.idPrefix ?? ""}id-${++n}`,
+    mint: () => `msg_${opts.idPrefix ?? ""}${++n}`,
     timers: { setTimeout: () => ({ unref() {} }), clearTimeout() {} },
     classify: async (sid) => {
       const f = w.classifyFault?.(sid);

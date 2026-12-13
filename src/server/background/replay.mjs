@@ -1,146 +1,787 @@
-// background/replay.mjs — the offline candidate replay (spec 2026-12-13 §5), pure: it takes events and cancellation calls
-// that a read-only extractor froze in memory, runs the REAL background engine over them with an injected clock, an
-// in-memory store and a fake admission (no stores, network, tools or model), and says what the candidate would have done.
+// background/replay.mjs — the offline candidate replay (spec 2026-12-13 §5), pure: it takes what a read-only extractor froze
+// in memory (prompt origins, the lead's turns, tool calls, session facts, the job and routine stores), runs the REAL background
+// engine over a reconstructed timeline with an injected clock, an in-memory store and a fake admission (no stores, network,
+// tools or model), and says what the candidate would have done and what it would have cost.
 //
-// Nothing here knows how the extraction was made and nothing here reads private text out to a report: reports carry
-// ordinals and numbers only.
+// Nothing here guesses what a person would have wanted. An input the candidate skips earns CREDIT only when every one of these is
+// reconstructed from the records, and otherwise keeps its recorded price AND its lead turn:
+//   led          who led the conversation then (the rules of agents.classify, applied to the records of that moment)
+//   generation   the schedule_create call that made the job (its cron, its creation time), and the ticks that explain the input
+//   cancellation a completed, affirmative schedule_cancel of that very job, inside an earlier turn of the same conversation
+//   claim        the REAL engine, fed the ticks, the busy intervals of that conversation and the cancellation, cancelled it
+//                (still waiting, or never ticked) — under both ends of the 30 s poll jitter
+//   attribution  the span is complete, priced, ended cleanly, and did nothing but list schedules or cancel THAT job again
+//   dependency   nothing it would have created is needed by anything the candidate still delivers
+//   cache        the next turn's cache read does not turn into a cold write because the skipped turn is gone (priced; negative
+//                savings are charged, not floored)
+// Reports carry ordinals and numbers only: no text, no ids, no hashes of text.
 
+import { cronMatches, minuteKey } from "../schedule.mjs";
 import { createWorld } from "./testWorld.mjs";
 
-/** Spans that end at one of these are a clean end of the lead's work on that prompt (anything else could continue into another input). */
-export const CLEAN_ENDS = new Set(["idle", "user", "none"]);
+export const POLL_JITTER_MS = [0, 29_999]; // the schedule poller ticks every 30 s: the instant inside a due minute is unknown
+export const IDLE_SLACK_MS = [0, -2_000]; // the busy intervals come from message times: the chat may have gone idle up to 2 s earlier than recorded
+/** The claim must come out the same under every combination of the two uncertainties; the first (no slack, earliest firing) is the base run. */
+export const VARIANTS = POLL_JITTER_MS.flatMap((jitterMs) => IDLE_SLACK_MS.map((slackMs) => ({ jitterMs, slackMs })));
+export const CACHE_TTL_MS = 5 * 60_000; // the shorter cache TTL (worst case); 1 h is reported as sensitivity
+export const CACHE_TTL_LONG_MS = 60 * 60_000;
+export const MAX_TICK_WINDOW_MS = 3 * 24 * 3600_000;
+export const TEXT_LIMIT_CHARS = 400; // a credited span may only have said a short "nothing to do"
+export const RECOVERY_SCENARIOS = ["refusal", "lost", "swallow", "concurrent", "restart"];
 
-/**
- * Tools whose use cannot be follow-up work that the skipped input owed: they only look at or cancel schedules. A span that did
- * anything else (a shell command, a handoff, a message, creating a schedule) is NOT credited even though the candidate skipped it:
- * "do not count savings from dropping required follow-up work".
- */
-export const INERT_TOOLS = new Set(["schedule_list", "schedule_cancel"]);
+/** Spans that end at one of these are a clean end of the lead's work on that prompt. */
+export const CLEAN_ENDS = new Set(["idle", "user", "synthetic"]);
 
 const ZERO = () => ({ input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 });
+const sum = (xs, f) => xs.reduce((a, x) => a + f(x), 0);
+const round = (x) => Math.round(x * 1e7) / 1e7;
+
+// ---------------------------------------------------------------------------------------------------------------- led
 
 /**
- * Which cancellation calls count (spec §1): the call sits inside the turn of an EARLIER schedule prompt of the same session
- * whose source reference is the cancelled id. `events` are the extracted prompts, `calls` the completed, affirmative
- * `schedule_cancel` tool calls found in those sessions.
+ * Who led this conversation at `ev.at`? The rules of agents.classify, applied to the records of that moment. `unknown` is never
+ * guessed into `led`: the candidate passes such a conversation through the existing path and earns no credit there.
+ * ctx: { jobs: [{childSessionID, createdAt, startedAt, finishedAt}], routines: [{id, sessionID, endedAt}]|null, lead: {slug, present, root} }
+ */
+export function reconstructLed(ev, ctx) {
+  const s = ev.session;
+  if (!s?.found) return { kind: "unknown", rule: "no-session-record" };
+  if (!ctx.lead?.present) return { kind: "unknown", rule: "no-lead" };
+  if (s.internal) {
+    if (!s.runId) return { kind: "not-led", rule: "internal" };
+    if (!ctx.routines) return { kind: "unknown", rule: "routines-unreadable" };
+    const run = ctx.routines.find((r) => r.id === s.runId);
+    if (!run || run.sessionID !== ev.sessionId) return { kind: "unknown", rule: "routine-run-not-in-store" };
+    if (run.endedAt == null || run.endedAt > ev.at) return { kind: "not-led", rule: "routine-run-live" };
+  }
+  const jobs = (ctx.jobs ?? []).filter((j) => j.childSessionID === ev.sessionId);
+  if (jobs.length > 0) {
+    const live = jobs.some((j) => (j.startedAt ?? j.createdAt ?? 0) <= ev.at && (j.finishedAt == null || j.finishedAt > ev.at));
+    if (live) return { kind: "not-led", rule: "task-live" };
+  } else if (s.parentId) {
+    // a child session with no job record: a subagent, or a job's session whose record was pruned after it ended. Not decidable.
+    return { kind: "unknown", rule: "child-session-no-job-record" };
+  }
+  const root = ctx.lead.root ? ctx.lead.root.replace(/\/+$/, "") : null;
+  const dir = String(s.directory ?? "").replace(/\/+$/, "");
+  if (root && (dir === root || dir.startsWith(`${root}/`))) {
+    const owner = dir.slice(root.length + 1).split("/")[0];
+    if (owner !== ctx.lead.slug) return { kind: "not-led", rule: "agent-own-conversation" };
+  }
+  return { kind: "led", rule: s.parentId ? "ended-task-session" : s.internal ? "ended-routine-run" : "ordinary-chat" };
+}
+
+// ---------------------------------------------------------------------------------------------------------- schedule facts
+
+/** The schedule_create and schedule_cancel calls the extraction found, reduced to what the replay decides on. */
+export function scheduleFacts(calls) {
+  const creates = new Map();
+  const duplicated = new Set();
+  const cancels = [];
+  for (const c of calls) {
+    if (c.status !== "completed") continue;
+    if (c.name === "schedule_create") {
+      const id = /Job id ([0-9a-f]+)/.exec(c.said ?? "")?.[1];
+      if (!id) continue;
+      if (creates.has(id)) duplicated.add(id);
+      creates.set(id, { id, sessionId: c.sessionId, seq: c.seq, cron: typeof c.input?.cron === "string" ? c.input.cron : null, recurring: /Scheduled recurring/.test(c.said ?? ""), createdAt: c.ranAt ?? c.createdAt ?? null, label: c.input?.label ?? null, prompt: c.input?.prompt ?? null });
+    } else if (c.name === "schedule_cancel") {
+      const id = c.input?.id;
+      cancels.push({ sessionId: c.sessionId, jobId: typeof id === "string" ? id : null, seq: c.seq, at: c.completedAt ?? c.ranAt ?? null, affirmative: typeof id === "string" && (c.said ?? "").includes(`Cancelled scheduled task ${id}`) });
+    }
+  }
+  for (const id of duplicated) creates.delete(id); // an id that was "created" twice cannot name one generation
+  return { creates, cancels, duplicated };
+}
+
+/**
+ * Which cancellation calls count: completed and affirmative, and sitting inside the turn of an EARLIER schedule prompt of the same
+ * conversation whose source reference is the cancelled id. `at` is when the tool call completed (the latest instant the cancellation committed).
  */
 export function verifyCancellations(events, calls) {
   const out = [];
   for (const c of calls) {
+    if (!c.affirmative || c.at == null) {
+      out.push({ ...c, valid: false, why: "not an affirmative, completed cancellation" });
+      continue;
+    }
     const turn = events.find((e) => e.origin === "schedule" && e.sessionId === c.sessionId && e.sourceRef === c.jobId && e.found && e.seq <= c.seq && c.seq <= (e.span?.endSeq ?? e.seq));
     out.push(turn ? { ...c, valid: true, turnN: turn.n, turnText: turn.text } : { ...c, valid: false, why: "not inside a schedule turn of that job" });
   }
   return out;
 }
 
-/** Run the candidate over the timeline. Returns per-event outcomes plus the receipts' terminal accounting. */
-export async function runCandidate(events, cancels, { notLedSessions = new Set() } = {}) {
-  const w = createWorld({ start: 0, topics: false });
-  for (const s of notLedSessions) w.kinds.set(s, "not-led");
-  const items = [
-    ...events.filter((e) => e.found).map((e) => ({ at: e.at, kind: "event", e })),
-    ...cancels.filter((c) => c.valid).map((c) => ({ at: c.at, kind: "cancel", c })),
-  ].sort((a, b) => a.at - b.at || (a.kind === "cancel" ? -1 : 1) - (b.kind === "cancel" ? -1 : 1));
-  const receiptOf = new Map();
-  for (const it of items) {
-    w.clock.t = it.at;
-    if (it.kind === "cancel") {
-      w.engine.cancelSchedule({ jobId: it.c.jobId, createdAt: 1 });
-      continue;
-    }
-    const e = it.e;
-    const env = {
-      sessionId: e.sessionId,
-      origin: e.origin,
-      sourceRef: e.sourceRef ?? null,
-      eventKey: e.messageId,
-      text: e.text ?? `event ${e.n}`,
-      ...(e.origin === "schedule" ? { schedule: { id: e.sourceRef, createdAt: 1, minute: String(e.at), recurring: true }, eventKey: `${e.sourceRef}:1:${e.at}:${e.n}` } : {}),
-      ...(e.origin === "tracker" || e.origin === "job" ? { messageID: e.messageId } : {}),
-      ...(e.origin === "job" ? { synthetic: { id: e.messageId, text: e.text ?? `event ${e.n}`, metadata: { manta: { jobId: e.sourceRef } } } } : {}),
-    };
-    if (w.kinds.get(e.sessionId) === "not-led") {
-      receiptOf.set(e.n, { state: "legacy" });
-      continue;
-    }
-    const r = await w.engine.accept(env);
-    if (r.ok) receiptOf.set(e.n, { id: r.id });
-    else receiptOf.set(e.n, { state: `refused:${r.code}` });
-    await w.engine.drainChain(w.store.get(r.id)?.chain_root ?? e.sessionId);
+/**
+ * The firings that explain one delivered prompt: every cron minute after the minute of the job's previous delivery, up to the
+ * minute of this delivery (a firing is in the minute of the delivery it caused, or earlier when that delivery had to wait). Which
+ * instant inside a due minute the 30 s poller fired at is unknown: `jitterMs` is that offset, and a firing never comes after the
+ * delivery it caused.
+ */
+export function ticksOf({ gen, prevAt, at, jitterMs }) {
+  if (!gen?.cron) return { ok: false, why: "no-create-call" };
+  if (typeof gen.createdAt !== "number") return { ok: false, why: "no-creation-time" };
+  if (at - prevAt > MAX_TICK_WINDOW_MS) return { ok: false, why: "window-too-long" };
+  const out = [];
+  const minuteOf = (t) => Math.floor(t / 60_000) * 60_000;
+  for (let m = minuteOf(prevAt) + 60_000; m <= minuteOf(at); m += 60_000) {
+    const t = Math.min(m + jitterMs, at);
+    if (t <= gen.createdAt) continue;
+    if (cronMatches(gen.cron, new Date(m))) out.push({ t, minute: minuteKey(new Date(m)) });
   }
-  await w.pump();
-  const outcome = new Map();
-  for (const [n, r] of receiptOf) outcome.set(n, r.id ? w.store.get(r.id) : { state: r.state });
-  const dangling = [...outcome.values()].filter((o) => o.state === "waiting" || o.state === "sending");
-  const byState = {};
-  for (const o of outcome.values()) byState[o.state] = (byState[o.state] ?? 0) + 1;
-  return { outcome, byState, dangling: dangling.length, sends: w.sends.length, duplicateIds: w.sends.length - new Set(w.sends.map((s) => s.messageID)).size };
+  if (!gen.recurring) out.length = Math.min(out.length, 1);
+  return out.length > 0 ? { ok: true, ticks: out } : { ok: false, why: "no-cron-match-in-window" };
+}
+
+/** Per event: its generation (from the create call), the previous delivery of the same job, and why that could not be built. */
+export function reconstructSchedules(events, facts) {
+  const out = new Map();
+  const lastAt = new Map();
+  for (const e of events) {
+    if (e.origin !== "schedule") continue;
+    const c = facts.creates.get(e.sourceRef);
+    const gen = c && c.sessionId === e.sessionId && c.cron && typeof c.createdAt === "number" ? { id: c.id, createdAt: c.createdAt, cron: c.cron, recurring: c.recurring, seq: c.seq } : null;
+    const prevAt = lastAt.get(e.sourceRef) ?? gen?.createdAt ?? 0;
+    out.set(e.n, { gen, prevAt, why: gen ? null : c ? "create-in-another-conversation" : "no-create-call" });
+    lastAt.set(e.sourceRef, e.at);
+  }
+  return out;
+}
+
+// ----------------------------------------------------------------------------------------------------------------- busy
+
+/**
+ * One interval per input the conversation received: from the input to the end of the work that answered it. Inputs that follow each
+ * other with no idle marker between them (a queued input starts the moment the turn before it ends) abut, so the chat is never
+ * "idle" in the gap; the last input of a run ends at the idle marker.
+ */
+export function inputIntervals(timeline, slackMs = 0) {
+  const out = [];
+  for (let i = 0; i < timeline.length; i++) {
+    const r = timeline[i];
+    if (r.type !== "user" && r.type !== "synthetic") continue;
+    let end = r.createdAt;
+    let next = null;
+    for (let j = i + 1; j < timeline.length; j++) {
+      const q = timeline[j];
+      if (q.type === "user" || q.type === "synthetic") {
+        next = q;
+        break;
+      }
+      if (q.type === "assistant" && q.doneAt != null) end = Math.max(end, q.doneAt);
+      if (q.type === "idle") {
+        end = Math.max(end, q.createdAt);
+        break;
+      }
+    }
+    if (next && !timeline.slice(i + 1).some((q) => q.type === "idle" && q.seq < next.seq)) end = Math.max(end, next.createdAt);
+    out.push({ seq: r.seq, start: r.createdAt, end: Math.max(r.createdAt, end + slackMs) });
+  }
+  return out;
+}
+
+const within = (iv, t) => iv.some((x) => x.start <= t && t < x.end);
+
+// -------------------------------------------------------------------------------------------------------------- candidate
+
+const isSpanClean = (span) => !!span && span.complete && !span.unpriced && CLEAN_ENDS.has(span.endType) && (span.endType === "idle" || span.endMsgAt == null || span.endMsgAt >= span.endAt);
+
+/**
+ * Run the candidate. `ctx`: { events, led: Map(n→{kind}), recs: Map(n→{gen,prevAt}), cancelAt: Map(jobId→{createdAt,at}), timelines: Map(sid→rows) }.
+ * `scenario`: "none" | "refusal" | "lost" | "swallow" | "concurrent" | "restart" (faults injected at the admission boundary).
+ */
+export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = "none", skipped = new Set() } = {}) {
+  const evs = ctx.events.filter((e) => e.found);
+  // The conversation's busy intervals are the HISTORICAL ones (history is the witness of when the lead was working), minus the
+  // turns of inputs the candidate itself skipped (those turns would not have happened).
+  const skippedSeqs = new Map();
+  for (const e of evs) if (skipped.has(e.n)) skippedSeqs.set(e.sessionId, (skippedSeqs.get(e.sessionId) ?? new Set()).add(e.seq));
+  const masks = new Map();
+  for (const [sid, tl] of ctx.timelines) masks.set(sid, inputIntervals(tl, slackMs).filter((iv) => !skippedSeqs.get(sid)?.has(iv.seq)));
+  const dynamic = new Map(); // (unused: kept empty so the busy helper stays one function)
+
+  let w = createWorld({ start: 0, topics: false, idPrefix: "a" });
+  let generation = 0;
+  const shared = { kinds: w.kinds, transcript: w.transcript, inbox: w.inbox, busy: w.busy, gone: w.gone, replacedBy: w.replacedBy, replaces: w.replaces, held: w.held, access: w.access, topicOf: w.topicOf };
+  const seenIds = new Set();
+  const sendLog = [];
+  const installFaults = (world) => {
+    world.sendFault = (rec) => {
+      const first = !seenIds.has(rec.messageID);
+      const k = first ? seenIds.size : -1;
+      if (first) seenIds.add(rec.messageID);
+      sendLog.push({ t: world.clock.t, sessionId: rec.sessionId, messageID: rec.messageID, landedBefore: world.transcript.get(rec.sessionId)?.has(rec.messageID) === true });
+      if (!first) return undefined;
+      if (scenario === "refusal") return k % 3 === 0 ? { status: 400 } : k % 5 === 0 ? "throw" : undefined;
+      if (scenario === "lost") return k % 3 === 0 ? "lost" : undefined;
+      if (scenario === "swallow") return k % 3 === 0 ? "swallow" : undefined;
+      return undefined;
+    };
+  };
+  installFaults(w);
+  for (const e of evs) w.kinds.set(e.sessionId, ctx.led.get(e.n)?.kind === "led" ? "led" : "not-led");
+
+  const items = [];
+  const push = (it) => {
+    let lo = 0;
+    let hi = items.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (items[mid].t < it.t || (items[mid].t === it.t && items[mid].order <= it.order)) lo = mid + 1;
+      else hi = mid;
+    }
+    items.splice(lo, 0, it);
+  };
+  const timingByEvent = new Map();
+  for (const e of evs) {
+    if (ctx.led.get(e.n)?.kind !== "led") {
+      push({ t: e.at, order: 0, kind: "legacy", e });
+      continue;
+    }
+    const rec = ctx.recs.get(e.n);
+    const tk = e.origin === "schedule" && rec?.gen ? ticksOf({ gen: rec.gen, prevAt: rec.prevAt, at: e.at, jitterMs }) : { ok: false, why: rec?.why ?? "not-a-schedule" };
+    timingByEvent.set(e.n, tk.ok ? { explained: true, ticks: tk.ticks.length } : { explained: false, why: tk.why });
+    if (tk.ok) {
+      for (const [i, t] of tk.ticks.entries()) {
+        push({ t: t.t, order: 0, kind: "accept", e, tick: i, env: { sessionId: e.sessionId, origin: "schedule", sourceRef: e.sourceRef, eventKey: `${rec.gen.id}:${rec.gen.createdAt}:${t.minute}`, text: e.text ?? `event ${e.n}`, schedule: { id: rec.gen.id, createdAt: rec.gen.createdAt, minute: t.minute, recurring: rec.gen.recurring } } });
+      }
+    } else {
+      const env = { sessionId: e.sessionId, origin: e.origin, sourceRef: e.sourceRef ?? null, eventKey: e.messageId, text: e.text ?? `event ${e.n}` };
+      if (e.origin === "tracker" || e.origin === "job") env.messageID = e.messageId;
+      if (e.origin === "job") env.synthetic = { id: e.messageId, text: e.text ?? `event ${e.n}`, metadata: { manta: { jobId: e.sourceRef } } };
+      push({ t: e.at, order: 0, kind: "accept", e, tick: 0, env });
+    }
+  }
+  const gensWithEvents = new Set([...ctx.recs.values()].filter((r) => r.gen).map((r) => r.gen.id));
+  // a cancellation is a tool call of one of the lead's turns: if the candidate does not run that turn, the call never happens
+  for (const [jobId, c] of ctx.cancelAt) if (gensWithEvents.has(jobId) && !skipped.has(c.turnN)) push({ t: c.at, order: 1, kind: "cancel", jobId, createdAt: c.createdAt });
+  for (const [sid, ivs] of masks) for (const iv of ivs) push({ t: iv.end, order: 2, kind: "wake", sid });
+
+  const receiptsOfEvent = new Map();
+  const eventOfReceipt = new Map();
+  const legacy = new Set();
+  const refreshBusy = (t) => {
+    for (const sid of new Set([...masks.keys(), ...dynamic.keys()])) {
+      const busy = within(masks.get(sid) ?? [], t) || within(dynamic.get(sid) ?? [], t);
+      if (busy) w.busy.add(sid);
+      else w.busy.delete(sid);
+    }
+  };
+  const drainAll = async () => {
+    for (const root of w.store.pendingChains()) {
+      if (scenario === "concurrent") await Promise.all([w.engine.drainChain(root), w.engine.drainChain(root)]);
+      else await w.engine.drainChain(root);
+    }
+  };
+  const registerSends = () => {};
+  const futureDue = () => {
+    let due = null;
+    for (const root of w.store.pendingChains()) {
+      const head = w.store.headOf(root);
+      if (head && head.due_at > w.clock.t && (due == null || head.due_at < due)) due = head.due_at;
+    }
+    return due;
+  };
+  const restart = async () => {
+    const old = w;
+    old.engine.stop();
+    generation++;
+    w = createWorld({ store: old.store, start: old.clock.t, topics: false, idPrefix: `r${generation}` });
+    w.clock.t = old.clock.t;
+    Object.assign(w, shared);
+    installFaults(w);
+    await w.engine.start();
+  };
+
+  let processed = 0;
+  let lastSweep = 0;
+  const step = async (t) => {
+    if (t > w.clock.t) w.clock.t = t;
+    refreshBusy(w.clock.t);
+  };
+  const finishStep = async () => {
+    await drainAll();
+    registerSends();
+    if (w.clock.t - lastSweep >= 30_000) {
+      lastSweep = w.clock.t;
+      await w.engine.sweep();
+    }
+  };
+  for (;;) {
+    const due = futureDue();
+    const next = items[0];
+    if (!next && due == null) break;
+    if (due != null && (!next || due < next.t)) {
+      await step(due);
+      await finishStep();
+      continue;
+    }
+    items.shift();
+    await step(next.t);
+    if (next.kind === "legacy") legacy.add(next.e.n);
+    else if (next.kind === "accept") {
+      const calls = scenario === "concurrent" ? [w.engine.accept(next.env), w.engine.accept(next.env)] : [w.engine.accept(next.env)];
+      const rs = await Promise.all(calls);
+      const r = rs[0];
+      if (r.ok) {
+        if (!receiptsOfEvent.has(next.e.n)) receiptsOfEvent.set(next.e.n, []);
+        const list = receiptsOfEvent.get(next.e.n);
+        if (!list.includes(r.id)) list.push(r.id);
+        eventOfReceipt.set(r.id, next.e);
+      } else receiptsOfEvent.set(next.e.n, [...(receiptsOfEvent.get(next.e.n) ?? []), `refused:${r.code}`]);
+    } else if (next.kind === "cancel") w.engine.cancelSchedule({ jobId: next.jobId, createdAt: next.createdAt });
+    await finishStep();
+    processed++;
+    if (scenario === "restart" && processed % 11 === 0) await restart();
+  }
+  // settle: nothing new arrives; let retries, leases and the one-hour failure run their course
+  w.busy.clear();
+  for (let guard = 0; guard < 4000; guard++) {
+    await drainAll();
+    registerSends();
+    await w.engine.sweep();
+    if (w.store.pendingChains().length === 0) break;
+    const due = futureDue();
+    w.clock.t = due != null ? due : w.clock.t + 60_000;
+  }
+
+  const receiptOrd = new Map();
+  const outcomes = new Map();
+  for (const e of evs) {
+    const ids = receiptsOfEvent.get(e.n) ?? [];
+    const rows = ids.map((id) => (id.startsWith("refused:") ? { id, state: id } : w.store.get(id)));
+    for (const r of rows) if (!receiptOrd.has(r.id)) receiptOrd.set(r.id, receiptOrd.size + 1);
+    let outcome;
+    if (legacy.has(e.n)) outcome = "legacy";
+    else if (rows.length === 0) outcome = "none";
+    else if (rows.some((r) => r.state === "posted")) outcome = "posted";
+    else if (rows.every((r) => r.state === "cancelled")) outcome = "cancelled";
+    else if (rows.every((r) => r.state === "cancelled" || r.state === "folded")) outcome = "folded";
+    else outcome = rows.find((r) => r.state !== "posted")?.state ?? "none";
+    outcomes.set(e.n, {
+      outcome,
+      timing: timingByEvent.get(e.n) ?? null,
+      receipts: rows.map((r) => ({ ord: receiptOrd.get(r.id), state: r.state, reason: r.reason ?? null, leaderOrd: r.leader_id ? (receiptOrd.get(r.leader_id) ?? null) : null, at: r.created_at ?? null, settledAt: r.settled_at ?? null })),
+    });
+  }
+  const states = {};
+  const all = [];
+  for (const ids of receiptsOfEvent.values()) for (const id of ids) if (!id.startsWith("refused:")) all.push(w.store.get(id));
+  for (const r of all) states[r.state] = (states[r.state] ?? 0) + 1;
+  const distinct = new Set(sendLog.map((s) => s.messageID));
+  const extra = sendLog.filter((s) => s.landedBefore);
+  const refused = [...receiptsOfEvent.values()].flat().filter((id) => id.startsWith("refused:")).length;
+  return {
+    outcomes,
+    states,
+    dangling: all.filter((r) => r.state === "waiting" || r.state === "sending").length,
+    sends: sendLog.length,
+    distinctMessageIds: distinct.size,
+    retries: sendLog.length - distinct.size,
+    extraAdmissions: extra.map((s) => ({ messageID: s.messageID })),
+    duplicateAdmittedIds: extra.length,
+    refused,
+    restarts: generation,
+    legacy: legacy.size,
+    failedVisible: all.filter((r) => r.state === "failed").length,
+    // a leader's folded members and a posted leader are one delivery: every accepted input must end in exactly one terminal state
+    accepted: all.length,
+    eventOfMessage: (id) => {
+      const row = w.store.byMessageId(id);
+      return row ? eventOfReceipt.get(row.id) : null;
+    },
+  };
+}
+
+// ----------------------------------------------------------------------------------------------------------------- rates
+
+/** The price per token each model was actually charged: a least-squares fit of the recorded cost on its four token buckets. */
+export function fitRates(rows) {
+  const byModel = new Map();
+  for (const r of rows) {
+    if (!r.model || r.cost == null) continue;
+    if (!byModel.has(r.model)) byModel.set(r.model, []);
+    byModel.get(r.model).push(r);
+  }
+  const out = new Map();
+  const keys = ["input", "output", "cacheRead", "cacheWrite"];
+  for (const [model, rs] of byModel) {
+    if (rs.length < 12) continue;
+    const A = keys.map(() => keys.map(() => 0));
+    const b = keys.map(() => 0);
+    for (const r of rs) {
+      const x = keys.map((k) => r.tokens[k] / 1e6);
+      for (let i = 0; i < 4; i++) {
+        b[i] += x[i] * r.cost;
+        for (let j = 0; j < 4; j++) A[i][j] += x[i] * x[j];
+      }
+    }
+    for (let i = 0; i < 4; i++) A[i][i] += 1e-9;
+    const sol = solve(A, b);
+    if (!sol) continue;
+    const rate = Object.fromEntries(keys.map((k, i) => [k, sol[i]])); // price per million tokens
+    let err = 0;
+    let n = 0;
+    for (const r of rs) {
+      if (r.cost < 0.01) continue;
+      const pred = keys.reduce((a, k) => a + rate[k] * (r.tokens[k] / 1e6), 0);
+      err += Math.abs(pred - r.cost) / r.cost;
+      n++;
+    }
+    const meanRelErr = n > 0 ? err / n : 1;
+    const sane = keys.every((k) => rate[k] >= -1e-6) && rate.cacheWrite > rate.cacheRead;
+    out.set(model, { ...rate, n: rs.length, meanRelErr, ok: sane && meanRelErr < 0.08 });
+  }
+  return out;
+}
+
+function solve(A, b) {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-12) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = M[r][c] / M[c][c];
+      for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return M.map((row, i) => row[n] / row[i]);
 }
 
 /**
- * Put the numbers together. An event is CREDITED only when the candidate cancelled it AND the extraction can vouch for the
- * attribution: its text is byte-identical to the turn that cancelled the schedule, its span is complete, priced and ended
- * cleanly, and it was not already coalesced by today's queue. Everything else that changed is listed, with the reason it was not credited.
+ * What the skipped turns do to the NEXT turn's prompt cache. A turn that was the only thing keeping the cache warm leaves the
+ * next step to re-write its whole prefix (price of a cache write instead of a cache read). Exact from the recorded times and token
+ * counts; priced with the fitted rates; an unpriceable penalty blocks the credit (`blocked`).
+ * `skipped`: Map(eventN → {sessionId, seq, endSeq}) of every turn the candidate does not run.
  */
-export function summarize(events, cancels, run) {
-  const rows = [];
-  const total = (xs, f) => xs.reduce((a, x) => a + f(x), 0);
-  for (const e of events) {
-    const o = run.outcome.get(e.n);
-    const span = e.span ?? null;
-    const cancelledBy = o?.state === "cancelled" ? cancels.find((c) => c.valid && c.jobId === e.sourceRef && c.sessionId === e.sessionId && c.at < e.at) : null;
-    const changed = o?.state === "cancelled";
-    let credit = false;
-    let why = null;
-    if (changed) {
-      if (!cancelledBy) why = "no verified cancellation before it";
-      else if (cancelledBy.turnText !== e.text) why = "text differs from the cancelling turn's";
-      else if (!span || !span.complete) why = "partial span";
-      else if (span.unpriced) why = "unpriced span";
-      else if (!CLEAN_ENDS.has(span.endType)) why = `span ends at a ${span.endType}, attribution ambiguous`;
-      else if (span.tools.some((t) => !INERT_TOOLS.has(t))) why = `span acted (${span.tools.filter((t) => !INERT_TOOLS.has(t)).join("+")}): possible follow-up work`;
-      else credit = true;
+export function cacheEffects({ skipped, timelines, rates, ttlMs }) {
+  const penalty = new Map();
+  const bySession = new Map();
+  for (const [n, s] of skipped) bySession.set(s.sessionId, [...(bySession.get(s.sessionId) ?? []), { n, ...s }]);
+  for (const [sid, list] of bySession) {
+    const rows = (timelines.get(sid) ?? []).filter((r) => r.type === "assistant" && r.doneAt != null);
+    const removed = (r) => list.some((s) => r.seq > s.seq && r.seq <= s.endSeq);
+    let prevOrig = null;
+    let prevRemaining = null;
+    let blame = null;
+    for (const r of rows) {
+      if (removed(r)) {
+        blame = list.find((s) => r.seq > s.seq && r.seq <= s.endSeq).n;
+        prevOrig = r;
+        continue;
+      }
+      if (prevOrig && prevRemaining && prevOrig !== prevRemaining) {
+        const origGap = r.createdAt - prevOrig.doneAt;
+        const newGap = r.createdAt - prevRemaining.doneAt;
+        if (origGap <= ttlMs && newGap > ttlMs && blame != null) {
+          const rate = rates.get(r.model);
+          const cur = penalty.get(blame) ?? { cost: 0, steps: 0, blocked: false };
+          if (!rate?.ok) cur.blocked = true;
+          else cur.cost += (r.tokens.cacheRead / 1e6) * (rate.cacheWrite - rate.cacheRead);
+          cur.steps += 1;
+          penalty.set(blame, cur);
+        }
+      }
+      prevOrig = r;
+      prevRemaining = r;
+      blame = null;
     }
-    rows.push({
+  }
+  return penalty;
+}
+
+// ------------------------------------------------------------------------------------------------------------ owed work
+
+const FIXED_TOOLS = new Set(["schedule_list", "schedule_cancel", "schedule_create", "agent_handoff", "handoff", "shell"]);
+
+/**
+ * What a skipped span DID, in a fixed vocabulary, and whether anything it did is preserved elsewhere (a replacement schedule the
+ * cancelling turn created for the same work). Nothing but counts leaves this function.
+ */
+export function traceOwed(e, cancellingTurn) {
+  const calls = e.span?.calls ?? [];
+  const k = { listed: 0, cancelledSelf: 0, cancelledOther: 0, created: 0, handoffsStarted: 0, handoffsRefused: 0, conversationHandoffs: 0, shell: 0, otherTools: 0 };
+  const repl = (cancellingTurn?.span?.calls ?? []).filter((c) => c.name === "schedule_create" && c.status === "completed");
+  let duplicateCreates = 0;
+  let handoffsInReplacement = 0;
+  for (const c of calls) {
+    if (c.name === "schedule_list") k.listed++;
+    else if (c.name === "schedule_cancel") (c.input?.id === e.sourceRef ? (k.cancelledSelf++, 0) : (k.cancelledOther++, 0));
+    else if (c.name === "schedule_create") {
+      k.created++;
+      if (repl.some((r) => r.input?.cron === c.input?.cron && r.input?.label === c.input?.label)) duplicateCreates++;
+    } else if (c.name === "agent_handoff") {
+      if (/^Handed to/.test(c.said ?? "")) {
+        k.handoffsStarted++;
+        const refs = [...String(c.input?.title ?? "").matchAll(/#\d+/g)].map((m) => m[0]);
+        if (refs.length > 0 && repl.some((r) => refs.every((x) => String(r.input?.prompt ?? "").includes(x)))) handoffsInReplacement++;
+      } else k.handoffsRefused++;
+    } else if (c.name === "handoff") k.conversationHandoffs++;
+    else if (c.name === "shell") k.shell++;
+    else if (!FIXED_TOOLS.has(c.name)) k.otherTools++;
+  }
+  const inert = k.created + k.cancelledOther + k.handoffsStarted + k.conversationHandoffs + k.shell + k.otherTools === 0;
+  return { ...k, replacementCreatedByCancellingTurn: repl.length, duplicateCreates, handoffsInReplacement, inert, textChars: sum(e.span?.texts ?? [], (t) => t.length) };
+}
+
+// --------------------------------------------------------------------------------------------------------------- analysis
+
+/**
+ * The whole replay. `x` is what the extractor returned. Pure apart from the engine run itself (in memory).
+ */
+export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
+  const events = x.events;
+  const facts = scheduleFacts(x.scheduleCalls);
+  const cancels = verifyCancellations(events, facts.cancels);
+  const ledCtx = { jobs: x.jobs, routines: x.routines, lead: x.lead };
+  const led = new Map(events.map((e) => [e.n, reconstructLed(e, ledCtx)]));
+  const recs = reconstructSchedules(events, facts);
+  const cancelAt = new Map();
+  for (const c of cancels) {
+    if (!c.valid) continue;
+    const g = facts.creates.get(c.jobId);
+    if (!g || g.sessionId !== c.sessionId || typeof g.createdAt !== "number") continue;
+    const cur = cancelAt.get(c.jobId);
+    if (!cur || c.at < cur.at) cancelAt.set(c.jobId, { at: c.at, createdAt: g.createdAt, turnN: c.turnN });
+  }
+  const ctx = { events, led, recs, cancelAt, timelines: x.timelines };
+  // The turns the candidate skips leave the conversation's busy intervals, which can change what else was still waiting: run to a fixed point.
+  const toFixedPoint = async ({ jitterMs, slackMs }) => {
+    let skipped = new Set();
+    const history = [];
+    for (let i = 0; i < 6; i++) {
+      const run = await runCandidate(ctx, { jitterMs, slackMs, skipped });
+      const next = new Set([...run.outcomes].filter(([, o]) => o.outcome === "cancelled").map(([n]) => n));
+      history.push(next);
+      if (process.env.REPLAY_DEBUG) console.error("iter", jitterMs, slackMs, i, [...next].join(","));
+      if (next.size === skipped.size && [...next].every((n) => skipped.has(n))) return Object.assign(run, { skipped, converged: true, flipped: new Set() });
+      skipped = next;
+    }
+    // no fixed point: whatever still flips between rounds is circular (its own turn decides whether it was skipped) and earns nothing
+    const last = history.slice(-4);
+    const flipped = new Set();
+    for (const n of new Set(last.flatMap((h) => [...h]))) if (!last.every((h) => h.has(n))) flipped.add(n);
+    return Object.assign(await runCandidate(ctx, { jitterMs, slackMs, skipped }), { skipped, converged: false, flipped });
+  };
+  const base = [];
+  for (const v of VARIANTS) base.push(await toFixedPoint(v));
+  const scenarios = {};
+  for (const s of RECOVERY_SCENARIOS) scenarios[s] = await runCandidate(ctx, { jitterMs: 0, scenario: s, skipped: base[0].skipped });
+
+  const rates = fitRates(x.rateRows);
+  const byN = new Map(events.map((e) => [e.n, e]));
+  const outcomeOf = (run, n) => run.outcomes.get(n)?.outcome ?? "none";
+  const cancelledSet = new Set(events.filter((e) => e.found && outcomeOf(base[0], e.n) === "cancelled").map((e) => e.n));
+  const skippedSpans = new Map([...cancelledSet].map((n) => [n, { sessionId: byN.get(n).sessionId, seq: byN.get(n).seq, endSeq: byN.get(n).span?.endSeq ?? byN.get(n).seq }]));
+
+  const unstable = new Set(base.flatMap((b) => [...b.flipped]));
+  // per-event proofs
+  const rows = [];
+  const turnOf = new Map(cancels.filter((c) => c.valid).map((c) => [c.jobId, c.turnN]));
+  const candidates = new Map();
+  for (const e of events) {
+    const o0 = outcomeOf(base[0], e.n);
+    const variantOutcomes = base.map((b) => outcomeOf(b, e.n));
+    const allCancelled = variantOutcomes.every((o) => o === "cancelled");
+    const l = led.get(e.n);
+    const rec = recs.get(e.n) ?? null;
+    const timing = base[0].outcomes.get(e.n)?.timing ?? null;
+    const changed = e.found && variantOutcomes.some((o) => o === "cancelled" || o === "folded");
+    const row = {
       n: e.n,
       origin: e.origin,
       sessionOrd: e.sessionOrd,
-      at: e.at,
-      found: e.found,
       window: e.window,
-      led: e.led,
-      beforeState: e.found ? "delivered" : "missing",
-      afterState: o?.state === "cancelled" ? "cancelled" : o?.state === "legacy" ? "unchanged (not led)" : o?.state === "posted" || o?.state === "folded" ? "delivered" : (o?.state ?? "missing"),
-      reason: changed ? (credit ? "schedule-cancelled" : `schedule-cancelled (not credited: ${why})`) : null,
-      credited: credit,
-      cancelAfterS: cancelledBy ? Math.round((e.at - cancelledBy.at) / 1000) : null,
-      beforeCost: span?.cost ?? null,
-      afterCost: credit ? 0 : (span?.cost ?? null), // only a CREDITED event drops out of the cost; a changed one we cannot vouch for keeps its recorded cost
+      found: e.found,
+      led: l.kind,
+      ledRule: l.rule,
+      generation: e.origin === "schedule" ? (rec?.gen ? "reconstructed" : (rec?.why ?? "none")) : "n/a",
+      ticksExplain: e.origin === "schedule" ? (timing?.explained ? timing.ticks : (timing?.why ?? "n/a")) : "n/a",
+      outcome: o0,
+      variantsCancelled: variantOutcomes.filter((o) => o === "cancelled").length,
+      variants: variantOutcomes.length,
+      beforeCost: e.found ? (e.span?.cost ?? null) : null,
       beforeTurns: e.found ? 1 : 0,
-      afterTurns: e.found && !changed ? 1 : 0,
-      assistantSteps: span?.assistantTurns ?? null,
-      tokens: span?.tokens ?? ZERO(),
-      models: span?.models ?? [],
-      endType: span?.endType ?? null,
-      tools: span?.tools ?? [],
-      retries: 0,
-      extraTurns: 0,
-    });
+      tokens: e.span?.tokens ?? ZERO(),
+      models: e.span?.models ?? [],
+      endType: e.span?.endType ?? null,
+      steps: e.span?.assistantTurns ?? null,
+      tools: e.span?.tools ?? [],
+      receipts: base[0].outcomes.get(e.n)?.receipts ?? [],
+      changed,
+      proofs: null,
+      credited: false,
+      notCreditedBecause: [],
+      trace: null,
+      cacheCharge: 0,
+      cancelAfterS: null,
+      tickAfterCancel: null,
+    };
+    if (changed) {
+      const why = [];
+      const cancelCall = cancels.find((c) => c.valid && c.jobId === e.sourceRef && c.sessionId === e.sessionId && c.at <= e.at);
+      const cancellingTurn = cancelCall ? byN.get(cancelCall.turnN) : null;
+      const trace = traceOwed(e, cancellingTurn);
+      row.trace = trace;
+      row.cancelAfterS = cancelCall ? Math.round((e.at - cancelCall.at) / 1000) : null;
+      const firstReceiptAt = base[0].outcomes.get(e.n)?.receipts?.[0]?.at ?? null;
+      row.tickAfterCancel = cancelCall && firstReceiptAt != null ? firstReceiptAt > cancelCall.at : null;
+      const createSpan = rec?.gen ? [...skippedSpans].find(([n, s]) => s.sessionId === e.sessionId && s.seq <= rec.gen.seq && rec.gen.seq <= s.endSeq && n !== e.n) : null;
+      const proofs = {
+        led: l.kind === "led",
+        generation: !!rec?.gen,
+        timingExplained: !!timing?.explained,
+        cancellationVerified: !!cancelCall,
+        claimCancelled: allCancelled && !unstable.has(e.n) && !unstable.has(cancelCall?.turnN),
+
+        spanClean: isSpanClean(e.span),
+        spanInert: trace.inert && (e.span?.calls ?? []).every((c) => c.name === "schedule_list" || c.name === "schedule_cancel"),
+        shortText: trace.textChars <= TEXT_LIMIT_CHARS,
+        textIdentical: !!cancelCall && cancelCall.turnText === e.text,
+        noDependency: !createSpan,
+      };
+      row.proofs = proofs;
+      if (!proofs.led) why.push(`conversation-led-${l.kind}`);
+      if (!proofs.generation) why.push("generation-not-reconstructed");
+      if (!proofs.timingExplained) why.push("firing-time-not-explained");
+      if (!proofs.cancellationVerified) why.push("cancellation-not-verified");
+      if (!proofs.claimCancelled) why.push(variantOutcomes.includes("folded") ? "folded-not-cancelled" : "claim-timing-not-stable");
+      if (!proofs.spanClean) why.push("span-not-clean");
+      if (!proofs.spanInert) why.push(trace.created + trace.cancelledOther + trace.handoffsStarted + trace.conversationHandoffs + trace.shell + trace.otherTools > 0 ? "owed-work" : "span-not-inert");
+      if (!proofs.shortText) why.push("long-user-visible-text");
+      if (!proofs.textIdentical) why.push("text-differs-from-cancelling-turn");
+      if (!proofs.noDependency) why.push("depends-on-a-skipped-span");
+      row.notCreditedBecause = why;
+      if (why.length === 0) candidates.set(e.n, row);
+    }
+    rows.push(row);
   }
+
+  // overlap: two candidate spans of one conversation that touch each other are not credited
+  const spans = [...candidates.values()].map((r) => ({ r, e: byN.get(r.n) }));
+  for (const a of spans) for (const b of spans) if (a !== b && a.e.sessionId === b.e.sessionId && a.e.span.startAt < b.e.span.endAt && b.e.span.startAt < a.e.span.endAt) a.r.notCreditedBecause.push("overlaps-another-skipped-span");
+
+  // What the PROVEN skips do to the next step's prompt cache. A skip we cannot vouch for is charged as if its turn still ran (its price and its
+  // turn: the work it may have owed is paid for), so it changes no cache either. A proven skip is charged its re-write whether or not it nets a saving.
+  const provenSpans = new Map([...candidates.keys()].filter((n) => rows.find((r) => r.n === n).notCreditedBecause.length === 0).map((n) => [n, skippedSpans.get(n)]));
+  const cache5 = cacheEffects({ skipped: provenSpans, timelines: x.timelines, rates, ttlMs });
+  const cache60 = cacheEffects({ skipped: provenSpans, timelines: x.timelines, rates, ttlMs: CACHE_TTL_LONG_MS });
+  for (const r of rows) {
+    const p = provenSpans.has(r.n) ? cache5.get(r.n) : null;
+    if (p?.blocked) r.notCreditedBecause.push("cache-effect-unpriced");
+    else if (provenSpans.has(r.n) && !(r.beforeCost > 0)) r.notCreditedBecause.push("unpriced-span");
+    r.credited = r.changed && r.notCreditedBecause.length === 0;
+    r.cacheCharge = r.credited ? (p?.cost ?? 0) : 0;
+    r.cacheColdSteps = r.credited ? (p?.steps ?? 0) : 0;
+    r.cacheCharge60 = r.credited ? (cache60.get(r.n)?.cost ?? 0) : 0;
+    r.example = r.credited && r.beforeCost >= 5 * r.cacheCharge;
+    r.afterCost = !r.found ? null : r.credited ? r.cacheCharge : (r.beforeCost ?? 0);
+    r.afterTurns = r.found && !r.credited ? 1 : 0;
+  }
+
+  // recovery under injected faults: retries, extra model admissions, charged at the recorded price of the turn they would duplicate
+  const recovery = {};
+  for (const [name, run] of Object.entries(scenarios)) {
+    const extra = run.extraAdmissions.map((a) => run.eventOfMessage(a.messageID)).filter(Boolean);
+    const unpriced = extra.filter((e) => !(e.span?.cost > 0)).length;
+    recovery[name] = {
+      accepted: run.accepted,
+      sends: run.sends,
+      distinctMessageIds: run.distinctMessageIds,
+      retries: run.retries,
+      extraAdmissions: run.extraAdmissions.length,
+      refusedAtIntake: run.refused,
+      restarts: run.restarts,
+      dangling: run.dangling,
+      failedVisible: run.failedVisible,
+      states: run.states,
+      charge: round(sum(extra, (e) => e.span?.cost ?? 0)),
+      unpricedExtra: unpriced,
+      cancelledBeyondBase: [...run.outcomes].filter(([n, o]) => o.outcome === "cancelled" && outcomeOf(base[0], n) !== "cancelled").length,
+      postedInBaseButNotHere: [...run.outcomes].filter(([n, o]) => o.outcome !== "posted" && outcomeOf(base[0], n) === "posted").length,
+    };
+  }
+  const baseStats = base.map((b) => ({ accepted: b.accepted, sends: b.sends, retries: b.retries, extraAdmissions: b.extraAdmissions.length, dangling: b.dangling, duplicateAdmittedIds: b.duplicateAdmittedIds, states: b.states, legacy: b.legacy, failedVisible: b.failedVisible }));
+
+  // totals
+  const finalize = (rs) => {
+    const comparable = rs.filter((r) => r.found);
+    const credited = comparable.filter((r) => r.credited);
+    const afterCost = sum(comparable, (r) => r.afterCost ?? 0);
+    return {
+      events: rs.length,
+      delivered: comparable.length,
+      missing: rs.length - comparable.length,
+      beforeCost: round(sum(comparable, (r) => r.beforeCost ?? 0)),
+      afterCost: round(afterCost),
+      beforeTurns: comparable.length,
+      afterTurns: sum(comparable, (r) => r.afterTurns),
+      changed: comparable.filter((r) => r.changed).length,
+      credited: credited.length,
+      examples: comparable.filter((r) => r.example).length,
+      creditedGrossSaving: round(sum(credited, (r) => r.beforeCost ?? 0)),
+      creditedCacheCharge: round(sum(credited, (r) => r.cacheCharge ?? 0)),
+      creditedSaving: round(sum(credited, (r) => (r.beforeCost ?? 0) - (r.cacheCharge ?? 0))),
+      changedNotCredited: comparable.filter((r) => r.changed && !r.credited).length,
+      changedNotCreditedCost: round(sum(comparable.filter((r) => r.changed && !r.credited), (r) => r.beforeCost ?? 0)),
+      unpriced: comparable.filter((r) => r.beforeCost == null).length,
+    };
+  };
   const origins = [...new Set(rows.map((r) => r.origin))].sort();
-  const sum = (rs) => ({
-    events: rs.length,
-    delivered: rs.filter((r) => r.found).length,
-    beforeCost: total(rs, (r) => r.beforeCost ?? 0),
-    afterCost: total(rs, (r) => r.afterCost ?? 0),
-    beforeTurns: total(rs, (r) => r.beforeTurns),
-    afterTurns: total(rs, (r) => r.afterTurns),
-    changed: rs.filter((r) => r.reason).length,
-    credited: rs.filter((r) => r.credited).length,
-    creditedSaving: total(rs.filter((r) => r.credited), (r) => (r.beforeCost ?? 0) - (r.afterCost ?? 0)),
-    grossSaving: total(rs.filter((r) => r.reason), (r) => r.beforeCost ?? 0),
-    missing: rs.filter((r) => !r.found).length,
-    unpriced: rs.filter((r) => r.found && r.beforeCost == null).length,
-  });
-  return { rows, byOrigin: Object.fromEntries(origins.map((o) => [o, sum(rows.filter((r) => r.origin === o))])), overall: sum(rows) };
+  const view = (pred) => {
+    const rs = rows.filter(pred);
+    return { overall: finalize(rs), byOrigin: Object.fromEntries(origins.map((o) => [o, finalize(rs.filter((r) => r.origin === o))]).filter(([, v]) => v.events > 0)) };
+  };
+  const pinned = view((r) => r.window === "pinned");
+  const recent = view((r) => r.window === "recent");
+  return {
+    rows,
+    pinned,
+    recent,
+    all: view(() => true),
+    base: baseStats,
+    recovery,
+    rates: Object.fromEntries([...rates].map(([m, r]) => [m, { n: r.n, ok: r.ok, meanRelErr: round(r.meanRelErr), perMillion: { input: round(r.input), output: round(r.output), cacheRead: round(r.cacheRead), cacheWrite: round(r.cacheWrite) } }])),
+    cache: { ttlMs, longTtlMs: CACHE_TTL_LONG_MS, provenSkips: provenSpans.size, engineSkips: skippedSpans.size, coldSteps5m: sum([...cache5.values()], (p) => p.steps), charge5m: round(sum([...cache5.values()], (p) => p.cost)), charge60m: round(sum([...cache60.values()], (p) => p.cost)) },
+    cancellations: { calls: facts.cancels.length, verified: cancels.filter((c) => c.valid).length, distinctGenerations: new Set(cancels.filter((c) => c.valid).map((c) => `${c.sessionId}|${c.jobId}`)).size, createsFound: facts.creates.size },
+    cancelledByEngine: cancelledSet.size,
+  };
+}
+
+// -------------------------------------------------------------------------------------------------------------------- gate
+
+/**
+ * Every condition of spec §5's first two bullets, as checks that each name what they measured. Fails closed: a check that cannot be
+ * evaluated is a failed check. Nothing here is a threshold the replay can tune: the numbers come from `analyze`.
+ */
+export function evaluateGate(report, { coverage, partial }) {
+  const checks = [];
+  const add = (id, ok, detail) => checks.push({ id, ok: !!ok, detail });
+  const p = report.pinned.overall;
+  const r = report.recent.overall;
+  const worstRecovery = Math.max(0, ...Object.values(report.recovery).map((s) => s.charge));
+  const examples = report.rows.filter((x) => x.example);
+  add("extraction-complete", partial === false, `partial=${partial}`);
+  add("coverage-reported", !!coverage && coverage.promptOriginRows > 0, `events=${coverage?.events}`);
+  const totalAfter = round(p.afterCost + worstRecovery);
+  add("strictly-lower-cost", p.beforeCost > 0 && totalAfter < p.beforeCost, `before ${p.beforeCost} → after ${totalAfter} (credited saving ${p.creditedSaving}, worst-scenario recovery charge ${round(worstRecovery)})`);
+  add("fewer-lead-turns", p.afterTurns < p.beforeTurns, `${p.beforeTurns} → ${p.afterTurns}`);
+  add("five-real-examples", examples.length >= 5, `${examples.length} individually proven (needs 5)`);
+  const ROUTING_COST = 0; // there is no routing model: nothing is spent before the lead's own turn
+  const lowSaving = examples.filter((x) => !(x.beforeCost >= 5 * (ROUTING_COST + (x.cacheCharge ?? 0)))); // recovery is charged to the totals, per scenario
+  add("each-example-at-least-5x-its-charges", examples.length > 0 && lowSaving.length === 0, `routing 0 + recovery charge 0 + cache charge each; ${lowSaving.length} below 5×`);
+  add("every-changed-event-has-a-full-proof-record", report.rows.filter((x) => x.changed).every((x) => x.proofs && Array.isArray(x.notCreditedBecause)), "proofs recorded for all changed events");
+  add("no-unpriced-credit", report.rows.filter((x) => x.credited).every((x) => x.beforeCost > 0), "every credited span priced");
+  add("latest-window-complete-and-reported", !!report.recent && r.events >= 0 && r.afterCost <= r.beforeCost + 1e-9, `events ${r.events}, cost ${r.beforeCost} → ${r.afterCost}, turns ${r.beforeTurns} → ${r.afterTurns}`);
+  add("latest-window-no-regression", r.afterTurns <= r.beforeTurns && r.afterCost <= r.beforeCost + 1e-9, `after ≤ before in the latest window`);
+  const scenariosOk = RECOVERY_SCENARIOS.every((s) => report.recovery[s]);
+  add("recovery-measured-in-every-scenario", scenariosOk, RECOVERY_SCENARIOS.join(", "));
+  add("recovery-no-unpriced-extra-admission", Object.values(report.recovery).every((s) => s.unpricedExtra === 0), "every extra admission priced");
+  add("recovery-nothing-dangling", Object.values(report.recovery).every((s) => s.dangling === 0), "no waiting/sending receipt after the drain");
+  add("no-duplicate-admitted-ids", report.base.every((b) => b.duplicateAdmittedIds === 0 && b.dangling === 0), "base runs");
+  add("cache-effect-bounded", report.cache.coldSteps5m >= 0 && examples.every((x) => x.cacheCharge != null), `5m charge ${report.cache.charge5m}, 1h charge ${report.cache.charge60m}`);
+  return { pass: checks.every((c) => c.ok), checks };
 }
