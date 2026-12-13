@@ -22,8 +22,8 @@ by looking at the captures at 1440 px and at 760 px wide (sidebar open):
 - **`background-error`** — the box failed the read: the transcript is untouched (no source rows), and under the closed line, in words: "Couldn't reach
   the box to read background activity." with **Try again**.
 - **`background-old`** — a box without the channels: the chat draws exactly as before; nothing extra (compare `topics-*`).
-- **`background-fleet`** — Fleet: the same disclosure above the page's content for failures that reach no chat, grouped by project name (an unknown
-  project falls back to its id; none → "Not in a project").
+- **`background-fleet`** — Fleet: the same disclosure above the page's content for failures that reach no chat, grouped by project name (the box's project list, else the names the page's task rows carry; a project neither knows
+  — `ronda-…` in the capture — shows its id; none → "Not in a project"). The pixel gate's tolerance (0.2 %) hides a renamed group; the structure snapshot does not.
 
 ## Deliberate
 
