@@ -153,7 +153,6 @@ export function createWorld(opts = {}) {
     for (const root of chains ?? store.pendingChains()) await engine.drainChain(root);
   };
   w.row = (id) => store.get(id);
-  w.states = () => Object.fromEntries(store.page({ chainRoot: undefined, orphan: false, limit: 1 }) && []);
   return w;
 }
 
