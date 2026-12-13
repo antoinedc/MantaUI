@@ -99,8 +99,8 @@ The model judges; the box supplies facts. Every fact below is computed determini
 |---|---|---|---|
 | Task started / ended | "Dev started '…'" / "'…' ended: done, in the project: yes" | delegate job records (`startedAt`, `finishedAt`, outcome via `endedOutcome`, verdict as today) | already read |
 | Who started it | you · Manta, for you · Manta on its own · an agent from its conversation · a routine · a scheduled task | `askedByOf(job)` (exists); a job whose root has `actor:"cto"` = "Manta on its own" | none |
-| User started a session | "you started a new chat '<title>'" + excerpt | first `user`-origin row of that session in the prompt-origin store; session title and folder from the existing session list | one indexed query |
-| User steered | "you wrote to '<title>' while it was working" or "…after it had finished" + excerpt | a later `user`-origin row in a session that already had a turn; "while working" = the session was running when it was recorded (§5.2) | same query |
+| User started a session | "you started a new chat '<title>'" + excerpt | a `user`-origin row the box recorded with `fresh` (manta-server created the chat and nothing had been sent into it) — the earliest row still held is NOT evidence (rows are pruned after 90 days, chats predate recording); session title and folder from the existing session list | one indexed query |
+| User steered | "you wrote to '<title>' while it was working" or "…after it had finished" + excerpt | any other `user`-origin row (a message into a chat that already existed, including the oldest row still held of a resumed or pre-recording chat); "while working" = the session was running when it was recorded (§5.2) | same query |
 | Routine run | "routine '<name>' started / finished / didn't finish" | routines store runs (`startedAt`, status) | already read |
 | Scheduled task fired | "scheduled task '<label>' ran" | prompt-origin rows with origin `schedule` | same query |
 | Decision / question waiting | as today, plus "waiting for N min" | `needsYou` (exists) | none |

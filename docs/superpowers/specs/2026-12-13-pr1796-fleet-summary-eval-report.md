@@ -39,19 +39,37 @@ saw a summary is tagged exactly as the scenario says; and "you started a new cha
 The 17 scenarios × 5 runs, the judge calibration and the per-check pass counts of `report.mjs` need about 525 model calls per prompt (a cheap writer and a stronger judge, one
 call at a time, 45–75 minutes per prompt). The owner review says "No paid eval without authority"; that authority was asked for and had not been given when this report was
 written, so **no model was called and every model-judged cell is N/A** (no pass/fail is claimed for the writer's output on any scenario, for main or for the candidate).
-Run it, from a full checkout on the box (`npm ci` done), with the commands in `scripts/fleet-summary-eval/README.md`:
+**Prepared, not run.** Run it yourself, on the box, as the box user, from a FULL clone (the baseline is read from git, so `722a9819` must be there). Two runs, one after the other, never together:
 
 ```sh
-SUMMARY_EVAL_PROMPT=main PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 PROMPTFOO_DISABLE_SHARING=1 \
-  npx -y promptfoo@0.126.0 eval -c scripts/fleet-summary-eval/promptfooconfig.yaml --repeat 5 --no-cache
+git fetch origin && git cat-file -t 722a9819            # must print "commit"
+git worktree add ../eval-1796 <FINAL HEAD SHA> && cd ../eval-1796 && npm ci
+export PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 PROMPTFOO_DISABLE_SHARING=1
+# optional, to pin the models instead of the defaults (writer = the box's Summary model; judge = the strongest OTHER connected model):
+#   export SUMMARY_EVAL_WRITER=<provider>/<model> SUMMARY_EVAL_JUDGE=<provider>/<stronger model>   # the judge can never be the writer
+
+# 1. MAIN (722a9819's prompt, read from git: BASELINE_REF in scripts/fleet-summary-eval/baseline.mjs), same scenarios, same models
+SUMMARY_EVAL_PROMPT=main npx -y promptfoo@0.126.0 eval -c scripts/fleet-summary-eval/promptfooconfig.yaml --repeat 5 --no-cache
+node scripts/fleet-summary-eval/report.mjs scripts/fleet-summary-eval/out/results.json --expect-baseline
 cp scripts/fleet-summary-eval/out/results.json scripts/fleet-summary-eval/out/baseline.json
-PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 PROMPTFOO_DISABLE_SHARING=1 \
-  npx -y promptfoo@0.126.0 eval -c scripts/fleet-summary-eval/promptfooconfig.yaml --repeat 5 --no-cache
-node scripts/fleet-summary-eval/report.mjs scripts/fleet-summary-eval/out/results.json --compare scripts/fleet-summary-eval/out/baseline.json
+
+# 2. THE CANDIDATE (this branch's prompt)
+npx -y promptfoo@0.126.0 eval -c scripts/fleet-summary-eval/promptfooconfig.yaml --repeat 5 --no-cache
+node scripts/fleet-summary-eval/report.mjs scripts/fleet-summary-eval/out/results.json
+cp scripts/fleet-summary-eval/out/results.json scripts/fleet-summary-eval/out/candidate.json
+
+# 3. SIDE BY SIDE
+node scripts/fleet-summary-eval/report.mjs scripts/fleet-summary-eval/out/candidate.json --compare scripts/fleet-summary-eval/out/baseline.json
 ```
 
-`--compare` prints each scenario's main and candidate cell (PASS / FAIL, or N/A where a side has no completed runs) and what moved. Until it is run, the only claim here is the one in
-§1: the candidate's prompt keeps what must not be lost and carries nothing it must not.
+- **Time and cost:** each run is about 525 model calls (85 writer calls, 200 judge calls for the scenarios, 240 for the three calibration passes), one at a time with a 1.5 s pause: **45–75 minutes per run, about 2–2.5 hours for both**, roughly **$5 per run, about $10 in all** at list prices with an opus-class judge (on a subscription seat it counts against the plan). Estimates, not measured on a healthy box. Don't run it while the box is busy.
+- **Where results land:** `scripts/fleet-summary-eval/out/` of that checkout (git-ignored): `results.json` (overwritten by every run, hence the copies), `baseline.json`, `candidate.json`, and main's prompt module `baseline-722a9819.mjs`. Nothing is written to the box's state, no durable session is created, and only invented scenario data leaves the box.
+- **Exit codes of `report.mjs`:** 0 passed (with `--expect-baseline`: main's prompt failed at least 3 of S1–S4 and the judge was reliable), 1 failed or **JUDGE UNRELIABLE**, 3 **INCOMPLETE** (a call errored: errored runs are never wrong answers; run again once the box is healthy), 2 unreadable input.
+- **How to read the candidate report:** (1) calibration first: the judge must grade all 34 hand-written samples correctly in all three passes, otherwise nothing counts; (2) code checks 100%; (3) each scenario's "must lead" checks at least 4 of 5 runs, each "must not claim" check 5 of 5; (4) at least 90% of judge checks overall. That is the bar for a pass.
+- **How to read `--compare`:** one row per scenario with main's cell and the candidate's cell (PASS / FAIL / N/A where a side has no completed runs), and what moved. Read, in this order: any scenario that went PASS → FAIL (a regression: explain each); main's S1–S4 results (the baseline is expected to fail at least 3 of them — if main passes most of them, reassess the gain rather than weakening main); S2, S3, S13 (a recorded chat start, a redirect of working work, a follow-up after the work ended: the owner's newest message must lead without the writer inventing a chat); S8 (a real pending decision must still lead). Everything else is context.
+- **Live check after release (not part of this run):** in an older chat (more than 90 days idle) redirect work that is running; the next summary should lead with the new priority, say the owner wrote to that chat rather than started a new one, and a real pending decision still comes first.
+
+Until it is run, the only claim here is the one in §1: the candidate's prompt keeps what must not be lost and carries nothing it must not.
 
 ## 3. The independently captured case: **N/A**
 
