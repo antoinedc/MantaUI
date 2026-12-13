@@ -79,7 +79,7 @@ function SourceName({ unit, names }: { unit: BackgroundUnit; names: SourceNames 
 }
 
 const SUMMARY_GRID =
-  "grid grid-cols-[16px_16px_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-0.5 px-2 py-1.5 rounded-md cursor-pointer list-none " +
+  "grid grid-cols-[16px_16px_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 px-2 py-1 rounded-md cursor-pointer list-none " +
   "[&::-webkit-details-marker]:hidden hover:bg-fill-hover text-label text-text-muted";
 
 /** The one-line preview under a closed row: what the sender said when it matters (a failure), then Manta's first line. */
@@ -109,7 +109,7 @@ function SentText({ text }: { text: string }) {
   return (
     <div className="flex flex-col gap-1">
       <div className="text-micro uppercase text-text-faint">What was sent to Manta</div>
-      <div className="font-mono text-meta whitespace-pre-wrap break-words bg-fill border border-border-subtle rounded-md px-2.5 py-2 text-text-muted max-h-[200px] overflow-auto">
+      <div className="font-mono text-meta whitespace-pre-wrap break-words bg-fill border border-border-subtle rounded-md px-3 py-2 text-text-muted max-h-[200px] overflow-auto">
         <Linkified text={text} />
       </div>
     </div>
@@ -140,7 +140,7 @@ export const SourceRow = memo(function SourceRow({ unit, names, drawing, storeKe
         <Preview unit={unit} names={names} />
       </summary>
       {open && (
-        <div className="ml-[42px] mt-0.5 mb-1.5 flex flex-col" style={{ gap: "var(--block-gap)" }}>
+        <div className="ml-[42px] mt-1 mb-2 flex flex-col" style={{ gap: "var(--block-gap)" }}>
           <SentText text={d.sent} />
           {unit.replies.length > 0 && (
             <div className="flex flex-col" style={{ gap: "var(--block-gap)" }}>
@@ -175,7 +175,7 @@ const AskingRow = memo(function AskingRow({ unit, names, drawing }: { unit: Back
           <span className="col-start-3 col-span-2 truncate group-open/row:hidden text-text-muted">{lead}</span>
         </summary>
         {open && (
-          <div className="ml-[42px] mt-0.5 mb-1.5">
+          <div className="ml-[42px] mt-1 mb-2">
             <SentText text={d.sent} />
           </div>
         )}
@@ -205,14 +205,14 @@ const GroupBlock = memo(function GroupBlock({ units, names, drawing }: { units: 
       open={open}
       onToggle={(e) => setGroupExpanded(key, e.currentTarget.open)}
     >
-      <summary className="flex flex-col gap-1 px-3 py-2.5 rounded-lg cursor-pointer list-none [&::-webkit-details-marker]:hidden hover:bg-fill text-label">
+      <summary className="flex flex-col gap-1 px-3 py-2 rounded-lg cursor-pointer list-none [&::-webkit-details-marker]:hidden hover:bg-fill text-label">
         <span className="flex items-center gap-2">
           <DisclosureChevron open={open} />
           <span className="font-semibold text-text">{units.length} background updates</span>
           <span className="text-text-faint">· {timeSpan(units)}</span>
           {failed > 0 && <span className="text-danger font-semibold whitespace-nowrap">· {failed} failed</span>}
         </span>
-        <span className="group-open/grp:hidden flex flex-col gap-0.5 ml-6 text-text-muted" data-testid="background-digest">
+        <span className="group-open/grp:hidden flex flex-col gap-1 ml-6 text-text-muted" data-testid="background-digest">
           {lines.map((l) => {
             const Icon = ICONS[l.kind];
             return (
@@ -231,7 +231,7 @@ const GroupBlock = memo(function GroupBlock({ units, names, drawing }: { units: 
         </span>
       </summary>
       {open && (
-        <div className="px-2 pb-2 flex flex-col gap-0.5 border-t border-border-subtle pt-1">
+        <div className="px-2 pb-2 flex flex-col gap-1 border-t border-border-subtle pt-1">
           {units.map((u) => (
             <SourceRow key={u.id} unit={u} names={names} drawing={drawing} />
           ))}
