@@ -279,8 +279,8 @@ export const createTools = (call = serverCall) => ({
       "`agent_handoff` or with `agent_start_task` — by id. Use it when the work is no",
       "longer wanted or the job is holding a background slot. Aborts the job's opencode",
       "session, marks it `stopped`, frees its slot and delivers a short completion notice",
-      "to this session. The job's tmux window and git worktree are kept (use the UI to",
-      "delete them). Only stops jobs that are currently `running` (or paused); a job that",
+      "to this session. Its branch always survives, and so does its worktree when it holds",
+      "uncommitted work (a clean worktree is removed, as when a job ends). Only stops jobs that are currently `running` (or paused); a job that",
       "already ended, or that belongs to another session, is refused with the reason, so",
       "stopping twice is harmless. A session that took over from this one after a handoff",
       "can stop this session's jobs too. Find the id with `delegate_list`.",
@@ -291,7 +291,7 @@ export const createTools = (call = serverCall) => ({
     async execute(args, context) {
       // a refusal (not yours / not running / gone) is a non-2xx: `call` throws it with the box's own sentence
       await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/stop`, { sessionID: context.sessionID });
-      return `Stopped background job "${args.id}". Its slot is free; its worktree and branch are kept.`;
+      return `Stopped background job "${args.id}". Its slot is free.`;
     },
   },
 } satisfies Record<string, ToolDef>);
