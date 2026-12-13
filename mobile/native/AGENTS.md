@@ -275,7 +275,10 @@ sent an agent chasing a gesture that had already been deleted. Treat any new
   delivery it makes on a conversation's behalf; the phone reads `background:list` / `background:detail` and re-reads on a
   `background.changed` hint (a `storeOwned` kind → `MantaEventStore.backgroundChanges`), on open, on foreground and on every
   reconnect. One `BackgroundHistoryState` per scope owns the rules (newest-first pages, stale-reply and stale-page discards, a
-  failed or unreadable read keeps the rows, an older box — "unknown rpc channel" — draws nothing). The chat shows ONE
+  failed or unreadable read keeps the rows; every page-one refresh starts a generation: pages already loaded below the
+  head stay visible but are re-read from page one's cursor (not counted against the auto-page budget, cursor cycles
+  guarded per generation, replies of an earlier generation discarded), so a late-confirmed failure or a vanished orphan
+  never survives behind an identical head; an older box — "unknown rpc channel" — draws nothing). The chat shows ONE
   `DisclosureGroup` card (failures visible collapsed); a prompt the box CONFIRMED came from a schedule / routine / peer /
   webhook / plugin draws as a `.background` transcript row (id `bg-<messageID>`), never a human message, a reply, a tracker
   question or a job result. Orphan failures (`sessionId: null`) show on the session list (iOS has no Fleet page). A malformed

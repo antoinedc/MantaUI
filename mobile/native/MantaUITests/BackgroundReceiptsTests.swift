@@ -292,7 +292,7 @@ final class BackgroundReceiptsTests: XCTestCase {
 
     // MARK: List state — refresh merge, stale replies, scope changes
 
-    func testRefreshReplacesTheHeadAndKeepsAJoinedTail() {
+    func testRefreshReplacesTheHeadAndReadsTheJoinedTailAgain() {
         var state = BackgroundHistoryState(scope: scope)
         state.finishRefresh(state.beginRefresh(), reply([r("e", state: .waiting), r("d")], next: "n1"))
         let more = state.beginLoadMore()!
@@ -300,9 +300,217 @@ final class BackgroundReceiptsTests: XCTestCase {
         XCTAssertEqual(state.items.map(\.id), ["e", "d", "c", "b"])
         // e became posted; a new receipt f arrived. The page still shares d with what was loaded.
         state.finishRefresh(state.beginRefresh(), reply([r("f"), r("e"), r("d")], next: "n1"))
-        XCTAssertEqual(state.items.map(\.id), ["f", "e", "d", "c", "b"])
+        XCTAssertEqual(state.items.map(\.id), ["f", "e", "d", "c", "b"], "the old tail stays visible while it is read again")
         XCTAssertEqual(state.items.first(where: { $0.id == "e" })?.state, .posted)
-        XCTAssertEqual(state.next, "n2", "the cursor after the retained tail is kept")
+        XCTAssertEqual(state.staleCount, 2)
+        XCTAssertEqual(state.next, "n1", "the tail is re-read from page one's own cursor, not the old one")
+        XCTAssertTrue(state.wantsAutoPage(transcriptFloorMs: nil))
+        state.finishLoadMore(state.beginLoadMore(automatic: true)!, reply([r("c"), r("b")], next: "n2"))
+        XCTAssertEqual(state.items.map(\.id), ["f", "e", "d", "c", "b"])
+        XCTAssertEqual(state.staleCount, 0, "everything on screen was read in this generation")
+        XCTAssertEqual(state.next, "n2")
+    }
+
+    // MARK: List state — a refresh re-reads what was loaded (BackgroundReceipts.swift generation rules)
+
+    /// 50 rows loaded to the end: page one r01…r25 (cursor n1), page two r26…r50 (the end).
+    private func fiftyLoaded(scope: BackgroundScope? = nil, failing: Set<String> = ["r30"]) -> BackgroundHistoryState {
+        var state = BackgroundHistoryState(scope: scope ?? self.scope)
+        func row(_ n: Int) -> BackgroundReceipt {
+            let id = String(format: "r%02d", n)
+            return r(id, at: 100_000 - Double(n), state: failing.contains(id) ? .failed : .posted,
+                     reason: failing.contains(id) ? .notSent : nil)
+        }
+        state.finishRefresh(state.beginRefresh(), reply((1...25).map(row), next: "n1", failed: failing.count))
+        state.finishLoadMore(state.beginLoadMore()!, reply((26...50).map(row), next: nil, failed: failing.count))
+        return state
+    }
+
+    private func rows(_ range: ClosedRange<Int>, failing: Set<String> = [], skipping: Set<String> = []) -> [BackgroundReceipt] {
+        range.compactMap { n in
+            let id = String(format: "r%02d", n)
+            guard !skipping.contains(id) else { return nil }
+            return r(id, at: 100_000 - Double(n), state: failing.contains(id) ? .failed : .posted,
+                     reason: failing.contains(id) ? .notSent : nil)
+        }
+    }
+
+    func testALateConfirmationOfAFailureReplacesTheStaleFailureAfterAnIdenticalHead() {
+        var state = fiftyLoaded()
+        XCTAssertEqual(state.items.count, 50)
+        XCTAssertEqual(state.failedLoaded, 1)
+        XCTAssertNil(state.next, "the old list had read to its end")
+        // Offline, r30 was confirmed (failed → posted). Reconnect: page one is identical, its cursor leads on.
+        state.finishRefresh(state.beginRefresh(), reply(rows(1...25), next: "n1", failed: 0))
+        XCTAssertEqual(state.items.count, 50, "the loaded rows stay on screen while they are read again")
+        XCTAssertEqual(state.next, "n1", "there is a cursor to correct the tail with")
+        XCTAssertTrue(state.isRevalidating)
+        XCTAssertTrue(state.wantsAutoPage(transcriptFloorMs: nil))
+        let ticket = state.beginLoadMore(automatic: true)!
+        XCTAssertEqual(ticket.cursor, "n1")
+        state.finishLoadMore(ticket, reply(rows(26...50), next: nil, failed: 0))
+        XCTAssertEqual(state.items.count, 50)
+        XCTAssertEqual(state.items.first(where: { $0.id == "r30" })?.state, .posted)
+        XCTAssertEqual(state.failedLoaded, 0, "the stale failure did not survive")
+        XCTAssertFalse(state.isRevalidating)
+        XCTAssertNil(state.next)
+    }
+
+    func testAnUnreadableRevalidationPageKeepsTheStaleRowsVisibleUntilARetry() {
+        var state = fiftyLoaded()
+        state.finishRefresh(state.beginRefresh(), reply(rows(1...25), next: "n1", failed: 1))
+        state.finishLoadMore(state.beginLoadMore(automatic: true)!, .failure("check the connection"))
+        XCTAssertEqual(state.items.count, 50, "an unconfirmed failure is not hidden because a read failed")
+        XCTAssertEqual(state.failedLoaded, 1)
+        XCTAssertEqual(state.moreError, "check the connection")
+        XCTAssertFalse(state.wantsAutoPage(transcriptFloorMs: nil), "a failed page waits for the user's retry")
+        let retry = state.beginLoadMore()!
+        state.finishLoadMore(retry, reply(rows(26...50, failing: ["r30"]), next: nil, failed: 1))
+        XCTAssertFalse(state.isRevalidating)
+        XCTAssertEqual(state.failedLoaded, 1, "still failed: confirmed by this generation now")
+    }
+
+    func testAnOrphanThatVanishedIsDroppedOnceItsPageIsReadAgain() {
+        var state = fiftyLoaded(scope: BackgroundScope(sessionId: nil))
+        // r40 was an orphan failure; its session became reachable again and it left the box's orphan list.
+        state.finishRefresh(state.beginRefresh(), reply(rows(1...25), next: "n1", failed: 1))
+        XCTAssertEqual(state.items.count, 50)
+        state.finishLoadMore(state.beginLoadMore(automatic: true)!, reply(rows(26...50, skipping: ["r40"]), next: nil, failed: 1))
+        XCTAssertFalse(state.items.contains(where: { $0.id == "r40" }))
+        XCTAssertEqual(state.items.count, 49)
+        XCTAssertFalse(state.isRevalidating)
+    }
+
+    func testARowGoneFromTheHeadRangeIsDroppedAtOnce() {
+        var state = fiftyLoaded()
+        // r10 is no longer in page one's range: no page needs to be read to know it is gone.
+        state.finishRefresh(state.beginRefresh(), reply(rows(1...25, skipping: ["r10"]), next: "n1"))
+        XCTAssertFalse(state.items.contains(where: { $0.id == "r10" }))
+        XCTAssertEqual(state.items.count, 49)
+        XCTAssertEqual(state.staleCount, 25)
+    }
+
+    func testAHeadThatEndsTheListLeavesNoStaleTail() {
+        var state = fiftyLoaded()
+        // The box now holds only the first rows and says there is nothing older.
+        state.finishRefresh(state.beginRefresh(), reply(rows(1...25), next: nil))
+        XCTAssertEqual(state.items.count, 25)
+        XCTAssertFalse(state.isRevalidating)
+        XCTAssertNil(state.beginLoadMore())
+    }
+
+    func testAnEarlierGenerationsPagingReplyIsDiscardedEvenForTheSameCursor() {
+        var state = BackgroundHistoryState(scope: scope)
+        state.finishRefresh(state.beginRefresh(), reply([r("b"), r("a")], next: "n1"))
+        let inFlight = state.beginLoadMore()!
+        // A refresh finishes first and its page one has the SAME cursor: the cursor alone cannot tell the replies apart.
+        state.finishRefresh(state.beginRefresh(), reply([r("b", state: .failed, reason: .notSent), r("a")], next: "n1"))
+        XCTAssertFalse(state.finishLoadMore(inFlight, reply([r("old", state: .failed)], next: nil)))
+        XCTAssertEqual(state.items.map(\.id), ["b", "a"])
+        XCTAssertFalse(state.loadingMore)
+        XCTAssertNotNil(state.beginLoadMore(), "the new generation can read n1 itself")
+    }
+
+    func testARefreshDuringARevalidationPageStartsAFreshGeneration() {
+        var state = fiftyLoaded()
+        state.finishRefresh(state.beginRefresh(), reply(rows(1...25), next: "n1", failed: 1))
+        let old = state.beginLoadMore(automatic: true)!
+        // another hint: page one again, one new receipt at the head; the page in flight belongs to the old generation
+        let head = [r("new", at: 200_000)] + rows(1...24)
+        state.finishRefresh(state.beginRefresh(), reply(head, next: "n1", failed: 1))
+        XCTAssertFalse(state.finishLoadMore(old, reply(rows(26...50), next: nil)))
+        XCTAssertEqual(state.items.first?.id, "new")
+        XCTAssertTrue(state.isRevalidating, "this generation still has its own pages to read")
+        XCTAssertFalse(state.loadingMore)
+        // r25 was pushed out of page one by the new receipt; it is among the rows page n1 covers
+        state.finishLoadMore(state.beginLoadMore(automatic: true)!, reply(rows(25...50, failing: ["r30"]), next: nil, failed: 1))
+        XCTAssertEqual(state.items.count, 51)
+        XCTAssertFalse(state.isRevalidating)
+        XCTAssertEqual(state.failedLoaded, 1)
+    }
+
+    func testAListPagedPastTheAutoBudgetIsReadAgainToItsFullDepth() {
+        // 30 pages of one receipt each, loaded by hand (the user kept scrolling): well past autoPageLimit.
+        func row(_ n: Int, state: BackgroundState = .posted) -> BackgroundReceipt {
+            r("p\(n)", at: 900_000 - Double(n), state: state, reason: state == .failed ? .notSent : nil)
+        }
+        var state = BackgroundHistoryState(scope: scope)
+        state.finishRefresh(state.beginRefresh(), reply([row(0)], next: "c0"))
+        for n in 1...30 {
+            let t = state.beginLoadMore()!
+            state.finishLoadMore(t, reply([row(n, state: n == 28 ? .failed : .posted)], next: n == 30 ? nil : "c\(n)"))
+        }
+        XCTAssertEqual(state.items.count, 31)
+        XCTAssertGreaterThan(31, BackgroundHistoryState.autoPageLimit)
+        // reconnect: page one is unchanged; p28 was confirmed meanwhile
+        state.finishRefresh(state.beginRefresh(), reply([row(0)], next: "c0"))
+        var requested: [String] = []
+        while state.wantsAutoPage(transcriptFloorMs: nil), let t = state.beginLoadMore(automatic: true) {
+            let n = requested.count + 1
+            requested.append(t.cursor ?? "")
+            state.finishLoadMore(t, reply([row(n)], next: n == 30 ? nil : "c\(n)"))
+        }
+        XCTAssertEqual(requested.count, 30, "all 30 pages were read again, none skipped for the budget")
+        XCTAssertEqual(Set(requested).count, 30, "no cursor twice")
+        XCTAssertEqual(state.items.count, 31)
+        XCTAssertEqual(state.items.first(where: { $0.id == "p28" })?.state, .posted)
+        XCTAssertEqual(state.failedLoaded, 0)
+        XCTAssertEqual(state.autoPagesUsed, 0, "re-reading is not history paging: the budget is untouched")
+        XCTAssertFalse(state.isRevalidating)
+    }
+
+    func testAnExhaustedAutoBudgetStillRevalidates() {
+        var state = BackgroundHistoryState(scope: scope)
+        state.finishRefresh(state.beginRefresh(), reply([r("p0", at: 9_000)], next: "c0", failed: 1))
+        for page in 1...BackgroundHistoryState.autoPageLimit {
+            state.finishLoadMore(state.beginLoadMore(automatic: true)!, reply([r("p\(page)", at: 9_000 - Double(page))], next: "c\(page)", failed: 1))
+        }
+        XCTAssertNil(state.beginLoadMore(automatic: true), "budget spent")
+        state.finishRefresh(state.beginRefresh(), reply([r("p0", at: 9_000)], next: "c0", failed: 1))
+        XCTAssertTrue(state.isRevalidating)
+        XCTAssertTrue(state.wantsAutoPage(transcriptFloorMs: nil))
+        XCTAssertNotNil(state.beginLoadMore(automatic: true))
+    }
+
+    func testARevalidationCursorCycleEndsTheListAndDropsTheUnconfirmedRows() {
+        var state = fiftyLoaded()
+        state.finishRefresh(state.beginRefresh(), reply(rows(1...25), next: "n1", failed: 1))
+        // the box answers n1 with rows whose cursor is n1 again
+        state.finishLoadMore(state.beginLoadMore(automatic: true)!, reply(rows(26...30, failing: ["r30"]), next: "n1", failed: 1))
+        XCTAssertNil(state.next)
+        XCTAssertFalse(state.isRevalidating)
+        XCTAssertEqual(state.items.count, 30, "rows below the cycle were not confirmed; the cursor ended")
+        XCTAssertNil(state.beginLoadMore(automatic: true), "n1 is not asked for again in this generation")
+    }
+
+    func testARevalidationPageThatBringsNothingNewEndsTheList() {
+        var state = fiftyLoaded()
+        state.finishRefresh(state.beginRefresh(), reply(rows(1...25), next: "n1", failed: 1))
+        // a page of rows page one already had, with a cursor that looks new
+        state.finishLoadMore(state.beginLoadMore(automatic: true)!, reply(rows(20...25), next: "n2", failed: 1))
+        XCTAssertNil(state.next)
+        XCTAssertFalse(state.isRevalidating)
+        XCTAssertNil(state.beginLoadMore(automatic: true))
+    }
+
+    func testARevalidationPageWithNoRowOfTheOldTailKeepsTheTailUntilItIsRead() {
+        var state = fiftyLoaded()
+        // a page one that is identical, but its next page starts with receipts new to the list
+        state.finishRefresh(state.beginRefresh(), reply(rows(1...25), next: "n1", failed: 1))
+        let between = [r("x1", at: 99_000), r("x2", at: 98_999)]
+        state.finishLoadMore(state.beginLoadMore(automatic: true)!, reply(between, next: "n2", failed: 1))
+        XCTAssertEqual(state.items.count, 52, "nothing says the old rows are gone: they stay while the read goes on")
+        XCTAssertEqual(state.staleCount, 25)
+        XCTAssertTrue(state.wantsAutoPage(transcriptFloorMs: nil))
+    }
+
+    func testANoAccessOrOlderBoxRefreshLeavesNothingStale() {
+        var state = fiftyLoaded()
+        state.finishRefresh(state.beginRefresh(), reply(rows(1...25), next: "n1"))
+        XCTAssertTrue(state.isRevalidating)
+        state.finishRefresh(state.beginRefresh(), .reply(.refused(.notFound)))
+        XCTAssertTrue(state.items.isEmpty)
+        XCTAssertFalse(state.isRevalidating)
     }
 
     func testRefreshThatLostTheJoinRestartsFromPageOne() {

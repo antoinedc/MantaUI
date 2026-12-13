@@ -89,6 +89,16 @@ private func page(_ items: [BackgroundReceipt], next: String? = nil, failed: Int
     .page(BackgroundPage(items: items, next: next, failed: failed))
 }
 
+/// Receipt `n` of a box that holds 50, newest first; `failing` are still failed. File-scope so the scripted
+/// (Sendable) closures capture nothing.
+private func numbered50(_ range: ClosedRange<Int>, failing: Set<Int> = [], skipping: Set<Int> = []) -> [BackgroundReceipt] {
+    range.compactMap { n in
+        guard !skipping.contains(n) else { return nil }
+        return receipt(String(format: "r%02d", n), at: 100_000 - Double(n), state: failing.contains(n) ? .failed : .posted,
+                       reason: failing.contains(n) ? .notSent : nil)
+    }
+}
+
 @MainActor
 final class BackgroundReceiptsStoreTests: XCTestCase {
 
@@ -336,6 +346,122 @@ final class BackgroundReceiptsStoreTests: XCTestCase {
         await store.loadDetail("r1")
         XCTAssertEqual(api.details.count, 2, "read text is cached")
         XCTAssertEqual(api.details.first, BackgroundDetailInput(sessionId: "ses_1", id: "r1"))
+    }
+
+    // MARK: A refresh re-reads what was loaded
+
+    func testALateConfirmationReplacesTheStaleFailureAfterAReconnect() async {
+        let api = FakeBackgroundAPI()
+        api.list = { input in
+            input.before == nil ? page(numbered50(1...25), next: "n1", failed: 1) : page(numbered50(26...50, failing: [30]), next: nil, failed: 1)
+        }
+        let (store, _, stream) = make(api: api)
+        await store.refresh()
+        await store.loadMore()
+        XCTAssertEqual(store.state.items.count, 50)
+        XCTAssertEqual(store.state.failedLoaded, 1)
+        // offline: r30 was confirmed. The reconnect's page one is identical to the first 25.
+        api.list = { input in
+            input.before == nil ? page(numbered50(1...25), next: "n1", failed: 0) : page(numbered50(26...50), next: nil, failed: 0)
+        }
+        stream.connect()
+        await waitUntil { store.state.failedLoaded == 0 && !store.state.isRevalidating }
+        XCTAssertEqual(store.state.items.count, 50)
+        XCTAssertEqual(store.state.items.first(where: { $0.id == "r30" })?.state, .posted)
+        XCTAssertEqual(store.state.failedLoaded, 0, "the stale failure did not survive the refresh")
+        XCTAssertEqual(api.lists.map(\.before), [nil, "n1", nil, "n1"], "the loaded page was read again, once")
+    }
+
+    func testAnOrphanThatVanishedIsGoneAfterTheRefresh() async {
+        let api = FakeBackgroundAPI()
+        api.list = { input in
+            input.before == nil ? page(numbered50(1...25, failing: [3]), next: "n1", failed: 2)
+                                : page(numbered50(26...50, failing: [40]), next: nil, failed: 2)
+        }
+        let (store, _, _) = make(scope: BackgroundScope(sessionId: nil), api: api)
+        await store.refresh()
+        await store.loadMore()
+        XCTAssertEqual(store.state.failedLoaded, 2)
+        api.list = { input in
+            input.before == nil ? page(numbered50(1...25, failing: [3]), next: "n1", failed: 1)
+                                : page(numbered50(26...50, skipping: [40]), next: nil, failed: 1)
+        }
+        await store.refresh()
+        XCTAssertFalse(store.state.items.contains(where: { $0.id == "r40" }))
+        XCTAssertEqual(store.state.items.count, 49)
+        XCTAssertEqual(store.state.failedLoaded, 1)
+        XCTAssertFalse(store.state.isRevalidating)
+    }
+
+    func testAReplyOfAnEarlierGenerationIsDiscardedByTheStore() async {
+        let api = FakeBackgroundAPI()
+        let gate = Gate()
+        api.list = { input in
+            if input.before == "n1" {
+                await gate.wait() // the older page's reply is held while a refresh completes
+                return page([receipt("old", state: .failed, reason: .notSent)], next: nil, failed: 1)
+            }
+            return page([receipt("b"), receipt("a")], next: "n1", failed: 0)
+        }
+        let (store, _, _) = make(api: api)
+        await store.refresh()
+        let inFlight = Task { await store.loadMore() }
+        await waitUntil { api.lists.count == 2 }
+        await store.refresh() // a new generation; its page one has the same cursor n1
+        await gate.open()
+        await inFlight.value
+        XCTAssertFalse(store.state.items.contains(where: { $0.id == "old" }), "the held reply belongs to the previous generation")
+        XCTAssertFalse(store.state.loadingMore)
+    }
+
+    func testAListPagedPastTwentyPagesIsReadAgainToItsFullDepth() async {
+        let api = FakeBackgroundAPI()
+        api.list = { input in
+            let n = input.before.flatMap { Int($0.dropFirst()) } ?? -1
+            let id = n + 1
+            return page([receipt("p\(id)", at: 900_000 - Double(id))], next: id == 30 ? nil : "c\(id)")
+        }
+        let (store, _, _) = make(api: api)
+        await store.refresh()
+        for _ in 1...30 { await store.loadMore() }
+        XCTAssertEqual(store.state.items.count, 31)
+        let before = api.lists.count
+        // p28 is now failed on the box; everything else is unchanged
+        api.list = { input in
+            let n = input.before.flatMap { Int($0.dropFirst()) } ?? -1
+            let id = n + 1
+            return page([receipt("p\(id)", at: 900_000 - Double(id), state: id == 28 ? .failed : .posted, reason: id == 28 ? .notSent : nil)],
+                        next: id == 30 ? nil : "c\(id)", failed: 1)
+        }
+        await store.refresh()
+        XCTAssertEqual(api.lists.count - before, 31, "page one and all 30 older pages were read again")
+        XCTAssertEqual(store.state.items.count, 31)
+        XCTAssertEqual(store.state.items.first(where: { $0.id == "p28" })?.state, .failed)
+        XCTAssertFalse(store.state.isRevalidating)
+    }
+
+    func testAFailedRevalidationReadKeepsTheRowsAndARetryFinishesIt() async {
+        let api = FakeBackgroundAPI()
+        api.list = { input in
+            input.before == nil ? page(numbered50(1...25), next: "n1", failed: 1) : page(numbered50(26...50, failing: [30]), next: nil, failed: 1)
+        }
+        let (store, _, _) = make(api: api)
+        await store.refresh()
+        await store.loadMore()
+        api.list = { input in
+            if input.before != nil { throw URLError(.notConnectedToInternet) }
+            return page(numbered50(1...25), next: "n1", failed: 1)
+        }
+        await store.refresh()
+        XCTAssertEqual(store.state.items.count, 50, "an unconfirmed failure stays visible when the re-read fails")
+        XCTAssertEqual(store.state.failedLoaded, 1)
+        XCTAssertEqual(store.state.moreError, "check the connection")
+        api.list = { input in
+            input.before == nil ? page(numbered50(1...25), next: "n1") : page(numbered50(26...50), next: nil)
+        }
+        await store.loadMore()
+        XCTAssertEqual(store.state.failedLoaded, 0)
+        XCTAssertFalse(store.state.isRevalidating)
     }
 
     func testAGoneReceiptSaysSo() async {

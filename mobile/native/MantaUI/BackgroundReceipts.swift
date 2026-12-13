@@ -322,6 +322,9 @@ struct BackgroundHistoryState: Equatable, Sendable {
     struct Ticket: Equatable, Sendable {
         let epoch: Int
         let seq: Int
+        /// The refresh generation the request belongs to: the number of page-one replies applied when it was made.
+        /// A paging reply from an older generation read a list that has since been replaced.
+        let generation: Int
         /// The cursor a paging request used (nil for a refresh).
         let cursor: String?
     }
@@ -333,6 +336,10 @@ struct BackgroundHistoryState: Equatable, Sendable {
 
     private(set) var scope: BackgroundScope
     private(set) var epoch = 0
+    /// Counts the page-one replies applied (one per refresh generation). Everything the list holds is read under
+    /// one generation; rows kept from an earlier one are `staleCount` rows at the END of `items` that stay
+    /// visible until the pages below the head are read again (never longer than that).
+    private(set) var generation = 0
     private var seq = 0
     private var appliedRefreshSeq = 0
     private(set) var items: [BackgroundReceipt] = []
@@ -347,8 +354,16 @@ struct BackgroundHistoryState: Equatable, Sendable {
     /// The last older-page request failed.
     private(set) var moreError: String?
     private(set) var autoPagesUsed = 0
-    /// Cursors already read successfully since `next` last came from page one. A reply whose cursor is one of
-    /// these (or the one just read) did not advance: the list ends there instead of re-requesting it.
+    /// How many rows at the end of `items` were read under an earlier generation and have not been read again
+    /// in this one. They stay visible (a failure is never hidden by a refresh) until the pages below the new
+    /// head have been re-read, which replaces or removes each of them.
+    private(set) var staleCount = 0
+    /// Rows this generation must have read again before the older generation's leftovers are let go: how many
+    /// rows were loaded when it began. Not tied to the auto-page budget, so a list the user paged deeply is
+    /// re-read to its full depth.
+    private var revalidationTarget = 0
+    /// Cursors already read successfully in this generation. A reply whose cursor is one of these (or the one
+    /// just read) did not advance: the list ends there instead of re-requesting it.
     private var readCursors: Set<String> = []
     private(set) var details = ChatCardBoundedLog<BackgroundDetailState>(limit: BackgroundHistoryState.detailCacheLimit)
 
@@ -359,6 +374,9 @@ struct BackgroundHistoryState: Equatable, Sendable {
     // MARK: Derived
 
     var failedLoaded: Int { items.filter(\.isFailure).count }
+
+    /// Older pages are being read again after a refresh; the last `staleCount` rows are not confirmed yet.
+    var isRevalidating: Bool { staleCount > 0 }
 
     /// "Only with receipts": a failure count alone also counts, so a failure the box knows about is never
     /// hidden because its row is on a page not loaded yet.
@@ -389,7 +407,7 @@ struct BackgroundHistoryState: Equatable, Sendable {
     mutating func beginRefresh() -> Ticket {
         seq += 1
         refreshesInFlight += 1
-        return Ticket(epoch: epoch, seq: seq, cursor: nil)
+        return Ticket(epoch: epoch, seq: seq, generation: generation, cursor: nil)
     }
 
     /// Returns false when the reply was discarded (another scope, or a newer refresh already applied).
@@ -410,7 +428,9 @@ struct BackgroundHistoryState: Equatable, Sendable {
             switch code {
             case .notFound:
                 availability = .noAccess
+                generation += 1
                 items = []
+                staleCount = 0
                 next = nil
                 failed = 0
                 readError = nil
@@ -420,7 +440,9 @@ struct BackgroundHistoryState: Equatable, Sendable {
             }
         case .unsupported:
             availability = .unsupported
+            generation += 1
             items = []
+            staleCount = 0
             next = nil
             failed = 0
             readError = nil
@@ -431,30 +453,50 @@ struct BackgroundHistoryState: Equatable, Sendable {
         return true
     }
 
-    /// Page one replaces the head. The older pages already loaded are kept only when page one still joins
-    /// them (it shares a receipt with what was loaded); when more than a page arrived in between, the
-    /// join is lost and the list restarts from page one rather than show a hole.
+    /// Page one starts a new generation and replaces the head. The older pages already loaded stay visible only
+    /// while page one still joins them (it shares a receipt with what was loaded) and the box says there is
+    /// more below it; they are then re-read from page one's cursor, page by page, and each is replaced by what
+    /// the box says now (a failure that was confirmed while offline, a receipt that no longer exists). When
+    /// more than a page arrived in between, the join is lost and the list restarts from page one rather than
+    /// show a hole.
     private mutating func mergeFirstPage(_ page: BackgroundPage) {
+        generation += 1
+        readCursors = []
         let head = Self.deduplicated(page.items)
-        guard !items.isEmpty else {
-            items = head
-            next = page.next
-            readCursors = []
-            return
-        }
+        let previous = items
+        items = head
+        staleCount = 0
+        next = page.next
+        guard !previous.isEmpty, page.next != nil else { return }
         let headIDs = Set(head.map(\.id))
-        guard let lastJoin = items.lastIndex(where: { headIDs.contains($0.id) }) else {
-            items = head
-            next = page.next
-            readCursors = []
-            return
-        }
-        let tail = items[(lastJoin + 1)...].filter { !headIDs.contains($0.id) }
+        guard previous.contains(where: { headIDs.contains($0.id) }) else { return }
+        let tail = Self.staleRemainder(of: previous, joinedBy: headIDs, excluding: headIDs)
+        guard !tail.isEmpty else { return }
         items = head + tail
-        if tail.isEmpty {
-            next = page.next
-            readCursors = []
-        }
+        staleCount = tail.count
+        revalidationTarget = max(previous.count, head.count)
+    }
+
+    /// The old rows below the last one a fresh read covered (`joinedBy`: the ids that read returned), minus any
+    /// row the fresh reads already hold. Old rows above that point were inside the fresh range and are gone.
+    /// A read that shares no row with the old rows says nothing about them, so all of them are kept.
+    private static func staleRemainder(of old: [BackgroundReceipt], joinedBy covered: Set<String>, excluding fresh: Set<String>) -> [BackgroundReceipt] {
+        let below = old.lastIndex(where: { covered.contains($0.id) }).map { old[($0 + 1)...] } ?? old[...]
+        return below.filter { !fresh.contains($0.id) }
+    }
+
+    /// One older page read while the list still holds rows from an earlier generation. Returns whether the page
+    /// brought a receipt this generation did not already have (a reply that brings none made no progress).
+    private mutating func mergeRevalidationPage(_ incoming: [BackgroundReceipt]) -> Bool {
+        let freshCount = items.count - staleCount
+        let stale = Array(items[freshCount...])
+        let freshIDs = Set(items[..<freshCount].map(\.id))
+        let added = incoming.filter { !freshIDs.contains($0.id) }
+        let allFresh = freshIDs.union(added.map(\.id))
+        let remainder = Self.staleRemainder(of: stale, joinedBy: Set(incoming.map(\.id)), excluding: allFresh)
+        items = Array(items[..<freshCount]) + added + remainder
+        staleCount = remainder.count
+        return !added.isEmpty
     }
 
     // MARK: Older pages
@@ -463,32 +505,49 @@ struct BackgroundHistoryState: Equatable, Sendable {
     /// auto-page budget.
     mutating func beginLoadMore(automatic: Bool = false) -> Ticket? {
         guard availability == .available, let cursor = next, !loadingMore else { return nil }
-        if automatic {
+        // Re-reading the pages a refresh left stale is not "more history": it never spends the budget.
+        if automatic && staleCount == 0 {
             guard autoPagesUsed < Self.autoPageLimit else { return nil }
             autoPagesUsed += 1
         }
         seq += 1
         loadingMore = true
         moreError = nil
-        return Ticket(epoch: epoch, seq: seq, cursor: cursor)
+        return Ticket(epoch: epoch, seq: seq, generation: generation, cursor: cursor)
     }
 
     @discardableResult
     mutating func finishLoadMore(_ ticket: Ticket, _ outcome: BackgroundOutcome<BackgroundListReply>) -> Bool {
         guard ticket.epoch == epoch else { return false }
         loadingMore = false
-        // The list moved under this request (a refresh restarted it): its page no longer follows the rows.
-        guard ticket.cursor == next else { return false }
+        // The list moved under this request (a refresh began a new generation, or restarted the list): the page no
+        // longer follows the rows.
+        guard ticket.generation == generation, ticket.cursor == next else { return false }
         switch outcome {
         case .reply(.page(let page)):
-            let known = Set(items.map(\.id))
-            items += Self.deduplicated(page.items).filter { !known.contains($0.id) }
             if let cursor = ticket.cursor { readCursors.insert(cursor) }
-            // A cursor this list already read cannot lead to anything older: stop here rather than ask for it again.
-            if let following = page.next, readCursors.contains(following) {
+            var progressed = true
+            if staleCount > 0 {
+                progressed = mergeRevalidationPage(Self.deduplicated(page.items))
+            } else {
+                let known = Set(items.map(\.id))
+                items += Self.deduplicated(page.items).filter { !known.contains($0.id) }
+            }
+            // A cursor this generation already read cannot lead to anything older: stop here rather than ask for it
+            // again. A re-read that brought nothing new ends the list as well.
+            if !progressed {
+                next = nil
+            } else if let following = page.next, readCursors.contains(following) {
                 next = nil
             } else {
                 next = page.next
+            }
+            // The generation is complete when the pages below the head are read again as deep as they were loaded, or
+            // the list ended: what is left of the older generation is no longer confirmed by anything. It is dropped
+            // (the cursor still leads to those rows if the user asks, and a failure the box still counts is paged in).
+            if staleCount > 0, next == nil || items.count - staleCount >= revalidationTarget {
+                items.removeLast(staleCount)
+                staleCount = 0
             }
             failed = page.failed
             moreError = nil
@@ -506,8 +565,10 @@ struct BackgroundHistoryState: Equatable, Sendable {
     /// the oldest transcript message on screen (an older prompt might be one of them), or while the box
     /// counts failures that are not loaded yet. Never after a failed page request (that waits for a retry).
     func wantsAutoPage(transcriptFloorMs: Double?) -> Bool {
-        guard availability == .available, next != nil, !loadingMore, moreError == nil,
-              autoPagesUsed < Self.autoPageLimit else { return false }
+        guard availability == .available, next != nil, !loadingMore, moreError == nil else { return false }
+        // Rows kept from before a refresh are read again before anything else, whatever the budget.
+        if staleCount > 0 { return true }
+        guard autoPagesUsed < Self.autoPageLimit else { return false }
         if failed > failedLoaded { return true }
         if let floor = transcriptFloorMs, let oldest = items.last, oldest.at > floor { return true }
         return false

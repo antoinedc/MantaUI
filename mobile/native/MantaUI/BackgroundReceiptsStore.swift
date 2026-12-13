@@ -85,6 +85,8 @@ final class BackgroundReceiptsStore: ObservableObject {
     func loadMore() async {
         guard let ticket = state.beginLoadMore() else { return }
         await readOlderPage(ticket)
+        // A refresh may have made this read stale or left rows to read again: carry that on.
+        if state.isRevalidating { await pageWhileWanted() }
     }
 
     /// The original text of one receipt (its row was opened, or Retry).
