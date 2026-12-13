@@ -129,7 +129,7 @@ export function createBackgroundEngine(deps) {
       let topic = null;
       if (led === "led" && topics.resolve) {
         try {
-          topic = (await topics.resolve({ sessionId: target, origin: env.origin, sourceRef: env.sourceRef ?? null, eventKey: env.eventKey, messageId: env.messageID ?? null, schedule: env.schedule ?? null })) ?? null;
+          topic = (await topics.resolve({ sessionId: target, origin: env.origin, sourceRef: env.sourceRef ?? null, eventKey: env.eventKey, messageId: env.messageID ?? null, schedule: env.schedule ?? null, synthetic: env.synthetic ?? null })) ?? null;
         } catch (e) {
           warn("[background] topic lookup failed; recording without a topic:", e?.message ?? e);
         }
@@ -709,5 +709,12 @@ export function createBackgroundEngine(deps) {
     }
   }
 
-  return { accept, route, mirror, cancelSchedule, isCancelled, repairCancellations, drainChain, observeEvent, sweep, start, stop, list, detail, stats: () => store.stats(now()), get store() { return store; } };
+  /** A finished task's result (the delegate engine keeps the retry): a receipt first, the same admission second. */
+  const postJobResult = (sessionId, body, sendIt) =>
+    mirror({ origin: "job", sessionId, messageId: body.id, sourceRef: body.metadata?.manta?.jobId ?? null, text: String(body.text ?? ""), synthetic: body, send: () => sendIt(body) });
+  /** The tracker's question to Manta (the tracker keeps the retry, under the id it minted). */
+  const postTrackerQuestion = (args, sendIt) =>
+    mirror({ origin: "tracker", sessionId: args.sessionId, messageId: args.messageID, sourceRef: args.sourceRef ?? null, text: args.text, send: () => sendIt(args) });
+
+  return { accept, route, mirror, postJobResult, postTrackerQuestion, cancelSchedule, isCancelled, repairCancellations, drainChain, observeEvent, sweep, start, stop, list, detail, stats: () => store.stats(now()), get store() { return store; } };
 }

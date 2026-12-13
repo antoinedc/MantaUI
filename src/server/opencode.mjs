@@ -721,6 +721,44 @@ export async function readMessageStrict(sessionId, messageId, { signal } = {}) {
   }
 }
 
+/**
+ * What the background receipts need to confirm a delivery: is this message in the session's transcript (`found`, with its
+ * kind and text so the caller can check it is the SAME message), queued in the session's inbox but not yet in the transcript
+ * (`inbox`), definitely not there (`missing`: the strict read said 404 AND the inbox was read and does not hold it), or
+ * unknown (any other answer, a timeout, an unreadable inbox). Never throws.
+ * @param {string} sessionId
+ * @param {string} messageId
+ * @param {{ signal?: AbortSignal }} [opts]
+ * @returns {Promise<{ state: "found"|"inbox"|"missing"|"unknown", kind?: string, text?: string }>}
+ */
+export async function readMessageFact(sessionId, messageId, { signal } = {}) {
+  if (!sessionId || !messageId) return { state: "unknown" };
+  /** @type {import("./opencodeClient.mjs").HttpFailure|null} */
+  let refused = null;
+  let record;
+  try {
+    record = await ocCall("readMessageFact", (c, o) => c.session.message.get({ sessionID: sessionId, messageID: messageId }, o), {
+      signal,
+      onHttpError: (f) => {
+        refused = f;
+      },
+    });
+  } catch {
+    return { state: "unknown" };
+  }
+  if (!refused) {
+    const text = typeof record?.text === "string" ? record.text : undefined;
+    return { state: "found", ...(typeof record?.type === "string" ? { kind: record.type } : {}), ...(text !== undefined ? { text } : {}) };
+  }
+  if (refused.status !== 404) return { state: "unknown" };
+  try {
+    const inbox = await listInbox(sessionId, { signal });
+    return inbox.some((i) => i?.id === messageId) ? { state: "inbox" } : { state: "missing" };
+  } catch {
+    return { state: "unknown" };
+  }
+}
+
 // BET-1270 6c: transport-level refusals (a non-2xx on the prompt POST itself)
 // carry the provider's Retry-After, but surface to the box as a THROWN error
 // rather than a `session.error` stream event — so the Retry-After never

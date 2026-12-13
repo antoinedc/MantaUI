@@ -133,7 +133,10 @@ import { createOpencodeService } from "./upgradeV2Service.mjs";
 // outer catch recorded the catch-all `surfaces-unavailable` and the scan never
 // completed — the failure looked like an unavailable config surface rather
 // than a missing import.
-import { startSchedulePoller, createJob, listJobs, deleteJob, loadJobs as loadScheduleJobs } from "./schedule.mjs";
+import { startSchedulePoller, createJob, listJobs, deleteJob, loadJobs as loadScheduleJobs, setScheduleCancellationHook } from "./schedule.mjs";
+import { createBackgroundStore } from "./background/store.mjs";
+import { createBackgroundEngine } from "./background/engine.mjs";
+import { createBackgroundWiring } from "./background/wiring.mjs";
 import { createKnowledgeEngine } from "./knowledge/engine.mjs";
 import { handleKnowledgeRoute } from "./knowledge/routes.mjs";
 import { createBandOf as createKnowledgeBandOf, createForgeAdapters as createKnowledgeForgeAdapters, createIsUserAuthored as createKnowledgeIsUserAuthored, createIsUserAuthoredRef as createKnowledgeIsUserAuthoredRef, createIsManagedSession as createKnowledgeIsManagedSession, forwardListMessages as forwardKnowledgeListMessages, createKnowledgeRunner, knowledgePaths } from "./knowledge/integration.mjs";
@@ -714,6 +717,26 @@ const promptDelivery = createPromptDelivery({
 // Re-check sessions that have been "busy" and silent for a long time.
 promptDelivery.startStaleSweep();
 
+// Background receipts (docs/specs/consolidated-work/2026-12-13-fix-design-background.md): every trusted background input
+// (schedule firing, moved routine, webhook, peer message, plugin job end, tracker question, task result) is RECORDED durably
+// before it is accepted, then delivered into the lead conversation through the handoff admission seam and settled only when
+// it is read back. A conversation the lead does not lead keeps the existing promptDelivery path untouched.
+const backgroundStore = createBackgroundStore();
+const background = createBackgroundEngine(
+  createBackgroundWiring({
+    store: backgroundStore,
+    oc,
+    handoff: handoffEngine,
+    promptDelivery,
+    classify: async (sid) => (agentsEngineRef.current ? agentsEngineRef.current.classifySession(sid) : "unknown"), // not built yet: unknown is staged durably and re-asked
+    topics: () => topicsEngineRef.current?.live ?? null,
+    publish: (evt) => bus.publish(evt),
+    fireNotify: (args) => push.fireNotify(args),
+  }),
+);
+// A deleted schedule is journaled (and every unsent firing of it settled) BEFORE it leaves the schedule store.
+setScheduleCancellationHook((job) => background.cancelSchedule({ jobId: job.id, createdAt: job.createdAt }));
+
 // Box timezone (spec 2026-10-29-desktop-timezone): the desktop reports its OS zone on the
 // presence heartbeat; this sets TZ for manta-server at once and for opencode via its service
 // definition, restarting opencode only while no session is running. Started BEFORE the
@@ -748,10 +771,21 @@ await removeLegacyCtoData();
 // src/server/schedule.mjs + docs/. Delivery routes through the shared
 // prompt-delivery engine so a firing while the session is busy is deferred,
 // not aborted.
+// Boot repair BEFORE the first tick: a cancellation journaled in the receipt store whose job is still in the schedule store (a crash
+// between the two) is projected now, so a cancelled check can never come back after a restart.
+try {
+  await background.repairCancellations({ loadJobs: () => loadScheduleJobs(), deleteJob: (id) => deleteJob(id, BUS_PUBLISH_DEPS) });
+} catch (e) {
+  console.warn("[background] schedule cancellation repair failed:", e?.message ?? e);
+}
+void background.start().catch((e) => console.warn("[background] start failed:", e?.message ?? e));
+// eslint-disable-next-line no-unused-vars
+const { stop: stopBackgroundSweep } = startPoller(() => background.sweep(), { intervalMs: 30_000, label: "background", immediate: false });
 // eslint-disable-next-line no-unused-vars
 const { stop: stopSchedulePoller } = startSchedulePoller(
   {
-    sendPrompt: (args) => promptDelivery.deliver(args),
+    sendPrompt: (args) => background.route(args),
+    isCancelled: (job) => background.isCancelled(job),
     fireNotify: (args) => push.fireNotify(args),
     publish: (evt) => bus.publish(evt),
   },
@@ -1230,7 +1264,7 @@ const routingCatalogIndex = startRoutingModelCatalog({});
 // lives in one place). Shared by the sweeper and the /api/cap/:id/done REST
 // handler below — one definition, two callers. The notifier routes through
 // the shared prompt-delivery engine so a completion notice defers while busy.
-const capNotify = (args) => notifyCapSession(args, { deliver: promptDelivery.deliver });
+const capNotify = (args) => notifyCapSession(args, { deliver: (a) => background.route(a) });
 // eslint-disable-next-line no-unused-vars
 const { stop: stopCapSweeper } = startCapSweeper({
   publish: (evt) => bus.publish(evt),
@@ -1249,7 +1283,7 @@ let forgeRulesEngine = null;
 
 const webhookEngine = createWebhookEngine({
   sendPrompt: (args) => handoffEngine.admitPrompt(args),
-  delivery: promptDelivery,
+  delivery: { isBusy: (sid) => promptDelivery.isBusy(sid), observeEvent: (evt) => promptDelivery.observeEvent(evt), deliver: (args) => background.route(args) },
   publish: (evt) => bus.publish(evt),
   // Forge hooks route to the forge ingest path instead of waking a session.
   // Ingest verifies + dedupes + filters (all in webhooks.mjs), RECORDS every
@@ -1439,7 +1473,7 @@ const delegateEngine = createDelegateEngine({
   deleteSession: (sid) => oc.deleteSessionRaw(sid),
   // N7 result to the parent: an admission like any other (§6.1) — a replaced
   // parent's result lands in its successor, a fenced one is held.
-  postSynthetic: (sid, body) => handoffEngine.admitSynthetic(sid, body),
+  postSynthetic: (sid, body) => background.postJobResult(sid, body, (b) => handoffEngine.admitSynthetic(sid, b)),
   // §6.3: a job whose own session has a pending `send` handoff does not settle
   // yet; a parent's job list spans its whole replacement chain.
   deferSettlement: (sid) => handoffEngine.hasPendingSend(sid),
@@ -2702,6 +2736,7 @@ const agentsEngine = createAgentsEngine({
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
   trackerLink: (link) => trackerEngine.linkWork(link), // a handoff that names an item is linked to it (the engine is built further down)
   postPrompt: (args) => handoffEngine.admitPrompt(args), // the tracker's question to Manta goes through the same admission as every message into a chat
+  postManta: (args) => background.postTrackerQuestion(args, (a) => handoffEngine.admitPrompt(a)), // …and is a receipt first (the question to Manta only, never a handler nudge)
   trackerFleetView: (opts) => trackerEngine.fleetView(opts), // Fleet and Needs you read what the tracker holds (the engine is built further down)
   trackerAgentLine: (slug) => trackerEngine.agentLine(slug), // the agent page's one line
   trackerTakeNotes: (project) => trackerEngine.takeNotes(project), // the one-line notes Manta says in the project's next chat reply
@@ -3051,6 +3086,7 @@ rpcHandlers = buildHandlers({
   agents: agentsEngine,
   requests: requestsEngine,
   topics: topicsEngine,
+  background,
   researchSources,
   routines: routinesEngine,
   knowledge: knowledgeEngine,
@@ -3354,6 +3390,12 @@ function observeLifecycleEvent(evt, raw) {
     promptDelivery.observeEvent(evt);
   } catch (e) {
     console.warn("[promptDelivery] observeEvent failed:", e?.message ?? e);
+  }
+  // The background receipts wake the chain whose head is waiting for this session to go idle (one map lookup per event).
+  try {
+    background.observeEvent(evt);
+  } catch (e) {
+    console.warn("[background] observeEvent failed:", e?.message ?? e);
   }
   // Optimizer P2.4 (BET-1346): per-session idle tracking for the background
   // compaction scheduler — stamped at the SAME tap that feeds
@@ -5036,7 +5078,7 @@ const handleRequest = async (req, res) => {
       res.writeHead(result.status, { "content-type": "application/json" });
       res.end(
         JSON.stringify(
-          result.ok ? { ok: true, queued: !!result.queued } : { error: result.error },
+          result.ok ? { ok: true, queued: !!result.queued } : { ok: false, error: result.error },
         ),
       );
     } catch (e) {
@@ -5384,10 +5426,10 @@ const handleRequest = async (req, res) => {
             target: body?.target,
             message: body?.message,
           },
-          { sendPrompt: (args) => promptDelivery.deliver(args) },
+          { sendPrompt: (args) => background.route(args) },
         );
         if (!result.ok) {
-          respondJson(res, 400, { error: result.error });
+          respondJson(res, result.status ?? 400, { error: result.error });
           return;
         }
         respondJson(res, 200, result);
@@ -5775,7 +5817,8 @@ const upgradeV2 = createUpgradeV2(
         if (upgradePausable.schedule) return; // never ran a pause, or already resumed
         upgradePausable.schedule = startSchedulePoller(
           {
-            sendPrompt: (args) => promptDelivery.deliver(args),
+            sendPrompt: (args) => background.route(args),
+            isCancelled: (job) => background.isCancelled(job),
             fireNotify: (args) => push.fireNotify(args),
             publish: (evt) => bus.publish(evt),
           },

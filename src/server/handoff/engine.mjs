@@ -1858,6 +1858,24 @@ export function createHandoffEngine(deps = {}) {
     return [...out];
   }
 
+  /** The first session of `sessionId`'s replacement chain (walks `replaces`); the session itself when it replaced nothing. */
+  function rootOf(sessionId) {
+    let t = sessionId;
+    const seen = new Set();
+    while (state.links[t]?.replaces && !seen.has(t)) {
+      seen.add(t);
+      t = state.links[t].replaces;
+    }
+    return t;
+  }
+
+  /** Is this message id parked in any handoff hold right now? (A held message is not delivered yet, and not lost.) */
+  function hasHeldMessage(id) {
+    if (typeof id !== "string" || !id) return false;
+    for (const q of Object.values(state.held)) if (q.some((item) => item.id === id)) return true;
+    return false;
+  }
+
   /** The session that replaced `sessionId` (one step along its replacement link), or null. */
   function successorOf(sessionId) {
     return state.links[sessionId]?.replacedBy ?? null;
@@ -2716,6 +2734,8 @@ export function createHandoffEngine(deps = {}) {
     withChainExclusive,
     isSuccessor,
     chainOf,
+    rootOf,
+    hasHeldMessage,
     successorOf,
     policyFor,
     summariesFor,

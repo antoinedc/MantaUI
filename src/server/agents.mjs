@@ -1340,6 +1340,7 @@ export function createAgentsEngine({
   projectOverview = null, // async (projectSlug) → the knowledge layer's `## Briefing` of the project (what the project is), "" when it has none: the check-up's project descriptions
   backgroundGate = null, // the background budget: `check({workType, model})` → { ok, reason } — agent-only work the tracker starts waits when it says no; `status()` is the pause the Fleet page says once
   postPrompt = null, // (args) → Promise: writes a message into a chat through the handoff admission seam (a chat a handoff replaced is followed to its successor)
+  postManta = null, // (args) → Promise: the tracker's question to Manta only (a durable receipt first, then the same admission); null → postPrompt
   trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
@@ -9061,8 +9062,9 @@ export function createAgentsEngine({
     await trackerFolder(project); // the project must be one with a usable folder
     const sid = await trackerLedChat(project);
     if (!sid) return { ok: false, code: "NO_CHAT" };
-    if (typeof postPrompt !== "function") throw new Error("posting into a chat is not wired");
-    await postPrompt({ sessionId: sid, text, messageID: messageId, delivery: "queue", origin: "tracker", ...(itemId ? { sourceRef: itemId } : {}) });
+    const post = typeof postManta === "function" ? postManta : postPrompt;
+    if (typeof post !== "function") throw new Error("posting into a chat is not wired");
+    await post({ sessionId: sid, text, messageID: messageId, delivery: "queue", origin: "tracker", ...(itemId ? { sourceRef: itemId } : {}) });
     return { ok: true };
   }
   /** First use of a project: the setup's default handlers get a seat there through the ordinary seat-add, except one the user removed (kept under seats/.removed). */

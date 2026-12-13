@@ -26,7 +26,7 @@
 // Server-owned + durable (survives Mac-app-close / reboot), same pattern as
 // schedule.mjs / secrets.mjs. Store: ~/.manta/webhooks.json (0600).
 
-import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { statePath } from "../shared/paths.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 
@@ -590,7 +590,8 @@ export async function deliverWebhook(
   // engine path (`enqueue` → delivery.deliver): 200 delivered now · 202
   // queued (busy) · 429 overflow.
   if (typeof enqueue === "function") {
-    const result = await enqueue(hook.sessionID, text, { origin: "webhook", sourceRef: hook.id });
+    // One identity per RECEIVED POST (a hook id is not a delivery id): two identical POSTs are two inputs.
+    const result = await enqueue(hook.sessionID, text, { origin: "webhook", sourceRef: hook.id, eventKey: randomUUID() });
     // The shared engine may reject a deferred delivery when the session's
     // pending queue is at its cap (BET-772). The
     // /hook/<token> route is the one EXTERNALLY-reachable unauthenticated
@@ -603,6 +604,14 @@ export async function deliverWebhook(
       );
       return { ok: false, status: 429, error: "queue full" };
     }
+    // The receipt store refused to take it over (nothing was recorded, so nothing is acknowledged): a safe literal each,
+    // the real cause goes to the console. A sender may retry any of these.
+    if (result?.unavailable) {
+      console.warn(`[webhook] delivery for hook ${hook.id} (${hook.sessionID}) could not be recorded`);
+      return { ok: false, status: 503, error: "unavailable" };
+    }
+    if (result?.invalid) return { ok: false, status: 400, error: "invalid request" };
+    if (result?.conflict) return { ok: false, status: 409, error: "conflict" };
     if (result?.queued) {
       return { ok: true, status: 202, queued: true };
     }

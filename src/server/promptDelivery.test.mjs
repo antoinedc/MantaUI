@@ -691,3 +691,18 @@ test("34. an item re-keyed to the live session after a handoff keeps its origin 
   await tick();
   assert.deepEqual(calls, [{ sessionId: "s2", text: "waiting", origin: "plugin", sourceRef: "cap_1" }]);
 });
+
+test("noteExternalSend marks the session busy until its turn is seen to start or the start timeout passes", async () => {
+  const fake = makeFakeTime();
+  const { engine } = makeEngine({ now: fake.now, timers: fake.timers, startTimeoutMs: 1000 });
+  engine.noteExternalSend("s1");
+  assert.equal(engine.isBusy("s1"), true, "a send made outside the queue still counts as a running turn");
+  await fake.elapse(1001);
+  assert.equal(engine.isBusy("s1"), false, "released when no turn started within the timeout");
+  engine.noteExternalSend("s1");
+  engine.observeEvent(status("s1", "busy"));
+  await fake.elapse(5000);
+  assert.equal(engine.isBusy("s1"), true, "a seen turn keeps it busy until idle");
+  boundary(engine, "s1");
+  assert.equal(engine.isBusy("s1"), false);
+});
