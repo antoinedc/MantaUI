@@ -120,7 +120,8 @@ export function createPromptOrigins(deps = {}) {
       stmts.stamps = d.prepare(
         `SELECT session_id, at FROM (SELECT session_id, at, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY at DESC) AS rn FROM prompt_origin WHERE at >= ? AND origin NOT IN (${EVENT_ORIGINS.map((o) => `'${o}'`).join(", ")})) WHERE rn <= ? ORDER BY at DESC LIMIT ?`,
       );
-      stmts.get = d.prepare(hasSourceRef ? "SELECT origin, session_id, source_ref FROM prompt_origin WHERE message_id = ?" : "SELECT origin, session_id FROM prompt_origin WHERE message_id = ?");
+      // reads enforce the retention themselves (`at >= cutoff`): a row is only DELETED by a later write, so without this an expired record would still be answered
+      stmts.get = d.prepare(hasSourceRef ? "SELECT origin, session_id, source_ref FROM prompt_origin WHERE message_id = ? AND at >= ?" : "SELECT origin, session_id FROM prompt_origin WHERE message_id = ? AND at >= ?");
       stmts.prune = d.prepare("DELETE FROM prompt_origin WHERE at < ?");
       stmts.userSessions = d.prepare("SELECT DISTINCT session_id FROM prompt_origin WHERE origin = 'user'");
       stmts.firstAt = d.prepare("SELECT MIN(at) AS first FROM prompt_origin");
@@ -133,11 +134,14 @@ export function createPromptOrigins(deps = {}) {
     }
   }
 
+  /** The oldest `at` a record may have and still be answered (the same bound `prune` deletes below). */
+  const cutoff = () => now() - PROMPT_ORIGIN_RETENTION_MS;
+
   function prune() {
     const d = open();
     if (!d) return 0;
     try {
-      const r = stmts.prune.run(now() - PROMPT_ORIGIN_RETENTION_MS);
+      const r = stmts.prune.run(cutoff());
       lastPruneAt = now();
       return Number(r?.changes ?? 0);
     } catch (e) {
@@ -182,7 +186,7 @@ export function createPromptOrigins(deps = {}) {
       const d = open();
       if (!d) return null;
       try {
-        return stmts.get.get(messageID)?.origin ?? null;
+        return stmts.get.get(messageID, cutoff())?.origin ?? null;
       } catch (e) {
         warn("[promptOrigins] get failed:", e?.message ?? e);
         return null;
@@ -195,7 +199,7 @@ export function createPromptOrigins(deps = {}) {
       const d = open();
       if (!d) return null;
       try {
-        const r = stmts.get.get(messageID);
+        const r = stmts.get.get(messageID, cutoff());
         return r ? { origin: r.origin, sessionID: r.session_id, sourceRef: r.source_ref ?? null } : null;
       } catch (e) {
         warn("[promptOrigins] getRecord failed:", e?.message ?? e);
@@ -217,7 +221,7 @@ export function createPromptOrigins(deps = {}) {
         const cols = hasSourceRef ? "message_id, origin, source_ref" : "message_id, origin";
         for (let i = 0; i < ids.length; i += RECORDS_CHUNK) {
           const chunk = ids.slice(i, i + RECORDS_CHUNK);
-          for (const r of d.prepare(`SELECT ${cols} FROM prompt_origin WHERE message_id IN (${chunk.map(() => "?").join(",")})`).all(...chunk)) {
+          for (const r of d.prepare(`SELECT ${cols} FROM prompt_origin WHERE at >= ? AND message_id IN (${chunk.map(() => "?").join(",")})`).all(cutoff(), ...chunk)) {
             out.set(r.message_id, { origin: r.origin, sourceRef: r.source_ref ?? null });
           }
         }
