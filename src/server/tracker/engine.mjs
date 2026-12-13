@@ -40,6 +40,12 @@ export function retryableEnd(job) {
   if (RETRYABLE_END_REASONS.includes(job.endReason)) return true;
   return job.jobProgress?.usage?.tokens === 0 && !job.result;
 }
+/** A queued task that has waited this long is said to Manta, once per item per `WAIT_NOTE_EVERY_MS`. */
+export const WAIT_NOTE_AFTER_MS = 2 * HOUR;
+export const WAIT_NOTE_EVERY_MS = 12 * HOUR;
+/** Why a launch didn't start (`tracker_wait.kind`), as a fact the launch refusal carries: the background budget said wait, every task slot was busy, or something else (the sentence it gave). */
+export const WAIT_KINDS = Object.freeze({ BUDGET: "budget", SLOTS: "slots", OTHER: "other" });
+const waitKindOf = (code) => (code === "BUDGET" ? WAIT_KINDS.BUDGET : code === "CAPACITY" ? WAIT_KINDS.SLOTS : WAIT_KINDS.OTHER);
 /** A follow-up turn that still isn't in the handler's session this long after it was claimed (and the session is idle) is given up: the item is held. */
 export const NUDGE_GIVE_UP_MS = 5 * 60_000;
 const REPORT_MAX = 600; // the handler's last message, as far as a hold carries it
@@ -956,7 +962,7 @@ export function createTrackerEngine({
       });
       return { dispatchId, state: "waiting", held: true };
     }
-    return release(d, claim.jobId, out?.error ?? "the launch was refused");
+    return release(d, claim.jobId, out?.error ?? "the launch was refused", out?.code);
   }
 
   /** Is the episode a row stands for still wanted: its item open or active, and this round of its label still open? */
@@ -1003,6 +1009,7 @@ export function createTrackerEngine({
       if (!d || d.state !== "claimed" || d.job_id !== jobId) return { dispatchId, state: d?.state ?? "gone", stale: true };
       run("UPDATE dispatch SET state='launched' WHERE id=?", dispatchId);
       lastWhy.delete(dispatchId); // a later refusal of this row is news again
+      run("DELETE FROM tracker_wait WHERE dispatch_id=?", dispatchId);
       const i = itemRow(d.item_id);
       if (i.state_category === "open") run("UPDATE item SET state_category='active' WHERE id=?", i.id);
       event(i.id, "work-started", { kind: "system", id: "dispatcher" }, { label: labelRow(d.label_id).name, round: d.round, jobId: d.job_id, handler: d.handler });
@@ -1016,9 +1023,14 @@ export function createTrackerEngine({
    * isn't moving.)
    */
   const lastWhy = new Map(); // dispatch id → the reason last logged for it
-  function release(d, jobId, why) {
-    const released = h.tx(() => run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now() + backoff(d.attempts), d.id, jobId).changes);
+  function release(d, jobId, why, code = null) {
     const reason = String(why ?? "no reason given");
+    // the reason is kept on the row (and since when it has been refused), so a page and the sweep can say why it hasn't started
+    const released = h.tx(() => {
+      const changed = run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now() + backoff(d.attempts), d.id, jobId).changes;
+      if (changed) run("INSERT INTO tracker_wait(dispatch_id,kind,reason,since,last_at) VALUES (?,?,?,?,?) ON CONFLICT(dispatch_id) DO UPDATE SET kind=excluded.kind, reason=excluded.reason, last_at=excluded.last_at", d.id, waitKindOf(code), oneLine(reason, 300), now(), now());
+      return changed;
+    });
     if (released && lastWhy.get(d.id) !== reason) {
       lastWhy.set(d.id, reason);
       const i = itemRow(d.item_id), lab = labelRow(d.label_id);
@@ -1081,6 +1093,34 @@ export function createTrackerEngine({
         } else holdRetriesUsed(i, lab, d, tries, job, actor, null);
       });
     }
+  }
+
+  /** "14 h" / "3 h" / "40 min": how long a queued task has waited, in the words a person reads. */
+  const waitedText = (ms) => (ms >= HOUR ? `${Math.round(ms / HOUR)} h` : `${Math.max(1, Math.round(ms / 60_000))} min`);
+  const WAIT_BECAUSE = Object.freeze({ [WAIT_KINDS.BUDGET]: "the background budget says wait", [WAIT_KINDS.SLOTS]: "every task slot is busy" });
+  /**
+   * A queued task that has been refused for more than `WAIT_NOTE_AFTER_MS` is said to Manta (the existing one-line note, no hold: a held item cannot
+   * launch), once per item per `WAIT_NOTE_EVERY_MS`, with the reason of its last refusal. No model call. Waiting rows that ended up not waiting
+   * (started, ended, dropped) lose their reason here.
+   */
+  function noteLongWaits() {
+    const t = now();
+    h.tx(() => run("DELETE FROM tracker_wait WHERE dispatch_id NOT IN (SELECT id FROM dispatch WHERE state='waiting')"));
+    const rows = all(`SELECT w.dispatch_id AS did, w.kind AS kind, w.reason AS reason, w.since AS since, d.item_id AS itemId FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id JOIN item i ON i.id=d.item_id
+      WHERE d.state='waiting' AND i.held IS NULL AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND w.since<=? ORDER BY w.since`, t - WAIT_NOTE_AFTER_MS);
+    const said = new Set();
+    for (const r of rows) {
+      if (said.has(r.itemId) || !wantedEpisode(get("SELECT * FROM dispatch WHERE id=?", r.did))) continue;
+      said.add(r.itemId);
+      if (get("SELECT MAX(w.noted_at) AS at FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id WHERE d.item_id=?", r.itemId).at > t - WAIT_NOTE_EVERY_MS) continue;
+      const i = itemRow(r.itemId);
+      const because = WAIT_BECAUSE[r.kind] ?? `the last try failed: ${oneLine(r.reason, 120)}`;
+      h.tx(() => {
+        queueNote(i.project_slug, `waiting:${r.did}:${t}`, "waiting", `#${i.number} "${oneLine(i.title, 80)}" has waited ${waitedText(t - r.since)} to start (${because}).`);
+        run("UPDATE tracker_wait SET noted_at=? WHERE dispatch_id=?", t, r.did);
+      });
+    }
+    return said.size;
   }
 
   /** A task the dispatcher started has ended (idempotent: only the live launch of a row counts). */
@@ -1695,6 +1735,7 @@ export function createTrackerEngine({
       await settleHandlerEnds();
       await retryStrandedEnds();
       await dispatchDue();
+      noteLongWaits();
       await runSortBatches();
       await runChaseBatches();
       await shippedSweep();

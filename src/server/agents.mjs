@@ -9200,7 +9200,8 @@ export function createAgentsEngine({
     if (!res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) {
       return { ok: false, code: "DECLINED", error: `The user declined the task for "${spec.label.name}" on #${spec.number}` };
     }
-    if (!res?.ok) return { ok: false, ...(res?.code ? { code: res.code } : {}), error: handoffError(res?.error, "The task couldn't be started") };
+    // the box's task cap has no code of its own: the tracker is told it was capacity (not the budget) so it can say why a task waits
+    if (!res?.ok) return { ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), error: handoffError(res?.error, "The task couldn't be started") };
     await countLaunchForProject(spec.handler, project.id);
     return { ok: true, jobId: res.job.id, ...(res.uncertain ? { uncertain: true } : {}) };
   }

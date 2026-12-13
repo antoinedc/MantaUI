@@ -633,6 +633,59 @@ test("an earlier silent death (row ended failed, label open, nothing running) is
   assert.match(w.engine.item(other).held.text, /stopped 4 times.*usage limit/);
 });
 
+test("a task that has waited more than 2 hours to start is said to Manta once per 12 hours, with why; the item is never held and still starts when admitted", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  // (itemBuilding launched it; start over with a launch the budget refuses)
+  const other = await idOf(w, "Waiting item");
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "The background budget says to wait (level-cap)" });
+  await w.engine.label(you, { item: other, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.engine.takeNotes(P); // the project's set-up read-back is not what is under test
+  const wait = () => w.store.trackerHandle().get("SELECT * FROM tracker_wait");
+  assert.deepEqual([wait().kind, wait().reason], ["budget", "The background budget says to wait (level-cap)"], "the reason is on the row");
+  w.now += 90 * MIN;
+  await w.engine.tick();
+  assert.equal(w.engine.takeNotes(P), null, "not yet 2 hours");
+  w.now += 60 * MIN;
+  await w.engine.dispatchDue(); // refused again: the reason is renewed, the start of the wait is not
+  await w.engine.tick();
+  const note = w.engine.takeNotes(P);
+  assert.match(note, /#2 "Waiting item" has waited 3 h to start \(the background budget says wait\)/);
+  w.now += 60 * MIN;
+  await w.engine.tick();
+  assert.equal(w.engine.takeNotes(P), null, "once, not on every pass");
+  w.now += 12 * HOUR;
+  await w.engine.dispatchDue();
+  await w.engine.tick();
+  assert.match(w.engine.takeNotes(P), /has waited 16 h to start/, "again after 12 hours");
+  assert.equal(w.engine.item(other).held, null, "a note, never a hold");
+  w.launchResult = () => ({ ok: true });
+  w.now += 60 * MIN;
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.dispatchRows(other)[0].state, "launched", "it still starts when admitted");
+  assert.equal(w.store.trackerHandle().get("SELECT COUNT(*) AS n FROM tracker_wait").n, 0, "and its reason is gone");
+  void id;
+});
+
+test("a task waiting because every slot is busy, or for another reason, says so", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Slots item");
+  w.launchResult = () => ({ ok: false, code: "CAPACITY", error: "The box is running its limit of background tasks" });
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.engine.takeNotes(P); // the set-up read-back
+  w.now += 3 * HOUR;
+  await w.engine.tick();
+  assert.match(w.engine.takeNotes(P), /has waited 3 h to start \(every task slot is busy\)/);
+  const b = await idOf(w, "Odd item");
+  w.launchResult = () => ({ ok: false, error: "no folder for this project" });
+  await w.engine.label(you, { item: b, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.now += 3 * HOUR;
+  await w.engine.tick();
+  assert.match(w.engine.takeNotes(P), /\(the last try failed: no folder for this project\)/);
+});
+
 // An item whose L2 handler ended without naming next (no follow-up turn wired): held for no-next-label.
 async function heldWithoutNext(t) {
   const w = world(t);
