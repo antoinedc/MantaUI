@@ -18,12 +18,60 @@ test("anything else is not a job path", () => {
   }
 });
 
-test("stop needs the caller's session; the engine decides the rest and its refusals pass through", async () => {
+// The calling chat's transcript as the box reads it: one assistant message holding the running delegate_stop tool part.
+const callOf = ({ sessionID = "ses_a", messageID = "msg_1", callID = "call_1", id = TRACKED, status = "running", tool = "delegate_stop", input } = {}) => ({
+  sessionID,
+  listMessages: async (sid) => (sid === sessionID ? [{ info: { id: messageID, role: "assistant" }, parts: [{ type: "tool", tool, callID, state: { status, input: input ?? { id } } }] }] : []),
+});
+
+test("stop needs the caller's session; the engine decides ownership and its refusals pass through", async () => {
   const asked = [];
   const engine = { stopOwnedJob: async (id, input) => (asked.push([id, input]), asked.length === 1 ? { ok: true } : { ok: false, status: 403, error: "that job belongs to another session" }) };
-  assert.deepEqual(await delegateStopResponse(engine, "ab12cd34", {}), { status: 400, body: { ok: false, error: "sessionID is required: only the session that started a job can stop it" } });
+  const c = callOf();
+  const deps = { listMessages: c.listMessages };
+  const call = { messageID: "msg_1", callID: "call_1" };
+  assert.deepEqual(await delegateStopResponse(engine, "ab12cd34", {}, deps), { status: 400, body: { ok: false, error: "sessionID is required: only the session that started a job can stop it" } });
   assert.deepEqual(asked, [], "no session, no engine call: nothing is stopped");
-  assert.deepEqual(await delegateStopResponse(engine, TRACKED, { sessionID: "ses_a" }), { status: 200, body: { ok: true } });
-  assert.deepEqual(await delegateStopResponse(engine, TRACKED, { sessionID: "ses_b" }), { status: 403, body: { ok: false, error: "that job belongs to another session" } });
-  assert.deepEqual(asked, [[TRACKED, { sessionID: "ses_a" }], [TRACKED, { sessionID: "ses_b" }]]);
+  assert.deepEqual(await delegateStopResponse(engine, TRACKED, { sessionID: "ses_a", ...call }, deps), { status: 200, body: { ok: true } });
+  assert.deepEqual(await delegateStopResponse(engine, TRACKED, { sessionID: "ses_a", ...call }, deps), { status: 403, body: { ok: false, error: "that job belongs to another session" } });
+  assert.deepEqual(asked, [[TRACKED, { sessionID: "ses_a" }], [TRACKED, { sessionID: "ses_a" }]]);
+});
+
+test("a forged or unverifiable caller can't stop anything: the engine is never asked", async () => {
+  const asked = [];
+  const engine = { stopOwnedJob: async (...a) => (asked.push(a), { ok: true }) };
+  const live = callOf({ sessionID: "ses_owner" });
+  const refused = async (body, deps = { listMessages: live.listMessages }, id = TRACKED) => {
+    const r = await delegateStopResponse(engine, id, body, deps);
+    assert.equal(r.status, 403, JSON.stringify(r));
+    assert.equal(r.body.ok, false);
+    return r;
+  };
+  // the box token alone: a body naming the owner's session but no calling tool
+  await refused({ sessionID: "ses_owner" });
+  // the owner's session id with a call id that is not running in it
+  await refused({ sessionID: "ses_owner", messageID: "msg_1", callID: "call_other" });
+  await refused({ sessionID: "ses_owner", messageID: "msg_other", callID: "call_1" });
+  // a real running call of ANOTHER chat, presented under the owner's session id
+  const other = callOf({ sessionID: "ses_other" });
+  await refused({ sessionID: "ses_owner", messageID: "msg_1", callID: "call_1" }, { listMessages: other.listMessages });
+  // the owner's own running call, but for a different job id than the one being stopped
+  await refused({ sessionID: "ses_owner", messageID: "msg_1", callID: "call_1" }, undefined, "ab12cd34");
+  // a call that is no longer running, or is a different tool
+  for (const c of [callOf({ sessionID: "ses_owner", status: "completed" }), callOf({ sessionID: "ses_owner", tool: "delegate_extend" })]) {
+    await refused({ sessionID: "ses_owner", messageID: "msg_1", callID: "call_1" }, { listMessages: c.listMessages });
+  }
+  assert.deepEqual(asked, [], "none of them reached the engine");
+  // and the real thing from the owner is accepted
+  assert.equal((await delegateStopResponse(engine, TRACKED, { sessionID: "ses_owner", messageID: "msg_1", callID: "call_1" }, { listMessages: live.listMessages })).status, 200);
+  assert.equal(asked.length, 1);
+});
+
+test("a transcript that can't be read is a refusal that says so, never a stop", async () => {
+  const asked = [];
+  const engine = { stopOwnedJob: async (...a) => (asked.push(a), { ok: true }) };
+  const r = await delegateStopResponse(engine, TRACKED, { sessionID: "ses_a", messageID: "m", callID: "c" }, { listMessages: async () => { throw new Error("opencode is down"); } });
+  assert.equal(r.status, 503);
+  assert.match(r.body.error, /couldn't verify/i);
+  assert.deepEqual(asked, []);
 });

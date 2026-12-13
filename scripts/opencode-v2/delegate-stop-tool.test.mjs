@@ -1,4 +1,4 @@
-// delegate_stop sends the caller's own session (the box checks ownership); delegate_list shows a handed-off task by its title and agent.
+// delegate_stop sends the caller's own session AND its running call (the box verifies the caller, then checks ownership); delegate_list shows a handed-off task by its title and agent.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -27,7 +27,7 @@ test("delegate_stop names the calling session and relays a refusal; delegate_lis
     answer = { status: 200, body: { ok: true } };
     const out = await tool.execute({ id: TRACKED }, ctx);
     assert.match(out, /^Stopped background job "job_f16bb57d/);
-    assert.deepEqual(calls.at(-1), { method: "POST", path: `/api/delegate/${TRACKED}/stop`, body: { sessionID: "ses_lead" } });
+    assert.deepEqual(calls.at(-1), { method: "POST", path: `/api/delegate/${TRACKED}/stop`, body: { sessionID: "ses_lead", messageID: "msg_1", callID: "call_1" } });
     answer = { status: 403, body: { ok: false, error: "that job belongs to another session" } };
     await assert.rejects(tool.execute({ id: TRACKED }, ctx), /that job belongs to another session/);
   }

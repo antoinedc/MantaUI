@@ -2451,7 +2451,13 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
       try {
         await abortSession(job.childSessionID);
       } catch (e) {
-        console.warn(`[delegate] abortSession failed for ${id}:`, e?.message ?? e);
+        // opencode no longer has the session: nothing is left to interrupt, the stop stands. Any other failure means the turn may
+        // still be running, so the job is NOT recorded as stopped (nothing delivered, the slot stays taken) and the caller is told:
+        // the UI shows the error, the sweeper's pass tries again, a chat's `delegate_stop` relays it to the model.
+        if (e?.status !== 404) {
+          console.warn(`[delegate] abortSession failed for ${id}; the job stays ${job.status}:`, e?.message ?? e);
+          return { ok: false, interruptFailed: true, status: job.status, error: `couldn't interrupt the task's session (${e?.message ?? e}); it is still running. Try again` };
+        }
       }
     }
     const manta = completionOwnerOf(job) === "manta";
@@ -2488,7 +2494,7 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
  * `delegate_stop`: stop one of the CALLER's jobs. Same ownership rule as `extendJob` / `continueJob` (the job's parent session or a
  * session of its handoff chain), then exactly `stopJob`'s semantics. Every refusal is `{ok:false, status, error}`; the error is text for
  * the model. A job that already ended (or was already stopped) is a 409 "not running", so a second stop changes nothing.
- * The UI, the sweeper and the CTO stop jobs through `stopJob` directly: they are not a chat and have no session to check.
+ * The UI and the sweeper stop jobs through `stopJob` directly: they are not a chat and have no session to check.
  * @param {string} id
  * @param {{ sessionID: string }} input `sessionID` is the caller's own session
  */
@@ -2499,6 +2505,7 @@ export async function stopOwnedJob(id, input, deps = {}) {
   if (!callerOwnsJob(job, input?.sessionID, deps)) return NOT_YOURS;
   const res = await stopJob(id, deps);
   if (res?.ok) return { ok: true };
+  if (res?.interruptFailed) return { ok: false, status: 502, error: res.error };
   // stopJob refuses a job that is neither running nor paused, and tells which state it is in
   return { ok: false, status: 409, error: `that job is not running (${res?.status ?? "ended"})` };
 }

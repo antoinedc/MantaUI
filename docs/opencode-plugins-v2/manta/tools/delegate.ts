@@ -282,15 +282,17 @@ export const createTools = (call = serverCall) => ({
       "to this session. Its branch always survives, and so does its worktree when it holds",
       "uncommitted work (a clean worktree is removed, as when a job ends). Only stops jobs that are currently `running` (or paused); a job that",
       "already ended, or that belongs to another session, is refused with the reason, so",
-      "stopping twice is harmless. A session that took over from this one after a handoff",
-      "can stop this session's jobs too. Find the id with `delegate_list`.",
+      "stopping twice is harmless. Every session of this conversation's handoff lineage (the",
+      "parts before and after a handoff) can stop the conversation's jobs. If the job's session",
+      "can't be interrupted the job is NOT marked stopped and you get the error, so it may still",
+      "be running: check `delegate_list`. Find the id with `delegate_list`.",
     ].join(" "),
     input: input({
       id: str("The background job id, from `delegate_list` (8-char hex, or `job_` followed by a uuid for a handed-off task)."),
     }),
     async execute(args, context) {
       // a refusal (not yours / not running / gone) is a non-2xx: `call` throws it with the box's own sentence
-      await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/stop`, { sessionID: context.sessionID });
+      await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/stop`, { sessionID: context.sessionID, messageID: context.messageID, callID: context.callID });
       return `Stopped background job "${args.id}". Its slot is free.`;
     },
   },

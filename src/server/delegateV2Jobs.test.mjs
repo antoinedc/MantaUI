@@ -2009,6 +2009,46 @@ test("stopOwnedJob: stopping twice is harmless — the second answers 'not runni
   oneResult(w, id, "cancelled");
 });
 
+test("stopOwnedJob: when the child can't be interrupted the job is NOT marked stopped and the caller is told — nothing is delivered, the slot stays taken", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  let reached = true;
+  w.deps.abortSession = async (sid) => { w.calls.abort.push(sid); if (reached) throw new Error("opencode is down"); };
+  const res = await stopOwnedJob(id, { sessionID: PARENT }, w.deps);
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 502);
+  assert.match(res.error, /couldn't interrupt/i);
+  assert.match(res.error, /still running/i);
+  assert.equal(w.job(id).status, "running", "the record keeps saying what is true");
+  assert.equal(w.job(id).stopRequested, undefined);
+  assert.deepEqual(results(w), { records: 0 }, "no cancellation result for a task that was not cancelled");
+  assert.equal(await runningJobCount(w.deps), 1, "the slot is still held");
+  // once opencode answers, the same call stops it for real, with exactly one result
+  reached = false;
+  assert.deepEqual(await stopOwnedJob(id, { sessionID: PARENT }, w.deps), { ok: true });
+  assert.equal(w.job(id).status, "stopped");
+  oneResult(w, id, "cancelled");
+});
+
+test("stopJob: a failed interrupt leaves a running job running for the UI (an error to show) and for the sweeper (it tries again next pass); a session opencode no longer has counts as interrupted", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  w.deps.abortSession = async () => { throw new Error("fetch failed"); };
+  const ui = await stopJob(id, w.deps);
+  assert.equal(ui.ok, false);
+  assert.match(ui.error, /couldn't interrupt/i);
+  assert.equal(w.job(id).status, "running");
+  assert.deepEqual(results(w), { records: 0 });
+  // the sweeper's own stop of an orphan: the same refusal, the job is picked up again on the next pass
+  await stopJob(id, w.deps);
+  assert.equal(w.job(id).status, "running");
+  // the session is gone: nothing is left to interrupt, so the stop goes through
+  w.deps.abortSession = async () => { throw httpErr(404, "session not found"); };
+  assert.deepEqual(await stopJob(id, w.deps), { ok: true });
+  assert.equal(w.job(id).status, "stopped");
+  oneResult(w, id, "cancelled");
+});
+
 test("stopOwnedJob: a paused job of the caller can be stopped too (it holds no turn to interrupt)", async () => {
   const w = liveWorld();
   const id = await pausedJob(w);

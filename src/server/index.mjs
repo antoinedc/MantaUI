@@ -50,7 +50,7 @@ import { conversationKindOf, explicitCacheTtl } from "../shared/cacheTtlPolicy.m
 import { createPeekHandler, createDownloadHandler } from "./peek.mjs";
 import { createFilePath } from "./filePath.mjs";
 import { createProjectsHandler } from "./projectsRoute.mjs";
-import { delegateStopResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
+import { delegateListResponse, delegateStopResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
 import { HOOK_SAFE_500_MESSAGE, respondSafe500 } from "./safeApiError.mjs";
@@ -174,7 +174,7 @@ import {
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
 import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
-import { buildTitleInstruction, displayTitle } from "./jobTitle.mjs";
+import { buildTitleInstruction } from "./jobTitle.mjs";
 import {
   reportProgress,
   readProgressRecord,
@@ -4708,8 +4708,8 @@ const handleRequest = async (req, res) => {
   // POST   /api/delegate           body {prompt, model?, sessionID, directory, tools?}
   //                               → 200 {ok, job} (400 refused: cap/nesting/bad input; 202 pending approval)
   // GET    /api/delegate?sessionID= → {jobs:[...]} (jobs for that parent session)
-  // POST   /api/delegate/:id/stop  body {sessionID} → 200 {ok}
-  //                               (4xx {ok:false, error}: 400 no sessionID / 403 not yours / 404 gone / 409 not running)
+  // POST   /api/delegate/:id/stop  body {sessionID, messageID, callID} → 200 {ok}   (the calling tool call is verified)
+  //                               (4xx {ok:false, error}: 400 no sessionID / 403 caller unverified or not yours / 404 gone / 409 not running)
   //                               :id is 8 hex characters or job_<uuid> (a request-tracked job)
   // POST   /api/delegate/:id/extend body {minutes, reason, sessionID} → 200 {ok, job:{id,name,ceilingMs,startedAt}}
   //                               (4xx {ok:false, error}: not yours / not running / minutes or reason out of range / over 12 h)
@@ -4805,8 +4805,9 @@ const handleRequest = async (req, res) => {
             respondJson(res, 405, { error: "method not allowed" });
             return;
           }
-          // Only the session that started the job (or a handoff successor) may stop it: same rule as extend.
-          const answer = await delegateStopResponse(delegateEngine, id, await readJsonBody(req));
+          // Only the session that started the job (or a handoff successor) may stop it, and the calling chat is verified from its own running
+          // tool call (not the body's say-so).
+          const answer = await delegateStopResponse(delegateEngine, id, await readJsonBody(req), { listMessages: (sid, opts) => oc.listMessages(sid, opts) });
           respondJson(res, answer.status, answer.body);
           return;
         }
@@ -4838,9 +4839,8 @@ const handleRequest = async (req, res) => {
       }
       if (req.method === "GET") {
         const sessionID = url.searchParams.get("sessionID") || undefined;
-        // `title`: the plain-language title (never the slug in `name`); the tool lists it with the agent and the state.
-        const jobs = (await delegateEngine.listJobs({ sessionID })).map((j) => ({ ...j, title: displayTitle(j) }));
-        respondJson(res, 200, { jobs });
+        const answer = await delegateListResponse(delegateEngine, sessionID);
+        respondJson(res, answer.status, answer.body);
         return;
       }
       respondJson(res, 405, { error: "method not allowed" });
