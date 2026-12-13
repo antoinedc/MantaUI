@@ -174,7 +174,7 @@ import {
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
 import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
-import { buildTitleInstruction } from "./jobTitle.mjs";
+import { buildTitleInstruction, displayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
   readProgressRecord,
