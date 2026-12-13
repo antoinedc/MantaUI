@@ -164,6 +164,12 @@ struct TranscriptMapOptions: Equatable, Sendable {
     /// The newest value of each run (revision-merged, WS11 D11): the run lines draw these summaries. Empty before the
     /// connection's epoch is known; a run it lacks falls back to the full view its message carries.
     var runStore: TranscriptRunStore = TranscriptRunStore()
+    /// The names of this chat's own schedules and hooks, for the source rows of background messages. Empty = the row names
+    /// its sender from the box's own wrapper text, else shows the label alone.
+    var backgroundNames: BackgroundSourceNames = BackgroundSourceNames()
+    /// Ids of assistant messages that held a pending question at some point (live): a background message whose reply is
+    /// one of them is never folded.
+    var askingMessageIDs: Set<String> = []
 
     /// The options every legacy overload forwards: the persisted reasoning switch
     /// and nothing live.
@@ -254,12 +260,22 @@ enum ChatTranscriptMapper {
             mediaByOwner[entry.ownerMessageID, default: []].append(entry)
         }
 
+        // Background messages (a scheduled check, a webhook, …) are planned over EVERY message — a reply still running
+        // counts as the reply, so a row that is about to ask the user never folds — but drawn from the settled ones.
+        // `plan.hasBackground == false` (an older box, or a chat with none) leaves everything below exactly as it was.
+        let plan = BackgroundPlanner.plan(
+            messages: messages,
+            context: BackgroundPlanContext(names: options.backgroundNames, askingMessageIDs: options.askingMessageIDs))
+
         var blocks: [TranscriptBlock] = []
+        // Each settled message's own blocks, kept apart only when a background row may take some of them inside it.
+        var byMessage: [String: [TranscriptBlock]] = [:]
         // The prose of the turn in progress, for the reply menu. A user message
         // or a background result starts a new turn.
         var turnProse: [String] = []
 
         for msg in settled {
+            var own: [TranscriptBlock] = []
             switch msg.info.role.rawValue {
             case "user":
                 turnProse = []
@@ -269,7 +285,7 @@ enum ChatTranscriptMapper {
                 let refs = TranscriptFileParse.refs(of: msg)
                 if !refs.isEmpty {
                     let files = TranscriptUserFiles(messageID: msg.info.id, refs: refs)
-                    blocks.append(.file(TranscriptAttachment(kind: .userFiles(files))))
+                    own.append(.file(TranscriptAttachment(kind: .userFiles(files))))
                 }
                 if !text.isEmpty {
                     // A prompt is timestamped when it was WRITTEN; a reply when
@@ -278,7 +294,7 @@ enum ChatTranscriptMapper {
                     let at = ChatClock.date(epochMs: msg.info.time?.created)
                     let origin = TranscriptCommandOrigin.resolve(durable: msg.info.command, live: options.liveCommands[msg.info.id])
                     if let origin, !origin.name.isEmpty {
-                        blocks.append(.command(TranscriptCommandTurn(
+                        own.append(.command(TranscriptCommandTurn(
                             messageID: msg.info.id,
                             name: origin.name,
                             arguments: origin.arguments ?? "",
@@ -286,52 +302,62 @@ enum ChatTranscriptMapper {
                             at: at
                         )))
                     } else {
-                        blocks.append(.user(text, at: at))
+                        own.append(.user(text, at: at))
                     }
                     // The voice-note player renders directly under the user band
                     // that dictated it, claimed by transcript-text match.
                     if let note = voiceMap[msg.info.id] {
-                        blocks.append(.file(TranscriptAttachment(kind: .voiceNote(note))))
+                        own.append(.file(TranscriptAttachment(kind: .voiceNote(note))))
                     }
-                    appendWidgets(widgetMap[msg.info.id], into: &blocks)
+                    appendWidgets(widgetMap[msg.info.id], into: &own)
                 }
             case "assistant":
                 if TranscriptTurns.isBackgroundResult(msg) { turnProse = [] }
                 let at = ChatClock.date(epochMs: msg.info.time?.completed)
                 // Media this message owns draws first, then its own blocks.
                 for entry in mediaByOwner[msg.info.id] ?? [] {
-                    blocks.append(.file(TranscriptAttachment(kind: .media(entry))))
+                    own.append(.file(TranscriptAttachment(kind: .media(entry))))
                 }
-                let blocksStart = blocks.count
+                let blocksStart = own.count
                 for block in layout.blocksByMessage[msg.info.id] ?? [] {
                     switch block {
                     case .tools(let run):
-                        blocks.append(.activity(run))
+                        own.append(.activity(run))
                     case .part(let part):
-                        process(part, at: at, into: &blocks)
+                        process(part, at: at, into: &own)
                     }
                 }
                 // A background result is the HEAD of a turn, not part of the
                 // reply: its own text never joins the reply menu's turn text.
                 if !TranscriptTurns.isBackgroundResult(msg) {
-                    for case .prose(let text, _, _) in blocks[blocksStart...] {
+                    for case .prose(let text, _, _) in own[blocksStart...] {
                         turnProse.append(text)
                     }
                 }
                 // A turn's widgets follow its tools/prose: the model rendered
                 // them as part of that assistant message.
-                appendWidgets(widgetMap[msg.info.id], into: &blocks)
+                appendWidgets(widgetMap[msg.info.id], into: &own)
                 appendFooter(
                     for: msg,
                     turnProse: turnProse,
                     options: options,
-                    into: &blocks
+                    into: &own
                 )
             default:
                 break
             }
+            blocks.append(contentsOf: own)
+            if plan.hasBackground { byMessage[msg.info.id] = own }
         }
-        return blocks
+        guard plan.hasBackground else { return blocks }
+
+        // A background message and its reply become ONE row (a run of them, one block); the blocks of the reply ride inside.
+        return BackgroundAssembly.assemble(plan: plan, messageIDs: settled.map(\.info.id), blocksByMessage: byMessage).map { item -> TranscriptBlock in
+            switch item {
+            case .block(let block): return block
+            case .row(let draft): return .background(TranscriptBackgroundRow(draft))
+            }
+        }
     }
 
     /// The turn footer: duration · tokens for a finished turn, and/or a truncation warning — both decided by the BOX
@@ -403,7 +429,7 @@ enum ChatTranscriptMapper {
     /// warning is never both duplicated and never lost.
     static func footerTruncationMessageIDs(_ blocks: [TranscriptBlock]) -> Set<String> {
         var ids = Set<String>()
-        for case .turnFooter(let footer) in blocks where footer.truncation != nil {
+        for case .turnFooter(let footer) in blocks.flattened where footer.truncation != nil {
             ids.insert(footer.messageID)
         }
         return ids
@@ -435,8 +461,10 @@ enum ChatTranscriptMapper {
     /// job list know right now. Runs without a task come back untouched.
     static func resolvingTaskStatuses(_ blocks: [TranscriptBlock], context: TaskStatusContext) -> [TranscriptBlock] {
         blocks.map { block in
-            guard case .activity(let run) = block else { return block }
-            return .activity(run.resolvingTasks(context))
+            block.deepMapped { inner in
+                guard case .activity(let run) = inner else { return inner }
+                return .activity(run.resolvingTasks(context))
+            }
         }
     }
 
@@ -519,7 +547,8 @@ enum ChatTranscriptMapper {
         var canonicalRun: [String: Int] = [:]
         var canonicalIDs = Set<String>()
         for (index, block) in canonical.enumerated() {
-            canonicalIDs.insert(block.stableScrollID)
+            // What a background row folded inside it holds is on the transcript too (its prose must not draw again).
+            for inner in block.flattened { canonicalIDs.insert(inner.stableScrollID) }
             if case .activity(let run) = block { canonicalRun["run-" + run.id] = index }
         }
 
@@ -598,7 +627,7 @@ enum ChatTranscriptMapper {
     /// Whether the canonical blocks already draw every block of the live layout (every run row, text part and reasoning part):
     /// the turn is over and the ledger can be forgotten.
     static func coversLayout(canonical: [TranscriptBlock], layout: [LiveBlock], showReasoning: Bool) -> Bool {
-        let ids = Set(canonical.map(\.stableScrollID))
+        let ids = Set(canonical.flattened.map(\.stableScrollID))
         for item in TranscriptLiveTailPlan.items(layout: layout, showReasoning: showReasoning) {
             switch item {
             case .run(let rowID, _, _): if !ids.contains(rowID) { return false }
@@ -614,11 +643,13 @@ enum ChatTranscriptMapper {
     static func applyingRunViews(_ blocks: [TranscriptBlock], runs: [String: TranscriptRunView], showReasoning: Bool) -> [TranscriptBlock] {
         guard !runs.isEmpty else { return blocks }
         return blocks.map { block in
-            guard case .activity(var run) = block, !run.isFallback, let value = runs[run.runID] else { return block }
-            let summary = value.summary(forSegment: showReasoning ? run.segmentID : nil)
-            if summary == run.view { return block }
-            run.view = summary
-            return .activity(run)
+            block.deepMapped { inner in
+                guard case .activity(var run) = inner, !run.isFallback, let value = runs[run.runID] else { return inner }
+                let summary = value.summary(forSegment: showReasoning ? run.segmentID : nil)
+                if summary == run.view { return inner }
+                run.view = summary
+                return .activity(run)
+            }
         }
     }
 
