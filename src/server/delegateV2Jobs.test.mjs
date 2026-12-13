@@ -25,6 +25,8 @@ import {
   buildCompletionText,
   createDelegateEngine,
   extendJob,
+  stopOwnedJob,
+  runningJobCount,
   continueJob,
   loadJobsStrict,
   ADMIT_STORE_ERROR,
@@ -1944,6 +1946,114 @@ test("extend: the engine's own tool route returns the same refusals", async () =
   const id = await start(w);
   assert.equal((await w.engine.extendJob(id, { minutes: 30, reason: "r", sessionID: "ses_other" })).status, 403);
   assert.equal((await w.engine.extendJob(id, { minutes: 30, reason: "r", sessionID: PARENT })).ok, true);
+});
+
+// ---- stopping a job by the session that started it (same ownership rule as extend) ----
+
+test("stopOwnedJob: the starter stops its running job — child interrupted, record stopped, slot freed, one result, work with uncommitted changes kept", async () => {
+  const w = liveWorld();
+  w.fail.dirty = true; // uncommitted work: stopJob's clean-up never forces a removal
+  const id = await start(w);
+  const child = w.job(id).childSessionID;
+  assert.equal(await runningJobCount(w.deps), 1);
+  assert.deepEqual(await stopOwnedJob(id, { sessionID: PARENT }, w.deps), { ok: true });
+  assert.deepEqual(w.calls.abort, [child], "the running child is interrupted");
+  assert.equal(w.job(id).status, "stopped");
+  assert.equal(w.job(id).error, "stopped by user");
+  assert.equal(await runningJobCount(w.deps), 0, "the background slot is free again");
+  oneResult(w, id, "cancelled");
+  assert.deepEqual(w.calls.rmWorktree, [{ path: WT, force: false }], "removal is asked for without force, and refused for uncommitted work");
+  assert.equal(w.calls.kill.length, 0, "the window stays with the kept worktree");
+  assert.equal(w.job(id).worktree, WT);
+});
+
+test("stopOwnedJob: another chat's job is refused and nothing is touched", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  for (const sessionID of ["ses_stranger", "", undefined]) {
+    assert.deepEqual(await stopOwnedJob(id, { sessionID }, w.deps), { ok: false, status: 403, error: "that job belongs to another session" });
+  }
+  assert.equal(w.job(id).status, "running");
+  assert.deepEqual(w.calls.abort, []);
+  assert.deepEqual(results(w), { records: 0 });
+});
+
+test("stopOwnedJob: a session of the starter's handoff chain may stop its predecessor's job", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  w.deps.replacementChain = (sid) => (sid === PARENT ? [PARENT, "ses_successor"] : [sid]);
+  assert.equal((await stopOwnedJob(id, { sessionID: "ses_successor" }, w.deps)).ok, true);
+  assert.equal(w.job(id).status, "stopped");
+});
+
+test("stopOwnedJob: an unknown job is 404; a finished one is a clear 409 'not running' and is left as it ended", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  assert.deepEqual(await stopOwnedJob("nope0000", { sessionID: PARENT }, w.deps), { ok: false, status: 404, error: "that background job no longer exists" });
+  w.finish(w.job(id).childSessionID, "succeeded", T0 + 1);
+  await createDelegateEngine(w.deps).observeRaw(raw("session.execution.succeeded", w.job(id).childSessionID));
+  assert.equal(w.job(id).status, "done");
+  assert.deepEqual(await stopOwnedJob(id, { sessionID: PARENT }, w.deps), { ok: false, status: 409, error: "that job is not running (done)" });
+  assert.equal(w.job(id).status, "done");
+  assert.deepEqual(w.calls.abort, []);
+});
+
+test("stopOwnedJob: stopping twice is harmless — the second answers 'not running (stopped)', also through a fresh engine after a restart", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  assert.equal((await createDelegateEngine(w.deps).stopOwnedJob(id, { sessionID: PARENT })).ok, true);
+  const restarted = createDelegateEngine(w.deps); // the store survives, the in-memory engine does not
+  assert.deepEqual(await restarted.stopOwnedJob(id, { sessionID: PARENT }), { ok: false, status: 409, error: "that job is not running (stopped)" });
+  assert.equal(w.job(id).status, "stopped");
+  assert.equal(w.calls.abort.length, 1, "interrupted once");
+  oneResult(w, id, "cancelled");
+});
+
+test("stopOwnedJob: when the child can't be interrupted the job is NOT marked stopped and the caller is told — nothing is delivered, the slot stays taken", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  let reached = true;
+  w.deps.abortSession = async (sid) => { w.calls.abort.push(sid); if (reached) throw new Error("opencode is down"); };
+  const res = await stopOwnedJob(id, { sessionID: PARENT }, w.deps);
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 502);
+  assert.match(res.error, /couldn't interrupt/i);
+  assert.match(res.error, /still running/i);
+  assert.equal(w.job(id).status, "running", "the record keeps saying what is true");
+  assert.equal(w.job(id).stopRequested, undefined);
+  assert.deepEqual(results(w), { records: 0 }, "no cancellation result for a task that was not cancelled");
+  assert.equal(await runningJobCount(w.deps), 1, "the slot is still held");
+  // once opencode answers, the same call stops it for real, with exactly one result
+  reached = false;
+  assert.deepEqual(await stopOwnedJob(id, { sessionID: PARENT }, w.deps), { ok: true });
+  assert.equal(w.job(id).status, "stopped");
+  oneResult(w, id, "cancelled");
+});
+
+test("stopJob: a failed interrupt leaves a running job running for the UI (an error to show) and for the sweeper (it tries again next pass); a session opencode no longer has counts as interrupted", async () => {
+  const w = liveWorld();
+  const id = await start(w);
+  w.deps.abortSession = async () => { throw new Error("fetch failed"); };
+  const ui = await stopJob(id, w.deps);
+  assert.equal(ui.ok, false);
+  assert.match(ui.error, /couldn't interrupt/i);
+  assert.equal(w.job(id).status, "running");
+  assert.deepEqual(results(w), { records: 0 });
+  // the sweeper's own stop of an orphan: the same refusal, the job is picked up again on the next pass
+  await stopJob(id, w.deps);
+  assert.equal(w.job(id).status, "running");
+  // the session is gone: nothing is left to interrupt, so the stop goes through
+  w.deps.abortSession = async () => { throw httpErr(404, "session not found"); };
+  assert.deepEqual(await stopJob(id, w.deps), { ok: true });
+  assert.equal(w.job(id).status, "stopped");
+  oneResult(w, id, "cancelled");
+});
+
+test("stopOwnedJob: a paused job of the caller can be stopped too (it holds no turn to interrupt)", async () => {
+  const w = liveWorld();
+  const id = await pausedJob(w);
+  assert.equal((await stopOwnedJob(id, { sessionID: PARENT }, w.deps)).ok, true);
+  assert.equal(w.job(id).status, "stopped");
 });
 
 test("resume: a new segment gets the launch ceiling back, extensions dropped, progress kept; a refused resume restores every field", async () => {

@@ -50,6 +50,7 @@ import { conversationKindOf, explicitCacheTtl } from "../shared/cacheTtlPolicy.m
 import { createPeekHandler, createDownloadHandler } from "./peek.mjs";
 import { createFilePath } from "./filePath.mjs";
 import { createProjectsHandler } from "./projectsRoute.mjs";
+import { delegateListResponse, delegateStopResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
 import { HOOK_SAFE_500_MESSAGE, respondSafe500 } from "./safeApiError.mjs";
@@ -4707,7 +4708,9 @@ const handleRequest = async (req, res) => {
   // POST   /api/delegate           body {prompt, model?, sessionID, directory, tools?}
   //                               → 200 {ok, job} (400 refused: cap/nesting/bad input; 202 pending approval)
   // GET    /api/delegate?sessionID= → {jobs:[...]} (jobs for that parent session)
-  // POST   /api/delegate/:id/stop  → 200 {ok} (409 not running / 404 not found)
+  // POST   /api/delegate/:id/stop  body {sessionID, messageID, callID} → 200 {ok}   (the calling tool call is verified)
+  //                               (4xx {ok:false, error}: 400 no sessionID / 403 caller unverified or not yours / 404 gone / 409 not running)
+  //                               :id is 8 hex characters or job_<uuid> (a request-tracked job)
   // POST   /api/delegate/:id/extend body {minutes, reason, sessionID} → 200 {ok, job:{id,name,ceilingMs,startedAt}}
   //                               (4xx {ok:false, error}: not yours / not running / minutes or reason out of range / over 12 h)
   // POST   /api/delegate/:id/send  body {prompt, sessionID} → 200 {ok, job: <the NEW record>}
@@ -4728,10 +4731,9 @@ const handleRequest = async (req, res) => {
     path === "/api/delegate/approvals" ||
     /^\/api\/delegate\/approve\/([0-9a-f]{8})$/.test(path) ||
     /^\/api\/delegate\/decline\/([0-9a-f]{8})$/.test(path) ||
-    /^\/api\/delegate\/([0-9a-f]{8})(?:\/(stop|send|extend))?$/.test(path)
+    matchDelegateJobPath(path)
   ) {
-    const detailRe = /^\/api\/delegate\/([0-9a-f]{8})(?:\/(stop|send|extend))?$/;
-    const detailMatch = path.match(detailRe);
+    const detailMatch = matchDelegateJobPath(path);
     const approveMatch = path.match(/^\/api\/delegate\/approve\/([0-9a-f]{8})$/);
     const declineMatch = path.match(/^\/api\/delegate\/decline\/([0-9a-f]{8})$/);
     try {
@@ -4765,7 +4767,7 @@ const handleRequest = async (req, res) => {
         return;
       }
       if (detailMatch) {
-        const [, id, action] = detailMatch;
+        const { id, action } = detailMatch;
         if (action === "send") {
           // Another round for one of the caller's finished jobs: a NEW record on the same
           // session. Every refusal is a 4xx whose `error` is the text the AI tool relays.
@@ -4803,12 +4805,10 @@ const handleRequest = async (req, res) => {
             respondJson(res, 405, { error: "method not allowed" });
             return;
           }
-          const result = await delegateEngine.stopJob(id);
-          if (!result.ok) {
-            respondJson(res, 409, { error: result.error, status: result.status });
-            return;
-          }
-          respondJson(res, 200, { ok: true });
+          // Only the session that started the job (or a handoff successor) may stop it, and the calling chat is verified from its own running
+          // tool call (not the body's say-so).
+          const answer = await delegateStopResponse(delegateEngine, id, await readJsonBody(req), { listMessages: (sid, opts) => oc.listMessages(sid, opts) });
+          respondJson(res, answer.status, answer.body);
           return;
         }
         // No action verb, DELETE /api/delegate/:id → delete the job.
@@ -4839,8 +4839,8 @@ const handleRequest = async (req, res) => {
       }
       if (req.method === "GET") {
         const sessionID = url.searchParams.get("sessionID") || undefined;
-        const jobs = await delegateEngine.listJobs({ sessionID });
-        respondJson(res, 200, { jobs });
+        const answer = await delegateListResponse(delegateEngine, sessionID);
+        respondJson(res, answer.status, answer.body);
         return;
       }
       respondJson(res, 405, { error: "method not allowed" });

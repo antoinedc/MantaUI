@@ -2451,7 +2451,13 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
       try {
         await abortSession(job.childSessionID);
       } catch (e) {
-        console.warn(`[delegate] abortSession failed for ${id}:`, e?.message ?? e);
+        // opencode no longer has the session: nothing is left to interrupt, the stop stands. Any other failure means the turn may
+        // still be running, so the job is NOT recorded as stopped (nothing delivered, the slot stays taken) and the caller is told:
+        // the UI shows the error, the sweeper's pass tries again, a chat's `delegate_stop` relays it to the model.
+        if (e?.status !== 404) {
+          console.warn(`[delegate] abortSession failed for ${id}; the job stays ${job.status}:`, e?.message ?? e);
+          return { ok: false, interruptFailed: true, status: job.status, error: `couldn't interrupt the task's session (${e?.message ?? e}); it is still running. Try again` };
+        }
       }
     }
     const manta = completionOwnerOf(job) === "manta";
@@ -2482,6 +2488,26 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
     return { ok: true };
   }
   return stopped;
+}
+
+/**
+ * `delegate_stop`: stop one of the CALLER's jobs. Same ownership rule as `extendJob` / `continueJob` (the job's parent session or a
+ * session of its handoff chain), then exactly `stopJob`'s semantics. Every refusal is `{ok:false, status, error}`; the error is text for
+ * the model. A job that already ended (or was already stopped) is a 409 "not running", so a second stop changes nothing.
+ * The UI and the sweeper stop jobs through `stopJob` directly: they are not a chat and have no session to check.
+ * @param {string} id
+ * @param {{ sessionID: string }} input `sessionID` is the caller's own session
+ */
+export async function stopOwnedJob(id, input, deps = {}) {
+  const { load = loadJobs } = deps;
+  const job = ((await load()) ?? []).find((j) => j.id === id);
+  if (!job) return { ok: false, status: 404, error: "that background job no longer exists" };
+  if (!callerOwnsJob(job, input?.sessionID, deps)) return NOT_YOURS;
+  const res = await stopJob(id, deps);
+  if (res?.ok) return { ok: true };
+  if (res?.interruptFailed) return { ok: false, status: 502, error: res.error };
+  // stopJob refuses a job that is neither running nor paused, and tells which state it is in
+  return { ok: false, status: 409, error: `that job is not running (${res?.status ?? "ended"})` };
 }
 
 /**
@@ -4727,14 +4753,22 @@ async function ensureContinuationWindow(job, sessionDirectory, deps) {
   return { tmuxSession: target, windowIndex, created };
 }
 
+// Who may act on a job through the AI tools (`delegate_send`, `delegate_extend`, `delegate_stop`): the session that started it (its
+// parent) or one of its handoff successors (the replacement chain of the parent).
+const NOT_YOURS = { ok: false, status: 403, error: "that job belongs to another session" };
+function callerOwnsJob(job, sessionID, deps) {
+  if (typeof sessionID !== "string" || !sessionID) return false;
+  if (sessionID === job.parentSessionID) return true;
+  const chain = typeof deps.replacementChain === "function" ? deps.replacementChain(job.parentSessionID) : null;
+  return Array.isArray(chain) && chain.includes(sessionID);
+}
+
 // Everything `delegate_send` checks against the store, in the order the spec fixes (first failure wins).
 function continueRefusal(jobs, id, { prompt, sessionID }, deps) {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false, status: 404, error: "that background job no longer exists" };
   if (typeof prompt !== "string" || !prompt.trim()) return { ok: false, status: 400, error: "prompt is required" };
-  const chain = typeof deps.replacementChain === "function" ? deps.replacementChain(job.parentSessionID) : null;
-  const mine = typeof sessionID === "string" && !!sessionID && (sessionID === job.parentSessionID || (Array.isArray(chain) && chain.includes(sessionID)));
-  if (!mine) return { ok: false, status: 403, error: "that job belongs to another session" };
+  if (!callerOwnsJob(job, sessionID, deps)) return NOT_YOURS;
   if (job.supersededBy && jobs.some((j) => j.id === job.supersededBy)) {
     const newest = newestRecordFor(jobs, job.childSessionID);
     const eligible = newest && newest.origin !== "observed" && completionOwnerOf(newest) === "manta";
@@ -6728,10 +6762,7 @@ export async function extendJob(id, input, deps = {}) {
       return { ok: false, status: 409, error: "only jobs started with delegate can be extended" };
     }
     if (job.status !== "running") return { ok: false, status: 409, error: `that job is not running (${job.status})` };
-    const sessionID = input?.sessionID;
-    const chain = typeof deps.replacementChain === "function" ? deps.replacementChain(job.parentSessionID) : null;
-    const mine = typeof sessionID === "string" && !!sessionID && (sessionID === job.parentSessionID || (Array.isArray(chain) && chain.includes(sessionID)));
-    if (!mine) return { ok: false, status: 403, error: "that job belongs to another session" };
+    if (!callerOwnsJob(job, input?.sessionID, deps)) return NOT_YOURS;
     if (!Number.isInteger(minutes) || minutes < 15 || minutes > 480) {
       return { ok: false, status: 400, error: "minutes must be a whole number between 15 and 480" };
     }
@@ -6982,6 +7013,7 @@ export function createDelegateEngine(baseDeps) {
     },
     reconcileTaskQuestions: () => reconcileTaskQuestions(deps),
     stopJob: (id) => stopJob(id, deps),
+    stopOwnedJob: (id, input) => stopOwnedJob(id, input, deps),
     deleteJob: (id, opts) => deleteJob(id, deps, opts),
     pauseJob: (id) => pauseJob(id, deps),
     resumeJob: (id) => resumeJob(id, deps),

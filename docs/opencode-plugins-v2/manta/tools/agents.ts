@@ -141,6 +141,7 @@ export const tools: ToolDef[] = [
       "It runs in the background in its own session (code-editing agents get their own branch).",
       "A task runs in the project of this chat unless you name another with `project`; in your own conversation you must name one. Call agent_projects for the ids.",
       "Returns immediately; the result arrives later as a separate message — do not guess it.",
+      "To see which tasks you handed off and whether they still run, call `delegate_list`; to end one that is no longer wanted (it also frees its background slot), call `delegate_stop` with its job id.",
       "Leave `model` empty to use the agent's own model; set it (an approved \"provider/model\") only when the user asks, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hit a usage limit.",
     ].join(" "),
     input: input(
@@ -242,7 +243,8 @@ export const tools: ToolDef[] = [
     name: "agent_start_task",
     description:
       "Start a task in one of your projects from your own conversation. It runs in the background in that project (your own branch if you edit files). " +
-      "Returns at once; the result arrives later as a separate message — don't guess it. Only in your own conversation.",
+      "Returns at once; the result arrives later as a separate message — don't guess it. Only in your own conversation. " +
+      "To see which tasks you started and whether they still run, call `delegate_list`; to end one that is no longer wanted, call `delegate_stop` with its task id.",
     // `continueJob` is optional and last: an optional key before a required one is silently dropped by strict tool schemas
     input: input(
       {

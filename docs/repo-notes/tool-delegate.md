@@ -42,6 +42,30 @@ and worktree all belong to it.
   `/api/delegate/:id/send {prompt, sessionID}` and returns the server's error
   text (not a throw) on a refusal. `execute` returns promptly; the engine owns
   the lifecycle.
+- **A chat stops the jobs it started, and only those.** `delegate_stop` POSTs
+  `/api/delegate/:id/stop {sessionID, messageID, callID}` → `delegateStopResponse`
+  (`delegateRoute.mjs`). **The caller is verified before anything else:** the box token
+  only says "something on this box", so `sessionID` is believed only when
+  `verifyRequestCall` (`requests/delivery.mjs`, the check the launching tools use) finds
+  the RUNNING `delegate_stop` call `messageID`/`callID` in that session's own transcript
+  with exactly this job id as its input; a forged, replayed or mismatched caller is a
+  403 and the engine is never asked (an unreadable transcript is a 503, also no stop).
+  Then `stopOwnedJob` (`delegate.mjs`): the verified session must be the job's parent or a
+  session of its handoff chain, earlier or later part alike (`callerOwnsJob`, also used
+  by `delegate_send` / `delegate_extend`, which do NOT verify the calling tool call: send
+  does only for request-tracked chats, extend not at all), else 403; a job that is not
+  running or paused is a 409 "not running (<status>)", so stopping twice is harmless;
+  then `stopJob`'s semantics. **If opencode can't interrupt the job's session (anything
+  but "session not found") the job is NOT recorded as stopped**: it stays running with its
+  slot, nothing is delivered, `delegate_stop` answers 502 "couldn't interrupt … still
+  running" and the tool relays it. The UI (`delegate:stop`) calls `stopJob` directly and shows
+  that error; the sweeper's orphan and paused-too-long stops try again on their next pass.
+  **Job ids are 8 hex characters OR
+  `job_<uuid>`** — a request-tracked job (every `agent_handoff` / `agent_start_task`
+  task) takes the id its durable reservation minted — and `matchDelegateJobPath`
+  (`delegateRoute.mjs`) is the one matcher of the `/api/delegate/:id[/action]` route.
+  Before it accepted `job_<uuid>` those jobs answered 404 to stop / send / extend.
+  `delegate_list` shows the job's `displayTitle` and agent (never the slug in `name`).
 - **One run = one record; `delegate_send` starts another round.** A record is
   never brought back from a terminal state. `delegate_send` (only for the
   caller's own finished, Manta-owned job) appends a NEW record on the same
