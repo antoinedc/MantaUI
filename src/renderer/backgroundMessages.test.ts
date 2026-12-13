@@ -221,6 +221,35 @@ describe("digestUnits / timeSpan", () => {
     expect(lines.map((l) => [l.failed, l.count])).toEqual([[true, 1], [false, 1]]);
   });
 
+  const cap = (n: number, plugin: string, status: string, ref?: string) => [
+    user(`p${n}`, `[MantaUI capability job] ${plugin} job job-${n} finished with status "${status}".`, { kind: "plugin", ...(ref ? { ref } : { ref: `job-${n}` }) }, T0 + n * 60_000),
+    reply(`pr${n}`, `${plugin} run ${n} ${status}`, T0 + n * 60_000 + 1000),
+  ];
+
+  it("a plugin is one source across its runs: two successful runs with different job ids are one counted line", () => {
+    const { lines } = digestUnits(mk([...cap(1, "ios-build", "done"), ...cap(2, "ios-build", "done")]), new Map());
+    expect(lines.map((l) => [l.name, l.count, l.failed, l.text])).toEqual([["ios-build", 2, false, "ios-build run 2 done"]]);
+  });
+
+  it("a plugin's failure stays its own line next to its successes", () => {
+    const { lines } = digestUnits(mk([...cap(1, "ios-build", "done"), ...cap(2, "ios-build", "failed"), ...cap(3, "ios-build", "done")]), new Map());
+    expect(lines.map((l) => [l.name, l.count, l.failed])).toEqual([["ios-build", 1, true], ["ios-build", 2, false]]);
+  });
+
+  it("two different plugins with no reference are two lines, never one \u00d72 attributed to the second", () => {
+    const bare = (n: number, plugin: string) => [
+      user(`b${n}`, `[MantaUI capability job] ${plugin} job j${n} finished with status "done".`, { kind: "plugin" }, T0 + n * 60_000),
+      reply(`br${n}`, `${plugin} ok`, T0 + n * 60_000 + 1000),
+    ];
+    const { lines } = digestUnits(mk([...bare(1, "ios-build"), ...bare(2, "mac-notarize")]), new Map());
+    expect(lines.map((l) => [l.name, l.count])).toEqual([["ios-build", 1], ["mac-notarize", 1]]);
+  });
+
+  it("messages with no reference and nothing to tell them apart are never the same sender", () => {
+    const { lines } = digestUnits(mk([user("w1", "one", { kind: "webhook" }), reply("wr1", "a"), user("w2", "two", { kind: "webhook" }, T0 + 60_000), reply("wr2", "b", T0 + 61_000)]), new Map());
+    expect(lines.map((l) => l.count)).toEqual([1, 1]);
+  });
+
   it("the time span runs from the first to the last event", () => {
     const units = mk([...chk(0, "j", "a"), ...chk(30, "j", "b")]);
     expect(timeSpan(units)).toBe("20:30 – 21:00");

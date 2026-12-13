@@ -126,6 +126,11 @@ export type BackgroundUnit = {
   id: string;
   kind: BackgroundKind;
   ref: string | null;
+  /**
+   * Who the sender is, for folding repeats into one digest line: a plugin by its own name (its `ref` is the job, which is new every run),
+   * anything else by its `ref`. A message with nothing to say who sent it is its own source, never merged with another such message.
+   */
+  source: string;
   user: OpencodeMessage;
   /** Manta's reply: the assistant rows after it, in order. Empty until it starts. */
   replies: OpencodeMessage[];
@@ -147,6 +152,10 @@ export type BackgroundPlan = {
 };
 
 export const EMPTY_PLAN: BackgroundPlan = { rows: [], blocks: new Map(), anchorOf: new Map() };
+
+/** `kind|who`; see `BackgroundUnit.source`. The message id is the fallback, so an unidentified message only ever matches itself. */
+const sourceOf = (kind: BackgroundKind, ref: string | null, pluginName: string | undefined, id: string): string =>
+  `${kind}|${kind === "plugin" ? (pluginName ? `name:${pluginName}` : `msg:${id}`) : ref ? `ref:${ref}` : `msg:${id}`}`;
 
 const questionToolPart = (m: OpencodeMessage): boolean => m.parts.some((p) => p.type === "tool" && p.tool === "question");
 
@@ -180,15 +189,18 @@ export function planBackground(
     while (j < visible.length && visible[j].info.role === "assistant" && !isBoxPostedMessage(visible[j])) replies.push(visible[j++]);
     i = j - 1;
     const sent = concatUserMessageText(m);
+    const parsed = parseSender(kind, sent);
+    const ref = m.info.origin?.ref ?? null;
     items.push({
       unit: {
         id: m.info.id,
         kind,
-        ref: m.info.origin?.ref ?? null,
+        ref,
+        source: sourceOf(kind, ref, parsed.name, m.info.id),
         user: m,
         replies,
         asks: replies.some((r) => askingMessageIds.has(r.info.id) || questionToolPart(r)),
-        failed: parseSender(kind, sent).failed === true,
+        failed: parsed.failed === true,
       },
     });
   }
@@ -225,7 +237,7 @@ export function planBackground(
 }
 
 const sameUnit = (a: BackgroundUnit, b: BackgroundUnit): boolean =>
-  a.user === b.user && a.kind === b.kind && a.ref === b.ref && a.asks === b.asks && a.failed === b.failed && a.replies.length === b.replies.length && a.replies.every((r, i) => r === b.replies[i]);
+  a.user === b.user && a.kind === b.kind && a.ref === b.ref && a.source === b.source && a.asks === b.asks && a.failed === b.failed && a.replies.length === b.replies.length && a.replies.every((r, i) => r === b.replies[i]);
 
 /**
  * Keep the previous plan's block objects wherever nothing changed, so a memoised block row does not redraw for a message elsewhere in the
@@ -275,7 +287,7 @@ export function describeUnit(u: BackgroundUnit, names: SourceNames): SourceLine 
 export type DigestLine = { key: string; kind: BackgroundKind; count: number; failed: boolean; name: string; text: string };
 
 /** The same sender, and whether it failed: failures are never merged into a healthy run of the same sender. */
-const digestKey = (u: BackgroundUnit): string => `${u.kind}|${u.ref ?? ""}|${u.failed ? "bad" : "ok"}`;
+const digestKey = (u: BackgroundUnit): string => `${u.source}|${u.failed ? "bad" : "ok"}`;
 
 export const DIGEST_MAX_LINES = 3;
 
