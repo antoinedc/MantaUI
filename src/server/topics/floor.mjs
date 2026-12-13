@@ -9,7 +9,7 @@
 // The floor is driven by facts the box already keeps, not by a hook inside the delegate engine: the sweep (and a debounced nudge on `delegate.updated`
 // / `schedule.updated`) lists jobs and schedules made in the last day, and a durable link row (`topic_job`, `topic_schedule`) says which ones are done.
 import { newTopicId } from "./liveStore.mjs";
-import { displayTitle } from "../jobTitle.mjs";
+import { displayTitle, briefHead } from "../jobTitle.mjs";
 import { sha } from "./unitPlan.mjs";
 import { isPlaceholderTitle } from "./titles.mjs";
 import { buildJoinPrompt, readJoinAnswer, JOIN_MAX_CANDIDATES, JOIN_TIMEOUT_MS } from "./joinCheck.mjs";
@@ -75,7 +75,9 @@ export function createFloor({ core, d }) {
    * EARLIER part of the chain than `sessionId`, the session the work was started from; reading it there finds nothing); else the newest message a person typed
    * in `sessionId` before the launch. The request's session is used only when it belongs to the same project chat as `sessionId` (a row can't be placed
    * anywhere else); otherwise the message is paired with `sessionId`, as it was before the request named a session.
-   * @returns {Promise<{ messageId: string, sessionId: string }|null>}
+   * `guessed` is the request store's own flag (see `sourceOfChild`): the message was taken as "the latest human message" when the work launched, not confirmed as
+   * the ask the work ran for, so it can be another ask than the job's own.
+   * @returns {Promise<{ messageId: string, sessionId: string, guessed?: boolean }|null>}
    */
   async function messageForLaunch({ sessionId, childSessionId, at }) {
     try {
@@ -83,7 +85,7 @@ export function createFloor({ core, d }) {
       if (fromRequest?.messageId) {
         const theirs = fromRequest.sessionId && fromRequest.sessionId !== sessionId ? core.threadOfSession(fromRequest.sessionId) : null;
         const sameChat = theirs && theirs.thread.key === core.threadOfSession(sessionId)?.thread.key;
-        return { messageId: fromRequest.messageId, sessionId: sameChat ? fromRequest.sessionId : sessionId };
+        return { messageId: fromRequest.messageId, sessionId: sameChat ? fromRequest.sessionId : sessionId, ...(fromRequest.guessed ? { guessed: true } : {}) };
       }
     } catch (e) {
       core.warnOnce("floor:request", "[topics] the request record of a launch couldn't be read:", e?.message ?? e);
@@ -201,7 +203,8 @@ export function createFloor({ core, d }) {
 
   // ---------- the join check ----------
 
-  const checkKey = (sessionId, messageId) => `${sessionId}|${messageId}`;
+  // One check per launching message, so every job it started lands together. A guessed message is not their common ask: each job is judged on its own brief, so each has its own check.
+  const checkKey = (sessionId, messageId, jobId = null) => (jobId ? `${sessionId}|${messageId}|${jobId}` : `${sessionId}|${messageId}`);
   const warnJoin = (cause, e) => core.warnOnce(`join:${cause}:${Math.floor(core.now() / HOUR_MS)}`, `[topics] a hand-off's join check wasn't used (${cause}); a new topic is made:`, e?.message ?? e ?? "");
 
   /** The open topics of a thread a hand-off could join: not done, newest activity first, at most JOIN_MAX_CANDIDATES. */
@@ -218,18 +221,21 @@ export function createFloor({ core, d }) {
    * is kept for the next pass. The outcome is `join` (a candidate id), `new` (the model said so), `none` (no open topic: no call made) or `unchecked` (the
    * check couldn't run or its answer wasn't usable).
    */
-  async function startCheck(key, { messageSessionId, messageId, thread, j }) {
+  async function startCheck(key, { messageSessionId, messageId, thread, j, guessed = false }) {
     let outcome = { kind: "unchecked" };
     try {
       const candidates = await joinCandidates(thread);
       if (!candidates.length) outcome = { kind: "none" };
       else {
-        let message = "";
-        try {
-          const r = await d.history?.({ op: "texts", sessionId: messageSessionId, ids: [messageId], maxChars: 600 });
-          message = String(r?.texts?.[messageId] ?? "");
-        } catch (e) {
-          warnJoin("the launching message couldn't be read", e);
+        // What the work is, in words: the launching message, unless the request store only guessed it, then the job's own brief (when it has one).
+        let message = guessed ? clip(briefHead(j.prompt), 600) : "";
+        if (!message) {
+          try {
+            const r = await d.history?.({ op: "texts", sessionId: messageSessionId, ids: [messageId], maxChars: 600 });
+            message = String(r?.texts?.[messageId] ?? "");
+          } catch (e) {
+            warnJoin("the launching message couldn't be read", e);
+          }
         }
         if (message) {
           let requestTitle = null;
@@ -274,17 +280,17 @@ export function createFloor({ core, d }) {
    * placement). Starts a check when none exists and there is room; the job then waits for a later pass.
    * @returns {{ wait: true }|{ outcome: object }|null}
    */
-  function joinDecision(j, thread, { sessionId, messageId }) {
+  function joinDecision(j, thread, { sessionId, messageId, guessed = false }) {
     if (typeof d.joinCheck !== "function") return null;
     if (live.row(sessionId, messageId)) return null; // the message is in a topic (or was moved out of one on purpose): the existing rules decide
-    const key = checkKey(sessionId, messageId);
+    const key = checkKey(sessionId, messageId, guessed && briefHead(j.prompt).trim() ? j.id : null);
     const c = checks.get(key);
     if (c?.state === "running") return { wait: true };
     if (c) return { outcome: c.outcome };
     if (checksInFlight >= JOIN_MAX_IN_FLIGHT) return { wait: true };
     checksInFlight++;
     checks.set(key, { state: "running" });
-    void startCheck(key, { messageSessionId: sessionId, messageId, thread, j }); // background on purpose: the sweep must not wait for a model
+    void startCheck(key, { messageSessionId: sessionId, messageId, thread, j, guessed }); // background on purpose: the sweep must not wait for a model
     return { wait: true };
   }
   const pruneChecks = () => {

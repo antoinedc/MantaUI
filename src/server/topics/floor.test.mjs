@@ -556,6 +556,60 @@ test("join check: a message the request names with no session of its own is read
   });
 });
 
+// A request made from "the latest human message" when the work launched (still implicit) can carry a message that is a different ask than the one the work
+// ran for: two asks typed close together, a title about one and a message about the other. The check is then shown the job's own brief.
+const GUESSED = { messageId: "m_other", sessionId: "ses_chat", guessed: true };
+const BRIEF = "Stop duplicate places showing up in one reel: compare the pairs and keep one.";
+const brief = (extra = "") => `${BRIEF}${extra}\n\n---\nProject brief the server appended: never shown to the check.`;
+
+test("join check: a guessed launching message is not what the check reads — it is shown the job's own brief (without the project brief the server appends) and the request title", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, requestTitles: { ses_c1: "Duplicate places in a reel" }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: async () => "t_a" }, async (w) => {
+    w.topic("t_a", { title: "Duplicate places", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(w.rec.join.length, 1);
+    const asked = w.rec.join[0].instruction;
+    assert.match(asked, /Stop duplicate places showing up in one reel/);
+    assert.doesNotMatch(asked, /background processes/, "the other ask is never shown as the work's own words");
+    assert.doesNotMatch(asked, /Project brief the server appended/);
+    assert.match(asked, /Title of the request: Duplicate places in a reel/);
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.equal(w.engine.topicOfJob("j1"), "t_a");
+    assert.deepEqual({ ...w.live.jobSource("j1") }, { session_id: "ses_chat", message_id: "m_other" }, "the work is still placed on the message the request names");
+  });
+});
+
+test("join check: a confirmed launching message is still what the check reads, even when the job has a brief", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: { messageId: "m_ask", sessionId: "ses_chat", guessed: false } }, history: joinHistory({ m_ask: "the review flagged the URL field too, drop it" }), joinCheck: async () => "new" }, async (w) => {
+    w.topic("t_a", { title: "Review", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.match(w.rec.join[0].instruction, /drop it/);
+    assert.doesNotMatch(w.rec.join[0].instruction, /Stop duplicate places/);
+  });
+});
+
+test("join check: a guessed message and a job with no brief to show — the message is read as before, nothing is lost", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "keep going on the review" }), joinCheck: async () => "new" }, async (w) => {
+    w.topic("t_a", { title: "Review", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.match(w.rec.join[0].instruction, /keep going on the review/);
+  });
+});
+
+test("join check: two jobs that guessed the same message are each checked on their own brief (a shared message is not their common ask), not on one shared answer", async () => {
+  const jobs = [job("j1", { childSessionID: "ses_c1", prompt: brief(" First job.") }), job("j2", { childSessionID: "ses_c2", createdAt: NOW - 30 * 60_000, prompt: "Map every background process the box runs." })];
+  await run({ jobs, sourceMessages: { ses_c1: GUESSED, ses_c2: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: async (a) => (/Map every background/.test(a.instruction) ? "new" : "t_a") }, async (w) => {
+    w.topic("t_a", { title: "Duplicate places", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(w.rec.join.length, 2, "one check per job, started together");
+    assert.ok(w.rec.join.some((c) => /First job\./.test(c.instruction) && !/Map every background/.test(c.instruction)));
+    assert.ok(w.rec.join.some((c) => /Map every background/.test(c.instruction) && !/First job\./.test(c.instruction)));
+  });
+});
+
 test("join check: a box with no check dependency places work exactly as before", async () => {
   await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }) }, async (w) => {
     w.topic("t_a", { messages: ["m_old"] });

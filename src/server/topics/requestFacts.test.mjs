@@ -75,17 +75,34 @@ test("a box that never tracked requests has no file and no requests", () => {
 test("the message a child session's work ran for comes back WITH the session it was typed in (the request's own source session), null when nothing names it", () => {
   const s = seed();
   try {
-    assert.deepEqual(sourceOfChild("ses_child1", { path: s.path }), { messageId: "msg_a", sessionId: "ses_chat" });
+    assert.deepEqual(sourceOfChild("ses_child1", { path: s.path }), { messageId: "msg_a", sessionId: "ses_chat", guessed: false }, "no label row: nothing says the message was a guess");
     // a request whose message sits in an earlier part of the hand-off chain: the session is that part, not the one the work was started from
     const db = new DatabaseSync(s.path);
     db.prepare("INSERT INTO request (id,enrollment_id,project_slug,revision,record_revision,title,objective,source_span,source_session,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
       .run("req_e", "enr1", "envie", 1, 1, "Earlier part", "o", JSON.stringify({ start: 0, end: 3, quote: "abc", userMessageId: "msg_e" }), "ses_earlier_part", NOW, NOW);
     db.exec("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,request_id,source_span,intent,agent,status,child_session_id,job_id) VALUES ('op3','p3','h','enr1','req_e','{}','{}','dev','done','ses_child3','job_3')");
     db.close();
-    assert.deepEqual(sourceOfChild("ses_child3", { path: s.path }), { messageId: "msg_e", sessionId: "ses_earlier_part" });
+    assert.deepEqual(sourceOfChild("ses_child3", { path: s.path }), { messageId: "msg_e", sessionId: "ses_earlier_part", guessed: false });
     assert.equal(sourceOfChild("ses_nobody", { path: s.path }), null);
     assert.equal(sourceOfChild("", { path: s.path }), null);
     assert.equal(sourceOfChild("ses_child1", { path: join(tmpdir(), "no-such-dir-topics", "state.sqlite") }), null);
+  } finally {
+    s.done();
+  }
+});
+
+test("a request still implicit (made from \"the latest human message\" when the work launched) is a guessed pairing; one that a classification or a caller's source confirmed is not", () => {
+  const s = seed();
+  try {
+    const db = new DatabaseSync(s.path);
+    db.exec("INSERT INTO request_label (request_id, implicit, project, explicit) VALUES ('req_a', 1, NULL, 0)");
+    db.close();
+    assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, true, "req_a is implicit");
+    assert.equal(sourceOfChild("ses_child2", { path: s.path }).guessed, false, "req_b has a label row with implicit 0");
+    const again = new DatabaseSync(s.path);
+    again.exec("UPDATE request_label SET implicit = 0 WHERE request_id = 'req_a'");
+    again.close();
+    assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, false, "a later classification adopts the request: no longer a guess");
   } finally {
     s.done();
   }

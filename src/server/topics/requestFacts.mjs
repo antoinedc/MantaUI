@@ -93,9 +93,12 @@ export function readRequestFacts({ path = requestStorePath(), now = Date.now(), 
  * The human message a piece of work ran for: the source message of the request whose operation (or attempt) names this child session, and the session that
  * message was typed in (the request's own source session: after a hand-off it is often an EARLIER part of the chain than the session the work was started from,
  * and a message can only be read from the session it lives in). Read-only (same rules as above); null when the request store has nothing, never a guess.
+ * `guessed` is true when the request is still an implicit one: the work launched before any classification or caller-named source had confirmed which
+ * message it was for, so the intake took "the latest human message" at that moment. Two asks typed close together make that a different ask than the one the
+ * work ran for (a title about one thing, a message about another), so the topics floor does not show that message to the join check as the work's own words.
  * @param {string} childSessionId
  * @param {{ path?: string }} [o]
- * @returns {{ messageId: string, sessionId: string|null }|null}
+ * @returns {{ messageId: string, sessionId: string|null, guessed: boolean }|null}
  */
 export function sourceOfChild(childSessionId, { path = requestStorePath() } = {}) {
   if (!childSessionId || !existsSync(path)) return null;
@@ -103,11 +106,11 @@ export function sourceOfChild(childSessionId, { path = requestStorePath() } = {}
   try {
     db.exec("PRAGMA query_only = 1");
     const row =
-      db.prepare("SELECT r.source_span, r.source_session FROM operation o JOIN request r ON r.id = o.request_id WHERE o.child_session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId) ??
-      db.prepare("SELECT r.source_span, r.source_session FROM attempt a JOIN request r ON r.id = a.request_id WHERE a.session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId);
+      db.prepare("SELECT r.source_span, r.source_session, l.implicit AS implicit FROM operation o JOIN request r ON r.id = o.request_id LEFT JOIN request_label l ON l.request_id = r.id WHERE o.child_session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId) ??
+      db.prepare("SELECT r.source_span, r.source_session, l.implicit AS implicit FROM attempt a JOIN request r ON r.id = a.request_id LEFT JOIN request_label l ON l.request_id = r.id WHERE a.session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId);
     const span = parseJson(row?.source_span, {});
     if (typeof span.userMessageId !== "string" || !span.userMessageId) return null;
-    return { messageId: span.userMessageId, sessionId: typeof row.source_session === "string" && row.source_session ? row.source_session : null };
+    return { messageId: span.userMessageId, sessionId: typeof row.source_session === "string" && row.source_session ? row.source_session : null, guessed: Number(row.implicit) === 1 };
   } finally {
     db.close();
   }
