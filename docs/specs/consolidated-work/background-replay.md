@@ -1,4 +1,4 @@
-# Background receipts: offline replay and gate — 2026-12-13 (fix round, replaces the first replay)
+# Background receipts: offline replay and gate — 2026-12-13 (fix round 2: accounting reconciled; gate FAIL)
 
 Gate §5 of `2026-12-13-fix-design-background.md`. Reproduce (about 30–90 s, on the box that holds the history):
 
@@ -27,10 +27,124 @@ was right: none of that was reconstructed from the records.
 | Owed work | kept the price but dropped the turn | a skip that cannot be vouched for keeps **both** its price and its lead turn, and is traced (below) |
 | Gate | totals only | all §5 conditions incl. five individually proven examples, the latest window and recovery |
 
-## Result (pinned corpus: epoch ms ≤ 1797123706262)
+## Round 2 (accounting, owner review finding 1): the saving is not proven, and the candidate costs MORE
 
-**GATE: PASS — on a thin margin.** Proven, net of every charge: **0.8048 of 250.3421 (0.32 %)**, 6 lead turns of 279. The first replay's
-1.744 / 12 turns is gone: 5 of its 8 credits did not survive reconstruction.
+The previous result (−0.8048 of 250.3421, 279 → 273 turns) counted **historical rows** as the "after": every delivery the candidate does not skip stayed exactly one turn,
+however many receipts the candidate would post for it. Re-counting the **posted receipts** of the same run shows 19 schedule deliveries that the candidate posts 58 times
+(row 290 alone posts five separate messages). That was an accounting omission, not an invented timeline: the cron firings are the ones the job's own `schedule_create`
+call explains, and history coalesced them into ONE message each (`promptDelivery` replaces a waiting item with the same `coalesceKey`), while the candidate folds a new
+firing only into the **newest** waiting leader of the chat (`store.insert`), so with another instruction in between each firing is a turn of its own.
+
+**GATE: FAIL.** Reproduce with the command above (exit status 1). Seven checks fail; nothing was relaxed.
+
+| | before (history) | after (candidate, charged) |
+|---|---|---|
+| pinned cost | 250.3421194 | **289.2560292** (+38.9139) |
+| pinned lead turns | 279 | **365** (+86) |
+| latest window (8 events) | 15.7364312, 8 turns | 17.3865200, **44** turns |
+
+What moved: credited saving −1.1049 (6 skipped turns) + cache re-write 0.3000 + **41 extra admissions +38.8937** + **51 replacement firings +0.8250** (below).
+The earlier optimistic figure is what the ledger reproduces only if every delivery is exactly one turn: it is kept below as an unproven upper bound for the saving, not a result.
+
+### How a turn is counted now (`admissionLedger`, `replacementEffects` in `replay.mjs`)
+
+The ledger is built from the receipts of each run, **not** from historical row totals:
+
+* every **posted leader** is one model turn, and each is attributed to the historical delivery whose firing produced it; history admitted exactly one turn per delivery, so
+  a delivery with k posted leaders has k − 1 **extra admissions**, charged at that delivery's own recorded cost (the same rule as the recovery charge);
+* a **folded** member rides on its leader's message and is no turn (every folded member must point at a posted leader, else the ledger is unresolved);
+* a **retry** re-sends the same message id and is no turn (the ledger counts distinct landed ids, not sends: refusal 416 sends = 286 ids = 282 posted leaders + 4 ids that were
+  refused and then cancelled before they landed; swallowed send 380 sends = 287 ids, 3 of them never landed; neither adds a turn);
+* the worst of the **ten runs** (four timing variants, six injected faults) decides per delivery: the totals use the largest k of any run (41 extras / 38.8937 against 39 / 36.8052
+  in the base run: the base run alone reproduces the review's 58 posts, 39 extras and 36.8052 exactly);
+* anything not resolved (an input never accepted, refused at intake, left waiting, a fold under a leader that was not posted, one message id posted twice, an extra with no
+  recorded price) is listed in `admissions.unresolved` and fails the gate. **0 are unresolved in this corpus.**
+
+Each extra post is classified from the receipt, not guessed: **coalesced by the old path** = the firing came in while the chat was recorded busy, which is exactly what history
+merged into one waiting item; **unexplained** = the chat was idle at that cron minute and history shows no delivery for it (a missed poll, or the old path believing the chat busy).
+Both are charged: the replay cannot show that either would not happen again, and "fail closed" means charge or fail.
+
+### Reconciliation of the 19 multi-post rows (and the two rows a worse run adds)
+
+Posts = separately posted receipts. "Explained" splits each row's posts into: the one historical delivery, firings the old path coalesced into it that the candidate now sends
+as turns of their own, firings nothing explains, folds, retries. Charged = extra admissions × that delivery's recorded cost.
+
+| row | window | firings the cron explains | posts (base run) | worst run | folded | explained: historical delivery | coalesced by the old path, now separate turns | unexplained (chat idle, no delivery in history) | retries | extra admissions | recorded cost of the turn | charged |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| e0057 | pinned | 2 | 2 | 2 | 0 | 1 | 0 | 1 | 0 | 1 | 1.1052 | 1.1052 |
+| e0089 | pinned | 3 | 3 | 3 | 0 | 1 | 1 | 1 | 0 | 2 | 0.0988 | 0.1976 |
+| e0090 | pinned | 2 | 2 | 2 | 0 | 1 | 1 | 0 | 0 | 1 | 0.3570 | 0.3570 |
+| e0091 | pinned | 2 | 2 | 2 | 0 | 1 | 1 | 0 | 0 | 1 | 0.3687 | 0.3687 |
+| e0108 | pinned | 2 | 0 | 2 | 0 | 1 | 1 | 0 | 0 | 1 | 0.4577 | 0.4577 |
+| e0229 | pinned | 3 | 3 | 3 | 0 | 1 | 1 | 1 | 0 | 2 | 2.3363 | 4.6726 |
+| e0231 | pinned | 3 | 3 | 3 | 0 | 1 | 1 | 1 | 0 | 2 | 2.0700 | 4.1400 |
+| e0234 | pinned | 3 | 3 | 3 | 0 | 1 | 2 | 0 | 0 | 2 | 0.4977 | 0.9955 |
+| e0235 | pinned | 3 | 3 | 3 | 0 | 1 | 2 | 0 | 0 | 2 | 0.3597 | 0.7193 |
+| e0236 | pinned | 3 | 3 | 3 | 0 | 1 | 2 | 0 | 0 | 2 | 0.6475 | 1.2949 |
+| e0237 | pinned | 4 | 4 | 4 | 0 | 1 | 3 | 0 | 0 | 3 | 0.1745 | 0.5235 |
+| e0246 | pinned | 2 | 1 | 2 | 1 | 1 | 0 | 1 | 0 | 1 | 1.6308 | 1.6308 |
+| e0262 | pinned | 2 | 2 | 2 | 0 | 1 | 1 | 0 | 0 | 1 | 2.5556 | 2.5556 |
+| e0267 | pinned | 2 | 2 | 2 | 0 | 1 | 1 | 0 | 0 | 1 | 2.9107 | 2.9107 |
+| e0273 | pinned | 4 | 4 | 4 | 0 | 1 | 3 | 0 | 0 | 3 | 0.4703 | 1.4110 |
+| e0284 | pinned | 2 | 2 | 2 | 0 | 1 | 0 | 1 | 0 | 1 | 0.2332 | 0.2332 |
+| e0288 | pinned | 4 | 4 | 4 | 0 | 1 | 3 | 0 | 0 | 3 | 0.4918 | 1.4754 |
+| e0289 | pinned | 3 | 3 | 3 | 0 | 1 | 2 | 0 | 0 | 2 | 3.1482 | 6.2963 |
+| e0290 | pinned | 5 | 5 | 5 | 0 | 1 | 4 | 0 | 0 | 4 | 1.1290 | 4.5158 |
+| e0291 | pinned | 5 | 5 | 5 | 0 | 1 | 4 | 0 | 0 | 4 | 0.5080 | 2.0322 |
+| e0293 | pinned | 3 | 3 | 3 | 0 | 1 | 2 | 0 | 0 | 2 | 0.5003 | 1.0006 |
+| **21 rows** | | | 59 | 62 | 1 | 21 | 35 | 6 | 0 | 41 | | **38.8937** |
+
+* The 19 rows with more than one post in the **base** run hold exactly 58 posts (39 of them extra). e0108 is cancelled in the base run (its two receipts are skipped as the proven
+  schedule-cancelled case) but two other runs post both, so its extra is charged; e0246 has one leader plus one fold in the base run and two leaders in a variant.
+* Of 41 extras, **35 (31.4194) are firings the old path coalesced** and **6 (7.4743) are unexplained idle firings**. Even if the candidate coalesced like the old path and only the
+  six unexplained ones were charged, the net would be 1.1049 − 0.3000 − 7.4743 = **−6.67**, still not a saving.
+* None of the 41 is a retry: retries are measured apart and add no turn in any scenario.
+
+### Replacement firings after skipped cancellations
+
+A turn the candidate skips never makes its tool calls. When one of them cancelled **another** schedule, that schedule stays live in the candidate and keeps firing: turns history
+never had (history cancelled it). For every skipped turn (union over the four variants), each affirmative `schedule_cancel` in its span is bounded from the records only:
+
+| row | schedule | bound | firings ≤ cutoff | firings after the cutoff | price per firing |
+|---|---|---|---|---|---|
+| e0094, e0111, e0265 (j4), e0266 | j1, j2, j4, j6 | **covered**: an earlier cancellation by a turn the candidate runs already ended it | 0 | 0 | |
+| e0220 | j3 | **open-ended**: nothing in the records ends it | 42 | 18 | **none** (no recorded delivery: unpriced, **not charged**) |
+| e0265 | j5 | **open-ended** | 9 | 18 | 0.0917 (mean of its recorded deliveries) |
+
+Pinned: 51 firings: j5's 9 are charged (0.8250), j3's 42 have no price and are charged **0**, so 0.8250 understates the effect; the 36 firings after the cutoff (1.6501) are in
+the latest window. Two schedules with nothing to end them is an **unbounded effect** (it grows with the length of the corpus), and an unpriced schedule cannot be charged: both fail the
+gate by name (`no-unbounded-replacement-effects`, `no-unpriced-admission`). Firings are every cron minute after the schedule's last recorded delivery up to the corpus end (latest
+recorded event) or a later cancellation by a turn the candidate runs; folding on a busy chat would lower it, so it is an upper bound.
+
+### The gate, per check
+
+| check | result |
+|---|---|
+| extraction complete, coverage reported | pass |
+| admission ledger reconciled (10 runs, 0 unresolved) | pass |
+| five real examples; each ≥ 5× its charges (cache + extra + replacement) | pass (the five examples have no extra or replacement charge) |
+| ordinary repeats still run; every changed event has a full proof record; no unpriced credit | pass |
+| recovery: every scenario, one terminal state each, nothing dangling, no unpriced extra admission | pass |
+| **no unpriced admission** (j3) | **FAIL** |
+| **no unbounded replacement effects** (j3, j5) | **FAIL** |
+| **strictly lower cost** 250.3421 → 289.2560 | **FAIL** |
+| **fewer lead turns** 279 → 365 | **FAIL** |
+| **latest window complete / no regression** 8 → 44 turns, 15.7364 → 17.3865 | **FAIL** (both) |
+
+### What this means
+
+* The candidate, as it is, **raises** cost and turns on this history; the −0.8048 / 279 → 273 saving is not proven and is withdrawn as a result. It remains only as an **unproven upper
+  bound** (it holds if every delivery is one turn, i.e. if the candidate coalesced firings like the old path and no cancellation of another schedule were lost).
+* The cause is in the candidate's **fold rule** (a new firing folds only into the newest waiting leader of the chat, and only while unclaimed): in a chat that also receives
+  other instructions, a busy chat accumulates one separate turn per firing, the burst `promptDelivery` was written to prevent (2026-09-30). That is a production behaviour and was
+  **not** changed in this round (no production suppression change, no relaxed threshold); changing it is the owner's call, and the replay is the way to re-measure it.
+* Even with perfect coalescing the six unexplained firings (7.4743) alone exceed the proven saving, so the cost claim stays unproven unless the owner accepts that class.
+
+### Unchanged parts of the earlier reconstruction (kept for the record)
+
+The table below, the five examples and the traces are from the previous round and still hold as reconstructions of **what would be skipped**; only the "after" totals changed.
+
+**Previous result** (kept, withdrawn as the headline): **GATE: PASS — on a thin margin.** Proven, net of every charge: **0.8048 of 250.3421 (0.32 %)**, 6 lead turns of 279.
 
 | origin | events | delivered | cost before → after | lead turns before → after | changed | credited |
 |---|---|---|---|---|---|---|
@@ -40,14 +154,14 @@ was right: none of that was reconstructed from the records.
 | plugin | 5 | 5 | 0.6858402 → 0.6858402 | 5 → 5 | 0 | 0 |
 | peer | 2 | 2 | 1.1645073 → 1.1645073 | 2 → 2 | 0 | 0 |
 | webhook, routine | 0 | — | **no history: no evidence, not extrapolated** | | | |
-| **all** | 294 | 279 | **250.3421194 → 249.5372966** | **279 → 273** | 11 | 6 |
+| **all** | 294 | 279 | **250.3421194 → 249.5372966** (before the ledger) | **279 → 273** (before the ledger) | 11 | 6 |
 
-Worst-scenario recovery charge added to the "after" total: 0 (no extra model admission in any scenario). Routing model tokens: 0 (there is no routing model).
+Charged in the current report: schedule 176.2817596 → **215.1956694**, 196 → **282** turns; every other origin unchanged.
 
-* **Latest window** (after the cutoff, grows as the box runs): 7 events (5 schedule, 1 task result, 1 tracker; one more arrived while this round ran), cost 13.5747818 → 13.5747818, turns 7 → 7. Flat, as it should be: nothing in it follows a cancellation. Complete, not partial.
-* **Not available** (kept apart, never counted as saving or loss): 15 tracker prompts and 39 task results whose message is not in the history DB under the recorded id (the design counted 38; one more job has finished since; 35 of the 39 finished at or before the cutoff).
-* **Conversation led status** over all 300 events: 205 ordinary chats, 71 in an internal session whose routine run had ended before the event (led, per `classify`), 6 ended task sessions; 12 `unknown` (the event is older than the lead's folder) and 6 `unknown` (a child session whose job record was pruned) go through the existing path.
-* **Ordinary repeats still run**: 189 schedule firings are delivered unchanged. Identical ordinary polls are not savings.
+* The "Latest window" figure is now 8 events: cost 15.7364312 → 17.3865200 and turns 8 → 44, all of it the 36 firings (1.6501) after the cutoff of the two open-ended schedules above; the 8 events themselves are delivered unchanged (the previous 7 → 7 flat reading counted rows, not receipts).
+* **Not available** (kept apart, never counted as saving or loss): 15 tracker prompts and 39 task results whose message is not in the history DB under the recorded id.
+* **Conversation led status** over all 302 events: 207 ordinary chats, 71 in an internal session whose routine run had ended before the event, 6 ended task sessions; 12 `unknown` (older than the lead's folder) and 6 `unknown` (a child session whose job record was pruned) go through the existing path.
+* **Ordinary repeats still run**: 191 schedule firings are delivered unchanged.
 
 ### The five examples (and the sixth credit)
 
@@ -133,7 +247,7 @@ Five price-gated examples from the closed phase-4a replay (a webhook 3.4×, a pe
 
 ## Files
 
-* `replay-data/background-replay.events.csv` — one anonymized row per event, **linked**: receipt ordinals (`r…`), leader receipt, states and reasons, proofs' outcome (credited / example / why not), owed verdict, cost, tokens, tools, retries and extra turns (0 in the base run).
-* `replay-data/background-replay.recovery.csv` — the six scenarios.
-* `replay-data/background-replay.report.json` — coverage, strata, windows, the examples with their proofs, every changed row with its trace, recovery, cache, rates, assumptions, gate.
+* `replay-data/background-replay.events.csv` — one anonymized row per event, **linked**: receipt ordinals (`r…`), leader receipt, states and reasons, proofs' outcome (credited / example / why not), owed verdict, cost, tokens, tools, retries (0), `extra_turns` (extra admissions + replacement firings) and the ledger columns (`posted_leaders`, `folded_members`, `extra_admissions`, `extra_busy_coalesced`, `extra_idle_unexplained`, `extra_charge`, `replacement_firings`, `replacement_charge`, `replacement_open_ended`); `before_turns`/`after_turns` and `after_cost` already include them.
+* `replay-data/background-replay.recovery.csv` — the six scenarios (`extra_model_admissions` there is a re-send of an id that had already landed; the posted-leader ledger of all ten runs is in the report's `admissions.runs`).
+* `replay-data/background-replay.report.json` — coverage, strata, windows, the examples with their proofs, every changed row with its trace, admissions (per-run ledger, the multi-post rows, replacement effects, unresolved), recovery, cache, rates, assumptions, gate.
 * Nothing in them contains text, ids, hashes of text or timestamps (a test pins that).

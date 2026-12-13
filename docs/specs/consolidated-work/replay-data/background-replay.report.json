@@ -1,11 +1,11 @@
 {
  "cutoff": 1797123706262,
  "includeRecent": true,
- "extractedMs": 26323,
+ "extractedMs": 3344,
  "partial": false,
  "coverage": {
-  "promptOriginRows": 247,
-  "events": 301,
+  "promptOriginRows": 248,
+  "events": 302,
   "missingInHistory": 15,
   "jobsInStore": 93,
   "jobsMissingInHistory": 39,
@@ -18,13 +18,13 @@
   },
   "conversationsLed": {
    "unknown:lead-not-yet-created": 12,
-   "led:ordinary-chat": 206,
+   "led:ordinary-chat": 207,
    "led:ended-routine-run": 71,
    "unknown:child-session-no-job-record": 6,
    "led:ended-task-session": 6
   },
   "scheduleGeneration": {
-   "reconstructed": 199,
+   "reconstructed": 200,
    "no-create-call": 1,
    "create-in-another-conversation": 1
   },
@@ -54,9 +54,15 @@
    "delivered": 279,
    "missing": 15,
    "beforeCost": 250.3421194,
-   "afterCost": 249.5372966,
+   "afterCost": 289.2560292,
    "beforeTurns": 279,
-   "afterTurns": 273,
+   "afterTurns": 365,
+   "extraAdmissions": 41,
+   "extraAdmissionCharge": 38.8936882,
+   "replacementFirings": 51,
+   "replacementCharge": 0.8250444,
+   "replacementTailFirings": 0,
+   "replacementTailCharge": 0,
    "changed": 11,
    "credited": 6,
    "examples": 5,
@@ -76,6 +82,12 @@
     "afterCost": 38.4852601,
     "beforeTurns": 53,
     "afterTurns": 53,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -94,6 +106,12 @@
     "afterCost": 1.1645073,
     "beforeTurns": 2,
     "afterTurns": 2,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -112,6 +130,12 @@
     "afterCost": 0.6858402,
     "beforeTurns": 5,
     "afterTurns": 5,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -127,9 +151,15 @@
     "delivered": 196,
     "missing": 0,
     "beforeCost": 176.2817596,
-    "afterCost": 175.4769368,
+    "afterCost": 215.1956694,
     "beforeTurns": 196,
-    "afterTurns": 190,
+    "afterTurns": 282,
+    "extraAdmissions": 41,
+    "extraAdmissionCharge": 38.8936882,
+    "replacementFirings": 51,
+    "replacementCharge": 0.8250444,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 11,
     "credited": 6,
     "examples": 5,
@@ -148,6 +178,12 @@
     "afterCost": 33.7247522,
     "beforeTurns": 23,
     "afterTurns": 23,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -162,13 +198,19 @@
  },
  "latest": {
   "overall": {
-   "events": 7,
-   "delivered": 7,
+   "events": 8,
+   "delivered": 8,
    "missing": 0,
-   "beforeCost": 13.5747818,
-   "afterCost": 13.5747818,
-   "beforeTurns": 7,
-   "afterTurns": 7,
+   "beforeCost": 15.7364312,
+   "afterCost": 17.38652,
+   "beforeTurns": 8,
+   "afterTurns": 44,
+   "extraAdmissions": 0,
+   "extraAdmissionCharge": 0,
+   "replacementFirings": 0,
+   "replacementCharge": 0,
+   "replacementTailFirings": 36,
+   "replacementTailCharge": 1.6500888,
    "changed": 0,
    "credited": 0,
    "examples": 0,
@@ -188,6 +230,12 @@
     "afterCost": 2.1568968,
     "beforeTurns": 1,
     "afterTurns": 1,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -199,13 +247,19 @@
     "unpriced": 0
    },
    "schedule": {
-    "events": 5,
-    "delivered": 5,
+    "events": 6,
+    "delivered": 6,
     "missing": 0,
-    "beforeCost": 11.1671032,
-    "afterCost": 11.1671032,
-    "beforeTurns": 5,
-    "afterTurns": 5,
+    "beforeCost": 13.3287526,
+    "afterCost": 14.9788414,
+    "beforeTurns": 6,
+    "afterTurns": 42,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 36,
+    "replacementTailCharge": 1.6500888,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -224,6 +278,12 @@
     "afterCost": 0.2507818,
     "beforeTurns": 1,
     "afterTurns": 1,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -238,13 +298,19 @@
  },
  "all": {
   "overall": {
-   "events": 301,
-   "delivered": 286,
+   "events": 302,
+   "delivered": 287,
    "missing": 15,
-   "beforeCost": 263.9169012,
-   "afterCost": 263.1120784,
-   "beforeTurns": 286,
-   "afterTurns": 280,
+   "beforeCost": 266.0785506,
+   "afterCost": 306.6425492,
+   "beforeTurns": 287,
+   "afterTurns": 409,
+   "extraAdmissions": 41,
+   "extraAdmissionCharge": 38.8936882,
+   "replacementFirings": 51,
+   "replacementCharge": 0.8250444,
+   "replacementTailFirings": 36,
+   "replacementTailCharge": 1.6500888,
    "changed": 11,
    "credited": 6,
    "examples": 5,
@@ -264,6 +330,12 @@
     "afterCost": 40.6421569,
     "beforeTurns": 54,
     "afterTurns": 54,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -282,6 +354,12 @@
     "afterCost": 1.1645073,
     "beforeTurns": 2,
     "afterTurns": 2,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -300,6 +378,12 @@
     "afterCost": 0.6858402,
     "beforeTurns": 5,
     "afterTurns": 5,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -311,13 +395,19 @@
     "unpriced": 0
    },
    "schedule": {
-    "events": 201,
-    "delivered": 201,
+    "events": 202,
+    "delivered": 202,
     "missing": 0,
-    "beforeCost": 187.4488628,
-    "afterCost": 186.64404,
-    "beforeTurns": 201,
-    "afterTurns": 195,
+    "beforeCost": 189.6105122,
+    "afterCost": 230.1745108,
+    "beforeTurns": 202,
+    "afterTurns": 324,
+    "extraAdmissions": 41,
+    "extraAdmissionCharge": 38.8936882,
+    "replacementFirings": 51,
+    "replacementCharge": 0.8250444,
+    "replacementTailFirings": 36,
+    "replacementTailCharge": 1.6500888,
     "changed": 11,
     "credited": 6,
     "examples": 5,
@@ -336,6 +426,12 @@
     "afterCost": 33.975534,
     "beforeTurns": 24,
     "afterTurns": 24,
+    "extraAdmissions": 0,
+    "extraAdmissionCharge": 0,
+    "replacementFirings": 0,
+    "replacementCharge": 0,
+    "replacementTailFirings": 0,
+    "replacementTailCharge": 0,
     "changed": 0,
     "credited": 0,
     "examples": 0,
@@ -1086,22 +1182,631 @@
    "webhook": 0,
    "peer": 2,
    "plugin": 5,
-   "schedule": 190
+   "schedule": 191
   }
+ },
+ "admissions": {
+  "runs": {
+   "base0": {
+    "accepted": 317,
+    "sends": 297,
+    "distinctMessageIds": 297,
+    "retries": 0,
+    "postedLeaders": 297,
+    "foldedMembers": 5,
+    "messageIdsNotPosted": 0,
+    "extraAdmissions": 39,
+    "extraCharge": 36.8051966,
+    "unresolved": 0
+   },
+   "base1": {
+    "accepted": 317,
+    "sends": 297,
+    "distinctMessageIds": 297,
+    "retries": 0,
+    "postedLeaders": 297,
+    "foldedMembers": 5,
+    "messageIdsNotPosted": 0,
+    "extraAdmissions": 39,
+    "extraCharge": 36.8051966,
+    "unresolved": 0
+   },
+   "base2": {
+    "accepted": 317,
+    "sends": 297,
+    "distinctMessageIds": 297,
+    "retries": 0,
+    "postedLeaders": 297,
+    "foldedMembers": 5,
+    "messageIdsNotPosted": 0,
+    "extraAdmissions": 39,
+    "extraCharge": 36.8051966,
+    "unresolved": 0
+   },
+   "base3": {
+    "accepted": 317,
+    "sends": 297,
+    "distinctMessageIds": 297,
+    "retries": 0,
+    "postedLeaders": 297,
+    "foldedMembers": 5,
+    "messageIdsNotPosted": 0,
+    "extraAdmissions": 39,
+    "extraCharge": 36.8051966,
+    "unresolved": 0
+   },
+   "refusal": {
+    "accepted": 317,
+    "sends": 416,
+    "distinctMessageIds": 286,
+    "retries": 130,
+    "postedLeaders": 282,
+    "foldedMembers": 6,
+    "messageIdsNotPosted": 4,
+    "extraAdmissions": 26,
+    "extraCharge": 24.5652,
+    "unresolved": 0
+   },
+   "lost": {
+    "accepted": 317,
+    "sends": 296,
+    "distinctMessageIds": 296,
+    "retries": 0,
+    "postedLeaders": 296,
+    "foldedMembers": 6,
+    "messageIdsNotPosted": 0,
+    "extraAdmissions": 34,
+    "extraCharge": 34.1166278,
+    "unresolved": 0
+   },
+   "swallow": {
+    "accepted": 317,
+    "sends": 380,
+    "distinctMessageIds": 287,
+    "retries": 93,
+    "postedLeaders": 284,
+    "foldedMembers": 6,
+    "messageIdsNotPosted": 3,
+    "extraAdmissions": 26,
+    "extraCharge": 24.4201322,
+    "unresolved": 0
+   },
+   "concurrent": {
+    "accepted": 317,
+    "sends": 304,
+    "distinctMessageIds": 304,
+    "retries": 0,
+    "postedLeaders": 304,
+    "foldedMembers": 4,
+    "messageIdsNotPosted": 0,
+    "extraAdmissions": 40,
+    "extraCharge": 36.338132,
+    "unresolved": 0
+   },
+   "restart": {
+    "accepted": 317,
+    "sends": 304,
+    "distinctMessageIds": 304,
+    "retries": 0,
+    "postedLeaders": 304,
+    "foldedMembers": 4,
+    "messageIdsNotPosted": 0,
+    "extraAdmissions": 40,
+    "extraCharge": 36.338132,
+    "unresolved": 0
+   },
+   "crash": {
+    "accepted": 317,
+    "sends": 296,
+    "distinctMessageIds": 296,
+    "retries": 0,
+    "postedLeaders": 296,
+    "foldedMembers": 6,
+    "messageIdsNotPosted": 0,
+    "extraAdmissions": 34,
+    "extraCharge": 34.1166278,
+    "unresolved": 0
+   }
+  },
+  "multiPostRows": [
+   {
+    "n": 57,
+    "window": "pinned",
+    "session": "s2",
+    "firingsExplainingIt": 2,
+    "postsBase": 2,
+    "postsWorstRun": 2,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 0,
+     "unexplainedIdleFiring": 1,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 1.1052098000000001,
+    "extraAdmissions": 1,
+    "charged": 1.1052098
+   },
+   {
+    "n": 89,
+    "window": "pinned",
+    "session": "s2",
+    "firingsExplainingIt": 3,
+    "postsBase": 3,
+    "postsWorstRun": 3,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 1,
+     "unexplainedIdleFiring": 1,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.09881440000000001,
+    "extraAdmissions": 2,
+    "charged": 0.1976288
+   },
+   {
+    "n": 90,
+    "window": "pinned",
+    "session": "s2",
+    "firingsExplainingIt": 2,
+    "postsBase": 2,
+    "postsWorstRun": 2,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 1,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.357038,
+    "extraAdmissions": 1,
+    "charged": 0.357038
+   },
+   {
+    "n": 91,
+    "window": "pinned",
+    "session": "s2",
+    "firingsExplainingIt": 2,
+    "postsBase": 2,
+    "postsWorstRun": 2,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 1,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.36867760000000005,
+    "extraAdmissions": 1,
+    "charged": 0.3686776
+   },
+   {
+    "n": 108,
+    "window": "pinned",
+    "session": "s2",
+    "firingsExplainingIt": 2,
+    "postsBase": 0,
+    "postsWorstRun": 2,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 1,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.4576856,
+    "extraAdmissions": 1,
+    "charged": 0.4576856
+   },
+   {
+    "n": 229,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 3,
+    "postsBase": 3,
+    "postsWorstRun": 3,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 1,
+     "unexplainedIdleFiring": 1,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 2.3363018,
+    "extraAdmissions": 2,
+    "charged": 4.6726036
+   },
+   {
+    "n": 231,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 3,
+    "postsBase": 3,
+    "postsWorstRun": 3,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 1,
+     "unexplainedIdleFiring": 1,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 2.0700066,
+    "extraAdmissions": 2,
+    "charged": 4.1400132
+   },
+   {
+    "n": 234,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 3,
+    "postsBase": 3,
+    "postsWorstRun": 3,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 2,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.4977472,
+    "extraAdmissions": 2,
+    "charged": 0.9954944
+   },
+   {
+    "n": 235,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 3,
+    "postsBase": 3,
+    "postsWorstRun": 3,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 2,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.35965440000000004,
+    "extraAdmissions": 2,
+    "charged": 0.7193088
+   },
+   {
+    "n": 236,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 3,
+    "postsBase": 3,
+    "postsWorstRun": 3,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 2,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.647451,
+    "extraAdmissions": 2,
+    "charged": 1.294902
+   },
+   {
+    "n": 237,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 4,
+    "postsBase": 4,
+    "postsWorstRun": 4,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 3,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.1745006,
+    "extraAdmissions": 3,
+    "charged": 0.5235018
+   },
+   {
+    "n": 246,
+    "window": "pinned",
+    "session": "s17",
+    "firingsExplainingIt": 2,
+    "postsBase": 1,
+    "postsWorstRun": 2,
+    "foldedMembers": 1,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 0,
+     "unexplainedIdleFiring": 1,
+     "folds": 1,
+     "retries": 0
+    },
+    "recordedCost": 1.630806,
+    "extraAdmissions": 1,
+    "charged": 1.630806
+   },
+   {
+    "n": 262,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 2,
+    "postsBase": 2,
+    "postsWorstRun": 2,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 1,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 2.5555562,
+    "extraAdmissions": 1,
+    "charged": 2.5555562
+   },
+   {
+    "n": 267,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 2,
+    "postsBase": 2,
+    "postsWorstRun": 2,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 1,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 2.910674,
+    "extraAdmissions": 1,
+    "charged": 2.910674
+   },
+   {
+    "n": 273,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 4,
+    "postsBase": 4,
+    "postsWorstRun": 4,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 3,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.4703354,
+    "extraAdmissions": 3,
+    "charged": 1.4110062
+   },
+   {
+    "n": 284,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 2,
+    "postsBase": 2,
+    "postsWorstRun": 2,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 0,
+     "unexplainedIdleFiring": 1,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.23319320000000002,
+    "extraAdmissions": 1,
+    "charged": 0.2331932
+   },
+   {
+    "n": 288,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 4,
+    "postsBase": 4,
+    "postsWorstRun": 4,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 3,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.49180940000000006,
+    "extraAdmissions": 3,
+    "charged": 1.4754282
+   },
+   {
+    "n": 289,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 3,
+    "postsBase": 3,
+    "postsWorstRun": 3,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 2,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 3.1481562,
+    "extraAdmissions": 2,
+    "charged": 6.2963124
+   },
+   {
+    "n": 290,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 5,
+    "postsBase": 5,
+    "postsWorstRun": 5,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 4,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 1.1289578,
+    "extraAdmissions": 4,
+    "charged": 4.5158312
+   },
+   {
+    "n": 291,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 5,
+    "postsBase": 5,
+    "postsWorstRun": 5,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 4,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.5080436,
+    "extraAdmissions": 4,
+    "charged": 2.0321744
+   },
+   {
+    "n": 293,
+    "window": "pinned",
+    "session": "s18",
+    "firingsExplainingIt": 3,
+    "postsBase": 3,
+    "postsWorstRun": 3,
+    "foldedMembers": 0,
+    "explained": {
+     "historicalDelivery": 1,
+     "coalescedByOldPathNowSeparate": 2,
+     "unexplainedIdleFiring": 0,
+     "folds": 0,
+     "retries": 0
+    },
+    "recordedCost": 0.5003214,
+    "extraAdmissions": 2,
+    "charged": 1.0006428
+   }
+  ],
+  "totals": {
+   "extraAdmissions": 41,
+   "extraCharge": 38.8936882,
+   "unpricedExtra": 0,
+   "replacementFirings": 87,
+   "replacementCharge": 2.4751332,
+   "replacementUnpriced": 1,
+   "replacementOpenEnded": 2
+  },
+  "replacement": [
+   {
+    "n": 94,
+    "window": "pinned",
+    "effects": [
+     {
+      "job": "j1",
+      "bound": "covered",
+      "firings": 0,
+      "tail": 0,
+      "perFiring": null
+     }
+    ]
+   },
+   {
+    "n": 111,
+    "window": "pinned",
+    "effects": [
+     {
+      "job": "j2",
+      "bound": "covered",
+      "firings": 0,
+      "tail": 0,
+      "perFiring": null
+     }
+    ]
+   },
+   {
+    "n": 220,
+    "window": "pinned",
+    "effects": [
+     {
+      "job": "j3",
+      "bound": "open-ended",
+      "firings": 42,
+      "tail": 18,
+      "perFiring": null
+     }
+    ]
+   },
+   {
+    "n": 265,
+    "window": "pinned",
+    "effects": [
+     {
+      "job": "j4",
+      "bound": "covered",
+      "firings": 0,
+      "tail": 0,
+      "perFiring": null
+     },
+     {
+      "job": "j5",
+      "bound": "open-ended",
+      "firings": 9,
+      "tail": 18,
+      "perFiring": 0.0916716
+     }
+    ]
+   },
+   {
+    "n": 266,
+    "window": "pinned",
+    "effects": [
+     {
+      "job": "j6",
+      "bound": "covered",
+      "firings": 0,
+      "tail": 0,
+      "perFiring": null
+     }
+    ]
+   }
+  ],
+  "unresolved": []
  },
  "recovery": {
   "refusal": {
-   "accepted": 316,
-   "sends": 414,
-   "distinctMessageIds": 285,
-   "retries": 129,
+   "accepted": 317,
+   "sends": 416,
+   "distinctMessageIds": 286,
+   "retries": 130,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
    "restarts": 0,
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 281,
+    "posted": 282,
     "cancelled": 29,
     "folded": 6
    },
@@ -1110,9 +1815,9 @@
    "unpricedExtra": 0
   },
   "lost": {
-   "accepted": 316,
-   "sends": 295,
-   "distinctMessageIds": 295,
+   "accepted": 317,
+   "sends": 296,
+   "distinctMessageIds": 296,
    "retries": 0,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
@@ -1120,7 +1825,7 @@
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 295,
+    "posted": 296,
     "cancelled": 15,
     "folded": 6
    },
@@ -1129,9 +1834,9 @@
    "unpricedExtra": 0
   },
   "swallow": {
-   "accepted": 316,
-   "sends": 379,
-   "distinctMessageIds": 286,
+   "accepted": 317,
+   "sends": 380,
+   "distinctMessageIds": 287,
    "retries": 93,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
@@ -1139,7 +1844,7 @@
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 283,
+    "posted": 284,
     "cancelled": 27,
     "folded": 6
    },
@@ -1148,9 +1853,9 @@
    "unpricedExtra": 0
   },
   "concurrent": {
-   "accepted": 316,
-   "sends": 303,
-   "distinctMessageIds": 303,
+   "accepted": 317,
+   "sends": 304,
+   "distinctMessageIds": 304,
    "retries": 0,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
@@ -1158,7 +1863,7 @@
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 303,
+    "posted": 304,
     "cancelled": 9,
     "folded": 4
    },
@@ -1167,9 +1872,9 @@
    "unpricedExtra": 0
   },
   "restart": {
-   "accepted": 316,
-   "sends": 303,
-   "distinctMessageIds": 303,
+   "accepted": 317,
+   "sends": 304,
+   "distinctMessageIds": 304,
    "retries": 0,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
@@ -1177,7 +1882,7 @@
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 303,
+    "posted": 304,
     "cancelled": 9,
     "folded": 4
    },
@@ -1186,17 +1891,17 @@
    "unpricedExtra": 0
   },
   "crash": {
-   "accepted": 316,
-   "sends": 295,
-   "distinctMessageIds": 295,
+   "accepted": 317,
+   "sends": 296,
+   "distinctMessageIds": 296,
    "retries": 0,
    "extraAdmissions": 0,
    "refusedAtIntake": 0,
-   "restarts": 818,
+   "restarts": 820,
    "dangling": 0,
    "failedVisible": 0,
    "states": {
-    "posted": 295,
+    "posted": 296,
     "cancelled": 15,
     "folded": 6
    },
@@ -1208,14 +1913,14 @@
  "scenarioErrors": {},
  "baseVariants": [
   {
-   "accepted": 316,
-   "sends": 296,
+   "accepted": 317,
+   "sends": 297,
    "retries": 0,
    "extraAdmissions": 0,
    "dangling": 0,
    "duplicateAdmittedIds": 0,
    "states": {
-    "posted": 296,
+    "posted": 297,
     "cancelled": 15,
     "folded": 5
    },
@@ -1223,14 +1928,14 @@
    "failedVisible": 0
   },
   {
-   "accepted": 316,
-   "sends": 296,
+   "accepted": 317,
+   "sends": 297,
    "retries": 0,
    "extraAdmissions": 0,
    "dangling": 0,
    "duplicateAdmittedIds": 0,
    "states": {
-    "posted": 296,
+    "posted": 297,
     "cancelled": 15,
     "folded": 5
    },
@@ -1238,14 +1943,14 @@
    "failedVisible": 0
   },
   {
-   "accepted": 316,
-   "sends": 296,
+   "accepted": 317,
+   "sends": 297,
    "retries": 0,
    "extraAdmissions": 0,
    "dangling": 0,
    "duplicateAdmittedIds": 0,
    "states": {
-    "posted": 296,
+    "posted": 297,
     "cancelled": 15,
     "folded": 5
    },
@@ -1253,14 +1958,14 @@
    "failedVisible": 0
   },
   {
-   "accepted": 316,
-   "sends": 296,
+   "accepted": 317,
+   "sends": 297,
    "retries": 0,
    "extraAdmissions": 0,
    "dangling": 0,
    "duplicateAdmittedIds": 0,
    "states": {
-    "posted": 296,
+    "posted": 297,
     "cancelled": 15,
     "folded": 5
    },
@@ -1354,7 +2059,7 @@
   "Recovery scenarios inject faults at the admission boundary of the same timeline; an extra model admission is a send of an id that had already landed."
  ],
  "gate": {
-  "pass": true,
+  "pass": false,
   "checks": [
    {
     "id": "extraction-complete",
@@ -1364,17 +2069,32 @@
    {
     "id": "coverage-reported",
     "ok": true,
-    "detail": "events=301"
+    "detail": "events=302"
+   },
+   {
+    "id": "admission-ledger-reconciled",
+    "ok": true,
+    "detail": "every posted leader of every run (10 runs) is a distinct message id matched to one historical delivery; folded members all point at a posted leader"
+   },
+   {
+    "id": "no-unpriced-admission",
+    "ok": false,
+    "detail": "unpriced extra admissions 0, unpriced replacement schedules 1"
+   },
+   {
+    "id": "no-unbounded-replacement-effects",
+    "ok": false,
+    "detail": "2 skipped cancellation(s) leave another schedule live with nothing in the records to end it (charged: 87 firings, 2.4751332)"
    },
    {
     "id": "strictly-lower-cost",
-    "ok": true,
-    "detail": "before 250.3421194 → after 249.5372966 (credited saving 0.8048228, worst-scenario recovery charge 0)"
+    "ok": false,
+    "detail": "before 250.3421194 → after 289.2560292 (net credited saving 0.8048228; charged in \"after\": 41 extra admissions 38.8936882, 51 replacement firings 0.8250444; worst-scenario recovery charge 0)"
    },
    {
     "id": "fewer-lead-turns",
-    "ok": true,
-    "detail": "279 → 273"
+    "ok": false,
+    "detail": "279 → 365"
    },
    {
     "id": "five-real-examples",
@@ -1384,12 +2104,12 @@
    {
     "id": "each-example-at-least-5x-its-charges",
     "ok": true,
-    "detail": "routing 0 + recovery charge 0 + cache charge each; 0 below 5×"
+    "detail": "routing 0 + recovery charge 0 + cache, extra-admission and replacement charges each; 0 below 5×"
    },
    {
     "id": "ordinary-repeats-still-run",
     "ok": true,
-    "detail": "190 schedule firings of uncancelled or later-than-claim jobs are delivered unchanged"
+    "detail": "191 schedule firings of uncancelled or later-than-claim jobs are delivered unchanged"
    },
    {
     "id": "every-changed-event-has-a-full-proof-record",
@@ -1403,12 +2123,12 @@
    },
    {
     "id": "latest-window-complete-and-reported",
-    "ok": true,
-    "detail": "events 7, cost 13.5747818 → 13.5747818, turns 7 → 7"
+    "ok": false,
+    "detail": "events 8, cost 15.7364312 → 17.38652, turns 8 → 44"
    },
    {
     "id": "latest-window-no-regression",
-    "ok": true,
+    "ok": false,
     "detail": "after ≤ before in the latest window"
    },
    {
