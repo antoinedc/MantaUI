@@ -327,3 +327,12 @@ its iOS sections for the full write-up; the essentials are:
 - **The transcript-list crash family** (§6) is the app's live crash surface —
   treat row-identity/ordering changes as high-risk and check which of
   BET-1103/1104/1105 (see §6) have landed on your base.
+
+## 10. Background messages in the transcript
+
+A user message the box recorded as sent by a program (`info.origin`: scheduled check, webhook, peer, plugin, tracker) is drawn as one quiet source row with
+Manta's reply folded inside, and runs of them fold into one "N background updates" block. Planning is Foundation-only (`BackgroundMessages.swift`, Linux
+tests); `ChatTranscriptMapper.blocks` assembles it (`BackgroundAssembly.assemble`) into `TranscriptBlock.background`; `BackgroundRowViews.swift` draws it.
+No `origin` anywhere (an older box) = the mapper's output is exactly what it was. Row id is `bg-<first message id>` — never change that without checking
+§6. Code that walks `[TranscriptBlock]` for runs or ids must use `.flattened` / `.deepMapped` so it sees blocks folded inside a row. Design and
+differences: `docs/screens/background-messages/` (`conformance.md`, iPhone section).

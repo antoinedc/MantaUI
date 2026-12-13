@@ -914,12 +914,17 @@ enum TranscriptBlock: Equatable, Sendable {
     /// The footer under a finished turn ("Pondered for 1m44s · 12.4k tokens"),
     /// and/or a truncation warning. Keyed by the message id it follows.
     case turnFooter(TranscriptTurnFooter)
+    /// A background message (a scheduled check, a webhook, a message from another chat, a plugin result, a tracker question)
+    /// with Manta's reply folded inside it — or a run of them folded into one block. Keyed `bg-<first message id>`.
+    /// Only produced when the box recorded a sender (`info.origin`); on an older box the transcript never has one.
+    case background(TranscriptBackgroundRow)
 
     /// The time shown in the gutter; nil for blocks that have none.
     var timestamp: Date? {
         switch self {
         case .user(_, let at), .prose(_, let at, _): return at
         case .command(let turn): return turn.at
+        case .background(let row): return row.timestamp
         case .steps, .file, .notice, .queuedPrompt, .permission, .planExit, .question, .activity, .todos, .handoff,
              .reasoning, .turnFooter: return nil
         }

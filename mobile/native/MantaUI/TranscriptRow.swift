@@ -87,6 +87,9 @@ extension TranscriptBlock {
         // The id of the assistant message the footer follows — a message has at
         // most one footer.
         case .turnFooter(let footer): return "tf-" + footer.messageID
+        // `bg-<first background message id>`: one row, or the block that grows from it, keeps its id as checks join it,
+        // and a refetch reproduces it from the messages alone.
+        case .background(let row): return row.id
         }
     }
 
@@ -435,6 +438,8 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
             onQuote: TranscriptQuoteCapability.canQuote(cards) ? actions.onQuote : nil
         )
             .padding(.horizontal, Metrics.spacing.sp3)
+    case .background(let row):
+        BackgroundRowView(row: row, tokens: tokens, cards: cards, onRetry: onRetry)
     case .notice(let text, let kind):
         SystemNoticeView(text: text, kind: kind, tokens: tokens)
             .padding(.horizontal, Metrics.spacing.sp3)

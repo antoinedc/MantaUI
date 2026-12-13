@@ -39,3 +39,23 @@ Last reviewed: 2026-12-13 (5b0791e6). Differences left on purpose or open:
 - The baseline was recorded on a throwaway Freestyle VM with the bundled Chromium; re-record on the maintainer's runner if fonts differ
   (`npm run visual:update`, review the diff).
 - The capture is 1440×1300 (taller than the 900 default) so the six rows and the open question fit without scrolling.
+
+# iPhone (mobile/native) — conformance notes
+
+Built from `proposals.html` A then B and `wire-contract.md`, to the desktop's behaviour (`src/renderer/backgroundMessages.ts`). The pure planning is
+`MantaUI/BackgroundMessages.swift` (tested on Linux, `BackgroundMessagesTests`); the mapper puts the plan in the list as one `TranscriptBlock.background`
+per row (`BackgroundRowViews.swift`, `BackgroundTranscriptTests` on the Mac). No capture or simulator run was possible from the box: the looks are
+**not** compared against the mockup yet.
+
+- **One row id per row or block**: `bg-<first background message id>`. A check joining a row updates it in place; the open state is kept apart for a
+  row (`bg-src-…`) and a block (`bg-grp-…`) in `TranscriptExpansionStore`, not in the recycled cell.
+- **Folded replies are nested blocks**, not hidden rows, so the list never inserts or removes rows when a row is opened. The live tail, the run summaries,
+  the task statuses and the Activity sheet look inside (`flattened`, `deepMapped`). A live tool call of a turn whose earlier part is already folded is drawn as
+  a separate live row until the turn settles (it is not upserted into the folded run).
+- **An asking row stays flat**: the source row (closed on what was sent) is followed by the reply as ordinary rows. "Asking" = a question tool part in the
+  reply, or a live pending question on it (`QuestionRequest.tool.messageID`, remembered for the life of the chat store so an answered question does not fold back).
+- **Names**: the chat's schedules and hooks are read once (`schedule:list`, `webhook:list`) when the transcript first holds a check or hook they could name;
+  a failed read leaves the row named from the box's wrapper text or by its label alone. Desktop already holds those lists.
+- **Opened row**: the sent text is shown in full; the row grows to fit (desktop: a 200px scroll box).
+- **`info.background`** is read too (desktop's rule for a message the box posted); the contract lists only `origin`.
+- **Open for review**: the "didn't reach the chat" row is not built (out of scope), no new controls beyond the two disclosures.
