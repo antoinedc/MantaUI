@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SCENARIOS, scenarioById, NOW, MIN, HOUR, DAY } from "./scenarios.mjs";
-import { buildScenarioPrompt, legacyInput, scenarioInput } from "./build.mjs";
+import { baselineInput, buildScenarioPrompt, scenarioInput } from "./build.mjs";
+import { BASELINE_FILE, BASELINE_REF, gitShow, loadBaseline, pointImportsAt } from "./baseline.mjs";
 import { summarize } from "./summarize.mjs";
 import { buildJudgePrompt, calibrate, expectedAnswers, isGood, judgeCheck, parseVerdict } from "./judge.mjs";
 import { parseModelRef, resolveModels, strengthOf } from "./models.mjs";
@@ -59,35 +60,89 @@ test("the 'seen' scenarios tag exactly what is new since the owner last saw the 
 });
 
 // ---- the prompt builder ----
-test("every scenario builds a prompt with the shipping builder: inside the data cap, lead rules in, the old keep-the-wording rule out; the legacy prompt is the old one", () => {
+test("every scenario builds a prompt with the shipping builder: inside the data cap, lead rules in, no text of any earlier summary and no keep-the-wording rule", () => {
   for (const s of SCENARIOS) {
     const { text } = buildScenarioPrompt(s, "current");
     const data = text.slice(text.indexOf("<project-data>"), text.indexOf("</project-data>"));
     assert.ok(data.length <= 8020, `${s.id} data ${data.length}`);
     assert.match(text, /What leads the title and the short summary/);
     assert.doesNotMatch(text, /keep (its|the) wording/i);
-    const old = buildScenarioPrompt(s, "legacy").text;
-    assert.match(old, /Keep the wording of the previous text wherever it is still true/);
-    assert.doesNotMatch(old, /What leads the title/);
+    assert.doesNotMatch(text, /Previous text|Title: |Summary: /, `${s.id}: no prose of an earlier summary`);
   }
+});
+
+test("the main baseline needs the loaded module: without it a scenario cannot be built in 'main' mode, and with it the module's own prompt is what comes back", () => {
+  assert.throws(() => buildScenarioPrompt(scenarioById("S1"), "main"), /baseline is not loaded/);
+  const baseline = { ref: "abc", buildPrompt: (input) => ({ text: `main prompt for ${input.name}` }) };
+  assert.equal(buildScenarioPrompt(scenarioById("S1"), "main", { baseline }).text, "main prompt for Capo");
 });
 
 test("scenario facts reach the prompt as the box would write them: the owner's excerpt, paused work, who started a task, the seen text", () => {
   assert.match(buildScenarioPrompt(scenarioById("S3")).text, /you wrote to “Passkey login” while it was working · you wrote: “stop the passkey part, fix the reset email bug first”/);
   assert.match(buildScenarioPrompt(scenarioById("S13")).text, /after it had finished · you wrote: “now make the charts follow dark mode too”/);
   assert.match(buildScenarioPrompt(scenarioById("S14")).text, /Paused by the owner:\n\s+- Dev · “Split trading settings by market” · paused 2 hours ago/);
-  assert.match(buildScenarioPrompt(scenarioById("S10")).text, /started by Manta on its own/);
-  assert.match(buildScenarioPrompt(scenarioById("S9")).text, /First-request step live; feedback and privacy fixes await…/);
+  const s10 = buildScenarioPrompt(scenarioById("S10")).text;
+  assert.match(s10, /T\d: Dev · Fix signup crash · .* · started by Manta, handing it off from a chat/);
+  assert.doesNotMatch(s10.split("\n").find((l) => l.includes("Refactor logging") && l.includes("T")), /started by/, "a task with no recorded origin says nothing about who asked");
+  assert.doesNotMatch(buildScenarioPrompt(scenarioById("S4")).text, /asked by you|started by you/, "a task is never the owner's without a record");
+  assert.match(buildScenarioPrompt(scenarioById("S3")).text, /T1: .* started by you/, "a chat the box recorded the owner's message in");
+  const s9 = buildScenarioPrompt(scenarioById("S9")).text;
+  assert.match(s9, /The owner last saw a summary of this project/);
+  assert.doesNotMatch(s9, /First-request step live/, "the text they saw is never given");
   assert.match(buildScenarioPrompt(scenarioById("S8")).text, /Give the audio test more time, or drop it\? \(waiting 40 minutes\)/);
 });
 
-test("the legacy input is what the old prompt took: running rows, ended tasks, the previous TEXT; never a timeline or an excerpt", () => {
-  const input = legacyInput(scenarioById("S3"));
-  assert.deepEqual(Object.keys(input).sort(), ["decisions", "ended", "followups", "name", "now", "overview", "previous", "questions", "routines", "running"]);
-  assert.equal(input.previous.title, "Passkey login is being added");
-  assert.doesNotMatch(buildScenarioPrompt(scenarioById("S3"), "legacy").text, /stop the passkey part/);
-  assert.equal(legacyInput(scenarioById("S9")).previous.title.startsWith("First-request step live"), true, "a seen text is the old prompt's previous text");
-  assert.deepEqual(legacyInput(scenarioById("S1")).ended.map((e) => [e.title, e.ago]), [["Speaker names", "20 minutes ago"]]);
+test("the baseline input is what current main's prompt takes: running rows, ended tasks, decisions, routines and scheduled tasks; never a timeline, an excerpt or anything seen", () => {
+  const input = baselineInput(scenarioById("S3"));
+  assert.deepEqual(Object.keys(input).sort(), ["decisions", "ended", "followups", "name", "now", "overview", "questions", "routines", "running"]);
+  assert.deepEqual(baselineInput(scenarioById("S1")).ended.map((e) => [e.title, e.ago]), [["Speaker names", "20 minutes ago"]]);
+  assert.equal(JSON.stringify(baselineInput(scenarioById("S9"))).includes("First-request step live"), false);
+  assert.equal("by" in input.running[0], false, "main's rows carry no origin");
+});
+
+// ---- the baseline: main's own prompt, read from git, never a copy in the tree ----
+test("pointImportsAt makes a module's relative imports absolute against a checkout (../ → src/, ./ → src/server/) and leaves package imports alone", () => {
+  const out = pointImportsAt('import { createHash } from "node:crypto";\nimport { a } from "../shared/fleetProjects.mjs";\nimport { b } from "./jsonStore.mjs";\nimport c from "yaml";', "/work/repo");
+  assert.match(out, /from "file:\/\/\/work\/repo\/src\/shared\/fleetProjects\.mjs"/);
+  assert.match(out, /from "file:\/\/\/work\/repo\/src\/server\/jsonStore\.mjs"/);
+  assert.match(out, /from "node:crypto"/);
+  assert.match(out, /from "yaml"/);
+});
+
+test("loadBaseline reads the pinned commit's summary writer through git, writes it under out/ and returns its buildPrompt and writer version", async () => {
+  const asked = [];
+  const dir = mkdtempSync(join(tmpdir(), "baseline-"));
+  try {
+    const baseline = await loadBaseline({
+      readSource: async (ref, file) => (asked.push([ref, file]), 'export const WRITER_VERSION = 3;\nexport function buildPrompt(i) { return { text: `main ${i.name}` }; }\n'),
+      outDir: dir,
+    });
+    assert.deepEqual(asked, [[BASELINE_REF, BASELINE_FILE]], "the pinned commit, not whatever main is now");
+    assert.equal(baseline.ref, BASELINE_REF);
+    assert.equal(baseline.writerVersion, 3);
+    assert.equal(baseline.buildPrompt({ name: "X" }).text, "main X");
+    assert.equal(existsSync(join(dir, `baseline-${BASELINE_REF}.mjs`)), true);
+    await assert.rejects(() => loadBaseline({ readSource: async () => "export const x = 1;", outDir: dir, ref: "other" }), /has no buildPrompt/);
+    await assert.rejects(() => loadBaseline({ readSource: async () => { throw new Error("no such ref"); }, outDir: dir }), /no such ref/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gitShow names the ref and the file when git cannot give them (a shallow clone without that commit)", async () => {
+  await assert.rejects(() => gitShow("0000000000000000000000000000000000000000", "no/such/file.mjs"), /can't read no\/such\/file\.mjs at 0000000000000000000000000000000000000000 from git/);
+});
+
+test("with the pinned commit available (a full clone), the real baseline is current main's prompt: the decision-only waiting rule and no earlier text", async (t) => {
+  let baseline;
+  try {
+    baseline = await loadBaseline({ outDir: mkdtempSync(join(tmpdir(), "baseline-real-")) });
+  } catch {
+    return t.skip(`the pinned commit ${BASELINE_REF} is not in this checkout (a shallow clone)`);
+  }
+  const text = baseline.buildPrompt(baselineInput(scenarioById("S1"))).text;
+  assert.match(text, /You are given no earlier text/);
+  assert.doesNotMatch(text, /What leads the title and the short summary/);
 });
 
 // ---- the summary step ----
@@ -339,7 +394,9 @@ test("time constants of the scenarios are what the spec says", () => {
 
 // ---- the provider (all models faked) ----
 import { createFleetSummaryProvider } from "./provider.mjs";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import YAML from "yaml";
 
 function fakeContext(over = {}) {
@@ -380,13 +437,15 @@ function perfectJudgeFor(id) {
   };
 }
 
-test("provider: the legacy mode builds the OLD prompt; an unknown scenario, a writer that fails and a context that cannot load are errors, never passes", async () => {
+test("provider: the main mode builds the BASELINE prompt (main's, with its ref in the record); an unknown scenario, a writer that fails and a context that cannot load are errors, never passes", async () => {
   const ctx = fakeContext({ judge: perfectJudgeFor("S1") });
-  const legacy = createFleetSummaryProvider({ loadContext: ctx.load, mode: "legacy" });
-  const out = JSON.parse((await legacy.callApi("S1", { vars: { scenario: "S1" } })).output);
-  assert.equal(out.mode, "legacy");
-  assert.match(ctx.calls.writer[0], /Keep the wording of the previous text/);
-  assert.match((await legacy.callApi("x", { vars: { scenario: "S99" } })).error, /unknown scenario/);
+  const loadWithBaseline = async () => ({ ...(await ctx.load()), baseline: { ref: "abc1234", buildPrompt: (input) => ({ text: `MAIN PROMPT ${input.name} ${input.ended.length}` }) } });
+  const main = createFleetSummaryProvider({ loadContext: loadWithBaseline, mode: "main" });
+  const out = JSON.parse((await main.callApi("S1", { vars: { scenario: "S1" } })).output);
+  assert.equal(out.mode, "main");
+  assert.equal(out.baselineRef, "abc1234");
+  assert.equal(ctx.calls.writer[0], "MAIN PROMPT Capo 1");
+  assert.match((await main.callApi("x", { vars: { scenario: "S99" } })).error, /unknown scenario/);
   const failing = createFleetSummaryProvider({ loadContext: fakeContext({ write: () => { throw new Error("refused"); } }).load });
   const failed = await failing.callApi("S1", { vars: { scenario: "S1" } });
   assert.match(failed.error, /^errored: the model call failed: refused/, "a writer call that failed is an errored run, not a failed answer");

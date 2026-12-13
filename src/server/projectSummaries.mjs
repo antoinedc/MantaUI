@@ -580,6 +580,61 @@ const agoText = (ms) => {
   return `${Math.round(h / 24)} days ago`;
 };
 
+/** The owner-facing source of a Fleet row's start, from what the box recorded (`askedBy`); a row with no such record says nothing (never "you"). */
+const byOfAsked = (row) => {
+  const by = row?.askedBy?.by;
+  return by === "manta" ? "manta-handoff" : by === "routine" || by === "agent-chat" ? by : null;
+};
+
+/**
+ * What one project's activity (the box's raw events and times) and its ended tasks become: the timeline and the rhythm, the ids of the owner's own
+ * messages (new chats and steers make the summary due, §7; their excerpts are read only at write time), and what `runningInputsOf` needs to say who
+ * started a running row. The ended tasks `recentEnded` knows (with git's "in the project" word) replace the raw record of the same task.
+ */
+export function activityInputsOf({ events, stamps }, ended, { now, agentName }) {
+  const known = new Set(ended.map((e) => e.id));
+  const all = [];
+  for (const e of events) {
+    if (e.kind === "task-ended" && known.has(e.jobId)) continue;
+    all.push(e.kind === "task-started" ? { ...e, agent: e.agent ?? (e.agentSlug ? agentName(e.agentSlug) : null) } : e);
+  }
+  for (const e of ended) all.push({ kind: "task-ended", at: e.endedAt, title: e.title, outcome: e.outcome, inProject: e.inProject, sentence: e.sentence, jobId: e.id });
+  const { timeline, rhythm } = buildTimeline(all, { stamps, now });
+  return {
+    timeline,
+    rhythm,
+    userPromptIds: events.filter((e) => OWNER_MESSAGE_KINDS.includes(e.kind) && e.messageId).map((e) => e.messageId),
+    startedBy: new Map(events.filter((e) => e.kind === "task-started" && e.jobId).map((e) => [e.jobId, e.by])),
+    // a chat the owner wrote into (a message the box recorded as theirs): the only way a running chat is "started by you"
+    ownerSessions: new Set(events.filter((e) => OWNER_MESSAGE_KINDS.includes(e.kind) && e.sessionId).map((e) => e.sessionId)),
+    stretchOf: (at) => (rhythm.stretchStartedAt == null || at >= rhythm.stretchStartedAt ? "this" : "earlier"),
+  };
+}
+
+/**
+ * The running rows as the writer reads them (`T1`, `T2`, …). `startedBy`: job id → the recorded source of its start; `ownerSessions`: the chats the box
+ * recorded a message of the owner's own in — the only way a running chat is "started by you". Shared by the box's pass and by the evaluation's scenarios, so
+ * the evaluation builds these rows with the code that ships.
+ */
+export function runningInputsOf(rows, { now, agentName, checklistOf = () => [], startedBy = new Map(), ownerSessions = new Set(), stretchOf = () => null }) {
+  return [...rows].sort((a, b) => b.startedAt - a.startedAt).map((r, i) => ({
+    key: r.key || r.jobId,
+    n: i + 1,
+    agent: agentName(r.agentSlug),
+    title: r.title,
+    line: r.oneLiner || "",
+    checklist: (checklistOf(r) ?? []).slice(0, CHECKLIST_MAX).map((c) => ({ text: String(c.text ?? c.content ?? ""), done: c.done === true || c.status === "completed" || c.status === "done" })),
+    minutes: Math.max(0, Math.round((now - r.startedAt) / 60_000)),
+    branch: r.branch ?? null,
+    sessionId: r.sessionId ?? null,
+    by: startedBy.get(r.jobId) ?? byOfAsked(r) ?? (r.sessionId && ownerSessions.has(r.sessionId) ? "you" : null),
+    stretch: Number.isFinite(r.startedAt) && r.startedAt > 0 ? stretchOf(r.startedAt) : null,
+  }));
+}
+
+/** The tasks the owner paused, as the writer reads them. */
+export const pausedInputsOf = (rows, agentName) => rows.map((r) => ({ key: r.key || r.jobId, agent: agentName(r.agentSlug), title: r.title, pausedAt: Number.isFinite(r.pausedAt) && r.pausedAt > 0 ? r.pausedAt : null }));
+
 /**
  * @param {object} deps
  * @param {{load: () => Promise<object|null>, save: (doc: object) => Promise<unknown>}} deps.store
@@ -703,12 +758,6 @@ export function createProjectSummaries(deps) {
     return out;
   }
 
-  /** The owner-facing source of a Fleet row's start, from what the box recorded (`askedBy`); a row with no such record says nothing (never "you"). */
-  const byOfAsked = (row) => {
-    const by = row?.askedBy?.by;
-    return by === "manta" ? "manta-handoff" : by === "routine" || by === "agent-chat" ? by : null;
-  };
-
   /**
    * The raw timeline events of every project for the last 14 days, read ONCE per pass (relevance spec §5.1). `null` reader or a failed read =
    * no events: the project is written from what it has, never a stopped pass.
@@ -731,18 +780,6 @@ export function createProjectSummaries(deps) {
     };
   };
 
-  /** The tasks that ended, as timeline events: the ones `recentEnded` knows (with git's "in the project" word) replace the raw record of the same task. */
-  function taskEventsOf(raw, ended) {
-    const known = new Set(ended.map((e) => e.id));
-    const out = [];
-    for (const e of raw) {
-      if (e.kind === "task-ended" && known.has(e.jobId)) continue;
-      out.push(e.kind === "task-started" ? { ...e, agent: e.agent ?? (e.agentSlug ? agentName(e.agentSlug) : null) } : e);
-    }
-    for (const e of ended) out.push({ kind: "task-ended", at: e.endedAt, title: e.title, outcome: e.outcome, inProject: e.inProject, sentence: e.sentence, jobId: e.id });
-    return out;
-  }
-
   /**
    * @param {number} snapshotAt the instant the pass began, BEFORE anything was read: the summary written from these inputs reflects at least everything
    *   up to it, so it is the cutoff for "new since the owner saw it" — never the (later) time the model call ended, which would count a message sent
@@ -756,38 +793,20 @@ export function createProjectSummaries(deps) {
       log("[project-summaries] couldn't read the ended tasks:", e?.message ?? e);
     }
     const activity = activityOf ? await activityOf(section.slug) : { events: [], stamps: [] };
-    const { timeline, rhythm } = buildTimeline(taskEventsOf(activity.events, ended), { stamps: activity.stamps, now: now() });
-    const startedBy = new Map(activity.events.filter((e) => e.kind === "task-started" && e.jobId).map((e) => [e.jobId, e.by]));
-    // a chat the owner wrote into (a message the box recorded as theirs): the only way a running chat is "the owner's"
-    const ownerSessions = new Set(activity.events.filter((e) => OWNER_MESSAGE_KINDS.includes(e.kind) && e.sessionId).map((e) => e.sessionId));
-    const stretchOf = (at) => (rhythm.stretchStartedAt == null || at >= rhythm.stretchStartedAt ? "this" : "earlier");
-    const running = [...section.running].sort((a, b) => b.startedAt - a.startedAt).map((r, i) => ({
-      key: r.key || r.jobId,
-      n: i + 1,
-      agent: agentName(r.agentSlug),
-      title: r.title,
-      line: r.oneLiner || "",
-      checklist: (checklistOf(r) ?? []).slice(0, CHECKLIST_MAX).map((c) => ({ text: String(c.text ?? c.content ?? ""), done: c.done === true || c.status === "completed" || c.status === "done" })),
-      minutes: Math.max(0, Math.round((now() - r.startedAt) / 60_000)),
-      branch: r.branch ?? null,
-      sessionId: r.sessionId ?? null,
-      by: startedBy.get(r.jobId) ?? byOfAsked(r) ?? (r.sessionId && ownerSessions.has(r.sessionId) ? "you" : null),
-      stretch: Number.isFinite(r.startedAt) && r.startedAt > 0 ? stretchOf(r.startedAt) : null,
-    }));
+    const { timeline, rhythm, userPromptIds, ...startedFrom } = activityInputsOf(activity, ended, { now: now(), agentName });
+    const running = runningInputsOf(section.running, { now: now(), agentName, checklistOf, ...startedFrom });
     let overview = "";
     try {
       overview = String((await readOverview(section.slug)) ?? "").slice(0, OVERVIEW_MAX);
     } catch {
       overview = "";
     }
-    const paused = (section.paused ?? []).map((r) => ({ key: r.key || r.jobId, agent: agentName(r.agentSlug), title: r.title, pausedAt: Number.isFinite(r.pausedAt) && r.pausedAt > 0 ? r.pausedAt : null }));
+    const paused = pausedInputsOf(section.paused ?? [], agentName);
     const decisions = decisionsOf(needs, agentName).filter((d) => d.project === section.slug);
     const questions = (needs?.questions ?? []).filter((q) => q.project === section.slug && q.state === "open").map((q) => ({ id: q.id, text: clip(q.questions?.[0]?.question ?? "", 120) }));
     // the soonest next runs first: the cap drops the latest ones
     const routines = [...(sched?.routines ?? [])].sort(byNextRun).slice(0, SCHEDULED_MAX).map((r, i) => ({ n: i + 1, id: r.id, name: r.name, cron: r.cron, cadence: describeCadence(r.cron), nextAt: r.nextAt ?? null, lastRun: r.lastRun ?? null }));
     const followups = [...(sched?.followups ?? [])].sort(byNextRun).slice(0, SCHEDULED_MAX).map((f, i) => ({ n: i + 1, id: f.id, label: f.label, chat: f.chat, cron: f.cron, recurring: f.recurring !== false, cadence: describeCadence(f.cron, f.recurring !== false), nextAt: f.nextAt ?? null }));
-    // the ids of the owner's own messages in the window: new chats and steers make the summary due (§7); the excerpts themselves are read only at write time
-    const userPromptIds = activity.events.filter((e) => OWNER_MESSAGE_KINDS.includes(e.kind) && e.messageId).map((e) => e.messageId);
     return { running, paused, ended, decisions, questions, overview, routines, followups, timeline, rhythm, userPromptIds, snapshotAt };
   }
 

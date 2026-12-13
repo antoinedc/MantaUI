@@ -5,9 +5,11 @@
 // makes the judge grade the 34 hand-written sample answers (three passes, run once per process) and says whether it can be trusted.
 //
 // It must run ON THE BOX (it talks to the box's opencode on 127.0.0.1:4096 with the password in ~/.manta/opencode-password) from a checkout whose
-// `npm ci` is done. `SUMMARY_EVAL_PROMPT=legacy` builds the prompt the way it was before the relevance work (the baseline). It never writes anything.
+// `npm ci` is done. `SUMMARY_EVAL_PROMPT=main` builds the prompt CURRENT MAIN ships (read from git, `baseline.mjs`): the baseline. Its only write is that
+// module, into the git-ignored `out/`.
 
 import { readFileSync } from "node:fs";
+import { loadBaseline } from "./baseline.mjs";
 import { buildScenarioPrompt, scenarioInput } from "./build.mjs";
 import { calibrate, judgeCheck } from "./judge.mjs";
 import { resolveModels } from "./models.mjs";
@@ -18,7 +20,7 @@ import { summarize } from "./summarize.mjs";
 const refText = (m) => `${m.providerID}/${m.modelID}`;
 
 /** The box's opencode client and the two models, read once per process (only when a run really needs them). */
-export function realContext() {
+export function realContext(mode = "current") {
   return (async () => {
     const oc = await import("../../src/server/opencode.mjs");
     const { statePath } = await import("../../src/shared/paths.mjs");
@@ -33,12 +35,12 @@ export function realContext() {
     // override) and is retried with backoff; a call that still fails surfaces as a ModelCallError, i.e. an ERRORED run, never a wrong answer
     const pacer = pacerFromEnv(process.env);
     const on = (m) => retrying(pacer.wrap((instruction) => oc.generateTextStrict({ instruction, model: { providerID: m.providerID, id: m.modelID } })));
-    return { writer, judge, writeWith: on(writer), judgeWith: on(judge) };
+    return { writer, judge, writeWith: on(writer), judgeWith: on(judge), baseline: mode === "main" ? await loadBaseline() : null };
   })();
 }
 
 /**
- * @param {{loadContext: () => Promise<{writer: object, judge: object, writeWith: Function, judgeWith: Function}>, mode?: "current"|"legacy"}} deps
+ * @param {{loadContext: () => Promise<{writer: object, judge: object, writeWith: Function, judgeWith: Function, baseline?: object|null}>, mode?: "current"|"main"}} deps
  *   everything that touches a model is behind `loadContext`, so the whole run is testable with fakes
  */
 export function createFleetSummaryProvider({ loadContext, mode = "current" }) {
@@ -63,7 +65,7 @@ export function createFleetSummaryProvider({ loadContext, mode = "current" }) {
           }
           return { output: JSON.stringify({ scenario: "calibrate", mode, models, calibration, pass: calibration.reliable }) };
         }
-        const prompt = buildScenarioPrompt(scenario, mode);
+        const prompt = buildScenarioPrompt(scenario, mode, { baseline: ctx.baseline ?? null });
         const runningTasks = scenarioInput(scenario).running.length;
         const done = await summarize({ prompt: prompt.text, generate: ctx.writeWith, runningTasks });
         // a writer call that still failed after its retries: the RUN is errored (an error row for promptfoo, left out of the counts), not a wrong answer
@@ -73,7 +75,7 @@ export function createFleetSummaryProvider({ loadContext, mode = "current" }) {
         const failedJudge = judged.find((j) => j.errored);
         if (failedJudge) return { error: `errored: ${failedJudge.error}`.slice(0, 300) };
         const pass = done.codeChecks.every((c) => c.ok) && judged.length === scenario.checks.length && judged.every((j) => j.good);
-        return { output: JSON.stringify({ scenario: scenario.id, mode, models, promptChars: prompt.text.length, answer: done.answer, error: done.error, codeChecks: done.codeChecks, judge: judged, pass }) };
+        return { output: JSON.stringify({ scenario: scenario.id, mode, models, ...(ctx.baseline ? { baselineRef: ctx.baseline.ref } : {}), promptChars: prompt.text.length, answer: done.answer, error: done.error, codeChecks: done.codeChecks, judge: judged, pass }) };
       } catch (e) {
         return { error: String(e?.message ?? e).slice(0, 300) };
       }
@@ -81,10 +83,11 @@ export function createFleetSummaryProvider({ loadContext, mode = "current" }) {
   };
 }
 
-/** What promptfoo loads (`file://…/provider.mjs`): the real box, `SUMMARY_EVAL_PROMPT=legacy` for the baseline. */
+/** What promptfoo loads (`file://…/provider.mjs`): the real box, `SUMMARY_EVAL_PROMPT=main` for the baseline. */
 export default class FleetSummaryProvider {
   constructor() {
-    this.inner = createFleetSummaryProvider({ loadContext: realContext, mode: process.env.SUMMARY_EVAL_PROMPT === "legacy" ? "legacy" : "current" });
+    const mode = process.env.SUMMARY_EVAL_PROMPT === "main" ? "main" : "current";
+    this.inner = createFleetSummaryProvider({ loadContext: () => realContext(mode), mode });
   }
 
   id() {

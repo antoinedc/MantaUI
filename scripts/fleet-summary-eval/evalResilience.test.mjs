@@ -228,11 +228,11 @@ test("report: no errors and a reliable judge → PASSED / FAILED as before; an u
 test("report: the baseline line is right — 4 failures of S1–S4 with a reliable judge is OK; with an unreliable judge it says so instead of 'not enough'; with errors it is incomplete", () => {
   const fail = (runs, ids) => runs.map((r) => (ids.includes(r.scenario) ? { ...r, output: { ...r.output, judge: r.output.judge.map((j, i) => (i === 0 ? { ...j, good: false } : j)) } } : r));
   const ok = formatReport(evaluateRuns(fail(allGood(), ["S1", "S2", "S3", "S4"])), { expectBaseline: true });
-  assert.match(ok, /Baseline: the old prompt fails 4 of S1–S4 \(S1, S2, S3, S4\); it must fail at least 3 → OK/);
+  assert.match(ok, /Baseline: the baseline (main) prompt fails 4 of S1–S4 \(S1, S2, S3, S4\); it must fail at least 3 → OK/);
   const unreliable = allGood().filter((x) => x.scenario !== "calibrate");
   unreliable.push({ scenario: "calibrate", error: null, output: { ...calRun().output, calibration: { reliable: false, passes: 3, samples: 34, passResults: [{ correct: 33, total: 34, errored: 0, wrong: [{ scenario: "S1", sample: "fail", check: "S1.not2", got: "no", want: "yes" }] }] } } });
   const u = formatReport(evaluateRuns(fail(unreliable, ["S1", "S2", "S3", "S4"])), { expectBaseline: true });
-  assert.match(u, /Baseline: the old prompt fails 4 of S1–S4[^\n]*judge is unreliable, so this does not count/);
+  assert.match(u, /Baseline: the baseline (main) prompt fails 4 of S1–S4[^\n]*judge is unreliable, so this does not count/);
   assert.doesNotMatch(u, /NOT ENOUGH/);
   const few = formatReport(evaluateRuns(fail(allGood(), ["S1", "S2"])), { expectBaseline: true });
   assert.match(few, /fails 2 of S1–S4 \(S1, S2\); it must fail at least 3 → NOT ENOUGH/);

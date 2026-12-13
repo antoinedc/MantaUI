@@ -11,7 +11,7 @@
 //
 //   node scripts/fleet-summary-eval/report.mjs <results.json> [--expect-baseline]
 //
-// `--expect-baseline` is for a run with SUMMARY_EVAL_PROMPT=legacy: it passes when the OLD prompt fails at least 3 of S1–S4 (the proof that the
+// `--expect-baseline` is for a run with SUMMARY_EVAL_PROMPT=main (current main's prompt, read from git): it passes when that prompt fails at least 3 of S1–S4 (the proof that the
 // evaluation sees the bug), and needs a reliable judge and no errored runs (otherwise the line says which, never "not enough"). Exit code 0 = passed, 1 = failed / judge unreliable, 2 = unreadable input, 3 = incomplete (errored runs).
 
 import { readFileSync } from "node:fs";
@@ -130,7 +130,7 @@ export function formatReport(r, { expectBaseline = false } = {}) {
   lines.push(`Judge checks passed: ${r.overall.good}/${r.overall.total} (${percent(r.overall.good, r.overall.total)}%, needs ${OVERALL_SHARE * 100}%) — over the runs that completed`);
   if (expectBaseline) {
     const b = r.baseline;
-    const base = `the old prompt fails ${b.failures.length} of S1–S4 (${b.failures.join(", ") || "none"})`;
+    const base = `the baseline (main) prompt fails ${b.failures.length} of S1–S4 (${b.failures.join(", ") || "none"})`;
     if (b.status === "incomplete") lines.push(`Baseline: incomplete — ${r.incompleteWhy.join("; ")}; no baseline verdict`);
     else if (b.status === "judge-unreliable") lines.push(`Baseline: ${base}; but the judge is unreliable, so this does not count`);
     else lines.push(`Baseline: ${base}; it must fail at least 3 → ${b.status === "ok" ? "OK" : "NOT ENOUGH"}`);
