@@ -19,6 +19,15 @@ function make() {
 const block = (slug: string, writtenAt: number | null = 100) => ({ slug, writtenAt });
 const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const sentItems = (send: ReturnType<typeof make>["send"]) => send.mock.calls.map((c) => c[0]);
+/** After an interruption (the block left the view with less than 2 s counted) nothing is sent; back in view for the full 2 s it is, with the next batch. */
+async function reportedOnlyAfterTheFullTwoSeconds(reporter: SummarySeenReporter, send: ReturnType<typeof make>["send"], slug: string, writtenAt: number) {
+  reporter.setVisible(slug, false);
+  await tick(30 * SEC);
+  expect(send).not.toHaveBeenCalled();
+  reporter.setVisible(slug, true);
+  await tick(2 * SEC + 10 * SEC);
+  expect(sentItems(send)).toEqual([[{ slug, writtenAt, via: "view" }]]);
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -65,12 +74,7 @@ describe("AC-19 in view, window visible and focused, for 2 seconds", () => {
     env.visible = true;
     reporter.foregroundChanged();
     await tick(1900); // 1.9 s since it came back (3.4 s in view in all): still not enough
-    reporter.setVisible("a", false);
-    await tick(30 * SEC);
-    expect(send).not.toHaveBeenCalled();
-    reporter.setVisible("a", true); // and now the full 2 s
-    await tick(2 * SEC + 10 * SEC);
-    expect(sentItems(send)).toEqual([[{ slug: "a", writtenAt: 100, via: "view" }]]);
+    await reportedOnlyAfterTheFullTwoSeconds(reporter, send, "a", 100); // and then the full 2 s
     reporter.dispose();
   });
 
@@ -104,12 +108,7 @@ describe("AC-19 in view, window visible and focused, for 2 seconds", () => {
     await tick(500);
     reporter.setVisible("a", true);
     await tick(1900);
-    reporter.setVisible("a", false); // another break just before the 2 s: still nothing
-    await tick(30 * SEC);
-    expect(send).not.toHaveBeenCalled();
-    reporter.setVisible("a", true);
-    await tick(2 * SEC + 10 * SEC);
-    expect(sentItems(send)).toEqual([[{ slug: "a", writtenAt: 7, via: "view" }]]);
+    await reportedOnlyAfterTheFullTwoSeconds(reporter, send, "a", 7); // another break just before the 2 s: still nothing
     reporter.dispose();
   });
 

@@ -2,6 +2,7 @@
 // The model, the clock, the store and every read are injected fakes — never a live model.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { makeFleetRow } from "./projectSummariesFixtures.mjs";
 import { createProjectSummaries, buildPrompt, fingerprintOf, shouldObserve, BY_WORDS, WRITER_VERSION } from "./projectSummaries.mjs";
 
 const NOW0 = new Date(2026, 10, 30, 12, 0).getTime();
@@ -9,11 +10,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-const row = (over = {}) => ({
-  key: "j1", kind: "task", jobId: "j1", rootJobId: "j1", title: "Upgrade the file tree", agentSlug: "dev", project: "eth", projectName: "Ethernal",
-  startedAt: NOW0 - 30 * MIN, branch: "agent/dev/file-tree-upgrade", askedBy: { by: "you" }, status: "in-progress", pausedAt: null, oneLiner: "swapping the tree adapter",
-  sessionId: "ses_1", window: null, subs: [], ...over,
-});
+const row = makeFleetRow(NOW0);
 const tasksOf = (running) => ({ asOf: NOW0, running, ended: [], cap: 10, full: false, projects: [{ slug: "eth", name: "Ethernal", summary: null, lastEnded: null, activeWithin7d: true }] });
 const GOOD = () => JSON.stringify({ title: "File browser upgrade is under way", summary: "The file browser is being upgraded.", details: ["The upgrade is the main work.", "Nothing needs a decision.", "Login fixes finished earlier."], phrases: { T1: "Upgrading the file browser" } });
 // `snapshotAt`: the instant the inputs of that version stood at (the pass began a minute before the model answered)

@@ -18,6 +18,7 @@ import {
   shouldObserve,
   WRITER_VERSION,
 } from "./projectSummaries.mjs";
+import { makeFleetRow } from "./projectSummariesFixtures.mjs";
 
 const NOW0 = new Date(2026, 10, 29, 12, 0).getTime();
 const MIN = 60_000;
@@ -27,11 +28,7 @@ const DAY = 24 * 60 * MIN;
 const endedEv = (n, over = {}) => ({ n, at: NOW0 - n * HOUR, kind: "task-ended", title: "A task", outcome: "done", inProject: "yes", sentence: "", stretch: "this", after: n - 1, ...over });
 const dataOf = (text) => text.slice(text.indexOf("<project-data>"), text.indexOf("</project-data>") + "</project-data>".length);
 
-const row = (over = {}) => ({
-  key: "j1", kind: "task", jobId: "j1", rootJobId: "j1", title: "Upgrade the file tree", agentSlug: "dev", project: "eth", projectName: "Ethernal",
-  startedAt: NOW0 - 30 * MIN, branch: "agent/dev/file-tree-upgrade", askedBy: { by: "you" }, status: "in-progress", pausedAt: null, oneLiner: "swapping the tree adapter",
-  sessionId: "ses_1", window: null, subs: [], ...over,
-});
+const row = makeFleetRow(NOW0);
 const tasksOf = (running, projects, ended = []) => ({ asOf: NOW0, running, ended, cap: 10, full: false, projects });
 const proj = (slug, name, over = {}) => ({ slug, name, summary: null, lastEnded: null, activeWithin7d: true, ...over });
 const needsOf = (over = {}) => ({ questions: [], changes: [], reviews: [], chatQuestions: [], count: 0, ...over });
@@ -619,7 +616,8 @@ test("AC-19: a Quiet project with nothing of its own (no paused task, no schedul
   assert.equal(quiet.doc, null);
 });
 
-test("AC-20: at most one attempt per project and two box-wide at once", async () => {
+// three projects with one running task each, and a model that answers only when released: how many summaries are being written at once
+const threeProjectsWithAHeldModel = () => {
   const releases = [];
   const f = fixture({
     tasks: tasksOf(
@@ -628,6 +626,11 @@ test("AC-20: at most one attempt per project and two box-wide at once", async ()
     ),
     answer: () => new Promise((r) => releases.push(() => r(GOOD()))),
   });
+  return { f, releases };
+};
+
+test("AC-20: at most one attempt per project and two box-wide at once", async () => {
+  const { f, releases } = threeProjectsWithAHeldModel();
   const first = f.api.check();
   await new Promise((r) => setImmediate(r));
   assert.equal(f.calls.length, 2, "two in flight, the third waits");
@@ -964,14 +967,7 @@ test("refresh: a project already being written is reported, not written twice", 
 });
 
 test("refresh: with two summaries already being written the box-wide limit holds — a sentence, no call", async () => {
-  const releases = [];
-  const f = fixture({
-    tasks: tasksOf(
-      [row({ key: "a", jobId: "a", project: "p1", projectName: "P1" }), row({ key: "b", jobId: "b", project: "p2", projectName: "P2" }), row({ key: "c", jobId: "c", project: "p3", projectName: "P3" })],
-      [proj("p1", "P1"), proj("p2", "P2"), proj("p3", "P3")],
-    ),
-    answer: () => new Promise((r) => releases.push(() => r(GOOD()))),
-  });
+  const { f, releases } = threeProjectsWithAHeldModel();
   const pass = f.api.check();
   await new Promise((r) => setImmediate(r));
   assert.equal(f.calls.length, 2);
