@@ -244,6 +244,7 @@ test("agent-only work waits when the background budget says no and starts when i
     assert.equal(f.world.started.length, 0, "nothing started");
     assert.deepEqual(await f.host.launch({ ...spec, background: false }).then((r) => r.ok), true, "a person's work follows ordinary admission");
     assert.equal(asked.length, 1, "and never asks the budget");
+    assert.equal(asked[0].workType, "tracker-task", "a tracker task is asked as its own work type, not as an Architect trial");
     f.world.started.length = 0;
     verdict = { ok: true };
     assert.equal((await f.host.launch({ ...spec, background: true, ids: { ...PREMINT, jobId: "job_55555555-eeee", childSessionId: "ses_66666666-ffff" } })).ok, true);
@@ -544,6 +545,14 @@ test("Fleet says no box-wide pause when the admission check lets work run on any
   // an answer that is not a plain refusal proves nothing
   assert.equal(await budgetOf({ plans: [plan] }, async () => ({ ok: false, reason: "unavailable" })), null);
   assert.equal(await budgetOf({ plans: [plan] }, async () => { throw new Error("x"); }), undefined);
+});
+
+test("the Fleet pause banner asks the admission check with the SAME work type a tracker launch asks with, so the two can't disagree", async () => {
+  const asked = [];
+  // the share rule holds every continuous call but not a tracker task: only the tracker task is admitted
+  const check = async ({ workType }) => { asked.push(workType); return workType === "tracker-task" ? { ok: true } : { ok: false, reason: "level-cap", resumesAt: 9_000 }; };
+  assert.equal(await budgetOf({ plans: [plan] }, check), null, "work can start, so no banner");
+  assert.deepEqual([...new Set(asked)], ["tracker-task"]);
 });
 
 // The REAL budget gate with simulated usage: one model's own weekly quota is used up while another model on the same subscription is fine.

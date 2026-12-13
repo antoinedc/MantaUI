@@ -55,7 +55,12 @@ export const TICK_MS = 10 * 60_000;
 const WINDOW_FORGET_MS = 14 * 24 * 3_600_000;
 const WAITING_BATCH_TTL_MS = 6 * 3_600_000;
 
-export const CLASS = Object.freeze({ CONTINUOUS: "continuous", BATCH: "batch" });
+/**
+ * ESSENTIAL: work the user approved as a pipeline (the tracker's tasks and its sorter/chaser). It obeys everything a continuous call does EXCEPT the
+ * background SHARE cap (`level-cap`): that cap was sized for cheap housekeeping calls, and one real task spends several times it, so counting tasks
+ * against it left every later task waiting until the window reset. Off, exhausted, window-busy, projected-high and the daily money cap still stop it.
+ */
+export const CLASS = Object.freeze({ CONTINUOUS: "continuous", BATCH: "batch", ESSENTIAL: "essential" });
 export const WORK_CLASS = Object.freeze({
   "knowledge-capture": CLASS.CONTINUOUS,
   "curator-notes": CLASS.CONTINUOUS,
@@ -69,8 +74,10 @@ export const WORK_CLASS = Object.freeze({
   "knowledge-trial": CLASS.BATCH,
   // an Architect's trial run of a drafted agent: asked for by a person's request, so it is not deferred to a quiet moment
   "agent-trial": CLASS.CONTINUOUS,
-  // the work-item tracker's sorting of new items and chasing of stalled ones: event-driven and time-sensitive, so never held for a quiet moment or batch's share
-  "tracker-triage": CLASS.CONTINUOUS,
+  // the work-item tracker's sorting of new items and chasing of stalled ones: event-driven and time-sensitive, so never held for a quiet moment or batch's share, nor by the share cap
+  "tracker-triage": CLASS.ESSENTIAL,
+  // a task the tracker's dispatcher starts for an item no person is behind (its usage is booked here, but the share cap does not decide whether it starts)
+  "tracker-task": CLASS.ESSENTIAL,
   // sorting the existing conversations into topics (consolidated work, plan mode): a bounded batch of cheap calls that nobody waits for
   "topic-sorting": CLASS.BATCH,
 });
@@ -85,6 +92,7 @@ export const WORK_BANDS = Object.freeze({
   "knowledge-trial": "balanced",
   "agent-trial": "balanced",
   "tracker-triage": "fast",
+  "tracker-task": "balanced",
   "topic-sorting": "fast",
   "curator-notes": "balanced",
   "curator-rules": "deep",
@@ -571,7 +579,7 @@ export function createBackgroundBudget({
     }
     for (const v of views) {
       if (!v.stale && v.pct >= 100) return refuse("exhausted", v, v.resetsAt);
-      if (v.bgPct >= v.cap) return refuse("level-cap", v, v.resetsAt);
+      if (cls !== CLASS.ESSENTIAL && v.bgPct >= v.cap) return refuse("level-cap", v, v.resetsAt);
       if (cls === CLASS.BATCH && !lift && v.batchPct >= BATCH_SHARE * v.cap) return refuse("level-cap", v, v.resetsAt, true);
       if (v.stale) continue; // a stale reading describes the window that just ended: treated as fresh
       if (runWhenBusy) continue; // §4: the plan-busy rules (window-busy, projected-high) are skipped

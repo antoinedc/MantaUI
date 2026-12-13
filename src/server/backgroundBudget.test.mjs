@@ -399,17 +399,49 @@ test("an Architect's trial run (agent-trial) is a known work type: continuous (a
 
 const OR = { providerID: "openrouter", modelID: "x" };
 
-test("the tracker's sorting and chasing (tracker-triage) is continuous fast-band work: it is still on the budget, but batch work's ceiling doesn't stop it", async () => {
-  assert.equal(WORK_CLASS["tracker-triage"], "continuous");
+test("the tracker's sorting and chasing (tracker-triage) is essential fast-band work: it is still on the budget, but batch work's ceiling doesn't stop it", async () => {
+  assert.equal(WORK_CLASS["tracker-triage"], "essential");
   assert.equal(WORK_BANDS["tracker-triage"], "fast");
   const off = rig({ bw: { level: "off" } });
   await off.b.check({ workType: "tracker-triage", model: OPUS });
   off.b.flushEvidence();
-  assert.deepEqual(off.logs.filter((l) => l.type === "refused").map((x) => [x.workType, x.reason, x.class]), [["tracker-triage", "off", "continuous"]], "the user's setting still applies");
+  assert.deepEqual(off.logs.filter((l) => l.type === "refused").map((x) => [x.workType, x.reason, x.class]), [["tracker-triage", "off", "essential"]], "the user's setting still applies");
   const r = rig({ snaps: [], bw: { dailyCapUsd: 5 } });
   await r.b.record({ workType: "knowledge-tidy", model: OR, usd: 3 }); // batch work has used its 60 % share
   assert.equal((await r.b.check({ workType: "agent-learning", model: OR })).ok, false, "batch work is stopped");
   assert.equal((await r.b.check({ workType: "tracker-triage", model: OR })).ok, true, "the tracker's work is not");
+});
+
+// ---- essential work (the tracker's tasks and its sorter/chaser): not held by the background SHARE ----
+
+test("essential work (tracker-task, tracker-triage) skips the share cap that holds every other class, and nothing else", async () => {
+  assert.equal(WORK_CLASS["tracker-task"], "essential");
+  assert.equal(WORK_BANDS["tracker-task"], "balanced");
+  // the share is overdrawn on both windows (one real task spends several times its share): continuous and batch work wait, essential work doesn't
+  const over = () => rig({ store: seeded({ "claude:weekly": winState({ bgPct: 62 }), "claude:session": winState({ bgPct: 27, resetsAt: T0 + 2 * HOUR }) }) });
+  for (const workType of ["knowledge-capture", "agent-trial", "knowledge-tidy"]) assert.equal((await over().b.check({ workType, model: OPUS })).reason, "level-cap", workType);
+  for (const workType of ["tracker-task", "tracker-triage"]) assert.equal((await over().b.check({ workType, model: OPUS })).ok, true, workType);
+});
+
+test("essential work still stops for the plan itself: off, exhausted, a busy short window, a weekly window projected high, the money cap", async () => {
+  const task = { workType: "tracker-task", model: OPUS };
+  const over = { "claude:weekly": winState({ bgPct: 62 }) };
+  assert.equal((await rig({ bw: { level: "off" }, store: seeded(over) }).b.check(task)).reason, "off");
+  assert.equal((await rig({ snaps: [claude([week({ pct: 100 })])], store: seeded(over) }).b.check(task)).reason, "exhausted");
+  assert.equal((await rig({ snaps: [claude([week(), five({ pct: 74 })])], store: seeded(over) }).b.check(task)).reason, "window-busy");
+  // 4 of 7 days elapsed, 50 % used → 87.5 % projected
+  const hot = rig({ snaps: [claude([week({ pct: 50, resetsAt: T0 + 3 * DAY })])], store: seeded({ "claude:weekly": winState({ bgPct: 62, windowStart: T0 - 4 * DAY }) }) });
+  assert.equal((await hot.b.check(task)).reason, "projected-high");
+  const payg = rig({ snaps: [], bw: { dailyCapUsd: 5 } });
+  await payg.b.record({ workType: "knowledge-capture", model: OR, usd: 5 });
+  assert.equal((await payg.b.check(task)).reason, "usd-cap");
+});
+
+test("a finished tracker task's usage is still booked (the activity log stays honest) under its own work type", async () => {
+  const r = rig();
+  await r.b.record({ workType: "tracker-task", model: OPUS, usage: { input: 1000, output: 10, cache: { read: 0, write: 0 } } });
+  const st = await r.b.status();
+  assert.equal(st.byWork.find((w) => w.workType === "tracker-task")?.calls, 1);
 });
 
 test("pay-per-token: refuses at the daily cap, resumes at local midnight; a cap of 0 means no background work", async () => {

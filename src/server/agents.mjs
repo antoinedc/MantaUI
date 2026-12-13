@@ -1244,6 +1244,8 @@ const isPlanName = (name) => name === "plan" || name === "manta-plan";
 /** The assistants that are the lead's own in a chat it leads (its primary agents); a specialist's package key or any other agent is not. */
 const LEAD_PRINCIPALS = new Set(["build", "plan", "manta-plan"]);
 const TRACKER_NOT_WANTED = "This work isn't wanted any more";
+/** The background budget's work type for a task the tracker starts; the launch AND the Fleet pause banner ask with it, so they can't disagree. */
+const TRACKER_TASK_WORK = "tracker-task";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const same = (a, b) => (a ?? "") === (b ?? "");
 
@@ -7040,7 +7042,7 @@ export function createAgentsEngine({
       const models = new Set([null, ...(await scan()).entries.filter(isRefreshable).map((e) => e.info.model ?? null)]);
       if (typeof listApprovedModels === "function") for (const key of await listApprovedModels()) models.add(key);
       for (const model of models) {
-        const d = await backgroundGate.check({ workType: "agent-trial", model, quiet: true });
+        const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model, quiet: true });
         if (d?.ok || !d?.reason || d.reason === "unavailable") return null;
       }
       const known = paths.filter((p) => p.paused.resumesAt != null);
@@ -9145,7 +9147,7 @@ export function createAgentsEngine({
     const blocked = await autonomyRefusal({ writer, handoff: true });
     if (blocked) return { ok: false, error: blocked };
     if (spec.background && backgroundGate) {
-      const d = await backgroundGate.check({ workType: "agent-trial", model: agent.meta.model ?? null });
+      const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: agent.meta.model ?? null });
       if (!d?.ok) return { ok: false, code: "BUDGET", error: `The background budget says to wait (${d?.reason ?? "unavailable"})` };
     }
     // where its window goes: the project's own workspace when one is open, else the server's hidden one
