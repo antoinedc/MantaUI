@@ -1438,7 +1438,7 @@ describe("FleetPage", () => {
       // the names arrive after the disclosure is open (the page reads its tasks later than the receipts): the group is renamed in place
       h!.unmount();
       resetBackgroundStore();
-      await open({ tasks: read(null, { loading: true }) }, { backgroundList: () => Promise.resolve({ ok: true, items: [failed], next: null, failed: 1 }) });
+      await open({ tasks: read<FleetTasks>(null, { loading: true }) }, { backgroundList: () => Promise.resolve({ ok: true, items: [failed], next: null, failed: 1 }) });
       await click(q('[data-testid="fleet-background"] summary'));
       expect(q('[data-testid="background-history"] > div > p')!.textContent).toBe("mantaui");
       h!.rerender(<FleetPage tasks={read(tasksData({ running: [task({ projectName: "MantaUI" })], ended: [] }), { reload })} needs={read(needs())} onOpenNeeds={onOpenNeeds} />);
