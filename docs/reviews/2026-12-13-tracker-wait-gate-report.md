@@ -23,7 +23,7 @@ Queued launches per project: ethernal 6, envie 27, mantaui 11, ronda 7, leasebot
 | `claude:weekly` (background share 62.09 % of a 5 % cap) | 0 | 55 (envie 27, ethernal 6, mantaui 11, ronda 6, leasebot 5) |
 | `codex:session` (a 7-day window; share 5.35 % of a 5 % cap) | 0 | 55 (same split) |
 
-The one ronda row left is held back by the one-at-a-time rule of its item (another task of that item is running or claimed), not by the budget. Independent case (envie, mantaui, ronda, leasebot): none stays waiting for `level-cap`.
+The one ronda row left did not launch for a reason other than the budget (the stub gate admits it); I did not look into which (the one-at-a-time rule of its item is the likely one). Independent case (envie, mantaui, ronda, leasebot): none stays waiting for `level-cap`.
 
 ## 3. Silent deaths on a copy, one pass of the new engine
 
