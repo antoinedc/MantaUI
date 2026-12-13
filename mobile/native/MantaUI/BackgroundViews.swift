@@ -331,3 +331,24 @@ struct BackgroundReceiptsWiring: ViewModifier {
             }
     }
 }
+
+// MARK: - Session list wiring
+
+/// The session list's orphan failures: read on open, when the app comes back to the foreground, on a hint and on
+/// every reconnect (`bind`).
+struct OrphanBackgroundWiring: ViewModifier {
+    let store: BackgroundReceiptsStore
+    let eventStore: MantaEventStore
+    let scenePhase: ScenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .task {
+                store.bind(eventStore: eventStore)
+                await store.refresh()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await store.refresh() } }
+            }
+    }
+}

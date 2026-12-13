@@ -240,13 +240,7 @@ struct SessionListView: View {
             Task { await orphanBackground.refresh() }
         }
         // Orphan failures: read on open, when the app comes back, on a hint and on every reconnect.
-        .task {
-            orphanBackground.bind(eventStore: eventStore)
-            await orphanBackground.refresh()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await orphanBackground.refresh() } }
-        }
+        .modifier(OrphanBackgroundWiring(store: orphanBackground, eventStore: eventStore, scenePhase: scenePhase))
         // S8 (BET-600): a tapped notification opens the session that fired it,
         // not the list. The push router carries the opencode sessionId; we turn
         // it into the same openTarget the list rows use. onChange covers a
