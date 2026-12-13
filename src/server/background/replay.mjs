@@ -290,7 +290,6 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
       else await w.engine.drainChain(root);
     }
   };
-  const registerSends = () => {};
   const futureDue = () => {
     let due = null;
     for (const root of w.store.pendingChains()) {
@@ -318,7 +317,6 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
   };
   const finishStep = async () => {
     await drainAll();
-    registerSends();
     if (w.clock.t - lastSweep >= 30_000) {
       lastSweep = w.clock.t;
       await w.engine.sweep();
@@ -356,7 +354,6 @@ export async function runCandidate(ctx, { jitterMs = 0, slackMs = 0, scenario = 
   w.busy.clear();
   for (let guard = 0; guard < 4000; guard++) {
     await drainAll();
-    registerSends();
     await w.engine.sweep();
     if (w.store.pendingChains().length === 0) break;
     const due = futureDue();
@@ -590,7 +587,6 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
       const run = await runCandidate(ctx, { jitterMs, slackMs, skipped });
       const next = new Set([...run.outcomes].filter(([, o]) => o.outcome === "cancelled").map(([n]) => n));
       history.push(next);
-      if (process.env.REPLAY_DEBUG) console.error("iter", jitterMs, slackMs, i, [...next].join(","));
       if (next.size === skipped.size && [...next].every((n) => skipped.has(n))) return Object.assign(run, { skipped, converged: true, flipped: new Set() });
       skipped = next;
     }
@@ -621,7 +617,6 @@ export async function analyze(x, { ttlMs = CACHE_TTL_MS } = {}) {
   const unstable = new Set(base.flatMap((b) => [...b.flipped]));
   // per-event proofs
   const rows = [];
-  const turnOf = new Map(cancels.filter((c) => c.valid).map((c) => [c.jobId, c.turnN]));
   const candidates = new Map();
   for (const e of events) {
     const o0 = outcomeOf(base[0], e.n);
