@@ -270,24 +270,61 @@ test("FR-004 an older store (no busy column) is upgraded in place: its rows read
   }
 });
 
-test("§11 activitySince: the owner's and scheduled prompts since a time as rows, newest first; `first` marks the earliest row of each session (of any origin); the limit keeps the newest", async (t) => {
+test("§11 activitySince: the owner's and scheduled prompts since a time as rows, newest first; `first` is only a RECORDED start of the chat (fresh), never inferred from which row survives; the limit keeps the newest", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable");
   await withStore((s, clock) => {
     s.record({ messageID: "m1", sessionID: "ses_a", origin: "job" }); // ses_a started by an agent job
     clock.advance(1000);
-    s.record({ messageID: "m2", sessionID: "ses_b", origin: "user" }); // ses_b started by the user
+    s.record({ messageID: "m2", sessionID: "ses_b", origin: "user", fresh: true }); // ses_b: the user's message that began the chat (the box saw the chat created)
     clock.advance(1000);
     s.record({ messageID: "m3", sessionID: "ses_a", origin: "user", busy: true }); // the user wrote into ses_a
     clock.advance(1000);
-    s.record({ messageID: "m4", sessionID: "ses_b", origin: "schedule" });
+    s.record({ messageID: "m4", sessionID: "ses_b", origin: "schedule", fresh: true }); // a fresh flag on any other origin is ignored
     const { rows, stamps } = s.activitySince(0);
     assert.deepEqual(rows.map((r) => [r.messageID, r.origin, r.first]), [["m4", "schedule", false], ["m3", "user", false], ["m2", "user", true]]);
     assert.deepEqual(stamps.map((x) => x.sessionID), ["ses_a"], "the agent's prompt is only a time");
     assert.deepEqual(s.activitySince(clock.now() - 1500).rows.map((r) => r.messageID), ["m4", "m3"], "since: only newer rows");
     assert.deepEqual(s.activitySince(0, { eventLimit: 2 }).rows.map((r) => r.messageID), ["m4", "m3"], "the limit keeps the newest");
-    // a session whose first row is older than the window is not `first` inside it
-    assert.equal(s.activitySince(clock.now() - 1500).rows.find((r) => r.messageID === "m3").first, false);
   });
+});
+
+test("a user row the box did not see begin its chat is never `first`: the only row that survived 90-day pruning of a resumed chat, and a row recorded without the evidence", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  await withStore((s, clock) => {
+    // a chat began and was written to, then went quiet for 91 days and was resumed: the old rows are pruned, the new message is the only survivor
+    s.record({ messageID: "old1", sessionID: "ses_old", origin: "user", fresh: true });
+    clock.advance(1000);
+    s.record({ messageID: "old2", sessionID: "ses_old", origin: "user", busy: false });
+    clock.advance(91 * DAY);
+    s.record({ messageID: "resumed", sessionID: "ses_old", origin: "user", busy: false });
+    s.prune();
+    // a chat that began before the box recorded anything: its first recorded message is a message into an existing chat
+    s.record({ messageID: "pre", sessionID: "ses_pre", origin: "user", busy: true });
+    const rows = s.activitySince(0).rows;
+    assert.deepEqual(rows.map((r) => r.messageID).sort(), ["pre", "resumed"], "old rows are gone");
+    assert.deepEqual(rows.map((r) => [r.messageID, r.first, r.busy]).sort(), [["pre", false, true], ["resumed", false, false]]);
+  });
+});
+
+test("a store file written before the `fresh` column existed keeps working: its rows read as not started here, new rows carry the evidence", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  const dir = mkdtempSync(join(tmpdir(), "manta-origins-fresh-"));
+  try {
+    const file = join(dir, "state.sqlite");
+    const old = new sqlite.DatabaseSync(file);
+    old.exec("CREATE TABLE prompt_origin (message_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, origin TEXT NOT NULL, at INTEGER NOT NULL, source_ref TEXT, busy INTEGER)");
+    old.prepare("INSERT INTO prompt_origin (message_id, session_id, origin, at, busy) VALUES (?, ?, ?, ?, ?)").run("m_old", "ses_a", "user", 1_700_000_000_000, 0);
+    old.close();
+    const s = createPromptOrigins({ path: file, now: () => 1_700_000_100_000, warn: () => {} });
+    try {
+      s.record({ messageID: "m_new", sessionID: "ses_b", origin: "user", fresh: true });
+      assert.deepEqual(s.activitySince(0).rows.map((r) => [r.messageID, r.first]), [["m_new", true], ["m_old", false]]);
+    } finally {
+      s.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("§11 activitySince: an inert store (no node:sqlite) answers no rows and never throws", () => {
@@ -303,7 +340,7 @@ test("#4 a busy project's 3,000 prompts do not push a quiet project's older even
     clock.advance(0);
     const t0 = clock.now();
     clock.advance(4 * DAY);
-    s.record({ messageID: "q1", sessionID: "ses_quiet", origin: "user" });
+    s.record({ messageID: "q1", sessionID: "ses_quiet", origin: "user", fresh: true });
     clock.advance(4 * DAY);
     s.record({ messageID: "q2", sessionID: "ses_quiet", origin: "user", busy: false });
     s.record({ messageID: "q3", sessionID: "ses_quiet", origin: "job" });

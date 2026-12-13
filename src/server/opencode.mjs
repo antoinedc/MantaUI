@@ -313,10 +313,26 @@ function rememberSessionDirectory(sessionId, directory) {
   sessionDirectoryCache.set(sessionId, directory);
 }
 
-/** Test-only: reset cache between scenarios. */
+/** Test-only: reset cache between scenarios (also the fresh-chat marks below). */
 export function _resetSessionDirectoryCache() {
   sessionDirectoryCache.clear();
+  freshChats.clear();
 }
+
+// Chats this box created and nothing has been sent into yet. It is the ONLY positive evidence that a user message BEGAN a conversation: the prompt-origin
+// store keeps rows for 90 days and a chat can predate recording, so "the earliest row we still hold" proves nothing (a chat resumed after 91 days, or one that
+// began before recording, would read as new). In memory on purpose — a restart between a chat's creation and its first message just means that message is
+// not claimed as a start. Bounded: a chat nobody ever writes into is evicted oldest-first.
+const FRESH_CHATS_MAX = 2000;
+const freshChats = new Set();
+function markFreshChat(sessionId) {
+  if (!sessionId) return;
+  freshChats.delete(sessionId);
+  freshChats.add(sessionId);
+  while (freshChats.size > FRESH_CHATS_MAX) freshChats.delete(freshChats.values().next().value);
+}
+/** Anything about to be sent into a chat uses its freshness up; true when it was still fresh. */
+const takeFreshChat = (sessionId) => freshChats.delete(sessionId);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -391,6 +407,7 @@ export async function createSession({ directory, title = "", permission, metadat
   const sess = sessionFromV2(await ocCall("createSession", (c, o) => c.session.create(body, o), { signal }));
   // Fall back to the EXPANDED dir, never the raw tilde (the bug we fixed).
   rememberSessionDirectory(sess.id, sess.directory || absDir);
+  markFreshChat(sess.id);
   return sess;
 }
 
@@ -820,6 +837,10 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceR
       busy = null;
     }
   }
+  // Was this the first thing ever sent into a chat this box created? Taken (used up) BEFORE the request, so two sends racing can't both claim it;
+  // given back only when opencode definitively refused the message (4xx). Any other origin's prompt uses it up too: the owner's next message then
+  // goes into a chat that already has work in it.
+  const wasFresh = takeFreshChat(sessionId);
   const callerChoseId = typeof body.id === "string" && body.id !== "";
   const id = callerChoseId ? body.id : mintPromptId();
   if (topicSendHook && origin === "user") {
@@ -852,10 +873,13 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceR
     await observeRequest("afterPrompt", { ...requestFact, outcome: "unknown" });
     throw e;
   }
-  if (refused && refused.status >= 400 && refused.status < 500) commandCorrelator.unregisterPromptId(sessionId, id);
+  if (refused && refused.status >= 400 && refused.status < 500) {
+    commandCorrelator.unregisterPromptId(sessionId, id);
+    if (wasFresh) markFreshChat(sessionId);
+  }
   if (!refused && mayRecord) {
     try {
-      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin, ...(sourceRef ? { sourceRef } : {}), ...(busy !== undefined ? { busy } : {}) });
+      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin, ...(sourceRef ? { sourceRef } : {}), ...(busy !== undefined ? { busy } : {}), ...(wasFresh && origin === "user" ? { fresh: true } : {}) });
     } catch (e) {
       // Recording is evidence bookkeeping: a failure must never fail the user's (already accepted) message.
       console.warn("[opencode] could not record the prompt origin:", e?.message ?? e);
@@ -3607,6 +3631,7 @@ export async function runCommand({ sessionId, command, arguments: argumentsStr, 
   if (delivery) body.delivery = delivery;
   // The command's user message is created by V2 itself, so it carries an id
   // manta-server did not choose: open a correlation window for it (§3).
+  takeFreshChat(sessionId); // a command is something sent into the chat: the owner's next message does not begin it
   const win = commandCorrelator.openWindow(sessionId, { name: command, arguments: argumentsStr ?? "" });
   /** @type {import("./opencodeClient.mjs").HttpFailure|null} */
   let refused = null;

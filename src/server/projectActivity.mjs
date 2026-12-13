@@ -2,7 +2,8 @@
 // the raw material of the summary writer's timeline. One pass answers for EVERY project:
 //   - the tasks' starts and ends (the agents engine's `jobEvents`),
 //   - routine runs (the routines engine's `routineRuns`),
-//   - the prompt-origin store's rows: the owner's first message in a session ("you started a new chat"), the owner's later messages into a
+//   - the prompt-origin store's rows: the owner's message the box recorded as BEGINNING a chat it saw created ("you started a new chat"; positive
+//     evidence only — the oldest row that survives pruning, or a chat that predates recording, is not that), every other message of the owner into a
 //     session ("you wrote to …", with whether the session was running when it was sent), and scheduled prompts ("a scheduled task ran");
 //     every other origin only contributes its TIME (it counts for the project's rhythm, nothing else).
 // Titles, times, ids and outcome words only — never a message text (the writer reads at most six excerpts later, through its own screened reader),
