@@ -30,6 +30,27 @@ function pausedAt(w, name) {
 const firing = (id, extra = {}) => ({ sessionId: "ses_p", text: `check ${id}`, messageID: `msg_${id}`, origin: "schedule", sourceRef: id, scheduleIds: [id], ...extra });
 const journal = (w, target = "ses_p") => (JSON.parse(w.disk.json).held?.[target] ?? []).map((i) => i.id);
 
+
+/** A world whose engine admits one scheduled firing at its first step, and crashes where `w.crashAt` says. */
+function worldInjecting(id) {
+  const w = createWorld();
+  w.addSession("ses_p");
+  w.addWindow("proj", 3, "work", "ses_p");
+  let injected = false;
+  const e1 = w.build({
+    hooks: {
+      step: async (n) => {
+        if (!injected) {
+          injected = true;
+          await e1.admitPrompt(firing(id));
+        }
+        if (w.crashAt === n) throw new Crash(n);
+      },
+    },
+  });
+  return { w, e1 };
+}
+
 test("a firing held behind the fence is recalled when its schedule is cancelled: gone from the journal and never posted to the successor", async () => {
   const w = standardWorld();
   const r = await readyRecord(w);
@@ -51,21 +72,7 @@ test("a firing held behind the fence is recalled when its schedule is cancelled:
 });
 
 test("cancelled while held, then the box restarts mid-handoff: recovery does not post it", async () => {
-  const w = createWorld();
-  w.addSession("ses_p");
-  w.addWindow("proj", 3, "work", "ses_p");
-  let injected = false;
-  const e1 = w.build({
-    hooks: {
-      step: async (n) => {
-        if (!injected) {
-          injected = true;
-          await e1.admitPrompt(firing("bbbb0002"));
-        }
-        if (w.crashAt === n) throw new Crash(n);
-      },
-    },
-  });
+  const { w, e1 } = worldInjecting("bbbb0002");
   const r = await readyRecord(w, { engine: e1 });
   w.crashAt = "prepare";
   const started = e1.start(r.id, START_SEND);
@@ -83,21 +90,7 @@ test("cancelled while held, then the box restarts mid-handoff: recovery does not
 });
 
 test("held across a restart, cancelled on the new process: still recalled", async () => {
-  const w = createWorld();
-  w.addSession("ses_p");
-  w.addWindow("proj", 3, "work", "ses_p");
-  let injected = false;
-  const e1 = w.build({
-    hooks: {
-      step: async (n) => {
-        if (!injected) {
-          injected = true;
-          await e1.admitPrompt(firing("cccc0003"));
-        }
-        if (w.crashAt === n) throw new Crash(n);
-      },
-    },
-  });
+  const { w, e1 } = worldInjecting("cccc0003");
   const r = await readyRecord(w, { engine: e1 });
   w.crashAt = "prepare";
   await assert.rejects(e1.start(r.id, START_SEND), (e) => e.crash);
@@ -160,21 +153,7 @@ test("an item already being posted is not recalled (a dispatched turn is never t
 });
 
 test("recalling the last held item does not wedge the target: a later admission posts straight away", async () => {
-  const w = createWorld();
-  w.addSession("ses_p");
-  w.addWindow("proj", 3, "work", "ses_p");
-  let injected = false;
-  const e1 = w.build({
-    hooks: {
-      step: async (n) => {
-        if (!injected) {
-          injected = true;
-          await e1.admitPrompt(firing("dddd0007"));
-        }
-        if (w.crashAt === n) throw new Crash(n);
-      },
-    },
-  });
+  const { w, e1 } = worldInjecting("dddd0007");
   const r = await readyRecord(w, { engine: e1 });
   w.crashAt = "committed"; // the fence is gone, the held queue is not: the successor is still "releasing"
   await assert.rejects(e1.start(r.id, START_SEND), (e) => e.crash);

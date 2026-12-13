@@ -749,12 +749,18 @@ test("36. a delivery whose schedule is already cancelled when it arrives is drop
   assert.equal(r.dropped, true);
 });
 
+/** A then B enqueue the same prompt while busy (B merges into A's item), then `again` fires a second time. */
+async function deliverMergedTwins(engine, again) {
+  const send = (id) => engine.deliver({ sessionId: "s1", text: "same", scheduleId: id, coalesceKey: `sched:${id}` });
+  await send("a");
+  await send("b");
+  await send(again);
+}
+
 test("37. A recurring + B one-shot enqueue the same prompt while busy; A fires again; cancel A: B's prompt is still delivered, once", async () => {
   const { engine, calls, cancel } = makeCancelEngine();
   engine.observeEvent(status("s1", "busy"));
-  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "a", coalesceKey: "sched:a" });
-  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "b", coalesceKey: "sched:b" }); // merged into A's waiting item
-  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "a", coalesceKey: "sched:a" }); // A fires again
+  await deliverMergedTwins(engine, "a"); // B merges into A's waiting item, then A fires again
   cancel("a");
   boundary(engine, "s1");
   await tick();
@@ -766,9 +772,7 @@ test("37. A recurring + B one-shot enqueue the same prompt while busy; A fires a
 test("38. the merge works the other way round too: the twin that arrived second is the one cancelled", async () => {
   const { engine, calls, cancel } = makeCancelEngine();
   engine.observeEvent(status("s1", "busy"));
-  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "a", coalesceKey: "sched:a" });
-  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "b", coalesceKey: "sched:b" });
-  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "b", coalesceKey: "sched:b" }); // B fires again: refreshes B's own part
+  await deliverMergedTwins(engine, "b"); // B fires again: refreshes B's own part
   cancel("b");
   boundary(engine, "s1");
   await tick();
