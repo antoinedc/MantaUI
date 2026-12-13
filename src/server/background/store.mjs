@@ -43,6 +43,11 @@ export const contentHash = ({ origin, sourceRef = null, text }) => createHash("s
 /** Schedule generation: a recreated schedule is a new one even with the same job id. */
 export const scheduleGeneration = (schedule) => (schedule ? `${schedule.id}:${schedule.createdAt}` : null);
 
+// The three per-chain queries the partial indexes exist for (exported so the scale test can read their plans).
+export const HEAD_SQL = "SELECT * FROM receipt WHERE chain_root = ? AND mode = 'drain' AND leader_id IS NULL AND state IN ('waiting','sending') ORDER BY seq LIMIT 1";
+export const CAP_SQL = "SELECT count(*) AS n FROM receipt WHERE chain_root = ? AND mode = 'drain' AND leader_id IS NULL AND state IN ('waiting','sending')";
+export const FAILED_SQL = "SELECT count(*) AS n FROM receipt WHERE chain_root = ? AND orphan = 0 AND state = 'failed'";
+
 const rowOut = (r) => (r ? { ...r } : null);
 
 /**
@@ -113,11 +118,15 @@ export function createBackgroundStore(deps = {}) {
           orphan INTEGER NOT NULL DEFAULT 0,
           revision INTEGER NOT NULL DEFAULT 0
         );
-        CREATE INDEX IF NOT EXISTS receipt_chain_seq ON receipt (chain_root, seq);
+        CREATE INDEX IF NOT EXISTS receipt_chain_seq ON receipt (chain_root, orphan, seq);
         CREATE INDEX IF NOT EXISTS receipt_state_due ON receipt (state, due_at);
         CREATE INDEX IF NOT EXISTS receipt_sched ON receipt (sched_gen, state);
         CREATE INDEX IF NOT EXISTS receipt_leader ON receipt (leader_id);
         CREATE INDEX IF NOT EXISTS receipt_orphan_seq ON receipt (orphan, seq);
+        -- What is still owed per chain, and what failed per chain: small partial indexes, so the head of a queue, the external cap
+        -- count and the failed count never walk a chain's settled history (the store grows for the conversation's lifetime).
+        CREATE INDEX IF NOT EXISTS receipt_pending ON receipt (chain_root, seq) WHERE mode = 'drain' AND leader_id IS NULL AND state IN ('waiting','sending');
+        CREATE INDEX IF NOT EXISTS receipt_failed ON receipt (chain_root, orphan) WHERE state = 'failed';
         CREATE TABLE IF NOT EXISTS cancel_tomb (sched_gen TEXT PRIMARY KEY, job_id TEXT NOT NULL, at INTEGER NOT NULL, projected INTEGER NOT NULL DEFAULT 0);
       `);
       const v = d.prepare("SELECT value FROM meta WHERE key = 'schema'").get();
@@ -215,7 +224,7 @@ export function createBackgroundStore(deps = {}) {
           reason = "schedule-cancelled";
           settledAt = t;
         } else if (r.externalCap != null && r.mode === "drain") {
-          const n = one("SELECT count(*) AS n FROM receipt WHERE chain_root = ? AND mode = 'drain' AND leader_id IS NULL AND state IN ('waiting','sending')", r.chainRoot).n;
+          const n = one(CAP_SQL, r.chainRoot).n;
           if (n >= r.externalCap) return { ok: false, code: "FULL" };
         }
         if (state === "waiting" && r.foldable) {
@@ -243,7 +252,7 @@ export function createBackgroundStore(deps = {}) {
 
     /** The head of a chain's queue: the oldest leader still owed (waiting or sending), in insertion order. Mirror receipts are never drained. */
     headOf: (chainRoot) =>
-      rowOut(one("SELECT * FROM receipt WHERE chain_root = ? AND mode = 'drain' AND leader_id IS NULL AND state IN ('waiting','sending') ORDER BY seq LIMIT 1", chainRoot)),
+      rowOut(one(HEAD_SQL, chainRoot)),
 
     /** Chains that have drainable work due now (the sweep and startup). */
     dueChains: (t, limit = 200) => all("SELECT DISTINCT chain_root FROM receipt WHERE mode = 'drain' AND leader_id IS NULL AND state IN ('waiting','sending') AND due_at <= ? LIMIT ?", t, limit).map((r) => r.chain_root),
@@ -386,7 +395,7 @@ export function createBackgroundStore(deps = {}) {
       }
       return all(`SELECT * FROM receipt WHERE ${where} ORDER BY seq DESC LIMIT ?`, ...args, limit + 1).map(rowOut);
     },
-    failedCount: ({ chainRoot = null, orphan = false }) => (orphan ? one("SELECT count(*) AS n FROM receipt WHERE orphan = 1 AND state = 'failed'") : one("SELECT count(*) AS n FROM receipt WHERE chain_root = ? AND orphan = 0 AND state = 'failed'", chainRoot)).n,
+    failedCount: ({ chainRoot = null, orphan = false }) => (orphan ? one("SELECT count(*) AS n FROM receipt WHERE orphan = 1 AND state = 'failed'") : one(FAILED_SQL, chainRoot)).n,
     leaderOf: (id) => rowOut(one("SELECT * FROM receipt WHERE id = ?", id)),
     hasChain: (chainRoot) => !!one("SELECT 1 AS x FROM receipt WHERE chain_root = ? LIMIT 1", chainRoot),
     /** Explicit whole-conversation erasure: the ONLY way a receipt leaves the store. */

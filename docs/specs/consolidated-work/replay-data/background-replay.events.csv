@@ -295,4 +295,5 @@ n,origin,session,window,led,before,after,reason,credited,cancel_after_s,before_c
 294,schedule,s18,pinned,"plausibly led (heuristic)",delivered,delivered,"",false,,0.5270790000000001,0.5270790000000001,1,1,4,10,1759,0,2375470,3353,"claude-opus-5-5",idle,"shell"
 295,tracker,s18,recent,"plausibly led (heuristic)",delivered,delivered,"",false,,0.25078180000000005,0.25078180000000005,1,1,2,6,362,0,1191939,1026,"claude-opus-5-5",idle,"tracker_label"
 296,schedule,s18,recent,"plausibly led (heuristic)",delivered,delivered,"",false,,0.6555144,0.6555144,1,1,5,12,1956,0,2991807,3597,"claude-opus-5-5",idle,"shell"
-297,schedule,s22,recent,"plausibly led (heuristic)",delivered,delivered,"",false,,0.9812652000000001,0.9812652000000001,1,1,10,20,2804,0,1059851,142627,"claude-opus-5-5",none,"shell|schedule_cancel|schedule_list"
+297,schedule,s22,recent,"plausibly led (heuristic)",delivered,delivered,"",false,,2.4309114000000003,2.4309114000000003,1,1,12,26,3430,0,1200862,424407,"claude-opus-5-5",idle,"shell|schedule_cancel|schedule_list"
+298,job,s21,recent,"plausibly led (heuristic)",delivered,delivered,"",false,,0.30447500000000005,0.30447500000000005,1,1,4,10,1325,0,1224700,6599,"claude-opus-5-5",none,"shell|resource_snapshot"

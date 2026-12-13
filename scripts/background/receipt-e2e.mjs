@@ -23,7 +23,7 @@ const ROOT = join(HERE, "..", "..");
 const MODEL = { providerID: "anthropic", modelID: "claude-haiku-4-5" };
 const { results, check } = createChecker();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const j = (v) => JSON.stringify(v)?.slice(0, 400);
+const j = (v) => JSON.stringify(v, (k, x) => (k === "envelope" || k === "payload_hash" || k === "content_hash" ? undefined : x))?.slice(0, 1200);
 
 const mock = await startMockAnthropic({});
 const sb = await startSandbox({
@@ -42,11 +42,20 @@ const { createBackgroundEngine } = await import(join(ROOT, "src/server/backgroun
 const tmp = mkdtempSync(join(tmpdir(), "background-e2e-"));
 const dbPath = join(tmp, "background", "state.sqlite");
 const busy = new Set();
+const engines = [];
+// Stands in for the server's lifecycle tap: the real manta-server feeds opencode's idle events to `engine.observeEvent`
+// (index.mjs), and the 30 s sweep is the backstop. The harness has no event stream, so a busy→idle transition seen by the
+// poll is delivered the same way.
 const poll = setInterval(async () => {
   try {
     const active = new Set(await oc.listActiveSessionIds());
+    const wasBusy = [...busy];
     busy.clear();
     for (const s of active) busy.add(s);
+    for (const sid of wasBusy) {
+      if (active.has(sid)) continue;
+      for (const e of engines) e.observeEvent({ type: "session.idle", properties: { sessionID: sid } });
+    }
   } catch {
     /* the next tick asks again */
   }
@@ -68,15 +77,6 @@ const until = async (label, pred, ms = 60_000) => {
   return false;
 };
 const idle = (sid) => async () => (await oc.getSessionStatus(sid)) === "idle";
-// idle AND nothing queued behind it: the session stayed idle across several polls (a queued message starts its own turn)
-const quiet = (sid) => {
-  let n = 0;
-  return async () => {
-    n = (await oc.getSessionStatus(sid)) === "idle" && !busy.has(sid) ? n + 1 : 0;
-    return n >= 6;
-  };
-};
-const brief = (r) => j({ state: r?.state, reason: r?.reason, attempts: r?.attempts, maybe_sent: r?.maybe_sent, message_id: r?.message_id });
 const userTexts = async (sid) => (await oc.listMessages(sid)).filter((m) => m.info.role === "user").map((m) => ({ id: m.info.id, text: m.parts.map((p) => p.text ?? "").join("") }));
 
 function makeEngine(over = {}) {
@@ -99,6 +99,7 @@ function makeEngine(over = {}) {
     publish: () => {},
     ...over.deps,
   });
+  engines.push(engine);
   return { engine, store, sent };
 }
 
@@ -159,10 +160,11 @@ try {
   console.log(`  observed: a queued message read straight after the post is ${j(probe)}`);
   check("a queued message is found or in the inbox, never missing or unknown", probe.state === "found" || probe.state === "inbox", j(probe));
   mock.setDelay(0);
-  await until("turn 3 complete and quiet", quiet(s3), 120_000);
-  await c.engine.drainChain(c.store.get(r3.id).chain_root);
-  check("after the turn the waiting receipt is delivered and posted", c.store.get(r3.id).state === "posted", brief(c.store.get(r3.id)));
-  await until("turn 3b complete", quiet(s3), 120_000);
+  await until("turn 3 complete", idle(s3), 90_000);
+  // the idle event (fed by the poll above, as the server's lifecycle tap feeds the real engine) wakes the waiting chain
+  await until("the idle event delivered the waiting receipt", () => c.store.get(r3.id).state === "posted", 30_000);
+  check("after the turn the waiting receipt is delivered and posted", c.store.get(r3.id).state === "posted", j(c.store.get(r3.id)));
+  await until("turn 3b complete", idle(s3), 90_000);
   const t3 = await userTexts(s3);
   const iFirst = t3.findIndex((m) => m.text.includes("bg first turn"));
   const iBg = t3.findIndex((m) => m.id === c.store.get(r3.id).message_id);
@@ -227,11 +229,11 @@ try {
   g1.engine.stop();
   g1.store.close(); // the process "dies" with the receipt waiting
   mock.setDelay(0);
-  await until("turn 7 complete", quiet(s7), 120_000);
+  await until("turn 7 complete", idle(s7), 90_000);
   const g2 = makeEngine();
   await g2.engine.start();
   await until("the new process delivered it", () => g2.store.get(r7.id)?.state === "posted", 30_000);
-  check("posted by the second process, sent once", g2.store.get(r7.id).state === "posted" && g2.sent.length === 1, `${brief(g2.store.get(r7.id))} sent=${g2.sent.length}`);
+  check("posted by the second process, sent once", g2.store.get(r7.id).state === "posted" && g2.sent.length === 1, j(g2.store.get(r7.id)));
   await until("turn 7b complete", idle(s7), 90_000);
   check("one message with that id in the transcript", (await userTexts(s7)).filter((m) => m.id === g2.store.get(r7.id).message_id).length === 1);
 } catch (e) {
