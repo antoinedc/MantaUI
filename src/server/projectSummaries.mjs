@@ -307,12 +307,11 @@ const CLOSING = "Now write the JSON for this project. Lead with what matters now
 const WORDS_IN_PROJECT = new Set(["yes", "no", "unknown"]);
 
 /**
- * Who started a piece of work, in the words the writer reads — ONLY from what the box recorded: a prompt recorded as the owner's own (`you`),
- * a handoff recorded as requested by Manta, a task an agent started from its own conversation, a routine, a schedule. A task or run with no
- * such record has no `by`: nothing is said about who asked, and it is never presented as the owner's.
+ * Who started a piece of work, in the words the writer reads — ONLY from what the box recorded: a handoff recorded as requested by Manta, a task an
+ * agent started from its own conversation, a routine, a schedule. A task or run with no such record has no `by`: nothing is said about who asked, and it
+ * is never presented as the owner's (what the owner wrote is on the timeline, from messages recorded with the `user` origin).
  */
 export const BY_WORDS = Object.freeze({
-  you: "you",
   "manta-handoff": "Manta, handing it off from a chat",
   "agent-chat": "an agent, from its own conversation",
   routine: "a routine",
@@ -443,7 +442,7 @@ export function buildPrompt(input) {
     const running = runningAll.slice(0, rows).map((t) => {
       const list = (t.checklist ?? []).slice(0, items).map((c) => `    - [${c.done ? "x" : " "}] ${clip(c.text, 80)}`);
       const by = byWords(t.by);
-      const tags = [by ? `started by ${by}` : "", t.stretch ? stretchWords(t.stretch) : ""].filter(Boolean).join(" · ");
+      const tags = [by ? `started by ${by}` : "", t.ownerWrote ? "you wrote into it" : "", t.stretch ? stretchWords(t.stretch) : ""].filter(Boolean).join(" · ");
       return [`  T${t.n}: ${clip(t.agent, 60)} · ${clip(t.title, 160)} · running ${t.minutes} min${tags ? ` · ${tags}` : ""}`, t.line ? `    now: ${clip(t.line, 160)}` : "", ...list].filter(Boolean).join("\n");
     });
     const more = runningAll.length - rows;
@@ -605,7 +604,7 @@ export function activityInputsOf({ events, stamps }, ended, { now, agentName }) 
     rhythm,
     userPromptIds: events.filter((e) => OWNER_MESSAGE_KINDS.includes(e.kind) && e.messageId).map((e) => e.messageId),
     startedBy: new Map(events.filter((e) => e.kind === "task-started" && e.jobId).map((e) => [e.jobId, e.by])),
-    // a chat the owner wrote into (a message the box recorded as theirs): the only way a running chat is "started by you"
+    // the sessions the owner wrote into (a message the box recorded as theirs)
     ownerSessions: new Set(events.filter((e) => OWNER_MESSAGE_KINDS.includes(e.kind) && e.sessionId).map((e) => e.sessionId)),
     stretchOf: (at) => (rhythm.stretchStartedAt == null || at >= rhythm.stretchStartedAt ? "this" : "earlier"),
   };
@@ -613,7 +612,7 @@ export function activityInputsOf({ events, stamps }, ended, { now, agentName }) 
 
 /**
  * The running rows as the writer reads them (`T1`, `T2`, …). `startedBy`: job id → the recorded source of its start; `ownerSessions`: the chats the box
- * recorded a message of the owner's own in — the only way a running chat is "started by you". Shared by the box's pass and by the evaluation's scenarios, so
+ * recorded a message of the owner's own in. Shared by the box's pass and by the evaluation's scenarios, so
  * the evaluation builds these rows with the code that ships.
  */
 export function runningInputsOf(rows, { now, agentName, checklistOf = () => [], startedBy = new Map(), ownerSessions = new Set(), stretchOf = () => null }) {
@@ -627,7 +626,9 @@ export function runningInputsOf(rows, { now, agentName, checklistOf = () => [], 
     minutes: Math.max(0, Math.round((now - r.startedAt) / 60_000)),
     branch: r.branch ?? null,
     sessionId: r.sessionId ?? null,
-    by: startedBy.get(r.jobId) ?? byOfAsked(r) ?? (r.sessionId && ownerSessions.has(r.sessionId) ? "you" : null),
+    by: startedBy.get(r.jobId) ?? byOfAsked(r),
+    // the box recorded a message of the owner's own in this row's session
+    ownerWrote: !!r.sessionId && ownerSessions.has(r.sessionId),
     stretch: Number.isFinite(r.startedAt) && r.startedAt > 0 ? stretchOf(r.startedAt) : null,
   }));
 }

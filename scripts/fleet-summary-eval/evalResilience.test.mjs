@@ -228,11 +228,11 @@ test("report: no errors and a reliable judge → PASSED / FAILED as before; an u
 test("report: the baseline line is right — 4 failures of S1–S4 with a reliable judge is OK; with an unreliable judge it says so instead of 'not enough'; with errors it is incomplete", () => {
   const fail = (runs, ids) => runs.map((r) => (ids.includes(r.scenario) ? { ...r, output: { ...r.output, judge: r.output.judge.map((j, i) => (i === 0 ? { ...j, good: false } : j)) } } : r));
   const ok = formatReport(evaluateRuns(fail(allGood(), ["S1", "S2", "S3", "S4"])), { expectBaseline: true });
-  assert.match(ok, /Baseline: the baseline (main) prompt fails 4 of S1–S4 \(S1, S2, S3, S4\); it must fail at least 3 → OK/);
+  assert.match(ok, /Baseline: the baseline \(main\) prompt fails 4 of S1–S4 \(S1, S2, S3, S4\); it must fail at least 3 → OK/);
   const unreliable = allGood().filter((x) => x.scenario !== "calibrate");
   unreliable.push({ scenario: "calibrate", error: null, output: { ...calRun().output, calibration: { reliable: false, passes: 3, samples: 34, passResults: [{ correct: 33, total: 34, errored: 0, wrong: [{ scenario: "S1", sample: "fail", check: "S1.not2", got: "no", want: "yes" }] }] } } });
   const u = formatReport(evaluateRuns(fail(unreliable, ["S1", "S2", "S3", "S4"])), { expectBaseline: true });
-  assert.match(u, /Baseline: the baseline (main) prompt fails 4 of S1–S4[^\n]*judge is unreliable, so this does not count/);
+  assert.match(u, /Baseline: the baseline \(main\) prompt fails 4 of S1–S4[^\n]*judge is unreliable, so this does not count/);
   assert.doesNotMatch(u, /NOT ENOUGH/);
   const few = formatReport(evaluateRuns(fail(allGood(), ["S1", "S2"])), { expectBaseline: true });
   assert.match(few, /fails 2 of S1–S4 \(S1, S2\); it must fail at least 3 → NOT ENOUGH/);
@@ -273,4 +273,26 @@ test("the four ambiguous samples are unambiguous now: the bad sample commits the
   assert.deepEqual(s5.samples.fail.flips, ["S5.lead", "S5.not1"]);
   // the checks themselves are all still there (none dropped to make a sample pass)
   assert.equal(SCENARIOS.reduce((n, s) => n + s.checks.length, 0), 40);
+});
+
+test("report --compare: main against the candidate case by case — improved / same / regressed, and N/A (never a guess) when a side has no runs or only errored ones", async () => {
+  const { compareReports, formatComparison } = await import("./report.mjs");
+  const failS1S2 = (runs) => runs.map((r) => (["S1", "S2"].includes(r.scenario) ? { ...r, output: { ...r.output, judge: r.output.judge.map((j, i) => (i === 0 ? { ...j, good: false } : j)) } } : r));
+  const main = evaluateRuns(failS1S2(allGood()).filter((r) => r.scenario !== "S3" && r.scenario !== "S4").concat([erroredRun("S4")]));
+  const candidate = evaluateRuns(allGood().filter((r) => r.scenario !== "S5"));
+  const rows = compareReports(candidate, main);
+  assert.equal(rows.length, 17);
+  const row = (id) => rows.find((r) => r.id === id);
+  assert.deepEqual([row("S1").main.status, row("S1").candidate.status, row("S1").change], ["FAIL", "PASS", "improved"]);
+  assert.deepEqual([row("S2").main.status, row("S2").change], ["FAIL", "improved"]);
+  assert.deepEqual([row("S3").main.status, row("S3").main.why, row("S3").change], ["N/A", "no runs", "n/a"], "a scenario main was not run on is N/A");
+  assert.match(row("S4").main.why, /errored/, "every run errored: N/A with the reason");
+  assert.equal(row("S4").main.status, "N/A");
+  assert.equal(row("S5").candidate.status, "N/A");
+  assert.equal(row("S6").change, "same");
+  const text = formatComparison(rows, { candidate, main });
+  assert.match(text, /S1 .*\n\s+main\s+FAIL[^\n]*\n\s+candidate\s+PASS[^\n]*\n\s+→ improved/);
+  assert.match(text, /Summary: 2 improved, \d+ same, 0 regressed, \d+ not comparable \(N\/A\)/);
+  const worse = compareReports(evaluateRuns(failS1S2(allGood())), evaluateRuns(allGood()));
+  assert.equal(worse.find((r) => r.id === "S1").change, "regressed");
 });

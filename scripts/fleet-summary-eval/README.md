@@ -7,7 +7,12 @@ own model path; nothing in the repo calls a model in a test.
 ## What it does
 
 - **17 scenarios** (`scenarios.mjs`, S1–S17 of the spec's table): the facts of a project at one instant. `build.mjs` turns each into the writer's prompt with
-  the box's own builders (`buildTimeline`, `buildPrompt`), so what is measured is what ships.
+  the box's own builders (`activityInputsOf`, `runningInputsOf`, `buildPrompt`), so what is measured is what ships. A scenario's "you" on a task, or "Manta on
+  its own", is what the box would hold: nothing (a task has no recorded origin); the owner's own words are only the scenario's recorded messages.
+- **The baseline is current main's own prompt**, read from git at run time (`baseline.mjs`: `git show <BASELINE_REF>:src/server/projectSummaries.mjs`, written to the
+  git-ignored `out/`), not a copy kept in the tree. `BASELINE_REF` is pinned to the main commit the branch was last merged with, so two runs compare the same two
+  prompts; move it deliberately and say so. The checkout needs that commit (a full clone, or `git fetch origin main`).
+- The writer is never given the text of an earlier summary; what the owner saw is only when, and the input snapshot of that summary (events after it are "new").
 - Each scenario is run **5 times** through the production path (`summarize.mjs`): prompt → `generateTextStrict` on the box's **Summary model** → `parseAnswer` →
   mechanics checks and trimming → the four **code checks** (parses, limits after trimming, no mechanics, a phrase per running task). 17 × 5 = **85 writer calls**.
 - Then each "must lead" / "must not claim" item is **one yes/no question** to a **judge model that is not the writer** (`judge.mjs`, CheckEval style). The judge sees the
@@ -21,8 +26,8 @@ own model path; nothing in the repo calls a model in a test.
 
 ```sh
 cd <checkout>                      # the branch or commit under test
-# 1. BASELINE (once, before judging the new prompt): the OLD prompt must fail at least 3 of S1–S4
-SUMMARY_EVAL_PROMPT=legacy \
+# 1. BASELINE (once, before judging the new prompt): current main's prompt must fail at least 3 of S1–S4
+SUMMARY_EVAL_PROMPT=main \
 PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 PROMPTFOO_DISABLE_SHARING=1 \
   npx -y promptfoo@0.126.0 eval -c scripts/fleet-summary-eval/promptfooconfig.yaml --repeat 5 --no-cache
 node scripts/fleet-summary-eval/report.mjs scripts/fleet-summary-eval/out/results.json --expect-baseline
@@ -34,7 +39,10 @@ PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 PROMPTFOO_DISABLE_SHARI
 node scripts/fleet-summary-eval/report.mjs scripts/fleet-summary-eval/out/results.json
 ```
 
-`report.mjs` exits 0 when it passed (with `--expect-baseline`: when the old prompt failed ≥ 3 of S1–S4 and the judge was reliable), 1 when it failed or the judge was unreliable, 3 when it is incomplete, 2 on unreadable input. The results are written to
+Case by case, main against the candidate: `node scripts/fleet-summary-eval/report.mjs scripts/fleet-summary-eval/out/results.json --compare scripts/fleet-summary-eval/out/baseline.json`
+(PASS / FAIL per scenario on each side, what moved, and N/A — never a guess — where a side has no completed runs).
+
+`report.mjs` exits 0 when it passed (with `--expect-baseline`: when main's prompt failed ≥ 3 of S1–S4 and the judge was reliable), 1 when it failed or the judge was unreliable, 3 when it is incomplete, 2 on unreadable input. The results are written to
 `scripts/fleet-summary-eval/out/results.json` (git-ignored; promptfoo's own pass / fail per run is stricter than the thresholds — the verdict is the report's).
 Both reports go in the PR.
 
@@ -82,14 +90,14 @@ each. Override with `SUMMARY_EVAL_CONCURRENCY=<n>` and `SUMMARY_EVAL_PAUSE_MS=<m
 | File | What |
 |---|---|
 | `promptfooconfig.yaml` | the 17 scenarios + the calibration test; one provider; results to `out/results.json` |
-| `provider.mjs` | the promptfoo provider: one run of one scenario (or the calibration); `SUMMARY_EVAL_PROMPT=legacy` builds the old prompt |
+| `provider.mjs` | the promptfoo provider: one run of one scenario (or the calibration); `SUMMARY_EVAL_PROMPT=main` builds current main's prompt |
 | `scenarios.mjs` | S1–S17: facts, checks, one good and one bad sample answer each |
-| `build.mjs` | scenario → the writer's prompt (box builders) / the old prompt's inputs |
-| `legacyPrompt.mjs` | a verbatim copy of the pre-relevance prompt (origin/main `e70b9719`), used only for the baseline |
+| `build.mjs` | scenario → the writer's prompt (box builders) / the inputs of main's prompt |
+| `baseline.mjs` | loads current main's prompt from git (pinned `BASELINE_REF`) |
 | `summarize.mjs` | the production path from prompt to stored answer + the code checks |
 | `judge.mjs` | the judge's prompt, its reply parser, one check, the calibration |
 | `models.mjs` | writer / judge choice |
-| `report.mjs` | the verdict and its thresholds (errored runs → incomplete) |
+| `report.mjs` | the verdict and its thresholds (errored runs → incomplete); `--compare` main vs candidate |
 | `retry.mjs` | retry with backoff, the pacer (concurrency / pause) |
 | `evalKit.test.mjs`, `evalResilience.test.mjs` | everything above that needs no model, with fake models and a fake clock (run in `npm test`) |
 

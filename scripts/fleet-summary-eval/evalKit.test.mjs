@@ -85,7 +85,9 @@ test("scenario facts reach the prompt as the box would write them: the owner's e
   assert.match(s10, /T\d: Dev · Fix signup crash · .* · started by Manta, handing it off from a chat/);
   assert.doesNotMatch(s10.split("\n").find((l) => l.includes("Refactor logging") && l.includes("T")), /started by/, "a task with no recorded origin says nothing about who asked");
   assert.doesNotMatch(buildScenarioPrompt(scenarioById("S4")).text, /asked by you|started by you/, "a task is never the owner's without a record");
-  assert.match(buildScenarioPrompt(scenarioById("S3")).text, /T1: .* started by you/, "a chat the box recorded the owner's message in");
+  const s3 = buildScenarioPrompt(scenarioById("S3")).text;
+  assert.match(s3, /T1: .* you wrote into it/, "the session the box recorded the owner's message in");
+  assert.doesNotMatch(s3, /started by you/);
   const s9 = buildScenarioPrompt(scenarioById("S9")).text;
   assert.match(s9, /The owner last saw a summary of this project/);
   assert.doesNotMatch(s9, /First-request step live/, "the text they saw is never given");

@@ -1880,14 +1880,15 @@ test("projectJobEvents: tasks are placed by the SAME rule as the Fleet reads (a 
       architectJob({ id: "arch-done", finishedAt: T0 - 1000, startedAt: T0 - 900_000 }),
       // an old record that still says `actor: "cto"`: the retired role is not read
       job({ id: "old-cto", status: "running", finishedAt: null, startedAt: T0 - 400_000, actor: "cto" }),
-      job({ id: "plain", status: "done", startedAt: T0 - 3_000_000, finishedAt: T0 - 2_000_000 }),
+      // a task with no project of its own, in the other folder: placed by its folder (two folders, looked up together)
+      job({ id: "plain", status: "done", startedAt: T0 - 3_000_000, finishedAt: T0 - 2_000_000, parentDirectory: "/repo/api" }),
       job({ id: "chat", status: "running", finishedAt: null, startedAt: T0 - 300_000, startedFrom: "agent-chat", project: { slug: "site-aaaaaaaaaa", name: "Site" } }),
       job({ id: "routine-run", status: "done", startedAt: T0 - 7_000_000, finishedAt: T0 - 6_000_000, deliverResult: false }),
     ];
     const out = await f.engine.projectJobEvents(0);
     const ids = (slug) => (out[slug] ?? []).map((e) => `${e.kind}:${e.jobId}`).sort();
-    assert.deepEqual(ids("api-bbbbbbbbbb"), ["task-started:handoff"], "a task that names its project is in it, not where its folder is");
-    assert.deepEqual(ids("site-aaaaaaaaaa"), ["task-ended:plain", "task-ended:routine-run", "task-started:chat", "task-started:old-cto", "task-started:plain", "task-started:routine-run"]);
+    assert.deepEqual(ids("api-bbbbbbbbbb"), ["task-ended:plain", "task-started:handoff", "task-started:plain"], "a task that names its project is in it; one that does not is where its folder is");
+    assert.deepEqual(ids("site-aaaaaaaaaa"), ["task-ended:routine-run", "task-started:chat", "task-started:old-cto", "task-started:routine-run"]);
     assert.equal(JSON.stringify(out).includes("arch-"), false, "no Architect task is an event in any project, whatever project it was started with");
     const by = Object.fromEntries(Object.values(out).flat().filter((e) => e.kind === "task-started").map((e) => [e.jobId, e.by]));
     assert.deepEqual(by, { handoff: "manta-handoff", "old-cto": undefined, plain: undefined, chat: "agent-chat", "routine-run": "routine" }, "no recorded request, no `by`: never the owner");

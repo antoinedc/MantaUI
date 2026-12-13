@@ -10,6 +10,7 @@
 // title) is a failed run, as before.
 //
 //   node scripts/fleet-summary-eval/report.mjs <results.json> [--expect-baseline]
+//   node scripts/fleet-summary-eval/report.mjs <candidate results.json> --compare <main results.json>   (case by case, main vs candidate; an unavailable result is N/A, never a guess)
 //
 // `--expect-baseline` is for a run with SUMMARY_EVAL_PROMPT=main (current main's prompt, read from git): it passes when that prompt fails at least 3 of S1–S4 (the proof that the
 // evaluation sees the bug), and needs a reliable judge and no errored runs (otherwise the line says which, never "not enough"). Exit code 0 = passed, 1 = failed / judge unreliable, 2 = unreadable input, 3 = incomplete (errored runs).
@@ -140,6 +141,39 @@ export function formatReport(r, { expectBaseline = false } = {}) {
   return lines.join("\n");
 }
 
+const cellOf = (p) => {
+  if (!p || p.total === 0) return { status: "N/A", why: "no runs" };
+  if (p.runs === 0) return { status: "N/A", why: `${p.errored} of ${p.total} runs errored` };
+  const checks = p.checks.map((c) => `${c.id.split(".")[1]} ${c.passed}/${c.runs}`).join(" · ");
+  return { status: p.ok ? "PASS" : "FAIL", why: `${checks}${p.codeOk ? "" : " · code checks failed"}${p.errored > 0 ? ` · ${p.errored} errored run(s) left out` : ""}` };
+};
+
+/**
+ * Main against the candidate, scenario by scenario (both from `evaluateRuns`). A cell is PASS / FAIL over the runs that completed, or N/A (no runs, or
+ * every run errored) — never a guess. `change` says what moved: improved (FAIL → PASS), regressed (PASS → FAIL), same, or n/a when either side is N/A.
+ */
+export function compareReports(candidate, main, { scenarios = SCENARIOS } = {}) {
+  const by = (r) => new Map(r.perScenario.map((p) => [p.id, p]));
+  const c = by(candidate);
+  const m = by(main);
+  return scenarios.map((s) => {
+    const mainCell = cellOf(m.get(s.id));
+    const candCell = cellOf(c.get(s.id));
+    const change = mainCell.status === "N/A" || candCell.status === "N/A" ? "n/a" : mainCell.status === candCell.status ? "same" : candCell.status === "PASS" ? "improved" : "regressed";
+    return { id: s.id, name: s.name, main: mainCell, candidate: candCell, change };
+  });
+}
+
+export function formatComparison(rows, { candidate, main }) {
+  const lines = [`Main vs candidate, case by case (${main.models ? `main writer ${main.models.writer}` : "main: no models recorded"}; ${candidate.models ? `candidate writer ${candidate.models.writer}` : "candidate: no models recorded"})`];
+  for (const r of rows) {
+    lines.push(`${r.id} ${r.name}\n     main      ${r.main.status}${r.main.why ? ` — ${r.main.why}` : ""}\n     candidate ${r.candidate.status}${r.candidate.why ? ` — ${r.candidate.why}` : ""}\n     → ${r.change}`);
+  }
+  const n = (k) => rows.filter((r) => r.change === k).length;
+  lines.push(`Summary: ${n("improved")} improved, ${n("same")} same, ${n("regressed")} regressed, ${n("n/a")} not comparable (N/A)`);
+  return lines.join("\n");
+}
+
 /** 0 passed (or the baseline is proven), 1 failed / judge unreliable / baseline not enough, 3 incomplete (errored runs: no verdict). */
 export function exitCodeOf(report, { expectBaseline = false } = {}) {
   if (report.status === "incomplete") return 3;
@@ -163,5 +197,16 @@ if (isMain) {
   const expectBaseline = process.argv.includes("--expect-baseline");
   const report = evaluateRuns(runsOf(data));
   console.log(formatReport(report, { expectBaseline }));
+  const at = process.argv.indexOf("--compare");
+  if (at !== -1) {
+    let mainReport;
+    try {
+      mainReport = evaluateRuns(runsOf(JSON.parse(readFileSync(process.argv[at + 1] ?? "", "utf-8"))));
+    } catch (e) {
+      console.error(`couldn't read the main results (${process.argv[at + 1] ?? "no file given"}): ${e?.message ?? e}`);
+      process.exit(2);
+    }
+    console.log(`\n${formatComparison(compareReports(report, mainReport), { candidate: report, main: mainReport })}`);
+  }
   process.exit(exitCodeOf(report, { expectBaseline }));
 }

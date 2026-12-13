@@ -3,8 +3,8 @@
 // docs/superpowers/specs/2026-11-30-project-summary-relevance.md §9, §11).
 //
 // A scenario describes who started something the way an author would ("you", "Manta"); the box knows only what it recorded. So here a scenario's
-// "you" on a TASK and its "Manta on its own" are what the box would hold: nothing (the task has no recorded origin), a handoff Manta requested is one,
-// and a chat is the owner's only through a message the box recorded as theirs (the scenario's own `session-started` / `steer` events).
+// "you" on a TASK and its "Manta on its own" are what the box would hold: nothing (the task has no recorded origin); a handoff Manta requested is one; and
+// the owner's part is only the messages the box recorded as theirs (the scenario's own `session-started` / `steer` events, by the session's title).
 
 import { activityInputsOf, buildPrompt, pausedInputsOf, runningInputsOf } from "../../src/server/projectSummaries.mjs";
 import { newSinceOf } from "../../src/server/projectTimeline.mjs";
@@ -60,7 +60,7 @@ const rowsOf = (s) =>
     agentSlug: r.agent,
     startedAt: NOW - r.startedAgo,
     oneLiner: r.line ?? "",
-    sessionId: r.kind === "chat" ? sessionOf(r.title) : null,
+    sessionId: sessionOf(r.title),
     askedBy: ASKED[r.by] ? { by: ASKED[r.by] } : null,
   }));
 
@@ -94,7 +94,7 @@ export function baselineInput(s) {
   return {
     name: input.name,
     overview: "",
-    running: input.running.map(({ by: _by, stretch: _stretch, ...r }) => r),
+    running: input.running.map(({ by: _by, ownerWrote: _ownerWrote, stretch: _stretch, ...r }) => r),
     ended: endedOf(s).map((e) => ({ title: e.title, outcome: e.outcome, sentence: e.sentence, ago: agoWords(NOW - e.endedAt), inProject: e.inProject })),
     decisions: (s.decisions ?? []).map((d) => d.title),
     questions: [],

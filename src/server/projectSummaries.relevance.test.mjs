@@ -101,7 +101,7 @@ test("AC-2 a message into a session: 'while it was working' when it was running,
 });
 
 test("AC-3 who started each piece of work: only what the box recorded — a handoff Manta requested / an agent's conversation / a routine / a scheduled task; a task with no such record says nothing about who asked (never 'you')", async () => {
-  const started = (by, title, i) => ev({ kind: "task-started", at: NOW0 - (i + 1) * 20 * MIN, ...(by ? { by } : {}), title, agentSlug: "dev", jobId: `jx${i}`, sessionId: undefined, messageId: undefined });
+  const started = (by, title, i) => ev({ kind: "task-started", at: NOW0 - (i + 1) * 20 * MIN, by: by ?? undefined, title, agentSlug: "dev", jobId: `jx${i}`, sessionId: undefined, messageId: undefined });
   const f = fixture({
     running: [row({ jobId: "j1", askedBy: { by: "manta", sessionId: "s" } }), row({ key: "j2", jobId: "j2", title: "Second", startedAt: NOW0 - 40 * MIN, askedBy: { by: "you" } }), row({ key: "j3", jobId: "j3", title: "Third", startedAt: NOW0 - 50 * MIN, askedBy: { by: "routine" } }), row({ key: "j4", jobId: "j4", sessionId: "ses_owner", kind: "chat", title: "Chat the owner wrote in", startedAt: NOW0 - 60 * MIN, askedBy: null }), row({ key: "j5", jobId: "j5", sessionId: "ses_other", kind: "chat", title: "Chat nobody typed in", startedAt: NOW0 - 70 * MIN, askedBy: null })],
     activity: {
@@ -127,8 +127,9 @@ test("AC-3 who started each piece of work: only what the box recorded — a hand
   assert.match(running("T1:"), /started by Manta, handing it off from a chat/, "from the row's askedBy");
   assert.doesNotMatch(running("T2:"), /started by/, "a row the Fleet read calls the owner's by default is NOT claimed as the owner's");
   assert.match(running("T3:"), /started by a routine/);
-  assert.match(running("T4:"), /started by you/, "a chat the box recorded the owner's own message in");
-  assert.doesNotMatch(running("T5:"), /started by/, "a chat with no recorded owner message");
+  assert.match(running("T4:"), /you wrote into it/, "a chat the box recorded the owner's own message in");
+  assert.doesNotMatch(running("T4:"), /started by/, "…which still says nothing about who started it");
+  assert.doesNotMatch(running("T5:"), /you wrote into it|started by/, "a chat with no recorded owner message");
   assert.equal(BY_WORDS["manta-handoff"], "Manta, handing it off from a chat");
   assert.equal(BY_WORDS.manta, undefined, "the retired 'Manta on its own' (a CTO inference) is gone");
 });
@@ -269,9 +270,10 @@ test("#1 the cutoff is the input snapshot, not the end of the model call: a mess
   // next pass: the owner's message of minute 1 (inside the first write's window, after its snapshot)
   f.answer = undefined;
   f.activity = { eth: { events: [ev({ at: NOW0 + 1 * MIN, title: "Sent while it was writing" }), ev({ at: NOW0 - 10 * MIN, title: "Before the snapshot", sessionId: "o", messageId: "mo" })], stamps: [] } };
-  f.now += 16 * MIN;
+  f.now += 20 * MIN;
   await f.api.check();
-  const lines = timelineLines(promptOf(f));
+  assert.equal(f.calls.length, 2, "written again once the 15 minutes are over");
+  const lines = timelineLines(promptOf(f, 1));
   assert.match(lines.find((l) => l.includes("Sent while it was writing")), /new since the owner last saw a summary/);
   assert.doesNotMatch(lines.find((l) => l.includes("Before the snapshot")), /new since/);
 });
