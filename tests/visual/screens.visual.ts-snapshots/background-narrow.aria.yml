@@ -1,0 +1,106 @@
+- complementary:
+  - heading "Workspace" [level=2]
+  - button "Hide sidebar"
+  - button "Search sessions"
+  - tree "Sessions":
+    - button "Open Routines": Routines 1 3
+    - button "New workspace Ctrl+N"
+    - treeitem "envie Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Envie Pin" [selected]:
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "ronda Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "ronda Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+  - button "Settings…"
+- main:
+  - text: envie / Envie feat/orders-csv-export
+  - button "Show file explorer"
+  - button "Show artifacts"
+  - button "Session actions"
+  - text: /submit 2\.4 to the App Store and check on the review every \d+ minutes/
+  - button "More for this message"
+  - text: /Submitted\. I'll check on the review every \d+ minutes and tell you when something changes\. Pondered for \d+[hmsp]+ App Store release for 2\.4 In progress Started from Scheduled check-in/
+  - group:
+    - text: Scheduled check · Delivered to the chat
+    - time: /today \d+:\d+/
+  - button "More for this message"
+  - text: /Still waiting for review — nothing has changed\. Deliberated for \d+[hmsp]+/
+  - group:
+    - text: Webhook · Delivered to the chat
+    - time: /today \d+:\d+/
+  - button "More for this message"
+  - text: /Apple has started the review of 2\.4 \(\d+\)\. I'll keep watching\. Cogitated for \d+[hmsp]+ also tell me the moment it's approved/
+  - button "More for this message"
+  - text: /Will do — an approval will reach you here as soon as it lands\. Reflected for \d+[hmsp]+/
+  - group:
+    - text: Scheduled check · Delivered to the chat · 2 identical repeats merged
+    - time: /today \d+:\d+/
+  - button "More for this message"
+  - text: /The review is still in progress\. Cogitated for \d+[hmsp]+/
+  - region "Background activity":
+    - group:
+      - text: Background Scheduled check · Waiting for the chat to be free
+      - time: /today \d+:\d+/
+      - text: · 2 not delivered
+      - region "Background history":
+        - list:
+          - listitem:
+            - group:
+              - text: Scheduled check · Waiting for the chat to be free
+              - time: /today \d+:\d+/
+          - listitem:
+            - group:
+              - text: Webhook · Not delivered · it was never sent
+              - time: /today \d+:\d+/
+              - region "Original text of Webhook": "/Webhook from App Store Connect: build 2\\.4 \\(\\d+\\) was rejected\\. Reason: guideline 2\\.1 — App Completeness\\. Details: https:\\/\\/appstoreconnect\\.apple\\.com\\/apps\\/\\d+\\/appstore\\/ios\\/version\\/inflight\\/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\\?build=\\d+&tab=review-submissions/"
+          - listitem:
+            - group:
+              - text: Scheduled check · Merged into an identical check
+              - time: /today \d+:\d+/
+          - listitem:
+            - group:
+              - text: Scheduled check · Merged into an identical check
+              - time: /today \d+:\d+/
+          - listitem:
+            - group:
+              - text: Scheduled check · Delivered to the chat
+              - time: /today \d+:\d+/
+          - listitem:
+            - group:
+              - text: Scheduled check · Cancelled before it ran
+              - time: /today \d+:\d+/
+          - listitem:
+            - group:
+              - text: Webhook · Delivered to the chat
+              - time: /today \d+:\d+/
+          - listitem:
+            - group:
+              - text: Message from another chat · Not delivered · couldn't confirm it arrived
+              - time: /today \d+:\d+/
+          - listitem:
+            - group:
+              - text: Scheduled check · Delivered to the chat
+              - time: /today \d+:\d+/
+  - toolbar "Topics by status":
+    - button "1 in progress"
+    - button "1 open"
+  - status
+  - textbox "Reply, or describe the next task…"
+  - button "Opus 4.7"
+  - button "High"
+  - button "Fast mode" [disabled]
+  - button "Attach files"
+  - button "schedules"
+  - button "secrets"
+  - button "webhooks"
+  - button "Permissions on — click to bypass"
+  - 'button "Handoff: suggest"'
+- complementary "Artifacts"

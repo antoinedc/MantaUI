@@ -1,6 +1,7 @@
 import type { FsResolveInput, FsResolveResult, FsListInput, FsListResult, FsGitStatusResult } from "./fsTypes.js";
 import type { ArtifactsListResult } from "./artifactsTypes.js";
 import type { TopicMembership, TopicMoveResult, TopicSummary, TopicThread } from "./topicsWire.js";
+import type { BackgroundChangedPayload, BackgroundDetailAnswer, BackgroundDetailInput, BackgroundListAnswer, BackgroundListInput } from "./backgroundTypes.js";
 import type { RequestCapabilities, RequestFailure, RequestRead, RequestDetailRead, RequestRef, RequestPage, RequestAnswer, RequestEvidenceItem, RequestListInput, RequestConversationInput, RequestPageInput } from "./requests.js";
 import type {
   FollowupRow,
@@ -1327,6 +1328,15 @@ export interface Api {
   topicsSeen(input: { sessionId: string; at: number; outcomeTopicIds?: string[] }): Promise<{ ok: true }>;
   /** The box published a topics hint (`{kind:"topics.updated", payload:{sessionIds}}`); re-read the thread and membership if yours is listed. */
   onTopicsUpdated(cb: (p: { sessionIds: string[] }) => void): () => void;
+
+  // ---- Background receipts (spec 2026-12-13-fix-design-background §4; shapes in backgroundTypes.ts). One record per automated input to a
+  // chat, so the transcript can say where it came from and what became of it. A null `sessionId` is the orphan failures of the paired box
+  // (Fleet). An older box has no such channel: both calls then resolve `{ ok: false, code: "UNSUPPORTED" }` and the chat draws as before.
+  // A transient failure THROWS (the caller keeps what it has and says it is unavailable).
+  backgroundList(input: BackgroundListInput): Promise<BackgroundListAnswer>;
+  backgroundDetail(input: BackgroundDetailInput): Promise<BackgroundDetailAnswer>;
+  /** The box committed a background change for a scope (`{kind:"background.changed", payload:{sessionId}}`); re-read it. */
+  onBackgroundChanged(cb: (p: BackgroundChangedPayload) => void): () => void;
 
   // Subscription plan usage (manta-server owned; BET-737). Read-only —
   // snapshots are produced by the box's usage poller (src/server/usage.mjs),

@@ -112,6 +112,32 @@ async function exMockupTheme(page) {
 }
 
 
+/** Background rows: the narrow desktop window (the sidebar still takes its share), and the gestures a person makes. */
+const BACKGROUND_NARROW_VIEWPORT = { width: 760, height: 900 };
+async function backgroundSettle(page) {
+  await page.locator('[data-testid="topic-status-bar"]').waitFor();
+  await page.mouse.move(0, 0);
+}
+async function backgroundSettleError(page) {
+  await page.locator('[data-testid="background-read-error"]').waitFor();
+  await page.mouse.move(0, 0);
+}
+/** Open the Background line, then the failed webhook's original text (a long unbroken address in it). */
+async function backgroundOpenFailed(page) {
+  await page.locator('[data-testid="background-summary"]').click();
+  await page.locator('[data-testid="background-history"]').waitFor({ state: "visible" });
+  await page.locator('[data-testid="background-receipt"][data-state="failed"][data-origin="webhook"] summary').click();
+  await page.locator('[data-testid="background-receipt"][data-state="failed"][data-origin="webhook"] [data-testid="background-original"]').waitFor({ state: "visible" });
+  await page.mouse.move(0, 0);
+}
+/** Focus the release topic the way a person does: its status button, then its row. */
+async function backgroundFocus(page) {
+  await page.locator('[data-testid="topic-status-button"][data-group="inProgress"]').click();
+  await page.locator('[data-testid="topic-status-row"][data-topic-id="t_release"]').click();
+  await page.locator('[data-testid="topic-focus-line"]').waitFor();
+  await page.mouse.move(0, 0);
+}
+
 /** Topics rows (consolidated work, phase 3): the `topics` demo state, `&variant=` picks the moment of docs/screens/consolidated-work/mockup-r4.html. */
 const topicsUrl = (variant) => `/app/index.html?demo&desktop&state=topics&variant=${variant}`;
 const TOPICS_MOCKUP = "docs/screens/consolidated-work/mockup-r4.html";
@@ -1058,6 +1084,48 @@ export const SCREENS = [
     ready: '[data-screen="session"]',
     mockup: null,
     viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: TOPICS_SURFACES,
+  },
+
+  // ---- Background receipts (docs/screens/background; spec docs/specs/consolidated-work/2026-12-13-fix-design-background.md §4) ----
+  // Every row boots a receipts moment of the `topics` demo state (src/renderer/api/demoReceipts.ts). There is no mockup: the spec is words, so
+  // these rows compare the app to its own approved past and the record in docs/screens/background/conformance.md says what was judged.
+  ...[
+    ["chat", "receipts", DESKTOP_VIEWPORT, "Background — a project chat: source rows for confirmed inputs, one Background line (closed) saying the newest outcome and the failures", backgroundSettle],
+    ["open", "receipts", DESKTOP_VIEWPORT, "Background — the history open, a failed webhook's long original text open under it", backgroundOpenFailed],
+    ["narrow", "receipts", BACKGROUND_NARROW_VIEWPORT, "Background — narrow window: the history open, the failed webhook's original text open", backgroundOpenFailed],
+    ["focus", "receipts", DESKTOP_VIEWPORT, "Background — one topic focused: its own inputs and receipts, a failure in another topic counted", backgroundFocus],
+    ["error", "receipts-error", DESKTOP_VIEWPORT, "Background — the read failed: the transcript is intact and the line says it is unavailable, with Try again", backgroundSettleError],
+    ["old", "receipts-old", DESKTOP_VIEWPORT, "Background — a box without the channels: the chat as before, nothing added", backgroundSettle],
+  ].map(([name, variant, viewport, title, actions]) => ({
+    id: `background-${name}`,
+    title,
+    url: topicsUrl(variant),
+    ready: '[data-screen="session"]',
+    final: variant === "receipts-old" ? '[data-testid="topic-status-bar"]' : variant === "receipts-error" ? '[data-testid="background-read-error"]' : '[data-testid="background-disclosure"]',
+    actions,
+    mockup: null,
+    viewport,
+    surfacesClosed: topicsSurfaces(name === "focus" || name === "narrow" ? 5 : 6),
+  })),
+  {
+    id: "background-fleet",
+    title: "Fleet — failed deliveries that reach no chat, in the same Background disclosure, grouped by project",
+    url: "/app/index.html?demo&state=agents&desktop&orphans",
+    ready: '[data-screen="session"]',
+    final: '[data-testid="fleet-background"]',
+    region: ".manta-agents-fleet",
+    actions: async (page) => {
+      await page.locator('[data-testid="agents-nav-fleet"]').click();
+      await page.waitForSelector('[data-testid="fleet-background"]', { state: "visible" });
+      await page.locator('[data-testid="fleet-background"] summary').first().click();
+      await page.waitForSelector('[data-testid="background-history"]', { state: "visible" });
+      // the project names come with the page's own read, which can land after the receipts: capture once they have
+      await page.locator('[data-testid="background-history"] > div > p', { hasText: /^Manta$/ }).waitFor();
+      await page.mouse.move(0, 0);
+    },
+    mockup: null,
+    viewport: AGENTS_VIEWPORT,
     surfacesClosed: TOPICS_SURFACES,
   },
 

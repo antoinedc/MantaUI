@@ -27,6 +27,7 @@ import { buildProjectsOverview, decisionsCard, fallbackAgentName, fleetHeaderCou
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { useOpenTask } from "./useOpenTask";
 import { AgentBadge } from "../AgentBadge";
+import { FleetBackground } from "../background/FleetBackground";
 
 const SKELETON_DELAY_MS = 150;
 
@@ -209,6 +210,9 @@ export function FleetPage({
   const top = overview ? null : needsTop(needs.data, agentName);
   // Projects: the decisions card (from Needs you alone).
   const projectNameOf = (slug: string | null) => (slug ? data?.projects?.find((p) => p.slug === slug)?.name ?? null : null);
+  // Failed background deliveries name their project: the box's project list, else the names the task rows carry (a box that sends no list).
+  const backgroundProjectName = (slug: string): string | null =>
+    projectNameOf(slug) ?? [...(data?.running ?? []), ...(data?.ended ?? [])].find((t) => t.project === slug)?.projectName ?? null;
   const decisions = overview ? decisionsCard(needs.data, agentName, projectNameOf, now) : null;
   const groups = data && !overview ? groupTasks(data.running, by, agentName) : [];
   const counts = data ? (overview ? overview.header : fleetHeaderCounts(data.running)) : "";
@@ -267,6 +271,7 @@ export function FleetPage({
         <div className={`min-w-0 flex-1 overflow-y-auto ${detail ? "[@container(max-width:719px)]:hidden" : ""}`}>
           <div data-testid="fleet-column" className="mx-auto w-full max-w-[960px] px-4 pb-10 pt-6 [container-type:inline-size] [@container(min-width:640px)]:px-6">
             {banner && <ReadBannerView banner={banner} testId="fleet-banner" onAction={() => void tasks.reload()} />}
+            <FleetBackground projectName={backgroundProjectName} />
             {tasks.loading ? (
               slow ? (
                 <Skeleton />

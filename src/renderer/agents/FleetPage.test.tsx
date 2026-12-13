@@ -14,6 +14,7 @@ import { resetPackageAgentsForTest } from "../packageAgents";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import type { AgentsRead } from "./useAgentsRead";
 import { FleetPage } from "./FleetPage";
+import { resetBackgroundStore } from "../background/backgroundStore";
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -156,6 +157,7 @@ describe("FleetPage", () => {
     localStorage.clear();
     resetStore({ usage: [], jobs: {}, jobSkew: {}, drafts: [], connectionState: { state: "connected" } } as never);
     resetPackageAgentsForTest();
+    resetBackgroundStore();
     onOpenNeeds.mockClear();
     reload.mockClear();
     vi.spyOn(Date, "now").mockReturnValue(NOW);
@@ -1411,6 +1413,41 @@ describe("FleetPage", () => {
       const label = (e: Element) => (e.tagName === "H2" ? "h2" : (e.getAttribute("data-testid") === "fleet-decision" ? "decision" : e.getAttribute("aria-label")));
       expect([...section("capo").querySelectorAll("h2, button")].map(label)).toEqual(["h2", "decision"]);
       expect([...section("mantaui").querySelectorAll("h2, button")].map(label).slice(0, 3)).toEqual(["h2", "Details: Fix the crash on reopen", "Open session: Fix the crash on reopen"]);
+    });
+  });
+  describe("failed background deliveries that reach no chat", () => {
+    it("shows them in the Background disclosure above the tasks, grouped by project, and says nothing on a box without the channel", async () => {
+      const failed = { id: "rc_o1", at: NOW - 20 * MIN, origin: "webhook", topicId: null, project: "mantaui", messageId: null, state: "failed", reason: "target-gone", leaderId: null };
+      const tasks = read(tasksData({ projects: [{ slug: "mantaui", name: "MantaUI" }] as never }), { reload });
+      await open({ tasks }, { backgroundList: () => Promise.resolve({ ok: true, items: [failed], next: null, failed: 1 }), backgroundDetail: () => Promise.resolve({ ok: true, text: "build 2.4 rejected" }) });
+      const box = q('[data-testid="fleet-background"]')!;
+      expect(box).toBeTruthy();
+      await click(box.querySelector("summary"));
+      expect(box.querySelector('[data-testid="background-history"] > div > p')!.textContent).toBe("MantaUI"); // the project's name, not its id
+      expect(box.textContent).toContain("Webhook · Not delivered · the chat is gone");
+      expect(box.querySelector('[data-testid="background-failed-count"]')!.textContent).toBe("· 1 not delivered");
+      expect(api.calls.backgroundList[0]).toEqual([{ sessionId: null }]);
+      // above the page's own content
+      expect(q('[data-testid="fleet-column"]')!.firstElementChild).toBe(box);
+      h!.unmount();
+      resetBackgroundStore();
+      // a box that sends no project list: the names its task rows carry
+      await open({ tasks: read(tasksData({ running: [task({ projectName: "MantaUI" })], ended: [] }), { reload }) }, { backgroundList: () => Promise.resolve({ ok: true, items: [failed], next: null, failed: 1 }) });
+      await click(q('[data-testid="fleet-background"] summary'));
+      expect(q('[data-testid="background-history"] > div > p')!.textContent).toBe("MantaUI");
+      // the names arrive after the disclosure is open (the page reads its tasks later than the receipts): the group is renamed in place
+      h!.unmount();
+      resetBackgroundStore();
+      await open({ tasks: read<FleetTasks>(null, { loading: true }) }, { backgroundList: () => Promise.resolve({ ok: true, items: [failed], next: null, failed: 1 }) });
+      await click(q('[data-testid="fleet-background"] summary'));
+      expect(q('[data-testid="background-history"] > div > p')!.textContent).toBe("mantaui");
+      h!.rerender(<FleetPage tasks={read(tasksData({ running: [task({ projectName: "MantaUI" })], ended: [] }), { reload })} needs={read(needs())} onOpenNeeds={onOpenNeeds} />);
+      await h!.flush();
+      expect(q('[data-testid="background-history"] > div > p')!.textContent).toBe("MantaUI");
+      h!.unmount();
+      resetBackgroundStore();
+      await open({});
+      expect(q('[data-testid="fleet-background"]')).toBeNull();
     });
   });
 });

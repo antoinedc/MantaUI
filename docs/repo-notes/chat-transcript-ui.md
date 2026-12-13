@@ -179,3 +179,13 @@ transcript refetch path. To debug "bash shows nothing until the end": confirm
 the box emits `toolOutput` frames for the turn (`/events`), and that the
 `shellID` poll isn't 404ing.
 
+
+**Background receipts (desktop, 2026-12-13; spec `docs/specs/consolidated-work/2026-12-13-fix-design-background.md` §4, record `docs/screens/background/conformance.md`).**
+The box records every automated input to a chat (scheduled check, webhook, peer message, job result…) as a *receipt*; the renderer draws them from
+`src/renderer/background/`. `backgroundStore.ts` reads `background:list` / `background:detail` per scope (a chat's session id, or `null` = the orphan failures
+Fleet shows), re-reading on open, window focus, reconnect (`resync`) and the `background.changed` hint, dropping late answers, keeping the last good rows when a
+read fails; an older box (`UNSUPPORTED`) or an unknown session reads as "nothing here". A transcript message is drawn as a source row (`BackgroundInputRow`, native
+`<details>`) ONLY when a receipt that is posted/folded names its id, it is a user-role message with text and no attachment, and it is not a box-posted result
+(`isBoxPostedMessage`); everything else, human messages included, draws as before. The one `BackgroundDisclosure` sits at the transcript tail beside the other cards
+(and in Fleet, grouped by project). Rows stay memoised: the transcript gets a stabilised `Map` (`stabilizeInputs`) and the disclosure node, never a fresh object per row.
+Older pages are read by themselves only while they could name a loaded message (`wantsOlderForTranscript`). No setting, menu, dismissal or routing action belongs here.

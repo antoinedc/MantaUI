@@ -16,8 +16,9 @@
 import type { OpencodeMessage, OpencodeSessionListItem, Project } from "../../shared/types.js";
 import type { TopicMembership, TopicMoveResult, TopicSummary, TopicThread } from "../../shared/topicsWire.js";
 import { DEMO_T0 } from "./demoFixture.js";
+import { RECEIPTS_VARIANTS, createDemoReceiptsApi, isReceiptsVariant, receiptsTranscript } from "./demoReceipts.js";
 
-export const TOPICS_VARIANTS = ["new", "two", "back", "focus", "move", "panel", "outcome", "unsupported"] as const;
+export const TOPICS_VARIANTS = ["new", "two", "back", "focus", "move", "panel", "outcome", "unsupported", ...RECEIPTS_VARIANTS] as const;
 export type TopicsVariant = (typeof TOPICS_VARIANTS)[number];
 export const pickTopicsVariant = (raw: string | null): TopicsVariant => ((TOPICS_VARIANTS as readonly string[]).includes(raw ?? "") ? (raw as TopicsVariant) : "back");
 
@@ -115,6 +116,7 @@ function outcomeMoment(): OpencodeMessage[] {
 }
 
 export function topicsTranscript(variant: TopicsVariant): OpencodeMessage[] {
+  if (isReceiptsVariant(variant)) return receiptsTranscript();
   if (variant === "new" || variant === "unsupported") return variant === "unsupported" ? twoMoment() : [];
   if (variant === "two") return twoMoment();
   if (variant === "outcome") return outcomeMoment();
@@ -182,6 +184,8 @@ function membershipFor(variant: TopicsVariant): Extract<TopicMembership, { suppo
 // ---------------------------------------------------------------------------
 
 export function createDemoTopicsApi(variant: TopicsVariant) {
+  // the background-receipts moments carry their own chat, topics and background channels (demoReceipts.ts)
+  if (isReceiptsVariant(variant)) return createDemoReceiptsApi(variant);
   const topics = topicsFor(variant);
   const m = membershipFor(variant);
   const undo = new Map<string, { messageId: string; from: string | null }>();

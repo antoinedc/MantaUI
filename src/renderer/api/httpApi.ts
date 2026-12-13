@@ -53,6 +53,7 @@ import {
 } from "../../shared/claim.mjs";
 import type { RoutinesUpdatedPayload } from "../../shared/routines.js";
 import type { TopicMembership, TopicMoveResult, TopicThread } from "../../shared/topicsWire.js";
+import type { BackgroundChangedPayload, BackgroundDetailAnswer, BackgroundListAnswer, BackgroundUnsupported } from "../../shared/backgroundTypes.js";
 import { WsReconnectController, type WsLike } from "../net/wsTransport.js";
 import { getMantaPreload } from "../preloadAccess.js";
 import { useStore } from "../store.js";
@@ -414,6 +415,9 @@ async function rpcOptional<T>(
   }
 }
 
+/** What a box without the `background:*` channels answers (an older box): the chat then draws as before. */
+const UNSUPPORTED_BACKGROUND: BackgroundUnsupported = { ok: false, code: "UNSUPPORTED" };
+
 // ---------------------------------------------------------------------------
 // SSE stream — one shared EventSource, lazily created.
 // ---------------------------------------------------------------------------
@@ -446,6 +450,7 @@ type Kind =
   | "sync"
   | "routines.updated"
   | "topics.updated"
+  | "background.changed"
   | "agentChange"
   | "taskQuestion"
   | "agentFleet";
@@ -482,6 +487,7 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   sync: new Set(),
   "routines.updated": new Set(),
   "topics.updated": new Set(),
+  "background.changed": new Set(),
   agentChange: new Set(),
   taskQuestion: new Set(),
   agentFleet: new Set(),
@@ -1297,6 +1303,12 @@ export const httpApi: Api = {
   topicsUndoMove: (input) => rpcOptional(IPC.topicsUndoMove, { ok: false as const, error: "This box can't sort messages into topics yet. Update the box to use topics." }, input),
   topicsSeen: (input) => rpcOptional(IPC.topicsSeen, { ok: true as const }, input),
   onTopicsUpdated: (cb) => on<{ sessionIds: string[] }>("topics.updated", cb),
+
+  // Background receipts (spec 2026-12-13 §4). An older box has no `background:*` channel: both reads then say UNSUPPORTED and the chat
+  // draws as before. Any other failure throws (the store keeps what it has and says the activity is unavailable).
+  backgroundList: (input) => rpcOptional<BackgroundListAnswer>(IPC.backgroundList, UNSUPPORTED_BACKGROUND, input),
+  backgroundDetail: (input) => rpcOptional<BackgroundDetailAnswer>(IPC.backgroundDetail, UNSUPPORTED_BACKGROUND, input),
+  onBackgroundChanged: (cb) => on<BackgroundChangedPayload>("background.changed", cb),
 
   // -- subscription plan usage (manta-server owned; in-process on mobile) --
   usageList: () => rpc(IPC.usageList),

@@ -138,6 +138,9 @@ function defaultApiImpl(): Record<string, unknown> {
       streamListeners.add(fn);
       return () => streamListeners.delete(fn);
     },
+    // a box that predates background receipts: the chat draws as before unless a test installs its own
+    backgroundList: () => Promise.resolve({ ok: false, code: "UNSUPPORTED" }),
+    backgroundDetail: () => Promise.resolve({ ok: false, code: "UNSUPPORTED" }),
     opencodeOpenStream: () => Promise.resolve(),
     opencodeCloseStream: () => Promise.resolve(),
     opencodeMessages: () => Promise.resolve([]),

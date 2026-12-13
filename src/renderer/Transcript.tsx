@@ -53,7 +53,9 @@ import { scrollSettled } from "./topics/scrollSettled";
 import { TopicRowExtras } from "./topics/TopicRowExtras";
 import type { TopicsTranscript } from "./topics/types";
 import type { TopicExtra } from "./topics/focus";
-import { applyTopicFilter } from "./topics/focus";
+import { applyTopicFilter, isBoxPostedMessage } from "./topics/focus";
+import { BackgroundInputRow } from "./background/BackgroundActivity";
+import type { BackgroundInput } from "./background/model";
 import { anchorBackgroundCards, type BackgroundCard } from "./backgroundRun";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import type { OpencodeMessage, ProgressRecord, QuestionRequest, TruncationView, VoiceNoteRecord } from "../shared/types";
@@ -73,6 +75,7 @@ import {
   type LiveTurn,
   workingIndicatorLabel,
   canonicalMediaToDraw,
+  concatUserMessageText,
 } from "./chatUtils";
 
 // ===== Virtuoso context =====
@@ -112,6 +115,8 @@ export type TranscriptContext = {
   earlierPart?: React.ReactNode;
   // A focused topic's header (the focus line, "Earlier, in …", its card when no reply shows it), rendered at the very top of the transcript.
   topicsHeader?: React.ReactNode;
+  // The Background disclosure (what became of the chat's automated inputs), beside the other cards at the tail. Built by ChatPanel.
+  backgroundActivity?: React.ReactNode;
   // BET-837: the pending voice-note row (upload/transcribe in flight) renders
   // here — after the message list, before the working indicator. When it
   // resolves into a real note it lands as a VoicePlayer on its message row.
@@ -438,6 +443,7 @@ export function TranscriptTail({ context }: { context: TranscriptContext }) {
           {context.handoffCards}
         </ErrorBoundary>
       )}
+      {context.backgroundActivity}
       {context.questions.length > 0 && (
         <div className="flex flex-col" style={{ gap: "var(--block-gap)" }}>
           {context.questions.map((q) => (
@@ -527,6 +533,10 @@ export type TranscriptProps = {
   // Topics in the project chat (consolidated work, phase 3): one memoized object, or undefined = the chat as without topics. The
   // transcript filters its DATA with it and draws its extras OUTSIDE the memoized MessageRow.
   topics?: TopicsTranscript;
+  // Background receipts (spec 2026-12-13 §4): the transcript messages the box has CONFIRMED as automated inputs, drawn as source rows
+  // instead of human bubbles (undefined = none, every message draws as before), and the Background disclosure beside the tail cards.
+  backgroundInputs?: ReadonlyMap<string, BackgroundInput>;
+  backgroundActivity?: React.ReactNode;
   // The Virtuoso scroll container, published upward so ChatPanel's
   // scrollToTail can address the real bottom (Footer included).
   scrollerElRef: React.MutableRefObject<HTMLElement | null>;
@@ -576,6 +586,8 @@ export function Transcript({
   handoffCards,
   earlierPart,
   topics,
+  backgroundInputs,
+  backgroundActivity,
   scrollerElRef,
   followingRef,
   onFollowingChange,
@@ -803,6 +815,7 @@ export function Transcript({
     handoffCards,
     earlierPart,
     topicsHeader: topics?.header,
+    backgroundActivity,
     pendingVoiceNote,
     onRetryVoiceNote,
   };
@@ -993,6 +1006,7 @@ export function Transcript({
                   <ErrorBoundary><BackgroundRunCards cards={backgroundCards} /></ErrorBoundary>
                 )}
                 {handoffCards && <ErrorBoundary>{handoffCards}</ErrorBoundary>}
+                {backgroundActivity}
               </div>
             </div>
           </motion.div>
@@ -1034,7 +1048,14 @@ export function Transcript({
                   m.info.role === "user"
                     ? voiceNoteByMessageId.get(m.info.id) ?? null
                     : null;
-                const row = (
+                // A message the box has CONFIRMED as an automated input is drawn as its source row, never as a human bubble. Box-posted
+                // results (job cards, outcomes) and anything with attachments or no text keep their own drawing: only an unmistakable
+                // input is folded, and its text is one click away.
+                const bgInput = backgroundInputs && m.info.role === "user" && !isBoxPostedMessage(m) ? backgroundInputs.get(m.info.id) : undefined;
+                const bgText = bgInput && !m.parts.some((p) => p.type === "file") ? concatUserMessageText(m) : "";
+                const row = bgInput && bgText ? (
+                  <BackgroundInputRow input={bgInput} text={bgText} />
+                ) : (
                   <MessageRow
                     msg={m}
                     showThinking={showThinking}

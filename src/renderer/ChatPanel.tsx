@@ -135,6 +135,7 @@ import { PendingApprovalContext } from "./ChatTaskCards";
 import { useTaskQuestions } from "./hooks/useTaskQuestions";
 import { PendingMessagesCard, type PendingCardItem } from "./PendingMessagesCard";
 import { useProjectTopics } from "./topics/useProjectTopics";
+import { useBackgroundActivity } from "./background/useBackgroundActivity";
 import { jobInFocus, pendingJobKeysFor } from "./topics/focus";
 import type { TopicSummary } from "../shared/topicsWire";
 import { useHandoffPanel } from "./hooks/useHandoffPanel";
@@ -967,6 +968,15 @@ export function ChatPanel({
     openSource: openTopicSource,
   });
   const { replyTopicIdRef, noteSent: noteTopicSent, focusJobKeys, selectedTopicId } = topics;
+  // What became of the chat's automated inputs (scheduled checks, webhooks, peer messages…): source rows in the transcript for the
+  // messages the box has confirmed as such, and one Background disclosure beside the cards. Inert on a box without the channels.
+  const backgroundActivity = useBackgroundActivity({
+    sessionId,
+    enabled: !routineRun && !agentChat && !jobOwnership,
+    isActive,
+    messages: shownMessages ?? messages,
+    selectedTopicId,
+  });
   // One action in flight per row: cancel (×, ↑ edit last) and the delivery
   // change (Send now / Wait) share the busy set, so a row's controls are all
   // disabled while any of them is awaiting the box.
@@ -3835,6 +3845,8 @@ export function ChatPanel({
             handoffCards={handoffCardsNode}
             earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
             topics={topics.transcript}
+            backgroundInputs={backgroundActivity.inputs}
+            backgroundActivity={backgroundActivity.node}
             scrollerElRef={scrollerElRef}
             followingRef={followingRef}
             onFollowingChange={setFollowing}
