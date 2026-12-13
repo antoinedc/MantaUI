@@ -98,6 +98,7 @@ each. Override with `SUMMARY_EVAL_CONCURRENCY=<n>` and `SUMMARY_EVAL_PAUSE_MS=<m
 | `judge.mjs` | the judge's prompt, its reply parser, one check, the calibration |
 | `models.mjs` | writer / judge choice |
 | `report.mjs` | the verdict and its thresholds (errored runs → incomplete); `--compare` main vs candidate |
+| `promptReport.mjs` | no model: main's prompt against the candidate's for all 17 scenarios, and eight checks on the candidate's (decisions and scheduled context kept, no merge invented, no earlier prose, new-since tags exact) — `node scripts/fleet-summary-eval/promptReport.mjs` |
 | `retry.mjs` | retry with backoff, the pacer (concurrency / pause) |
 | `evalKit.test.mjs`, `evalResilience.test.mjs` | everything above that needs no model, with fake models and a fake clock (run in `npm test`) |
 
