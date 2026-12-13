@@ -24,6 +24,22 @@ const BATCH_RETRY_MS = 30 * 60_000;
 /** After the background budget says wait, no model call (sorter or chaser) is made for this long; the items stay due. */
 export const BUDGET_RETRY_MS = 5 * 60_000;
 const STALLED_RETRY_MS = 30_000;
+/**
+ * A task that ended without doing its work (cut off, never started, or died at once with nothing done: a plan's usage limit looks like this) is
+ * launched again, up to this many times, each after the delay at its index, so a wall that stays up for hours isn't hammered. Then the user is told.
+ */
+export const RETRY_DELAYS_MS = Object.freeze([15 * 60_000, 45 * 60_000, 120 * 60_000]);
+/** The ends that mean "nothing was done": the task never began, or was cut off. */
+const RETRYABLE_END_REASONS = Object.freeze(["stalled", "time-limit", "never-started"]);
+/**
+ * Is this failed end one a retry may help? Facts only, no text: an end reason of the list above, or a failed task that made no tokens of progress
+ * and left no result (an instant refusal by the provider is exactly that). A failed task that did work is not retried.
+ */
+export function retryableEnd(job) {
+  if (job?.status !== "failed") return false;
+  if (RETRYABLE_END_REASONS.includes(job.endReason)) return true;
+  return job.jobProgress?.usage?.tokens === 0 && !job.result;
+}
 /** A follow-up turn that still isn't in the handler's session this long after it was claimed (and the session is idle) is given up: the item is held. */
 export const NUDGE_GIVE_UP_MS = 5 * 60_000;
 const REPORT_MAX = 600; // the handler's last message, as far as a hold carries it
@@ -73,7 +89,7 @@ export function createTrackerEngine({
   lastReport = null, // ({ sessionId, jobId }) → the handler's last message (text) or null; throws when it can't be read
   instructionsFor = async () => "",
   ask = async () => ({ ok: false, code: "unavailable" }),
-  isInfrastructureEnd = (job) => job?.endReason === "stalled" || job?.endReason === "time-limit",
+  isInfrastructureEnd = retryableEnd, // (job) → does a failed end deserve another try (see RETRY_DELAYS_MS)
   landed = null, // (project, versions[{commitSha, branch, directory}]) → are all of them in the project's default branch (squash merges included)
   onChange = () => {},
   log = noopLog,
@@ -1030,6 +1046,43 @@ export function createTrackerEngine({
     wrote({ kick: false });
   }
 
+  /** A task that keeps dying after every allowed retry: the user is told, with what it said (a held item waits for them; nothing launches meanwhile). */
+  function holdRetriesUsed(i, lab, d, tries, job, actor, cause) {
+    const why = oneLine(job.error || job.endReason || "no reason was given", 160);
+    hold(i.id, "user-visible", `The task for "${lab.name}" on #${i.number} stopped ${tries + 1} times (tried again ${tries} times), the last time because: ${why}`, actor, cause, { labelId: lab.id, round: d.round, subject: lab.name });
+  }
+
+  /**
+   * Rows that ended failed BEFORE retries covered their end (or whose end was never judged), with the label still open and nothing running: the
+   * task's record is read once and judged like any end, so work that died silently is retried or put to the user, not left. Each row is looked
+   * at once (an `end-checked` event), so a record the job store has since dropped is not asked about on every pass.
+   */
+  async function retryStrandedEnds() {
+    const rows = all(`SELECT d.* FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='ended' AND d.handler<>'manta' AND i.held IS NULL AND i.state_category IN ('open','active')
+      AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)
+      AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='work-ended' AND json_extract(e.data,'$.jobId')=d.job_id AND json_extract(e.data,'$.status')='failed')
+      AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='end-checked' AND json_extract(e.data,'$.dispatchId')=d.id AND json_extract(e.data,'$.jobId')=d.job_id)`);
+    for (const row of rows) {
+      let job;
+      try { job = await jobById(row.job_id); } catch (e) { log.warn?.(`[tracker] couldn't read the job store for ${row.id}: ${e?.message ?? e}`); continue; }
+      transact(() => {
+        const d = get("SELECT * FROM dispatch WHERE id=?", row.id);
+        const i = d ? itemRow(d.item_id) : null;
+        const lab = d ? labelRow(d.label_id) : null;
+        const open = d && get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", d.item_id, d.label_id, d.round);
+        if (!d || d.state !== "ended" || d.job_id !== row.job_id || !i || i.held || isClosed(i) || !open) return; // moved on while the store was read
+        const actor = { kind: "system", id: "dispatcher" };
+        event(i.id, "end-checked", actor, { dispatchId: d.id, jobId: d.job_id });
+        if (job?.status !== "failed" || !isInfrastructureEnd(job)) return;
+        const tries = Number(d.relaunched) || 0;
+        if (tries < RETRY_DELAYS_MS.length) {
+          run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, now() + RETRY_DELAYS_MS[tries], mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+          event(i.id, "work-retried", actor, { label: lab.name, round: d.round, retry: tries + 1, in: RETRY_DELAYS_MS[tries], jobId: row.job_id });
+        } else holdRetriesUsed(i, lab, d, tries, job, actor, null);
+      });
+    }
+  }
+
   /** A task the dispatcher started has ended (idempotent: only the live launch of a row counts). */
   async function jobEnded(job) {
     const ref = job?.tracker;
@@ -1049,9 +1102,11 @@ export function createTrackerEngine({
       const infra = job.status === "failed" && isInfrastructureEnd(job);
       // "still open" means THIS round's label: a label closed and added again is a later round's, with a launch of its own
       const open = () => get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", i.id, lab.id, d.round);
-      const relaunch = infra && !fresh.relaunched && open();
+      const tries = Number(fresh.relaunched) || 0; // retries already made (rows from before the count read 0 or 1)
+      const relaunch = infra && tries < RETRY_DELAYS_MS.length && open();
+      const exhausted = infra && !relaunch && tries >= RETRY_DELAYS_MS.length;
       run("UPDATE dispatch SET state='ended' WHERE id=?", d.id);
-      const ended = event(i.id, "work-ended", actor, { label: lab.name, round: d.round, status: job.status, jobId: job.id, ...(relaunch ? { relaunch: true } : {}) });
+      const ended = event(i.id, "work-ended", actor, { label: lab.name, round: d.round, status: job.status, jobId: job.id, ...(relaunch ? { relaunch: true, retry: tries + 1, in: RETRY_DELAYS_MS[tries] } : {}) });
       // A code version is a commit the work left that its checkout didn't have when it started (the same fact the request path records):
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
       // makes the item's code version, so a parallel handler's commit never runs another label's rule.
@@ -1059,7 +1114,10 @@ export function createTrackerEngine({
       if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null }, seats, { labelId: lab.id, round: d.round });
       const stillOpen = open();
       if (stillOpen && relaunch) {
-        run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=1, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", now(), mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+        run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, now() + RETRY_DELAYS_MS[tries], mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+      } else if (stillOpen && exhausted && !itemRow(i.id).held && !isClosed(itemRow(i.id))) {
+        event(i.id, "end-checked", actor, { dispatchId: d.id, jobId: job.id }); // judged here: the later look at ended rows must not hold it again once the user answers
+        holdRetriesUsed(i, lab, d, tries, job, actor, ended);
       } else if (stillOpen && job.status === "done" && !isClosed(itemRow(i.id))) {
         // the decision this end owes is written with the end itself, so a failed read, a restart or a crash right here can't lose it. The session
         // is the one of the attempt that ended (a resume gives the same job a new one)
@@ -1635,6 +1693,7 @@ export function createTrackerEngine({
       await reconcileDuties();
       await recover();
       await settleHandlerEnds();
+      await retryStrandedEnds();
       await dispatchDue();
       await runSortBatches();
       await runChaseBatches();

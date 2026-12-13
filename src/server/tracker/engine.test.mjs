@@ -513,7 +513,8 @@ test("a handler closes its own label and names the next one from its allowed lis
   assert.equal(events(w, id, "label-removed").length, 1);
 });
 
-test("a handler that finishes without closing its label holds the item; a task cut off is launched once more, and only once", async (t) => {
+const MIN = 60_000;
+test("a handler that finishes without closing its label holds the item; a task cut off is launched again after a delay, three times at most", async (t) => {
   const w = world(t);
   const id = await idOf(w);
   await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
@@ -525,20 +526,111 @@ test("a handler that finishes without closing its label holds the item; a task c
   assert.notEqual(row.job_id, first.ids.jobId, "a new job, with new ids");
   assert.equal(w.engine.item(id).held, null);
   await w.engine.dispatchDue();
-  const second = w.launches[1];
-  await w.engine.jobEnded(endJob(w, second, { status: "failed", endReason: "stalled" }));
-  assert.equal(w.engine.dispatchRows(id)[0].state, "ended", "no third try");
+  assert.equal(w.launches.length, 1, "not before its delay");
+  w.now += 15 * MIN;
+  await w.engine.dispatchDue();
   assert.equal(w.launches.length, 2);
+  await w.engine.jobEnded(endJob(w, w.launches[1], { status: "failed", endReason: "stalled" }));
+  assert.equal(w.engine.dispatchRows(id)[0].state, "waiting", "a second retry");
+  w.now += 45 * MIN;
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches[2], { status: "failed", endReason: "time-limit" }));
+  w.now += 120 * MIN;
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 4, "the original and three retries");
+  await w.engine.jobEnded(endJob(w, w.launches[3], { status: "failed", endReason: "stalled", error: "stalled: no progress for 15 minutes" }));
+  assert.equal(w.engine.dispatchRows(id)[0].state, "ended", "no fifth try");
+  assert.equal(w.engine.item(id).held.reason, "user-visible");
+  assert.match(w.engine.item(id).held.text, /"L1" on #1 stopped 4 times.*the last time because: stalled: no progress for 15 minutes/);
   // a task that ended well but never said what comes next
   const other = await idOf(w, "Second item");
   await w.engine.label(you, { item: other, add: ["L2"], note: "n" });
   await w.engine.dispatchDue();
-  await w.engine.jobEnded(endJob(w, w.launches[2]));
+  await w.engine.jobEnded(endJob(w, w.launches.at(-1)));
   assert.equal(w.engine.item(other).held.reason, "no-next-label");
   // a duplicate end report changes nothing
   const before = events(w, other).length;
-  await w.engine.jobEnded(endJob(w, w.launches[2]));
+  await w.engine.jobEnded(endJob(w, w.launches.at(-1)));
   assert.equal(events(w, other).length, before);
+});
+
+test("a task that died at once with nothing done (a plan's usage limit) is retried in 15 minutes, not held; one that did work, or a plain failure, is not retried", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  const dead = { status: "failed", error: "The usage limit has been reached", jobProgress: { usage: { tokens: 0 } } };
+  await w.engine.jobEnded(endJob(w, w.launches[0], dead));
+  const row = w.engine.dispatchRows(id)[0];
+  assert.deepEqual([row.state, row.next_at, row.relaunched], ["waiting", w.now + 15 * MIN, 1]);
+  assert.equal(w.engine.item(id).held, null, "not a question for the user");
+  assert.equal(events(w, id, "work-ended").at(-1).data.includes('"retry":1'), true);
+  // work was done (tokens spent): a failure after that is not a quota wall, so no blind retry; the same for a failed end that left a result
+  const worked = await idOf(w, "Another item");
+  await w.engine.label(you, { item: worked, add: ["L1"], note: "n" });
+  w.now += 15 * MIN;
+  await w.engine.dispatchDue();
+  const spec = w.launches.find((l) => l.itemId === worked);
+  await w.engine.jobEnded(endJob(w, spec, { status: "failed", error: "boom", jobProgress: { usage: { tokens: 5000 } } }));
+  assert.equal(w.engine.dispatchRows(worked)[0].state, "ended");
+  const reported = await idOf(w, "Third item");
+  await w.engine.label(you, { item: reported, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches.find((l) => l.itemId === reported), { status: "failed", result: "I could not finish: the tests need a database", jobProgress: { usage: { tokens: 0 } } }));
+  assert.equal(w.engine.dispatchRows(reported)[0].state, "ended");
+});
+
+test("a task that never started (the session was never created) is retried", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "failed", endReason: "never-started", error: "The task's session was never created; nothing was started" }));
+  assert.equal(w.engine.dispatchRows(id)[0].state, "waiting");
+  assert.equal(w.engine.dispatchRows(id)[0].next_at, w.now + 15 * MIN);
+});
+
+test("a retry the background budget refuses waits and is not counted as another failure; a done end is untouched", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "failed", endReason: "never-started" }));
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "The background budget says to wait (exhausted)" });
+  for (let n = 0; n < 5; n += 1) { w.now += 120 * MIN; await w.engine.dispatchDue(); }
+  const row = w.engine.dispatchRows(id)[0];
+  assert.deepEqual([row.state, row.relaunched, w.engine.item(id).held], ["waiting", 1, null], "still waiting, still one retry used");
+  assert.ok(w.launches.length >= 3, "it was asked again each time it was due");
+  // a task that ended well is not a retry
+  const other = await idOf(w, "Other");
+  await w.engine.label(you, { item: other, add: ["L1"], note: "n" });
+  w.launchResult = () => ({ ok: true });
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches.at(-1), { status: "done" }));
+  assert.equal(w.engine.dispatchRows(other)[0].relaunched, 0);
+});
+
+test("an earlier silent death (row ended failed, label open, nothing running) is judged once on a pass: retried, or put to the user after the allowed retries", async (t) => {
+  const jobs = new Map();
+  const { w, id } = await itemBuilding(t, { jobById: async (jid) => jobs.get(jid) ?? null });
+  const spec = w.launches[0];
+  // as if an older build ended it without judging: the row ended, the event says failed
+  const h = w.store.trackerHandle();
+  h.run("UPDATE dispatch SET state='ended' WHERE job_id=?", spec.ids.jobId);
+  h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", id, "work-ended", "{}", JSON.stringify({ jobId: spec.ids.jobId, status: "failed" }), w.now);
+  jobs.set(spec.ids.jobId, { id: spec.ids.jobId, status: "failed", error: "The usage limit has been reached", jobProgress: { usage: { tokens: 0 } } });
+  await w.engine.tick();
+  let row = w.engine.dispatchRows(id)[0];
+  assert.deepEqual([row.state, row.relaunched], ["waiting", 1], "retried");
+  assert.equal(events(w, id, "end-checked").length, 1);
+  await w.engine.tick();
+  assert.equal(events(w, id, "end-checked").length, 1, "checked once, not on every pass");
+  // the same, with every retry already spent: the user is told
+  const other = await idOf(w, "Other");
+  await w.engine.label(you, { item: other, add: ["L1"], note: "n" });
+  w.now += 15 * MIN;
+  await w.engine.dispatchDue();
+  const spec2 = w.launches.find((l) => l.itemId === other);
+  h.run("UPDATE dispatch SET state='ended', relaunched=3 WHERE job_id=?", spec2.ids.jobId);
+  h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", other, "work-ended", "{}", JSON.stringify({ jobId: spec2.ids.jobId, status: "failed" }), w.now);
+  jobs.set(spec2.ids.jobId, { id: spec2.ids.jobId, status: "failed", error: "usage limit", jobProgress: { usage: { tokens: 0 } } });
+  await w.engine.tick();
+  assert.equal(w.engine.item(other).held.reason, "user-visible");
+  assert.match(w.engine.item(other).held.text, /stopped 4 times.*usage limit/);
 });
 
 // An item whose L2 handler ended without naming next (no follow-up turn wired): held for no-next-label.
@@ -1199,6 +1291,7 @@ test("a task that ends while its launch is still being acknowledged cannot be ma
   assert.notEqual(after.job_id, row.job_id);
   assert.equal(events(w, id, "work-started").length, 0);
   w.launchResult = () => ({ ok: true });
+  w.now += 15 * MIN; // the retry's delay
   await w.engine.dispatchDue();
   assert.deepEqual([w.launches.at(-1).ids.jobId, w.engine.dispatchRows(id)[0].state], [after.job_id, "launched"]);
 });
@@ -1217,6 +1310,7 @@ test("recovery that read a job while it ended settles nothing under the old ids"
     // while the store is being read the task ends (cut off), its row is relaunched under new ids, and that launch is claimed (its outcome unknown)
     await engine.jobEnded(endJob(w, spec, { status: "failed", endReason: "stalled" }));
     w.launchResult = () => { throw new Error("connection lost"); };
+    w.now += 15 * MIN; // the retry's delay
     await engine.dispatchDue();
     return job;
   } });
