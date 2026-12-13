@@ -4,6 +4,13 @@ Status: draft for build · 2026-11-30 · amends `2026-11-29-fleet-projects-overv
 Output shape, limits, trimming, checks, store and wire of §13 stay as they are. A full spec is needed: "what is relevant" has no
 obvious single fix (see the user's examples below).
 
+> **Amended 2026-12-13 (owner review of PR #1796, `2026-12-13-owner-review-fleet-relevance.md`).** The writer is given NO prose of any earlier summary in any state
+> (#1809): §5.4's seen *text*, `priorText`, the "previous text, labelled not known to be seen" fallback (AC-18) and the rules that keep the seen title's wording are
+> **superseded**. What the box keeps is metadata only — `seen {writtenAt, snapshotAt, seenAt, via}` and `prior {writtenAt, snapshotAt}` — where `snapshotAt` is the instant the
+> pass began (before anything was read) and is the cutoff for "new since the owner saw it"; a box that has received no report says "not known" and marks nothing new. The writer
+> version is 4. Who started something is only what the box recorded (no "Manta on its own" from the retired CTO role; a task with no recorded origin says nothing). Everything
+> else here stands. See `docs/repo-notes/agents-fleet-and-profile.md` for the shipped behaviour.
+
 ## 1. Problem
 
 On 2026-11-30 the user opened Fleet → Projects. For **ronda**, the title and short summary still described earlier, finished work
