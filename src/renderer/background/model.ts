@@ -117,23 +117,32 @@ export type BackgroundSummary = {
   visible: Receipt[];
   /** Failed deliveries among the visible ones. */
   failedHere: number;
-  /** Failed deliveries the focus hides: counted, never listed. */
+  /** Failed deliveries the focus hides: counted, never listed. Only said once every failure's topic is known (see `failedAcrossTopics`). */
   failedElsewhere: number;
+  /**
+   * A focused topic while some failures are on pages not read yet: whose they are is not known, so the box's total for the chat is said
+   * as a neutral total and `failedHere` / `failedElsewhere` stay 0. 0 = attribution is known (or nothing failed).
+   */
+  failedAcrossTopics: number;
 };
 
 /**
  * What the disclosure draws. `failedTotal` is the box's count across the whole scope, so a failure in another topic is still said (as a
- * count) while a topic is focused; with no topic focused every failure is listed and nothing is "elsewhere".
+ * count) while a topic is focused; with no topic focused every failure is listed and nothing is "elsewhere". A failure is attributed
+ * to a topic only once its receipt has been read: until every failed receipt is loaded, a focused topic says the neutral total and never
+ * labels an unseen failure as belonging to another topic.
  */
 export function summarize(items: ReadonlyArray<Receipt>, failedTotal: number, focusTopicId: string | null): BackgroundSummary {
   const visible = focusTopicId == null ? items.slice() : items.filter((r) => r.topicId === focusTopicId);
+  const failedLoaded = items.filter(isFailed).length;
+  if (focusTopicId == null) return { visible, failedHere: Math.max(failedLoaded, failedTotal), failedElsewhere: 0, failedAcrossTopics: 0 };
+  if (failedTotal > failedLoaded) return { visible, failedHere: 0, failedElsewhere: 0, failedAcrossTopics: failedTotal };
   const failedHere = visible.filter(isFailed).length;
-  const failedElsewhere = focusTopicId == null ? 0 : Math.max(0, failedTotal - failedHere);
-  return { visible, failedHere, failedElsewhere };
+  return { visible, failedHere, failedElsewhere: Math.max(0, failedTotal - failedHere), failedAcrossTopics: 0 };
 }
 
-/** The disclosure exists only when there is something to say: a receipt in view, or a failure elsewhere. */
-export const hasActivity = (s: BackgroundSummary): boolean => s.visible.length > 0 || s.failedElsewhere > 0;
+/** The disclosure exists only when there is something to say: a receipt in view, or a failure counted. */
+export const hasActivity = (s: BackgroundSummary): boolean => s.visible.length > 0 || s.failedElsewhere > 0 || s.failedAcrossTopics > 0;
 
 // ---------------------------------------------------------------------------
 // Paging
@@ -141,8 +150,6 @@ export const hasActivity = (s: BackgroundSummary): boolean => s.visible.length >
 
 /** A receipt is recorded before its message is written (a retry can take an hour or more), so a message can sit well after its receipt. */
 export const MAPPING_SLACK_MS = 2 * 60 * 60 * 1000;
-/** Pages read on their own while a focused topic shows nothing yet (a topic's receipts can be anywhere in the history). */
-export const MAX_AUTO_PAGES_FOR_EMPTY_FOCUS = 8;
 
 /**
  * Is another (older) page worth reading without anyone asking? Yes while the oldest receipt read could still name a message that is
@@ -199,6 +206,8 @@ export function parseDetailAnswer(raw: unknown): { ok: true; text: string } | { 
 export const UNAVAILABLE_SENTENCE = "Background activity is unavailable right now.";
 export const UNREADABLE_SENTENCE = "Background activity couldn't be read for this chat.";
 export const UNREACHABLE_SENTENCE = "Couldn't reach the box to read background activity.";
+/** The box named a cursor already read: paging stops there rather than asking again (a retry could only get the same answer). */
+export const HISTORY_CUT_SENTENCE = "Earlier background activity couldn't be read any further.";
 
 /** Merge newer-first pages, the first occurrence of an id winning. */
 export function mergePages(...pages: ReadonlyArray<ReadonlyArray<Receipt>>): Receipt[] {

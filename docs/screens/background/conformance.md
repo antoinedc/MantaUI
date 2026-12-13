@@ -30,6 +30,10 @@ by looking at the captures at 1440 px and at 760 px wide (sidebar open):
 - **Only the disclosures themselves are controls.** No menu, setting, dismissal, routing action or badge; "Try again" appears only on a read or a page
   that failed. A source row cannot be dismissed or moved; the ⋯ **Move to topic…** of the existing topics feature still sits under a user message
   that is now a source row (it is the existing seam, not a new control).
+- **A focused topic searches the history until it finds its receipt or the history ends** (no page cap); while it searches nothing is drawn, and a
+  stalled search (a failed page) is said under the closed line with **Try again**. Failures are counted as "· N not delivered across all topics" until
+  every failed receipt has been read; only then is a failure attributed ("in other topics"). A box that repeats a cursor ends the list there: "Earlier
+  background activity couldn't be read any further." No capture changes (the demo box returns every receipt on one page).
 - **Status is not colour alone.** Failures say "Not delivered · …" in words; the in-progress dot is the sidebar's (`SessionDot` "run"), a failed one a
   static red dot.
 - **"Delivered to the chat" never claims the model acted on it** (spec §3.4: posted means it reached the transcript).

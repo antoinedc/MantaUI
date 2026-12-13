@@ -124,8 +124,20 @@ describe("summarize — what the chat and a focused topic show", () => {
     expect(hasActivity(summarize([postedCheck("p", "m", { topicId: "B" })], 0, "A"))).toBe(false);
   });
 
-  it("the box's failure count covers failures on pages not read yet", () => {
-    expect(summarize([postedCheck("p", "m", { topicId: "A" })], 3, "A").failedElsewhere).toBe(3);
+  it("failures on pages not read yet have no topic known: a focused topic says the box's total, never 'elsewhere'", () => {
+    const s = summarize([postedCheck("p", "m", { topicId: "A" })], 3, "A");
+    expect(s).toMatchObject({ failedHere: 0, failedElsewhere: 0, failedAcrossTopics: 3 });
+    expect(hasActivity(s)).toBe(true);
+  });
+
+  it("unseen failures keep the total neutral even when some loaded ones are known; once all are loaded they are attributed", () => {
+    const some = [failedDelivery("f_b", { topicId: "B" }), failedDelivery("f_a", { topicId: "A" })];
+    expect(summarize(some, 3, "A")).toMatchObject({ failedHere: 0, failedElsewhere: 0, failedAcrossTopics: 3 });
+    expect(summarize(some, 2, "A")).toMatchObject({ failedHere: 1, failedElsewhere: 1, failedAcrossTopics: 0 });
+  });
+
+  it("the whole chat says the box's total even before every failed receipt is read", () => {
+    expect(summarize([failedDelivery("f1")], 4, null)).toMatchObject({ failedHere: 4, failedElsewhere: 0, failedAcrossTopics: 0 });
   });
 });
 

@@ -9,7 +9,7 @@ import { nowMs } from "../clock";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { BackgroundDisclosure, showsDisclosure } from "./BackgroundActivity";
 import { loadOlder, readBackground, useBackgroundEntry, watchBackground } from "./backgroundStore";
-import { MAX_AUTO_PAGES_FOR_EMPTY_FOCUS, inputsByMessageId, stabilizeInputs, summarize, wantsOlderForTranscript, type BackgroundInput } from "./model";
+import { inputsByMessageId, stabilizeInputs, summarize, wantsOlderForTranscript, type BackgroundInput } from "./model";
 
 type Args = {
   sessionId: string;
@@ -54,20 +54,12 @@ export function useBackgroundActivity({ sessionId, enabled, isActive, messages, 
   const summary = useMemo(() => summarize(entry.items, entry.failed, selectedTopicId), [entry.items, entry.failed, selectedTopicId]);
 
   // Older pages, read without anyone asking: every automated input in the loaded transcript must be found, and a focused topic that
-  // shows nothing yet may have its receipts further back (a bounded number of pages, then it stays empty).
+  // shows nothing yet is searched for page by page until one of its receipts turns up or the history ends (the store never asks for a
+  // cursor twice and a failed page stops the search, so this cannot loop). Nothing of the topics passed on the way is drawn.
   const oldestAt = oldestCreated(messages);
-  const emptyFocusPages = useRef({ key: "", pages: 0 });
   useEffect(() => {
     if (!watching || entry.loadingMore || entry.moreError || entry.next == null) return;
-    let want = wantsOlderForTranscript(entry.items, entry.next, oldestAt);
-    if (!want && selectedTopicId != null && summary.visible.length === 0) {
-      const key = `${sessionId}\n${selectedTopicId}`;
-      if (emptyFocusPages.current.key !== key) emptyFocusPages.current = { key, pages: 0 };
-      if (emptyFocusPages.current.pages < MAX_AUTO_PAGES_FOR_EMPTY_FOCUS) {
-        emptyFocusPages.current.pages++;
-        want = true;
-      }
-    }
+    const want = wantsOlderForTranscript(entry.items, entry.next, oldestAt) || (selectedTopicId != null && summary.visible.length === 0);
     if (want) void loadOlder(sessionId);
   }, [watching, sessionId, selectedTopicId, entry.items, entry.next, entry.loadingMore, entry.moreError, summary.visible.length, oldestAt]);
 
@@ -75,7 +67,7 @@ export function useBackgroundActivity({ sessionId, enabled, isActive, messages, 
   const older = useCallback(() => void loadOlder(sessionId), [sessionId]);
 
   const node = useMemo<ReactNode>(() => {
-    if (!enabled || entry.hidden || !showsDisclosure(summary, entry.error)) return null;
+    if (!enabled || entry.hidden || !showsDisclosure(summary, entry.error, entry.moreError != null || entry.cut)) return null;
     return (
       <ErrorBoundary>
         <BackgroundDisclosure
@@ -87,11 +79,12 @@ export function useBackgroundActivity({ sessionId, enabled, isActive, messages, 
           hasMore={entry.next != null}
           loadingMore={entry.loadingMore}
           moreError={entry.moreError}
+          cut={entry.cut}
           onLoadOlder={older}
         />
       </ErrorBoundary>
     );
-  }, [enabled, entry.hidden, entry.error, entry.next, entry.loadingMore, entry.moreError, summary, sessionId, retryRead, older]);
+  }, [enabled, entry.hidden, entry.error, entry.next, entry.loadingMore, entry.moreError, entry.cut, summary, sessionId, retryRead, older]);
 
   return { inputs: enabled ? inputs : undefined, node };
 }

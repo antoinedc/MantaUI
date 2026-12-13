@@ -19,7 +19,7 @@ export function FleetBackground({ projectName }: { /** A project's display name 
   const groupLabel = useCallback((r: Receipt) => (r.project ? (projectName(r.project) ?? r.project) : NO_PROJECT_LABEL), [projectName]);
   const retry = useCallback(() => void readBackground(null), []);
   const older = useCallback(() => void loadOlder(null), []);
-  if (entry.hidden || !showsDisclosure(summary, entry.error)) return null;
+  if (entry.hidden || !showsDisclosure(summary, entry.error, entry.moreError != null || entry.cut)) return null;
   return (
     <div className="mb-6" data-testid="fleet-background">
       <ErrorBoundary>
@@ -33,6 +33,7 @@ export function FleetBackground({ projectName }: { /** A project's display name 
           hasMore={entry.next != null}
           loadingMore={entry.loadingMore}
           moreError={entry.moreError}
+          cut={entry.cut}
           onLoadOlder={older}
         />
       </ErrorBoundary>

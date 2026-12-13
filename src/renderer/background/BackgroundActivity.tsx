@@ -19,7 +19,7 @@ import { StatusDot } from "../StatusDot";
 import { nowMs } from "../clock";
 import { whenLabel } from "../topics/model";
 import { readBackgroundDetail } from "./backgroundStore";
-import { hasActivity, headlineOf, isFailed, outcomeWords, sourceWords, type BackgroundInput, type BackgroundSummary } from "./model";
+import { HISTORY_CUT_SENTENCE, hasActivity, headlineOf, isFailed, outcomeWords, sourceWords, type BackgroundInput, type BackgroundSummary } from "./model";
 
 const SUMMARY_CLS =
   "flex min-h-[var(--row-h)] cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-[2px] rounded-md px-1 py-[var(--row-py)] text-meta text-text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-accent";
@@ -143,12 +143,20 @@ export type BackgroundListProps = {
   hasMore: boolean;
   loadingMore: boolean;
   moreError: string | null;
+  /** The box repeated a cursor, so the history can't be read any further (said in words; there is nothing to retry). */
+  cut?: boolean;
   onLoadOlder: () => void;
   /** Fleet: the heading of a group of receipts (its project); omitted in a chat. */
   groupLabel?: (r: Receipt) => string;
 };
 
-function ReceiptList({ sessionId, receipts, now, hasMore, loadingMore, moreError, onLoadOlder, groupLabel }: BackgroundListProps) {
+const CutNote = () => (
+  <p role="status" className="m-0 px-1 py-2 text-meta text-text-faint" data-testid="background-history-cut">
+    {HISTORY_CUT_SENTENCE}
+  </p>
+);
+
+function ReceiptList({ sessionId, receipts, now, hasMore, loadingMore, moreError, cut = false, onLoadOlder, groupLabel }: BackgroundListProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const groups: Array<{ label: string | null; items: Receipt[] }> = [];
   for (const r of receipts) {
@@ -167,7 +175,7 @@ function ReceiptList({ sessionId, receipts, now, hasMore, loadingMore, moreError
       className="max-h-72 overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-accent"
       data-testid="background-history"
     >
-      {receipts.length === 0 && <p className="m-0 px-1 py-2 text-meta text-text-faint">No background activity in this topic.</p>}
+      {receipts.length === 0 && !hasMore && !cut && <p className="m-0 px-1 py-2 text-meta text-text-faint">No background activity in this topic.</p>}
       {groups.map((g) => (
         <div key={g.label ?? "all"}>
           {g.label != null && <p className="m-0 px-1 pt-2 text-meta font-medium text-text">{g.label}</p>}
@@ -193,6 +201,7 @@ function ReceiptList({ sessionId, receipts, now, hasMore, loadingMore, moreError
           </Button>
         </div>
       )}
+      {cut && receipts.length > 0 && <CutNote />}
       {hasMore && !loadingMore && !moreError && <OlderSentinel root={scroller} onVisible={onLoadOlder} token={receipts.length} />}
     </div>
   );
@@ -206,6 +215,7 @@ const failureWords = (s: BackgroundSummary): string[] => {
   const out: string[] = [];
   if (s.failedHere > 0) out.push(`${s.failedHere} not delivered`);
   if (s.failedElsewhere > 0) out.push(`${s.failedElsewhere} not delivered in other topics`);
+  if (s.failedAcrossTopics > 0) out.push(`${s.failedAcrossTopics} not delivered across all topics`);
   return out;
 };
 
@@ -219,6 +229,7 @@ export function BackgroundDisclosure({
   hasMore,
   loadingMore,
   moreError,
+  cut = false,
   onLoadOlder,
 }: {
   sessionId: string | null;
@@ -231,10 +242,14 @@ export function BackgroundDisclosure({
   hasMore: boolean;
   loadingMore: boolean;
   moreError: string | null;
+  cut?: boolean;
   onLoadOlder: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const newest = summary.visible[0] ?? null;
+  // While nothing is listed (a focused topic whose receipts are further back) a stalled search can't be said inside the list, which
+  // is hidden or empty: it is said here, outside the disclosure, with the one way to carry on.
+  const searchStalled = summary.visible.length === 0;
   const failures = failureWords(summary);
   return (
     <section aria-label="Background activity" data-testid="background-disclosure" data-failed={failures.length > 0 || undefined} className="rounded-lg border border-border bg-bg-soft px-2">
@@ -262,12 +277,28 @@ export function BackgroundDisclosure({
             now={now}
             hasMore={hasMore}
             loadingMore={loadingMore}
-            moreError={moreError}
+            moreError={searchStalled ? null : moreError}
+            cut={cut}
             onLoadOlder={onLoadOlder}
             groupLabel={groupLabel}
           />
         )}
       </details>
+      {searchStalled && moreError && (
+        <div className="flex flex-wrap items-center gap-2 pb-2 pl-[22px] pr-1">
+          <span role="status" className="break-words text-meta text-danger" data-testid="background-more-error">
+            {moreError}
+          </span>
+          <Button tone="default" onClick={onLoadOlder}>
+            Try again
+          </Button>
+        </div>
+      )}
+      {searchStalled && cut && (
+        <div className="pb-1 pl-[22px] pr-1">
+          <CutNote />
+        </div>
+      )}
       {readError && (
         <div className="flex flex-wrap items-center gap-2 pb-2 pl-[22px] pr-1">
           <span role="status" className="break-words text-meta text-danger" data-testid="background-read-error">
@@ -282,8 +313,8 @@ export function BackgroundDisclosure({
   );
 }
 
-/** Only drawn when there is something to say: a receipt in view, a failure elsewhere, or a read that failed. */
-export const showsDisclosure = (summary: BackgroundSummary, readError: string | null): boolean => hasActivity(summary) || readError != null;
+/** Only drawn when there is something to say: a receipt in view, a failure counted, a read that failed, or a history that stalled (`historyIssue`). */
+export const showsDisclosure = (summary: BackgroundSummary, readError: string | null, historyIssue = false): boolean => hasActivity(summary) || readError != null || historyIssue;
 
 // ---------------------------------------------------------------------------
 // A transcript message the box has confirmed as an automated input

@@ -210,6 +210,22 @@ describe("backgroundStore: reads, hints, reconnects, paging, stale answers, fail
       stop();
     });
 
+    it("a refresh never asks for a cursor twice: a box that loops back ends the list there and says so", async () => {
+      // head → c1 → c2 → c1 → …
+      const loop = (i: Ask) => Promise.resolve(page([receipt(`r_${i.before ?? "head"}`)], { next: i.before === undefined || i.before === "c2" ? "c1" : "c2" }));
+      boot(loop);
+      const stop = watchBackground("ses_a");
+      await flush();
+      await loadOlder("ses_a");
+      await loadOlder("ses_a");
+      asked.length = 0;
+      act(() => hint!({ sessionId: "ses_a" })); // re-reads the three loaded pages
+      await flush();
+      expect(asked.map((a) => a.before)).toEqual([undefined, "c1", "c2"]);
+      expect(getBackgroundEntry("ses_a")).toMatchObject({ next: null, cut: true });
+      stop();
+    });
+
     it("an older page that was asked for before a refresh is dropped, not glued onto the new head", async () => {
       const olderOut = deferred();
       let n = 0;

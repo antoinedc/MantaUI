@@ -29,11 +29,25 @@ export type BackgroundEntry = {
   error: string | null;
   loadingMore: boolean;
   moreError: string | null;
+  /** The box answered with a cursor that had already been read, so paging stopped there (`next` is null). Said in words, no retry. */
+  cut: boolean;
 };
 
-const EMPTY: BackgroundEntry = { items: [], next: null, failed: 0, loaded: false, hidden: false, error: null, loadingMore: false, moreError: null };
+const EMPTY: BackgroundEntry = { items: [], next: null, failed: 0, loaded: false, hidden: false, error: null, loadingMore: false, moreError: null, cut: false };
 
-type Internals = { epoch: number; seq: number; appliedSeq: number; reading: boolean; dirty: boolean; watchers: number; pages: number; gen: number; sessionId: string | null };
+type Internals = {
+  epoch: number;
+  seq: number;
+  appliedSeq: number;
+  reading: boolean;
+  dirty: boolean;
+  watchers: number;
+  pages: number;
+  gen: number;
+  sessionId: string | null;
+  /** Cursors read successfully since the list was last refreshed (this generation): none is ever asked for again. */
+  read: Set<string>;
+};
 
 const ORPHAN_KEY = "orphan";
 export const scopeKey = (sessionId: string | null): string => (sessionId == null ? ORPHAN_KEY : `s:${sessionId}`);
@@ -55,7 +69,7 @@ const inner = (sessionId: string | null): Internals => {
   const key = scopeKey(sessionId);
   let i = internals.get(key);
   if (!i) {
-    i = { epoch: 0, seq: 0, appliedSeq: 0, reading: false, dirty: false, watchers: 0, pages: 1, gen: 0, sessionId };
+    i = { epoch: 0, seq: 0, appliedSeq: 0, reading: false, dirty: false, watchers: 0, pages: 1, gen: 0, sessionId, read: new Set() };
     internals.set(key, i);
   }
   return i;
@@ -123,6 +137,8 @@ export async function readBackground(sessionId: string | null): Promise<void> {
       let next: string | null = null;
       let before: string | undefined;
       let stop: PageOutcome | null = null;
+      const used = new Set<string>();
+      let cut = false;
       for (let i = 0; i < depth; i++) {
         const out = await readPage(sessionId, before);
         if (out.kind !== "ok") {
@@ -131,8 +147,15 @@ export async function readBackground(sessionId: string | null): Promise<void> {
         }
         pages.push(out.items);
         if (i === 0) failed = out.failed;
+        if (before !== undefined) used.add(before);
         next = out.next;
         if (next == null) break;
+        if (used.has(next)) {
+          ship("warn", "background cursor repeated", {});
+          next = null;
+          cut = true;
+          break;
+        }
         before = next;
       }
       // a reconnect happened (or a newer answer is already applied) while this was asked: the next loop iteration, or nothing, answers
@@ -141,13 +164,15 @@ export async function readBackground(sessionId: string | null): Promise<void> {
       if (stop?.kind === "hidden") {
         st.gen++;
         st.pages = 1;
-        patch(sessionId, { items: [], next: null, failed: 0, loaded: true, hidden: true, error: null, moreError: null, loadingMore: false });
+        st.read = new Set();
+        patch(sessionId, { items: [], next: null, failed: 0, loaded: true, hidden: true, error: null, moreError: null, loadingMore: false, cut: false });
       } else if (stop?.kind === "error") {
         patch(sessionId, { error: stop.message });
       } else {
         st.gen++;
         st.pages = Math.max(1, pages.length);
-        patch(sessionId, { items: mergePages(...pages), next, failed, loaded: true, hidden: false, error: null, moreError: null, loadingMore: false });
+        st.read = used;
+        patch(sessionId, { items: mergePages(...pages), next, failed, loaded: true, hidden: false, error: null, moreError: null, loadingMore: false, cut });
       }
     } while (st.dirty);
   } finally {
@@ -161,6 +186,12 @@ export async function loadOlder(sessionId: string | null): Promise<void> {
   const held = getBackgroundEntry(sessionId);
   if (held.next == null || held.loadingMore || st.reading) return;
   const cursor = held.next;
+  if (st.read.has(cursor)) {
+    // already read in this list: asking again can only return the same page, so stop here instead of looping
+    ship("warn", "background cursor repeated", {});
+    patch(sessionId, { next: null, cut: true });
+    return;
+  }
   const gen = st.gen;
   patch(sessionId, { loadingMore: true, moreError: null });
   const out = await readPage(sessionId, cursor);
@@ -171,7 +202,10 @@ export async function loadOlder(sessionId: string | null): Promise<void> {
   }
   if (out.kind === "ok") {
     st.pages++;
-    patch(sessionId, { items: mergePages(now.items, out.items), next: out.next, loadingMore: false, moreError: null });
+    st.read.add(cursor);
+    const cycles = out.next != null && st.read.has(out.next);
+    if (cycles) ship("warn", "background cursor repeated", {});
+    patch(sessionId, { items: mergePages(now.items, out.items), next: cycles ? null : out.next, loadingMore: false, moreError: null, cut: cycles });
   } else {
     patch(sessionId, { loadingMore: false, moreError: out.kind === "error" ? out.message : UNAVAILABLE_SENTENCE });
   }
