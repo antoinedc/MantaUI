@@ -71,6 +71,16 @@ test("every scenario builds a prompt with the shipping builder: inside the data 
   }
 });
 
+test("scenario facts say only what the box records: no fact credits the owner with starting or handing off a TASK (the box records Manta's handoffs and nothing for the rest); the owner's own words are chats and messages", () => {
+  const facts = SCENARIOS.flatMap((s) => s.facts.map((f) => [s.id, f]));
+  const claims = facts.filter(([, f]) => /\bthe owner (handed off|started (it|the task|a task|the \w+ task))/.test(f));
+  assert.deepEqual(claims, [], "an owner start of a task is not a recorded fact");
+  assert.match(scenarioById("S1").facts.join(" "), /Manta handed off an audio check/);
+  assert.match(buildScenarioPrompt(scenarioById("S1")).text, /started by Manta, handing it off from a chat/);
+  // an owner message that BEGAN a chat is only ever a recorded `session-started`; every other owner message is a message into an existing chat
+  for (const s of SCENARIOS) for (const e of s.events ?? []) if (e.kind === "session-started") assert.match(s.facts.join(" "), /started (a|another|a new) chat/, `${s.id}: a recorded chat start is in its facts`);
+});
+
 test("the main baseline needs the loaded module: without it a scenario cannot be built in 'main' mode, and with it the module's own prompt is what comes back", () => {
   assert.throws(() => buildScenarioPrompt(scenarioById("S1"), "main"), /baseline is not loaded/);
   const baseline = { ref: "abc", buildPrompt: (input) => ({ text: `main prompt for ${input.name}` }) };
@@ -492,7 +502,7 @@ test("promptReport: in every scenario the candidate's prompt keeps the decisions
   assert.equal(rows.find((r) => r.id === "S1").candidate.seen, "never seen a summary");
   const md = formatPromptReport(rows, { baselineRef: "abc1234", writerVersion: 3 });
   assert.match(md, /\| S1 A result just ended and a new task started \|/);
-  assert.match(md, /All 17 scenarios × 8 checks hold\./);
+  assert.match(md, /All 17 scenarios × 9 checks hold\./);
 });
 
 test("promptReport: the checks catch what they are for — a lost decision, a lost routine, an invented merge, a leaked earlier summary, a wrong new-since tag", () => {
@@ -508,4 +518,10 @@ test("promptReport: the checks catch what they are for — a lost decision, a lo
   assert.ok(failing(s9, `${text9}\n${s9.seen.title}`).includes("no earlier prose"));
   assert.ok(failing(s9, text9.replace(/in the project: no/g, "in the project: yes")).includes("no merge invented"));
   assert.ok(failing(s9, text9.replace(/ · new since the owner last saw a summary/g, "")).includes("new-since tags"));
+  // a message into an existing chat turned into "you started a new chat" is caught; a recorded chat start is fine
+  const s3 = scenarioById("S3");
+  const text3 = buildScenarioPrompt(s3, "current").text;
+  assert.ok(failing(s3, text3.replace("you wrote to “Passkey login”", "you started a new chat “Passkey login”")).includes("new chat only on recorded evidence"));
+  const s2 = scenarioById("S2");
+  assert.deepEqual(failing(s2, buildScenarioPrompt(s2, "current").text), []);
 });

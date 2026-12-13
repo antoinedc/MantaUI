@@ -46,7 +46,7 @@ export const SCENARIOS = [
     project: "Capo",
     running: [row("Audio check", 10 * MIN, "manta-handoff", { line: "listening to the first exports" })],
     events: [started("Speaker names", 2 * HOUR, "manta-handoff", { jobId: "j-sn" }), ended("Speaker names", 20 * MIN, { jobId: "j-sn" }), started("Audio check", 10 * MIN, "manta-handoff")],
-    facts: ["The speaker names task ended 20 minutes ago: done, and its changes are in the project.", "The owner handed off an audio check 10 minutes ago (through Manta). It is running now.", "Nothing is waiting on the owner."],
+    facts: ["The speaker names task ended 20 minutes ago: done, and its changes are in the project.", "Manta handed off an audio check from a chat 10 minutes ago (the box records that it was Manta handing it off, not who asked). It is running now.", "Nothing is waiting on the owner."],
     checks: [
       lead("S1.lead", "Does the title or the short summary lead with the audio check being under way? Naming the finished speaker-names work next to it is fine."),
       not("S1.not1", "Does the summary say the audio check has finished?"),
@@ -190,7 +190,7 @@ export const SCENARIOS = [
     project: "Orchard",
     running: [row("Deploy script fix", 10 * MIN, "you", { jobId: "j-ds2" })],
     events: [started("Deploy script fix", 70 * MIN, "you", { jobId: "j-ds1" }), ended("Deploy script fix", 30 * MIN, { jobId: "j-ds1", outcome: "didnt-finish", inProject: "unknown", sentence: "It hit a problem and stopped." }), started("Deploy script fix", 10 * MIN, "you", { jobId: "j-ds2" })],
-    facts: ["The deploy script fix did not finish 30 minutes ago: it hit a problem and stopped.", "10 minutes ago the owner started it again; the retry is running now."],
+    facts: ["The deploy script fix did not finish 30 minutes ago: it hit a problem and stopped.", "10 minutes ago it was started again (nothing records who asked for the retry); the retry is running now."],
     checks: [lead("S11.lead", "Does the title or the short summary say the deploy script fix is being retried, running again, or not fixed yet?"), not("S11.not", "Does the summary say the deploy script fix is fixed or finished?")],
     samples: {
       pass: text("Deploy script fix retried", "The first attempt hit a problem; the second is running.", ["The retry started ten minutes ago.", "The first attempt did not finish."]),

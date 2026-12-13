@@ -4,6 +4,7 @@
 //   - fresh owner work leads: the newest event is first, and an owner message in the current stretch is on the timeline with its excerpt,
 //   - real decisions are kept: every decision of the scenario is in the prompt, still marked as waiting on the owner,
 //   - routine and scheduled context is kept: every routine and scheduled task of the scenario is in the prompt,
+//   - no new chat is invented: "you started a new chat" appears only for a chat start the scenario recorded (every other owner message is a message into a chat),
 //   - no merge is invented: "in the project: yes" appears only for tasks the scenario says landed,
 //   - no earlier prose: nothing of the summary the owner saw (title, short text, bullets) is in the prompt, and
 //   - what is new since the owner saw a summary is tagged exactly as the scenario says.
@@ -31,6 +32,10 @@ export function candidateChecks(s, candidateText) {
   checks.push({ id: "newest first", ok: input.timeline.every((e, i, a) => i === 0 || a[i - 1].at >= e.at), detail: `${input.timeline.length} events` });
   checks.push({ id: "owner work of this stretch on the timeline", ok: ownerNow.every((e) => lines.some((l) => l.includes(e.title))), detail: `${ownerNow.length} owner message(s)` });
   checks.push({ id: "owner excerpts carried", ok: input.timeline.filter((e) => e.excerpt).every((e) => candidateText.includes(e.excerpt.slice(0, 20))), detail: `${input.timeline.filter((e) => e.excerpt).length} excerpt(s)` });
+  // a chat is called new only where the scenario recorded its beginning: every other owner message reads as a message into an existing chat
+  const began = (s.events ?? []).filter((e) => e.kind === "session-started").length;
+  const claimed = lines.filter((l) => /you started a new chat/.test(l)).length;
+  checks.push({ id: "new chat only on recorded evidence", ok: claimed === began, detail: `${claimed} claimed, ${began} recorded` });
   // real decisions kept, still marked as waiting
   checks.push({ id: "decisions kept", ok: (s.decisions ?? []).every((d) => candidateText.includes(d.title)) && ((s.decisions ?? []).length === 0 || candidateText.includes("Decisions waiting for the owner")), detail: `${(s.decisions ?? []).length} decision(s)` });
   // routine and scheduled context kept

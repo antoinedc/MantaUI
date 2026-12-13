@@ -4,7 +4,9 @@
 //
 // A scenario describes who started something the way an author would ("you", "Manta"); the box knows only what it recorded. So here a scenario's
 // "you" on a TASK and its "Manta on its own" are what the box would hold: nothing (the task has no recorded origin); a handoff Manta requested is one; and
-// the owner's part is only the messages the box recorded as theirs (the scenario's own `session-started` / `steer` events, by the session's title).
+// the owner's part is only the messages the box recorded as theirs (the scenario's own `session-started` / `steer` events, by the session's title). A
+// `session-started` event is a message the box recorded as BEGINNING a chat it saw created (positive evidence); any other owner message is a `steer`
+// (a message into an existing chat, with whether the work was running), including the oldest message the box still holds of a chat.
 
 import { activityInputsOf, buildPrompt, pausedInputsOf, runningInputsOf } from "../../src/server/projectSummaries.mjs";
 import { newSinceOf } from "../../src/server/projectTimeline.mjs";
