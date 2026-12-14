@@ -1249,6 +1249,19 @@ test("handoff admission: there is no per-request cap — five handoffs in one us
   }
 });
 
+test("handoff continueJob: a full box queues the round (the same task, session and branch) instead of refusing it with the busy sentence", async () => {
+  const f = await leadFixture({ delegateOver: { continueJob: async (id, i) => (f0.calls.cont.push({ id, ...i }), { ok: true, queued: true, position: 2, job: { id: "round2" } }) } });
+  const f0 = f;
+  try {
+    f.w.records = [{ id: "abcd1234", parentSessionID: "ses_chat", agent: "agent-dev", requestedBy: "manta", status: "done", isolation: "worktree" }];
+    const res = await ok(f, call({ continueJob: "abcd1234", title: "Round two" }));
+    assert.deepEqual(res, { ok: true, jobId: "round2", agentName: "Dev", queued: true, position: 2 });
+    assert.equal(f.calls.cont[0].queueIfFull, true, "a round asks to be queued when the box is full");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("handoff continueJob: validated first — same parent, same agent, the lead's own, finished; then its stored isolation drives plan gate and admission", async () => {
   const f = await leadFixture();
   try {

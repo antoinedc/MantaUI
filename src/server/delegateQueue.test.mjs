@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
-import { startJob, startQueued, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
+import { startJob, startQueued, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
@@ -272,6 +272,22 @@ test("a writer's handoff asked again while it waits is not asked of the user aga
   assert.equal("queued" in again.job, false);
 });
 
+test("the same brief for two projects is two queued tasks; for one project it is one", async () => {
+  const w = world({ running: MAX_RUNNING_JOBS });
+  const a = (await startJob(chatInput({ projectKey: "proj-a", parentDirectory: "/repo-a" }), w.deps)).job;
+  const b = (await startJob(chatInput({ projectKey: "proj-b", parentDirectory: "/repo-b" }), w.deps)).job;
+  assert.notEqual(a.id, b.id, "another project is another task, not the first one's record");
+  assert.equal(w.jobs.filter((j) => j.status === "queued").length, 2);
+  assert.equal(queuePositionOf(w.jobs, b.id), 2);
+  assert.equal((await startJob(chatInput({ projectKey: "proj-a", parentDirectory: "/repo-a" }), w.deps)).job.id, a.id, "the same project asked again is the record it has");
+  // an agent starting a task from its own conversation names its project as `project`, not `projectKey`; the folders differ too
+  const c = (await startJob(chatInput({ project: { slug: "proj-c", name: "C" }, parentDirectory: "/repo-c" }), w.deps)).job;
+  const d = (await startJob(chatInput({ project: { slug: "proj-d", name: "D" }, parentDirectory: "/repo-d" }), w.deps)).job;
+  assert.notEqual(c.id, d.id);
+  // the same resolved project in two folders is one project; without one, the folder tells them apart
+  assert.notEqual((await startJob(chatInput({ parentDirectory: "/repo-e" }), w.deps)).job.id, (await startJob(chatInput({ parentDirectory: "/repo-f" }), w.deps)).job.id);
+});
+
 test("stopping a queued job removes it and posts nothing; a second stop is refused", async () => {
   const w = world({ running: MAX_RUNNING_JOBS });
   const queued = (await startJob(chatInput(), w.deps)).job;
@@ -304,6 +320,154 @@ test("a queued task whose chat is gone is taken away by the sweep, and a delete 
   assert.equal(w.job(other.id), undefined);
   assert.equal(w.calls.synth.length, 0);
   noLaunch(w);
+});
+
+// ---- a follow-up round of a finished task (continueJob) ----
+
+const finishedTask = (over = {}) => ({
+  ...runningJob(200),
+  id: "old00001",
+  parentSessionID: PARENT,
+  status: "done",
+  finishedAt: T0 - 500,
+  result: "Round one.",
+  completionDelivery: "delivered",
+  cleanedUp: true,
+  agent: "agent-dev",
+  isolation: "worktree",
+  requestedBy: "manta",
+  worktree: "/wt/old",
+  branch: "job/old",
+  executionDirectory: "/wt/old",
+  tmuxSession: "proj",
+  windowIndex: null,
+  launch: { text: "Round one", model: null, messageId: "msg_round_one" },
+  childSessionID: "ses_old_child".padEnd(36, "0"),
+  ...over,
+});
+const withFinishedTask = (extra = {}) => {
+  const w = world({ running: MAX_RUNNING_JOBS, extra: { pathExists: async () => true, ...extra } });
+  const old = finishedTask();
+  w.jobs.push(old);
+  w.sessions.set(old.childSessionID, { id: old.childSessionID, parentID: PARENT, directory: "/wt/old", agent: "build" });
+  return { w, old };
+};
+const round = (extra = {}) => ({ prompt: "Fix round: also cover retries.", sessionID: PARENT, name: "fix round", title: "Fix round", requestedBy: "manta", allowPr: false, queueIfFull: true, ...extra });
+
+test("a continuation at the cap is queued as the next round of the same task; it starts in order on the same session and branch, and delivers one result", async () => {
+  const { w, old } = withFinishedTask();
+  const res = await continueJob(old.id, round(), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.queued, true);
+  assert.equal(res.position, 1);
+  const waiting = w.job(res.job.id);
+  assert.equal(waiting.status, "queued");
+  assert.equal(waiting.continues, old.id);
+  assert.equal(waiting.childSessionID, old.childSessionID, "the task's own session");
+  assert.equal(waiting.branch, "job/old");
+  assert.equal(waiting.attempt, 2, "a new round");
+  assert.equal(w.job(old.id).supersededBy, waiting.id, "the task is listed once, by its newest round");
+  assert.equal("queued" in res.job, false);
+  noLaunch(w);
+
+  // another queued launch is older or newer by its place in line: this one is next after the older work
+  await stopJob(w.jobs[0].id, w.deps);
+  await until(() => w.calls.send.length === 1);
+  assert.equal(w.calls.send[0].sessionId, old.childSessionID);
+  assert.equal(w.calls.send[0].messageID, waiting.launch.messageId);
+  assert.match(w.calls.send[0].text, /Fix round: also cover retries/);
+  assert.equal(w.calls.create.length, 0, "no new session: it is a round of the same task");
+  const running = w.job(waiting.id);
+  assert.equal(running.status, "running");
+  assert.equal(running.queuedAt, undefined);
+  assert.equal(running.queued, undefined);
+
+  const engine = createDelegateEngine(w.deps);
+  w.say(old.childSessionID, "Round two done.");
+  w.finish(old.childSessionID, "succeeded", T0 + 10);
+  await engine.observeRaw(raw("session.execution.succeeded", old.childSessionID));
+  assert.equal(w.job(waiting.id).status, "done");
+  assert.equal(w.calls.synth.filter((x) => x.sid === PARENT).length, 1, "exactly one result, to the chat that asked");
+  assert.match(w.calls.synth.find((x) => x.sid === PARENT).body.text, /Round two done/);
+});
+
+test("a queued continuation waits behind older queued work, and asking for the same round again is the record it has", async () => {
+  const { w, old } = withFinishedTask();
+  const first = (await startJob(chatInput(), w.deps)).job;
+  const res = await continueJob(old.id, round(), w.deps);
+  assert.equal(res.position, 2, "behind the older queued launch");
+  const again = await continueJob(old.id, round(), w.deps);
+  assert.deepEqual([again.ok, again.queued, again.duplicate, again.job.id, again.position], [true, true, true, res.job.id, 2]);
+  assert.equal(w.jobs.filter((j) => j.status === "queued").length, 2);
+  await stopJob(w.jobs[0].id, w.deps);
+  await until(() => w.calls.create.length === 1);
+  assert.equal(w.job(first.id).status, "running", "the older one took the slot");
+  assert.equal(w.job(res.job.id).status, "queued");
+});
+
+test("a continuation without queueIfFull is still refused at the cap; stopping a queued round gives the task's last round back and posts nothing", async () => {
+  const { w, old } = withFinishedTask();
+  assert.deepEqual((({ ok, error }) => ({ ok, error }))(await continueJob(old.id, round({ queueIfFull: undefined }), w.deps)), { ok: false, error: CAP_ERROR });
+  const res = await continueJob(old.id, round(), w.deps);
+  assert.equal(w.job(old.id).supersededBy, res.job.id);
+  assert.deepEqual(await stopOwnedJob(res.job.id, { sessionID: PARENT }, w.deps), { ok: true, queued: true });
+  assert.equal(w.job(res.job.id), undefined);
+  assert.equal(w.job(old.id).supersededBy, undefined, "the task is listed by its last round again");
+  assert.equal(w.calls.synth.length, 0);
+});
+
+test("a queued continuation that can't start ends failed with the reason and one result; the task's last round stays its predecessor", async () => {
+  const { w, old } = withFinishedTask();
+  const res = await continueJob(old.id, round(), w.deps);
+  w.sessions.delete(old.childSessionID); // the task's session is gone by the time its turn comes
+  w.jobs[0].status = "done";
+  await startQueued(w.deps);
+  const ended = w.job(res.job.id);
+  assert.equal(ended.status, "failed");
+  assert.match(ended.error, /no session to continue/);
+  assert.equal(w.job(old.id).supersededBy, res.job.id);
+  assert.equal(w.calls.synth.filter((x) => x.sid === PARENT && x.body.id === ended.completionMessageId).length, 1);
+});
+
+test("a request-bound continuation at the cap is queued too, and starts with its reservation when a slot frees", async (t) => {
+  const { w, store, delivery, body, repo, messages } = await trackedWorld(t);
+  const old = finishedTask({ parentDirectory: repo, executionDirectory: repo });
+  w.jobs.push(old);
+  w.sessions.set(old.childSessionID, { id: old.childSessionID, parentID: PARENT, directory: repo, agent: "build" });
+  messages[0].parts[0].state.input = { ...messages[0].parts[0].state.input, continueJob: old.id }; // the live call names the task it continues
+  const launch = (input) => continueJob(old.id, round({ prompt: input.brief, title: input.title }), w.deps);
+  const reply = await delivery.dispatch({ tool: "agent_handoff", input: { ...body, continueJob: old.id }, launch });
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(reply.status, "queued");
+  const rec = w.jobs.find((j) => j.status === "queued");
+  assert.equal(rec.launchState, "request-reserved");
+  assert.equal(store.resolvePending(reply.operationId).status, "launching");
+  noLaunch(w);
+  w.jobs.find((j) => j.status === "running").status = "done";
+  await startQueued(w.deps);
+  assert.equal(w.job(rec.id).status, "running");
+  assert.equal(store.resolvePending(reply.operationId).status, "started");
+});
+
+// ---- the tracker's lane covers its resumes ----
+
+const pausedTracker = (n) => runningJob(300 + n, { status: "paused", pausedAt: T0, tracker: { itemId: "itm_1", labelId: "lbl_1", label: "needs review", round: 1, dispatchId: `dsp_p${n}`, project: "p" } });
+
+test("resuming a paused tracker task is refused at 8 running tracker tasks, and into a slot a queued chat task waits for; a chat's own paused task resumes", async () => {
+  const w = world({ tracker: TRACKER_MAX_RUNNING });
+  w.jobs.push(pausedTracker(1));
+  const refused = await resumeJob(w.jobs.find((j) => j.status === "paused").id, w.deps);
+  assert.deepEqual([refused.ok, refused.error, refused.retriable], [false, CAP_ERROR, true], "a 9th tracker task is not allowed, resumed or not");
+  assert.equal(w.jobs.find((j) => j.status === "paused").status, "paused");
+
+  // fewer tracker tasks, but a chat task is waiting for a slot that has just freed: the resume does not take it
+  const v = world({ running: MAX_RUNNING_JOBS });
+  const waiting = (await startJob(chatInput(), v.deps)).job;
+  v.jobs[0].status = "done";
+  v.jobs.push(pausedTracker(2));
+  const behind = await resumeJob(v.jobs.find((j) => j.status === "paused").id, v.deps);
+  assert.deepEqual([behind.ok, behind.error], [false, CAP_ERROR]);
+  assert.equal(v.job(waiting.id).status, "queued", "(nothing has looked at the queue yet)");
 });
 
 test("the stop route says a queued task never started", async () => {

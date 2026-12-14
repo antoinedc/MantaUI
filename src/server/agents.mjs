@@ -2968,10 +2968,12 @@ export function createAgentsEngine({
         ...topicFieldsOf(b, verified),
         ...(named.model ? { model: named.model } : {}), // none: the round keeps the model the task last ran on
         ...(architect ? { architect: { mode: roundMode } } : {}),
+        queueIfFull: true, // a full box queues the round (the same task, session and branch) instead of refusing it
       });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
+      if (res.duplicate) return { ok: true, jobId: res.job.id, agentName: agent.meta.name, queued: true, position: res.position };
       await linkNamedItem(b.item, await storedProjectId(stored), res.job);
-      return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.uncertain ? { uncertain: true } : {}) };
+      return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
     }
 
     // a named project: its context by id (never re-derived from a folder); else the chat's own folder, as before
@@ -3447,9 +3449,10 @@ export function createAgentsEngine({
 
     const name = requestTitle(title, slug);
     if (stored) {
-      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit });
+      // (a full box queues the round: `chatOwner` lets `restoreQueuedInput` rebuild the ownership check when it starts)
+      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug } });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
-      return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: res.job.branch ?? null, isolation, ...(res.uncertain ? { uncertain: true } : {}) };
+      return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: res.job.branch ?? null, isolation, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
     }
 
     // 6. the seat (read only: a seat this launch would create is written only once the launch is confirmed) and the project's own memory

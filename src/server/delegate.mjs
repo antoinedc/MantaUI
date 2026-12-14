@@ -1417,12 +1417,13 @@ function launchRefusal(jobs, parentSessionID, input = null) {
   }
   // The tracker's own launch keeps a lane for the work a person asked for: it holds at most TRACKER_MAX_RUNNING slots, and it never takes
   // a slot that a queued chat task is waiting for. Both read as "no capacity", which the tracker already waits on.
-  if (trackerRefOf(input)) {
-    if (jobs.filter((j) => countsTowardCap(j) && j.tracker).length >= TRACKER_MAX_RUNNING) return { ok: false, error: CAP_ERROR };
-    if (jobs.some(waitsForSlot)) return { ok: false, error: CAP_ERROR };
-  }
+  if (trackerRefOf(input) && trackerLaneFull(jobs)) return { ok: false, error: CAP_ERROR };
   return null;
 }
+
+// The tracker's lane: it holds at most TRACKER_MAX_RUNNING slots and never takes one a queued chat task waits for. A launch and a resume of the
+// tracker's task ask the same question.
+const trackerLaneFull = (jobs) => jobs.filter((j) => countsTowardCap(j) && j.tracker).length >= TRACKER_MAX_RUNNING || jobs.some(waitsForSlot);
 
 // ---- the queue: a launch a chat asked for that found the box full (`queueIfFull`) is a `queued` record until a slot frees ----
 const isQueued = (j) => j?.status === "queued";
@@ -1438,8 +1439,14 @@ export function queuePositionOf(jobs, id) {
   return at === -1 ? null : at + 1;
 }
 // A chat that asks for the same work again (a retry prompt, a repeated call) gets the record it already has, never a second one.
-const queuedTwinOf = (jobs, { parentSessionID, agent, briefKey }) =>
-  briefKey ? queuedInOrder(jobs).find((j) => j.parentSessionID === parentSessionID && (j.agent ?? V2_JOB_AGENT) === agent && j.briefKey === briefKey) ?? null : null;
+// The project is part of the work (the same brief for two projects is two tasks), compared as a running duplicate is: the resolved project when
+// both sides have one, else the same folder.
+const queuedTwinOf = (jobs, { parentSessionID, agent, briefKey, input }) => {
+  const wanted = projectKeyOf(input?.projectKey ?? input?.project?.slug, input?.parentDirectory);
+  return briefKey
+    ? queuedInOrder(jobs).find((j) => j.parentSessionID === parentSessionID && (j.agent ?? V2_JOB_AGENT) === agent && j.briefKey === briefKey && sameProject(wanted, projectKeyOf(j.projectKey ?? j.project?.slug, j.parentDirectory))) ?? null
+    : null;
+};
 
 // A new launch is refused when the SAME work is already going: a task Manta runs (running — an unconfirmed launch counts too, it may
 // well be running) for the same agent, in the same project, with the same title or the very same brief. The rule is deliberately this
@@ -2584,7 +2591,11 @@ async function startQueuedJob(stub, deps) {
   const input0 = stub.queued?.input ?? {};
   if ((input0.autonomyFlags || input0.chatOwner) && typeof deps.restoreQueuedInput !== "function") return { ok: false, stillQueued: true, error: "the box is still starting" };
   let input = { ...(stub.queued?.input ?? {}), prompt: stub.prompt, queuedJobId: stub.id };
+  // a specialist's follow-up round that was started as a new launch keeps the settings it must run under as data
+  if (input.continuationAutonomy) input.autonomy = continuationAutonomy(deps, input.continuationAutonomy);
   if (typeof deps.restoreQueuedInput === "function") input = await deps.restoreQueuedInput(input);
+  // a round of an existing task (its session and branch): the rest of the continuation, for the record that waited
+  if (stub.queued?.continuation) return continueJobRecord(stub.continues, { ...input, sessionID: stub.parentSessionID }, deps, { stub });
   const res = await startJob(input, deps);
   // a request-bound launch that is now running: its operation leaves `launching` (the end of the job settles it from there)
   if (res?.ok && stub.requestTracking?.operationId && deps.requestDelivery?.queuedStarted) {
@@ -2609,6 +2620,8 @@ async function endQueuedJob(stub, error, deps) {
     const next = { ...rest, status: "failed", error, endReason: "never-started", launchState: "never_started", finishedAt: now(), completionDelivery: resultDeliveryFor(rest, true), cleanedUp: true };
     if (at === -1) jobs.push(next);
     else jobs[at] = next;
+    // (a round that took its record back when its start was refused leaves its task's last round un-superseded: it is superseded again)
+    if (next.continues) for (let i = 0; i < jobs.length; i++) if (jobs[i].id === next.continues && !jobs[i].supersededBy) jobs[i] = { ...jobs[i], supersededBy: next.id };
     await save(jobs);
     publish?.({ kind: "delegate.updated", payload: { id: next.id, status: "failed", launchState: next.launchState } });
     return next;
@@ -2638,7 +2651,12 @@ async function cancelQueuedJob(id, deps) {
     const jobs = (await load()) ?? [];
     const job = jobs.find((j) => j.id === id && isQueued(j));
     if (!job) return null;
-    await save(jobs.filter((j) => j.id !== id));
+    // a queued round of an existing task: the task's last round is listed again
+    await save(jobs.filter((j) => j.id !== id).map((j) => {
+      if (j.id !== job.continues || j.supersededBy !== id) return j;
+      const { supersededBy: _gone, ...rest } = j;
+      return rest;
+    }));
     return job;
   });
   if (!removed) return null;
@@ -3116,7 +3134,8 @@ export async function resumeJob(id, deps = {}) {
     // cap, but the resumed job needs a free slot to run. Cap full → stay
     // paused and let the caller retry.
     const running = jobs.filter(countsTowardCap).length;
-    if (running >= MAX_RUNNING_JOBS) {
+    // (a resumed tracker task is in the tracker's lane like a new one: at most 8 of them, and not into a slot a queued chat task waits for)
+    if (running >= MAX_RUNNING_JOBS || (trackerRefOf(job) && trackerLaneFull(jobs))) {
       return { ok: false, error: CAP_ERROR, retriable: true };
     }
     return registerV2Resume(jobs, idx, job, preparedResume, deps);
@@ -5193,16 +5212,27 @@ export async function continueJob(id, input, deps = {}) {
     // ownership and the same current autonomy before reaching this point.
     return startJob({ ...old, ...input, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
       prompt: input.prompt, permission: old.basePermission ?? old.permission, model: input.model ?? old.launch?.model,
-      ...(old.specialist ? { autonomy: {
-        load: async () => { const current = await currentAutonomyPolicy(deps); if (!current.ok) throw new Error(current.error); return current.policy; },
-        check: (policy) => policyKey(policy) !== old.autonomyKey ? POLICY_CHANGED : isWriterJob(old) && decideAutonomy("edit_code", policy) === "never" ? CODE_OFF : null,
-      } } : {}),
+      ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
       isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none" }, deps);
   }
   return wireResult(await continueJobRecord(id, input, deps));
 }
 
-async function continueJobRecord(id, input, deps) {
+// A specialist's next round runs under the settings its task started with: read when the round starts, refused when they changed (`data` is what a
+// queued round keeps to rebuild this at its start).
+const continuationAutonomy = (deps, { autonomyKey, writer }) => ({
+  load: async () => { const current = await currentAutonomyPolicy(deps); if (!current.ok) throw new Error(current.error); return current.policy; },
+  check: (policy) => policyKey(policy) !== autonomyKey ? POLICY_CHANGED : writer && decideAutonomy("edit_code", policy) === "never" ? CODE_OFF : null,
+});
+
+// The queue's start of a continuation round (`stub`, the queued successor): it must still be waiting and its task's last round still there.
+function queuedRoundRefusal(jobs, stub) {
+  const old = jobs.find((j) => j.id === stub.continues);
+  if (!jobs.some((j) => j.id === stub.id && isQueued(j)) || !old) return { ok: false, status: 409, code: QUEUE_GONE, error: "the queued round is no longer waiting" };
+  return { ok: true, job: old };
+}
+
+async function continueJobRecord(id, input, deps, { stub = null } = {}) {
   const { load: baseLoad = loadJobs, save = saveJobs, publish, now = () => Date.now() } = deps;
   const admit = typeof input?.admit === "function" ? input.admit : null;
   // with an admission check the store is read strictly: an unreadable one refuses (and is never saved over)
@@ -5215,7 +5245,12 @@ async function continueJobRecord(id, input, deps) {
     if (admit) return { ok: false, status: 500, error: ADMIT_STORE_ERROR };
     throw e;
   }
-  const peeked = continueRefusal(peekJobs, id, args, deps);
+  // the same chat asking for the same round again while it waits gets the queued round it already has
+  if (!stub && input?.queueIfFull === true) {
+    const waiting = queuedInOrder(peekJobs).find((j) => j.continues === id && j.parentSessionID === args.sessionID && briefKeyOf(j.prompt) === briefKeyOf(args.prompt));
+    if (waiting) return { ok: true, queued: true, duplicate: true, position: queuePositionOf(peekJobs, waiting.id), job: waiting };
+  }
+  const peeked = stub ? queuedRoundRefusal(peekJobs, stub) : continueRefusal(peekJobs, id, args, deps);
   if (!peeked.ok) return peeked;
   const child = peeked.job.childSessionID;
   if (!child) return { ok: false, status: 409, error: "that job has no session to continue" };
@@ -5223,7 +5258,7 @@ async function continueJobRecord(id, input, deps) {
   // A round runs on the model the task last ran on unless the caller names another: a named one is checked against the models the user
   // approved for background work (the same check a new job gets), before anything is written, so a refusal leaves nothing behind.
   let namedModel = null;
-  if (input?.model) {
+  if (input?.model && !stub) { // (a queued round already carries the model it was asked to run on)
     try {
       namedModel = resolveNamedModel(input.model, await routableCatalog(deps));
     } catch (e) {
@@ -5268,9 +5303,13 @@ async function continueJobRecord(id, input, deps) {
         if (admit) return { ok: false, status: 500, error: ADMIT_STORE_ERROR };
         throw e;
       }
-      const recheck = continueRefusal(jobs, id, args, deps);
+      const recheck = stub ? queuedRoundRefusal(jobs, stub) : continueRefusal(jobs, id, args, deps);
       if (!recheck.ok) return recheck;
-      if (jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) return { ok: false, status: 409, error: CAP_ERROR };
+      // a chat's round that finds the box full (or older queued work waiting) is kept as a queued round, like a new launch
+      const full = jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS;
+      if (stub && full) return { ok: false, error: CAP_ERROR, stillQueued: true };
+      const queueIt = !stub && input?.queueIfFull === true && (full || jobs.some(waitsForSlot));
+      if (full && !queueIt) return { ok: false, status: 409, error: CAP_ERROR };
       const old = recheck.job;
       if (admit) {
         const refusal = await runAdmit(admit, jobs, old);
@@ -5325,19 +5364,34 @@ async function continueJobRecord(id, input, deps) {
         // (a caller delivering something it must be able to find again — an answer to a task's question — names the message id)
         launch: { text: old.specialist === true ? `${followUp}\n\n${taskFooter(old.autonomyPolicy)}` : followUp, messageId: typeof input?.messageID === "string" && input.messageID ? input.messageID : mintMessageId(), model: roundModel, continuation: true },
       };
-      inLaunch.add(job.id); // from the moment it exists: a sweep must never read it as cut off
+      if (queueIt) {
+        // Nothing is made: the round is the successor record, waiting (its session, branch and ids are the task's own); the task's last round
+        // is already its predecessor, so the task is listed once. A stop takes it away and gives the predecessor back.
+        const waiting = { ...job, status: "queued", queuedAt: t, startedAt: null, launchState: "queued", queued: { continuation: true, input: queuedInputOf(input) } };
+        await save([...jobs.map((j) => (j.id === old.id ? { ...j, supersededBy: waiting.id } : j)), waiting]);
+        publish?.({ kind: "delegate.updated", payload: { id: waiting.id, status: "queued", launchState: "queued" } });
+        return { ok: true, queued: true, position: queuePositionOf([...jobs, waiting], waiting.id), job: waiting };
+      }
+      // (the queue starting a waiting round: it becomes the running record it was built as)
+      const { queued: _queue, queuedAt: _at, waitReason: _wr, waitDetail: _wd, ...waitingRound } = stub ? jobs.find((j) => j.id === stub.id) : {};
+      const started = stub ? { ...waitingRound, status: "running", createdAt: t, startedAt: t, launchState: "creating", submittedAt: null } : job;
+      inLaunch.add(started.id); // from the moment it exists: a sweep must never read it as cut off
       try {
-        await save([...jobs.map((j) => (j.id === old.id ? { ...j, supersededBy: job.id } : j)), job]);
-        deps.liveness?.rootChanged(job);
+        await save(stub ? jobs.map((j) => (j.id === stub.id ? started : j)) : [...jobs.map((j) => (j.id === old.id ? { ...j, supersededBy: job.id } : j)), job]);
+        deps.liveness?.rootChanged(started);
       } catch (e) {
-        inLaunch.delete(job.id);
+        inLaunch.delete(started.id);
         throw e;
       }
       publish?.({ kind: "delegate.updated", payload: { id: old.id, status: old.status } });
-      publish?.({ kind: "delegate.updated", payload: { id: job.id, status: "running", launchState: "creating" } });
-      return { ok: true, job };
+      publish?.({ kind: "delegate.updated", payload: { id: started.id, status: "running", launchState: "creating" } });
+      return { ok: true, job: started };
     });
     if (!reg.ok) return reg;
+    if (reg.queued) {
+      void startQueued(deps).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));
+      return reg;
+    }
 
     const job = reg.job;
     const undo = { createdWindow: null, worktreeRestored: false };
@@ -6001,7 +6055,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     } else {
       if (input?.queueIfFull === true) {
         // the same chat asking for the same work again gets the record it already has, with its place in line
-        const queuedTwin = queuedTwinOf(jobs, { parentSessionID, agent: launchAgentOf(input), briefKey: briefKeyOf(input?.taskBrief ?? prompt) });
+        const queuedTwin = queuedTwinOf(jobs, { parentSessionID, agent: launchAgentOf(input), briefKey: briefKeyOf(input?.taskBrief ?? prompt), input });
         if (queuedTwin) return { ok: true, queued: true, duplicate: true, position: queuePositionOf(jobs, queuedTwin.id), job: queuedTwin };
       }
       // the same work is already going (decided under the registration lock, so two launches can't both pass it) — asked BEFORE the box-wide cap:
@@ -7544,7 +7598,7 @@ export function createDelegateEngine(baseDeps) {
         const prompt = String(input?.prompt ?? "");
         twin = findDuplicateLaunch(jobs, { input, prompt, parentDirectory: input?.parentDirectory }, nowFn());
         // (the same work already waiting for a slot is no new ask either: the chat gets that record, not a second card)
-        if (input?.queueIfFull === true) queuedTwin = queuedTwinOf(jobs, { parentSessionID: input.parentSessionID, agent: launchAgentOf(input), briefKey: briefKeyOf(input?.taskBrief ?? prompt) });
+        if (input?.queueIfFull === true) queuedTwin = queuedTwinOf(jobs, { parentSessionID: input.parentSessionID, agent: launchAgentOf(input), briefKey: briefKeyOf(input?.taskBrief ?? prompt), input });
         if (queuedTwin) return wireResult({ ok: true, queued: true, duplicate: true, position: queuePositionOf(jobs, queuedTwin.id), job: queuedTwin });
       } catch {
         /* an unreadable list only skips this early look: the registration re-checks under its lock and refuses on an unreadable store itself */
