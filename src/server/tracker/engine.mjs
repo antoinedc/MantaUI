@@ -203,6 +203,19 @@ export function createTrackerEngine({
     run(`UPDATE item SET held=NULL${mine ? ", sort_due_at=NULL" : ""} WHERE id=?`, row.id);
   }
 
+  /**
+   * The facts overtook a question for the user: it lapses with `answered {by:"facts"}` and the reason it went. The one way a user hold is cleared by
+   * facts (the lapse sweep and the item closing, being dropped, merged or shipped), so each one is reported once. Run inside the caller's transaction,
+   * before it writes the closing state. A hold that isn't the user's (or none) is left to the caller.
+   */
+  function lapseUserHold(row, why) {
+    const held = row.held ? parse(row.held) : null;
+    if (!held || !holdIsForUser(held)) return false;
+    clearHeld(row);
+    event(row.id, "answered", { kind: "system", id: "facts" }, { by: "facts", reason: held.reason, why });
+    return true;
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------------
   // permissions
   // ---------------------------------------------------------------------------------------------------------------------------
@@ -848,12 +861,14 @@ export function createTrackerEngine({
       if (input.mergeInto !== undefined) {
         const into = find({ ...caller, kind: "system" }, input.mergeInto, { input: { project: target.project_slug }, mutate: false });
         if (into.id === target.id || into.project_slug !== target.project_slug || ["done", "dropped"].includes(into.state_category)) fail("INVALID", "Merge into another open item of the same project");
+        lapseUserHold(itemRow(target.id), `the item was merged into #${into.number}`);
         run("UPDATE item SET state_category='dropped', merged_into=?, drop_reason=?, sort_due_at=NULL WHERE id=?", into.id, `merged into #${into.number}`, target.id);
         closeWaiting(target.id);
         event(target.id, "merged", actor, { into: into.number });
         event(target.id, "state-set", actor, { state: "dropped", reason: `merged into #${into.number}` });
       } else if (nextState != null && nextState !== target.state_category) {
         const state = nextState;
+        if (input.state !== "open") lapseUserHold(itemRow(target.id), `the item is ${state}`);
         run("UPDATE item SET state_category=?, drop_reason=?, sort_due_at=NULL, held=CASE WHEN ?='open' THEN held ELSE NULL END WHERE id=?", state, input.state === "dropped" ? oneLine(input.reason, 200) : null, input.state, target.id);
         if (input.state !== "open") closeWaiting(target.id);
         event(target.id, "state-set", actor, { state: input.state, ...(input.reason ? { reason: oneLine(input.reason, 200) } : {}) });
@@ -1406,7 +1421,7 @@ export function createTrackerEngine({
   /** The user's answers to questions about this item in the last `REASK_AFTER_ANSWER_MS`, newest first: `[{ at, reason, text }]` (the question each one answered). */
   function recentUserAnswers(itemId) {
     const out = [];
-    for (const a of all("SELECT seq, at FROM item_event WHERE item_id=? AND kind='answered' AND json_extract(actor,'$.kind')='you' AND at>? ORDER BY seq DESC LIMIT 5", itemId, now() - REASK_AFTER_ANSWER_MS)) {
+    for (const a of all("SELECT seq, at FROM item_event WHERE item_id=? AND kind='answered' AND json_extract(actor,'$.kind')='you' AND at>? ORDER BY seq DESC", itemId, now() - REASK_AFTER_ANSWER_MS)) {
       const q = get("SELECT data FROM item_event WHERE item_id=? AND kind='held' AND seq<? ORDER BY seq DESC LIMIT 1", itemId, a.seq);
       const held = q ? parse(q.data) : null;
       if (held?.reason && held.text) out.push({ at: a.at, reason: held.reason, text: held.text });
@@ -1646,6 +1661,7 @@ export function createTrackerEngine({
       const done = transact(() => {
         // the answer is about the item as it was when asked: a label added, a drop, a hold or a comment since means it is not applied
         if (lastSeq(i.id) !== i.seq || !shipCandidates(i.id).length) return false;
+        lapseUserHold(itemRow(i.id), "the item is done");
         // the labels only Manta handles asked for what has now happened: they close with the item
         for (const l of openLabels(i.id)) removeLabel(itemRow(i.id), labelRow(l.id), { kind: "system", id: "landed" }, { note: "shipped" });
         run("UPDATE item SET state_category='done', held=NULL WHERE id=?", i.id);
@@ -1682,12 +1698,7 @@ export function createTrackerEngine({
     let n = 0;
     transact(() => {
       for (const { id, why } of stale) {
-        const row = itemRow(id);
-        if (!row.held) continue;
-        const held = parse(row.held);
-        clearHeld(row);
-        event(id, "answered", { kind: "system", id: "facts" }, { by: "facts", reason: held.reason, why });
-        n += 1;
+        if (lapseUserHold(itemRow(id), why)) n += 1;
       }
     });
     return n;

@@ -2926,6 +2926,40 @@ test("A2: a question about a step lapses when that step is closed; a new questio
   assert.equal(w.engine.item(id).held.reason, "scope", "a later question is a new hold");
 });
 
+const factsAnswers = (w, id) => events(w, id, "answered").map((e) => JSON.parse(e.data)).filter((d) => d.by === "facts");
+
+for (const [how, close] of [
+  ["closed", (w, id) => w.engine.set(you, { item: id, state: "done" })],
+  ["dropped", (w, id) => w.engine.set(you, { item: id, state: "dropped", reason: "not needed" })],
+  ["merged into another", async (w, id) => w.engine.set(you, { item: id, mergeInto: await idOf(w, "Other") })],
+]) {
+  test(`A2: a question for the user on an item that is ${how} lapses with one facts answer and its reason, and the sweep adds no second`, async (t) => {
+    const w = world(t);
+    const id = await idOf(w, "First");
+    await w.engine.set(you, { item: id, ask: { reason: "scope", text: "Which part?" } });
+    await close(w, id);
+    assert.equal(w.engine.item(id).held, null);
+    const [facts, ...more] = factsAnswers(w, id);
+    assert.equal(facts.reason, "scope");
+    assert.ok(facts.why, "it says why");
+    assert.equal(more.length, 0);
+    await w.engine.tick();
+    await w.engine.tick();
+    assert.equal(factsAnswers(w, id).length, 1, "the sweep doesn't report it again");
+  });
+}
+
+test("A2: a question for the user on an item the landed check ships lapses with one facts answer and its reason", async (t) => {
+  const { w, id } = await itemReadyToShip(t, { landed: async (_project, versions) => versions.length > 0 });
+  await w.engine.tick();
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).state, "done");
+  const [facts, ...more] = factsAnswers(w, id);
+  assert.equal(facts.reason, "user-visible");
+  assert.ok(facts.why, "it says why");
+  assert.equal(more.length, 0);
+});
+
 test("A2: a question on an item that was merged into another lapses", async (t) => {
   const w = world(t);
   const [a, b] = [await idOf(w, "First"), await idOf(w, "Second")];
@@ -2987,6 +3021,27 @@ test("A2: the chaser isn't allowed to ask the same answered question either; a d
     await w.engine.tick();
     assert.ok(w.asks.some((p) => /made no progress/.test(p)), "the chaser ran");
     assert.equal(w.engine.item(id).held?.text ?? null, held);
+  }
+});
+
+test("A2: answering many other questions in 7 days doesn't let an answered one through again, for the sorter or the chaser", async (t) => {
+  for (const who of ["sorter", "chaser"]) {
+    const { w, id } = await itemAnswered(t, { first: "Which part?" });
+    for (const text of ["alpha beta gamma", "delta epsilon zeta", "eta theta iota", "kappa lambda mu", "nu xi omicron", "pi rho sigma"]) {
+      await w.engine.set(you, { item: id, ask: { reason: "scope", text } });
+      await w.engine.set(you, { item: id, ask: null });
+    }
+    if (who === "sorter") await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "Which part?" } }]);
+    else {
+      await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+      await w.engine.dispatchDue();
+      clearDue(w, id);
+      w.now += ACTIVE_MS + 1;
+      w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, ask: { reason: "scope", text: "Which part?" } }]) });
+      await w.engine.tick();
+      assert.ok(w.asks.some((p) => /made no progress/.test(p)), "the chaser ran");
+    }
+    assert.equal(w.engine.item(id).held, null, `${who}: still the answered question`);
   }
 });
 
