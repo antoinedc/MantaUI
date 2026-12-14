@@ -3,7 +3,7 @@
 // Not reachable from any client: PAUSE (delegate.pauseJob is called only by the box's own usage stopper / the migration), so the
 // paused → resume path cannot be recorded; delegate:resume is recorded against a job that is not paused (its refusal).
 
-import { MODEL, callToolPrompt, describeMsgs, fixture, readMessages, sleep, textOf, toolParts, turn } from "./_kit.mjs";
+import { MODEL, callToolPrompt, describeMsgs, fixture, readMessages, sleep, textOf, toolCall, toolParts, turn } from "./_kit.mjs";
 
 const JOB_VOLATILE = ["body.result.job.launch", "body.result[].launch"];
 

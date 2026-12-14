@@ -56,14 +56,14 @@ export const cases = [
     surfaces: ["event:stream/subagent", "event:stream/subagent.child", "event:stream/childSession"],
     async run(ctx) {
       await scratchChat(ctx, "beta", "Sub");
-      const t = await turn(ctx, "beta/Sub", callToolPrompt("task", { description: "sub task", prompt: "Reply with exactly: sub done", subagent_type: "general" }), { settleMs: 2000 });
+      const t = await turn(ctx, "beta/Sub", callToolPrompt("subagent", { agent: "general", description: "sub task", prompt: "Reply with exactly: sub done" }), { settleMs: 2000 });
       const mine = framesFor(t.frames, t.session.id);
       const subs = new Set(mine.filter((f) => f.kind === "stream").map((f) => f.sub));
       ctx.expect(subs.has("subagent") || subs.has("subagent.child") || subs.has("childSession"), `the stream announces the sub-agent, saw ${[...subs]}; ${describeMsgs(await readMessages(ctx, t.session.id), 3)}`);
       ctx.observeEvents("the sub-agent frames", ["event:stream/subagent", "event:stream/subagent.child", "event:stream/childSession"], t.frames, { chain: [], only: (k) => k.startsWith("stream/sub") || k === "stream/childSession" });
       t.ev.close();
       const msgs = await readMessages(ctx, t.session.id);
-      ctx.expect(toolParts(msgs, "task").length >= 1, "the task tool part is in the transcript");
+      ctx.expect(toolParts(msgs, "subagent").length >= 1, "the subagent tool part is in the transcript");
       void textOf;
     },
   },
