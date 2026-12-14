@@ -208,6 +208,13 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
         journal.put("dispatch", rec.key, { ...rec, refusal: res?.error ?? "Launch wasn't confirmed", reply });
         return reply;
       }
+      if (res.queued && res.duplicate && op.status === "prepared") {
+        // The same work is already queued for this chat: this call is the record it already has, and its own operation never started.
+        store.transitionOperation(op.operationId, "never_started");
+        const reply = { ...res, ok: true, status: "queued", operationId: op.operationId, launchState: "never_started" };
+        journal.put("dispatch", rec.key, { ...rec, reply });
+        return reply;
+      }
       if (op.status !== "launching") refuse("unavailable", "The job launch didn't cross its verified reservation boundary", 503);
       if (res.uncertain) { store.transitionOperation(op.operationId, "unknown"); return unknown(op); }
       if (res.queued) {

@@ -257,6 +257,21 @@ test("the same brief asked again by the same chat is the same record, with its p
   assert.equal(other.position, 2);
 });
 
+test("a writer's handoff asked again while it waits is not asked of the user again: no second approval card", async () => {
+  const w = world({ running: MAX_RUNNING_JOBS });
+  const engine = createDelegateEngine(w.deps);
+  const ask = () => engine.startJobWithApproval({ ...chatInput(), tools: [{ permission: "bash", pattern: "**" }], trustMode: false });
+  const first = ask(); // waits on the user's decision
+  await until(() => engine.listPendingApprovals(PARENT).length === 1);
+  engine.approve(engine.listPendingApprovals(PARENT)[0].id);
+  const queued = await first;
+  assert.equal(queued.queued, true);
+  const again = await ask();
+  assert.deepEqual([again.ok, again.queued, again.duplicate, again.job.id, again.position], [true, true, true, queued.job.id, 1]);
+  assert.equal(engine.listPendingApprovals(PARENT).length, 0, "no card for work that is already waiting");
+  assert.equal("queued" in again.job, false);
+});
+
 test("stopping a queued job removes it and posts nothing; a second stop is refused", async () => {
   const w = world({ running: MAX_RUNNING_JOBS });
   const queued = (await startJob(chatInput(), w.deps)).job;
@@ -491,7 +506,7 @@ async function trackedWorld(t) {
   const w = world({ running: MAX_RUNNING_JOBS, requestDelivery: delivery, extra: { gitAddWorktree: async () => ({ path: repo, branch: "job/x" }) } });
   w.sessions.get(PARENT).directory = repo;
   const launch = (input) => startJob(chatInput({ parentDirectory: repo, taskBrief: input.brief, prompt: input.brief, name: "fix", title: input.title }), w.deps);
-  return { w, store, delivery, body, launch, repo };
+  return { w, store, delivery, body, launch, repo, messages, args };
 }
 
 test("a request-bound handoff keeps its reservation while queued; its launch is recorded when it starts", async (t) => {
@@ -520,6 +535,20 @@ test("a request-bound handoff keeps its reservation while queued; its launch is 
   assert.equal(delivery.journal.get("job", rec.id).childSessionId, rec.childSessionID, "the launch is recorded now (jobPrepared)");
   assert.equal(store.resolvePending(reply.operationId).status, "started");
   assert.equal(delivery.journal.get("dispatch", delivery.journal.rows("dispatch")[0].key).reply.status, "started");
+});
+
+test("a request-bound handoff asked again for the same work while it is queued answers with the queued record; the second call's own operation never started", async (t) => {
+  const { w, store, delivery, body, launch, messages, args } = await trackedWorld(t);
+  const first = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+  messages[0].parts.push({ type: "tool", tool: "agent_handoff", callID: "call2", state: { status: "running", input: args, time: { start: 11 } } });
+  const again = await delivery.dispatch({ tool: "agent_handoff", input: { ...body, callID: "call2" }, launch });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(again.queued, true);
+  assert.equal(again.duplicate, true);
+  assert.equal(again.job.id, w.jobs.find((j) => j.status === "queued").id, "the record it already has");
+  assert.equal(w.jobs.filter((j) => j.status === "queued").length, 1);
+  assert.equal(store.resolvePending(again.operationId).status, "never_started");
+  assert.equal(store.resolvePending(first.operationId).status, "launching", "the first call's reservation is untouched");
 });
 
 test("stopping a queued request-bound handoff gives its reservation back without telling the lead to retry it", async (t) => {

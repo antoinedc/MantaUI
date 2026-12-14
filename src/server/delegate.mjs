@@ -7538,8 +7538,14 @@ export function createDelegateEngine(baseDeps) {
     if (!trustMode && tools.length > 0) {
       // (a duplicate is refused BEFORE the approval card too: the user must not be asked to approve work that will be refused)
       let twin = null;
+      let queuedTwin = null;
       try {
-        twin = findDuplicateLaunch((await (deps.loadStrict ?? deps.load ?? (() => loadJobsStrictShared(deps.storePath ?? STORE_PATH)))()) ?? [], { input, prompt: String(input?.prompt ?? ""), parentDirectory: input?.parentDirectory }, nowFn());
+        const jobs = (await (deps.loadStrict ?? deps.load ?? (() => loadJobsStrictShared(deps.storePath ?? STORE_PATH)))()) ?? [];
+        const prompt = String(input?.prompt ?? "");
+        twin = findDuplicateLaunch(jobs, { input, prompt, parentDirectory: input?.parentDirectory }, nowFn());
+        // (the same work already waiting for a slot is no new ask either: the chat gets that record, not a second card)
+        if (input?.queueIfFull === true) queuedTwin = queuedTwinOf(jobs, { parentSessionID: input.parentSessionID, agent: launchAgentOf(input), briefKey: briefKeyOf(input?.taskBrief ?? prompt) });
+        if (queuedTwin) return wireResult({ ok: true, queued: true, duplicate: true, position: queuePositionOf(jobs, queuedTwin.id), job: queuedTwin });
       } catch {
         /* an unreadable list only skips this early look: the registration re-checks under its lock and refuses on an unreadable store itself */
       }
