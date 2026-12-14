@@ -3,7 +3,7 @@
 //
 // What it makes (names are the handles cases use to find things again; ids are volatile and never assumed):
 //   project "alpha": chat "Chat one" (a text turn, a shell tool call), chat "Chat two" (an open question)
-//   project "beta":  chat "Chat one" (a Manta tool call: a work item filed in the tracker)
+//   project "beta":  chat "Chat one" (Manta tool calls: a work item, a hosted page, a widget, a file in the outbox), chat "Jobs" (the background-job cases run from here)
 //   a schedule (in-chat follow-up), a routine, a webhook, a secret (fake value), a served page, a widget
 //   background jobs: one finished, one stopped (paused)
 // The model is the scripted mock (lib/model.mjs), so every turn is deterministic and costs nothing.
@@ -67,7 +67,8 @@ export async function seedFixture(c, fixture) {
   const a1 = must(await c.rpc("tmux:new-session", { name: "alpha", cwd: A, windowName: "Chat one", chatMode: true }), "new-session alpha");
   const a2 = must(await c.rpc("tmux:new-window", { sessionName: "alpha", windowName: "Chat two", cwd: A, chatMode: true }), "new-window alpha");
   const b1 = must(await c.rpc("tmux:new-session", { name: "beta", cwd: B, windowName: "Chat one", chatMode: true }), "new-session beta");
-  out.sessions = { "alpha/Chat one": a1.sessionId, "alpha/Chat two": a2.sessionId, "beta/Chat one": b1.sessionId };
+  const b2 = must(await c.rpc("tmux:new-window", { sessionName: "beta", windowName: "Jobs", cwd: B, chatMode: true }), "new-window beta Jobs");
+  out.sessions = { "alpha/Chat one": a1.sessionId, "alpha/Chat two": a2.sessionId, "beta/Chat one": b1.sessionId, "beta/Jobs": b2.sessionId };
 
   // history: a text turn, then a real shell tool call, in alpha/Chat one
   await promptAndWait(c, a1.sessionId, "Reply with exactly: first answer");
