@@ -1,6 +1,6 @@
 // Small, additive boot seam. The core owns intake/routes; artifact registration
 // remains independently owned and is never replaced by this.
-import { createRequestDelivery, TRACKING_FIELDS } from "./delivery.mjs";
+import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./delivery.mjs";
 import { RequestError } from "./errors.mjs";
 
 export function createDeliveryBridge(read) {
@@ -15,14 +15,32 @@ export function createDeliveryBridge(read) {
   } });
 }
 
-export function registerRequestDelivery({ core, path, oc, delegate, agents, repositoryOf, snapshotRoot, hint = () => {}, configGet = async () => ({}), now = Date.now }) {
+/** The user message the calling turn answers, from the proof the delivery adapter holds for this exact call (a live tracked launch, or a retried one); null when there is none. */
+function turnMessageOf(tool, body) {
+  const tracked = currentRequestLaunch();
+  const resumed = currentUntrackedLaunch()?.resumed;
+  const proof = [tracked && { tool: tracked.tool, input: tracked.input, verified: tracked.verified }, resumed].find((p) => p?.tool === tool && p.input?.sessionID === body.sessionID && p.input.messageID === body.messageID && p.input.callID === body.callID);
+  return proof?.verified?.turnMessageId ?? null;
+}
+
+export function registerRequestDelivery({ core, path, oc, delegate, agents, repositoryOf, snapshotRoot, hint = () => {}, configGet = async () => ({}), topicInChat = null, now = Date.now }) {
   const delivery = createRequestDelivery({ store: core.store, path, isLed: (sessionId) => core.isLed(sessionId),
     listMessages: (id, opts) => oc.listMessages(id, opts), readJobs: () => delegate.loadRecordsStrict(),
     readChild: (sid) => oc.readSession(sid), readPrompt: (sid, mid) => oc.readMessageStrict(sid, mid), moveSession: (sid, directory) => oc.moveSession(sid, directory), repositoryOf, snapshotRoot, now });
   delivery.setOnChanged(() => hint());
   const launch = {
     agent_handoff: (body) => agents.handoff(body), agent_start_task: (body) => agents.chatStart(body),
-    delegate: async (body) => delegate.startJobWithApproval({ prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, trustMode: !!(await configGet())?.chatAutoAllow }),
+    delegate: async (body) => {
+      // a job that names the topic it continues: it must be a topic of the calling chat, checked before anything starts
+      let topicId;
+      if (typeof body.topic === "string" && body.topic.trim()) {
+        const named = topicInChat ? await topicInChat(body.sessionID, body.topic.trim()) : { ok: false, error: "Topics exist only in a project's chat with Manta." };
+        if (!named.ok) return { ok: false, error: named.error };
+        topicId = named.topicId;
+      }
+      const turnMessageId = turnMessageOf("delegate", body);
+      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), ...(turnMessageId ? { turnMessageId } : {}), prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, trustMode: !!(await configGet())?.chatAutoAllow });
+    },
     delegate_send: (body) => delegate.continueJob(body.id, { prompt: body.prompt, sessionID: body.sessionID }),
   };
   // Saved code versions: temporary checkouts removed when their work is over, the one-time pinning of older snapshot directories, and

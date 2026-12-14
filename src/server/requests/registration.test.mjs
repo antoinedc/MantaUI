@@ -5,8 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
 import { createRequestsEngine } from "./engine.mjs";
+import { currentRequestLaunch } from "./delivery.mjs";
 import { registerRequestDelivery, createDeliveryBridge } from "./registration.mjs";
 import { createRequestsRoute } from "./routes.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { makeLive, job } from "../topics/liveKit.mjs";
+import { sourceMessageOfChild } from "../topics/requestFacts.mjs";
 
 test("delivery registration keeps the sibling artifacts adapter, advertises work tracking only, and has no fixture or target surface", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "request-registration-"));
@@ -33,4 +37,68 @@ test("a launch is never held while tracking is still starting: the bridge starts
   assert.equal(result.ok, true);
   assert.deepEqual(seen, [{ prompt: "Do it" }], "the tracking fields are dropped, nothing else is");
   assert.throws(() => bridge.report({}), { code: "unavailable" });
+});
+
+test("a delegate job that names a topic starts with it only when the calling chat's topic check accepts it; a refused topic starts nothing", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "request-registration-"));
+  const store = createRequestStore({ path: join(root, "state.sqlite") });
+  const core = createRequestsEngine({ store });
+  const started = [];
+  const delegate = { startJobWithApproval: async (input) => (started.push(input), { ok: true, job: { id: "job1" } }) };
+  const topicInChat = (sessionId, topicId) => (sessionId === "ses_chat" && topicId === "t_logo" ? { ok: true, topicId } : { ok: false, error: "That topic isn't in this chat." });
+  const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate, topicInChat });
+  const bare = registerRequestDelivery({ core: createRequestsEngine({ store }), path: join(root, "state2.sqlite"), oc: {}, delegate });
+  t.after(async () => { registration.close(); bare.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const body = { prompt: "Fix it", sessionID: "ses_chat", directory: "/p" };
+  assert.equal((await registration.launch.delegate({ ...body, topic: "t_logo" })).ok, true);
+  assert.equal(started[0].topicId, "t_logo");
+  assert.deepEqual(await registration.launch.delegate({ ...body, topic: "t_theirs" }), { ok: false, error: "That topic isn't in this chat." });
+  assert.deepEqual(await bare.launch.delegate({ ...body, topic: "t_logo" }), { ok: false, error: "Topics exist only in a project's chat with Manta." });
+  assert.equal(started.length, 1, "a refusal starts nothing");
+  assert.equal((await registration.launch.delegate(body)).ok, true);
+  assert.equal("topicId" in started[1], false, "no topic named, none carried");
+});
+
+/** Two overlapping human messages in a tracked chat: a delegate call made while answering the first, after the second had arrived. */
+async function overlappingMessages(t) {
+  const root = await mkdtemp(join(tmpdir(), "request-registration-"));
+  const path = join(root, "state.sqlite");
+  const store = createRequestStore({ path, now: () => 10 });
+  const core = createRequestsEngine({ store });
+  store.enroll({ sessionId: "ses_chat", projectSlug: "pilot-1234567890", enabled: true });
+  for (const [messageId, text] of [["m_human_1", "Fix the logo"], ["m_human_2", "What's the weather"]]) {
+    store.reserveHuman({ sessionId: "ses_chat", messageId, text, createdAt: 10 });
+    store.delivered({ sessionId: "ses_chat", messageId, origin: "user" });
+  }
+  const args = { prompt: "Fix it" };
+  const messages = [{ info: { id: "m_reply_1", role: "assistant", parentID: "m_human_1" }, parts: [{ type: "tool", tool: "delegate", callID: "call_1", state: { status: "running", input: args, time: { start: 11 } } }] }];
+  const started = [];
+  const delegate = { startJobWithApproval: async (input) => { currentRequestLaunch().beginLaunch(); started.push(input); return { ok: true, job: { id: "job1" } }; } };
+  const registration = registerRequestDelivery({ core, path, oc: { listMessages: async () => messages }, delegate });
+  t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const dispatch = () => registration.dispatch("delegate", { ...args, sessionID: "ses_chat", messageID: "m_reply_1", callID: "call_1", directory: "/p" });
+  return { path, started, dispatch };
+}
+
+test("a tracked delegate job carries the user message its own turn answers, so a newer human message in the chat cannot take the job", async (t) => {
+  const { started, dispatch } = await overlappingMessages(t);
+  const result = await dispatch();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(started.length, 1);
+  assert.equal(started[0].turnMessageId, "m_human_1");
+});
+
+test("the topic of a tracked delegate job is the one of the message its own turn answers, though a newer human message is the newest delivered one", async (t) => {
+  const { path, dispatch } = await overlappingMessages(t);
+  assert.equal((await dispatch()).ok, true);
+  const db = new DatabaseSync(path, { readOnly: true });
+  const child = db.prepare("SELECT child_session_id FROM operation").get().child_session_id;
+  db.close();
+  const w = makeLive({ jobs: [job("j1", { childSessionID: child, turnMessageId: "m_human_1" })], sourceMessages: { [child]: sourceMessageOfChild(child, { path }) } });
+  t.after(() => w.close());
+  await w.engine.floorSweep();
+  const topic = w.engine.topicOfJob("j1");
+  assert.ok(topic);
+  assert.equal(w.live.row("ses_chat", "m_human_1")?.topic_id, topic);
+  assert.equal(w.live.row("ses_chat", "m_human_2"), null);
 });

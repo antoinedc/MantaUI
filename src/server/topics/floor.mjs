@@ -1,6 +1,8 @@
 // floor.mjs — the handoff floor (consolidated work, spec §4): work that starts in a project chat always belongs to a topic. A delegate job (a handoff, an
-// agent's own task, a plain background job) and a recurring schedule made from a turn of the project chat get the topic of the message that turn answers;
-// a message with no topic gets one (created_by "handoff"), a message already in one just gains the work. Deterministic: no model.
+// agent's own task, a plain background job) made from a turn of the project chat joins the topic its launch named (`topicId`, checked by the lead guard), else
+// the topic of earlier work, else the topic of the message that turn answers; a message with no topic gets one (created_by "handoff"), a message already in
+// one just gains the work. A recurring schedule never makes a topic: it is linked to the topic its message already has, else it stays with the chat.
+// Deterministic: no model.
 //
 // The floor is driven by facts the box already keeps, not by a hook inside the delegate engine: the sweep (and a debounced nudge on `delegate.updated`
 // / `schedule.updated`) lists jobs and schedules made in the last day, and a durable link row (`topic_job`, `topic_schedule`) says which ones are done.
@@ -12,6 +14,7 @@ import { isPlaceholderTitle } from "./titles.mjs";
 const DAY_MS = 24 * 3600_000;
 const PER_SWEEP = 10;
 const RETITLE_RETRY_MS = 3600_000;
+const NO_TOPIC_RETRY_MS = 10 * 60_000;
 const FALLBACK_TITLE = "New topic";
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const looksLikeSlug = (s) => /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(String(s ?? "").trim());
@@ -30,6 +33,8 @@ export function createFloor({ core, d }) {
   const skipped = new Set();
   /** Placeholder topics whose launching message gave no title: when it was last tried (in memory; a restart tries again). */
   const noTitleAt = new Map();
+  /** Recurring schedules whose message had no topic: when each was last tried (in memory; a restart tries again). */
+  const noTopicAt = new Map();
   let busy = null;
   let nudge = null;
 
@@ -37,11 +42,14 @@ export function createFloor({ core, d }) {
    * The contract's `engine.ensureTopicForWork` (§7).
    * @returns {{ topicId: string|null }}
    */
-  function ensureTopicForWork({ sessionId, messageId = null, kind = "delegate", title, jobId = null, scheduleJobId = null, at = core.now() }) {
+  function ensureTopicForWork({ sessionId, messageId = null, kind = "delegate", title, jobId = null, scheduleJobId = null, namedTopicId = null, at = core.now() }) {
     const where = core.threadOfSession(sessionId);
     if (!where) return { topicId: null };
     const { thread } = where;
-    let topicId = messageId ? core.topicOfMessage(sessionId, messageId) : null;
+    const ofMessage = messageId ? core.topicOfMessage(sessionId, messageId) : null;
+    let topicId = namedTopicId ?? ofMessage;
+    // the work was named to a topic: the message it answers joins that topic too, unless it already has one
+    if (namedTopicId && messageId && !ofMessage) live.setRow({ sessionId, messageId, topicId: namedTopicId, reason: "handoff", at });
     if (!topicId && where.role === "source") topicId = where.topicId;
     if (!topicId) {
       topicId = messageId ? `top_${sha("floor", thread.key, sessionId, messageId).slice(0, 24)}` : newTopicId();
@@ -55,13 +63,30 @@ export function createFloor({ core, d }) {
     return { topicId };
   }
 
-  /** The human message a launch came from: the request the work ran for names it; else the newest message a person typed before the launch. */
-  async function messageForLaunch({ sessionId, childSessionId, at }) {
+  /** The person's message the launching turn answers (the parent of the assistant message that made the call), when it is one; else null. */
+  async function turnMessage({ sessionId, turnMessageId, at }) {
+    try {
+      const text = (await d.history?.({ op: "texts", sessionId, ids: [turnMessageId], maxChars: 600 }))?.texts?.[turnMessageId];
+      if (typeof text !== "string") return null; // not a user message of that session
+      const why = (await core.personTest())([{ id: turnMessageId, at, text }]);
+      return why.get(turnMessageId) ? null : turnMessageId;
+    } catch (e) {
+      core.warnOnce("floor:turn", "[topics] the message a handoff's turn answers couldn't be read:", e?.message ?? e);
+      return null;
+    }
+  }
+
+  /** The human message a launch came from: the request the work ran for names it; else the message the launching turn answers; else the newest message a person typed before the launch. */
+  async function messageForLaunch({ sessionId, childSessionId, turnMessageId = null, at }) {
     try {
       const fromRequest = childSessionId ? await d.sourceMessageOfChild?.(childSessionId) : null;
       if (fromRequest) return fromRequest;
     } catch (e) {
       core.warnOnce("floor:request", "[topics] the request record of a launch couldn't be read:", e?.message ?? e);
+    }
+    if (turnMessageId) {
+      const exact = await turnMessage({ sessionId, turnMessageId, at });
+      if (exact) return exact;
     }
     try {
       const r = await d.history?.({ op: "humansBefore", sessionId, at, limit: 8, maxChars: 600 });
@@ -113,11 +138,12 @@ export function createFloor({ core, d }) {
   }
 
   /**
-   * Earlier work of the same thread that this job belongs with, in this order: the job it continues (a follow-up round), a job on the same branch.
+   * Earlier work of the same thread that this job belongs with, in this order: the job it continues (a follow-up round), a job on the same branch, a job on
+   * the same tracker item.
    * (The third rule, the same request record, is the message lookup: a request has one source message and a message has one topic.)
    * @returns {string|null} a topic id
    */
-  function topicOfEarlierWork(j, thread, idx) {
+  async function topicOfEarlierWork(j, thread, idx) {
     const inThread = (topicId) => {
       const t = topicId ? live.topic(topicId) : null;
       return t && t.threadKey === thread.key ? t.id : null;
@@ -135,6 +161,18 @@ export function createFloor({ core, d }) {
         if (!best || (l.at ?? 0) > (best.at ?? 0)) best = l;
       }
       if (best) return best.topic_id;
+    }
+    // the item the launch named (stamped on the job at launch: the tracker's own link to it is written a moment after the job starts)
+    if (j.itemRef?.item) {
+      try {
+        for (const id of (await d.jobsOnItem?.(j.itemRef)) ?? []) {
+          if (id === j.id) continue;
+          const t = inThread(live.jobTopic(id));
+          if (t) return t;
+        }
+      } catch (e) {
+        core.warnOnce("floor:item", "[topics] the tasks on a tracker item couldn't be read:", e?.message ?? e);
+      }
     }
     return null;
   }
@@ -191,15 +229,18 @@ export function createFloor({ core, d }) {
         continue;
       }
       const at = j.createdAt ?? core.now();
-      const earlier = where.role === "source" ? null : topicOfEarlierWork(j, where.thread, idx);
+      // the topic the launch named (the lead guard checked it was this chat's when the call was made) comes before every other rule
+      const named = typeof j.topicId === "string" ? live.follow(j.topicId) : null;
+      const namedTopicId = named && live.topic(named)?.threadKey === where.thread.key ? named : null;
+      const earlier = where.role === "source" || namedTopicId ? null : await topicOfEarlierWork(j, where.thread, idx);
       if (earlier) {
         live.linkJob(j.id, earlier, at);
         done++;
         continue;
       }
-      const messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, at });
-      const title = await realTitle(j, { sessionId: j.parentSessionID, messageId });
-      ensureTopicForWork({ sessionId: j.parentSessionID, messageId, kind: kindOfJob(j), title, jobId: j.id, at });
+      const messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, turnMessageId: j.turnMessageId, at });
+      const title = namedTopicId ? null : await realTitle(j, { sessionId: j.parentSessionID, messageId });
+      ensureTopicForWork({ sessionId: j.parentSessionID, messageId, kind: kindOfJob(j), title, jobId: j.id, namedTopicId, at });
       done++;
     }
     return done;
@@ -224,8 +265,15 @@ export function createFloor({ core, d }) {
         skipped.add(`sch:${j.id}`);
         continue;
       }
+      // a schedule never makes a topic: it joins the one its message already has, else it stays with the chat (looked at again after a few minutes, in case the lead names one meanwhile)
+      if (core.now() - (noTopicAt.get(j.id) ?? -Infinity) < NO_TOPIC_RETRY_MS) continue;
       const messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.sessionID, childSessionId: null, at: j.createdAt });
-      ensureTopicForWork({ sessionId: j.sessionID, messageId, kind: "schedule", title: titleFromText(j.label || j.prompt), scheduleJobId: j.id, at: j.createdAt });
+      const topicId = where.role === "source" ? where.topicId : messageId ? core.topicOfMessage(j.sessionID, messageId) : null;
+      if (!topicId) {
+        noTopicAt.set(j.id, core.now());
+        continue;
+      }
+      live.linkSchedule(j.id, topicId);
       done++;
     }
     return done;

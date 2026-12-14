@@ -73,6 +73,20 @@ test("every lead call refuses a topic of another project, and a chat the box can
   });
 });
 
+test("lead.topicInChat accepts a topic of this chat (also one a re-sort replaced), refuses another chat's topic, an unknown one and a chat the box can't place", async () => {
+  await run({}, async (w) => {
+    w.topic("t_mine", { title: "Logo" });
+    w.live.createThread({ project: "other", key: "ses_other", liveSessionId: "ses_other", createdBy: "migration" });
+    w.live.createTopic({ id: "t_x", project: "other", threadKey: "ses_other", title: "Elsewhere", createdBy: "manta" });
+    assert.deepEqual(w.engine.lead.topicInChat({ sessionId: S, topicId: "t_mine" }), { ok: true, topicId: "t_mine" });
+    assert.deepEqual(w.engine.lead.topicInChat({ sessionId: S, topicId: "t_x" }), { ok: false, error: "That topic isn't in this chat." });
+    assert.deepEqual(w.engine.lead.topicInChat({ sessionId: S, topicId: "t_nope" }), { ok: false, error: "That topic isn't in this chat." });
+    assert.deepEqual(w.engine.lead.topicInChat({ sessionId: "ses_nowhere", topicId: "t_mine" }), { ok: false, error: "This chat isn't sorted into topics." });
+    w.store.write((h) => h.run("INSERT INTO topic_replaced (old_id, new_id, run_id, at) VALUES ('t_old', 't_mine', 'r', 1)"));
+    assert.deepEqual(w.engine.lead.topicInChat({ sessionId: S, topicId: "t_old" }), { ok: true, topicId: "t_mine" });
+  });
+});
+
 test("lead.suggest stores the line under the reply with the user message it answers; lead.title renames", async () => {
   await run({}, async (w) => {
     w.topic("t_a", { title: "Old title", messages: ["m1"] });

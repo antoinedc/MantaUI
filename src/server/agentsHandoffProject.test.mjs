@@ -20,7 +20,7 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, check
 const LEAD_SES = "ses_lead"; // Manta's own conversation (its folder is ~/.manta/agents/manta/home)
 const PROJ_SES = "ses_mantaui"; // an ordinary chat in the MantaUI project
 
-async function fixture({ makeDelegate, requestDelivery, registry } = {}) {
+async function fixture({ makeDelegate, requestDelivery, registry, topicsLead } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-handoff-project-"));
   const home = join(base, "home");
   const root = join(home, ".manta", "agents"); // where the box keeps them: inside Manta's own folders
@@ -72,6 +72,7 @@ async function fixture({ makeDelegate, requestDelivery, registry } = {}) {
   const engine = createAgentsEngine({
     ...baseDeps,
     requestDelivery,
+    ...(topicsLead ? { topicsLead } : {}),
     root,
     home,
     templatesDir,
@@ -98,9 +99,9 @@ let seq = 0;
 function hCall(f, over = {}, sessionID = LEAD_SES) {
   const n = ++seq;
   const body = { sessionID, messageID: `msg_${n}`, callID: `call_${n}`, agent: "dev", title: "Brand board mockups", brief: "Make three brand directions.", ...over };
-  const input = Object.fromEntries(["agent", "title", "brief", "project", "continueJob"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+  const input = Object.fromEntries(["agent", "title", "brief", "project", "continueJob", "topic", "item"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
   (f.world.messages[sessionID] ??= []).push({
-    info: { id: body.messageID, role: "assistant", agent: "build" },
+    info: { id: body.messageID, role: "assistant", agent: "build", ...(body.parentID ? { parentID: body.parentID } : {}) },
     parts: [{ type: "tool", tool: "agent_handoff", callID: body.callID, state: { status: "running", input } }],
   });
   return body;
@@ -273,6 +274,62 @@ test("a project chat handing off to ANOTHER project: it runs there with that pro
     assert.match(input.prompt, /RONDA-RULE/);
     assert.doesNotMatch(input.prompt, /MANTAUI-BRIEF|MANTAUI-RULE/, "nothing of the asking chat's own project");
     assert.deepEqual(f.world.records[0].project, { slug: RONDA, name: "Ronda" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// A handoff that continues a topic's work names it: the topic is checked against the calling chat before anything starts, then travels on the job record
+// (with the user message the turn answers) for the topics' floor.
+const topicsOf = (mine) => ({
+  projectChatOf: async () => ({ slug: "x", liveSessionId: PROJ_SES }),
+  topicInChat: (sessionId, topicId) => (sessionId === PROJ_SES && mine.includes(topicId) ? { ok: true, topicId } : { ok: false, error: "That topic isn't in this chat." }),
+});
+
+test("a handoff naming a topic of its chat carries it, and the message its turn answers, on the job; a topic of another chat is refused and nothing starts", async () => {
+  const f = await fixture({ topicsLead: topicsOf(["t_logo"]) });
+  try {
+    const r = await f.engine.handoff(hCall(f, { topic: "t_logo", parentID: "msg_user_dot" }, PROJ_SES));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(started(f)[0].topicId, "t_logo");
+    assert.equal(started(f)[0].turnMessageId, "msg_user_dot");
+    const before = started(f).length;
+    refused(await f.engine.handoff(hCall(f, { topic: "t_theirs" }, PROJ_SES)), "That topic isn't in this chat.");
+    assert.equal(started(f).length, before, "a refused topic starts nothing");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a handoff that names no topic carries none (only the turn's message); a box with no topics refuses a named one", async () => {
+  const f = await fixture({ topicsLead: topicsOf(["t_logo"]) });
+  try {
+    assert.equal((await f.engine.handoff(hCall(f, { parentID: "msg_user_1" }, PROJ_SES))).ok, true);
+    assert.equal("topicId" in started(f)[0], false);
+    assert.equal(started(f)[0].turnMessageId, "msg_user_1");
+  } finally {
+    await f.cleanup();
+  }
+  const bare = await fixture();
+  try {
+    refused(await bare.engine.handoff(hCall(bare, { topic: "t_logo" }, PROJ_SES)), "Topics exist only in a project's chat with Manta.");
+    nothingStarted(bare);
+  } finally {
+    await bare.cleanup();
+  }
+});
+
+test("a fix round (continueJob) can name the topic too; a handoff naming a tracker item stamps it for the floor", async () => {
+  const f = await fixture({ topicsLead: topicsOf(["t_logo"]) });
+  try {
+    const first = await f.engine.handoff(hCall(f, { item: "#12" }, PROJ_SES));
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.deepEqual(started(f)[0].itemRef, { item: "#12", project: MANTAUI });
+    f.world.records[0].status = "done";
+    const again = await f.engine.handoff(hCall(f, { continueJob: first.jobId, topic: "t_logo", brief: "Round 2.", parentID: "msg_user_2" }, PROJ_SES));
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(f.calls.continueJob[0].input.topicId, "t_logo");
+    assert.equal(f.calls.continueJob[0].input.turnMessageId, "msg_user_2");
   } finally {
     await f.cleanup();
   }

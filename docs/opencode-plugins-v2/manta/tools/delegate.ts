@@ -125,9 +125,10 @@ export const createTools = (call = serverCall) => ({
             "of work; the job is also stopped after 15 minutes with no progress. You can add " +
             "time to a running job later with `delegate_extend`.",
         },
+        topic: str("Optional: the id of a topic of this chat (from the topic note's list) whose work this job continues. The job then joins that topic instead of opening another."),
         ...requestFields(),
       },
-      ["model", "subagent_type", "tools", "maxDurationMinutes", ...requestOptional],
+      ["model", "subagent_type", "tools", "maxDurationMinutes", "topic", ...requestOptional],
     ),
     async execute(args, context) {
       const res = await call("POST", "/api/delegate", {
@@ -136,6 +137,7 @@ export const createTools = (call = serverCall) => ({
         subagent_type: args.subagent_type,
         tools: args.tools,
         maxDurationMinutes: args.maxDurationMinutes,
+        ...(args.topic ? { topic: args.topic } : {}),
         sessionID: context.sessionID,
         directory: context.directory,
         messageID: context.messageID,

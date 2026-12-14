@@ -40,6 +40,12 @@ export function createLead({ core, d, outcome }) {
     return null;
   }
 
+  /** A handoff that names the topic it continues: is that topic in this chat's thread? The same guard every topic tool uses (an id a re-sort replaced leads to its successor). */
+  function topicInChat({ sessionId, topicId } = {}) {
+    const g = guard(sessionId, typeof topicId === "string" ? live.follow(topicId) : null);
+    return g.error ? fail(g.error) : { ok: true, topicId: g.topic.id };
+  }
+
   async function start({ sessionId, messageId, title, messageIds = [] } = {}) {
     try {
       const g = guard(sessionId);
@@ -150,5 +156,5 @@ export function createLead({ core, d, outcome }) {
     }
   }
 
-  return { start, suggest, done, title, turnContext };
+  return { start, suggest, done, title, turnContext, topicInChat };
 }

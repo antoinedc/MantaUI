@@ -2719,6 +2719,8 @@ const readProjectBriefing = async (slug) => {
 // topics lead (phase 3c): the topics engine (phase 3a) is assigned to it right after the engine is built (`topicsLeadRef.current = topicsEngine.live`);
 // null before that, so the lead brief carries no topic rules and the four topic tools say so.
 const topicsLeadRef = { current: null };
+// a handoff or job that names the topic it continues: is it a topic of the calling chat? (the lead's own guard)
+const topicInChat = (sessionId, topicId) => (topicsLeadRef.current ? topicsLeadRef.current.lead.topicInChat({ sessionId, topicId }) : { ok: false, error: "Topics exist only in a project's chat with Manta." });
 const agentsEngine = createAgentsEngine({
   handoffClusters,
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
@@ -2731,7 +2733,10 @@ const agentsEngine = createAgentsEngine({
   trackerStillWanted: (spec) => trackerEngine.stillWanted(spec), // after an approval: is the tracker launch still wanted
   trackerMantaTurn: (messageId) => trackerEngine.mantaTurn(messageId), // a lead's turn that answers the tracker's own question to Manta
   checkupSummaries,
-  topicsLead: { projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null) }, // topics lead (phase 3c)
+  topicsLead: {
+    projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null),
+    topicInChat,
+  }, // topics lead (phase 3c)
   projectOverview: readProjectBriefing,
   requestDelivery: requestDeliveryBridge,
   successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
@@ -2969,6 +2974,7 @@ oc.setRequestObserver(requestsEngine);
 requestDeliveryRegistration = registerRequestDelivery({
   core: requestsEngine, oc, delegate: delegateEngine, agents: agentsEngine, configGet: () => local.configGet(),
   repositoryOf: (directory) => knowledgeEngine.registry.lookup(directory), hint: requestHint,
+  topicInChat,
 });
 // Once at boot (later passes run with the reconcile poller).
 void requestDeliveryRegistration.maintain();
@@ -3026,6 +3032,7 @@ const topicsEngine = createTopicsEngine({
   sourceMessageOfChild: (childSessionId) => topicSourceMessageOfChild(childSessionId),
   requestTitleOfChild: (childSessionId) => topicRequestTitleOfChild(childSessionId),
   requestTitleOfMessage: (messageId) => topicRequestTitleOfMessage(messageId),
+  jobsOnItem: (ref) => trackerEngine.jobsOnItem(ref), // the tracker engine is built further down; the floor asks long after boot
   publish: (evt) => bus.publish(evt),
 });
 // topics (phase 3a): `topicsEngine.live` is the engine the contract names (`lead`, `projectChatOf`, `topicOfMessage`, `topicBrief`, `ensureTopicForWork`, `addHold`, …):

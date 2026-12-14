@@ -100,6 +100,7 @@ export function createTopicModel({ summaryModel, oc, budget = null, caps }) {
  * @param {(childSessionId: string) => string|null} [p.sourceMessageOfChild]
  * @param {(childSessionId: string) => string|null} [p.requestTitleOfChild]
  * @param {(messageId: string) => string|null} [p.requestTitleOfMessage]
+ * @param {(ref: { item: string, project: string|null }) => Promise<string[]>|string[]} [p.jobsOnItem]  the tasks linked to a tracker item (the floor's item rule)
  * @param {(evt: object) => void} [p.publish]
  * @param {{ running?: Function, ids?: Function }} [p.liveCards]  stage 4a
  * @param {{ store?: object, requestStorePath?: string, reportFile?: string, now?: () => number, delayMs?: number, log?: Function }} [p.options]
@@ -208,6 +209,7 @@ export function createTopicsEngine(p) {
     sourceMessageOfChild: p.sourceMessageOfChild,
     requestTitleOfChild: p.requestTitleOfChild,
     requestTitleOfMessage: p.requestTitleOfMessage,
+    jobsOnItem: p.jobsOnItem,
     writer,
     liveCards: p.liveCards,
     publish: p.publish,

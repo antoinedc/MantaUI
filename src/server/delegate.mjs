@@ -782,6 +782,11 @@ function premintOf(input) {
   if (!p || typeof p !== "object") return null;
   return Object.entries(PREMINT_ID).every(([k, re]) => typeof p[k] === "string" && re.test(p[k])) ? { jobId: p.jobId, childSessionId: p.childSessionId, launchMessageId: p.launchMessageId, completionMessageId: p.completionMessageId } : null;
 }
+/** The topic a launch named and the user message its turn answers, when given (the lead's handoff checks the topic is its chat's before it starts). */
+const topicStampOf = (input) => ({
+  ...(typeof input?.topicId === "string" && input.topicId ? { topicId: input.topicId } : {}),
+  ...(typeof input?.turnMessageId === "string" && input.turnMessageId ? { turnMessageId: input.turnMessageId } : {}),
+});
 function trackerRefOf(input) {
   const t = input?.tracker;
   if (!t || typeof t !== "object") return null;
@@ -5074,7 +5079,7 @@ async function continueJobRecord(id, input, deps) {
       // (a successor starts with no told / blocked / exceeded actions or self-report of its own: the previous round's stay on
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
-      const { supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, ...inherited } = old;
+      const { topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
       // the model this round is sent on: the named one, else the one the task last ran on (nothing pinned when it named none)
       const roundModel = namedModel ?? toDeliverModel(old.launch?.model) ?? parseModelString(old.requestedModel ?? old.model);
@@ -5093,6 +5098,8 @@ async function continueJobRecord(id, input, deps) {
         ...(sanitizeTitle(input?.title) ? { title: sanitizeTitle(input.title), titleSource: "given" } : {}),
         ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
         ...(input?.allowPr === false ? { allowPr: false } : {}),
+        // the topic and turn of THIS round (not the earlier round's)
+        ...topicStampOf(input),
         status: "running",
         createdAt: t,
         startedAt: t,
@@ -5860,6 +5867,9 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...(input?.deliverResult === false ? { deliverResult: false } : {}),
       ...(typeof input?.agentName === "string" && input.agentName ? { agentName: input.agentName } : {}),
       ...(typeof input?.request === "string" && input.request ? { request: input.request } : {}),
+      // what the topics' floor reads (topics/floor.mjs): the topic the launch named, the user message its turn answers, the tracker item it named
+      ...topicStampOf(input),
+      ...(typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {}),
       // what admission reads later: where the agent works, who asked, in which user turn, and whether it may open a PR
       ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
       ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),

@@ -2441,6 +2441,24 @@ test("the lead's markers: isolation, requestedBy and allowPr are persisted; abse
   assert.equal("allowPr" in ro.job(rid), false, "absent = allowed");
 });
 
+test("the topic a launch named, the turn it answers and the item it named are persisted for the topics' floor; absent for a plain job; a continuation carries ITS round's, never the earlier round's", async () => {
+  const w = world();
+  const id = await start(w, { agent: "agent-dev", isolation: "worktree", requestedBy: "manta", agentName: "Dev", request: "Fix login", topicId: "t_logo", turnMessageId: "msg_user_1", itemRef: { item: "#12", project: "envie" } });
+  const job = w.job(id);
+  assert.deepEqual([job.topicId, job.turnMessageId, job.itemRef], ["t_logo", "msg_user_1", { item: "#12", project: "envie" }]);
+  const plain = world();
+  const pid = await start(plain);
+  for (const k of ["topicId", "turnMessageId", "itemRef"]) assert.equal(k in plain.job(pid), false, k);
+
+  const { w: w2, id: id2 } = await finishedLeadJob({ topicId: "t_old", turnMessageId: "msg_user_old" });
+  const named = await continueJob(id2, { prompt: "round two", sessionID: PARENT, admit: () => null, topicId: "t_a", turnMessageId: "msg_user_2" }, w2.deps);
+  assert.deepEqual([named.job.topicId, named.job.turnMessageId], ["t_a", "msg_user_2"]);
+  const { w: w3, id: id3 } = await finishedLeadJob({ topicId: "t_old", turnMessageId: "msg_user_old" });
+  const unnamed = await continueJob(id3, { prompt: "round two", sessionID: PARENT, admit: () => null }, w3.deps);
+  assert.equal(unnamed.ok, true, JSON.stringify(unnamed));
+  for (const k of ["topicId", "turnMessageId"]) assert.equal(k in unnamed.job, false, `${k} of the earlier round is not inherited`);
+});
+
 test("buildJobPrompt: allowPr:false replaces the pull-request sentence (a worktree job); the default is unchanged", () => {
   const base = { prompt: "do it", worktree: "/wt", branch: "job/x" };
   const yes = buildJobPrompt(base);

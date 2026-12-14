@@ -750,7 +750,7 @@ const HANDOFF_VERIFY = {
   tool: "agent_handoff",
   couldnt: "Couldn't verify this handoff; try again",
   notLead: "Only the lead can hand off work",
-  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "project", "item"].every((k) => same(given[k], b[k])),
+  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "project", "item", "topic"].every((k) => same(given[k], b[k])),
 };
 // Topic tools (consolidated work, phase 3c): the four tools of Manta's topic rules, bound like `agent_handoff`. The fields each one
 // posts are the ones compared with the live running call (an omitted field is not the same as a present one, `same`).
@@ -782,6 +782,7 @@ export const TOPIC_RULES = [
   "- Stay in plain chat for something one reply settles and leaves nothing to follow: a fact, a status, a how-to, a yes or no, a one-line instruction about how you should behave.",
   "- Promotion: when a plain-chat exchange reaches its third round on one subject, start a topic. The topic note lists the founder's latest earlier messages that are in no topic. When the two latest of them are about the same subject as the message you are answering (the same decision or question being worked through: follow-ups about its cost, its effects or its alternatives count) and you answered them in plain chat, call `topic_start` first with `earlierMessages: 2` so those two come into the topic, then answer as usual. Two rounds stay plain chat; the third starts the topic even when each answer was complete on its own.",
   "- A message that asks about, continues or adds to the subject of a topic in the topic note's list doesn't start another topic. Answer it and call `topic_suggest` with that topic's id; the founder can then move the message there. Don't suggest a topic that only touches the subject in passing.",
+  "- When a handoff or background task continues a topic's work (a fix round, a retry, the founder's follow-up on it), pass that topic's id as `topic` on `agent_handoff` or `delegate` (the id is in the topic note); the work then joins that topic instead of opening another. A task with no `topic` opens its own.",
   "- Closing: when work ends (a background result arrives), check that nothing is running or queued and nothing waits on the founder, judge whether the ask is answered, then call `topic_done` with a short conclusion. A brainstorm is done when it reaches a decision. When the founder says it's done or dropped, call `topic_done` (kind \"stopped\" when they dropped it). Never ask the founder to confirm first. When a failure leaves you unable to continue, ask the founder with the question tool; that topic isn't done.",
   "- `topic_title` renames a topic whose subject has moved. If a topic call is refused, the reason is in plain words: act on it, don't repeat the call unchanged.",
   "- Titles are plain words, at most 80 characters, with no quotation marks and no full stop at the end. Never tell the founder a topic's id.",
@@ -2789,7 +2790,7 @@ export function createAgentsEngine({
     const model = typeof msg.info.providerID === "string" && msg.info.providerID && typeof msg.info.modelID === "string" && msg.info.modelID ? { providerID: msg.info.providerID, modelID: msg.info.modelID } : null;
     // `turnId`: the user message this assistant message answers — every call of one turn / round shares it (the research caps count by it)
     const turnId = typeof msg.info.parentID === "string" && msg.info.parentID ? msg.info.parentID : b.messageID;
-    return { callerAgent: typeof msg.info.agent === "string" ? msg.info.agent : "", model, turnId };
+    return { callerAgent: typeof msg.info.agent === "string" ? msg.info.agent : "", model, turnId, turnMessageId: typeof msg.info.parentID === "string" && msg.info.parentID ? msg.info.parentID : null };
   }
 
   /**
@@ -2838,6 +2839,9 @@ export function createAgentsEngine({
     return delegate.startJobWithApproval({ ...job, tools: WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), trustMode });
   }
 
+  /** What the topics' floor reads off a handoff: the topic it names (already checked) and the user message its turn answers. */
+  const topicFieldsOf = (b, verified) => ({ ...(b.topic ? { topicId: b.topic } : {}), ...(verified.turnMessageId ? { turnMessageId: verified.turnMessageId } : {}) });
+
   /**
    * `agent_handoff` (spec §5): the lead hands a piece of work to a specialist. Refusals are RETURNED as sentences
    * (`{ ok:false, error }`) for the tool to relay; only unexpected failures throw.
@@ -2858,6 +2862,7 @@ export function createAgentsEngine({
       model: typeof input?.model === "string" ? input.model.trim() : "",
       project: typeof input?.project === "string" ? input.project : "",
       item: typeof input?.item === "string" ? input.item.trim() : "",
+      topic: typeof input?.topic === "string" ? input.topic.trim() : "",
     };
     // a refusal of a handoff to the Architect carries the "don't fall back" sentence (set once the agent is known)
     let architectNote = false;
@@ -2877,6 +2882,13 @@ export function createAgentsEngine({
     if (classified.kind === "not-led") return refuse(withWhy(NOT_LEAD, classified.why));
     const directory = typeof classified.session?.directory === "string" ? classified.session.directory : "";
     if (!directory) return refuse("This chat has no folder to start the task in");
+
+    // the topic this handoff continues, when it names one: it must be a topic of this chat (the lead's own guard), checked before anything starts
+    if (b.topic) {
+      const named = topicsLead?.topicInChat ? await topicsLead.topicInChat(b.sessionID, b.topic) : { ok: false, error: TOPICS_ONLY };
+      if (!named.ok) return refuse(named.error);
+      b.topic = named.topicId;
+    }
 
     const slug = b.agent.replace(/^@/, "").toLowerCase();
     const agent = await find(slug);
@@ -2952,6 +2964,7 @@ export function createAgentsEngine({
         request: title,
         requestedBy: "manta",
         allowPr: false,
+        ...topicFieldsOf(b, verified),
         ...(named.model ? { model: named.model } : {}), // none: the round keeps the model the task last ran on
         ...(architect ? { architect: { mode: roundMode } } : {}),
       });
@@ -2996,6 +3009,8 @@ export function createAgentsEngine({
       // An instruction, not an enforcement: the job's shell grants are unchanged.
       allowPr: false,
       ...(architect ? { architect: { mode: roundMode } } : {}),
+      ...topicFieldsOf(b, verified),
+      ...(b.item && projectKey ? { itemRef: { item: b.item, project: projectKey } } : {}),
       ...seatStamp(seated),
       // a task placed in another project than its chat: the record names it (Fleet shows it there) and its knowledge pin must be that project's
       ...(target ? { project: { slug: target.id, name: target.name }, startedFrom: "lead-handoff", knowledgeProject: target.id } : {}),
