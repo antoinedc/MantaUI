@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
-import { startJob, startQueued, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
+import { startJob, startQueued, startSweeper, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
@@ -299,6 +299,22 @@ test("queued records survive a restart and start at boot when slots are free", a
   assert.equal(w.job(queued.id).status, "running");
   assert.equal(w.job(queued.id).childSessionID, queued.childSessionID);
   assert.equal(w.calls.create.length, 1);
+});
+
+test("every settle pass of the sweeper starts queued work that a free slot can take", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "delegate-queue-store-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const storePath = join(dir, "jobs.json");
+  const w = world({ running: MAX_RUNNING_JOBS });
+  const queued = (await startJob(chatInput(), w.deps)).job;
+  // the box's own store file from here on: the sweeper reads and writes its path
+  w.jobs[0].status = "done";
+  await saveJobs(structuredClone(w.jobs), storePath);
+  Object.assign(w.deps, { storePath, load: () => loadJobs(storePath), save: (jobs) => saveJobs(jobs, storePath) });
+  const sweeper = startSweeper(w.deps, { intervalMs: 600_000, settleIntervalMs: 600_000 });
+  t.after(() => sweeper.stop());
+  await until(() => w.calls.send.length === 1);
+  assert.equal((await loadJobs(storePath)).find((j) => j.id === queued.id).status, "running");
 });
 
 test("a tracker launch is refused at 8 running tracker tasks while a chat handoff starts; it never takes a slot a queued chat task waits for", async () => {
