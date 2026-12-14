@@ -36,7 +36,7 @@ export function RoutinesFilters({
       <label htmlFor={searchId} className="sr-only">
         Search routines or projects
       </label>
-      <div className="relative">
+      <div className="relative min-h-7 self-stretch">
         <Search size={13} aria-hidden className="pointer-events-none absolute left-[10px] top-1/2 -translate-y-1/2 text-text-quiet" />
         <input
           id={searchId}
@@ -50,7 +50,7 @@ export function RoutinesFilters({
           autoCapitalize="none"
           spellCheck={false}
           enterKeyHint="search"
-          className="h-[29px] w-56 rounded-md border border-border bg-bg-soft pl-[30px] pr-2 text-meta text-text placeholder:text-text-quiet focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+          className="h-full w-56 rounded-md border border-border bg-bg-soft pl-[30px] pr-2 text-meta text-text placeholder:text-text-quiet focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
         />
       </div>
       {chips.length > 0 && (

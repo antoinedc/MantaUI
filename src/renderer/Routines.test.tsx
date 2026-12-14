@@ -170,7 +170,7 @@ describe("Routines", () => {
       [...h!.container.querySelectorAll(".manta-routines-table [role=button]")].map((r) => r.querySelector(".font-semibold")?.textContent ?? "");
     const chipEls = () => [...h!.container.querySelectorAll('[aria-label="Filter by project"] button')] as HTMLElement[];
     const chips = () => chipEls().map((b) => b.textContent ?? "");
-    const chip = (label: string) => chipEls().find((b) => b.textContent === label);
+    const chip = (label: string) => chipEls().find((b) => b.textContent === label) as HTMLElement;
     const search = () => h!.container.querySelector('input[type="search"]') as HTMLInputElement;
     const hideSwitch = () => h!.container.querySelector('[role="switch"][aria-label="Hide disabled routines"]') as HTMLElement;
     async function typeSearch(value: string) {
@@ -233,14 +233,14 @@ describe("Routines", () => {
       mountPane();
       await click(h!, chip("ronda (2)"));
       expect(rows().sort()).toEqual(["Daily analytics digest", "Error budget check"]);
-      expect(chip("ronda (2)")!.getAttribute("aria-pressed")).toBe("true");
-      expect(chip("better-ui (3)")!.getAttribute("aria-pressed")).toBe("false");
+      expect(chip("ronda (2)").getAttribute("aria-pressed")).toBe("true");
+      expect(chip("better-ui (3)").getAttribute("aria-pressed")).toBe("false");
       // One project filter at a time: the next chip switches it.
       await click(h!, chip("ethernal (1)"));
       expect(rows()).toEqual(["Dependency audit"]);
       await click(h!, chip("ethernal (1)"));
       expect(rows()).toHaveLength(7);
-      expect(chip("ethernal (1)")!.getAttribute("aria-pressed")).toBe("false");
+      expect(chip("ethernal (1)").getAttribute("aria-pressed")).toBe("false");
     });
 
     it("says so in one line when nothing matches, and the list comes back when the search is cleared", async () => {
