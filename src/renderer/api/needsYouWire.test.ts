@@ -80,8 +80,9 @@ beforeEach(async () => {
   const store: Record<string, string> = {};
   vi.stubGlobal("localStorage", { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => void (store[k] = v), removeItem: (k: string) => void delete store[k] });
   vi.stubGlobal("document", { addEventListener: vi.fn(), removeEventListener: vi.fn(), visibilityState: "visible" });
-  vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
-  vi.stubGlobal("location", { protocol: "https:", hostname: "example.com", origin: "https://example.com" });
+  const location = { protocol: "https:", hostname: "example.com", origin: "https://example.com" };
+  vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn(), location });
+  vi.stubGlobal("location", location);
   w = await boot();
   // the HTTP hop: what the client POSTs to /rpc/<channel> is handed to the engine, and the engine's answer travels back as JSON like on the wire
   vi.stubGlobal("fetch", async (url: string, init: { body: string }) => {
