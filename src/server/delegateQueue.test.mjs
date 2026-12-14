@@ -430,6 +430,21 @@ test("a queued continuation that can't start ends failed with the reason and one
   assert.equal(w.calls.synth.filter((x) => x.sid === PARENT && x.body.id === ended.completionMessageId).length, 1);
 });
 
+test("a queued continuation whose task's earlier round was pruned while it waited ends failed once with one result (it does not sit in the queue)", async () => {
+  const { w, old } = withFinishedTask();
+  const res = await continueJob(old.id, round(), w.deps);
+  w.jobs.splice(w.jobs.findIndex((j) => j.id === old.id), 1); // retention took the predecessor
+  w.jobs[0].status = "done";
+  await startQueued(w.deps);
+  const ended = w.job(res.job.id);
+  assert.equal(ended.status, "failed");
+  assert.match(ended.error, /earlier round is no longer kept/);
+  assert.equal(w.calls.synth.filter((x) => x.sid === PARENT && x.body.id === ended.completionMessageId).length, 1);
+  await startQueued(w.deps);
+  assert.equal(w.calls.synth.filter((x) => x.sid === PARENT).length, 1, "told once");
+  noLaunch(w);
+});
+
 test("a queued round whose send is refused is undone and ends failed with one result; its task's last round stays superseded by it", async () => {
   const { w, old } = withFinishedTask();
   const res = await continueJob(old.id, round(), w.deps);
@@ -461,6 +476,19 @@ test("a request-bound continuation at the cap is queued too, and starts with its
   await startQueued(w.deps);
   assert.equal(w.job(rec.id).status, "running");
   assert.equal(store.resolvePending(reply.operationId).status, "started");
+  // a request-bound round is a new attempt (the request store binds one attempt to one session: `attempt.session_id` is unique), so it runs on
+  // the session its reservation minted, as a request-bound round does at a free slot; the reservation is what it keeps
+  const op = store.resolvePending(reply.operationId);
+  assert.equal(w.job(rec.id).childSessionID, op.childSessionId);
+  assert.notEqual(op.childSessionId, old.childSessionID);
+  assert.equal(delivery.journal.get("job", rec.id).childSessionId, op.childSessionId, "its launch is bound to its reservation");
+  await until(() => w.calls.send.length === 1);
+  const engine = createDelegateEngine(w.deps);
+  w.say(op.childSessionId, "Round two done.");
+  w.finish(op.childSessionId, "succeeded", T0 + 10);
+  await engine.observeRaw(raw("session.execution.succeeded", op.childSessionId));
+  assert.equal(w.calls.synth.filter((x) => x.sid === PARENT).length, 1, "exactly one result");
+  assert.equal(store.resolvePending(reply.operationId).status, "terminal");
 });
 
 test("a request-bound round of a specialist's task keeps the settings it must run under as data: read again at its start, and a change refuses it", async (t) => {

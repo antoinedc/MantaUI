@@ -5227,8 +5227,10 @@ const continuationAutonomy = (deps, { autonomyKey, writer }) => ({
 
 // The queue's start of a continuation round (`stub`, the queued successor): it must still be waiting and its task's last round still there.
 function queuedRoundRefusal(jobs, stub) {
+  // a round that was taken away is simply gone; a task whose earlier round was pruned while this waited can't be continued: that ends the round
+  if (!jobs.some((j) => j.id === stub.id && isQueued(j))) return { ok: false, status: 409, code: QUEUE_GONE, error: "the queued round is no longer waiting" };
   const old = jobs.find((j) => j.id === stub.continues);
-  if (!jobs.some((j) => j.id === stub.id && isQueued(j)) || !old) return { ok: false, status: 409, code: QUEUE_GONE, error: "the queued round is no longer waiting" };
+  if (!old) return { ok: false, status: 409, error: "the task's earlier round is no longer kept, so it can't be continued" };
   return { ok: true, job: old };
 }
 
