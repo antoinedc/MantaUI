@@ -281,14 +281,15 @@ test("the evidence reader refuses a missing file, and reads the request store's 
     assert.throws(() => readEvidence({ requestsPath: join(dir, "none.sqlite"), jobsPath: join(dir, "j.json"), schedulePath: join(dir, "s.json") }), /request store is missing/);
     const rq = join(dir, "requests.sqlite");
     const db = new DatabaseSync(rq);
-    db.exec("CREATE TABLE operation (id TEXT PRIMARY KEY, request_id TEXT, source_span TEXT, intent TEXT, job_id TEXT)");
-    db.prepare("INSERT INTO operation VALUES (?,?,?,?,?)").run("op1", "req_9", JSON.stringify({ userMessageId: "msg_9" }), JSON.stringify({ intent: { input: { continueJob: "job_0", item: "#7" } } }), "job_1");
+    db.exec("CREATE TABLE operation (id TEXT PRIMARY KEY, request_id TEXT, source_span TEXT, intent TEXT, job_id TEXT); CREATE TABLE request (id TEXT PRIMARY KEY, title TEXT)");
+    db.prepare("INSERT INTO request VALUES (?,?)").run("req_9", "The request title");
+    db.prepare("INSERT INTO operation VALUES (?,?,?,?,?)").run("op1", "req_9", JSON.stringify({ userMessageId: "msg_9" }), JSON.stringify({ intent: { input: { continueJob: "job_0", item: "#7", title: "The job title" } } }), "job_1");
     db.prepare("INSERT INTO operation VALUES (?,?,?,?,?)").run("op2", "req_9", JSON.stringify({ userMessageId: "msg_9" }), JSON.stringify({ intent: { input: { item: "#7" } } }), "job_2");
     db.close();
     writeFileSync(join(dir, "j.json"), JSON.stringify({ jobs: [{ id: "job_1", status: "done" }] }));
     writeFileSync(join(dir, "s.json"), JSON.stringify({ jobs: [{ id: "s1" }] }));
     const ev = readEvidence({ requestsPath: rq, jobsPath: join(dir, "j.json"), schedulePath: join(dir, "s.json") });
-    assert.deepEqual(ev.opOfJob("job_1"), { requestId: "req_9", source: "msg_9", continueJob: "job_0", item: "#7" });
+    assert.deepEqual(ev.opOfJob("job_1"), { requestId: "req_9", source: "msg_9", continueJob: "job_0", item: "#7", titles: ["The job title", "The request title"] });
     assert.equal(ev.opOfJob("job_none"), null);
     assert.deepEqual(ev.jobsOnItem("#7").sort(), ["job_1", "job_2"]);
     assert.equal(ev.job("job_1").status, "done");
