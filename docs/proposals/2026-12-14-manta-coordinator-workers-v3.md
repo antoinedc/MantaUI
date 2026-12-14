@@ -11,18 +11,27 @@ The user's decision (verbatim): "For the first version, let's do only self-hoste
 
 **It works.** Freestyle was never on v1's critical path (tmux removal → migration was), so dropping it removes risk and ~5 agent-days but does not shorten the calendar much. What it changes:
 - **v1 = coordinator + a local worker daemon on the same machine**, over the real protocol (loopback WebSocket), on every existing install, migrated transparently (§8, §13).
-- **User-attached remote workers (their own servers) come almost free** from the protocol: ≈ 3 agent-days, one separate, droppable unit (U16). Recommended in, off the critical path.
+- **Remote workers on the user's own servers are out of v1** (user decision, §0.1): everything runs on the same server. The protocol still supports them (≈ 3 agent-days later, old U16).
 - **Everything Freestyle moves to later iterations** (§16): HOME and task VMs, snapshots, edge credential injection, hosted instances, pause/wake, spend controls. v1 keeps the protocol seams so they drop in without rework (§16.1).
 - **Load**: v1 takes the measured bottleneck (process spawning and tmux status work) off the server's main thread; the agents' own CPU and RAM stay on the same box until Freestyle workers arrive (§9).
+
+### 0.1 Decisions taken (2026-12-14)
+
+The user's words (verbatim): "Workers should run on the same server than Manta. Everything should be on the same server for the first version. At the switch, we should pause everything and restart. Yeah, exceptions are okay. And no new screen in the first version is also okay."
+
+1. **Everything on the same server in v1.** Coordinator and its one local worker on the same machine; remote workers (old U16) move to a later iteration.
+2. **Switch-over = pause everything, restart, continue.** No drain window: every running job is paused, the system switches, and paused jobs continue automatically on the new system (§8.2).
+3. **The §13.2 exceptions are accepted.**
+4. **No new screens in v1**; anything new is CLI only, and the apps reuse today's states.
 
 ## 1. Recommendation
 
 1. **One program, `manta`, three roles**: `manta app` (laptop, phone; display only), `manta coordinator`, `manta worker`. Same build, same Node runtime bundle Manta already ships.
-2. **v1 is self-hosted only.** Every install becomes a coordinator plus a local worker on the same machine; optionally more workers on the user's own servers.
+2. **v1 is self-hosted only, on one server.** Every install becomes a coordinator plus its local worker on the same machine.
 3. **The coordinator never spawns tmux, git or a shell.** It holds records (projects, conversations, jobs, tracker, schedules), queues and routes work, stores every conversation, and runs the lead's opencode. Everything that touches a repo runs on a worker, even when the worker is the same machine.
 4. **Workers are one daemon** (≈ Multica's): outbound WebSocket, claims work, runs opencode, worktrees, commands, PTYs, journals every report until acknowledged.
 5. **Every install moves over with no visible change** except the short list in §13.2; proven by an app contract suite recorded from today's server and a migration replay on a copy of this box's real state.
-6. **v1 ≈ 69 agent-days; ≈ 5–6 weeks wall-clock with 6–7 agents, ≈ 8–9 weeks with 3–4** (§12).
+6. **v1 ≈ 65 agent-days; ≈ 5–6 weeks wall-clock with 6–7 agents, ≈ 8 weeks with 3–4** (§12).
 
 ## 2. Why now: today's single server is main-thread bound (measured 2026-12-14)
 
@@ -46,14 +55,13 @@ None of this is fixed by offloading jobs alone (v2): the tmux/git spawning and t
 | Case | Coordinator | Workers | Credentials |
 |---|---|---|---|
 | Self-hosted, one machine (every install after migration) | `manta coordinator` | `manta worker` on the same machine, `kind:"local"`, over loopback WebSocket | Stay on the machine |
-| Self-hosted + own servers (U16) | Same | Local worker + servers enrolled with `manta worker enroll <code>` (`kind:"byo"`) | Stay on each server |
 
 One code path: the local worker uses the real loopback WebSocket, not an in-memory shortcut. The `credMode` and `kind` fields already carry the Freestyle values (`edge`, `freestyle-home`, `freestyle-task`); v1 implements `local` only (§16.1).
 
 **Which conversation runs where.**
 - *Lead chats* (Manta) → the coordinator's per-user opencode (§5).
-- *Project chats and agent chats* → the project's home worker (the local worker unless the project lives on an enrolled server).
-- *Background jobs* (handoffs, tasks, delegate rounds, routine runs) → the project's home worker's slots; with U16, any enrolled worker that can fetch the repo.
+- *Project chats and agent chats* → the local worker.
+- *Background jobs* (handoffs, tasks, delegate rounds, routine runs) → the local worker's slots.
 - Every conversation, wherever it runs, is a coordinator record and its messages are streamed into the coordinator store (§6).
 
 ## 4. Worker lifecycle (v1)
@@ -62,11 +70,11 @@ One code path: the local worker uses the real loopback WebSocket, not an in-memo
 
 **4.2 The local worker.** Installed and enrolled by the coordinator itself at install or migration time (a loopback enrol code, no user step). Runs as its own systemd/launchd user unit next to the coordinator, so a coordinator restart or update does not kill running agents (today a server restart does disturb them). In `attached` mode it adopts existing worktrees where they are and keeps project chats on their existing opencode session ids.
 
-**4.3 Remote workers on the user's servers (U16).** `manta worker enroll <code>` (code from `manta worker code` on the coordinator; CLI only in v1). Lifetime is the user's; the coordinator never stops them. Sign-ins and git logins stay on the server. A remote worker can be a project's home. It needs the coordinator reachable from the server (the box's existing public hostname or tailnet address). Work reaches it only as pushed commits (no shared filesystem).
+**4.3 Remote workers on the user's servers — later iteration (out of v1 by decision §0.1).** `manta worker enroll <code>` (code from `manta worker code` on the coordinator; CLI only in v1). Lifetime is the user's; the coordinator never stops them. Sign-ins and git logins stay on the server. A remote worker can be a project's home. It needs the coordinator reachable from the server (the box's existing public hostname or tailnet address). Work reaches it only as pushed commits (no shared filesystem).
 
-**Does it fall out cheaply?** Yes. Everything a remote worker needs is already in v1 for the local one (protocol, enrolment, journal, conversation streaming, PTY proxy, artifact transfer by bytes); the remote-only additions are clone-from-URL into the repo cache, enrol-by-code over the network, and the placement rule's "can this worker fetch the repo" check: ≈ 3 agent-days (U16). Building it also gives the seams their only real test before Freestyle (§16.1).
+**Does it fall out cheaply?** Yes, when we want it. Everything a remote worker needs is already in v1 for the local one (protocol, enrolment, journal, conversation streaming, PTY proxy, artifact transfer by bytes); the remote-only additions are clone-from-URL into the repo cache, enrol-by-code over the network, and the placement rule's "can this worker fetch the repo" check: ≈ 3 agent-days (old U16), in a later iteration.
 
-**4.4 Placement rule (v1).** A conversation sticks to the worker that hosts its workdir. A job goes to the project's home worker → (U16) any other enrolled worker that can fetch the repo from a pushed commit. Continuation rounds prefer the worker that ran the previous round. The rule is one function with an ordered list of candidate sources, so Freestyle task VMs become one more source later.
+**4.4 Placement rule (v1).** A conversation sticks to the worker that hosts its workdir. In v1 every job goes to the local worker. Continuation rounds prefer the worker that ran the previous round. The rule is one function with an ordered list of candidate sources, so Freestyle task VMs become one more source later.
 
 ## 5. The lead on the coordinator
 
@@ -96,7 +104,7 @@ Assumption: the agreed "lead has no local shell" holds in v1 even though the wor
 
 ## 7. Credentials (v1)
 
-All credentials stay where they are today. Model sign-ins and seats, git logins and the user's tools live on the machine that runs the worker; the coordinator keeps today's secrets store and sends a secret's value to a worker only when an agent asks for it (`secret_provide` writes the 0600 file on the worker, as today on the box). The lead's model calls use the same machine credential as today. On a remote server (U16), that server's own logins are used; the coordinator never sees them. Edge injection for Freestyle is §16.
+All credentials stay where they are today. Model sign-ins and seats, git logins and the user's tools live on the machine that runs the worker; the coordinator keeps today's secrets store and sends a secret's value to a worker only when an agent asks for it (`secret_provide` writes the 0600 file on the worker, as today on the box). The lead's model calls use the same machine credential as today. On a remote server (later iteration), that server's own logins are used; the coordinator never sees them. Edge injection for Freestyle is §16.
 
 ## 8. tmux removal and migration
 
@@ -109,11 +117,12 @@ All credentials stay where they are today. Model sign-ins and seats, git logins 
 
 **8.2 Migration of every install** (`manta migrate`, U12; runs as part of the release's update, not as a user step):
 1. **Pre-flight (read-only)**: reads tmux topology (sessions → projects, windows → conversations with their opencode session ids, branches and worktrees), the job store, schedules (incl. in-chat follow-ups), routines, tracker; writes a mapping report with counts and anything that can't move. A failed pre-flight keeps the install on the old version and reports why (no half-switch).
-2. **Drain**: no new job starts; running jobs finish (ceiling: the job's own limit; jobs still running after a 30 min drain window are paused with today's pause, and continue as a continuation round on the new system); chats mid-turn are waited for up to 5 min, then the switch-over waits for the next idle moment.
+2. **Pause everything** (decision §0.1): no new job, routine run or follow-up starts; every running job gets today's pause (it stops at its next tool boundary, its worktree and branch kept); a job that hasn't reached a boundary within 2 min is stopped as "cut off" and treated the same way (its worktree is intact; the continuation starts from it). Chat turns still running are interrupted, as a server restart does today; the conversation and everything already said are kept. Routines and follow-ups due during the switch fire right after it (same catch-up as after a restart today). No waiting for jobs to finish.
 3. **Switch**: writes the coordinator store; imports every conversation's messages through opencode's API; starts the local worker in `attached` mode adopting worktrees in place and the existing opencode data (project chats continue on the same session ids); lead chats are imported into the lead's own opencode with `opencode session export/import` (fidelity to be proven in U12; fallback: continue with a summary, history fully readable). Routines keep their next-run times; schedules and follow-ups keep their crons; webhooks keep their URLs.
-4. **Verify**: per project, counts of conversations, messages, jobs, routines, schedules, tracker items match; every transcript compared part by part; `git status` of every adopted worktree identical before and after. Failure → automatic rollback.
-5. **Rollback for one release**: the old server, its stores and tmux are left untouched; `manta migrate --rollback` (also run automatically on a failed verify) restores the old state byte for byte and reports anything created after the switch.
-6. tmux windows Manta didn't create are listed and left running in tmux.
+4. **Restart and continue**: the coordinator and the local worker start; every job paused in step 2 is re-queued as a continuation round on the same worktree, automatically, with no user step. Interrupted chats wait for the user's next message (we don't send messages on the user's behalf).
+5. **Verify**: per project, counts of conversations, messages, jobs, routines, schedules, tracker items match; every transcript compared part by part; `git status` of every adopted worktree identical before and after. Failure → automatic rollback.
+6. **Rollback for one release**: the old server, its stores and tmux are left untouched; `manta migrate --rollback` (also run automatically on a failed verify) restores the old state byte for byte and reports anything created after the switch.
+7. tmux windows Manta didn't create are listed and left running in tmux.
 
 **Order**: fixture installs in CI → a copy of this box's state (U14) → this box itself (largest install, so it goes after its own rehearsal, before the fleet; the user's own box is the canary) → every other install on its next update. New installs use v3 from release day.
 
@@ -148,15 +157,15 @@ What changes on the same machine, in plain terms:
 | M4 | Transcript size distribution | Export a sample of this box's sessions (read-only) | Store growth |
 | M5 | Coordinator main-thread %, spawn count, p95 reply latency and stalls/hour on the copy of this box's state, before vs after | Existing profiling scripts + stall recorder against the U14 stack | Proves §2/§9 |
 | M8 | Lead `worker_exec` round trip on loopback | U14 E2E | Lead UX |
-| M10 | Switch-over downtime (apps offline) and drain time on the rehearsal | U14 rehearsal | Release-notes wording, drain window |
+| M10 | Switch-over downtime (apps offline), pause time, and time until paused jobs run again, on the rehearsal | U14 rehearsal | Release-notes wording |
 
 M2, M6, M7 and M9 (Freestyle) move to §16.
 
 ## 12. v1 (self-hosted)
 
-**In v1:** the three roles from one build; coordinator store (SQLite) with conversations, jobs, workers; worker daemon on Linux x64/arm64 and macOS arm64; enrolment (loopback auto-enrol; single-use codes for servers); the local worker on every install; remote workers on the user's servers (U16, droppable); project chats, agent chats, background jobs, routine runs and terminals on workers; lead on the coordinator with the tools of §5; conversation streaming, store and search; artifacts moved as bytes; per-user limits; tmux removed; `manta migrate` with automatic verify and rollback, run on every install; the app contract suite.
+**In v1:** the three roles from one build; coordinator store (SQLite) with conversations, jobs, workers; worker daemon on Linux x64/arm64 and macOS arm64; enrolment (loopback auto-enrol only); the local worker on every install; project chats, agent chats, background jobs, routine runs and terminals on workers; lead on the coordinator with the tools of §5; conversation streaming, store and search; artifacts moved as bytes; per-user limits; tmux removed; `manta migrate` with automatic verify and rollback, run on every install; the app contract suite.
 
-**Out of v1 (later iterations, §16):** Freestyle HOME and task workers, per-project snapshots, edge credential injection, hosted instances and `manta hosted create`, pause/wake, spend guard and cost controls, warm pools, Freestyle PTYs and previews, our own billing/signup, the web app, analytics over stored conversations, teams, Windows workers, any new UI beyond today's states.
+**Out of v1 (later iterations, §16):** remote workers on the user's own servers (old U16, ≈ 3 agent-days); Freestyle HOME and task workers, per-project snapshots, edge credential injection, hosted instances and `manta hosted create`, pause/wake, spend guard and cost controls, warm pools, Freestyle PTYs and previews, our own billing/signup, the web app, analytics over stored conversations, teams, Windows workers, any new UI beyond today's states.
 
 **Units** (Sonnet-class agents: each unit owns its files, builds against the frozen U1 package, and has its acceptance tests written into its brief; specs in Appendix C):
 
@@ -167,29 +176,28 @@ M2, M6, M7 and M9 (Freestyle) move to §16.
 | U15 | App contract suite: record every endpoint/event the desktop and iOS apps use from today's server; replayable against any server | — | 3 |
 | U13 | One build, roles as subcommands, install units (coordinator + worker), self-update, CI | — | 2 |
 | U3 | Coordinator store: conversations, parts, FTS, jobs/runs, workers; JSON job-store import | U1 | 4 |
-| U4 | Worker gateway: WS endpoint, loopback auto-enrol, codes, registry, revoke, limits engine | U1 | 2 |
+| U4 | Worker gateway: WS endpoint, loopback auto-enrol, registry, revoke, limits engine | U1 | 2 |
 | U6 | Daemon core: link, journal, opencode supervisor (incl. `attached`), workdirs/GC, runner moved from the job engine, conversation host | U1 | 6 |
 | U9 | Exec / fs / PTY on the daemon + coordinator proxy; artifact transfer by bytes; secrets materialised on the worker | U1 | 4 |
 | U5 | Run coordination: queue, placement, offer/accept/start, fencing, result delivery | U1, U3 | 3 |
 | U7 | Conversation streaming + app read/prompt path from the store | U1, U3 | 4 |
 | U8 | Lead on coordinator: per-user opencode manager, no-shell ruleset, worker tools, limits, sleep | U1, U3, U4 | 4 |
 | U11 | tmux removal: topology, status, peers, routines, agents from records; U15 green | U3, U7, U15 | 5 |
-| U12 | `manta migrate`: pre-flight, drain, import, adopt, verify, auto-rollback | U3, U6, U11 | 5 |
-| U16 | Remote workers on the user's servers (clone path, enrol over network, placement check) — droppable | U4, U6 | 3 |
+| U12 | `manta migrate`: pre-flight, pause everything, import, adopt, restart and continue, verify, auto-rollback | U3, U6, U11 | 5 |
 | U14 | Switch-over: single-box E2E, migration replay on a copy of this box, rollback replay, U15 against the new stack, M5/M8/M10 | all | 4 |
 
 **Order and review points.**
 - **Wave 0 (days 1–3)**: U1, U2, U15, U13 (4 agents). **R1 contract freeze**: tech-lead reviews U1 against U2, and U15's recorded inventory against the apps' code; the most important review.
 - **Wave 1 (days 4–9)**: U3, U4, U6, U9 (4 agents).
-- **Wave 2 (days 8–14)**: U5, U7, U8, U11; U16 from day 10 (up to 5 agents).
+- **Wave 2 (days 8–14)**: U5, U7, U8, U11 (4 agents).
 - **R2 (day ~14)**: on one machine with tmux gone, a project chat, a background job, a terminal and a lead `worker_exec` work end to end; the job engine's moved tests pass against coordinator + local daemon; U15 green.
 - **Wave 3 (days 14–19)**: U12, U14. **R3**: migration replay and rollback replay on this box's copy, U15 green unchanged, M5 green; owner review.
 - **Days 20–26**: fix rounds; **R4** final review; the lead merges; a human tags the release; this box migrates first, then the fleet (§8.2).
 
-**Estimate.** 55 agent-days building (52 without U16) + ~14 for review-driven fix rounds (≈ 25 %, higher than for stronger models because the job-engine split and migration are where Sonnet-class agents drift) ≈ **69 agent-days**. Critical path U1 → U3 → U11 → U12 → U14 = 3 + 4 + 5 + 5 + 4 = 21 working days, plus review waits and fixes:
-- **6–7 agents: ≈ 5–6 weeks** wall-clock (the critical path is the limit; extra agents don't shorten it).
-- **3–4 agents: ≈ 8–9 weeks** (≈ 69 / 3.5 ≈ 20 agent-days of parallel work per agent, and waves 1–2 can't all run at once).
-- Freestyle's removal saves ≈ 5 agent-days but not calendar: it was never on the critical path.
+**Estimate.** 52 agent-days building + ~13 for review-driven fix rounds (≈ 25 %, higher than for stronger models because the job-engine split and migration are where Sonnet-class agents drift) ≈ **65 agent-days**. Critical path U1 → U3 → U11 → U12 → U14 = 3 + 4 + 5 + 5 + 4 = 21 working days, plus review waits and fixes:
+- **6–7 agents: ≈ 5–6 weeks** wall-clock (the critical path is the limit; extra agents don't shorten it). No wave needs more than 4 agents at once, so 4–5 is the useful maximum.
+- **3–4 agents: ≈ 8 weeks** (≈ 65 / 3.5 ≈ 19 agent-days per agent, and waves 1–2 overlap less).
+- Dropping Freestyle (≈ 5) and remote workers (≈ 3) saves agent-days but not calendar: neither was on the critical path.
 
 ## 13. Transparency: what "users don't notice" means, and how we prove it
 
@@ -199,7 +207,7 @@ M2, M6, M7 and M9 (Freestyle) move to §16.
 |---|---|
 | Same apps, no app update needed; devices stay paired (same URL, port, box token, pairing) | U15 contract suite recorded from today's server passes unchanged against v1 (same API major); the existing desktop/iOS unit and e2e suites pass with no change |
 | Every chat, with its full history, and the ability to continue it | Migration replay on a copy of this box's real state (119 windows, 2.5 MB job store, real opencode DB): every transcript equal part by part; every project chat continues on its original session id with a new prompt |
-| Every background job's record and result; running jobs finish or continue | Replay: job counts and results equal; drain test with a job mid-run continues as a continuation round |
+| Every background job's record and result; running jobs continue automatically | Replay: job counts and results equal; a job paused mid-run at the switch continues as a continuation round on the same worktree |
 | Every worktree and branch untouched | `git status` and HEAD of every adopted worktree identical before/after |
 | Tracker, routines (next run times), schedules and follow-ups (crons), webhooks (URLs), forge rules, secrets, pages, widgets | Replay compares each store; a scheduled follow-up and a routine fire on time on the migrated copy |
 | Search finds what it found before | Replay runs 50 recorded searches before and after; same hits (ranking may differ: FTS replaces opencode's search) |
@@ -210,8 +218,8 @@ M2, M6, M7 and M9 (Freestyle) move to §16.
 
 **13.2 Exceptions** (what can't be fully transparent, and how close we get):
 1. **Open terminals and AI-CLI terminal sessions end once, at switch-over** (as on any server restart today: today's PTYs have no recovery). Reopening gives a fresh shell in the same directory. After v1, terminals survive coordinator restarts.
-2. **A short offline moment at switch-over** while the coordinator restarts (the apps' existing "reconnecting" state; length measured in M10), after the drain.
-3. **Running jobs**: finish during the drain; one still running after 30 min is paused and continues automatically as a continuation round (one extra round entry in its history).
+2. **A short offline moment at switch-over** while the coordinator restarts (the apps' existing "reconnecting" state; length measured in M10).
+3. **Running jobs are paused at the switch** and continue automatically as a continuation round (one extra round entry in their history); chat turns running at that moment are interrupted and wait for the user's next message.
 4. **tmux windows the user made by hand** are no longer shown or attachable in the app, and the peers tool no longer sees AI CLIs running in tmux; they keep running in tmux and are listed in the migration report.
 5. **The lead's own tool calls change name** (its shell and file reads become worker calls); results are the same, loopback-fast. Old lead chats continue on their session if opencode's export/import holds across instances (U12 proves it), else on a summary with the full history readable.
 6. **Anything outside Manta that read tmux** (user scripts, an rc file auto-attach) stops seeing Manta's windows.
@@ -233,25 +241,20 @@ Confirmed, and made a requirement:
 2. **Migration fidelity on the largest real state** (cross-instance `opencode session import` unverified; 119 windows of history). Mitigation: rehearsal on a copy of this box; summary fallback; nothing switched on a failed verify.
 3. **Load relief smaller than hoped**: the agents' 4 GB stays on the box. Mitigation: M5 gate before release with before/after numbers; Freestyle workers are the next iteration.
 4. **Sonnet-class agents diverging** on the protocol or the 7,097-line job-engine split. Mitigation: frozen U1 package, independent conformance and contract authors, file ownership per unit, owner reviews at R1–R4, fix budget 25 %.
-5. **Seams that v1 never exercises** rot before Freestyle arrives. Mitigation: U16 runs a real remote worker with its own filesystem; conformance runs one scenario with the worker in a separate directory/container and no shared paths.
+5. **Seams that v1 never exercises** rot before Freestyle arrives. Mitigation: the conformance suite runs the real stack with the worker in a separate container and no shared paths (U2/U14), even though v1 ships one server only.
 6. **Event volume and store growth** (unmeasured). Mitigation: finished parts only, deltas only while watched, M3 early in U6/U7.
 7. **Agent environment drift** after the switch: a system-managed service gets a minimal environment by default (no `~/.local/bin` on PATH, no login-shell variables, different /tmp), so agents could silently stop finding `fs-run.sh` or the Freestyle key and fall back to running tests on the box. Mitigation: environment captured from today's service, never defaulted; the §13.3 parity probe and fs-run sample gate the switch-over; a failed probe rolls back.
 
-## 15. Questions only you can answer
+## 15. Questions
 
-1. **Remote workers on your own servers in v1** (U16, +3 agent-days, off the critical path): in (recommended; it is also the only real test of the Freestyle seams) / later.
-2. **Switch-over window**: drain up to 30 min, then pause and continue still-running jobs (recommended) / wait for every job to finish however long.
-3. **Accept the §13.2 exceptions**, in particular open terminals ending once at switch-over (recommended: yes, it is what any update does today) — or ask for terminal hand-over (adds days, keeps tmux code alive one more release).
-4. **UI** (nothing designed, each needs your approval): v1 is CLI-only for remote-worker enrolment and reuses today's states (recommended); later candidates: a workers list in Settings, a "waking" indicator for Freestyle, a spend view.
-
-Answered by the decision and dropped: who pays Freestyle, hosted onboarding, subscriptions on hosted/Freestyle, opt-in vs default migration (everyone moves, this box first).
+All four decisions are answered (§0.1). Nothing is open for the user before Wave 0. Earlier decisions also settled: who pays Freestyle, hosted onboarding, subscriptions on hosted/Freestyle, opt-in vs default migration (everyone moves, this box first).
 
 ## 16. Later iterations: Freestyle for load, then hosted
 
 **16.1 Seams v1 keeps so Freestyle drops in without rework.**
 - Protocol fields and frames already in Appendix A and in the conformance suite: `kind` (`freestyle-home`, `freestyle-task`), `credMode` (`edge`), `vmId`, `worker.idle`, `prepare`, `idleAfterMs`, and the `waking` state in Appendix B. v1 validates and stores them; the coordinator ignores `worker.idle` and never sends `prepare`.
 - The coordinator never touches worker paths (asserted); every file the user gets (pages, files, media, widgets) and every secret travels as bytes over the protocol, even on loopback.
-- Workers can work from a pushed commit and a repo URL (U16), the path task VMs use.
+- The daemon's repo cache and clone-from-URL path is specified in the protocol (`workdir.repoUrl`) and exercised by the conformance suite's separate-container scenario; remote workers and task VMs reuse it.
 - Placement is one function with ordered candidate sources; Freestyle is a new source plus a provider module (old U10), not a change to run coordination.
 - The lead has no local shell already, so a remote HOME changes nothing for it.
 - Credentials are a per-worker setting, not a code path; edge injection adds a provider step, not a daemon change.
@@ -405,15 +408,14 @@ Rules for every unit: build only against the U1 package and never change it (ask
 - **U15 App contract suite** — `tests/app-contract/`: an inventory of every HTTP endpoint, RPC channel and WebSocket event the desktop and iOS apps use (from their code), with recorded request/response shapes from today's server on fixture state; a runner that replays them against any server. Written by an agent that builds nothing else. *Accept:* passes against today's server; inventory reviewed at R1; covers pairing, chats, jobs, tracker, routines, schedules, terminals, search, pages/files.
 - **U13 Packaging** — one build with `coordinator|worker|migrate` subcommands on the existing Node runtime bundle (node-pty included), user units for coordinator and worker (systemd/launchd), release manifest with sha256, self-update of both, CI build + smoke per target. *Accept:* `--version` and a conformance smoke run per target in CI; a coordinator restart leaves the worker unit running; the worker unit carries the captured environment and drop-ins (§13.3).
 - **U3 Coordinator store** — `src/coordinator/store/` (SQLite WAL, migrations, FTS5), importer from the JSON job store. Contract: `conversations.upsertPart(frame)`, `conversations.read(convId, {after})`, `search(q)`, `runs.*`, `workers.*`. *Accept:* idempotent upsert under replay; 100k-part conversation reads page in < 50 ms on the test VM; the existing job store imports with no field lost; no full-table read on any request path (query-plan test).
-- **U4 Gateway** — `src/coordinator/workers/gateway.mjs`, `enroll.mjs`, `registry.mjs`, `limits.mjs`; loopback auto-enrol for the local worker; CLI `manta worker code|list|remove`. *Accept:* auto-enrol needs no user step; enrol by code (expiry, single use); refuse revoked/unknown/out-of-range and v1-unsupported kinds; revoke closes the link < 1 s; the credential never appears in a log; limits engine unit-tested for each §5.3 rule.
+- **U4 Gateway** — `src/coordinator/workers/gateway.mjs`, `enroll.mjs`, `registry.mjs`, `limits.mjs`; loopback auto-enrol for the local worker; CLI `manta worker list|remove`. *Accept:* auto-enrol needs no user step;  refuse revoked/unknown/out-of-range and v1-unsupported kinds (`byo`, `freestyle-*`); revoke closes the link < 1 s; the credential never appears in a log; limits engine unit-tested for each §5.3 rule.
 - **U6 Daemon core** — `src/worker/`: CLI `enroll|run|status|profile`, link client (backoff 1→30 s + jitter), journal, opencode supervisor (pinned version, loopback + password, restart on crash; `attached` mode that adopts the existing opencode data and worktrees in place), workdirs + GC (daemon-created only), the runner moved from `delegate.mjs` (worktree setup, session, prompt, raw-outcome settle, ceiling/stall, pause/stop, lost runs, usage capture), conversation host (event subscription → `conv.*` frames). *Accept:* the runner's moved tests pass in `src/worker/`; kill/restart recovery; two profiles on one machine don't share state; attached mode continues a fixture session on its id; opencode gets exactly the captured environment (§13.3, test compares it); M3 measured and committed.
 - **U9 Exec/fs/PTY/artifacts** — `src/worker/exec.mjs`, `fs.mjs`, `pty.mjs` (today's node-pty module moved, launchers and sign-in env kept), `artifacts.mjs`; `src/coordinator/pty/` proxy to the app's existing terminal socket; pages/files/media/widgets tools send bytes; `secret_provide` materialises on the worker. *Accept:* output caps and timeouts; path confinement (no `..` escape, symlink test); PTY survives a coordinator restart and reattaches with replay and with gap; U15 terminal and pages/files cases green.
 - **U5 Run coordination** — `src/coordinator/runs/` plus the coordinator half of the job engine (admission, prompt composition, result delivery, budget booking) moved out of `delegate.mjs`; placement as an ordered list of sources. *Accept:* reducer-driven tests for queue, two-phase start, fencing, exactly-one-result; the job engine's coordinator-side tests pass after the move.
 - **U7 Conversation path** — `src/coordinator/conversations/`: app read API from the store in today's shapes, prompt path with client message ids, `watch` → app event stream, asks/answers. *Accept:* U15 chat cases green; a prompt shows live deltas, a question is answered, and history reads the same after the worker is stopped; I8/I9 hold through a coordinator restart.
 - **U8 Lead on coordinator** — `src/coordinator/lead/`: per-user opencode manager (start, sleep after 20 min idle, restart), lead ruleset, `worker_exec`/`worker_read`/`worker_list`/`worker_grep`/`conversation_read`/`conversation_search` in the Manta plugin, limits wiring. *Accept:* a lead prompt trying `bash`/`read` locally is denied; `worker_exec` works over loopback; limits enforced with a visible message; M1 and M8 measured.
 - **U11 tmux removal** — topology, session status, peers, routines, agents and project identity from records; delete tmux spawning from the coordinator; tmux kept only inside `manta migrate`. *Accept:* the I10 spawn hook passes across the coordinator's test suite; U15 green against the new stack; no reference to tmux remains outside `src/migrate/`.
-- **U12 Migration** — `src/migrate/`: pre-flight report, drain (30 min window, then pause → continuation), import (topology, jobs, routines, schedules and follow-ups, tracker, transcripts via opencode API), worker adoption in place, lead-session export/import with summary fallback, full verify (every transcript, every worktree's status), automatic rollback on failed verify; runs from the release's update path. *Accept:* on a fixture install counts match and rollback restores the old state byte for byte; a job mid-run continues as a continuation; a failed pre-flight leaves the install on the old version; pre-flight captures the opencode service environment and refuses if it can't (§13.3).
-- **U16 Remote workers** (droppable) — clone-from-URL into the repo cache, enrol by code over the network, placement check "can fetch the repo from a pushed commit". *Accept:* a second worker in a container with no shared filesystem runs a job from a pushed branch, streams its chat, opens a terminal and is revoked mid-run, all through the conformance runner.
+- **U12 Migration** — `src/migrate/`: pre-flight report, pause everything (today's pause; stop as cut off after 2 min), restart, automatic continuation of every paused job, import (topology, jobs, routines, schedules and follow-ups, tracker, transcripts via opencode API), worker adoption in place, lead-session export/import with summary fallback, full verify (every transcript, every worktree's status), automatic rollback on failed verify; runs from the release's update path. *Accept:* on a fixture install counts match and rollback restores the old state byte for byte; a job mid-run is paused and continues as a continuation on the same worktree; a failed pre-flight leaves the install on the old version; pre-flight captures the opencode service environment and refuses if it can't (§13.3).
 - **U14 Switch-over** — run U2 against the real stack; single-box E2E (coordinator + local worker, tmux absent, scripted model `scripts/opencode-v2/mock-anthropic.mjs`, no real quota); migration replay on a copy of this box's state and rollback replay; U15 against the migrated copy; M5, M8, M10 before/after; the §13.3 parity probe and fs-run sample. *Accept:* all green with logs and numbers committed; §13.1 table filled with results.
 
 ## Appendix D — Sources
