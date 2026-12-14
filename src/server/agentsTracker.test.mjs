@@ -334,7 +334,7 @@ test("the landed check wants the RECORDED version in the verified default branch
     assert.equal(await landed([{ commitSha: "not-a-sha", directory: repo }]), false);
     assert.equal(await landed([]), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}));
+}, { extra: { trackerLandedRecheckMs: 0 } }));
 
 test("the remote's default branch is the one that counts when there is a remote", () => run(async (f) => {
   const dir = mkdtempSync(join(tmpdir(), "tracker-landed-remote-"));
@@ -351,7 +351,7 @@ test("the remote's default branch is the one that counts when there is a remote"
     git(repo, "push", "-q", "origin", "main"); git(repo, "fetch", "-q");
     assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: tip }]), true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}));
+}, { extra: { trackerLandedRecheckMs: 0 } }));
 
 test("with a remote whose default branch can't be verified nothing counts as landed, whatever the local branch holds; a repository with no remote still uses its one local main", () => run(async (f) => {
   const dir = mkdtempSync(join(tmpdir(), "tracker-landed-unverified-"));
@@ -384,7 +384,7 @@ test("with a remote whose default branch can't be verified nothing counts as lan
     const only = commit(solo, "a.txt", "one\n", "base");
     assert.equal(await f.host.landed(RONDA, [{ directory: solo, commitSha: only }]), true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}));
+}, { extra: { trackerLandedRecheckMs: 0 } }));
 
 test("first use seats the seed's handlers through the ordinary seat-add, never one the user removed, and leaves a seat that is there as it is", () => run(async (f) => {
   const project = "fresh-project-0123456789";

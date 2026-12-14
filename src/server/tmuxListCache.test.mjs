@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { listProjects, run, _setRun, PROJECT_LIST_TTL_MS } from "./tmux.mjs";
 
-const FS = "\x1f";
+const FS = "\t"; // the field separator parseSessions splits on (tmux.mjs)
 
 function fakeTmux() {
   const calls = [];

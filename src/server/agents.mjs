@@ -1344,6 +1344,7 @@ export function createAgentsEngine({
   postPrompt = null, // (args) → Promise: writes a message into a chat through the handoff admission seam (a chat a handoff replaced is followed to its successor)
   trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
+  trackerLandedRecheckMs = 60_000, // how long a "not landed" answer (and a repository's default branch) is reused before git is asked again; tests pass 0
   trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
   trackerFleetView = null, // ({ runningJobIds }) → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
@@ -9004,8 +9005,7 @@ export function createAgentsEngine({
    */
   // The tracker asks whether an item's work landed on every pass, and each answer spawns several git processes from this large
   // process (a main-thread cost on a busy box). A version that landed stays landed, so that answer is kept for good; "not yet" is
-  // asked again after TRACKER_LANDED_RECHECK_MS, and the default branch of a repository is reused for as long.
-  const TRACKER_LANDED_RECHECK_MS = 60_000;
+  // asked again after `trackerLandedRecheckMs`, and the default branch of a repository is reused for as long.
   const landedVersions = new Set(); // `${directory}\0${commitSha}`
   const notLandedAt = new Map(); // same key → when it was last found not landed (on that target)
   const targetRefCache = new Map(); // directory → { at, ref }
@@ -9014,9 +9014,9 @@ export function createAgentsEngine({
     for (const v of versions) {
       if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
       const key = `${v.directory}\0${v.commitSha}`;
-      if (landedVersions.has(key)) continue;
+      if (trackerLandedRecheckMs > 0 && landedVersions.has(key)) continue; // 0 = nothing is kept (tests)
       const seen = notLandedAt.get(key);
-      if (seen != null && Date.now() - seen < TRACKER_LANDED_RECHECK_MS) return false;
+      if (seen != null && Date.now() - seen < trackerLandedRecheckMs) return false;
       const target = await cachedDefaultTargetRef(v.directory);
       if (!target) return false;
       if ((await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, target])) === 0 || (await squashLanded(v.directory, v.commitSha, target))) {
@@ -9031,7 +9031,7 @@ export function createAgentsEngine({
   }
   async function cachedDefaultTargetRef(directory) {
     const c = targetRefCache.get(directory);
-    if (c && Date.now() - c.at < TRACKER_LANDED_RECHECK_MS) return c.ref;
+    if (c && Date.now() - c.at < trackerLandedRecheckMs) return c.ref;
     const ref = await defaultTargetRef(directory);
     targetRefCache.set(directory, { at: Date.now(), ref });
     return ref;
