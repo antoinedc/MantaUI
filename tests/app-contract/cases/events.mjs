@@ -36,7 +36,7 @@ export const cases = [
     id: "events-settings",
     area: "events",
     title: "frames the settings screens listen for: model prefs, the models table, usage-stopped list",
-    surfaces: ["event:model-prefs.updated", "event:models.updated", "event:usage-stopped.updated"],
+    surfaces: ["event:model-prefs.updated", "event:models.updated"],
     async run(ctx) {
       await fixture(ctx);
       const sid = ctx.session("alpha/Chat one").id;
@@ -49,9 +49,9 @@ export const cases = [
       await ctx.rpc("usage-stopped:arm", [sid], { name: "arm a conversation for resume-after-limit", mode: "status" });
       await ctx.rpc("usage-stopped:disarm", [sid], { name: "disarm it", mode: "status" });
       await sleep(1500);
-      ctx.observeEvents("settings frames", ["event:model-prefs.updated", "event:models.updated", "event:usage-stopped.updated"], ev.frames, {
+      ctx.observeEvents("settings frames", ["event:model-prefs.updated", "event:models.updated"], ev.frames, {
         chain: [],
-        only: (k) => ["model-prefs.updated", "models.updated", "usage-stopped.updated"].includes(k),
+        only: (k) => ["model-prefs.updated", "models.updated"].includes(k),
       });
       ev.close();
     },

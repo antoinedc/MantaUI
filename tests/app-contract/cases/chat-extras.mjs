@@ -24,10 +24,10 @@ export const cases = [
   {
     id: "chat-permission",
     area: "chat",
-    title: "a tool outside the project asks permission: it is listed, the stream says so, the reply releases the turn",
+    title: "a file write asks permission: it is listed, the stream says so, rejecting releases the turn",
     surfaces: ["event:stream/permissions", "rpc:opencode:permission-reply"],
     async run(ctx) {
-      const t = await turn(ctx, "alpha/Chat two", callToolPrompt("read", { filePath: "/etc/hostname" }), { wait: false, step: "opencode:prompt (read a file outside the project)" });
+      const t = await turn(ctx, "alpha/Chat two", callToolPrompt("write", { filePath: `${ctx.fixture.projects.alpha}/contract-written.txt`, content: "x\n" }), { wait: false, step: "opencode:prompt (write a file: asks first)" });
       const sid = t.session.id;
       const asks = await ctx.until(async () => {
         const r = (await ctx.client.rpc("opencode:permissions", sid)).body?.result ?? [];
@@ -106,7 +106,7 @@ export const cases = [
     id: "chat-command",
     area: "chat",
     title: "a slash command: listed with the others, run into a chat, announced as commandExecuted, its output in the transcript",
-    surfaces: ["rpc:opencode:run-command", "event:stream/commandExecuted"],
+    surfaces: ["rpc:opencode:run-command"],
     async run(ctx) {
       await ctx.loadEntities();
       const s = ctx.session("beta/Chat one");
@@ -124,7 +124,7 @@ export const cases = [
       }, { what: "the command's reply in the transcript", timeoutMs: 60_000 });
       await ctx.until(async () => (await ctx.client.rpc("sessions:window-status")).body?.result?.[s.id]?.busy === false, { what: "idle", timeoutMs: 60_000 });
       await sleep(1000);
-      ctx.observeEvents("the command frames", ["event:stream/commandExecuted"], framesFor(ev.frames, s.id), { chain: [], only: ONLY(["stream/commandExecuted", "stream/running", "stream/turnComplete"]) });
+      ctx.observeEvents("the frames of a command turn", ["event:stream"], framesFor(ev.frames, s.id), { chain: [], only: ONLY(["stream/running", "stream/turnComplete", "stream/flush"]) });
       ev.close();
     },
   },

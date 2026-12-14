@@ -128,6 +128,8 @@ export async function startStack({ log = () => {}, keepRoot = false } = {}) {
         small_model: "anthropic/claude-haiku-4-5",
         command: { contract: { template: "Reply with exactly: contract command ran $ARGUMENTS", description: "the contract suite's own command" } },
         disabled_providers: ["opencode"],
+        // a file write asks first, so a permission request can be raised on demand (cases/chat-extras.mjs)
+        permission: { edit: "ask" },
         provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } },
       },
       null,

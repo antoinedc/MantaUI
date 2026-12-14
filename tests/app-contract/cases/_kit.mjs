@@ -105,7 +105,7 @@ export async function toolCall(ctx, chat, tool, args, surfaces, { mask = [], exp
   const msgs = await readMessages(ctx, t.session.id);
   const part = toolParts(msgs, tool).at(-1);
   ctx.expect(part, `the transcript has a ${tool} tool part; the end of the transcript: ${describeMsgs(msgs)}`);
-  ctx.expect(part.state?.status === expectStatus, `${tool} ended ${part.state?.status}, expected ${expectStatus}: ${JSON.stringify(part.state?.output ?? part.state?.error)?.slice(0, 300)}`);
+  ctx.expect(part.state?.status === expectStatus, `${tool} ended ${part.state?.status}, expected ${expectStatus}: ${JSON.stringify(part.state?.output ?? part.state?.error)?.slice(0, 300)} (input ${JSON.stringify(part.state?.input)})`);
   let output = String(part.state?.output ?? part.state?.error ?? "");
   let value = output;
   if (parse) {
@@ -120,5 +120,6 @@ export async function toolCall(ctx, chat, tool, args, surfaces, { mask = [], exp
     for (const m of mask) value = value.replace(m, "<masked>");
   }
   if (record) ctx.observe(`the ${tool} tool's answer`, surfaces, { status: part.state.status, output: value });
+  else for (const s of surfaces) ctx.exercised.add(s);
   return { part, output, value, session: t.session };
 }

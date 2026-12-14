@@ -172,6 +172,8 @@ export const cases = [
       ctx.expect(cancelled.status === 200, `inbox-cancel answered ${cancelled.status} ${JSON.stringify(cancelled.body)}`);
       await ctx.rpc("opencode:abort", [sid], { name: "abort to end the long command" });
       await ctx.until(async () => (await ctx.client.rpc("sessions:window-status")).body?.result?.[sid]?.busy === false, { what: "idle after abort" });
+      await sleep(800);
+      ctx.observeEvents("the inbox frames while a message is queued", ["event:stream/inbox"], framesFor(t.frames, sid), { chain: [], only: (k) => k === "stream/inbox" });
       t.ev.close();
     },
   },
