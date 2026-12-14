@@ -3167,12 +3167,17 @@ test("AC-11: at most routinesConcurrency runs are going; a due run waits behind 
   assert.equal((await w2.engine.runGet(run.id)).run.waitingForSlot, undefined);
 });
 
-test("AC-13: a routine in no project runs as it always did: headless, no job, no automatic card", async () => {
+/** A routine in a folder that belongs to no project, its first run started (a `jobMode` world, so a job would be possible). */
+async function noProjectRun() {
   const w = makeWorld({ jobMode: true });
   w.dirs.add("/other");
   const r = await w.make({ directory: "/other" });
   await w.tickAt(at(9, 0, 10));
-  const run = w.runs(r.id)[0];
+  return { w, run: w.runs(r.id)[0] };
+}
+
+test("AC-13: a routine in no project runs as it always did: headless, no job, no automatic card", async () => {
+  const { w, run } = await noProjectRun();
   assert.equal(w.startedJobs.length, 0);
   assert.equal(w.created.length, 1);
   assert.equal(w.created[0].id, run.sessionID);
@@ -3259,16 +3264,9 @@ test("AC-8: with no words the report goes alone; a run with no report can't be s
 });
 
 test("AC-13: a routine in no project sends to a chat in its own folder", async () => {
-  const { w, run } = await (async () => {
-    const w = makeWorld({ jobMode: true });
-    w.dirs.add("/other");
-    const r = await w.make({ directory: "/other" });
-    await w.tickAt(at(9, 0, 10));
-    const run = w.runs(r.id)[0];
-    await w.report(run.sessionID, { outcome: "findings" });
-    await w.settle(run.sessionID);
-    return { w, run };
-  })();
+  const { w, run } = await noProjectRun();
+  await w.report(run.sessionID, { outcome: "findings" });
+  await w.settle(run.sessionID);
   await w.engine.sendToChat({ runId: run.id, text: "look" }, posting(w));
   assert.deepEqual(w.chatOpens.at(-1), { directory: "/other", project: null });
   assert.equal(w.run(run.id).sent.at(-1).via, "composer");

@@ -96,6 +96,16 @@ describe("ChatPanel — routine run", () => {
   describe("AC-7 / AC-8: the pinned composer sends the report to the project chat", () => {
     const composer = () => h!.container.querySelector('[data-testid="routine-composer"]') as HTMLElement;
     const labelled = (what: string) => composer().querySelector(`[aria-label="${what}"]`);
+    const sendOk = () => vi.fn(() => Promise.resolve({ ok: true as const, sessionId: "ses_chat", messageId: "msg_1", chatName: "better-ui" }));
+    /** The composer's box with `text` typed the way a person does (an input event, so React's state follows). */
+    async function typeIntoBox(text: string) {
+      const box = composer().querySelector("textarea") as HTMLTextAreaElement;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      return box;
+    }
 
     it("is the chat's composer without ⏰/🔑/🪝, the model picker, plan chip, trust row or slash commands, outside the scroller so it stays put", async () => {
       await open();
@@ -123,14 +133,9 @@ describe("ChatPanel — routine run", () => {
     });
 
     it("sends the typed words with the run and says it went; the box clears", async () => {
-      const send = vi.fn(() => Promise.resolve({ ok: true as const, sessionId: "ses_chat", messageId: "msg_1", chatName: "better-ui" }));
+      const send = sendOk();
       await open(routineRunMessages(), {}, { routinesSendToChat: send });
-      const box = composer().querySelector("textarea") as HTMLTextAreaElement;
-      await act(async () => {
-        const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
-        set.call(box, "fix this");
-        box.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      const box = await typeIntoBox("fix this");
       await click(labelled("Send the report to the chat"));
       expect(send).toHaveBeenCalledWith({ runId: "run_dg_23", text: "fix this" });
       expect(composer().textContent).toContain("Sent to the better-ui chat.");
@@ -138,7 +143,7 @@ describe("ChatPanel — routine run", () => {
     });
 
     it("sends the report alone from the Send button with an empty box, never from a stray Enter", async () => {
-      const send = vi.fn(() => Promise.resolve({ ok: true as const, sessionId: "ses_chat", messageId: "msg_1", chatName: "better-ui" }));
+      const send = sendOk();
       await open(routineRunMessages(), {}, { routinesSendToChat: send });
       const box = composer().querySelector("textarea") as HTMLTextAreaElement;
       await act(async () => {
@@ -152,12 +157,7 @@ describe("ChatPanel — routine run", () => {
     it("a refused send says why, keeps the words and never claims success", async () => {
       const send = vi.fn(() => Promise.reject(new Error("Couldn't reach the chat: session not found")));
       await open(routineRunMessages(), {}, { routinesSendToChat: send });
-      const box = composer().querySelector("textarea") as HTMLTextAreaElement;
-      await act(async () => {
-        const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
-        set.call(box, "fix this");
-        box.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      const box = await typeIntoBox("fix this");
       await click(labelled("Send the report to the chat"));
       const alert = composer().querySelector('[role="alert"]');
       expect(alert?.textContent).toBe("Couldn't send — Couldn't reach the chat: session not found");

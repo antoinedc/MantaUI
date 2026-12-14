@@ -48,7 +48,7 @@ import {
   TextLink,
   useNowMs,
 } from "./RoutinesParts";
-import { errMessage, hasReportView, openChatAt, routinesToast, runAction, useRoutinesRefetch } from "./routinesData";
+import { errMessage, hasReportView, openChatAt, routinesToast, runAction, useAlive, useRoutinesRefetch } from "./routinesData";
 import {
   ABOUT_ITEM,
   cadenceText,
@@ -127,13 +127,7 @@ export function RoutineDetail({
   const destRef = useRef<HTMLSpanElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const marked = useRef<string | null>(null);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
 
   const load = useCallback(async () => {
     try {

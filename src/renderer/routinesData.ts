@@ -63,6 +63,18 @@ export function useRoutinesSummary(pollMs: number, generation = 0): {
   return { summary, error, reload };
 }
 
+/** A ref that is true while the component is mounted: a read that comes back after it left must not set state. */
+export function useAlive() {
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  return alive;
+}
+
 export function errMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }

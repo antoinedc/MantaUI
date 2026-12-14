@@ -12,7 +12,7 @@ import { X } from "lucide-react";
 import { ChatPanel } from "./ChatPanel";
 import { IconButton } from "./IconButton";
 import { RoutinesHeader, CrumbLink, CrumbSep, PageColumn } from "./RoutinesParts";
-import { errMessage, openChatAt, useRoutinesRefetch } from "./routinesData";
+import { errMessage, openChatAt, useAlive, useRoutinesRefetch } from "./routinesData";
 import { basename, isTerminal, runCrumbLabel } from "./routinesView";
 import type { RoutineRunBinding } from "./routineRunContext";
 
@@ -45,13 +45,7 @@ export function RoutineRunView({
   const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
   const marked = useRef<string | null>(null);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
 
   const load = useCallback(async () => {
     try {

@@ -1756,6 +1756,20 @@ export function createRoutinesEngine(deps) {
     });
   }
 
+  /**
+   * The agent a run takes (Agents Phase 2): its key, the project brief that goes on top of the opening text, and — when the agent has become
+   * unavailable — its name, for the one-line note. A saved agent that is now refused (the Architect) fails the run (the throw): no session or
+   * task, no fallback to another agent.
+   */
+  async function resolveRunAgent(routine) {
+    const out = { agentKey: null, seat: "", instructionsBytes: 0, unavailable: null };
+    if (!routine.agent) return out;
+    const found = agents ? await agents.routineAgent(routine.agent, routine.directory).catch(() => null) : null;
+    if (found?.refused) throw new Error(found.refused);
+    if (!found) return { ...out, unavailable: routine.agent };
+    return { ...out, agentKey: found.key, seat: found.seat ?? "", instructionsBytes: Number.isFinite(found.instructionsBytes) ? found.instructionsBytes : 0 };
+  }
+
   /** §4.2 steps 2–6. Every failure is a human sentence on a `failed` run; nothing falls back to the user's checkout. */
   async function startRun(run, routine) {
     if (isInternalKind(routine.kind)) return startRefreshRun(run, routine);
@@ -1796,22 +1810,7 @@ export function createRoutinesEngine(deps) {
       const model = routine.model ?? undefined;
       // The agent and the opening text are decided once and written down BEFORE the session exists: a crash-resend
       // sends exactly this, whatever the routine, the agent or the project brief say by then.
-      let agentKey = null;
-      let seat = "";
-      let instructionsBytes = 0;
-      let unavailable = null;
-      if (routine.agent) {
-        const found = agents ? await agents.routineAgent(routine.agent, routine.directory).catch(() => null) : null;
-        // a saved agent that is now refused (the Architect) fails the run: no session, no fallback to another agent
-        if (found?.refused) throw new Error(found.refused);
-        if (found) {
-          agentKey = found.key;
-          seat = found.seat ?? "";
-          instructionsBytes = Number.isFinite(found.instructionsBytes) ? found.instructionsBytes : 0;
-        } else {
-          unavailable = routine.agent;
-        }
-      }
+      const { agentKey, seat, instructionsBytes, unavailable } = await resolveRunAgent(routine);
       const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable });
       const contextReport = await runContextReport({ cwd, openingText, seat, instructionsBytes });
       if (!(await patchRun(run.id, { agentKey, openingText, contextReport }))) {
@@ -1844,20 +1843,7 @@ export function createRoutinesEngine(deps) {
   async function startJobRun(run, routine, project) {
     try {
       if (!isDirectory(routine.directory)) throw new Error("The folder no longer exists.");
-      let agentKey = null;
-      let seat = "";
-      let unavailable = null;
-      if (routine.agent) {
-        const found = agents ? await agents.routineAgent(routine.agent, routine.directory).catch(() => null) : null;
-        // a saved agent that is now refused (the Architect) fails the run: no task, no fallback to another agent
-        if (found?.refused) throw new Error(found.refused);
-        if (found) {
-          agentKey = found.key;
-          seat = found.seat ?? "";
-        } else {
-          unavailable = routine.agent;
-        }
-      }
+      const { agentKey, seat, unavailable } = await resolveRunAgent(routine);
       let chat;
       try {
         chat = await chats.open({ directory: routine.directory, project });
