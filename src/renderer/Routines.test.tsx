@@ -43,6 +43,7 @@ describe("Routines", () => {
   const store = createRoutinesStore();
   beforeEach(async () => {
     resetStore();
+    localStorage.clear();
     pinDemoClock(ROUTINES_T0);
     summary = await store.summary();
   });
@@ -67,7 +68,7 @@ describe("Routines", () => {
     return props;
   }
 
-  it("draws the four sections from the summary, eight routines in the table, no follow-ups section", () => {
+  it("draws the four sections from the summary, seven enabled routines in the table (the paused one is hidden by default), no follow-ups section", () => {
     mountPane();
     const text = h!.text();
     for (const t of ["Needs you", "Unread", "Running now", "Your routines"]) {
@@ -75,7 +76,7 @@ describe("Routines", () => {
     }
     expect(text.toLowerCase()).not.toContain("follow-ups in a chat");
     expect(h!.container.querySelector(".manta-routines-followups")).toBeNull();
-    expect(h!.container.querySelectorAll(".manta-routines-table [role=button]").length).toBe(8);
+    expect(h!.container.querySelectorAll(".manta-routines-table [role=button]").length).toBe(7);
     expect(text).not.toMatch(/findings/i);
     expect(text).toContain("14 bug reports are older than 90 days");
     expect(text).toContain("Tomorrow 9:00");
