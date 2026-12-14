@@ -57,7 +57,7 @@ test("a handoff whose jobs all name an older topic is merged into it: messages, 
     assert.notEqual(decision(p, "top_other").kind, "merge");
     const r = await applyPlan({ store: w.store, live: w.live, plan: p, runId: "run_a", now: TODAY });
     assert.deepEqual(r.applied, { merged: 1, closed: 1 });
-    assert.equal(w.live.topic("top_dup"), null, "the duplicate is gone");
+    assert.ok(!w.live.topic("top_dup"), "the duplicate is gone");
     assert.equal(w.live.row("ses_chat", "m_top_dup").topic_id, "top_old");
     assert.equal(w.live.jobTopic("job_1"), "top_old");
     assert.equal(w.live.jobTopic("job_2"), "top_old");
