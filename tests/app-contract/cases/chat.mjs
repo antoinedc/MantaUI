@@ -66,7 +66,7 @@ export const cases = [
       const running = stream.filter((f) => f.sub === "running");
       ctx.expect(running.some((f) => f.payload?.running === true), "a stream/running frame says the turn started");
       ctx.expect(stream.some((f) => f.sub === "turnComplete"), "a stream/turnComplete frame ends the turn");
-      const flushed = stream.filter((f) => f.sub === "flush").map((f) => f.payload?.text ?? "").join("");
+      const flushed = stream.filter((f) => f.sub === "flush" && f.payload?.replay !== true).map((f) => f.payload?.text ?? "").join("");
       ctx.expect(flushed.includes("pong from the contract"), `the streamed text reaches the client (flush frames said: ${JSON.stringify(flushed)})`);
       const firstRunning = mine.findIndex((f) => f.kind === "stream" && f.sub === "running" && f.payload?.running === true);
       const complete = mine.findIndex((f) => f.kind === "stream" && f.sub === "turnComplete");

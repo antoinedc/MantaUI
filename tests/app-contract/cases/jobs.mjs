@@ -88,7 +88,7 @@ export const cases = [
       const ev = ctx.client.events({});
       await ev.opened();
       // the tool → plugin → POST /api/delegate; trust mode is off, so the job waits for the user's approval
-      const t = await turn(ctx, "beta/Jobs", callToolPrompt("delegate", { prompt: "Reply with exactly: approved job done" }), { wait: false, step: "opencode:prompt (the model calls the delegate tool)" });
+      const t = await turn(ctx, "beta/Jobs", callToolPrompt("delegate", { prompt: "Reply with exactly: approved job done", tools: [{ permission: "bash", pattern: "echo *" }] }), { wait: false, step: "opencode:prompt (the model calls the delegate tool)" });
       const pending = await ctx
         .until(async () => {
           const r = (await ctx.client.rpc("delegate:pending-approvals", parent.id)).body?.result ?? [];
@@ -107,7 +107,7 @@ export const cases = [
       ctx.expect(textOf((await readMessages(ctx, parent.id)).find((m) => toolParts([m], "delegate").length) ?? {}) !== undefined, "the delegate tool call is in the transcript");
       await ctx.rpc("delegate:pending-approvals", [parent.id], { name: "no approval pending after approving" });
 
-      const t2 = await turn(ctx, "beta/Jobs", callToolPrompt("delegate", { prompt: "Reply with exactly: declined job" }), { wait: false, step: "opencode:prompt (a second delegate call)" });
+      const t2 = await turn(ctx, "beta/Jobs", callToolPrompt("delegate", { prompt: "Reply with exactly: declined job", tools: [{ permission: "bash", pattern: "ls *" }] }), { wait: false, step: "opencode:prompt (a second delegate call)" });
       const second = await ctx.until(async () => {
         const r = (await ctx.client.rpc("delegate:pending-approvals", parent.id)).body?.result ?? [];
         return r.length ? r : null;

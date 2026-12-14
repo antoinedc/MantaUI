@@ -2,7 +2,7 @@
 // App routes are /rpc channels; the agents' routes are /api/* reached through the Manta plugin by making the scripted model call the
 // tool, exactly as production does (a few are also hit directly to record their refusals).
 
-import { callToolPrompt, fixture, readMessages, sleep, textOf, toolCall, toolParts, turn } from "./_kit.mjs";
+import { callToolPrompt, describeMsgs, fixture, readMessages, sleep, textOf, toolCall, toolParts, turn } from "./_kit.mjs";
 
 async function runStatus(ctx, runId) {
   const r = (await ctx.client.rpc("routines:run-get", runId)).body?.result;
@@ -131,10 +131,15 @@ export const cases = [
       const before = (await readMessages(ctx, chat.id)).length;
       const fired = await ctx.http("POST", "/api/schedule", { body: { cron, prompt: "Reply with exactly: follow-up fired", recurring: false, label: "fires", sessionID: chat.id, directory: chat.cwd }, name: "schedule a one-shot follow-up for the next minute", mode: "schema" });
       ctx.expect(fired.status === 200, `the one-shot is accepted, got ${fired.status}`);
-      await ctx.until(async () => {
-        const msgs = await readMessages(ctx, chat.id);
-        return msgs.length > before + 1 && msgs.some((m) => textOf(m) === "follow-up fired") ? msgs : null;
-      }, { what: "the follow-up to fire into the chat", timeoutMs: 150_000, intervalMs: 1000 });
+      await ctx
+        .until(async () => {
+          const msgs = await readMessages(ctx, chat.id);
+          return msgs.length > before + 1 && msgs.some((m) => textOf(m) === "follow-up fired") ? msgs : null;
+        }, { what: "the follow-up to fire into the chat", timeoutMs: 120_000, intervalMs: 1000 })
+        .catch(async (e) => {
+          const jobs = (await ctx.client.rpc("schedule:list", chat.id)).body?.result;
+          throw new Error(`${e.message}; cron ${cron}, now ${new Date().toString()}; jobs ${JSON.stringify(jobs)}; transcript ${describeMsgs(await readMessages(ctx, chat.id), 2)}`);
+        });
       await ctx.until(async () => !((await ctx.client.rpc("schedule:list", chat.id)).body?.result ?? []).some((j) => j.id === fired.body.id), { what: "the one-shot to delete itself after firing", timeoutMs: 30_000 });
       ctx.observe("the one-shot follow-up fired", ["http:POST /api/schedule"], { replyInChat: true, jobGoneAfterFiring: true });
     },

@@ -29,10 +29,14 @@ export const cases = [
     async run(ctx) {
       const t = await turn(ctx, "alpha/Chat two", callToolPrompt("write", { filePath: `${ctx.fixture.projects.alpha}/contract-written.txt`, content: "x\n" }), { wait: false, step: "opencode:prompt (write a file: asks first)" });
       const sid = t.session.id;
-      const asks = await ctx.until(async () => {
-        const r = (await ctx.client.rpc("opencode:permissions", sid)).body?.result ?? [];
-        return r.length ? r : null;
-      }, { what: "a permission request to be listed", timeoutMs: 45_000 });
+      const asks = await ctx
+        .until(async () => {
+          const r = (await ctx.client.rpc("opencode:permissions", sid)).body?.result ?? [];
+          return r.length ? r : null;
+        }, { what: "a permission request to be listed", timeoutMs: 25_000 })
+        .catch(async (e) => {
+          throw new Error(`${e.message}; transcript: ${describeMsgs(await readMessages(ctx, sid), 3)}`);
+        });
       const listed = await ctx.rpc("opencode:permissions", [sid], { name: "the open permission request", mode: "schema" });
       ctx.expect(listed.result.length === 1 && listed.result[0].sessionID === sid, "one permission request is open for the chat");
       await t.ev.waitFor((f) => f.kind === "stream" && f.sub === "permissions", { what: "a stream/permissions frame" });

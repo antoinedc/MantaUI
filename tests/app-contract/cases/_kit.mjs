@@ -14,7 +14,8 @@ export async function waitTurnEnd(ctx, sessionId, before, { timeoutMs = 90_000 }
       const st = (await ctx.client.rpc("sessions:window-status")).body?.result?.[sessionId];
       const msgs = (await ctx.client.rpc("opencode:messages", sessionId)).body?.result ?? [];
       const last = msgs.at(-1);
-      return msgs.length > before + 1 && st && !st.busy && !st.running && last?.info?.role === "assistant" && last.info?.time?.completed ? msgs : null;
+      const idle = st ? !st.busy && !st.running : true; // a hidden (window-less) session has no status entry
+      return msgs.length > before + 1 && idle && last?.info?.role === "assistant" && last.info?.time?.completed && last.info?.finish !== "tool-calls" ? msgs : null;
     },
     { timeoutMs, what: `the turn in ${sessionId} to end` },
   );
@@ -33,7 +34,7 @@ export async function turn(ctx, chat, text, { wait = true, step = "opencode:prom
     await ctx.loadEntities();
     ctx._loaded = true;
   }
-  const s = ctx.session(chat);
+  const s = typeof chat === "string" ? ctx.session(chat) : chat;
   const ev = ctx.client.events({});
   await ev.opened();
   await ev.waitFor((f) => f.kind === "runningSet", { what: "the first runningSet frame" });
@@ -68,7 +69,7 @@ export const toolParts = (msgs, name) => msgs.flatMap((m) => partsOf(m)).filter(
 export function describeMsgs(msgs, n = 3) {
   return msgs
     .slice(-n)
-    .map((m) => `${m.info?.role}[${(m.parts ?? []).map((p) => (p.type === "tool" ? `tool ${p.tool}:${p.state?.status}${p.state?.status === "error" ? ` ${JSON.stringify(p.state.error)?.slice(0, 120)}` : ` ${JSON.stringify(p.state?.output ?? "")?.slice(0, 120)}`}` : `${p.type}:${JSON.stringify(p.text ?? "")?.slice(0, 80)}`)).join(" | ")}]`)
+    .map((m) => `${m.info?.role}[${(m.parts ?? []).map((p) => (p.type === "tool" ? `tool ${p.tool}:${p.state?.status}${p.state?.status === "error" ? ` ${JSON.stringify(p.state.error)?.slice(0, 120)}` : ` ${JSON.stringify(p.state?.output ?? "")?.slice(0, 120)}`}` : `${p.type}:${JSON.stringify(p.text ?? "")?.slice(0, 700)}`)).join(" | ")}]`)
     .join("  ");
 }
 
@@ -122,4 +123,12 @@ export async function toolCall(ctx, chat, tool, args, surfaces, { mask = [], exp
   if (record) ctx.observe(`the ${tool} tool's answer`, surfaces, { status: part.state.status, output: value });
   else for (const s of surfaces) ctx.exercised.add(s);
   return { part, output, value, session: t.session };
+}
+
+/** A window-less (hidden) chat in `project`'s folder, prompted directly: the box does not track it as a project conversation. */
+export async function hiddenChat(ctx, project, title) {
+  const made = await ctx.rpc("opencode:create-ephemeral-session", [{ directory: ctx.fixture.projects[project], title }], { name: `a hidden chat "${title}"` });
+  ctx.expect(made.result?.ok === true, `create-ephemeral-session answered ${JSON.stringify(made.body)}`);
+  ctx.alias("ses", made.result.sessionId, `hidden/${title}`);
+  return { id: made.result.sessionId, cwd: ctx.fixture.projects[project], name: `hidden/${title}` };
 }

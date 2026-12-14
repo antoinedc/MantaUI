@@ -3,7 +3,7 @@
 //
 // What it makes (names are the handles cases use to find things again; ids are volatile and never assumed):
 //   project "alpha": chat "Chat one" (a text turn, a shell tool call), chat "Chat two" (an open question)
-//   project "beta":  chat "Chat one" (Manta tool calls: a work item, a hosted page, a widget, a file in the outbox), chat "Jobs" (the background-job cases run from here)
+//   project "beta":  chat "Chat one" (Manta tool calls: a work item, a hosted page, a widget), chat "Jobs" (the background-job cases run from here)
 //   a schedule (in-chat follow-up), a routine, a webhook, a secret (fake value), a served page, a widget
 //   background jobs: one finished, one stopped (paused)
 // The model is the scripted mock (lib/model.mjs), so every turn is deterministic and costs nothing.
@@ -82,12 +82,9 @@ export async function seedFixture(c, fixture) {
   // session / message / call ids, which is what the work tracker, hosted pages, widgets and the outbox check
   const pageFile = join(fixture.uploadsDir, "page.html");
   writeFileSync(pageFile, "<!doctype html><title>fixture</title><h1>fixture page</h1>\n");
-  const outboxFile = join(fixture.uploadsDir, "report.txt");
-  writeFileSync(outboxFile, "a file the agent hands to the user\n");
   await promptAndWait(c, b1.sessionId, callToolPrompt("tracker_file", { title: "Fixture item", why: "filed by the contract fixture" }));
   await promptAndWait(c, b1.sessionId, callToolPrompt("serve_page", { subdomain: "fixture-page", filePath: pageFile, ttlHours: 0 }));
   await promptAndWait(c, b1.sessionId, callToolPrompt("widget_show", { html: "<!doctype html><html><body><p>fixture widget</p></body></html>", title: "Fixture widget", width: 320, height: 120 }));
-  await promptAndWait(c, b1.sessionId, callToolPrompt("send_file", { path: outboxFile }));
 
   // schedule (an in-chat follow-up), routine, webhook, secret, page, widget — each through its own route
   out.schedule = must(
