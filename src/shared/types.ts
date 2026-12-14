@@ -2882,6 +2882,8 @@ export type DelegateJob = {
   // The id the result is posted under (minted once); retrying a post is harmless.
   completionMessageId?: string | null;
   completionDelivery?: DelegateCompletionDelivery | null;
+  // A routine run's own task (routines as background jobs of the project chat): the run it belongs to. Its end posts the routine's findings card or nothing.
+  routine?: { routineId: string; runId: string };
   // Agent screens (spec §6.1): the first round's job id, shared by continuations. Older records: use
   // rootJobOf(job) = job.rootJobId ?? job.architect?.rootJobId ?? job.id.
   rootJobId?: string;
