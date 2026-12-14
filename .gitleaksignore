@@ -34,3 +34,6 @@ bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/research/outsideQuery.test.m
 b9e89d86d1e73ee47b7282c5e1279cf6d8cbf98e:src/server/agentsCheckup.test.mjs:github-pat:335
 b9e89d86d1e73ee47b7282c5e1279cf6d8cbf98e:src/server/handoffClusters.test.mjs:generic-api-key:225
 eac10a0bca1e28d70150705df2d6ef466ca1b0e7:src/server/agentsCheckup.test.mjs:github-pat:334
+
+# Fake box id/token constants in the v3 U15 app-contract test fixture builder (branch v3/u15-app-contract, scanned because CI checks out all refs), audited 2026-12-14.
+b166587d75d20c523fc9f931cfc46d5658df3d28:tests/app-contract/fixture/build.mjs:generic-api-key:23

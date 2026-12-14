@@ -141,7 +141,7 @@ export function createOutcome({ core, d, links }) {
       return;
     }
     const target = core.effectiveLive(thread);
-    if (!inTurn.has(`${p.topic_id}:${p.kind}`) && d.liveFacts?.().running?.has(target)) {
+    if (!inTurn.has(`${p.topic_id}:${p.kind}`) && (d.liveFactsFresh ?? d.liveFacts)?.().running?.has(target)) {
       // a turn is running: held, not failed (no attempt used); the sweep tries again
       live.settlePost({ topicId: p.topic_id, kind: p.kind, state: "pending", attempts: p.attempts, nextAt: core.now() + CARD_HOLD_MS });
       return;
@@ -250,7 +250,7 @@ export function createOutcome({ core, d, links }) {
     let closed = 0;
     for (const thread of live.threads()) {
       if (closed >= QUIET_PER_SWEEP) break;
-      const { list, facts } = await core.summaries(thread);
+      const { list, facts } = await core.summaries(thread, { fresh: true });
       for (const s of list) {
         if (closed >= QUIET_PER_SWEEP || live.quietToday(day) >= QUIET_PER_DAY) break;
         const topic = live.topic(s.id);
