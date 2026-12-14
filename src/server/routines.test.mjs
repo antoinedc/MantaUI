@@ -431,6 +431,7 @@ test("buildRunPrompt is exactly the spec's text", () => {
       "- title: one line, at most 160 characters",
       "- summary: one or two sentences",
       "- body: optional markdown bullets with the details",
+      "- items: optional list of the separate problems you found, each { key, title, detail?, status } with status \"new\", \"still-open\" or \"resolved\". The key is short and stable (at most 80 characters): reuse the key of a problem listed above when it is the same problem, and mark a problem from that list that is gone \"resolved\". Only new problems are sent to the project chat.",
       "- memory: the COMPLETE updated notes for the next run (baselines, what you are watching, what to ignore; under 60 lines). Omit it to keep the notes unchanged.",
       "Ask the user a question only if you cannot continue without an answer.",
     ].join("\n"),
@@ -3291,6 +3292,7 @@ test("AC-9: the line learns what Manta did: tasks it started after the message a
   const replied = (await w.engine.runGet(run.id)).run.sent[0];
   assert.deepEqual([replied.next, replied.replied], [[], true]);
   // nothing yet
+  w.jobsDb.delete("job_late");
   w.tails.set("ses_chat1", [{ id: cardId, type: "synthetic" }]);
   const waiting = (await w.engine.runGet(run.id)).run.sent[0];
   assert.deepEqual([waiting.next, waiting.replied], [[], false]);
