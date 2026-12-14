@@ -81,7 +81,7 @@ test("work started from a topic's old conversation joins that topic", async () =
   });
 });
 
-test("a RECURRING schedule made in the project chat gets a topic and the link phase 4 reads; a one-shot or a notify does not", async () => {
+test("a RECURRING schedule never creates a topic: from a message with no topic it makes none and links nothing; a one-shot, a notify and a far chat are left alone", async () => {
   const schedule = [
     { id: "sch_1", recurring: true, kind: "prompt", sessionID: "ses_chat", prompt: "Check the App Store review of 2.4. Report back.", createdAt: NOW - HOUR, label: "" },
     { id: "sch_once", recurring: false, kind: "prompt", sessionID: "ses_chat", prompt: "once", createdAt: NOW - HOUR },
@@ -89,13 +89,101 @@ test("a RECURRING schedule made in the project chat gets a topic and the link ph
     { id: "sch_far", recurring: true, kind: "prompt", sessionID: "ses_elsewhere", prompt: "far", createdAt: NOW - HOUR },
   ];
   await run({ schedule, history: humans(["m_ask", NOW - 2 * HOUR, "keep an eye on the review"]) }, async (w) => {
+    assert.equal(await w.engine.floorSweep(), 0);
+    assert.deepEqual(w.live.topicsOfThread("ses_chat"), [], "no topic made for a schedule");
+    for (const id of ["sch_1", "sch_once", "sch_note", "sch_far"]) assert.equal(w.engine.topicOfScheduleJob(id), null, id);
+    assert.equal(w.live.row("ses_chat", "m_ask"), null, "and its message is not placed");
+  });
+});
+
+test("a recurring schedule joins the topic its message already has (the link phase 4 reads); one the lead names a few minutes later is linked then, not before", async () => {
+  const schedule = [{ id: "sch_1", recurring: true, kind: "prompt", sessionID: "ses_chat", prompt: "Check the review.", createdAt: NOW - HOUR }];
+  await run({ schedule, history: humans(["m_ask", NOW - 2 * HOUR, "keep an eye on the review"]) }, async (w) => {
     await w.engine.floorSweep();
-    const topicId = w.engine.topicOfScheduleJob("sch_1");
-    assert.ok(topicId);
-    assert.equal(w.live.topic(topicId).title, "Check the App Store review of 2.4.");
-    assert.equal(w.live.row("ses_chat", "m_ask").topic_id, topicId);
-    for (const id of ["sch_once", "sch_note", "sch_far"]) assert.equal(w.engine.topicOfScheduleJob(id), null, id);
-    assert.deepEqual(w.live.scheduleIdsOf(topicId), ["sch_1"]);
+    assert.equal(w.engine.topicOfScheduleJob("sch_1"), null);
+    w.clock.now += 5 * 60_000;
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfScheduleJob("sch_1"), null, "not looked at again before ten minutes");
+    w.topic("t_a", { messages: ["m_ask"], title: "Review watch" });
+    w.clock.now += 6 * 60_000;
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfScheduleJob("sch_1"), "t_a");
+    assert.deepEqual(w.live.scheduleIdsOf("t_a"), ["sch_1"]);
+    assert.deepEqual(w.live.topicsOfThread("ses_chat").map((t) => t.id), ["t_a"], "still only the lead's topic");
+  });
+});
+
+test("a job that names a topic of its chat joins it, with the message it answers; it makes no topic of its own", async () => {
+  await run({ jobs: [job("j1", { topicId: "t_logo", turnMessageId: "m_reply" })], history: (a) => (a.op === "texts" ? { texts: { m_reply: "yeah we'd need another plain dot" } } : humans(["m_other", NOW - 3 * HOUR, "older"])(a)) }, async (w) => {
+    w.topic("t_logo", { title: "Logo redesign", messages: ["m_first"] });
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.deepEqual(w.live.topicsOfThread("ses_chat").map((t) => t.id), ["t_logo"]);
+    assert.equal(w.engine.topicOfJob("j1"), "t_logo");
+    assert.equal(w.live.row("ses_chat", "m_reply").topic_id, "t_logo", "the reply joins the topic");
+    assert.equal(w.live.row("ses_chat", "m_other"), null);
+  });
+});
+
+test("the named topic wins over the job it continues, the branch it is on and the message's own topic; a message already in a topic stays there", async () => {
+  const jobs = [job("j0", { branch: "retry-logo" }), job("j1", { topicId: "t_named", turnMessageId: "m_reply", continues: "j0", branch: "retry-logo" })];
+  await run({ jobs, history: (a) => (a.op === "texts" ? { texts: { m_reply: "go on" } } : {}) }, async (w) => {
+    w.topic("t_old", { messages: ["m_reply"] });
+    w.topic("t_named", { title: "Named" });
+    w.live.linkJob("j0", "t_old", NOW - 2 * HOUR);
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j1"), "t_named");
+    assert.equal(w.live.row("ses_chat", "m_reply").topic_id, "t_old", "a message that has a topic is not moved");
+  });
+});
+
+test("a named topic of ANOTHER chat's thread (or one that is gone) is ignored: the job is placed by the other rules", async () => {
+  await run({ jobs: [job("j1", { topicId: "t_foreign" }), job("j2", { topicId: "t_gone" })], history: humans(["m_ask", NOW - 2 * HOUR, "build it"]) }, async (w) => {
+    w.live.createThread({ project: "other", key: "ses_other_chat", liveSessionId: "ses_other_chat", createdBy: "migration" });
+    w.live.createTopic({ id: "t_foreign", project: "other", threadKey: "ses_other_chat", title: "Theirs", createdBy: "manta", at: NOW - HOUR });
+    await w.engine.floorSweep();
+    assert.notEqual(w.engine.topicOfJob("j1"), "t_foreign");
+    assert.equal(w.live.topicsOfThread("ses_other_chat").length, 1);
+    assert.equal(w.live.jobsOfTopic("t_foreign").length, 0);
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff");
+  });
+});
+
+test("the launch's message is the user message its turn answered, not the newest human message before the launch", async () => {
+  const hist = (a) =>
+    a.op === "texts" ? { texts: { m_pizza: "have the still version be without it being sliced" } }
+    : a.op === "humansBefore" ? { rows: [{ id: "m_dot", at: NOW - HOUR - 48_000, text: "yeah we'd need another plain dot for the map" }, { id: "m_pizza", at: NOW - HOUR - 96_000, text: "have the still version be without it being sliced" }] }
+    : {};
+  await run({ jobs: [job("j1", { turnMessageId: "m_pizza" })], history: hist }, async (w) => {
+    await w.engine.floorSweep();
+    assert.equal(w.live.row("ses_chat", "m_pizza").topic_id, w.engine.topicOfJob("j1"));
+    assert.equal(w.live.row("ses_chat", "m_dot"), null, "the newer message is not the one answered");
+  });
+});
+
+test("a turn message that is not a person's (a program's) or not found falls back to the newest person's message; the request's own message still comes first", async () => {
+  const hist = (a) => (a.op === "texts" ? (a.ids[0] === "m_card" ? { texts: { m_card: "[background job \"x\" finished]" } } : { texts: {} }) : humans(["m_person", NOW - 2 * HOUR, "build it"])(a));
+  await run({ jobs: [job("j1", { turnMessageId: "m_card" }), job("j2", { turnMessageId: "m_nowhere", createdAt: NOW - HOUR + 1 })], history: hist }, async (w) => {
+    await w.engine.floorSweep();
+    assert.equal(w.live.row("ses_chat", "m_person").reason, "handoff");
+    assert.equal(w.live.row("ses_chat", "m_card"), null);
+    assert.equal(w.live.row("ses_chat", "m_nowhere"), null);
+  });
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", turnMessageId: "m_reply" })], sourceMessages: { ses_c1: "m_request" }, history: (a) => (a.op === "texts" ? { texts: { m_reply: "go" } } : {}) }, async (w) => {
+    await w.engine.floorSweep();
+    assert.equal(w.live.row("ses_chat", "m_request").topic_id, w.engine.topicOfJob("j1"));
+    assert.equal(w.live.row("ses_chat", "m_reply"), null);
+  });
+});
+
+test("a job that names a tracker item joins the topic of that item's earlier job in the thread; another thread's job, or none, does not", async () => {
+  const jobs = [job("j0"), job("j1", { createdAt: NOW - 30 * 60_000, itemRef: { item: "#12", project: "envie" } }), job("j2", { createdAt: NOW - 20 * 60_000, itemRef: { item: "#99", project: "envie" } })];
+  const items = { "#12": ["j0", "j1"], "#99": ["j2"] };
+  await run({ jobs, jobsOnItem: (ref) => items[ref.item] ?? [], history: humans(["m_ask", NOW - 3 * HOUR, "build it"]) }, async (w) => {
+    w.topic("t_a", { title: "Billing" });
+    w.live.linkJob("j0", "t_a", NOW - 2 * HOUR);
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j1"), "t_a", "the same item");
+    assert.notEqual(w.engine.topicOfJob("j2"), "t_a", "an item no earlier job of the thread worked on");
   });
 });
 

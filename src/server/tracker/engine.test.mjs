@@ -1668,6 +1668,17 @@ test("a handoff naming an item is linked to it without being part of the launch;
   assert.equal(w.launches.length, 0, "the tracker launched nothing");
 });
 
+test("jobsOnItem lists the tasks linked to an item by number or id (handoffs and dispatches); an unknown item throws", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  assert.deepEqual(w.engine.jobsOnItem({ item: "#1", project: P }), []);
+  await w.engine.linkWork({ item: "#1", project: P, jobId: "job_h1" });
+  await w.engine.linkWork({ item: id, project: P, jobId: "job_h2" });
+  assert.deepEqual(w.engine.jobsOnItem({ item: "#1", project: P }).sort(), ["job_h1", "job_h2"]);
+  assert.deepEqual(w.engine.jobsOnItem({ item: id, project: null }).sort(), ["job_h1", "job_h2"]);
+  assert.throws(() => w.engine.jobsOnItem({ item: "#99", project: P }), /No item/);
+});
+
 test("only the handler of a one-at-a-time label makes a code version; a parallel handler's commit runs no rule", async (t) => {
   const w = world(t);
   const id = await idOf(w);

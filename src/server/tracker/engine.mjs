@@ -1333,6 +1333,12 @@ export function createTrackerEngine({
     });
   }
 
+  /** The tasks linked to an item (a handoff that named it, a dispatch for it): what the topics' floor keeps work on one item together by. Throws when the item is unknown. */
+  function jobsOnItem({ item, project = null } = {}) {
+    const i = find({ kind: "system", project }, item, { input: { project }, mutate: false });
+    return all("SELECT ref AS job FROM item_link WHERE item_id=? AND kind='job' UNION SELECT job_id FROM dispatch WHERE item_id=? AND job_id IS NOT NULL", i.id, i.id).map((r) => r.job);
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------------
   // due dates, batches, the sweep
   // ---------------------------------------------------------------------------------------------------------------------------
@@ -1781,7 +1787,7 @@ export function createTrackerEngine({
   return {
     file, read, suggest, comment, label, set, duty,
     tools: { file, read, suggest, comment, label, set, duty },
-    ensureProject, takeNotes, fleetView, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, recover, jobEnded, linkWork, reconcileDuties, tick, sweep: tick,
+    ensureProject, takeNotes, fleetView, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
     /** Boot: settle what a restart left, then run a pass (which re-arms the timer). */
     async start() { await tick(); },
     stop() { disposed = true; if (timer) { clearTimer(timer); timer = null; } },

@@ -33,7 +33,7 @@ export async function verifyRequestCall(listMessages, tool, input, { replay = fa
   const msg = messages.find((m) => m.info?.id === input.messageID && m.info?.role === "assistant");
   const part = msg?.parts?.find((p) => p.type === "tool" && p.tool === tool && p.callID === input.callID);
   if (!part || (!replay && part.state?.status !== "running") || canonical(part.state?.input ?? {}) !== canonical(publicInput(input))) refuse("NOT_BOUND", "The calling tool input could not be verified", 403);
-  return { callerAgent: msg.info.agent ?? "", model: msg.info.providerID && msg.info.modelID ? { providerID: msg.info.providerID, modelID: msg.info.modelID } : null, startedAt: part.state?.time?.start ?? null };
+  return { callerAgent: msg.info.agent ?? "", model: msg.info.providerID && msg.info.modelID ? { providerID: msg.info.providerID, modelID: msg.info.modelID } : null, startedAt: part.state?.time?.start ?? null, turnMessageId: typeof msg.info.parentID === "string" && msg.info.parentID ? msg.info.parentID : null };
 }
 
 export function createDeliveryJournal(store, path = statePath("requests", "state.sqlite")) {
