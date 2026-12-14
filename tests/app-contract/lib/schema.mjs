@@ -6,6 +6,7 @@
 
 import Ajv from "ajv";
 
+const ID_KEY = /^(ses_|msg_|job_|itm_)[A-Za-z0-9_-]+$|^[0-9a-f]{8,}$/;
 const typeOf = (v) => (v === null ? "null" : Array.isArray(v) ? "array" : typeof v);
 
 /** Merge two schemas describing the same position (used for array elements and for several recordings of one surface). */
@@ -29,6 +30,11 @@ export function mergeSchemas(a, b) {
     if (!b.properties) out.required = [...ra].sort();
   }
   if (a.items || b.items) out.items = mergeSchemas(a.items, b.items);
+  if (a.additionalProperties || b.additionalProperties) {
+    out.additionalProperties = mergeSchemas(a.additionalProperties, b.additionalProperties);
+    delete out.properties;
+    delete out.required;
+  }
   return out;
 }
 
@@ -37,6 +43,12 @@ export function inferSchema(v) {
   const t = typeOf(v);
   if (t === "object") {
     const keys = Object.keys(v).filter((k) => v[k] !== undefined).sort();
+    // an object keyed by ids (a map of session id → status, routine id → run): which ids exist is data, not shape
+    if (keys.length > 0 && keys.every((k) => ID_KEY.test(k))) {
+      let items = null;
+      for (const k of keys) items = mergeSchemas(items, inferSchema(v[k]));
+      return { type: "object", additionalProperties: items };
+    }
     return { type: "object", properties: Object.fromEntries(keys.map((k) => [k, inferSchema(v[k])])), required: keys };
   }
   if (t === "array") {
@@ -70,4 +82,15 @@ function valueAt(v, pointer) {
   let cur = v;
   for (const part of pointer.split("/").slice(1)) cur = cur?.[part.replace(/~1/g, "/").replace(/~0/g, "~")];
   return cur;
+}
+
+/** Remove keys from every `required` list of a schema (fields that are legitimately sometimes absent). */
+export function stripRequired(schema, keys) {
+  if (!schema || typeof schema !== "object") return schema;
+  const out = { ...schema };
+  if (out.required) out.required = out.required.filter((k) => !keys.includes(k));
+  if (out.properties) out.properties = Object.fromEntries(Object.entries(out.properties).map(([k, v]) => [k, stripRequired(v, keys)]));
+  if (out.items) out.items = stripRequired(out.items, keys);
+  if (out.additionalProperties) out.additionalProperties = stripRequired(out.additionalProperties, keys);
+  return out;
 }

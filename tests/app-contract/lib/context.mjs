@@ -20,7 +20,7 @@
 //   binary    the body is bytes: recorded as { size, sha256 }
 
 import { createHash } from "node:crypto";
-import { inferSchema } from "./schema.mjs";
+import { inferSchema, stripRequired } from "./schema.mjs";
 import { keyOf, summarizeEvents } from "./events.mjs";
 
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -100,6 +100,7 @@ export function createContext({ client, normalizer, declared = [], mode, fixture
     norm.mode = opts.mode ?? "exact";
     if (opts.volatile?.length) norm.volatile = opts.volatile;
     if (opts.unordered?.length) norm.unordered = opts.unordered;
+    if (opts.optional?.length) norm.optional = opts.optional;
     // memory only (never written): the raw body for schema validation, the raw request for schema inference
     Object.defineProperty(norm, "raw", { value: step.response.body, enumerable: false });
     Object.defineProperty(norm, "requestRaw", { value: step.request, enumerable: false });
@@ -218,7 +219,7 @@ export function schemasOfSteps(steps) {
     const rr = s.requestRaw ?? {};
     const req = rr.body !== undefined ? rr.body : rr.args !== undefined ? rr.args : undefined;
     if (req !== undefined) out[s.surface].requestSchema = inferSchema(req);
-    if (s.raw !== undefined && s.raw !== null && typeof s.raw === "object") out[s.surface].responseSchema = inferSchema(s.raw);
+    if (s.raw !== undefined && s.raw !== null && typeof s.raw === "object") out[s.surface].responseSchema = s.optional?.length ? stripRequired(inferSchema(s.raw), s.optional) : inferSchema(s.raw);
   }
   return out;
 }

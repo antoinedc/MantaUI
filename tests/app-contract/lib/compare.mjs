@@ -2,7 +2,7 @@
 
 import { diffJson, formatDiff } from "./diff.mjs";
 import { compareEvents } from "./events.mjs";
-import { inferSchema, validateAgainst } from "./schema.mjs";
+import { inferSchema, stripRequired, validateAgainst } from "./schema.mjs";
 
 /** The recording's stored form of one step (what record.mjs writes). */
 export function toRecordedStep(step) {
@@ -12,7 +12,8 @@ export function toRecordedStep(step) {
   if (step.unordered) rec.unordered = step.unordered;
   rec.request = step.request;
   rec.response = step.response;
-  if (step.mode === "schema" && step.raw !== undefined) rec.schema = inferSchema(step.raw);
+  if (step.mode === "schema" && step.raw !== undefined) rec.schema = step.optional?.length ? stripRequired(inferSchema(step.raw), step.optional) : inferSchema(step.raw);
+  if (step.optional) rec.optional = step.optional;
   return rec;
 }
 

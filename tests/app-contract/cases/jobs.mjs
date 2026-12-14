@@ -5,7 +5,7 @@
 
 import { MODEL, callToolPrompt, describeMsgs, fixture, readMessages, sleep, textOf, toolCall, toolParts, turn } from "./_kit.mjs";
 
-const JOB_VOLATILE = ["body.result.job.launch", "body.result[].launch"];
+const JOB_OPTIONAL = ["cleanedUp", "completionMessageId", "completionDelivery", "completionOwner", "launchState", "submittedAt"]; // appear as the engine tidies a finished job
 
 async function listJobs(ctx, sessionId) {
   return (await ctx.client.rpc("delegate:list", sessionId)).body?.result ?? [];
@@ -40,8 +40,8 @@ export const cases = [
       const finished = (await listJobs(ctx, parent.id)).find((j) => j.id === quick);
       ctx.expect(finished.result === "job one done", `the job's result is the model's final text, got ${JSON.stringify(finished.result)}`);
       ctx.expect(typeof finished.worktree === "string" && typeof finished.branch === "string", "a job has its own worktree and branch");
-      await ctx.rpc("delegate:list", [parent.id], { name: "list this chat's jobs (one finished)", mode: "schema" });
-      const http = await ctx.http("GET", `/api/delegate?sessionID=${encodeURIComponent(parent.id)}`, { name: "GET /api/delegate (the tools' list)", mode: "schema" });
+      await ctx.rpc("delegate:list", [parent.id], { name: "list this chat's jobs (one finished)", mode: "schema", optional: JOB_OPTIONAL });
+      const http = await ctx.http("GET", `/api/delegate?sessionID=${encodeURIComponent(parent.id)}`, { name: "GET /api/delegate (the tools' list)", mode: "schema", optional: JOB_OPTIONAL });
       ctx.expect(http.body?.jobs?.some((j) => j.id === quick), "the tools' list route shows the job");
       await ctx.rpc("delegate:job-for-session", [{ sessionId: finished.childSessionID }], { name: "is the job's own session read-only?", mode: "schema" });
       await ctx.rpc("progress:get", [finished.childSessionID], { name: "progress of the job's own session", mode: "schema" });
@@ -56,7 +56,7 @@ export const cases = [
       await ctx.until(async () => (await jobStatus(ctx, longId, parent.id)) === "running", { what: "the long job to run" });
       const running = (await listJobs(ctx, parent.id)).find((j) => j.id === longId);
       await ctx.until(async () => toolParts(await readMessages(ctx, running.childSessionID), "bash").some((p) => p.state?.status === "running"), { what: "the long job's shell command to run" });
-      await ctx.rpc("delegate:list", [parent.id], { name: "list while one job runs", mode: "schema" });
+      await ctx.rpc("delegate:list", [parent.id], { name: "list while one job runs", mode: "schema", optional: JOB_OPTIONAL });
       const stopped = await ctx.rpc("delegate:stop", [longId], { name: "stop the running job" });
       ctx.expect(stopped.result?.ok === true, `stop answered ${JSON.stringify(stopped.body)}`);
       await ctx.until(async () => (await jobStatus(ctx, longId, parent.id)) === "stopped", { what: "the job to be stopped" });
@@ -122,10 +122,10 @@ export const cases = [
       await ctx.http("POST", `/api/delegate/${done.id}/send`, { body: { prompt: "x" }, name: "POST /api/delegate/:id/send without a live tool call", mode: "status" });
       await ctx.http("POST", `/api/delegate/${done.id}/extend`, { body: { minutes: 15, reason: "x" }, name: "POST /api/delegate/:id/extend without a live tool call", mode: "status" });
       await ctx.http("POST", `/api/delegate/${done.id}/stop`, { body: {}, name: "POST /api/delegate/:id/stop without a live tool call", mode: "status" });
-      const stop = await toolCall(ctx, "beta/Jobs", "delegate_stop", { id: done.id }, ["http:POST /api/delegate/:param/stop"], { expectStatus: "error", mask: [/[0-9a-f]{8}/g] });
+      const stop = await toolCall(ctx, "beta/Jobs", "delegate_stop", { id: done.id }, ["http:POST /api/delegate/:param/stop"], { expectStatus: "error", mask: [/job_[0-9a-f-]{36}/g, /[0-9a-f]{8}/g] });
       ctx.expect(/not running|finished|already/i.test(stop.output), `stopping a finished job is refused with a sentence, got ${stop.output}`);
-      await toolCall(ctx, "beta/Jobs", "delegate_extend", { id: done.id, minutes: 15, reason: "contract" }, ["http:POST /api/delegate/:param/extend"], { mask: [/[0-9a-f]{8}/g] });
-      const sentRound = await toolCall(ctx, "beta/Jobs", "delegate_send", { id: done.id, prompt: "Reply with exactly: second round" }, ["http:POST /api/delegate/:param/send"], { mask: [/[0-9a-f]{8}/g] });
+      await toolCall(ctx, "beta/Jobs", "delegate_extend", { id: done.id, minutes: 15, reason: "contract" }, ["http:POST /api/delegate/:param/extend"], { mask: [/job_[0-9a-f-]{36}/g, /[0-9a-f]{8}/g] });
+      const sentRound = await toolCall(ctx, "beta/Jobs", "delegate_send", { id: done.id, prompt: "Reply with exactly: second round" }, ["http:POST /api/delegate/:param/send"], { mask: [/job_[0-9a-f-]{36}/g, /[0-9a-f]{8}/g] });
       ctx.expect(sentRound.part.state.status === "completed", "delegate_send starts another round of a finished job");
       await ctx.until(async () => (await listJobs(ctx, parent.id)).some((j) => j.status === "done" && j.result === "second round"), { what: "the second round to finish", timeoutMs: 90_000 });
       await parentIdle(ctx, parent.id);

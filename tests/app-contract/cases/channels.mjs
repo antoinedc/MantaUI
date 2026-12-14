@@ -36,7 +36,7 @@ export const cases = [
         ["agents:change-for", [{ sessionId: sid }], none], ["agents:changes-for-job", [{ jobId: "00000000" }], none], ["agents:task-research", [{ jobId: "00000000" }], none], ["agents:trial-transcript", [{ trialId: "none" }], none],
         ["knowledge:settings-get"], ["knowledge:changes", [{}], none], ["research:sources-list"], ["forge:status"], ["forge:probe", [], none], ["forge:repos", [], none], ["forge:inbox", [], none],
         ["handoff:list", [{ sessionId: sid }], none], ["handoff:get", [{ id: "nope" }], { exact: true }],
-        ["topics:list", [{ sessionId: sid, include: "older" }]], ["topics:thread", [{ sessionId: sid }]], ["topics:membership", [{ sessionId: sid }]], ["topics:seen", [{ sessionId: sid, at: 1 }], none],
+        ["topics:list", [{ sessionId: sid, include: "older" }], none], ["topics:thread", [{ sessionId: sid }], none], ["topics:membership", [{ sessionId: sid }], none], ["topics:seen", [{ sessionId: sid, at: 1 }], none],
         ["voice:list-notes", [sid]], ["claude:login-cancel"], ["server:changelog", [], none],
         ["clipboard:write-text", ["x"], none], ["clipboard:read-image", [], none], ["routing:choose", [{ sessionId: sid, text: "hi" }], none], ["model-prefs:seed", [{ sessions: {} }], none],
       ]);

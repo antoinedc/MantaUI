@@ -57,6 +57,8 @@ export function createNormalizer({ root, realRoot, token, boxId, hostname } = {}
     out = lit(out, boxId, "<box_id>");
     out = lit(out, hostname, "<host>");
     out = out.replace(/\bwhsec_[0-9a-f]+/g, "<whsec>");
+    out = out.replace(/\b([a-z][a-z0-9-]*)-[0-9a-f]{10}\b(?=["\s/]|$)/g, (m, name) => (name.length < 24 ? `${name}-<slug>` : m)); // a project slug: <name>-<hash of its folder>
+    out = out.replace(/\/(\d{13})\//g, "/<ts>/"); // an upload's folder is its millisecond timestamp
     for (const [kind, m] of maps) for (const [value, label] of m) if (typeof label === "string" && out.includes(value)) out = out.split(value).join(`<${kind}:${label}>`);
     out = out.replace(PREFIXED, (m, p) => place(p, m));
     out = out.replace(UUID, (m) => place("uuid", m));
