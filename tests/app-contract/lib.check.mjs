@@ -40,6 +40,13 @@ test("schema: a removed or retyped field fails with a readable message; an extra
   assert.match(validateAgainst(schema, { ok: "yes", items: [] }).join("\n"), /expected boolean, got string/);
 });
 
+test("schema: a field that was null when recorded accepts a value on replay; a typed field stays typed", () => {
+  const schema = inferSchema({ live: null, n: 1 });
+  assert.deepEqual(validateAgainst(schema, { live: { a: 1 }, n: 2 }), []);
+  assert.match(validateAgainst(schema, { live: null, n: "x" }).join("\n"), /expected number/);
+  assert.match(validateAgainst(schema, { n: 1 }).join("\n"), /missing field "live"/);
+});
+
 test("compare: a deliberate shape change in one response gives a clear diff", () => {
   const rec = { n: 0, name: "tmux:list", surface: "rpc:tmux:list", mode: "exact", response: { status: 200, body: { result: [{ tmuxSession: "alpha", windows: [{ index: 0, name: "Chat one" }] }] } } };
   const actual = { n: 0, name: "tmux:list", surface: "rpc:tmux:list", response: { status: 200, body: { result: [{ tmuxSession: "alpha", windows: [{ index: "0", title: "Chat one" }] }] } } };

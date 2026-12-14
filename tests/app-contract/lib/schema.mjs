@@ -65,7 +65,7 @@ const cache = new WeakMap();
 /** @returns {string[]} readable problems ([] when `value` satisfies `schema`) */
 export function validateAgainst(schema, value) {
   let fn = cache.get(schema);
-  if (!fn) cache.set(schema, (fn = ajv.compile(schema)));
+  if (!fn) cache.set(schema, (fn = ajv.compile(relaxNull(schema))));
   if (fn(value)) return [];
   return (fn.errors ?? []).slice(0, 12).map((e) => {
     // ajv 8 reports `instancePath` ("/a/0/b"), ajv 6 `dataPath` (".a[0].b"): both are accepted
@@ -103,5 +103,19 @@ export function stripRequired(schema, keys) {
   if (out.properties) out.properties = Object.fromEntries(Object.entries(out.properties).map(([k, v]) => [k, stripRequired(v, keys)]));
   if (out.items) out.items = stripRequired(out.items, keys);
   if (out.additionalProperties) out.additionalProperties = stripRequired(out.additionalProperties, keys);
+  return out;
+}
+
+/**
+ * A field that was null when recorded says nothing about its type (null is "not yet known": a live run, a ceiling, a progress stamp):
+ * it accepts any value on replay. A field that was typed stays typed, and a field that was present stays required.
+ */
+export function relaxNull(schema) {
+  if (!schema || typeof schema !== "object") return schema;
+  if (schema.type === "null") return {};
+  const out = { ...schema };
+  if (out.properties) out.properties = Object.fromEntries(Object.entries(out.properties).map(([k, v]) => [k, relaxNull(v)]));
+  if (out.items) out.items = relaxNull(out.items);
+  if (out.additionalProperties) out.additionalProperties = relaxNull(out.additionalProperties);
   return out;
 }
