@@ -136,6 +136,8 @@ export const TRANSCRIPT_SEARCH_INDEX_LIMITS = Object.freeze({
   evictTargetRatio: 0.9,
   // Most directories one search may filter on.
   searchDirectoriesMax: 20_000,
+  // Rows mapped per sync call by the one-time evidence_rows backfill of an older index file.
+  evidenceRowsBackfillBatch: 50_000,
 });
 
 const SCHEMA_VERSION = "2";
@@ -166,7 +168,19 @@ const DDL = `
   CREATE INDEX IF NOT EXISTS indexed_parts_session ON indexed_parts(session_id);
   CREATE VIRTUAL TABLE IF NOT EXISTS indexed_evidence USING fts5(
     text, field UNINDEXED, part_id UNINDEXED);
+  -- part_id is UNINDEXED in the FTS table, so WHERE part_id = ? there is a scan of the whole
+  -- table. This side table maps every FTS rowid to its part, indexed on part_id, so a part's
+  -- evidence is deleted by rowid (deleteEvidence).
+  CREATE TABLE IF NOT EXISTS evidence_rows (rid INTEGER PRIMARY KEY, part_id TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS evidence_rows_part ON evidence_rows(part_id);
 `;
+// index_meta key of the one-time evidence_rows backfill: "done", or {"cursor": <last FTS rowid mapped>}.
+// Absent on an index file written before evidence_rows existed (= pending); set to "done" at creation.
+const BACKFILL_KEY = "evidence_rows_backfill";
+// The two evidence deletes, as SQL the tests EXPLAIN: both must resolve to FTS rowid lookups.
+const DELETE_PART_EVIDENCE_SQL = "DELETE FROM indexed_evidence WHERE rowid IN (SELECT rid FROM evidence_rows WHERE part_id = ?)";
+const DELETE_EVICTED_EVIDENCE_SQL = "DELETE FROM indexed_evidence WHERE rowid IN (SELECT rid FROM evidence_rows WHERE part_id IN (SELECT part_id FROM temp.evict_parts))";
+export const _evidenceDeleteSql = Object.freeze({ part: DELETE_PART_EVIDENCE_SQL, evicted: DELETE_EVICTED_EVIDENCE_SQL });
 
 function defaultIndexPath() {
   return statePath("knowledge", INDEX_FILENAME);
@@ -303,6 +317,7 @@ export function createTranscriptSearchIndex(deps = {}) {
     readOnly = false,
     wal = false,
     busyTimeoutMs = 0,
+    backfillBatch = TRANSCRIPT_SEARCH_INDEX_LIMITS.evidenceRowsBackfillBatch,
   } = deps;
 
   let db = null;
@@ -449,6 +464,8 @@ export function createTranscriptSearchIndex(deps = {}) {
       if (ver == null) {
         d.exec(`PRAGMA application_id = ${APPLICATION_ID}`);
         d.prepare("INSERT INTO index_meta (key, value) VALUES ('schema_version', ?)").run(SCHEMA_VERSION);
+        // Nothing indexed yet, so there is nothing to map.
+        d.prepare("INSERT INTO index_meta (key, value) VALUES (?, 'done')").run(BACKFILL_KEY);
       }
       d.exec("COMMIT");
       return { db: d };
@@ -652,6 +669,52 @@ export function createTranscriptSearchIndex(deps = {}) {
     ).run(row.id, row.session_id, role, row.time_updated ?? 0);
   }
 
+  // Remove every evidence row of one part BY ROWID (via evidence_rows). Deleting with
+  // `WHERE part_id = ?` on the FTS table would scan the whole table. Only valid once the
+  // backfill of an older index has finished — sync() does not touch parts before that.
+  function deleteEvidence(d, partId) {
+    d.prepare(DELETE_PART_EVIDENCE_SQL).run(partId);
+    d.prepare("DELETE FROM evidence_rows WHERE part_id = ?").run(partId);
+  }
+
+  // One-time, resumable upgrade of an index file written before evidence_rows existed: map
+  // the existing FTS rows (rowid order, `backfillBatch` per call, own transaction, cursor in
+  // index_meta) without re-reading the source. Search keeps working throughout (it does not
+  // use the table); sync() does no other index work until it reports done, because a part
+  // whose rows are not yet mapped could not be replaced correctly. Returns { done, mapped }.
+  let backfillDone = false;
+  function backfillEvidenceRows(d) {
+    if (backfillDone) return { done: true, mapped: 0 };
+    const row = d.prepare("SELECT value FROM index_meta WHERE key = ?").get(BACKFILL_KEY);
+    if (row?.value === "done") {
+      backfillDone = true;
+      return { done: true, mapped: 0 };
+    }
+    let cursor = 0;
+    if (row) {
+      cursor = Number(JSON.parse(row.value)?.cursor);
+      if (!Number.isFinite(cursor) || cursor < 0) throw new Error(`index_meta ${BACKFILL_KEY} is unreadable: ${row.value}`);
+    }
+    d.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = d.prepare("SELECT rowid AS rid, part_id FROM indexed_evidence WHERE rowid > ? ORDER BY rowid ASC LIMIT ?").all(cursor, backfillBatch);
+      const map = d.prepare("INSERT OR IGNORE INTO evidence_rows (rid, part_id) VALUES (?,?)");
+      for (const r of rows) map.run(r.rid, r.part_id);
+      const done = rows.length < backfillBatch;
+      setMeta(d, BACKFILL_KEY, done ? "done" : JSON.stringify({ cursor: rows[rows.length - 1].rid }));
+      d.exec("COMMIT");
+      backfillDone = done;
+      return { done, mapped: rows.length };
+    } catch (e) {
+      try {
+        d.exec("ROLLBACK");
+      } catch {
+        /* the owned connection stays; the next sync retries */
+      }
+      throw e;
+    }
+  }
+
   // Hash-gated replace: unchanged rows skip FTS churn; changed rows REPLACE
   // their terms (stale term disappears); ineligible parts remove prior rows.
   function upsertPart(row) {
@@ -681,7 +744,7 @@ export function createTranscriptSearchIndex(deps = {}) {
       budget -= byteLen(cut.text);
       evRows.push([cut.text, c.field, row.id]);
     }
-    db.prepare("DELETE FROM indexed_evidence WHERE part_id = ?").run(row.id);
+    deleteEvidence(db, row.id);
     if (!evRows.length) {
       db.prepare("DELETE FROM indexed_parts WHERE part_id = ?").run(row.id);
       return { changed: true, omitted, truncated: false, indexed: false };
@@ -695,7 +758,8 @@ export function createTranscriptSearchIndex(deps = {}) {
          incomplete=excluded.incomplete, data_hash=excluded.data_hash`,
     ).run(row.id, row.session_id, row.message_id, row.time_updated ?? 0, evRows.length, truncated ? 1 : 0, incomplete, hash);
     const ins = db.prepare("INSERT INTO indexed_evidence (text, field, part_id) VALUES (?,?,?)");
-    for (const r of evRows) ins.run(...r);
+    const map = db.prepare("INSERT INTO evidence_rows (rid, part_id) VALUES (?,?)");
+    for (const r of evRows) map.run(ins.run(...r).lastInsertRowid, row.id);
     return { changed: true, omitted, truncated, indexed: true };
   }
 
@@ -726,7 +790,7 @@ export function createTranscriptSearchIndex(deps = {}) {
       .all(verify.part, TRANSCRIPT_SEARCH_INDEX_LIMITS.deleteReconcileMax);
     for (const p of pRows) {
       if (!partExists(src, p.part_id)) {
-        db.prepare("DELETE FROM indexed_evidence WHERE part_id = ?").run(p.part_id);
+        deleteEvidence(db, p.part_id);
         db.prepare("DELETE FROM indexed_parts WHERE part_id = ?").run(p.part_id);
         removed++;
       }
@@ -820,7 +884,8 @@ export function createTranscriptSearchIndex(deps = {}) {
       }
       const parts = Number(d.prepare("SELECT count(*) AS n FROM temp.evict_parts").get().n);
       const sessionCount = Number(d.prepare("SELECT count(*) AS n FROM temp.evict_sessions").get().n);
-      d.exec("DELETE FROM indexed_evidence WHERE part_id IN (SELECT part_id FROM temp.evict_parts)");
+      d.exec(DELETE_EVICTED_EVIDENCE_SQL);
+      d.exec("DELETE FROM evidence_rows WHERE part_id IN (SELECT part_id FROM temp.evict_parts)");
       d.exec("DELETE FROM indexed_parts WHERE part_id IN (SELECT part_id FROM temp.evict_parts)");
       d.exec("DELETE FROM indexed_messages WHERE session_id IN (SELECT id FROM temp.evict_sessions)");
       d.exec("DELETE FROM indexed_sessions WHERE id IN (SELECT id FROM temp.evict_sessions)");
@@ -907,6 +972,19 @@ export function createTranscriptSearchIndex(deps = {}) {
 
       const counts = zeroCounts();
       try {
+        const backfill = backfillEvidenceRows(indexDb);
+        if (!backfill.done) {
+          const totals = indexDb.prepare("SELECT count(*) AS total, sum(incomplete = 1 OR truncated = 1) AS incomplete FROM indexed_parts").get();
+          return {
+            ...base,
+            status: "ok",
+            coverage: { mode: "fts-index", indexedParts: totals.total, incompleteParts: totals.incomplete ?? 0, eventual: true },
+            sweep: sweepPosition(indexDb),
+            scanned: counts,
+            size: { liveBytes: liveBytes(indexDb), maxBytes, evictionFloor: evictionFloor(indexDb), evicted: { sessions: 0, parts: 0 } },
+            backfill: { done: false, mapped: backfill.mapped },
+          };
+        }
         // Source reads FIRST (the windowed ones run in the db worker and are awaited);
         // the index write transaction then opens and closes synchronously.
         const sweep = sweepPosition(indexDb);
