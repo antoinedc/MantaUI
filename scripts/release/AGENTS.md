@@ -81,3 +81,11 @@ manta releases only. The pre-cutover "two-hop" caveat applies once: an installed
 box runs the self-update.sh it ALREADY had for the first update to this
 release, so the new server code (upgradeV2Service) finishes the job.
 
+
+### One build, three roles: `bin/manta` (v3 plan, U13)
+
+The tarball ships `bin/manta` → `src/cli/manta.mjs` (`coordinator`, `worker <run|status|…>`, `migrate`, `--version`). The services still run `node src/server/index.mjs` today; `manta coordinator` starts the same thing. `worker` and `migrate` load `src/worker/index.mjs` / `src/migrate/index.mjs` (`export main(argv)`) when the release has them, else exit 3 "not built in this release".
+
+- The per-arch manifest carries `sha256_bin_manta_<archkey>` (the hash of `bin/manta` in that tarball; `merge-manifest.mjs` passes it through).
+- `scripts/release/smoke-packed.sh <dist> [--serve]` is the per-target CI smoke (`server-tarball-deploy.yml`): hash, `--version` ×3, conformance reducers smoke when the runner exists; `--serve` also starts the coordinator in a throwaway HOME and asks `/api/version`.
+- The worker service (`scripts/systemd/manta-worker.service`, `scripts/launchd/com.mantaui.worker.plist`) is written only by `install.sh --with-worker`, rendered by `scripts/install/render-worker-unit.mjs` from a **captured** environment (`scripts/install/captured-env.schema.json`), never from a default list: agents must start with today's exact PATH, variables, private /tmp and memory limits (plan §13.3). It is independent of manta-server; an update (`update_worker_after_swap` in `scripts/lib/release.sh`) restarts it only when it reports idle, else logs "worker restart deferred".

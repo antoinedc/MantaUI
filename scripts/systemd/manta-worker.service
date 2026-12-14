@@ -13,7 +13,7 @@
 # So the unit carries whatever the captured variables hold (passwords included) and
 # is written 0600.
 #
-# Written by scripts/install.sh only with --with-worker; the @@…@@ placeholders are
+# Written by scripts/install.sh only with --with-worker; the double-at placeholders (NAME between @ pairs) are
 # substituted by the renderer.
 
 [Unit]
