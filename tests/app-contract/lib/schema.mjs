@@ -112,7 +112,8 @@ export function stripRequired(schema, keys) {
  */
 export function relaxNull(schema) {
   if (!schema || typeof schema !== "object") return schema;
-  if (schema.type === "null") return {};
+  const types = [].concat(schema.type ?? []);
+  if (types.length === 1 && types[0] === "null") return {};
   const out = { ...schema };
   if (out.properties) out.properties = Object.fromEntries(Object.entries(out.properties).map(([k, v]) => [k, relaxNull(v)]));
   if (out.items) out.items = relaxNull(out.items);
