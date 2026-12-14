@@ -32,22 +32,33 @@ export async function create({ workers, slots, seed, capBytes }) {
     if (Number.isFinite(until)) now = until
   }
   const wire = faultTransport({ seed, schedule, onCut: id => { fleet.get(id).offline = true } })
-  const uid = () => p.ulid({ now, random: wire.random })
+  const uid = p.createUlid({ now: () => now, random: wire.random })
   const frame = (type, body) => ({ type, body, v: 1, id: uid() })
   const allRuns = () => [...runs.values()]
   const latest = id => allRuns().findLast(r => r.jobId === id)
   const runKey = b => `${b.jobId}:${b.attempt}`
   const jobKey = b => `${runKey(b)}:${b.epoch}`
-  const status = m => m?.state.state
+  const status = m => m?.state.status
   const machine = (reduce, state) => ({ reduce, state, timers: new Map() })
 
   async function step(m, event, w) {
-    const { state, effects } = m.reduce(m.state, event)
-    m.state = state
+    const result = m.reduce(m.state, { workerId: w.id, now, ...event })
+    m.state = result.state
+    await apply(m, result.effects, w)
+  }
+  async function apply(m, effects, w) {
     for (const effect of effects) {
       if (effect.send) {
-        if (p.FRAME_TYPES[effect.send.type].durable) await append(w, effect.send)
-        else send(w, 'C2W', effect.send)
+        const packet = p.stamp(effect.send, { id: uid() })
+        if (p.isDurableType(packet.type)) {
+          const seq = await append(w, packet)
+          // The journal, not the pure reducer, assigns the result sequence.
+          if (packet.type === 'job.result') m.state = { ...m.state, resultSeq: seq }
+        } else send(w, 'C2W', packet)
+      } else if (effect.toOpencode?.op === 'prompt') {
+        const b = effect.toOpencode
+        received.push({ ...b, text: b.parts[0].text })
+        await producePart(b.convId, b.parts[0].text, true, b.messageId)
       } else if (effect.deliverResult) results.push({ jobId: m.jobId, attempt: m.attempt, ...effect.deliverResult })
       else if (effect.setTimer) {
         const { name, ms } = effect.setTimer
@@ -65,7 +76,7 @@ export async function create({ workers, slots, seed, capBytes }) {
   function send(w, dir, f) {
     if (w.offline) return
     const packet = dir === 'C2W' ? { ...f, ack: w.ack.ack() } : f
-    const decoded = p.decode(p.encode(packet))
+    const decoded = p.decode(p.encode(packet), { requireAck: dir === 'C2W' })
     assert.ok(decoded.ok && decoded.frame, `${packet.type}: ${decoded.error}`)
     const entry = { ...packet, workerId: w.id, dir }
     sent.push(entry)
@@ -109,20 +120,21 @@ export async function create({ workers, slots, seed, capBytes }) {
     await w.journal.trim(f.ack)
     w.lastAck = Math.max(w.lastAck, f.ack)
     for (const j of w.jobs.values()) {
-      if (status(j) === 'reported' && j.seq <= f.ack) await step(j, cmd('ack', { ack: f.ack }), w)
+      if (status(j) === 'reported' && j.state.resultSeq <= f.ack) await step(j, cmd('ack', { ack: f.ack }), w)
     }
     const b = f.body
-    if (f.type === 'conv.prompt') {
-      if (w.messages.has(b.messageId)) return
-      w.messages.add(b.messageId)
-      received.push({ ...b, text: b.parts[0].text })
-      await producePart(b.convId, b.parts[0].text, true, b.messageId)
+    if (b.convId) {
+      if (!w.convs.has(b.convId)) w.convs.set(b.convId, machine(p.reduceWorkerConv, p.initialWorkerConv(b)))
+      return step(w.convs.get(b.convId), incoming(f), w)
     }
     if (!b.jobId) return
     const key = jobKey(b)
     if (!w.jobs.has(key) && f.type === 'offer') {
-      const job = machine(p.reduceWorkerJob, p.initialWorkerJob(ids(b)))
-      w.jobs.set(key, Object.assign(job, ids(b), { params: b.params }))
+      const free = slots - [...w.jobs.values()].filter(j => p.holdsSlot(j.state)).length
+      const { state, effects } = p.respondToOffer(b, { free })
+      const job = machine(p.reduceJob, state)
+      if (state) w.jobs.set(key, Object.assign(job, ids(b), { params: b.params }))
+      return apply(job, effects, w)
     }
     const j = w.jobs.get(key)
     if (!j) return
@@ -137,14 +149,13 @@ export async function create({ workers, slots, seed, capBytes }) {
     const phase = status(j)
     if (phase === 'preparing') record('start', { ...ids(j), workerId: w.id, continuation: j.params.continuation })
     if (phase === 'reported') {
-      j.seq = journalled.findLast(f => f.workerId === w.id && f.type === 'job.result' && jobKey(f.body) === jobKey(j))?.seq
       record('end', { ...ids(j), workerId: w.id })
     }
     const ceiling = j.params.limits.ceilingMs
     const next = {
       preparing: cmd('prepared'), launching: cmd('launched'),
-      running: ceiling <= 90000 ? cmd('limit') : cmd('outcome', { outcome: 'done' }),
-      pausing: cmd('boundary'), stopping: cmd('stopped'), finishing: cmd('finished', { git, resultText: 'ok' }),
+      running: ceiling <= 90000 ? cmd('limit', { which: 'ceiling' }) : cmd('outcome', { outcome: 'done' }),
+      pausing: cmd('boundary'), stopping: cmd('aborted'), finishing: cmd('finished', { git, resultText: 'ok' }),
     }[phase]
     if (!next) return
     schedule(phase === 'running' ? Math.min(ceiling, 90000) : 1 + Math.floor(wire.random() * 10), async () => {
@@ -155,10 +166,12 @@ export async function create({ workers, slots, seed, capBytes }) {
     })
   }
   async function place() {
+    // Race one extra offer against an outstanding claim. The worker must
+    // decline when full; retry queued jobs only after a slot frees up.
     for (const r of allRuns().filter(r => status(r) === 'queued')) {
       const w = [...fleet.values()].find(x => !x.offline && status(x.link) === 'online' &&
         (!r.target || x.id === r.target) && (workers === 1 || r.workerId !== x.id) &&
-        allRuns().filter(a => a.workerId === x.id && !['queued', 'terminal'].includes(status(a))).length < slots)
+        allRuns().filter(a => a.workerId === x.id && !['queued', 'terminal'].includes(status(a))).length <= slots)
       if (!w) continue
       r.workerId = w.id
       await step(r, cmd('offer', { workerId: w.id, params: r.params }), w)
@@ -184,7 +197,11 @@ export async function create({ workers, slots, seed, capBytes }) {
   }
   async function prompt(convId, text) {
     const w = fleet.get('w1')
-    if (!chats.has(convId)) chats.set(convId, machine(p.reduceConversation, p.initialConversation({ convId, workerId: w.id })))
+    if (!chats.has(convId)) {
+      chats.set(convId, machine(p.reduceConv, p.initialConv({ convId, workerId: w.id, sessionId: convId,
+        projectId: 'project', workdir: { branch: 'test' }, agent: 'dev', model: 'test', ruleset: 'job' })))
+      await step(chats.get(convId), cmd('resync'), w)
+    }
     const body = { convId, messageId: uid(), parts: [{ type: 'text', text }] }
     accepted.push(body)
     await step(chats.get(convId), cmd('prompt', body), w)
@@ -197,13 +214,13 @@ export async function create({ workers, slots, seed, capBytes }) {
     w.offline = false
     const hello = frame('hello', { workerId: w.id, kind: 'local', credMode: 'local', protocol: 1,
       build: '1.0.0', os: 'linux', arch: 'x64', capacity: { slots, ptys: 0 }, opencode: { version: '1' },
-      lastAck: w.lastAck, runs: [...w.jobs.values()].map(j => ({ ...ids(j), state: status(j) })), convs: [], ptys: [] })
+      lastAck: w.lastAck, runs: [...w.jobs.values()].map(j => p.helloEntry(j.state)).filter(Boolean), convs: [], ptys: [] })
     assert.ok(p.checkHello(hello.body, { protocol: 1, accept: { min: '1.0.0', max: '1.0.0' } }).ok)
     send(w, 'W2C', hello)
     schedule(0, async () => {
       for (const packet of await w.journal.pending()) send(w, 'W2C', packet)
-      for (const r of allRuns().filter(r => r.workerId === w.id)) await step(r, cmd('welcome'), w)
-      for (const c of chats.values()) await step(c, cmd('welcome'), w)
+      for (const r of allRuns().filter(r => r.workerId === w.id)) await step(r, cmd('resync'), w)
+      for (const c of chats.values()) await step(c, cmd('resync'), w)
       await place()
     })
   }
@@ -218,7 +235,8 @@ export async function create({ workers, slots, seed, capBytes }) {
   async function kill(id) {
     const w = fleet.get(id)
     wire.cut(id)
-    const pending = [...w.jobs.values()]
+    const pending = [...w.jobs.values()].filter(j => !['gone', 'discarded'].includes(status(j)))
+    w.convs.clear()
     w.jobs.clear()
     await load(w)
     for (const j of pending) {
@@ -226,7 +244,9 @@ export async function create({ workers, slots, seed, capBytes }) {
       const restored = { ...j, state: structuredClone(j.state), timers: new Map() }
       w.jobs.set(jobKey(j), restored)
       if (!['reported', 'retained', 'accepted'].includes(status(restored))) {
+        const before = status(restored)
         await step(restored, cmd('restart'), w)
+        assert.notEqual(status(restored), before, `contract gap: restart ignored after SIGKILL in ${before}`)
         drive(w, restored)
       }
     }
@@ -257,8 +277,8 @@ export async function create({ workers, slots, seed, capBytes }) {
   const cancel = (name, id) => step(latest(id), cmd(name), fleet.get(latest(id).workerId))
   for (let i = 1; i <= workers; i++) {
     const id = `w${i}`
-    const w = { id, fs: p.memFs(), lastAck: 0, ack: p.createAckTracker(), jobs: new Map(), messages: new Set(),
-      link: machine(p.reduceWorkerLink, p.initialWorkerLink({ workerId: id })) }
+    const w = { id, fs: p.memFs(), lastAck: 0, ack: p.createAckTracker(), jobs: new Map(), convs: new Map(),
+      link: machine(p.reduceWorker, p.initialWorker({ workerId: id, kind: 'local' })) }
     fleet.set(id, w)
     await load(w)
     await connect(w)
@@ -281,7 +301,7 @@ export async function create({ workers, slots, seed, capBytes }) {
       record('revoke', { workerId: id })
       const w = fleet.get(id)
       await step(w.link, cmd('revoke'), w)
-      for (const r of allRuns().filter(r => r.workerId === id && status(r) !== 'terminal')) await cancel('stop', r.jobId)
+      for (const r of allRuns().filter(r => r.workerId === id && status(r) !== 'terminal')) await step(r, cmd('workerGone'), w)
     },
     async probe(id) {
       const w = fleet.get(id)

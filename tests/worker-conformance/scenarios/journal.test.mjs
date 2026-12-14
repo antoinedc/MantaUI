@@ -30,13 +30,15 @@ scenario('journal-replay', async s => {
   await s.reach(id, 'job', 'reported')
   await s.flush()
   assert.ok(s.gaps().length, 'I3: must actually deliver out of order')
+  // Both original copies can hit the gap. Duplicate the in-order replay too.
+  s.fault({ type: 'job.result', action: 'duplicate' })
   await s.disconnect('w1', 100)
   await s.settle()
   assert.ok(s.duplicates().length, 'I3: no duplicate delivered')
   assert.deepEqual(s.results().map(r => r.outcome), ['done'])
 })
 
-scenario('compact-final', async s => {
+async function compactFinal(s) {
   await s.prompt('chat', 'baseline')
   await s.settle()
   await s.disconnect('w1', 5000)
@@ -46,4 +48,9 @@ scenario('compact-final', async s => {
   await s.kill('w1')
   await s.settle()
   assert.ok(s.opencodeParts('chat').filter(p => p.final).length >= 3, 'I9')
-}, { capBytes: 4096 })
+}
+
+// Keep the overflow case separate: if append rejects the first final part,
+// that failure must not mask whether compact() preserves admitted frames.
+scenario('compact-final', compactFinal, { capBytes: 4096 })
+scenario('compact-final-admitted', compactFinal, { capBytes: 20000 })
