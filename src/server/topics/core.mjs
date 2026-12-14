@@ -168,9 +168,13 @@ export function createCore(d) {
     resultMessageId: j.completionMessageId && j.completionDelivery && !UNDELIVERED.has(j.completionDelivery) ? j.completionMessageId : null,
   });
 
-  /** Everything the summaries of one thread are built from, read once. */
-  async function threadFacts(thread) {
-    const [jobs, lf] = [await jobIndex(), d.liveFacts?.() ?? { running: new Set(), asks: new Map() }];
+  /**
+   * Everything the summaries of one thread are built from, read once. The running/asking state may be a second or two old (`d.liveFacts` is shared);
+   * a caller that acts on it (closing a topic, posting a card) passes `fresh` and gets it read now (`d.liveFactsFresh`).
+   */
+  async function threadFacts(thread, { fresh = false } = {}) {
+    const read = (fresh ? d.liveFactsFresh : null) ?? d.liveFacts;
+    const [jobs, lf] = [await jobIndex(), read?.() ?? { running: new Set(), asks: new Map() }];
     // THE rule Needs you uses for "a finished task waits on you for a decision"; a task that ended blocked without asking anything is an ordinary end
     let isDecision = noDefaultTest;
     try {
@@ -183,7 +187,12 @@ export function createCore(d) {
     const stats = new Map(live.statsOfThread(key).map((r) => [r.id, { n: Number(r.n), newest: r.newest ?? 0 }]));
     const group = (rows, f = (r) => r.topic_id) => {
       const m = new Map();
-      for (const r of rows) m.set(f(r), [...(m.get(f(r)) ?? []), r]);
+      for (const r of rows) {
+        const k = f(r);
+        const list = m.get(k);
+        if (list) list.push(r);
+        else m.set(k, [r]);
+      }
       return m;
     };
     const sessionRows = live.rowsOfSession(liveSid);
@@ -274,8 +283,8 @@ export function createCore(d) {
   }
 
   /** The summaries of a thread's topics, newest first. */
-  async function summaries(thread) {
-    const f = await threadFacts(thread);
+  async function summaries(thread, opts) {
+    const f = await threadFacts(thread, opts);
     return { facts: f, list: live.topicsOfThread(thread.key).map((t) => summarize(t, f)).sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)) };
   }
 

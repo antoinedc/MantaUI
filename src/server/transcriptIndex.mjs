@@ -161,7 +161,8 @@ export function createTranscriptIndex(deps = {}) {
       if (result?.status === "unsupported" || result?.status === "source_unavailable") return { ok: false, gapMs: cfg.unsupportedGapMs, result };
       if (result?.status !== "ok") return { ok: false, gapMs: cfg.errorGapMs, result };
       const p = result.scanned?.parts ?? {};
-      const changed = (p.indexed ?? 0) + (p.removed ?? 0) > 0;
+      // An older index file is being upgraded (evidence_rows backfill): the next chunk is due soon.
+      const changed = (p.indexed ?? 0) + (p.removed ?? 0) > 0 || result.backfill?.done === false;
       return { ok: true, gapMs: changed ? cfg.busyGapMs : cfg.idleGapMs, result };
     } catch (e) {
       last = { at: Date.now(), status: "error", detail: String(e?.message ?? e) };

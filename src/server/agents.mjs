@@ -1345,6 +1345,7 @@ export function createAgentsEngine({
   postPrompt = null, // (args) → Promise: writes a message into a chat through the handoff admission seam (a chat a handoff replaced is followed to its successor)
   trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
+  trackerLandedRecheckMs = 60_000, // how long a "not landed" answer (and a repository's default branch) is reused before git is asked again; tests pass 0
   trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
   trackerFleetView = null, // ({ runningJobIds }) → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
@@ -9001,6 +9002,8 @@ export function createAgentsEngine({
     if (found.error) throw new Error(found.error);
     return found.folder;
   }
+  /** The user's autonomy policy, as the sorter and chaser are told it; throws when the settings can't be read (they then claim nothing). */
+  const trackerAutonomyPolicy = () => autonomyPolicy();
   /** The user's own setting for merging work (what work only Manta handles goes through); null when the settings can't be read. */
   async function trackerMantaDecision() {
     try {
@@ -9010,6 +9013,14 @@ export function createAgentsEngine({
       return null;
     }
   }
+  // The tracker asks whether an item's work landed on every pass, and each answer spawns several git processes from this large
+  // process (a main-thread cost on a busy box). A version that landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped), so that
+  // answer is kept; "not yet" is asked again after `trackerLandedRecheckMs`, and the default branch of a repository is reused for as long.
+  const LANDED_VERSIONS_MAX = 5_000;
+  const landedVersions = new Set(); // `${directory}\0${commitSha}`, oldest first
+  const notLandedAt = new Map(); // same key → when it was last found not landed (on that target)
+  const targetRefCache = new Map(); // directory → { at, ref }
+  let landedPrunedAt = 0;
   /**
    * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
    * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
@@ -9019,15 +9030,64 @@ export function createAgentsEngine({
    */
   async function trackerLanded(project, versions) {
     if (!Array.isArray(versions) || versions.length === 0) return false;
+    pruneLandedCaches();
+    const cachedPositives = [];
+    let checkedNow = false;
     for (const v of versions) {
       if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
-      const target = await defaultTargetRef(v.directory);
+      const key = `${v.directory}\0${v.commitSha}`;
+      if (trackerLandedRecheckMs > 0 && landedVersions.has(key)) {
+        cachedPositives.push(v);
+        continue; // 0 = nothing is kept (tests)
+      }
+      const seen = notLandedAt.get(key);
+      if (seen != null && Date.now() - seen < trackerLandedRecheckMs) return false;
+      checkedNow = true;
+      const target = await cachedDefaultTargetRef(v.directory);
       if (!target) return false;
-      if ((await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, target])) === 0) continue;
-      if (await squashLanded(v.directory, v.commitSha, target)) continue;
+      if (await landedOn(v, target)) {
+        rememberLanded(key);
+        notLandedAt.delete(key);
+        continue;
+      }
+      notLandedAt.set(key, Date.now());
       return false;
     }
+    // The verdict just became "landed" through a version that was checked now: the kept answers it rests on were found true at some earlier time, and the
+    // default branch may have been rewound or force-pushed since. They are read again before the item is closed on them.
+    if (checkedNow) {
+      for (const v of cachedPositives) {
+        const key = `${v.directory}\0${v.commitSha}`;
+        const target = await defaultTargetRef(v.directory);
+        targetRefCache.set(v.directory, { at: Date.now(), ref: target });
+        if (target && (await landedOn(v, target))) continue;
+        landedVersions.delete(key);
+        notLandedAt.set(key, Date.now());
+        return false;
+      }
+    }
     return true;
+  }
+  const landedOn = async (v, target) => (await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, target])) === 0 || (await squashLanded(v.directory, v.commitSha, target));
+  function rememberLanded(key) {
+    landedVersions.delete(key);
+    landedVersions.add(key);
+    if (landedVersions.size > LANDED_VERSIONS_MAX) landedVersions.delete(landedVersions.values().next().value); // the oldest goes
+  }
+  /** Expired "not yet" answers and default-branch reads are dropped, so neither map grows with every item and repository ever asked about. */
+  function pruneLandedCaches() {
+    const t = Date.now();
+    if (t - landedPrunedAt < Math.max(trackerLandedRecheckMs, 1)) return;
+    landedPrunedAt = t;
+    for (const [k, at] of notLandedAt) if (t - at >= trackerLandedRecheckMs) notLandedAt.delete(k);
+    for (const [k, c] of targetRefCache) if (t - c.at >= trackerLandedRecheckMs) targetRefCache.delete(k);
+  }
+  async function cachedDefaultTargetRef(directory) {
+    const c = targetRefCache.get(directory);
+    if (c && Date.now() - c.at < trackerLandedRecheckMs) return c.ref;
+    const ref = await defaultTargetRef(directory);
+    targetRefCache.set(directory, { at: Date.now(), ref });
+    return ref;
   }
   async function defaultTargetRef(directory) {
     const remote = await gitStdout(["-C", directory, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
@@ -9274,7 +9334,7 @@ export function createAgentsEngine({
     }
     return null;
   }
-  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,

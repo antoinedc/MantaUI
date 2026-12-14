@@ -97,7 +97,7 @@ export function createLead({ core, d, outcome }) {
       if (g.error) return fail(g.error);
       if (kind !== "done" && kind !== "stopped") return fail('Say how it ended: "done" or "stopped".');
       if (typeof conclusion !== "string" || !clip(conclusion, 600)) return fail("Write one or two sentences on how it ended.");
-      const { list } = await core.summaries(g.where.thread);
+      const { list } = await core.summaries(g.where.thread, { fresh: true }); // the refusals (a turn or a question still going) read the state now
       const summary = list.find((s) => s.id === topicId);
       if (!summary) return fail(NOT_IN_CHAT);
       return await outcome.finish({ topic: g.topic, summary, conclusion: clip(conclusion, 600), kind, callerSessionId: sessionId });

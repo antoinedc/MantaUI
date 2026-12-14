@@ -334,7 +334,7 @@ test("the landed check wants the RECORDED version in the verified default branch
     assert.equal(await landed([{ commitSha: "not-a-sha", directory: repo }]), false);
     assert.equal(await landed([]), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}));
+}, { extra: { trackerLandedRecheckMs: 0 } }));
 
 test("the remote's default branch is the one that counts when there is a remote", () => run(async (f) => {
   const dir = mkdtempSync(join(tmpdir(), "tracker-landed-remote-"));
@@ -351,7 +351,7 @@ test("the remote's default branch is the one that counts when there is a remote"
     git(repo, "push", "-q", "origin", "main"); git(repo, "fetch", "-q");
     assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: tip }]), true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}));
+}, { extra: { trackerLandedRecheckMs: 0 } }));
 
 test("with a remote whose default branch can't be verified nothing counts as landed, whatever the local branch holds; a repository with no remote still uses its one local main", () => run(async (f) => {
   const dir = mkdtempSync(join(tmpdir(), "tracker-landed-unverified-"));
@@ -384,7 +384,29 @@ test("with a remote whose default branch can't be verified nothing counts as lan
     const only = commit(solo, "a.txt", "one\n", "base");
     assert.equal(await f.host.landed(RONDA, [{ directory: solo, commitSha: only }]), true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}));
+}, { extra: { trackerLandedRecheckMs: 0 } }));
+
+test("with answers kept (recheck > 0): an item with two versions is not closed on a kept 'landed' for one version once the default branch no longer holds it", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-kept-"));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    const base = commit(repo, "a.txt", "one\n", "base");
+    const landed = (...shas) => f.host.landed(RONDA, shas.map((commitSha) => ({ directory: repo, branch: null, commitSha })));
+    git(repo, "checkout", "-qb", "topic-a");
+    const a = commit(repo, "a2.txt", "a\n", "version A");
+    git(repo, "checkout", "-q", "main"); git(repo, "merge", "-q", "--no-ff", "-m", "merge A", "topic-a");
+    assert.equal(await landed(a), true, "A landed (now kept)");
+    git(repo, "checkout", "-qb", "topic-b", base);
+    const b = commit(repo, "b.txt", "b\n", "version B");
+    // the default branch is rewound (a force-push): A is no longer on it; then B lands
+    git(repo, "checkout", "-q", "main"); git(repo, "reset", "-q", "--hard", base); git(repo, "merge", "-q", "--no-ff", "-m", "merge B", "topic-b");
+    git(repo, "branch", "-D", "topic-a");
+    assert.equal(await landed(a, b), false, "B landed, but the kept answer for A is read again and A is not on the default branch");
+    assert.equal(await landed(b), true, "B alone is landed");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, { extra: { trackerLandedRecheckMs: 60_000 } }));
 
 test("first use seats the seed's handlers through the ordinary seat-add, never one the user removed, and leaves a seat that is there as it is", () => run(async (f) => {
   const project = "fresh-project-0123456789";

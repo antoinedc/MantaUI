@@ -1,0 +1,20 @@
+{
+  "_note": "Expected outcome after one pass per docs/reviews/2026-12-14-slots-queue-needs-you-topics.md §A (brief A). MantaUI #11 is left out on purpose: its recorded commits are not in main (#1884 merged a different commit), so the landed check correctly says no.",
+  "envie #6": "shipped",
+  "cantina #26": "stays",
+  "envie #15": "stays",
+  "envie #94": "stays",
+  "envie #100": "stays",
+  "leasebot #15": "stays",
+  "leasebot #17": "stays",
+  "leasebot #18": "stays",
+  "mantaui #9": "stays",
+  "mantaui #13": "stays",
+  "mantaui #14": "stays",
+  "mantaui #15": "stays",
+  "envie #19": "cleanup",
+  "envie #24": "cleanup",
+  "envie #34": "cleanup",
+  "envie #60": "cleanup",
+  "ronda #30": "cleanup"
+}

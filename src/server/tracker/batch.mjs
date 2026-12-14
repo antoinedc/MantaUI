@@ -1,6 +1,7 @@
 // The sorter's and the chaser's one batched call per project (spec §8.3): tool-less, one model call, closed lists, JSON out that the box
 // validates and applies with the sorter's or chaser's rights. Pure: prompts are built here, the model call is injected into the engine.
 import Ajv from "ajv";
+import { ACTION_KINDS, KIND_LABELS, SERVER_KINDS, decide } from "../autonomy.mjs";
 
 export const PRIORITIES = Object.freeze(["urgent", "high", "normal", "low"]);
 export const ASK_REASONS = Object.freeze(["scope", "priority", "user-visible", "no-handler", "label-repeat", "no-next-label", "stuck", "no-project", "duty-conflict"]);
@@ -93,6 +94,26 @@ export function parseBatchReply(kind, text) {
   return { ok: true, choices, bad };
 }
 
+/**
+ * What the user lets agents do, as facts for the sorter and the chaser (the same groups and words as the lead brief's "When to ask the user"):
+ * with them in front of it, a model has no reason to turn an allowed action into a question. "" when the settings couldn't be read (nothing is claimed).
+ */
+export function renderLimits(policy) {
+  if (!policy) return "";
+  const group = (level) => ACTION_KINDS.filter((k) => !SERVER_KINDS.includes(k) && decide(k, policy) === level).map((k) => KIND_LABELS[k]);
+  // every level is always named, even when nothing is in it, so the rules below can point at a level by its name and never at a position
+  const line = (head, kinds) => `- ${head}: ${kinds.length ? `${kinds.join("; ")}.` : "(nothing)."}`;
+  return [
+    "What the user lets agents do (their own settings, facts):",
+    line("Done without asking", group("auto")),
+    line("Done, and the user is told afterwards", group("tell")),
+    line("Ask first (only after the user says yes)", group("ask")),
+    line("Never done", group("never")),
+    'Never ask the user about an action listed under "Done without asking" or "Done, and the user is told afterwards": pick the step that makes an agent do it. An action under "Ask first" or "Never done" may be a question (or, for "Never done", a refusal).',
+    "A recoverable update of production data (one that can be undone or run again) is an action agents take themselves, never a question to the user. Deleting data, or overwriting it in a way that can't be undone, follows the lines above (the one that says \"delete or overwrite data that cannot be recovered\").",
+  ].join("\n");
+}
+
 const oneLine = (text, max) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const itemBlock = (i) => ({
   item: i.number, title: oneLine(i.title, 120), why: oneLine(i.why, 300), filedBy: i.filerKind,
@@ -101,7 +122,7 @@ const itemBlock = (i) => ({
 });
 
 /** The sorter's prompt: its instructions, the closed lists, the items. */
-export function buildSortPrompt({ instructions, labels, owners, items }) {
+export function buildSortPrompt({ instructions, labels, owners, items, limits = "" }) {
   return [
     String(instructions || "You sort new work items for a project.").trim(),
     "",
@@ -111,6 +132,7 @@ export function buildSortPrompt({ instructions, labels, owners, items }) {
     `Owners: ${owners.length ? owners.join(", ") : "none"}.`,
     "",
     "An item with a \"stopped\" field was paused by the box, and the field says why: pick its next step, drop it, merge it, or ask the user.",
+    ...(limits ? ["", limits] : []),
     "",
     "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item that is the same work), drop (with a one-line reason), or ask (reason scope, priority or user-visible, and a short text for the user).",
     "",
@@ -123,12 +145,13 @@ export function buildSortPrompt({ instructions, labels, owners, items }) {
 }
 
 /** The chaser's prompt. It can comment, suggest a next label or priority, or ask the user; it cannot launch, stop or message a task. */
-export function buildChasePrompt({ instructions, labels, items }) {
+export function buildChasePrompt({ instructions, labels, items, limits = "" }) {
   return [
     String(instructions || "You chase work items that have not moved.").trim(),
     "",
     "Each item below has made no progress for its allowed time. For each you may: add a short comment, suggest a next label or priority, or ask the user (reason scope, priority or user-visible).",
     `Labels you may suggest: ${labels.length ? labels.map((l) => JSON.stringify(l)).join(", ") : "none"}.`,
+    ...(limits ? ["", limits] : []),
     "",
     "Items:",
     JSON.stringify(items.map((i) => ({ ...itemBlock(i), idleSince: i.idleSince }))),
