@@ -853,6 +853,9 @@ describe("httpApi agent-screens channels", () => {
     },
     { name: "agentsQuestionDismiss", call: () => httpApi.agentsQuestionDismiss({ id: "tq_1" }), channel: "agents:question-dismiss", args: [{ id: "tq_1" }] },
     { name: "agentsNeedsYou", call: () => httpApi.agentsNeedsYou(), channel: "agents:needs-you", args: [] },
+    { name: "agentsItemWaitAnswer", call: () => httpApi.agentsItemWaitAnswer({ waitId: "itm_12", holdSeq: 40, choice: "B" }), channel: "agents:item-wait-answer", args: [{ waitId: "itm_12", holdSeq: 40, choice: "B" }] },
+    { name: "agentsItemWaitDismiss", call: () => httpApi.agentsItemWaitDismiss({ waitId: "itm_12", holdSeq: 40 }), channel: "agents:item-wait-dismiss", args: [{ waitId: "itm_12", holdSeq: 40 }] },
+    { name: "agentsTrackerItem", call: () => httpApi.agentsTrackerItem({ itemId: "itm_12" }), channel: "agents:tracker-item", args: [{ itemId: "itm_12" }] },
     { name: "agentsTasks", call: () => httpApi.agentsTasks(), channel: "agents:tasks", args: [] },
     { name: "agentsProjectSummaryRefresh", call: () => httpApi.agentsProjectSummaryRefresh({ slug: "ronda-d1ab1bd8bd" }), channel: "agents:project-summary-refresh", args: [{ slug: "ronda-d1ab1bd8bd" }] },
     {
