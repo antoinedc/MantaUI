@@ -306,6 +306,14 @@ The contract slot is reserved here so clients ignore unknown `action` kinds toda
 - `[NEEDS CLARIFICATION: the ≥ 80 % target is mine, not the user's]`.
 - `[NEEDS CLARIFICATION: count of user holds older than 24 h on the live box today; get it from tracker-holds-gate on a copy before PR A]`.
 
+## 11a. Decisions (user, 14 Dec 2026)
+
+All four open questions were answered with the recommended option, and the spec is approved for design and build.
+1. iOS: server plus desktop/web now; a separate small iOS spec on the same contract later.
+2. Refresh cap reached: the question stays on the list, with no more bumping and no automatic action.
+3. An answer to a Manta-only step is posted to the project's most recently active Manta chat as a self-contained message; a new chat only if none exists.
+4. Dismissing the "task wasn't started" question while that task is queued: the task goes ahead and asks again.
+
 ## 12. Hand-off
 
 - **Goal:** the user settles tracker questions from Needs you (Answer, Go with recommendation, Dismiss, View item). The answer reaches the owning agent as a fresh task on the item. Stale questions are refreshed (at most twice) or expired with a reason.
