@@ -305,3 +305,19 @@ test("writing to the box's own store needs --live, and a store that is not there
   await assert.rejects(main(["--store", join(tmpdir(), "no-such-topic-store.sqlite")], { log() {} }), /no topic store/);
   await assert.rejects(main(["--bogus"], { log() {} }), /unknown option/);
 });
+
+test("a topic that takes a merge and is itself quiet is merged into first, then closed with what it took over", async () => {
+  await run({}, async (w) => {
+    handoff(w, "top_t", { at: NOW - 3 * DAY, jobs: [] }); // the older handoff topic: ended, quiet
+    handoff(w, "top_h", { at: NOW - DAY, jobs: ["job_1"] });
+    const p = plan(w, evidence({ ops: { job_1: op("m_top_t") } }));
+    assert.equal(decision(p, "top_h").target, "top_t");
+    assert.equal(decision(p, "top_t").kind, "close");
+    assert.equal(decision(p, "top_t").at, NOW - DAY + 0, "closed as of the newest thing it holds, the merged-in message");
+    const r = await applyPlan({ store: w.store, live: w.live, plan: p, runId: "run_order", now: TODAY });
+    assert.deepEqual(r.applied, { merged: 1, closed: 1 });
+    assert.deepEqual(r.skipped, []);
+    assert.equal(w.live.jobTopic("job_1"), "top_t");
+    assert.equal(w.live.topic("top_t").doneKind, "quiet");
+  });
+});
