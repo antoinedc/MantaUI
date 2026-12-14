@@ -2546,10 +2546,18 @@ export function buildHandlers({
     //   2. tmuxRestampSessionId(config, sessionName, windowIndex, newSessionId)
     //   3. return { newSessionId: sess.id, projects: await listProjects() }
     // mobile equivalent: oc.createSession({ directory, title }) then restamp.
+    //
+    // The workspace shows ONE conversation (the project chat's live session): the session this window carried is replaced by the new one there too,
+    // else the sidebar entry keeps naming the old session (a window-less one) and opens it again. The old session stays in the chat's lineage, kept.
     "opencode:clear-session": async ({ sessionName, windowIndex, cwd, title }) => {
       const directory = await resolveProjectCwd(sessionName, cwd);
+      const cleared = (await tmux.listProjects()).find((p) => p.tmuxSession === sessionName)?.windows?.find((w) => w.index === windowIndex);
       const sess = await oc.createSession({ directory, title });
       await tmux.restampSessionId(sessionName, windowIndex, sess.id);
+      if (cleared?.opencodeSessionId) topics?.live?.onConversationReplaced?.(cleared.opencodeSessionId, sess.id);
+      // a window opened only to look at a session is closed by the box once that session is done; the person just acted in this one
+      if (cleared?.owner === "view") await tmux.stampOwner(sessionName, windowIndex, "user");
+      await sessionStatus?.refreshRoleFacts?.();
       // BET-1454: snapshot, not a second shell-out (see fork-session above).
       await syncState.refreshNow();
       return { newSessionId: sess.id, projects: syncState.snapshot().projects };
