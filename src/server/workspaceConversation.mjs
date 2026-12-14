@@ -7,7 +7,8 @@
 //   - the agents' workspace → Manta's one conversation (`kind: "manta"`);
 //   - a workspace for a project that has a project chat (its topics thread) → that chat (`kind: "project"`). The workspace's own folder project wins
 //     when it has a thread; otherwise the project whose project-chat window sits in this workspace (the window is the stronger fact: it holds even when
-//     the folder lookup finds nothing, e.g. airtranscript's chat in the `Capo` workspace);
+//     the folder lookup finds nothing, e.g. airtranscript's chat in the `Capo` workspace); the window is the live session's own when it has one, else the
+//     lowest window holding an earlier part of the chat;
 //   - any other workspace (no project, or a project with no thread yet) → its newest chat (`kind: "workspace"`);
 //   - the dot also carries the chats of the workspace that the one-row rule leaves without a row: one of them asking is "waiting", one running is "running"
 //     (an ask nobody can see would stall an agent silently). It uses the statuses the pass already has; nothing more is read;
@@ -38,6 +39,11 @@ function windowHolding(windows, ids) {
     if (typeof w?.sessionId === "string" && ids.has(w.sessionId) && (best === null || w.index < best)) best = w.index;
   }
   return best;
+}
+
+/** A project chat's window: the live session's own when it has one, else the lowest window holding any other part of the chat (an earlier part of a handoff). */
+function threadWindow(windows, thread) {
+  return windowHolding(windows, new Set([thread.liveSessionId])) ?? windowHolding(windows, sessionsOfThread(thread));
 }
 
 /** The strongest dot among the chats of the workspace that are not the conversation shown (`shown` = every session id of it). Needs the chat roles to be known. */
@@ -78,11 +84,11 @@ export function decideWorkspaceConversation(i) {
 
   const threads = i.threads.filter((t) => t && typeof t.project === "string" && typeof t.liveSessionId === "string" && t.liveSessionId);
   let thread = (i.folderProject && threads.find((t) => t.project === i.folderProject)) || null;
-  let windowIndex = thread ? windowHolding(i.windows, sessionsOfThread(thread)) : null;
+  let windowIndex = thread ? threadWindow(i.windows, thread) : null;
   if (!thread) {
     // no project of its own with a chat: the project whose chat has a window here (the lowest one when several do)
     for (const t of threads) {
-      const idx = windowHolding(i.windows, sessionsOfThread(t));
+      const idx = threadWindow(i.windows, t);
       if (idx !== null && (windowIndex === null || idx < windowIndex)) {
         thread = t;
         windowIndex = idx;

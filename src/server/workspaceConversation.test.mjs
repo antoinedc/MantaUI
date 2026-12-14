@@ -31,9 +31,17 @@ test("project: a live session with no window anywhere → its id with windowInde
   assert.deepEqual(got, { sessionId: "live", windowIndex: null, kind: "project", dot: "idle" });
 });
 
-test("project: when several windows hold parts of the chat, the lowest window", () => {
-  const t = thread("p", "live", { lineage: ["a", "live"] });
-  assert.equal(decide({ windows: [win(4, "live"), win(2, "a")], threads: [t], folderProject: "p" }).windowIndex, 2);
+test("project: the live session's own window wins over an older part of the chat in a lower window (a cleared chat: the old window 1, the fresh window 2)", () => {
+  const t = thread("misc", "fresh", { lineage: ["old", "fresh"] });
+  assert.equal(decide({ windows: [win(1, "old"), win(2, "fresh")], threads: [t], folderProject: "misc" }).windowIndex, 2);
+  assert.equal(decide({ windows: [win(4, "live"), win(2, "a")], threads: [thread("p", "live", { lineage: ["a", "live"] })], folderProject: "p" }).windowIndex, 4);
+  const noFolder = decide({ windows: [win(1, "old"), win(2, "fresh")], threads: [t], folderProject: null });
+  assert.equal(noFolder.windowIndex, 2, "the same when the window, not the folder, places the project");
+});
+
+test("project: with no window of its own the live session falls back to the lowest window holding another part of the chat", () => {
+  const t = thread("p", "live", { lineage: ["b", "a", "live"] });
+  assert.equal(decide({ windows: [win(4, "b"), win(2, "a")], threads: [t], folderProject: "p" }).windowIndex, 2);
 });
 
 test("project: the workspace's own folder project wins over another project's chat that has a window here", () => {
