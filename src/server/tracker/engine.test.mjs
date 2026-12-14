@@ -2935,20 +2935,103 @@ test("A2: a question on an item that was merged into another lapses", async (t) 
   assert.equal(sql(w, "SELECT held FROM item WHERE id=?", a).held, null);
 });
 
-test("A2: the sorter's note says the user already answered, and a repeat of that question within 7 days isn't asked (after 7 days it is)", async (t) => {
-  for (const [days, held] of [[1, null], [8, "scope"]]) {
-    const w = world(t);
-    const id = await idOf(w, "Which part?");
-    await w.engine.set(you, { item: id, ask: { reason: "scope", text: "Which part?" } });
-    await w.engine.set(you, { item: id, ask: null });
-    w.now += days * DAY;
-    await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "Which part, again?" } }]);
-    assert.equal(w.engine.item(id).held?.reason ?? null, held);
-    if (days < 7) {
-      assert.match(w.asks.at(-1), /The user answered a question about this item on \d{4}-\d\d-\d\d \(\\"Which part\?\\"\)\. Don't ask it again/);
-      assert.ok(events(w, id, "commented").some((e) => /not asked again/.test(JSON.parse(e.data).text)));
-    } else assert.doesNotMatch(w.asks.at(-1), /The user answered a question/);
+/** The user answered a scope question about an item (and a priority one before it, when `before`), a day ago; the item is due for the sorter. */
+async function itemAnswered(t, { first = "Which part?", before = null, extra = {} } = {}) {
+  const w = world(t, extra);
+  const id = await idOf(w, "Needs a decision");
+  if (before) { await w.engine.set(you, { item: id, ask: before }); await w.engine.set(you, { item: id, ask: null }); }
+  await w.engine.set(you, { item: id, ask: { reason: "scope", text: first } });
+  await w.engine.set(you, { item: id, ask: null });
+  w.now += DAY;
+  return { w, id };
+}
+
+test("A2: the same question the user answered within 7 days isn't asked again by the sorter, even worded with other case and punctuation; the sorter is told of the answer", async (t) => {
+  const { w, id } = await itemAnswered(t);
+  await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "which part??" } }]);
+  assert.equal(w.engine.item(id).held, null);
+  assert.match(w.asks.at(-1), /The user answered a question about this item on \d{4}-\d\d-\d\d \(\\"Which part\?\\"\)\. Don't ask it again/);
+  assert.ok(events(w, id, "commented").some((e) => /not asked again/.test(JSON.parse(e.data).text)));
+});
+
+test("A2: a different question with the same reason gets through, and so does the same question after 7 days", async (t) => {
+  const { w, id } = await itemAnswered(t);
+  await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "Should the export include archived rows too?" } }]);
+  assert.equal(w.engine.item(id).held?.text, "Should the export include archived rows too?");
+  const late = await itemAnswered(t);
+  late.w.now += 7 * DAY;
+  await sortWith(late.w, [{ item: 1, ask: { reason: "scope", text: "Which part?" } }]);
+  assert.equal(late.w.engine.item(late.id).held?.text, "Which part?");
+  assert.doesNotMatch(late.w.asks.at(-1), /The user answered a question/);
+});
+
+test("A2: an answer to a question of another reason in between doesn't let the first question through", async (t) => {
+  const { w, id } = await itemAnswered(t, { first: "Which part?", before: null });
+  // a priority question was answered after the scope one
+  await w.engine.set(you, { item: id, ask: { reason: "priority", text: "How urgent is it?" } });
+  await w.engine.set(you, { item: id, ask: null });
+  await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "Which part?" } }]);
+  assert.equal(w.engine.item(id).held, null, "still the answered question");
+  assert.match(w.asks.at(-1), /How urgent is it\?/);
+  assert.match(w.asks.at(-1), /Which part\?/, "both answers are in the sorter's notes");
+});
+
+test("A2: the chaser isn't allowed to ask the same answered question either; a different one stands", async (t) => {
+  for (const [text, held] of [["Which part?", null], ["Is the deadline still Friday?", "Is the deadline still Friday?"]]) {
+    const { w, id } = await itemAnswered(t);
+    await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+    await w.engine.dispatchDue();
+    clearDue(w, id);
+    w.now += ACTIVE_MS + 1;
+    w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, ask: { reason: "scope", text } }]) });
+    await w.engine.tick();
+    assert.ok(w.asks.some((p) => /made no progress/.test(p)), "the chaser ran");
+    assert.equal(w.engine.item(id).held?.text ?? null, held);
   }
+});
+
+/** A real handler transition: the handler of L4 closes it and names L5 (a step only Manta handles; nobody has said yes, so the user is asked). */
+async function approvalRequestedByHandler(t, extra = {}) {
+  const { w, id } = await itemBuilding(t, extra);
+  await w.engine.jobEnded(endJob(w, w.launches[0], { worktree: "/wt/x", baseSha: "a", endHead: "b" })); // a version: L4 follows L3
+  await w.engine.dispatchDue();
+  const l4 = w.launches.find((l) => l.label.name === "L4");
+  await w.engine.label(dutyOf(id, l4.label.id), { item: id, next: "L5", note: "approved; ready to ship" });
+  assert.equal(w.engine.item(id).held.reason, "user-visible");
+  assert.equal(events(w, id, "handler-report").length, 1, "the report is written in the same call as the hold");
+  return { w, id, l4 };
+}
+
+test("A2: a handler that closes its step and names one that needs the user's OK keeps that approval: it survives the report it came with, and the next sweeps", async (t) => {
+  const { w, id } = await approvalRequestedByHandler(t);
+  for (let k = 0; k < 3; k++) { w.now += HOUR; await w.engine.tick(); }
+  assert.equal(w.engine.item(id).held?.reason, "user-visible");
+  assert.equal(events(w, id, "answered").length, 0);
+  assert.ok(waitsOf(w).some((x) => x.itemId === id && x.reason === "user-visible"));
+});
+
+test("A2: the approval stays when the handler's task then ends, done or failed; a failed or cut-off end never lapses a question", async (t) => {
+  const { w, id, l4 } = await approvalRequestedByHandler(t);
+  await w.engine.jobEnded(endJob(w, l4, { status: "failed", endReason: "stalled" }));
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held?.reason, "user-visible");
+  // a plain question too: a failed end is not the work moving on
+  const q = world(t);
+  const item = await idOf(q);
+  await q.engine.label(you, { item, add: ["L1"], note: "n" });
+  await q.engine.dispatchDue();
+  await q.engine.set(you, { item, ask: { reason: "scope", text: "Which part?" } });
+  await q.engine.jobEnded(endJob(q, q.launches[0], { status: "failed", error: "boom", endReason: "stalled" }));
+  await q.engine.tick();
+  assert.equal(q.engine.item(item).held?.reason, "scope");
+});
+
+test("A2: the approval goes when its own step is closed, whatever else happened", async (t) => {
+  const { w, id } = await approvalRequestedByHandler(t);
+  await w.engine.label(you, { item: id, remove: ["L5"], note: "merged by the user" });
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null);
+  assert.equal(JSON.parse(events(w, id, "answered").at(-1).data).by, "facts");
 });
 
 test("A3: a hold caused by the sorter's own pick (a third repeat) stays with the sorter; it isn't sent to the user in the same breath", async (t) => {
@@ -2979,10 +3062,10 @@ test("A4: the sorter and the chaser are told what the user lets agents do, and n
   assert.match(sort, /What the user lets agents do/);
   assert.match(sort, /- Done without asking: .*merge work into another branch/);
   assert.match(sort, /- Done, and the user is told afterwards: .*deploy or release anything.*delete or overwrite data/);
-  assert.match(sort, /- Only after the user says yes: spend money or buy anything\./);
+  assert.match(sort, /- Ask first \(only after the user says yes\): spend money or buy anything\./);
   assert.match(sort, /- Never done: change Manta's settings\./);
-  assert.match(sort, /Never ask the user about an action in the first two lines/);
-  assert.match(sort, /Updating production data .* is an action agents take themselves, never a question to the user/);
+  assert.match(sort, /Never ask the user about an action listed under "Done without asking" or "Done, and the user is told afterwards"/);
+  assert.match(sort, /A recoverable update of production data .* is an action agents take themselves, never a question to the user/);
   // the chaser
   const c = world(t, { autonomyPolicy: async () => policy });
   const id = await idOf(c, "Quiet");
@@ -2991,7 +3074,7 @@ test("A4: the sorter and the chaser are told what the user lets agents do, and n
   c.now += UNSORTED_MS + 1;
   c.askResult = () => ({ ok: true, text: "[]" });
   await c.engine.tick();
-  assert.match(c.asks.find((p) => /made no progress/.test(p)), /Never ask the user about an action in the first two lines/);
+  assert.match(c.asks.find((p) => /made no progress/.test(p)), /Never ask the user about an action listed under "Done without asking"/);
 });
 
 test("A4: settings that can't be read are not guessed at: no limits are claimed", async (t) => {

@@ -101,15 +101,16 @@ export function parseBatchReply(kind, text) {
 export function renderLimits(policy) {
   if (!policy) return "";
   const group = (level) => ACTION_KINDS.filter((k) => !SERVER_KINDS.includes(k) && decide(k, policy) === level).map((k) => KIND_LABELS[k]);
-  const line = (head, kinds) => (kinds.length ? [`- ${head}: ${kinds.join("; ")}.`] : []);
+  // every level is always named, even when nothing is in it, so the rules below can point at a level by its name and never at a position
+  const line = (head, kinds) => `- ${head}: ${kinds.length ? `${kinds.join("; ")}.` : "(nothing)."}`;
   return [
     "What the user lets agents do (their own settings, facts):",
-    ...line("Done without asking", group("auto")),
-    ...line("Done, and the user is told afterwards", group("tell")),
-    ...line("Only after the user says yes", group("ask")),
-    ...line("Never done", group("never")),
-    "Never ask the user about an action in the first two lines: pick the step that makes an agent do it. Only an action in the last two lines may be a question.",
-    "Updating production data (for example a one-off update of a live database) is an action agents take themselves, never a question to the user; deleting data that can't be recovered follows the lines above.",
+    line("Done without asking", group("auto")),
+    line("Done, and the user is told afterwards", group("tell")),
+    line("Ask first (only after the user says yes)", group("ask")),
+    line("Never done", group("never")),
+    'Never ask the user about an action listed under "Done without asking" or "Done, and the user is told afterwards": pick the step that makes an agent do it. An action under "Ask first" or "Never done" may be a question (or, for "Never done", a refusal).',
+    "A recoverable update of production data (one that can be undone or run again) is an action agents take themselves, never a question to the user. Deleting data, or overwriting it in a way that can't be undone, follows the lines above (the one that says \"delete or overwrite data that cannot be recovered\").",
   ].join("\n");
 }
 

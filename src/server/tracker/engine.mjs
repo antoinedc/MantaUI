@@ -1403,27 +1403,33 @@ export function createTrackerEngine({
     log.warn?.(`[tracker] the ${kind} batch for ${project}: ${parsed.bad.length} entries didn't match the format (items ${parsed.bad.map((n) => (Number.isInteger(n) ? `#${n}` : "none")).join(", ")})`);
   }
 
-  /** The user's last answer to a question about this item, if it is recent: `{ at, reason, text }` (the question it answered), else null. */
-  function recentUserAnswer(itemId) {
-    const a = get("SELECT seq, at FROM item_event WHERE item_id=? AND kind='answered' AND json_extract(actor,'$.kind')='you' ORDER BY seq DESC LIMIT 1", itemId);
-    if (!a || a.at + REASK_AFTER_ANSWER_MS <= now()) return null;
-    const q = get("SELECT data FROM item_event WHERE item_id=? AND kind='held' AND seq<? ORDER BY seq DESC LIMIT 1", itemId, a.seq);
-    const held = q ? parse(q.data) : {};
-    return { at: a.at, reason: held.reason ?? null, text: held.text ?? "" };
+  /** The user's answers to questions about this item in the last `REASK_AFTER_ANSWER_MS`, newest first: `[{ at, reason, text }]` (the question each one answered). */
+  function recentUserAnswers(itemId) {
+    const out = [];
+    for (const a of all("SELECT seq, at FROM item_event WHERE item_id=? AND kind='answered' AND json_extract(actor,'$.kind')='you' AND at>? ORDER BY seq DESC LIMIT 5", itemId, now() - REASK_AFTER_ANSWER_MS)) {
+      const q = get("SELECT data FROM item_event WHERE item_id=? AND kind='held' AND seq<? ORDER BY seq DESC LIMIT 1", itemId, a.seq);
+      const held = q ? parse(q.data) : null;
+      if (held?.reason && held.text) out.push({ at: a.at, reason: held.reason, text: held.text });
+    }
+    return out;
   }
-  /** What the sorter or chaser is told about an item besides its own notes: the user already answered a question about it. */
-  const notesForBatch = (i) => {
-    const a = recentUserAnswer(i.id);
-    return [...notesOf(i.id), ...(a ? [`The user answered a question about this item on ${day(a.at)}${a.text ? ` ("${oneLine(a.text, 200)}")` : ""}. Don't ask it again; act on the answer.`] : [])];
-  };
+  /** The same question: the same words once case and punctuation are gone, or nearly (four in five words shared). When in doubt it is a different question. */
+  function sameQuestion(a, b) {
+    const x = new Set(normalise(a).split(" ").filter(Boolean)), y = new Set(normalise(b).split(" ").filter(Boolean));
+    if (!x.size || !y.size) return false;
+    const shared = [...x].filter((w) => y.has(w)).length;
+    return shared / (x.size + y.size - shared) >= 0.8;
+  }
+  /** What the sorter or chaser is told about an item besides its own notes: the user already answered questions about it. */
+  const notesForBatch = (i) => [...notesOf(i.id), ...recentUserAnswers(i.id).slice(0, 3).map((a) => `The user answered a question about this item on ${day(a.at)} ("${oneLine(a.text, 200)}"). Don't ask it again; act on the answer.`)];
   /** The user's autonomy settings as prompt facts; "" when they can't be read (nothing is claimed then). */
   async function limitsText() {
     try { return renderLimits(await autonomyPolicy()); } catch (e) { log.warn?.(`[tracker] couldn't read the autonomy settings for the batch: ${e?.message ?? e}`); return ""; }
   }
 
   const reaskedNote = (who) => `The ${who} wanted to ask the user a question they answered within the last 7 days; not asked again.`;
-  /** Is this ask the kind of question the user answered on this item within the last 7 days? */
-  const askedAgain = (itemId, ask) => { const a = recentUserAnswer(itemId); return !!a && a.reason === ask.reason; };
+  /** Is this ask the question the user already answered on this item within the last 7 days (same reason and the same question)? */
+  const askedAgain = (itemId, ask) => recentUserAnswers(itemId).some((a) => a.reason === ask.reason && sameQuestion(a.text, ask.text));
 
   async function runSortBatches() {
     if (budgetPaused()) return 0;
@@ -1662,10 +1668,14 @@ export function createTrackerEngine({
       const held = parse(i.held);
       if (!holdIsForUser(held)) continue;
       const since = get("SELECT seq FROM item_event WHERE item_id=? AND kind='held' ORDER BY seq DESC LIMIT 1", i.id)?.seq;
+      // A hold about a step (an approval, a task that kept dying) stays while that step is open: the report that closed the step before it and the
+      // task's own end are not "the work moved on". Only the step closing, or the item closing, settles it.
+      const aboutStep = held.labelId && held.round != null;
+      const stepOpen = aboutStep && !!get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", i.id, held.labelId, held.round);
       let why = null;
       if (isClosed(i)) why = `the item is ${i.state_category}`;
-      else if (since != null && get(`SELECT 1 AS x FROM item_event WHERE item_id=? AND seq>? AND kind IN (${WORK_EVENTS.map(() => "?").join(",")}) LIMIT 1`, i.id, since, ...WORK_EVENTS)) why = "work moved on since the question was asked";
-      else if (held.labelId && held.round != null && get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NOT NULL", i.id, held.labelId, held.round)) why = "the step the question was about was closed";
+      else if (aboutStep && !stepOpen && get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NOT NULL", i.id, held.labelId, held.round)) why = "the step the question was about was closed";
+      else if (!stepOpen && since != null && get("SELECT 1 AS x FROM item_event WHERE item_id=? AND seq>? AND (kind IN ('work-started','code-version') OR (kind='work-ended' AND json_extract(data,'$.status')='done')) LIMIT 1", i.id, since)) why = "work moved on since the question was asked";
       if (why) stale.push({ id: i.id, why });
     }
     if (!stale.length) return 0;
