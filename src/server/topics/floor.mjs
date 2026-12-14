@@ -75,8 +75,8 @@ export function createFloor({ core, d }) {
    * EARLIER part of the chain than `sessionId`, the session the work was started from; reading it there finds nothing); else the newest message a person typed
    * in `sessionId` before the launch. The request's session is used only when it belongs to the same project chat as `sessionId` (a row can't be placed
    * anywhere else); otherwise the message is paired with `sessionId`, as it was before the request named a session.
-   * `guessed` is the request store's own flag (see `sourceOfChild`): the message was taken as "the latest human message" when the work launched, not confirmed as
-   * the ask the work ran for, so it can be another ask than the job's own.
+   * `guessed` (see `sourceOfChild`): the caller did not name the message when the work launched; the intake took "the latest ask", so it can be another ask
+   * than the job's own. The floor then neither reads it to the join check nor places the work through it.
    * @returns {Promise<{ messageId: string, sessionId: string, guessed?: boolean }|null>}
    */
   async function messageForLaunch({ sessionId, childSessionId, at }) {
@@ -205,6 +205,8 @@ export function createFloor({ core, d }) {
 
   // One check per launching message, so every job it started lands together. A guessed message is not their common ask: each job is judged on its own brief, so each has its own check.
   const checkKey = (sessionId, messageId, jobId = null) => (jobId ? `${sessionId}|${messageId}|${jobId}` : `${sessionId}|${messageId}`);
+  /** What a job is, in words, for a check whose message is only a guess: the job's own brief (never the project brief the server appends). */
+  const briefOf = (j) => clip(briefHead(j.prompt), 600);
   const warnJoin = (cause, e) => core.warnOnce(`join:${cause}:${Math.floor(core.now() / HOUR_MS)}`, `[topics] a hand-off's join check wasn't used (${cause}); a new topic is made:`, e?.message ?? e ?? "");
 
   /** The open topics of a thread a hand-off could join: not done, newest activity first, at most JOIN_MAX_CANDIDATES. */
@@ -227,9 +229,9 @@ export function createFloor({ core, d }) {
       const candidates = await joinCandidates(thread);
       if (!candidates.length) outcome = { kind: "none" };
       else {
-        // What the work is, in words: the launching message, unless the request store only guessed it, then the job's own brief (when it has one).
-        let message = guessed ? clip(briefHead(j.prompt), 600) : "";
-        if (!message) {
+        // What the work is, in words: the launching message, unless the request store only guessed it; then only the job's own brief (never the guessed message).
+        let message = guessed ? briefOf(j) : "";
+        if (!message && !guessed) {
           try {
             const r = await d.history?.({ op: "texts", sessionId: messageSessionId, ids: [messageId], maxChars: 600 });
             message = String(r?.texts?.[messageId] ?? "");
@@ -282,8 +284,10 @@ export function createFloor({ core, d }) {
    */
   function joinDecision(j, thread, { sessionId, messageId, guessed = false }) {
     if (typeof d.joinCheck !== "function") return null;
-    if (live.row(sessionId, messageId)) return null; // the message is in a topic (or was moved out of one on purpose): the existing rules decide
-    const key = checkKey(sessionId, messageId, guessed && briefHead(j.prompt).trim() ? j.id : null);
+    // A guessed message says nothing about this job, so whether it already has a row says nothing either: the job is judged on its own brief, or not at all.
+    if (guessed && !briefOf(j)) return { outcome: { kind: "unchecked" } };
+    if (!guessed && live.row(sessionId, messageId)) return null; // the message is in a topic (or was moved out of one on purpose): the existing rules decide
+    const key = checkKey(sessionId, messageId, guessed ? j.id : null);
     const c = checks.get(key);
     if (c?.state === "running") return { wait: true };
     if (c) return { outcome: c.outcome };
@@ -339,6 +343,22 @@ export function createFloor({ core, d }) {
       }
       launchOf.delete(j.id);
       const outcome = decision?.outcome;
+      if (launch?.guessed && decision) {
+        // The launching message is a guess: it is not the job's ask, so it neither joins a topic with the job nor places the job through its own row. The job joins
+        // the topic its own check named (the job alone), else it gets a topic of its own: on that message when nothing else holds it, without it when something does.
+        if (outcome?.kind === "join") {
+          const r = live.joinJob({ jobId: j.id, topicId: outcome.topicId, threadKey: where.thread.key, at });
+          if (r === "joined" || r === "job-placed") {
+            if (r === "joined") done++;
+            continue;
+          }
+        }
+        const anchored = !live.row(messageSessionId, messageId);
+        const title = await realTitle(j, anchored ? { sessionId: messageSessionId, messageId } : {});
+        ensureTopicForWork({ sessionId: anchored ? messageSessionId : j.parentSessionID, messageId: anchored ? messageId : null, kind: kindOfJob(j), title, jobId: j.id, at, reason: outcome?.kind === "new" ? "handoff-new" : "handoff" });
+        done++;
+        continue;
+      }
       if (outcome?.kind === "join") {
         // everything the check couldn't know is re-read in the one write: the message, the job, and whether the topic is still open in this thread
         const r = live.joinWork({ sessionId: messageSessionId, messageId, jobId: j.id, topicId: outcome.topicId, threadKey: where.thread.key, at });

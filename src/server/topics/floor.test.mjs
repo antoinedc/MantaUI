@@ -556,11 +556,17 @@ test("join check: a message the request names with no session of its own is read
   });
 });
 
-// A request made from "the latest human message" when the work launched (still implicit) can carry a message that is a different ask than the one the work
-// ran for: two asks typed close together, a title about one and a message about the other. The check is then shown the job's own brief.
+// A launch the CALLER did not name a message for (the intake took "the latest ask", `guessed`) can carry a message that is a different ask than the one the work
+// ran for: two asks typed close together, a title about one and a message about the other. Such a message is not the work's own words, and it is not a way to
+// place the work either: the check reads the job's own brief, its answer applies to that job alone, and the message's row (or lack of one) never joins the job to a topic.
 const GUESSED = { messageId: "m_other", sessionId: "ses_chat", guessed: true };
 const BRIEF = "Stop duplicate places showing up in one reel: compare the pairs and keep one.";
 const brief = (extra = "") => `${BRIEF}${extra}\n\n---\nProject brief the server appended: never shown to the check.`;
+const sweepTwice = async (w) => {
+  await w.engine.floorSweep();
+  await settle();
+  await w.engine.floorSweep();
+};
 
 test("join check: a guessed launching message is not what the check reads — it is shown the job's own brief (without the project brief the server appends) and the request title", async () => {
   await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, requestTitles: { ses_c1: "Duplicate places in a reel" }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: async () => "t_a" }, async (w) => {
@@ -575,38 +581,90 @@ test("join check: a guessed launching message is not what the check reads — it
     assert.match(asked, /Title of the request: Duplicate places in a reel/);
     assert.equal(await w.engine.floorSweep(), 1);
     assert.equal(w.engine.topicOfJob("j1"), "t_a");
-    assert.deepEqual({ ...w.live.jobSource("j1") }, { session_id: "ses_chat", message_id: "m_other" }, "the work is still placed on the message the request names");
+    assert.equal(w.live.row("ses_chat", "m_other"), null, "the guessed message is not put in the topic the work joined");
+    assert.equal(w.live.jobSource("j1"), null, "and the job does not follow it if the person moves it");
+    assert.equal(w.rec.history.filter((h) => h.op === "texts").length, 0, "the message was never read");
   });
 });
 
-test("join check: a confirmed launching message is still what the check reads, even when the job has a brief", async () => {
-  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: { messageId: "m_ask", sessionId: "ses_chat", guessed: false } }, history: joinHistory({ m_ask: "the review flagged the URL field too, drop it" }), joinCheck: async () => "new" }, async (w) => {
+test("join check: a confirmed launching message is still what the check reads, even when the job has a brief — and it places the work as before", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: { messageId: "m_ask", sessionId: "ses_chat", guessed: false } }, history: joinHistory({ m_ask: "the review flagged the URL field too, drop it" }), joinCheck: async () => "t_a" }, async (w) => {
     w.topic("t_a", { title: "Review", messages: ["m_old"] });
-    await w.engine.floorSweep();
-    await settle();
+    await sweepTwice(w);
     assert.match(w.rec.join[0].instruction, /drop it/);
     assert.doesNotMatch(w.rec.join[0].instruction, /Stop duplicate places/);
+    assert.equal(w.live.row("ses_chat", "m_ask").topic_id, "t_a");
+    assert.deepEqual({ ...w.live.jobSource("j1") }, { session_id: "ses_chat", message_id: "m_ask" });
   });
 });
 
-test("join check: a guessed message and a job with no brief to show — the message is read as before, nothing is lost", async () => {
-  await run({ jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "keep going on the review" }), joinCheck: async () => "new" }, async (w) => {
+test("join check: a guessed message and a job with no brief to show — nothing is asked (the message is not shown instead); the work gets a topic of its own", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: "" })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "keep going on the review" }), joinCheck: async () => "t_a" }, async (w) => {
     w.topic("t_a", { title: "Review", messages: ["m_old"] });
-    await w.engine.floorSweep();
-    await settle();
-    assert.match(w.rec.join[0].instruction, /keep going on the review/);
+    await sweepTwice(w);
+    assert.equal(w.rec.join.length, 0);
+    assert.notEqual(w.engine.topicOfJob("j1"), "t_a");
+    assert.ok(w.engine.topicOfJob("j1"));
   });
 });
 
-test("join check: two jobs that guessed the same message are each checked on their own brief (a shared message is not their common ask), not on one shared answer", async () => {
-  const jobs = [job("j1", { childSessionID: "ses_c1", prompt: brief(" First job.") }), job("j2", { childSessionID: "ses_c2", createdAt: NOW - 30 * 60_000, prompt: "Map every background process the box runs." })];
-  await run({ jobs, sourceMessages: { ses_c1: GUESSED, ses_c2: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: async (a) => (/Map every background/.test(a.instruction) ? "new" : "t_a") }, async (w) => {
-    w.topic("t_a", { title: "Duplicate places", messages: ["m_old"] });
-    await w.engine.floorSweep();
-    await settle();
-    assert.equal(w.rec.join.length, 2, "one check per job, started together");
+test("join check: two jobs that guessed the same message are each judged on their own brief — one joins a topic, the other (answered 'new') does NOT follow it there through the shared message", async () => {
+  const jobs = [job("j_reel", { childSessionID: "ses_c1", prompt: brief(" First job.") }), job("j_proc", { childSessionID: "ses_c2", createdAt: NOW - 30 * 60_000, prompt: "Map every background process the box runs." })];
+  await run({ jobs, sourceMessages: { ses_c1: GUESSED, ses_c2: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: async (a) => (/Map every background/.test(a.instruction) ? "new" : "t_reel") }, async (w) => {
+    w.topic("t_reel", { title: "Duplicate places", messages: ["m_old"] });
+    await sweepTwice(w);
+    assert.equal(w.rec.join.length, 2, "one check per job");
     assert.ok(w.rec.join.some((c) => /First job\./.test(c.instruction) && !/Map every background/.test(c.instruction)));
     assert.ok(w.rec.join.some((c) => /Map every background/.test(c.instruction) && !/First job\./.test(c.instruction)));
+    assert.equal(w.engine.topicOfJob("j_reel"), "t_reel");
+    const proc = w.engine.topicOfJob("j_proc");
+    assert.ok(proc && proc !== "t_reel", "the job the model said 'new' for has a topic of its own");
+    assert.equal(w.live.row("ses_chat", "m_other").topic_id, proc, "the message sits with the job whose own topic it was placed on, never in the other job's topic");
+  });
+});
+
+test("join check: the order of the two guessed jobs does not matter — the 'new' job placed first holds the message, the other still joins by its own check", async () => {
+  const jobs = [job("j_proc", { childSessionID: "ses_c2", createdAt: NOW - 90 * 60_000, prompt: "Map every background process the box runs." }), job("j_reel", { childSessionID: "ses_c1", prompt: brief() })];
+  await run({ jobs, sourceMessages: { ses_c1: GUESSED, ses_c2: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: async (a) => (/Map every background/.test(a.instruction) ? "new" : "t_reel") }, async (w) => {
+    w.topic("t_reel", { title: "Duplicate places", messages: ["m_old"] });
+    await sweepTwice(w);
+    assert.equal(w.engine.topicOfJob("j_reel"), "t_reel");
+    assert.notEqual(w.engine.topicOfJob("j_proc"), "t_reel");
+    assert.notEqual(w.live.row("ses_chat", "m_other").topic_id, "t_reel");
+  });
+});
+
+test("join check: a guessed message that already sits in a topic does not put the work there — the check still runs, and without a join the work gets a topic of its own (the message stays where it is)", async () => {
+  for (const [answer, label] of [["new", "the model says new"], [async () => { throw new Error("background budget"); }, "the check fails"]]) {
+    await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: typeof answer === "function" ? answer : async () => answer }, async (w) => {
+      w.topic("t_other", { title: "Background processes", messages: ["m_other"] });
+      await sweepTwice(w);
+      assert.equal(w.rec.join.length, 1, `${label}: the message having a row does not skip the check`);
+      const own = w.engine.topicOfJob("j1");
+      assert.ok(own && own !== "t_other", `${label}: not the message's topic`);
+      assert.equal(w.live.row("ses_chat", "m_other").topic_id, "t_other");
+      assert.deepEqual(w.live.membersOfTopic(own), [], "a topic of its own, without the guessed message");
+      assert.equal(w.live.jobSource("j1"), null);
+    });
+  }
+});
+
+test("join check: a guessed message already in a topic — the model may still name another open topic for the work, and the message stays where it is", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "x" }), joinCheck: async () => "t_reel" }, async (w) => {
+    w.topic("t_other", { title: "Background processes", messages: ["m_other"] });
+    w.topic("t_reel", { title: "Duplicate places", messages: ["m_old"] });
+    await sweepTwice(w);
+    assert.equal(w.engine.topicOfJob("j1"), "t_reel");
+    assert.equal(w.live.row("ses_chat", "m_other").topic_id, "t_other");
+  });
+});
+
+test("join check: a guessed message whose topic is the right one is found by the check like any other open topic (it is offered, not assumed)", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: "Add the yearly billing option." })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "add yearly billing" }), joinCheck: async () => "t_billing" }, async (w) => {
+    w.topic("t_billing", { title: "Yearly billing", messages: ["m_other"] });
+    await sweepTwice(w);
+    assert.match(w.rec.join[0].instruction, /t_billing \| Yearly billing/);
+    assert.equal(w.engine.topicOfJob("j1"), "t_billing");
   });
 });
 

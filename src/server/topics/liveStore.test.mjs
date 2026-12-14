@@ -139,3 +139,25 @@ test("joinWork re-reads in its one write: a message with a row, a job with a lin
     s.done();
   }
 });
+
+test("joinJob links ONE job to the topic and writes no message row and no launching-message source; a link that exists, a done topic, another thread's topic or a missing one refuse it", () => {
+  const s = scratch();
+  try {
+    const { store, live } = seeded(s.path);
+    live.createThread({ project: "ronda", key: "ses_b", liveSessionId: "ses_b", createdBy: "migration" });
+    live.createTopic({ id: "t_done", project: "envie", threadKey: "ses_a", title: "D", createdBy: "manta" });
+    live.setDone({ id: "t_done", at: 5000, kind: "done" });
+    live.createTopic({ id: "t_other", project: "ronda", threadKey: "ses_b", title: "O", createdBy: "manta" });
+    const join = (over) => live.joinJob({ jobId: "j1", topicId: "t1", threadKey: "ses_a", at: 9000, ...over });
+    for (const topicId of ["t_done", "t_other", "t_missing"]) assert.equal(join({ topicId }), "refused", topicId);
+    assert.equal(live.jobTopic("j1"), null);
+    assert.equal(join({}), "joined");
+    assert.equal(live.jobTopic("j1"), "t1");
+    assert.equal(live.jobSource("j1"), null);
+    assert.equal(join({ topicId: "t_done" }), "job-placed", "a job that already has a link is never moved");
+    assert.equal(live.jobTopic("j1"), "t1");
+    store.close();
+  } finally {
+    s.done();
+  }
+});

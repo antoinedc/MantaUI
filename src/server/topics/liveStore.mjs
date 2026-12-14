@@ -351,6 +351,20 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
         return "joined";
       });
     },
+    /**
+     * Place ONE job in an existing topic that a model check chose, with no message: for a job whose launching message is only a guess (it is not the job's own ask,
+     * so it must neither move into the topic nor be what carries the job if the person moves it). Re-reads the same things as `joinWork`.
+     * @returns {"joined"|"job-placed"|"refused"}
+     */
+    joinJob({ jobId, topicId, threadKey, at = now() }) {
+      return mutate((h) => {
+        if (h.get("SELECT 1 AS x FROM topic_job WHERE job_id = ?", jobId)) return "job-placed";
+        const t = h.get("SELECT thread_key, done_at FROM topic WHERE id = ?", topicId);
+        if (!t || t.thread_key !== threadKey || t.done_at != null) return "refused";
+        linkJobIn(h, jobId, topicId, at, null);
+        return "joined";
+      });
+    },
     scheduleTopic: (id) => rd((h) => h.get("SELECT topic_id FROM topic_schedule WHERE schedule_job_id = ?", id)?.topic_id ?? null),
     linkSchedule(scheduleJobId, topicId) {
       mutate((h) => {
