@@ -9,7 +9,7 @@ import { LAUNCH_OPTIONS, RENDERER_DIR, ROOT, preparePage, startStaticServer } fr
 
 const OUT = dirname(fileURLToPath(import.meta.url));
 // short enough that the report and the transcript overflow, so there is something to scroll
-const VIEWPORT = { width: 1280, height: 640 };
+const VIEWPORT = { width: 1280, height: 520 };
 const URL_PATH = "/app/index.html?demo&state=routines&desktop";
 
 const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
