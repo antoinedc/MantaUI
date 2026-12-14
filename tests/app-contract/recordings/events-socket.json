@@ -1,0 +1,67 @@
+{
+  "id": "events-socket",
+  "area": "events",
+  "title": "/events: first frame, heartbeat, the ?kinds= filter and the runtime kinds / focus messages, refusal without a token",
+  "surfaces": [
+    "event:ws /events",
+    "event:heartbeat",
+    "event:runningSet"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "the first frames and a heartbeat on a full /events socket",
+      "surface": "event:ws /events",
+      "mode": "events",
+      "surfaces": [
+        "event:ws /events",
+        "event:heartbeat",
+        "event:runningSet"
+      ],
+      "request": {
+        "observe": "the first frames and a heartbeat on a full /events socket"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [
+            "runningSet"
+          ],
+          "present": [
+            "runningSet"
+          ],
+          "opencode": [],
+          "shapes": {
+            "runningSet": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "epoch": {
+                      "type": "string"
+                    },
+                    "sessions": {
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "epoch",
+                    "sessions"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

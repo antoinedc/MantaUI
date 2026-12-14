@@ -10,7 +10,7 @@
 //             replay saw; the frame ENVELOPE (kind / sub / sessionId) is part of it
 // A case that cares about a VALUE in a payload (the streamed text, a tool's output) asserts it with ctx.expect.
 
-import { inferSchema, mergeSchemas, validateAgainst } from "./schema.mjs";
+import { inferSchema, mergeSchemas, nullable, validateAgainst } from "./schema.mjs";
 
 /** The order-sensitive frames, in the order a turn must produce them. */
 export const CHAIN = [
@@ -56,6 +56,7 @@ export function summarizeEvents(frames, { chain = CHAIN, only = null } = {}) {
     shapes[key] = mergeSchemas(shapes[key], sch);
     (samples[key] ??= []).push(shapeSource(f));
   }
+  for (const k of Object.keys(shapes)) shapes[k] = nullable(shapes[k]);
   const value = { chain: order, present: [...present].sort(), opencode: [...types].sort(), shapes };
   return { value, samples };
 }

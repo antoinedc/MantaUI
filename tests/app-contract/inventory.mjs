@@ -167,7 +167,7 @@ const normPath = (p) =>
 
 function methodNear(text, idx, fallback = "GET") {
   // the verb follows the path in every client: `postApi(c, path, "POST", …)`, `fetch(url, { method: "POST" })`, Swift `httpMethod = "POST"`
-  const after = text.slice(idx, idx + 260);
+  const after = text.slice(idx, idx + 600);
   const m = after.match(/,\s*"(GET|POST|PUT|PATCH|DELETE|HEAD)"|method:\s*["'](GET|POST|PUT|PATCH|DELETE|HEAD)["']|httpMethod\s*=\s*"(GET|POST|PUT|PATCH|DELETE|HEAD)"/);
   if (m) return m[1] ?? m[2] ?? m[3];
   const before = text.slice(Math.max(0, idx - 300), idx);
@@ -210,7 +210,7 @@ function scanDesktop(S, ipc, handlers, lits, unmatched) {
   const files = ["src/renderer", "src/main", "src/preload", "src/shared"].flatMap((d) => walk(join(REPO, d), [".ts", ".tsx", ".mjs"], { skip: isTestOrDemo }));
   for (const f of files) {
     const t = readFileSync(f, "utf8");
-    for (const m of t.matchAll(/(?<=["'`}+])(\/(?:api|auth|push)\/[A-Za-z0-9/_.${}:-]*)/g)) {
+    for (const m of t.matchAll(/(?<=["'`}+])(\/(?:api|auth|push)\/[A-Za-z0-9/_.${}:()-]*)/g)) {
       if (isCommentLine(t, m.index)) continue;
       const path = normPath(m[1]);
       if (path === "/api") continue;

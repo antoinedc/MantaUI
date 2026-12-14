@@ -1,0 +1,695 @@
+{
+  "id": "jobs-approval",
+  "area": "jobs",
+  "title": "a tool-started job waits for approval; approve one, decline one; send / extend / stop through the tools' routes",
+  "surfaces": [
+    "http:POST /api/delegate",
+    "rpc:delegate:pending-approvals",
+    "rpc:delegate:approve",
+    "rpc:delegate:decline",
+    "http:POST /api/delegate/:param/send",
+    "http:POST /api/delegate/:param/extend",
+    "http:POST /api/delegate/:param/stop",
+    "event:delegate.approval.requested"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "opencode:prompt (the model calls the delegate tool)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Jobs>",
+            "text": "CALL_TOOL delegate {\"prompt\":\"Reply with exactly: approved job done\",\"tools\":[{\"permission\":\"bash\",\"pattern\":\"echo *\"}]}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Jobs>"
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "the pending approval",
+      "surface": "rpc:delegate:pending-approvals",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "<ses:beta/Jobs>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": [
+            {
+              "id": "<id8:1>",
+              "parentSessionID": "<ses:beta/Jobs>",
+              "name": "reply-with-exactly-approved",
+              "prompt": "Reply with exactly: approved job done",
+              "tools": [
+                {
+                  "permission": "bash",
+                  "pattern": "echo *"
+                }
+              ],
+              "createdAt": "<ts>"
+            }
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "createdAt": {
+                  "type": "number"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "parentSessionID": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "pattern": {
+                        "type": "string"
+                      },
+                      "permission": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "pattern",
+                      "permission"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "createdAt",
+                "id",
+                "name",
+                "parentSessionID",
+                "prompt",
+                "tools"
+              ]
+            }
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 2,
+      "name": "the approval card the delegate tool raised",
+      "surface": "http:POST /api/delegate",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/delegate"
+      ],
+      "request": {
+        "observe": "the approval card the delegate tool raised"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "held": true,
+          "toolsDeclared": [
+            {
+              "permission": "bash",
+              "pattern": "echo *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "n": 3,
+      "name": "approve it",
+      "surface": "rpc:delegate:approve",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "id": "<id8:1>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 4,
+      "name": "no approval pending after approving",
+      "surface": "rpc:delegate:pending-approvals",
+      "mode": "exact",
+      "request": {
+        "args": [
+          "<ses:beta/Jobs>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      }
+    },
+    {
+      "n": 5,
+      "name": "opencode:prompt (a second delegate call)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Jobs>",
+            "text": "CALL_TOOL delegate {\"prompt\":\"Reply with exactly: declined job\",\"tools\":[{\"permission\":\"bash\",\"pattern\":\"ls *\"}]}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Jobs>"
+          }
+        }
+      }
+    },
+    {
+      "n": 6,
+      "name": "decline it",
+      "surface": "rpc:delegate:decline",
+      "mode": "exact",
+      "request": {
+        "args": [
+          "19edcb96"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 7,
+      "name": "POST /api/delegate/:id/send without a live tool call",
+      "surface": "http:POST /api/delegate/:param/send",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/delegate/<job:1>/send",
+        "body": {
+          "prompt": "x"
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "that job belongs to another session"
+        }
+      }
+    },
+    {
+      "n": 8,
+      "name": "POST /api/delegate/:id/extend without a live tool call",
+      "surface": "http:POST /api/delegate/:param/extend",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/delegate/<job:1>/extend",
+        "body": {
+          "minutes": 15,
+          "reason": "x"
+        }
+      },
+      "response": {
+        "status": 409,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "that job is not running (done)"
+        }
+      }
+    },
+    {
+      "n": 9,
+      "name": "POST /api/delegate/:id/stop without a live tool call",
+      "surface": "http:POST /api/delegate/:param/stop",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/delegate/<job:1>/stop",
+        "body": {}
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "sessionID is required: only the session that started a job can stop it"
+        }
+      }
+    },
+    {
+      "n": 10,
+      "name": "opencode:prompt (the model calls delegate_stop)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Jobs>",
+            "text": "CALL_TOOL delegate_stop {\"id\":\"<job:1>\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Jobs>"
+          }
+        }
+      }
+    },
+    {
+      "n": 11,
+      "name": "the delegate_stop tool's answer",
+      "surface": "http:POST /api/delegate/:param/stop",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/delegate/:param/stop"
+      ],
+      "request": {
+        "observe": "the delegate_stop tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "error",
+          "output": "that job is not running (done)"
+        }
+      }
+    },
+    {
+      "n": 12,
+      "name": "opencode:prompt (the model calls delegate_extend)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Jobs>",
+            "text": "CALL_TOOL delegate_extend {\"id\":\"<job:1>\",\"minutes\":15,\"reason\":\"contract\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Jobs>"
+          }
+        }
+      }
+    },
+    {
+      "n": 13,
+      "name": "the delegate_extend tool's answer",
+      "surface": "http:POST /api/delegate/:param/extend",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/delegate/:param/extend"
+      ],
+      "request": {
+        "observe": "the delegate_extend tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "that job is not running (done)"
+        }
+      }
+    },
+    {
+      "n": 14,
+      "name": "opencode:prompt (the model calls delegate_send)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Jobs>",
+            "text": "CALL_TOOL delegate_send {\"id\":\"<job:1>\",\"prompt\":\"Reply with exactly: second round\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Jobs>"
+          }
+        }
+      }
+    },
+    {
+      "n": 15,
+      "name": "the delegate_send tool's answer",
+      "surface": "http:POST /api/delegate/:param/send",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/delegate/:param/send"
+      ],
+      "request": {
+        "observe": "the delegate_send tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "Sent another round to background job \"reply-with-exactly-approved\" (id <masked>). You do NOT have its\nresult yet — it will arrive as a separate message when this round finishes. Do\nnot report or guess it before then."
+        }
+      }
+    },
+    {
+      "n": 16,
+      "name": "the /events stream of an approval",
+      "surface": "event:delegate.approval.requested",
+      "mode": "events",
+      "surfaces": [
+        "event:delegate.approval.requested",
+        "event:delegate.updated"
+      ],
+      "request": {
+        "observe": "the /events stream of an approval"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [],
+          "present": [
+            "delegate.approval.requested",
+            "delegate.updated"
+          ],
+          "opencode": [],
+          "shapes": {
+            "delegate.approval.requested": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "createdAt": {
+                      "type": "number"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "parentSessionID": {
+                      "type": "string"
+                    },
+                    "prompt": {
+                      "type": "string"
+                    },
+                    "tools": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "pattern": {
+                            "type": "string"
+                          },
+                          "permission": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "pattern",
+                          "permission"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "createdAt",
+                    "id",
+                    "name",
+                    "parentSessionID",
+                    "prompt",
+                    "tools"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "delegate.updated": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "activity": {
+                      "type": "null"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "launchState": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "view": {
+                      "type": "object",
+                      "properties": {
+                        "asOf": {
+                          "type": "number"
+                        },
+                        "bar": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "ceilingAt": {
+                          "type": "null"
+                        },
+                        "endedAt": {
+                          "type": "number"
+                        },
+                        "files": {
+                          "type": [
+                            "null",
+                            "object"
+                          ],
+                          "properties": {
+                            "changed": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "changed"
+                          ]
+                        },
+                        "headline": {
+                          "type": "string"
+                        },
+                        "headlineSource": {
+                          "type": "string"
+                        },
+                        "lastProgressAt": {
+                          "type": "null"
+                        },
+                        "live": {
+                          "type": "null"
+                        },
+                        "milestones": {
+                          "type": "array"
+                        },
+                        "model": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "rev": {
+                          "type": "object",
+                          "properties": {
+                            "epoch": {
+                              "type": "number"
+                            },
+                            "n": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "epoch",
+                            "n"
+                          ]
+                        },
+                        "startedAt": {
+                          "type": "number"
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "steps": {
+                          "type": "null"
+                        },
+                        "usage": {
+                          "type": "object",
+                          "properties": {
+                            "costPartial": {
+                              "type": "boolean"
+                            },
+                            "costUsd": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "tokens": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "costPartial",
+                            "costUsd",
+                            "tokens"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "asOf",
+                        "bar",
+                        "ceilingAt",
+                        "endedAt",
+                        "files",
+                        "headline",
+                        "headlineSource",
+                        "lastProgressAt",
+                        "live",
+                        "milestones",
+                        "model",
+                        "rev",
+                        "startedAt",
+                        "state",
+                        "steps",
+                        "usage"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

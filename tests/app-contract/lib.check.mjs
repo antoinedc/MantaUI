@@ -1,4 +1,4 @@
-// lib.test.mjs — the suite's own machinery, no server: normalisation never deletes a field, schemas catch a retyped / removed field,
+// lib.check.mjs — the suite's own machinery, no server: normalisation never deletes a field, schemas catch a retyped / removed field,
 // compare reports a readable diff for a deliberate shape change.
 
 import assert from "node:assert/strict";

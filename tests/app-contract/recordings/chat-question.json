@@ -1,0 +1,346 @@
+{
+  "id": "chat-question",
+  "area": "chat",
+  "title": "the seeded chat is waiting on a question: it is replayed on connect, listed, and answering resumes the turn",
+  "surfaces": [
+    "rpc:opencode:question-reply",
+    "rpc:opencode:questions",
+    "event:stream/questions",
+    "event:stream/attention"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "the open question",
+      "surface": "rpc:opencode:questions",
+      "mode": "exact",
+      "request": {
+        "args": [
+          "<ses:alpha/Chat two>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": [
+            {
+              "id": "<frm:1>",
+              "sessionID": "<ses:alpha/Chat two>",
+              "questions": [
+                {
+                  "question": "Which fruit do you prefer?",
+                  "header": "Fruit",
+                  "options": [
+                    {
+                      "label": "Apple",
+                      "description": "red"
+                    },
+                    {
+                      "label": "Pear",
+                      "description": "green"
+                    }
+                  ],
+                  "custom": true
+                }
+              ],
+              "tool": {
+                "messageID": "<msg:1>",
+                "callID": "<toolu:1>"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "answer the question",
+      "surface": "rpc:opencode:question-reply",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "requestId": "<frm:1>",
+            "answers": [
+              [
+                "Apple"
+              ]
+            ],
+            "sessionId": "<ses:alpha/Chat two>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 2,
+      "name": "the /events stream around a question",
+      "surface": "event:stream/questions",
+      "mode": "events",
+      "surfaces": [
+        "event:stream/questions",
+        "event:stream/attention"
+      ],
+      "request": {
+        "observe": "the /events stream around a question"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [],
+          "present": [
+            "stream/attention",
+            "stream/questions",
+            "stream/running",
+            "stream/turnComplete"
+          ],
+          "opencode": [],
+          "shapes": {
+            "stream/attention": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/questions": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "questions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "questions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "custom": {
+                                  "type": "boolean"
+                                },
+                                "header": {
+                                  "type": "string"
+                                },
+                                "options": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "description": {
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "description",
+                                      "label"
+                                    ]
+                                  }
+                                },
+                                "question": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "custom",
+                                "header",
+                                "options",
+                                "question"
+                              ]
+                            }
+                          },
+                          "requestId": {
+                            "type": "string"
+                          },
+                          "sessionID": {
+                            "type": "string"
+                          },
+                          "tool": {
+                            "type": "object",
+                            "properties": {
+                              "callID": {
+                                "type": "string"
+                              },
+                              "messageID": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "callID",
+                              "messageID"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "questions",
+                          "requestId",
+                          "sessionID",
+                          "tool"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "questions"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/running": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "running": {
+                      "type": "boolean"
+                    },
+                    "since": {
+                      "type": "null"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "running",
+                    "since",
+                    "type"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/turnComplete": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "complete": {
+                      "type": "boolean"
+                    },
+                    "running": {
+                      "type": "boolean"
+                    },
+                    "since": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "complete",
+                    "running",
+                    "since"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "n": 3,
+      "name": "no open question after the answer",
+      "surface": "rpc:opencode:questions",
+      "mode": "exact",
+      "request": {
+        "args": [
+          "<ses:alpha/Chat two>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      }
+    }
+  ]
+}

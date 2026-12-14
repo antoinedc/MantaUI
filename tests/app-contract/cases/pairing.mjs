@@ -8,7 +8,7 @@ export const cases = [
     id: "pairing-flow",
     area: "pairing",
     title: "mint a code, check it, claim it as a new device, list devices, unpair that device",
-    surfaces: ["rpc:auth:pair", "http:POST /auth/claim", "http:GET /auth/devices"],
+    surfaces: ["rpc:auth:pair", "http:POST /auth/claim", "http:GET /auth/devices", "http:DELETE /auth/revoke"],
     async run(ctx) {
       const unauth = await ctx.http("POST", "/rpc/config:get", { auth: false, body: { args: [] }, name: "rpc without a token", mode: "exact" });
       ctx.expect(unauth.status === 401, `an /rpc call without a token must be refused 401, got ${unauth.status}`);
@@ -50,7 +50,7 @@ export const cases = [
     area: "pairing",
     title: "capability read, upgrade status, update and changelog reads",
     surfaces: [
-      "http:GET /api/version", "http:GET /api/upgrade", "http:POST /api/upgrade", "http:POST /api/upgrade/:param", "http:POST /api/upgrade/reclaim",
+      "http:GET /api/version", "http:GET /api/upgrade", "http:POST /api/upgrade", "http:POST /api/upgrade/:param", "http:POST /api/upgrade/reclaim", "http:GET /api/upgrade/reclaim",
       "rpc:server:version", "rpc:server:update-check", "rpc:server:changelog", "rpc:server:cli-update",
       "rpc:plugins:registry", "http:GET /api/plugins/registry",
     ],
@@ -63,6 +63,7 @@ export const cases = [
       await ctx.http("POST", "/api/upgrade", { body: { action: "nope" }, mode: "status", name: "POST /api/upgrade with an unknown action" });
       await ctx.http("POST", "/api/upgrade/retry", { body: {}, mode: "status", name: "retry an upgrade when none is running" });
       await ctx.http("POST", "/api/upgrade/rollback", { body: {}, mode: "status", name: "roll back when there is nothing to roll back" });
+      await ctx.http("GET", "/api/upgrade/reclaim", { mode: "status", name: "is there old-engine space to reclaim?" });
       await ctx.http("POST", "/api/upgrade/reclaim", { body: {}, mode: "status", name: "reclaim old-engine space when there is none" });
       await ctx.rpc("server:update-check", [], { mode: "status", name: "server:update-check (asks the release feed: only the status is stable)" });
       await ctx.rpc("server:changelog", [], { mode: "schema", name: "server:changelog" });

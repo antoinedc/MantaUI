@@ -1,0 +1,205 @@
+{
+  "id": "chat-subagent",
+  "area": "chat",
+  "title": "a turn that starts a sub-agent: child-session and sub-agent frames, the child's transcript",
+  "surfaces": [
+    "event:stream/subagent",
+    "event:stream/childSession"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "new chat \"Sub\"",
+      "surface": "rpc:tmux:new-window",
+      "mode": "exact",
+      "volatile": [
+        "body.result.projects"
+      ],
+      "request": {
+        "args": [
+          {
+            "sessionName": "beta",
+            "windowName": "Sub",
+            "cwd": "<ROOT>/home/projects/beta",
+            "chatMode": true
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "sessionId": "<ses:1>",
+            "windowIndex": 2,
+            "projects": "<volatile:array>"
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "opencode:prompt",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Sub>",
+            "text": "CALL_TOOL subagent {\"agent\":\"general\",\"description\":\"sub task\",\"prompt\":\"Reply with exactly: sub done\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Sub>"
+          }
+        }
+      }
+    },
+    {
+      "n": 2,
+      "name": "the sub-agent frames",
+      "surface": "event:stream/subagent",
+      "mode": "events",
+      "surfaces": [
+        "event:stream/subagent",
+        "event:stream/childSession"
+      ],
+      "request": {
+        "observe": "the sub-agent frames"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [],
+          "present": [
+            "stream/childSession",
+            "stream/subagent"
+          ],
+          "opencode": [],
+          "shapes": {
+            "stream/childSession": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "childSessionId": {
+                      "type": "string"
+                    },
+                    "parentSessionId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "childSessionId",
+                    "parentSessionId"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/subagent": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "agent": {
+                      "type": "string"
+                    },
+                    "background": {
+                      "type": "boolean"
+                    },
+                    "childSessionId": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "durationMs": {
+                      "type": "null"
+                    },
+                    "model": {
+                      "type": "null"
+                    },
+                    "output": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "prompt": {
+                      "type": "string"
+                    },
+                    "runningCount": {
+                      "type": "number"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "agent",
+                    "background",
+                    "childSessionId",
+                    "description",
+                    "durationMs",
+                    "model",
+                    "output",
+                    "prompt",
+                    "runningCount",
+                    "status",
+                    "title",
+                    "truncated"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

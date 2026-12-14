@@ -1,0 +1,628 @@
+{
+  "id": "chat-tool-turn",
+  "area": "chat",
+  "title": "a turn that runs a shell tool: toolStarted → toolOutput → toolEnded, the tool part in the transcript",
+  "surfaces": [
+    "event:stream/toolStarted",
+    "event:stream/toolOutput",
+    "event:stream/toolEnded",
+    "event:stream/toolRuns",
+    "event:stream/toolBoundary",
+    "event:stream/stepEnded"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "opencode:prompt",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>",
+            "text": "Run exactly this shell command and nothing else: echo contract-tool-ok . Then reply with exactly: tool turn done",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:alpha/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "the /events stream of a tool turn",
+      "surface": "event:stream/toolStarted",
+      "mode": "events",
+      "surfaces": [
+        "event:stream/toolStarted",
+        "event:stream/toolOutput",
+        "event:stream/toolEnded",
+        "event:stream/toolRuns",
+        "event:stream/toolBoundary",
+        "event:stream/stepEnded"
+      ],
+      "request": {
+        "observe": "the /events stream of a tool turn"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [
+            "stream/running",
+            "stream/toolStarted",
+            "stream/toolOutput",
+            "stream/toolEnded",
+            "stream/turnComplete"
+          ],
+          "present": [
+            "stream/running",
+            "stream/stepEnded",
+            "stream/toolBoundary",
+            "stream/toolEnded",
+            "stream/toolOutput",
+            "stream/toolRuns",
+            "stream/toolStarted",
+            "stream/turnComplete"
+          ],
+          "opencode": [],
+          "shapes": {
+            "stream/running": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "running": {
+                      "type": "boolean"
+                    },
+                    "since": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "running",
+                    "since",
+                    "type"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/toolRuns": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "closed": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "epoch": {
+                      "type": "string"
+                    },
+                    "full": {
+                      "type": "boolean"
+                    },
+                    "gen": {
+                      "type": "number"
+                    },
+                    "layout": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "messageID": {
+                            "type": "string"
+                          },
+                          "partID": {
+                            "type": "string"
+                          },
+                          "segmentId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ]
+                      }
+                    },
+                    "parts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "activity": {
+                            "type": "object",
+                            "properties": {
+                              "counted": {
+                                "type": "boolean"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "target": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "counted",
+                              "kind",
+                              "label",
+                              "status",
+                              "target"
+                            ]
+                          },
+                          "callID": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "messageID": {
+                            "type": "string"
+                          },
+                          "runId": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "tool": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "activity",
+                          "callID",
+                          "id",
+                          "messageID",
+                          "runId",
+                          "status",
+                          "tool"
+                        ]
+                      }
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "calls": {
+                            "type": "number"
+                          },
+                          "failed": {
+                            "type": "number"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "live": {
+                            "type": [
+                              "null",
+                              "object"
+                            ],
+                            "properties": {
+                              "kind": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "label"
+                            ]
+                          },
+                          "ownerMessageId": {
+                            "type": "string"
+                          },
+                          "rev": {
+                            "type": "object",
+                            "properties": {
+                              "epoch": {
+                                "type": "string"
+                              },
+                              "gen": {
+                                "type": "number"
+                              },
+                              "seq": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "epoch",
+                              "gen",
+                              "seq"
+                            ]
+                          },
+                          "tone": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "calls",
+                          "failed",
+                          "id",
+                          "label",
+                          "live",
+                          "ownerMessageId",
+                          "rev",
+                          "tone"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "closed",
+                    "epoch",
+                    "full",
+                    "gen",
+                    "layout",
+                    "parts",
+                    "runs"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/toolStarted": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "callID": {
+                      "type": "string"
+                    },
+                    "idx": {
+                      "type": "string"
+                    },
+                    "sessionId": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "toolName": {
+                      "type": "string"
+                    },
+                    "toolPresentationHint": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "callID",
+                    "idx",
+                    "sessionId",
+                    "status",
+                    "toolName",
+                    "toolPresentationHint"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/toolOutput": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "idx": {
+                      "type": "string"
+                    },
+                    "sessionId": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "idx",
+                    "sessionId",
+                    "text"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/toolEnded": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "idx": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "sessionId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "idx",
+                    "ok",
+                    "sessionId"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/toolBoundary": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "callID": {
+                      "type": "string"
+                    },
+                    "messageID": {
+                      "type": "string"
+                    },
+                    "partID": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "tool": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "callID",
+                    "messageID",
+                    "partID",
+                    "status",
+                    "tool"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/stepEnded": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "cost": {
+                      "type": "number"
+                    },
+                    "finish": {
+                      "type": "string"
+                    },
+                    "messageID": {
+                      "type": "string"
+                    },
+                    "tokens": {
+                      "type": "object",
+                      "properties": {
+                        "cache": {
+                          "type": "object",
+                          "properties": {
+                            "read": {
+                              "type": "number"
+                            },
+                            "write": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "read",
+                            "write"
+                          ]
+                        },
+                        "input": {
+                          "type": "number"
+                        },
+                        "output": {
+                          "type": "number"
+                        },
+                        "reasoning": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "cache",
+                        "input",
+                        "output",
+                        "reasoning"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "cost",
+                    "finish",
+                    "messageID",
+                    "tokens"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/turnComplete": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "complete": {
+                      "type": "boolean"
+                    },
+                    "running": {
+                      "type": "boolean"
+                    },
+                    "since": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "complete",
+                    "running",
+                    "since"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

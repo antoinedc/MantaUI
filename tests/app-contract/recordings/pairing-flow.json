@@ -1,0 +1,272 @@
+{
+  "id": "pairing-flow",
+  "area": "pairing",
+  "title": "mint a code, check it, claim it as a new device, list devices, unpair that device",
+  "surfaces": [
+    "rpc:auth:pair",
+    "http:POST /auth/claim",
+    "http:GET /auth/devices"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "rpc without a token",
+      "surface": "http:POST /rpc/config:get",
+      "mode": "exact",
+      "request": {
+        "method": "POST",
+        "path": "/rpc/config:get",
+        "body": {
+          "args": []
+        },
+        "auth": false
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "unauthorized"
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "mint a pairing code (authenticated rpc)",
+      "surface": "rpc:auth:pair",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "pairingCode": "441920",
+            "boxId": "<box_id>",
+            "expiresAt": "<ts>"
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "boxId": {
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "number"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "pairingCode": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "boxId",
+              "expiresAt",
+              "ok",
+              "pairingCode"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 2,
+      "name": "check the code without consuming it",
+      "surface": "http:POST /auth/check",
+      "mode": "exact",
+      "request": {
+        "method": "POST",
+        "path": "/auth/check",
+        "body": {
+          "pairing_code": "441920"
+        },
+        "auth": false
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "box_id": "<box_id>"
+        }
+      }
+    },
+    {
+      "n": 3,
+      "name": "claim with a wrong code",
+      "surface": "http:POST /auth/claim",
+      "mode": "exact",
+      "request": {
+        "method": "POST",
+        "path": "/auth/claim",
+        "body": {
+          "pairing_code": "000000",
+          "name": "nobody"
+        },
+        "auth": false
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "pairing failed"
+        }
+      }
+    },
+    {
+      "n": 4,
+      "name": "claim the code as a named device",
+      "surface": "http:POST /auth/claim",
+      "mode": "exact",
+      "request": {
+        "method": "POST",
+        "path": "/auth/claim",
+        "body": {
+          "pairing_code": "441920",
+          "name": "contract-phone"
+        },
+        "auth": false
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "box_token": "<hex32:1>",
+          "box_id": "<box_id>",
+          "device_id": "<hex32:2>"
+        }
+      }
+    },
+    {
+      "n": 5,
+      "name": "claim the same code twice",
+      "surface": "http:POST /auth/claim",
+      "mode": "exact",
+      "request": {
+        "method": "POST",
+        "path": "/auth/claim",
+        "body": {
+          "pairing_code": "441920",
+          "name": "again"
+        },
+        "auth": false
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "pairing failed"
+        }
+      }
+    },
+    {
+      "n": 6,
+      "name": "list devices as the new device",
+      "surface": "http:GET /auth/devices",
+      "mode": "exact",
+      "volatile": [
+        "body.devices[].last_seen",
+        "body.devices[].created_at"
+      ],
+      "unordered": [
+        "body.devices[]"
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/auth/devices",
+        "auth": false
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "box_id": "<box_id>",
+          "devices": [
+            {
+              "device_id": "<hex32:1>",
+              "name": "desktop",
+              "last_seen": "<volatile:string>",
+              "created_at": "<volatile:string>",
+              "primary": true,
+              "current": false,
+              "revocable": false
+            },
+            {
+              "device_id": "<hex32:device-id>",
+              "name": "contract-phone",
+              "last_seen": "<volatile:string>",
+              "created_at": "<volatile:string>",
+              "primary": false,
+              "current": true,
+              "revocable": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "n": 7,
+      "name": "revoke one device (the primary token removes it)",
+      "surface": "http:DELETE /auth/revoke",
+      "mode": "exact",
+      "request": {
+        "method": "DELETE",
+        "path": "/auth/revoke?device_id=<hex32:device-id>"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true,
+          "box_id": "<box_id>",
+          "device_id": "<hex32:device-id>",
+          "reset": false
+        }
+      }
+    },
+    {
+      "n": 8,
+      "name": "the revoked token no longer works",
+      "surface": "http:GET /auth/devices",
+      "mode": "status",
+      "request": {
+        "method": "GET",
+        "path": "/auth/devices",
+        "auth": false
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "unauthorized"
+        }
+      }
+    }
+  ]
+}

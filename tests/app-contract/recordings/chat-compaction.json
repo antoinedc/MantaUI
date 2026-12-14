@@ -1,0 +1,171 @@
+{
+  "id": "chat-compaction",
+  "area": "chat",
+  "title": "compact a chat that has history: compaction frames, the transcript is marked stale for readers",
+  "surfaces": [
+    "event:stream/compaction",
+    "rpc:opencode:compact-session"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "new chat \"Compact\"",
+      "surface": "rpc:tmux:new-window",
+      "mode": "exact",
+      "volatile": [
+        "body.result.projects"
+      ],
+      "request": {
+        "args": [
+          {
+            "sessionName": "beta",
+            "windowName": "Compact",
+            "cwd": "<ROOT>/home/projects/beta",
+            "chatMode": true
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "sessionId": "<ses:1>",
+            "windowIndex": 3,
+            "projects": "<volatile:array>"
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "opencode:prompt",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Compact>",
+            "text": "Reply with exactly: alpha word",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Compact>"
+          }
+        }
+      }
+    },
+    {
+      "n": 2,
+      "name": "opencode:prompt",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Compact>",
+            "text": "Reply with exactly: beta word",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Compact>"
+          }
+        }
+      }
+    },
+    {
+      "n": 3,
+      "name": "compact a chat with history",
+      "surface": "rpc:opencode:compact-session",
+      "mode": "status",
+      "request": {
+        "args": [
+          "<ses:beta/Compact>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 4,
+      "name": "the compaction frames",
+      "surface": "event:stream/compaction",
+      "mode": "events",
+      "surfaces": [
+        "event:stream/compaction"
+      ],
+      "request": {
+        "observe": "the compaction frames"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [],
+          "present": [
+            "stream/compaction"
+          ],
+          "opencode": [],
+          "shapes": {
+            "stream/compaction": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "phase": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "phase",
+                    "text"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

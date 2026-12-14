@@ -1,0 +1,252 @@
+{
+  "id": "chat-todos",
+  "area": "chat",
+  "title": "the todo tool: a stream/todos frame carries the list",
+  "surfaces": [
+    "event:stream/todos"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "opencode:prompt",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL todo_write {\"todos\":[{\"content\":\"write the contract\",\"status\":\"completed\",\"priority\":\"high\"},{\"content\":\"run it\",\"status\":\"in_progress\",\"priority\":\"medium\"}]}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "the todo frame",
+      "surface": "event:stream/todos",
+      "mode": "events",
+      "surfaces": [
+        "event:stream/todos"
+      ],
+      "request": {
+        "observe": "the todo frame"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [],
+          "present": [
+            "stream/todos",
+            "stream/toolEnded",
+            "stream/toolStarted"
+          ],
+          "opencode": [],
+          "shapes": {
+            "stream/toolStarted": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "callID": {
+                      "type": "string"
+                    },
+                    "idx": {
+                      "type": "string"
+                    },
+                    "sessionId": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "toolName": {
+                      "type": "string"
+                    },
+                    "toolPresentationHint": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "callID",
+                    "idx",
+                    "sessionId",
+                    "status",
+                    "toolName",
+                    "toolPresentationHint"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/todos": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "active": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "content": {
+                            "type": "string"
+                          },
+                          "priority": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "content",
+                          "priority",
+                          "status"
+                        ]
+                      }
+                    },
+                    "allTerminal": {
+                      "type": "boolean"
+                    },
+                    "anyTerminal": {
+                      "type": "boolean"
+                    },
+                    "visible": {
+                      "type": "object",
+                      "properties": {
+                        "hiddenDone": {
+                          "type": "number"
+                        },
+                        "hiddenPending": {
+                          "type": "number"
+                        },
+                        "visible": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "content": {
+                                "type": "string"
+                              },
+                              "priority": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "content",
+                              "priority",
+                              "status"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "hiddenDone",
+                        "hiddenPending",
+                        "visible"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "active",
+                    "allTerminal",
+                    "anyTerminal",
+                    "visible"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/toolEnded": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "idx": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "sessionId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "idx",
+                    "ok",
+                    "sessionId"
+                  ]
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "sub": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

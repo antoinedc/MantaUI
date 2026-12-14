@@ -10,7 +10,7 @@ const RULES = [
   [is("rpc:forge:clone-start", "rpc:forge:device-start", "rpc:forge:device-poll"), "reaches github.com (the device sign-in and git clone): a real network call to a third party, which the suite never makes"],
   [is("rpc:opencode:restart"), "restarts the chat backend (opencode) the whole suite is talking to; the cases after it would lose their sessions"],
   [is("rpc:server:update-apply"), "runs the box's self-update script, which replaces the server being tested"],
-  [is("rpc:voice:transcribe", "http:POST /api/voice", "http:GET /api/voice/:param", "http:POST /api/voice/:param/retry"), "needs a paid speech-to-text provider (Groq); no scripted stand-in exists for it"],
+  [(s) => s.id === "rpc:voice:transcribe" || s.id.includes("/api/voice"), "needs a paid speech-to-text provider (Groq); no scripted stand-in exists for it"],
 
   // ---- /events frames the box publishes only inside a flow the suite cannot start ------------------------------------------------
   [is("event:accounts.moved", "event:accounts.updated"), "published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"],
@@ -21,6 +21,7 @@ const RULES = [
   [is("event:agentFile"), "DEFECT (see the report): published when a file reaches the outbox, but send_file is refused on this build (the tool part carries an extra `filePath` next to `path`, so the delivery check says \"Couldn't verify this file/page call\"), so no file can be sent; the refusal itself is recorded in pages-widgets-outbox"],
   [is("event:desktopNotify"), "published only while a desktop app is connected and present (desktop-presence), which the sandbox has not"],
   [is("event:stream/subagent.child"), "GAP: mirrors a sub-agent's own streamed messages to the parent; the scripted sub-agent answers in one step and the sandbox box published stream/subagent and stream/childSession only (chat-subagent records those)"],
+  [is("event:usage.alert"), "published when a provider's real usage crosses 90 % / the limit; the sandbox has no provider usage numbers"],
   [is("event:handoff"), "published while an auto-handoff runs, which needs the cold-cache summary run of a real model"],
   [is("event:screenshot"), "the desktop app's own OS screenshot hook relays it through its main process; manta-server never emits it"],
   [is("event:serverUpdateAvailable", "event:serverUpdateProgress"), "published only by the update poller and the self-update, which need a newer release to exist"],

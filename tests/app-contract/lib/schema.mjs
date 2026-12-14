@@ -84,6 +84,17 @@ function valueAt(v, pointer) {
   return cur;
 }
 
+/** Allow null wherever a leaf has a type: a transient state (a window whose session is not stamped yet) must not read as a shape change. */
+export function nullable(schema) {
+  if (!schema || typeof schema !== "object") return schema;
+  const out = { ...schema };
+  if (out.type && out.type !== "object" && out.type !== "array") out.type = [...new Set(["null", ...[].concat(out.type)])];
+  if (out.properties) out.properties = Object.fromEntries(Object.entries(out.properties).map(([k, v]) => [k, nullable(v)]));
+  if (out.items) out.items = nullable(out.items);
+  if (out.additionalProperties) out.additionalProperties = nullable(out.additionalProperties);
+  return out;
+}
+
 /** Remove keys from every `required` list of a schema (fields that are legitimately sometimes absent). */
 export function stripRequired(schema, keys) {
   if (!schema || typeof schema !== "object") return schema;

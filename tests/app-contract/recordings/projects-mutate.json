@@ -1,0 +1,2381 @@
+{
+  "id": "projects-mutate",
+  "area": "projects",
+  "title": "new project, new chat, rename chat and project, select, close (preview then close), materialize, config update",
+  "surfaces": [
+    "rpc:tmux:new-session",
+    "rpc:tmux:new-window",
+    "rpc:tmux:rename-window",
+    "rpc:tmux:rename-session",
+    "rpc:tmux:select-window",
+    "rpc:tmux:kill-window",
+    "rpc:tmux:kill-session",
+    "rpc:sessions:close",
+    "rpc:sessions:materialize",
+    "rpc:project:meta:delete",
+    "rpc:config:update",
+    "rpc:tmux:restore-topology",
+    "event:sync",
+    "event:sessions.nesting",
+    "rpc:tmux:setup-config",
+    "rpc:tmux:restore-config",
+    "rpc:accounts:session-seat"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "new project (the box picks the name)",
+      "surface": "rpc:tmux:new-session",
+      "mode": "exact",
+      "volatile": [
+        "body.result.projects"
+      ],
+      "request": {
+        "args": [
+          {
+            "nameHint": "gamma",
+            "cwd": "<ROOT>/home/projects/beta",
+            "windowName": "First",
+            "chatMode": true
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "sessionId": "<ses:1>",
+            "windowIndex": 0,
+            "projects": "<volatile:array>",
+            "name": "gamma"
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "new chat in a project",
+      "surface": "rpc:tmux:new-window",
+      "mode": "exact",
+      "volatile": [
+        "body.result.projects"
+      ],
+      "request": {
+        "args": [
+          {
+            "sessionName": "gamma",
+            "windowName": "Second",
+            "cwd": "<ROOT>/home/projects/beta",
+            "chatMode": true
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "sessionId": "<ses:1>",
+            "windowIndex": 1,
+            "projects": "<volatile:array>"
+          }
+        }
+      }
+    },
+    {
+      "n": 2,
+      "name": "rename a chat",
+      "surface": "rpc:tmux:rename-window",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "sessionName": "gamma",
+            "windowIndex": 1,
+            "newName": "Renamed"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": [
+            {
+              "tmuxSession": "alpha",
+              "attached": false,
+              "startPath": "<ROOT>/home/projects/alpha",
+              "windows": [
+                {
+                  "index": 0,
+                  "name": "Chat one",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Chat one>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 1,
+                  "name": "Chat two",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Chat two>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 2,
+                  "name": "Forked",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Forked>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 3,
+                  "name": "Contract routine (renamed)",
+                  "active": true,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Contract routine (renamed)>",
+                  "worktreePath": null,
+                  "owner": "user"
+                }
+              ],
+              "mantaOwned": true,
+              "defaultCwd": "<ROOT>/home/projects/alpha"
+            },
+            {
+              "tmuxSession": "beta",
+              "attached": false,
+              "startPath": "<ROOT>/home/projects/beta",
+              "windows": [
+                {
+                  "index": 0,
+                  "name": "Chat one",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Chat one>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 1,
+                  "name": "Jobs",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Jobs>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 2,
+                  "name": "Sub",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Sub>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 3,
+                  "name": "Compact",
+                  "active": true,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Compact>",
+                  "worktreePath": null,
+                  "owner": "user"
+                }
+              ],
+              "mantaOwned": true,
+              "defaultCwd": "<ROOT>/home/projects/beta"
+            },
+            {
+              "tmuxSession": "gamma",
+              "attached": false,
+              "startPath": "<ROOT>/home/projects/beta",
+              "windows": [
+                {
+                  "index": 0,
+                  "name": "First",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:gamma/First>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 1,
+                  "name": "Renamed",
+                  "active": true,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:gamma/Second>",
+                  "worktreePath": null,
+                  "owner": "user"
+                }
+              ],
+              "mantaOwned": true,
+              "defaultCwd": "<ROOT>/home/projects/beta"
+            }
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "attached": {
+                  "type": "boolean"
+                },
+                "defaultCwd": {
+                  "type": "string"
+                },
+                "mantaOwned": {
+                  "type": "boolean"
+                },
+                "startPath": {
+                  "type": "string"
+                },
+                "tmuxSession": {
+                  "type": "string"
+                },
+                "windows": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "active": {
+                        "type": "boolean"
+                      },
+                      "index": {
+                        "type": "number"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "opencodeSessionId": {
+                        "type": "string"
+                      },
+                      "owner": {
+                        "type": "string"
+                      },
+                      "paneCurrentPath": {
+                        "type": "string"
+                      },
+                      "worktreePath": {
+                        "type": "null"
+                      }
+                    },
+                    "required": [
+                      "active",
+                      "index",
+                      "name",
+                      "opencodeSessionId",
+                      "owner",
+                      "paneCurrentPath",
+                      "worktreePath"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "attached",
+                "defaultCwd",
+                "mantaOwned",
+                "startPath",
+                "tmuxSession",
+                "windows"
+              ]
+            }
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 3,
+      "name": "rename a chat to an invalid name",
+      "surface": "rpc:tmux:rename-window",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionName": "gamma",
+            "windowIndex": 1,
+            "newName": "bad:name"
+          }
+        ]
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": "Session names can't contain “:” or control characters."
+        }
+      }
+    },
+    {
+      "n": 4,
+      "name": "select a chat",
+      "surface": "rpc:tmux:select-window",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionName": "gamma",
+            "windowIndex": 0
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 5,
+      "name": "which seat serves a chat",
+      "surface": "rpc:accounts:session-seat",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:gamma/First>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 6,
+      "name": "rename a project",
+      "surface": "rpc:tmux:rename-session",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "oldName": "gamma",
+            "newName": "gamma-renamed",
+            "returnName": true
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "projects": [
+              {
+                "tmuxSession": "alpha",
+                "attached": false,
+                "startPath": "<ROOT>/home/projects/alpha",
+                "windows": [
+                  {
+                    "index": 0,
+                    "name": "Chat one",
+                    "active": false,
+                    "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                    "opencodeSessionId": "<ses:alpha/Chat one>",
+                    "worktreePath": null,
+                    "owner": "user"
+                  },
+                  {
+                    "index": 1,
+                    "name": "Chat two",
+                    "active": false,
+                    "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                    "opencodeSessionId": "<ses:alpha/Chat two>",
+                    "worktreePath": null,
+                    "owner": "user"
+                  },
+                  {
+                    "index": 2,
+                    "name": "Forked",
+                    "active": false,
+                    "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                    "opencodeSessionId": "<ses:alpha/Forked>",
+                    "worktreePath": null,
+                    "owner": "user"
+                  },
+                  {
+                    "index": 3,
+                    "name": "Contract routine (renamed)",
+                    "active": true,
+                    "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                    "opencodeSessionId": "<ses:alpha/Contract routine (renamed)>",
+                    "worktreePath": null,
+                    "owner": "user"
+                  }
+                ],
+                "mantaOwned": true,
+                "defaultCwd": "<ROOT>/home/projects/alpha"
+              },
+              {
+                "tmuxSession": "beta",
+                "attached": false,
+                "startPath": "<ROOT>/home/projects/beta",
+                "windows": [
+                  {
+                    "index": 0,
+                    "name": "Chat one",
+                    "active": false,
+                    "paneCurrentPath": "<ROOT>/home/projects/beta",
+                    "opencodeSessionId": "<ses:beta/Chat one>",
+                    "worktreePath": null,
+                    "owner": "user"
+                  },
+                  {
+                    "index": 1,
+                    "name": "Jobs",
+                    "active": false,
+                    "paneCurrentPath": "<ROOT>/home/projects/beta",
+                    "opencodeSessionId": "<ses:beta/Jobs>",
+                    "worktreePath": null,
+                    "owner": "user"
+                  },
+                  {
+                    "index": 2,
+                    "name": "Sub",
+                    "active": false,
+                    "paneCurrentPath": "<ROOT>/home/projects/beta",
+                    "opencodeSessionId": "<ses:beta/Sub>",
+                    "worktreePath": null,
+                    "owner": "user"
+                  },
+                  {
+                    "index": 3,
+                    "name": "Compact",
+                    "active": true,
+                    "paneCurrentPath": "<ROOT>/home/projects/beta",
+                    "opencodeSessionId": "<ses:beta/Compact>",
+                    "worktreePath": null,
+                    "owner": "user"
+                  }
+                ],
+                "mantaOwned": true,
+                "defaultCwd": "<ROOT>/home/projects/beta"
+              },
+              {
+                "tmuxSession": "gamma-renamed",
+                "attached": false,
+                "startPath": "<ROOT>/home/projects/beta",
+                "windows": [
+                  {
+                    "index": 0,
+                    "name": "First",
+                    "active": true,
+                    "paneCurrentPath": "<ROOT>/home/projects/beta",
+                    "opencodeSessionId": "<ses:gamma/First>",
+                    "worktreePath": null,
+                    "owner": "user"
+                  },
+                  {
+                    "index": 1,
+                    "name": "Renamed",
+                    "active": false,
+                    "paneCurrentPath": "<ROOT>/home/projects/beta",
+                    "opencodeSessionId": "<ses:gamma/Second>",
+                    "worktreePath": null,
+                    "owner": "user"
+                  }
+                ],
+                "mantaOwned": true,
+                "defaultCwd": "<ROOT>/home/projects/beta"
+              }
+            ],
+            "name": "gamma-renamed"
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "projects": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "attached": {
+                      "type": "boolean"
+                    },
+                    "defaultCwd": {
+                      "type": "string"
+                    },
+                    "mantaOwned": {
+                      "type": "boolean"
+                    },
+                    "startPath": {
+                      "type": "string"
+                    },
+                    "tmuxSession": {
+                      "type": "string"
+                    },
+                    "windows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "active": {
+                            "type": "boolean"
+                          },
+                          "index": {
+                            "type": "number"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "opencodeSessionId": {
+                            "type": "string"
+                          },
+                          "owner": {
+                            "type": "string"
+                          },
+                          "paneCurrentPath": {
+                            "type": "string"
+                          },
+                          "worktreePath": {
+                            "type": "null"
+                          }
+                        },
+                        "required": [
+                          "active",
+                          "index",
+                          "name",
+                          "opencodeSessionId",
+                          "owner",
+                          "paneCurrentPath",
+                          "worktreePath"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "attached",
+                    "defaultCwd",
+                    "mantaOwned",
+                    "startPath",
+                    "tmuxSession",
+                    "windows"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "name",
+              "projects"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 7,
+      "name": "open a conversation that already has a window",
+      "surface": "rpc:sessions:materialize",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:gamma/Second>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "project": "gamma-renamed",
+            "windowIndex": 1,
+            "sessionId": "<ses:gamma/Second>"
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "project": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "windowIndex": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "ok",
+              "project",
+              "sessionId",
+              "windowIndex"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 8,
+      "name": "preview closing a chat",
+      "surface": "rpc:sessions:close-preview",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "project": "gamma-renamed",
+            "windowIndex": 1
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "title": "Close “Renamed”?",
+            "body": "Its tmux window will be killed on the server.",
+            "confirmLabel": "Close session",
+            "runningCount": 0,
+            "worktreeLine": null,
+            "worktrees": []
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "confirmLabel": {
+                "type": "string"
+              },
+              "runningCount": {
+                "type": "number"
+              },
+              "title": {
+                "type": "string"
+              },
+              "worktreeLine": {
+                "type": "null"
+              },
+              "worktrees": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "body",
+              "confirmLabel",
+              "runningCount",
+              "title",
+              "worktreeLine",
+              "worktrees"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 9,
+      "name": "close a chat",
+      "surface": "rpc:sessions:close",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "project": "gamma-renamed",
+            "windowIndex": 1
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "removed": [],
+            "kept": [],
+            "failed": [],
+            "warnings": [],
+            "notice": null
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "failed": {
+                "type": "array"
+              },
+              "kept": {
+                "type": "array"
+              },
+              "notice": {
+                "type": "null"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "removed": {
+                "type": "array"
+              },
+              "warnings": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "failed",
+              "kept",
+              "notice",
+              "ok",
+              "removed",
+              "warnings"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 10,
+      "name": "kill a window that does not exist",
+      "surface": "rpc:tmux:kill-window",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionName": "gamma-renamed",
+            "windowIndex": 99
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": [
+            {
+              "tmuxSession": "alpha",
+              "attached": false,
+              "startPath": "<ROOT>/home/projects/alpha",
+              "windows": [
+                {
+                  "index": 0,
+                  "name": "Chat one",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Chat one>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 1,
+                  "name": "Chat two",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Chat two>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 2,
+                  "name": "Forked",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Forked>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 3,
+                  "name": "Contract routine (renamed)",
+                  "active": true,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Contract routine (renamed)>",
+                  "worktreePath": null,
+                  "owner": "user"
+                }
+              ],
+              "mantaOwned": true,
+              "defaultCwd": "<ROOT>/home/projects/alpha"
+            },
+            {
+              "tmuxSession": "beta",
+              "attached": false,
+              "startPath": "<ROOT>/home/projects/beta",
+              "windows": [
+                {
+                  "index": 0,
+                  "name": "Chat one",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Chat one>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 1,
+                  "name": "Jobs",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Jobs>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 2,
+                  "name": "Sub",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Sub>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 3,
+                  "name": "Compact",
+                  "active": true,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Compact>",
+                  "worktreePath": null,
+                  "owner": "user"
+                }
+              ],
+              "mantaOwned": true,
+              "defaultCwd": "<ROOT>/home/projects/beta"
+            },
+            {
+              "tmuxSession": "gamma-renamed",
+              "attached": false,
+              "startPath": "<ROOT>/home/projects/beta",
+              "windows": [
+                {
+                  "index": 0,
+                  "name": "First",
+                  "active": true,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:gamma/First>",
+                  "worktreePath": null,
+                  "owner": "user"
+                }
+              ],
+              "mantaOwned": true,
+              "defaultCwd": "<ROOT>/home/projects/beta"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "n": 11,
+      "name": "change a config option",
+      "surface": "rpc:config:update",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "worktreePerSession": true
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "projects": [
+              {
+                "tmuxSession": "alpha",
+                "defaultCwd": "<ROOT>/home/projects/alpha"
+              },
+              {
+                "tmuxSession": "beta",
+                "defaultCwd": "<ROOT>/home/projects/beta"
+              },
+              {
+                "tmuxSession": "gamma",
+                "defaultCwd": "<ROOT>/home/projects/beta"
+              }
+            ],
+            "chatAutoAllow": false,
+            "handoffMode": "suggest",
+            "handoffModeDefaultMigrated": true,
+            "cacheTtlChoiceMigrated": true,
+            "worktreePerSession": true,
+            "worktreeCleanOnClose": false,
+            "uploadCleanupHours": 24,
+            "voiceNoteTtlHours": 168,
+            "forgeHosts": [],
+            "modelRouting": {
+              "preset": "balanced"
+            },
+            "backgroundWork": {
+              "level": "normal",
+              "dailyCapUsd": 5,
+              "runWhenBusy": false
+            },
+            "boxTimeZone": null,
+            "summaryModel": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5",
+              "source": "auto",
+              "pickedAt": "<ts>"
+            },
+            "launcherFlags": {
+              "claude": {
+                "skipPermissions": true
+              }
+            },
+            "defaultModel": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            },
+            "forgeDisconnected": true
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "backgroundWork": {
+                "type": "object",
+                "properties": {
+                  "dailyCapUsd": {
+                    "type": "number"
+                  },
+                  "level": {
+                    "type": "string"
+                  },
+                  "runWhenBusy": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "dailyCapUsd",
+                  "level",
+                  "runWhenBusy"
+                ]
+              },
+              "boxTimeZone": {
+                "type": "null"
+              },
+              "cacheTtlChoiceMigrated": {
+                "type": "boolean"
+              },
+              "chatAutoAllow": {
+                "type": "boolean"
+              },
+              "defaultModel": {
+                "type": "object",
+                "properties": {
+                  "modelID": {
+                    "type": "string"
+                  },
+                  "providerID": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "modelID",
+                  "providerID"
+                ]
+              },
+              "forgeDisconnected": {
+                "type": "boolean"
+              },
+              "forgeHosts": {
+                "type": "array"
+              },
+              "handoffMode": {
+                "type": "string"
+              },
+              "handoffModeDefaultMigrated": {
+                "type": "boolean"
+              },
+              "launcherFlags": {
+                "type": "object",
+                "properties": {
+                  "claude": {
+                    "type": "object",
+                    "properties": {
+                      "skipPermissions": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "skipPermissions"
+                    ]
+                  }
+                },
+                "required": [
+                  "claude"
+                ]
+              },
+              "modelRouting": {
+                "type": "object",
+                "properties": {
+                  "preset": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "preset"
+                ]
+              },
+              "projects": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "defaultCwd": {
+                      "type": "string"
+                    },
+                    "tmuxSession": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "defaultCwd",
+                    "tmuxSession"
+                  ]
+                }
+              },
+              "summaryModel": {
+                "type": "object",
+                "properties": {
+                  "modelID": {
+                    "type": "string"
+                  },
+                  "pickedAt": {
+                    "type": "number"
+                  },
+                  "providerID": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "modelID",
+                  "pickedAt",
+                  "providerID",
+                  "source"
+                ]
+              },
+              "uploadCleanupHours": {
+                "type": "number"
+              },
+              "voiceNoteTtlHours": {
+                "type": "number"
+              },
+              "worktreeCleanOnClose": {
+                "type": "boolean"
+              },
+              "worktreePerSession": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "backgroundWork",
+              "boxTimeZone",
+              "cacheTtlChoiceMigrated",
+              "chatAutoAllow",
+              "defaultModel",
+              "forgeDisconnected",
+              "forgeHosts",
+              "handoffMode",
+              "handoffModeDefaultMigrated",
+              "launcherFlags",
+              "modelRouting",
+              "projects",
+              "summaryModel",
+              "uploadCleanupHours",
+              "voiceNoteTtlHours",
+              "worktreeCleanOnClose",
+              "worktreePerSession"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 12,
+      "name": "change it back",
+      "surface": "rpc:config:update",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "worktreePerSession": false
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "projects": [
+              {
+                "tmuxSession": "alpha",
+                "defaultCwd": "<ROOT>/home/projects/alpha"
+              },
+              {
+                "tmuxSession": "beta",
+                "defaultCwd": "<ROOT>/home/projects/beta"
+              },
+              {
+                "tmuxSession": "gamma",
+                "defaultCwd": "<ROOT>/home/projects/beta"
+              }
+            ],
+            "chatAutoAllow": false,
+            "handoffMode": "suggest",
+            "handoffModeDefaultMigrated": true,
+            "cacheTtlChoiceMigrated": true,
+            "worktreePerSession": false,
+            "worktreeCleanOnClose": false,
+            "uploadCleanupHours": 24,
+            "voiceNoteTtlHours": 168,
+            "forgeHosts": [],
+            "modelRouting": {
+              "preset": "balanced"
+            },
+            "backgroundWork": {
+              "level": "normal",
+              "dailyCapUsd": 5,
+              "runWhenBusy": false
+            },
+            "boxTimeZone": null,
+            "summaryModel": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5",
+              "source": "auto",
+              "pickedAt": "<ts>"
+            },
+            "launcherFlags": {
+              "claude": {
+                "skipPermissions": true
+              }
+            },
+            "defaultModel": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            },
+            "forgeDisconnected": true
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "backgroundWork": {
+                "type": "object",
+                "properties": {
+                  "dailyCapUsd": {
+                    "type": "number"
+                  },
+                  "level": {
+                    "type": "string"
+                  },
+                  "runWhenBusy": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "dailyCapUsd",
+                  "level",
+                  "runWhenBusy"
+                ]
+              },
+              "boxTimeZone": {
+                "type": "null"
+              },
+              "cacheTtlChoiceMigrated": {
+                "type": "boolean"
+              },
+              "chatAutoAllow": {
+                "type": "boolean"
+              },
+              "defaultModel": {
+                "type": "object",
+                "properties": {
+                  "modelID": {
+                    "type": "string"
+                  },
+                  "providerID": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "modelID",
+                  "providerID"
+                ]
+              },
+              "forgeDisconnected": {
+                "type": "boolean"
+              },
+              "forgeHosts": {
+                "type": "array"
+              },
+              "handoffMode": {
+                "type": "string"
+              },
+              "handoffModeDefaultMigrated": {
+                "type": "boolean"
+              },
+              "launcherFlags": {
+                "type": "object",
+                "properties": {
+                  "claude": {
+                    "type": "object",
+                    "properties": {
+                      "skipPermissions": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "skipPermissions"
+                    ]
+                  }
+                },
+                "required": [
+                  "claude"
+                ]
+              },
+              "modelRouting": {
+                "type": "object",
+                "properties": {
+                  "preset": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "preset"
+                ]
+              },
+              "projects": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "defaultCwd": {
+                      "type": "string"
+                    },
+                    "tmuxSession": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "defaultCwd",
+                    "tmuxSession"
+                  ]
+                }
+              },
+              "summaryModel": {
+                "type": "object",
+                "properties": {
+                  "modelID": {
+                    "type": "string"
+                  },
+                  "pickedAt": {
+                    "type": "number"
+                  },
+                  "providerID": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "modelID",
+                  "pickedAt",
+                  "providerID",
+                  "source"
+                ]
+              },
+              "uploadCleanupHours": {
+                "type": "number"
+              },
+              "voiceNoteTtlHours": {
+                "type": "number"
+              },
+              "worktreeCleanOnClose": {
+                "type": "boolean"
+              },
+              "worktreePerSession": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "backgroundWork",
+              "boxTimeZone",
+              "cacheTtlChoiceMigrated",
+              "chatAutoAllow",
+              "defaultModel",
+              "forgeDisconnected",
+              "forgeHosts",
+              "handoffMode",
+              "handoffModeDefaultMigrated",
+              "launcherFlags",
+              "modelRouting",
+              "projects",
+              "summaryModel",
+              "uploadCleanupHours",
+              "voiceNoteTtlHours",
+              "worktreeCleanOnClose",
+              "worktreePerSession"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 13,
+      "name": "restore the topology",
+      "surface": "rpc:tmux:restore-topology",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "created": 0,
+            "failed": 0,
+            "skipped": [
+              {
+                "tmuxSession": "alpha",
+                "mantaOwned": true,
+                "index": 0,
+                "name": "Chat one",
+                "opencodeSessionId": "<ses:alpha/Chat one>",
+                "cwd": "<ROOT>/home/projects/alpha",
+                "worktreePath": null,
+                "reason": "already-restored"
+              },
+              {
+                "tmuxSession": "alpha",
+                "mantaOwned": true,
+                "index": 1,
+                "name": "Chat two",
+                "opencodeSessionId": "<ses:alpha/Chat two>",
+                "cwd": "<ROOT>/home/projects/alpha",
+                "worktreePath": null,
+                "reason": "already-restored"
+              },
+              {
+                "tmuxSession": "alpha",
+                "mantaOwned": true,
+                "index": 2,
+                "name": "Forked",
+                "opencodeSessionId": "<ses:alpha/Forked>",
+                "cwd": "<ROOT>/home/projects/alpha",
+                "worktreePath": null,
+                "reason": "already-restored"
+              },
+              {
+                "tmuxSession": "alpha",
+                "mantaOwned": true,
+                "index": 3,
+                "name": "Contract routine (renamed)",
+                "opencodeSessionId": "<ses:alpha/Contract routine (renamed)>",
+                "cwd": "<ROOT>/home/projects/alpha",
+                "worktreePath": null,
+                "reason": "already-restored"
+              },
+              {
+                "tmuxSession": "beta",
+                "mantaOwned": true,
+                "index": 0,
+                "name": "Chat one",
+                "opencodeSessionId": "<ses:beta/Chat one>",
+                "cwd": "<ROOT>/home/projects/beta",
+                "worktreePath": null,
+                "reason": "already-restored"
+              },
+              {
+                "tmuxSession": "beta",
+                "mantaOwned": true,
+                "index": 1,
+                "name": "Jobs",
+                "opencodeSessionId": "<ses:beta/Jobs>",
+                "cwd": "<ROOT>/home/projects/beta",
+                "worktreePath": null,
+                "reason": "already-restored"
+              },
+              {
+                "tmuxSession": "beta",
+                "mantaOwned": true,
+                "index": 2,
+                "name": "Sub",
+                "opencodeSessionId": "<ses:beta/Sub>",
+                "cwd": "<ROOT>/home/projects/beta",
+                "worktreePath": null,
+                "reason": "already-restored"
+              },
+              {
+                "tmuxSession": "beta",
+                "mantaOwned": true,
+                "index": 3,
+                "name": "Compact",
+                "opencodeSessionId": "<ses:beta/Compact>",
+                "cwd": "<ROOT>/home/projects/beta",
+                "worktreePath": null,
+                "reason": "already-restored"
+              },
+              {
+                "tmuxSession": "gamma-renamed",
+                "mantaOwned": true,
+                "index": 0,
+                "name": "First",
+                "opencodeSessionId": "<ses:gamma/First>",
+                "cwd": "<ROOT>/home/projects/beta",
+                "worktreePath": null,
+                "reason": "already-restored"
+              }
+            ],
+            "windows": [],
+            "failures": [],
+            "message": "Nothing to restore — every saved window is already open."
+          }
+        }
+      }
+    },
+    {
+      "n": 14,
+      "name": "kill a project",
+      "surface": "rpc:tmux:kill-session",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "gamma-renamed"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": [
+            {
+              "tmuxSession": "alpha",
+              "attached": false,
+              "startPath": "<ROOT>/home/projects/alpha",
+              "windows": [
+                {
+                  "index": 0,
+                  "name": "Chat one",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Chat one>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 1,
+                  "name": "Chat two",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Chat two>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 2,
+                  "name": "Forked",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Forked>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 3,
+                  "name": "Contract routine (renamed)",
+                  "active": true,
+                  "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                  "opencodeSessionId": "<ses:alpha/Contract routine (renamed)>",
+                  "worktreePath": null,
+                  "owner": "user"
+                }
+              ],
+              "mantaOwned": true,
+              "defaultCwd": "<ROOT>/home/projects/alpha"
+            },
+            {
+              "tmuxSession": "beta",
+              "attached": false,
+              "startPath": "<ROOT>/home/projects/beta",
+              "windows": [
+                {
+                  "index": 0,
+                  "name": "Chat one",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Chat one>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 1,
+                  "name": "Jobs",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Jobs>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 2,
+                  "name": "Sub",
+                  "active": false,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Sub>",
+                  "worktreePath": null,
+                  "owner": "user"
+                },
+                {
+                  "index": 3,
+                  "name": "Compact",
+                  "active": true,
+                  "paneCurrentPath": "<ROOT>/home/projects/beta",
+                  "opencodeSessionId": "<ses:beta/Compact>",
+                  "worktreePath": null,
+                  "owner": "user"
+                }
+              ],
+              "mantaOwned": true,
+              "defaultCwd": "<ROOT>/home/projects/beta"
+            }
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "attached": {
+                  "type": "boolean"
+                },
+                "defaultCwd": {
+                  "type": "string"
+                },
+                "mantaOwned": {
+                  "type": "boolean"
+                },
+                "startPath": {
+                  "type": "string"
+                },
+                "tmuxSession": {
+                  "type": "string"
+                },
+                "windows": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "active": {
+                        "type": "boolean"
+                      },
+                      "index": {
+                        "type": "number"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "opencodeSessionId": {
+                        "type": "string"
+                      },
+                      "owner": {
+                        "type": "string"
+                      },
+                      "paneCurrentPath": {
+                        "type": "string"
+                      },
+                      "worktreePath": {
+                        "type": "null"
+                      }
+                    },
+                    "required": [
+                      "active",
+                      "index",
+                      "name",
+                      "opencodeSessionId",
+                      "owner",
+                      "paneCurrentPath",
+                      "worktreePath"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "attached",
+                "defaultCwd",
+                "mantaOwned",
+                "startPath",
+                "tmuxSession",
+                "windows"
+              ]
+            }
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 15,
+      "name": "forget the project's metadata",
+      "surface": "rpc:project:meta:delete",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "gamma-renamed"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "projects": [
+              {
+                "tmuxSession": "alpha",
+                "defaultCwd": "<ROOT>/home/projects/alpha"
+              },
+              {
+                "tmuxSession": "beta",
+                "defaultCwd": "<ROOT>/home/projects/beta"
+              },
+              {
+                "tmuxSession": "gamma",
+                "defaultCwd": "<ROOT>/home/projects/beta"
+              }
+            ],
+            "chatAutoAllow": false,
+            "handoffMode": "suggest",
+            "handoffModeDefaultMigrated": true,
+            "cacheTtlChoiceMigrated": true,
+            "worktreePerSession": false,
+            "worktreeCleanOnClose": false,
+            "uploadCleanupHours": 24,
+            "voiceNoteTtlHours": 168,
+            "forgeHosts": [],
+            "modelRouting": {
+              "preset": "balanced"
+            },
+            "backgroundWork": {
+              "level": "normal",
+              "dailyCapUsd": 5,
+              "runWhenBusy": false
+            },
+            "boxTimeZone": null,
+            "summaryModel": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5",
+              "source": "auto",
+              "pickedAt": "<ts>"
+            },
+            "launcherFlags": {
+              "claude": {
+                "skipPermissions": true
+              }
+            },
+            "defaultModel": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            },
+            "forgeDisconnected": true
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "backgroundWork": {
+                "type": "object",
+                "properties": {
+                  "dailyCapUsd": {
+                    "type": "number"
+                  },
+                  "level": {
+                    "type": "string"
+                  },
+                  "runWhenBusy": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "dailyCapUsd",
+                  "level",
+                  "runWhenBusy"
+                ]
+              },
+              "boxTimeZone": {
+                "type": "null"
+              },
+              "cacheTtlChoiceMigrated": {
+                "type": "boolean"
+              },
+              "chatAutoAllow": {
+                "type": "boolean"
+              },
+              "defaultModel": {
+                "type": "object",
+                "properties": {
+                  "modelID": {
+                    "type": "string"
+                  },
+                  "providerID": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "modelID",
+                  "providerID"
+                ]
+              },
+              "forgeDisconnected": {
+                "type": "boolean"
+              },
+              "forgeHosts": {
+                "type": "array"
+              },
+              "handoffMode": {
+                "type": "string"
+              },
+              "handoffModeDefaultMigrated": {
+                "type": "boolean"
+              },
+              "launcherFlags": {
+                "type": "object",
+                "properties": {
+                  "claude": {
+                    "type": "object",
+                    "properties": {
+                      "skipPermissions": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "skipPermissions"
+                    ]
+                  }
+                },
+                "required": [
+                  "claude"
+                ]
+              },
+              "modelRouting": {
+                "type": "object",
+                "properties": {
+                  "preset": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "preset"
+                ]
+              },
+              "projects": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "defaultCwd": {
+                      "type": "string"
+                    },
+                    "tmuxSession": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "defaultCwd",
+                    "tmuxSession"
+                  ]
+                }
+              },
+              "summaryModel": {
+                "type": "object",
+                "properties": {
+                  "modelID": {
+                    "type": "string"
+                  },
+                  "pickedAt": {
+                    "type": "number"
+                  },
+                  "providerID": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "modelID",
+                  "pickedAt",
+                  "providerID",
+                  "source"
+                ]
+              },
+              "uploadCleanupHours": {
+                "type": "number"
+              },
+              "voiceNoteTtlHours": {
+                "type": "number"
+              },
+              "worktreeCleanOnClose": {
+                "type": "boolean"
+              },
+              "worktreePerSession": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "backgroundWork",
+              "boxTimeZone",
+              "cacheTtlChoiceMigrated",
+              "chatAutoAllow",
+              "defaultModel",
+              "forgeDisconnected",
+              "forgeHosts",
+              "handoffMode",
+              "handoffModeDefaultMigrated",
+              "launcherFlags",
+              "modelRouting",
+              "projects",
+              "summaryModel",
+              "uploadCleanupHours",
+              "voiceNoteTtlHours",
+              "worktreeCleanOnClose",
+              "worktreePerSession"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 16,
+      "name": "write the managed tmux config",
+      "surface": "rpc:tmux:setup-config",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "mantaManaged": true,
+            "backupExists": false
+          }
+        }
+      }
+    },
+    {
+      "n": 17,
+      "name": "restore the tmux config",
+      "surface": "rpc:tmux:restore-config",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "mantaManaged": false,
+            "backupExists": false
+          }
+        }
+      }
+    },
+    {
+      "n": 18,
+      "name": "the sidebar's live frames while projects change",
+      "surface": "event:sync",
+      "mode": "events",
+      "surfaces": [
+        "event:sync",
+        "event:sessions.nesting"
+      ],
+      "request": {
+        "observe": "the sidebar's live frames while projects change"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [],
+          "present": [
+            "sessions.nesting",
+            "status",
+            "sync"
+          ],
+          "opencode": [],
+          "shapes": {
+            "status": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "sessions.nesting": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {},
+                  "required": []
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "sync": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "changed": {
+                      "type": "object",
+                      "properties": {
+                        "config": {
+                          "type": "object",
+                          "properties": {
+                            "backgroundWork": {
+                              "type": "object",
+                              "properties": {
+                                "dailyCapUsd": {
+                                  "type": "number"
+                                },
+                                "level": {
+                                  "type": "string"
+                                },
+                                "runWhenBusy": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "dailyCapUsd",
+                                "level",
+                                "runWhenBusy"
+                              ]
+                            },
+                            "boxTimeZone": {
+                              "type": "null"
+                            },
+                            "cacheTtlChoiceMigrated": {
+                              "type": "boolean"
+                            },
+                            "chatAutoAllow": {
+                              "type": "boolean"
+                            },
+                            "defaultModel": {
+                              "type": "object",
+                              "properties": {
+                                "modelID": {
+                                  "type": "string"
+                                },
+                                "providerID": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "modelID",
+                                "providerID"
+                              ]
+                            },
+                            "forgeDisconnected": {
+                              "type": "boolean"
+                            },
+                            "forgeHosts": {
+                              "type": "array"
+                            },
+                            "handoffMode": {
+                              "type": "string"
+                            },
+                            "handoffModeDefaultMigrated": {
+                              "type": "boolean"
+                            },
+                            "launcherFlags": {
+                              "type": "object",
+                              "properties": {
+                                "claude": {
+                                  "type": "object",
+                                  "properties": {
+                                    "skipPermissions": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "skipPermissions"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "claude"
+                              ]
+                            },
+                            "modelRouting": {
+                              "type": "object",
+                              "properties": {
+                                "preset": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "preset"
+                              ]
+                            },
+                            "projects": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "defaultCwd": {
+                                    "type": "string"
+                                  },
+                                  "tmuxSession": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "defaultCwd",
+                                  "tmuxSession"
+                                ]
+                              }
+                            },
+                            "summaryModel": {
+                              "type": "object",
+                              "properties": {
+                                "modelID": {
+                                  "type": "string"
+                                },
+                                "pickedAt": {
+                                  "type": "number"
+                                },
+                                "providerID": {
+                                  "type": "string"
+                                },
+                                "source": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "modelID",
+                                "pickedAt",
+                                "providerID",
+                                "source"
+                              ]
+                            },
+                            "uploadCleanupHours": {
+                              "type": "number"
+                            },
+                            "voiceNoteTtlHours": {
+                              "type": "number"
+                            },
+                            "worktreeCleanOnClose": {
+                              "type": "boolean"
+                            },
+                            "worktreePerSession": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "backgroundWork",
+                            "boxTimeZone",
+                            "cacheTtlChoiceMigrated",
+                            "chatAutoAllow",
+                            "defaultModel",
+                            "forgeDisconnected",
+                            "forgeHosts",
+                            "handoffMode",
+                            "handoffModeDefaultMigrated",
+                            "launcherFlags",
+                            "modelRouting",
+                            "projects",
+                            "summaryModel",
+                            "uploadCleanupHours",
+                            "voiceNoteTtlHours",
+                            "worktreeCleanOnClose",
+                            "worktreePerSession"
+                          ]
+                        },
+                        "projects": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "attached": {
+                                "type": "boolean"
+                              },
+                              "conversation": {
+                                "type": "object",
+                                "properties": {
+                                  "dot": {
+                                    "type": "string"
+                                  },
+                                  "kind": {
+                                    "type": "string"
+                                  },
+                                  "sessionId": {
+                                    "type": "string"
+                                  },
+                                  "windowIndex": {
+                                    "type": [
+                                      "null",
+                                      "number"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "dot",
+                                  "kind",
+                                  "sessionId",
+                                  "windowIndex"
+                                ]
+                              },
+                              "defaultCwd": {
+                                "type": "string"
+                              },
+                              "mantaOwned": {
+                                "type": "boolean"
+                              },
+                              "startPath": {
+                                "type": "string"
+                              },
+                              "tmuxSession": {
+                                "type": "string"
+                              },
+                              "tree": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "children": {
+                                      "type": "array"
+                                    },
+                                    "createdAt": {
+                                      "type": "number"
+                                    },
+                                    "empty": {
+                                      "type": "boolean"
+                                    },
+                                    "job": {
+                                      "type": "null"
+                                    },
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "live": {
+                                      "type": "boolean"
+                                    },
+                                    "outside": {
+                                      "type": "boolean"
+                                    },
+                                    "projectChat": {
+                                      "type": "boolean"
+                                    },
+                                    "role": {
+                                      "type": "string"
+                                    },
+                                    "sessionId": {
+                                      "type": "string"
+                                    },
+                                    "title": {
+                                      "type": "string"
+                                    },
+                                    "windowIndex": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "children",
+                                    "job",
+                                    "key",
+                                    "kind",
+                                    "live",
+                                    "outside",
+                                    "role",
+                                    "sessionId",
+                                    "title",
+                                    "windowIndex"
+                                  ]
+                                }
+                              },
+                              "windows": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "index": {
+                                      "type": "number"
+                                    },
+                                    "job": {
+                                      "type": "null"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "opencodeSessionId": {
+                                      "type": "string"
+                                    },
+                                    "owner": {
+                                      "type": "string"
+                                    },
+                                    "paneCurrentPath": {
+                                      "type": "string"
+                                    },
+                                    "worktreePath": {
+                                      "type": "null"
+                                    }
+                                  },
+                                  "required": [
+                                    "active",
+                                    "index",
+                                    "job",
+                                    "name",
+                                    "opencodeSessionId",
+                                    "owner",
+                                    "paneCurrentPath",
+                                    "worktreePath"
+                                  ]
+                                }
+                              }
+                            },
+                            "required": [
+                              "attached",
+                              "conversation",
+                              "defaultCwd",
+                              "mantaOwned",
+                              "startPath",
+                              "tmuxSession",
+                              "tree",
+                              "windows"
+                            ]
+                          }
+                        }
+                      },
+                      "required": []
+                    },
+                    "gen": {
+                      "type": "string"
+                    },
+                    "seq": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "changed",
+                    "gen",
+                    "seq"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

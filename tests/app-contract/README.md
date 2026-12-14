@@ -16,7 +16,7 @@ unchanged, against the new stack (U7, U9, U11, U14).
 | `lib/harness.mjs`, `lib/preload.mjs` | A sandboxed stack of today's server for recording |
 | `record.mjs` | Boots the stack, seeds, runs every case, writes `recordings/<case>.json` and `schemas.json` |
 | `run.mjs` | Replays the cases against any server and fails on any difference |
-| `inventory.test.mjs`, `lib.test.mjs` | Server-free tests: the inventory equals the code; the suite's own machinery |
+| `inventory.check.mjs`, `lib.check.mjs` | Server-free tests: the inventory equals the code; the suite's own machinery |
 
 ## Record and run
 
@@ -34,7 +34,7 @@ FSRUN_OUT=<dir> ~/.local/bin/fs-run.sh mantaui <worktree> \
   the fixture** and runs opencode on the scripted model (`scripts/opencode-v2/mock-anthropic.mjs` through `lib/model.mjs`). The
   fixture's folders are found from the server itself (`alpha` and `beta` project folders); `--root` is the directory that holds
   `home/` when the layout differs. U14 runs this against the coordinator on a migrated copy.
-* `node --import ./scripts/testSandbox.mjs --test tests/app-contract/*.test.mjs` — no server needed.
+* `node --import ./scripts/testSandbox.mjs --test tests/app-contract/*.check.mjs` — no server needed.
 
 Exit 0 = the contract holds; exit 1 = per case, per step, the difference (`recorded:` vs `actual:`).
 
@@ -81,7 +81,7 @@ A case may additionally mark response paths `volatile` (value replaced, field ke
 ## Coverage
 
 `inventory.json` is the coverage table: each surface lists its consumers (`desktop` / `ios` / `tools`), where the consumer uses it, the
-case that exercises it or the reason it has none. `inventory.test.mjs` fails when the code and the file disagree, when a surface has
+case that exercises it or the reason it has none. `inventory.check.mjs` fails when the code and the file disagree, when a surface has
 neither, and when fewer than 90 % of the app-used surfaces have a case. Summary at the time of recording: see the end of this file.
 
 ### Not reachable from any client (so not in the contract)

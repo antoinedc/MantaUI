@@ -1,4 +1,4 @@
-// inventory.test.mjs — no server needed. Run: node --import ./scripts/testSandbox.mjs --test tests/app-contract/*.test.mjs
+// inventory.check.mjs — no server needed. Run: node --import ./scripts/testSandbox.mjs --test tests/app-contract/*.check.mjs
 //
 // 1. inventory.json equals what inventory.mjs builds from the code RIGHT NOW (a channel, route or event added to an app without a case
 //    or a stated reason fails here);
