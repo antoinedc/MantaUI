@@ -493,10 +493,9 @@ describe("a run's header", () => {
       prevRunId: null,
       nextRunId: null,
       onNavigate: vi.fn(),
-      onKeep: vi.fn(),
       onBack,
       onOpenRoutine,
-      onFollowUp: vi.fn(),
+      onOpenChat: vi.fn(),
     });
     const h = mount(<>{chrome.lead}</>);
     await click(h, h.container.querySelector('[aria-label="Close run"]'));
@@ -868,7 +867,7 @@ describe("rolling updates on the routine page", () => {
     installMockApi();
     const store = createRoutinesStore();
     const { run, routine } = await store.runGet("run_da_30");
-    const ctx: RoutineRunContextValue = { run, routine, prevRunId: null, nextRunId: null, onNavigate: vi.fn(), onKeep: vi.fn(), onBack: vi.fn(), onOpenRoutine: vi.fn(), onFollowUp: vi.fn(), firstUserMessageId: null };
+    const ctx: RoutineRunContextValue = { run, routine, prevRunId: null, nextRunId: null, onNavigate: vi.fn(), onBack: vi.fn(), onOpenRoutine: vi.fn(), onOpenChat: vi.fn(), firstUserMessageId: null };
     h = mount(
       <RoutineRunContext.Provider value={ctx}>
         <RoutinePromptBlock />
