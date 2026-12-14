@@ -834,7 +834,8 @@ export const SCREENS = [
     },
     mockupRegion: ".mainpane",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
+    // (the routine's composer is the lightened one: no model / effort pickers of its own, only the header's)
+    surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
   },
   {
     id: "routines-create",
