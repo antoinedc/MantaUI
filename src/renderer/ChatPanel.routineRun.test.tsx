@@ -103,7 +103,7 @@ describe("ChatPanel — routine run", () => {
       expect(composer().querySelector("textarea")).toBeTruthy();
       for (const gone of ["schedules", "secrets", "webhooks"]) expect(labelled(gone), gone).toBeNull();
       expect(composer().textContent).not.toMatch(/Plan|bypass|Handoff|permissions/i);
-      expect(composer().querySelector('[aria-haspopup="listbox"], [data-model-picker]')).toBeNull();
+      expect(composer().querySelector(".manta-model-picker-btn, .manta-effort-picker-btn")).toBeNull();
       expect(composer().textContent).toContain("Sends this report to the ronda chat");
       // pinned by structure: no scroller holds the composer, and as a flex column item it does not shrink away
       expect(composer().closest(".overflow-y-auto, [data-virtuoso-scroller]")).toBeNull();

@@ -671,6 +671,7 @@ describe("the routine page — the run inbox", () => {
     expect(composer.className).toContain("shrink-0");
     expect(scroller.className).toContain("flex-1");
     for (const gone of ["schedules", "secrets", "webhooks"]) expect(composer.querySelector(`[aria-label="${gone}"]`), gone).toBeNull();
+    expect(composer.querySelector(".manta-model-picker-btn, .manta-effort-picker-btn")).toBeNull();
     expect(composer.textContent).toContain("Sends this report to the ronda chat");
   });
 
