@@ -17,7 +17,7 @@ export const cases = [
     surfaces: [
       "http:GET /api/peers", "http:POST /api/peers", "http:POST /api/notify", "http:POST /api/progress", "http:POST /api/app-control",
       "http:GET /api/plugins/docs", "http:GET /api/forge-rules", "http:POST /api/forge-rules", "http:GET /api/forge-rules/docs", "http:POST /api/session-links",
-      "http:POST /api/plan-render", "rpc:progress:get", "event:progress.updated", "event:appControl", "event:desktopNotify", "rpc:forge:rules-list",
+      "http:POST /api/plan-render", "rpc:progress:get", "event:progress.updated", "event:appControl", "rpc:forge:rules-list",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -56,7 +56,7 @@ export const cases = [
       await ctx.http("POST", "/api/session-links", { body: { sessionID: sid, parentSessionID: sid }, name: "link a session under a parent", mode: "status" });
       await ctx.http("POST", "/api/plan-render", { body: { sessionID: sid, file: "/does/not/exist.html" }, name: "render a plan that does not exist", mode: "status" });
       await ctx.until(() => ev.frames.some((f) => f.kind === "progress.updated"), { what: "a progress.updated frame", timeoutMs: 10_000 });
-      ctx.observeEvents("what the session tools publish", ["event:progress.updated", "event:appControl", "event:desktopNotify"], ev.frames, { chain: [], only: (k) => ["progress.updated", "appControl", "desktopNotify"].includes(k) });
+      ctx.observeEvents("what the session tools publish", ["event:progress.updated", "event:appControl"], ev.frames, { chain: [], only: (k) => ["progress.updated", "appControl"].includes(k) });
       ev.close();
     },
   },

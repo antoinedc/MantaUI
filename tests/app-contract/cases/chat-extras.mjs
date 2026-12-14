@@ -27,7 +27,7 @@ export const cases = [
     title: "a file write asks permission: it is listed, the stream says so, rejecting releases the turn",
     surfaces: ["event:stream/permissions", "rpc:opencode:permission-reply"],
     async run(ctx) {
-      const t = await turn(ctx, "alpha/Chat two", callToolPrompt("write", { filePath: `${ctx.fixture.projects.alpha}/contract-written.txt`, content: "x\n" }), { wait: false, step: "opencode:prompt (write a file: asks first)" });
+      const t = await turn(ctx, "alpha/Chat two", callToolPrompt("write", { path: `${ctx.fixture.projects.alpha}/contract-written.txt`, content: "x\n" }), { wait: false, step: "opencode:prompt (write a file: asks first)" });
       const sid = t.session.id;
       const asks = await ctx
         .until(async () => {

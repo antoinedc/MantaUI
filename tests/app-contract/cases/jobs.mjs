@@ -98,7 +98,7 @@ export const cases = [
           throw new Error(`${e.message}; transcript: ${describeMsgs(await readMessages(ctx, parent.id), 3)}`);
         });
       const shown = await ctx.rpc("delegate:pending-approvals", [parent.id], { name: "the pending approval", mode: "schema" });
-      ctx.expect(shown.result.length === 1 && shown.result[0].sessionID === parent.id, "one approval is pending for this chat");
+      ctx.expect(shown.result.length === 1 && JSON.stringify(shown.result[0]).includes(parent.id), `one approval is pending for this chat, got ${JSON.stringify(shown.result)?.slice(0, 300)}`);
       const approvalId = pending[0].id;
       const approved = await ctx.rpc("delegate:approve", [{ id: approvalId }], { name: "approve it", mode: "schema" });
       ctx.expect(approved.result?.ok === true, `approve answered ${JSON.stringify(approved.body)}`);

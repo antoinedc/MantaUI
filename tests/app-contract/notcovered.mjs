@@ -18,6 +18,8 @@ const RULES = [
   [is("event:taskQuestion", "event:stream/transcriptStale"), "published only for a question a background task holds / a transcript the box rewrote under a reader (a revert); neither can be started from the scripted model"],
   [is("event:stream/commandExecuted"), "GAP: published when the box's command correlator matches opencode's own command event to the user message; the sandbox ran the command (its reply is asserted in chat-command) but the correlation frame was not produced with the scripted model — to investigate before U7 reimplements the correlator"],
   [is("event:usage-stopped.updated"), "published when a conversation is stopped by a provider usage limit, which the scripted model cannot raise"],
+  [is("event:agentFile"), "DEFECT (see the report): published when a file reaches the outbox, but send_file is refused on this build (the tool part carries an extra `filePath` next to `path`, so the delivery check says \"Couldn't verify this file/page call\"), so no file can be sent; the refusal itself is recorded in pages-widgets-outbox"],
+  [is("event:desktopNotify"), "published only while a desktop app is connected and present (desktop-presence), which the sandbox has not"],
   [is("event:handoff"), "published while an auto-handoff runs, which needs the cold-cache summary run of a real model"],
   [is("event:screenshot"), "the desktop app's own OS screenshot hook relays it through its main process; manta-server never emits it"],
   [is("event:serverUpdateAvailable", "event:serverUpdateProgress"), "published only by the update poller and the self-update, which need a newer release to exist"],

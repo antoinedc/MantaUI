@@ -12,6 +12,7 @@
 // Anything else → "ok". The model never reaches a real provider: opencode's provider baseURL is the mock (harness.mjs).
 
 const textsOf = (m) => (typeof m.content === "string" ? [m.content] : (m.content ?? []).filter((c) => c.type === "text").map((c) => c.text));
+const MANTA = /^(agent_|delegate|forge_|knowledge_|media_|peers_|plugin_|research_|routine_|schedule_|secrets_|tracker_|topic_|webhook_|widget_|serve_|send_|session_|stop_|request_|manta_|box_|progress_|resource_|plan_|notify|handoff|list_pages|skills_|mcp)/;
 const hasToolResult = (m) => Array.isArray(m.content) && m.content.some((c) => c.type === "tool_result");
 
 export function contractDecide(body) {
@@ -25,14 +26,17 @@ export function contractDecide(body) {
     }
   }
   if (idx < 0) return { kind: "text", text: "ok" };
-  const text = textsOf(msgs[idx]).join("\n");
+  // opencode may fold several user turns into one message of many text blocks: the LAST block that carries a directive is the prompt
+  const DIRECTIVE = /CALL_TOOL |Run exactly this shell command|Use the question tool|Reply with exactly/;
+  const blocks = textsOf(msgs[idx]);
+  const text = [...blocks].reverse().find((b) => DIRECTIVE.test(b)) ?? blocks.join("\n");
   const afterTool = msgs.slice(idx + 1).some(hasToolResult);
 
   const call = text.match(/CALL_TOOL (\S+) (\{[^\n]*\})/);
   if (call) {
     if (afterTool) return { kind: "text", text: "tool done" };
     const name = toolNames.find((n) => n === call[1]);
-    if (!name) return { kind: "text", text: `tool ${call[1]} is not available; have: ${toolNames.filter((n) => !/^(mcp|manta_)/.test(n)).sort().join(",")}` };
+    if (!name) return { kind: "text", text: `tool ${call[1]} is not available; have: ${toolNames.filter((n) => !MANTA.test(n)).sort().join(",")}` };
     try {
       return { kind: "tool", name, input: JSON.parse(call[2]) };
     } catch {

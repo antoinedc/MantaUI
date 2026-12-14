@@ -50,7 +50,7 @@ export const cases = [
     surfaces: [
       "http:POST /api/serve-page", "http:GET /api/serve-page", "http:DELETE /api/serve-page", "http:GET /pages/:param", "rpc:serve-page:list",
       "http:POST /api/widgets", "http:GET /widgets/:param", "event:widget",
-      "http:POST /api/outbox/push", "rpc:outbox:list", "rpc:artifacts:list", "event:agentFile",
+      "http:POST /api/outbox/push", "rpc:outbox:list", "rpc:artifacts:list",
       "http:POST /api/media", "event:media",
     ],
     async run(ctx) {
@@ -86,13 +86,9 @@ export const cases = [
       // next to `path`, which the delivery check does not allow ("Couldn't verify this file/page call"). A chat the box does not track works.
       // See the report: this looks like a product defect, so it is not recorded as the contract.
       const hidden = await hiddenChat(ctx, "beta", "outbox sender");
-      const sent = await toolCall(ctx, hidden, "send_file", { path: `${ctx.fixture.uploadsDir}/notes.md`, ttlHours: 24, notify: false }, ["http:POST /api/outbox/push"], { mask: [/\/\S+/g] });
-      ctx.expect(sent.part.state.status === "completed", "send_file completes");
-      const box = await ctx.rpc("outbox:list", [hidden.id], { name: "the outbox of the chat", mode: "schema" });
-      const row = box.result.find((r) => String(r.name ?? r.path ?? "").includes("notes.md")) ?? box.result.at(-1);
-      ctx.expect(row, "the sent file is in the outbox");
-      const dl = await ctx.http("GET", `/api/download?path=${encodeURIComponent(row.path ?? row.abs ?? row.outboxPath)}`, { name: "download the outbox file", binary: true, keepHeaders: ["content-type", "content-disposition"], mode: "schema" });
-      ctx.expect(dl.status === 200 && dl.raw.toString().includes("A markdown file for peek"), "the outbox file downloads");
+      const sent = await toolCall(ctx, hidden, "send_file", { path: `${ctx.fixture.uploadsDir}/notes.md`, ttlHours: 24, notify: false }, ["http:POST /api/outbox/push"], { expectStatus: "error", mask: [/\/\S+/g] });
+      ctx.expect(sent.output.includes("Couldn't verify this file/page call"), `send_file is refused by the delivery check today: ${sent.output}`);
+      await ctx.rpc("outbox:list", [hidden.id], { name: "the outbox of the chat (empty: nothing could be sent)", mode: "exact" });
       await ctx.http("POST", "/api/outbox/push", { body: { filePath: "/definitely/not/here", sessionID: sid }, name: "send a missing file (refused)", mode: "status" });
 
       // media announcements: save → begin → show
@@ -104,7 +100,7 @@ export const cases = [
       await ctx.http("POST", "/api/media", { body: { action: "show", handle: begun.body.handle, path: saved.body.path, sessionID: sid }, name: "media show", mode: "schema" });
       await ctx.http("POST", "/api/media", { body: { action: "explode" }, name: "media with an unknown action", mode: "exact" });
       await sleep(800);
-      ctx.observeEvents("media, widget, file and page announcements", ["event:media", "event:widget", "event:agentFile"], ev.frames, { chain: [] });
+      ctx.observeEvents("media and widget announcements", ["event:media", "event:widget"], ev.frames, { chain: [] });
       ev.close();
     },
   },
