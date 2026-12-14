@@ -40,6 +40,29 @@ export interface RoutineReport {
   title: string; // ≤ 160 chars
   summary: string; // ≤ 400 chars
   body: string; // markdown, ≤ 8000 chars, may be ""
+  /** The separate problems the run found (routines as jobs of the project chat, §6.4); the box sets each status by what the chat was already told. */
+  items?: ReportItem[];
+}
+
+export type ReportItemStatus = "new" | "still-open" | "resolved";
+export interface ReportItem {
+  key: string; // ≤ 80, stable across runs
+  title: string; // ≤ 160
+  detail?: string; // ≤ 400
+  status: ReportItemStatus;
+}
+
+/** What a run put in a chat, and what came of it (§6.3). Newest last. */
+export interface SentEntry {
+  via: "auto" | "composer";
+  at: number;
+  sessionId: string;
+  chatName: string; // the project's name (or the folder's) the line reads "Sent to the <chatName> chat"
+  messageId: string;
+  delivery: "pending" | "delivered" | "abandoned";
+  /** Tasks Manta started after it and before the person's next message. */
+  next: Array<{ jobId: string; agent: string | null; title: string; status: string }>;
+  replied: boolean; // an assistant message followed it
 }
 
 export interface RunRef {
@@ -65,7 +88,7 @@ export interface RoutineRun {
   notes: string[]; // human sentences shown under the title
   readAt: number | null; // unread ⇔ null (see §6.4)
   notifiedAt: number | null;
-  keptInSidebar: boolean; // true after "Keep in sidebar" → never pruned
+  keptInSidebar: boolean; // true on a run an older release kept in the sidebar → never pruned (nothing sets it any more)
   memoryDiff: { added: string[] } | null; // lines present in the new memory but not the old one
   tokens: number | null; // input+output+cache over the session, when known
   question: string | null; // first pending question/permission text while needs_input
@@ -77,6 +100,27 @@ export interface RoutineRun {
   folds: RunRef[]; // runs this run's report replaced
   foldedInto: RunRef | null; // set on a replaced run: the run that replaced it
   reportRev: number; // bumped every time a report is stored on this run
+  /** "job": the run is a background task of the project chat (its session is the task's). Absent: a headless run. */
+  via?: "job" | null;
+  /** What the run put in a chat: its findings card and/or the person's composer sends. */
+  sent?: SentEntry[];
+  /** A findings run whose problems were all already sent: how many are still open (nothing went to the chat). */
+  alreadyOpen?: number;
+  /** The run's task waits for a free slot: it has no session to show yet. */
+  waitingForSlot?: boolean;
+}
+
+/** `routines:send-to-chat` input and answer (§6.2). */
+export interface SendToChatInput {
+  runId: string;
+  text: string;
+  files?: Array<{ remotePath: string; mime: string; filename: string }>;
+}
+export interface SendToChatResult {
+  ok: true;
+  sessionId: string;
+  messageId: string;
+  chatName: string;
 }
 
 export interface FollowupRow {

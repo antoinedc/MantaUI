@@ -1,18 +1,18 @@
 // @vitest-environment jsdom
 //
-// A routine run inside the real <ChatPanel> (spec §6.5): header crumb + Keep in
-// sidebar, the run bar, the instruction block as the first user turn, the
-// report card, and the composer hint — with no controls that act on a window a
-// run does not have.
+// A routine run inside the real <ChatPanel> (spec §6.5): header crumb, the run
+// bar, the instruction block as the first user turn, the report card and its
+// status line, and the pinned composer that sends the report to the project
+// chat — with no controls that act on a window a run does not have.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { ChatPanel } from "./ChatPanel";
 import { createRoutinesStore, routineRunMessages, ROUTINES_T0 } from "./api/demoRoutines";
 import { pinDemoClock } from "./clock";
+import { useStore } from "./store";
 import { installMockApi, mount, resetStore, type Harness } from "./testHarness";
 import type { RoutineRunBinding } from "./routineRunContext";
-import { RoutineRunView } from "./RoutineRunView";
 
 const SID = "ses_run_digest_thu30";
 
@@ -23,7 +23,7 @@ describe("ChatPanel — routine run", () => {
     h = null;
   });
 
-  async function open(messages = routineRunMessages(), over: Partial<RoutineRunBinding> = {}) {
+  async function open(messages = routineRunMessages(), over: Partial<RoutineRunBinding> = {}, api: Record<string, unknown> = {}) {
     pinDemoClock(ROUTINES_T0);
     const store = createRoutinesStore();
     const { run, routine } = await store.runGet("run_dg_23");
@@ -33,13 +33,12 @@ describe("ChatPanel — routine run", () => {
       prevRunId: "run_dg_22",
       nextRunId: null,
       onNavigate: vi.fn(),
-      onKeep: vi.fn(),
       onBack: vi.fn(),
       onOpenRoutine: vi.fn(),
-      onFollowUp: vi.fn(),
+      onOpenChat: vi.fn(),
       ...over,
     };
-    installMockApi({ opencodeMessages: () => Promise.resolve(messages) });
+    installMockApi({ opencodeMessages: () => Promise.resolve(messages), ...api });
     resetStore({} as never);
     h = mount(<ChatPanel sessionId={SID} tmuxSession={null} windowIndex={null} cwd={routine.directory} isActive projectName="ronda" winName={routine.name} routineRun={binding} />);
     await h.flush();
@@ -69,7 +68,7 @@ describe("ChatPanel — routine run", () => {
     expect(text).toContain("$posthog-digest");
     expect(h!.container.querySelectorAll(".manta-routines-report").length).toBe(1);
     expect(text).toContain("Notified you at 9:04");
-    expect(text).toContain("Replies stay with this run");
+    expect(text).toMatch(/Sends this report to the .+ chat/);
   });
 
   it("offers no controls for a tmux window, the toolbar or the artifacts panel", async () => {
@@ -79,16 +78,99 @@ describe("ChatPanel — routine run", () => {
     expect(h!.container.querySelector('[aria-label="Hide artifacts"]')).toBeNull();
   });
 
-  it("Keep in sidebar, the crumbs and the report's Follow up call the binding", async () => {
+  it("AC-7: no Follow up and no Keep in sidebar; the crumbs and the status line call the binding", async () => {
     const b = await open();
-    await click(byText("Keep in sidebar"));
-    expect(b.onKeep).toHaveBeenCalled();
+    expect(byText("Keep in sidebar")).toBeUndefined();
+    expect(byText("Follow up")).toBeUndefined();
     await click(byText("Routines"));
     expect(b.onBack).toHaveBeenCalled();
     await click(byText("Daily analytics digest"));
     expect(b.onOpenRoutine).toHaveBeenCalled();
-    await click(byText("Follow up"));
-    expect(b.onFollowUp).toHaveBeenCalled();
+    // "Sent to the ronda chat · Manta handed it to @dev": the run's card went out and Manta started a task
+    const line = h!.container.querySelector(".manta-routines-sentline") as HTMLElement;
+    expect(line.textContent).toBe("Sent to the ronda chat · Manta handed it to @dev");
+    await click(line);
+    expect(b.onOpenChat).toHaveBeenCalledWith("ses_routines_analytics", "msg_demo_card_23");
+  });
+
+  describe("AC-7 / AC-8: the pinned composer sends the report to the project chat", () => {
+    const composer = () => h!.container.querySelector('[data-testid="routine-composer"]') as HTMLElement;
+    const labelled = (what: string) => composer().querySelector(`[aria-label="${what}"]`);
+
+    it("is the chat's composer without ⏰/🔑/🪝, the model picker, plan chip, trust row or slash commands, outside the scroller so it stays put", async () => {
+      await open();
+      expect(composer()).toBeTruthy();
+      expect(composer().querySelector("textarea")).toBeTruthy();
+      for (const gone of ["schedules", "secrets", "webhooks"]) expect(labelled(gone), gone).toBeNull();
+      expect(composer().textContent).not.toMatch(/Plan|bypass|Handoff|permissions/i);
+      expect(composer().querySelector('[aria-haspopup="listbox"], [data-model-picker]')).toBeNull();
+      expect(composer().textContent).toContain("Sends this report to the ronda chat");
+      // pinned by structure: no scroller holds the composer, and as a flex column item it does not shrink away
+      expect(composer().closest(".overflow-y-auto, [data-virtuoso-scroller]")).toBeNull();
+      expect(composer().className).toContain("shrink-0");
+    });
+
+    it("keeps voice dictation and attachments", async () => {
+      (globalThis as any).MediaRecorder = class { static isTypeSupported() { return true; } };
+      Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: vi.fn() }, configurable: true });
+      await open();
+      await act(async () => {
+        useStore.setState({ groqApiKey: "test-key" });
+      });
+      await h!.flush();
+      expect(composer().querySelector('[aria-label^="hold to talk"]')).toBeTruthy();
+      expect(composer().querySelector('input[type="file"]')).toBeTruthy();
+    });
+
+    it("sends the typed words with the run and says it went; the box clears", async () => {
+      const send = vi.fn(() => Promise.resolve({ ok: true as const, sessionId: "ses_chat", messageId: "msg_1", chatName: "better-ui" }));
+      await open(routineRunMessages(), {}, { routinesSendToChat: send });
+      const box = composer().querySelector("textarea") as HTMLTextAreaElement;
+      await act(async () => {
+        const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+        set.call(box, "fix this");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click(labelled("Send the report to the chat"));
+      expect(send).toHaveBeenCalledWith({ runId: "run_dg_23", text: "fix this" });
+      expect(composer().textContent).toContain("Sent to the better-ui chat.");
+      expect(box.value).toBe("");
+    });
+
+    it("sends the report alone from the Send button with an empty box, never from a stray Enter", async () => {
+      const send = vi.fn(() => Promise.resolve({ ok: true as const, sessionId: "ses_chat", messageId: "msg_1", chatName: "better-ui" }));
+      await open(routineRunMessages(), {}, { routinesSendToChat: send });
+      const box = composer().querySelector("textarea") as HTMLTextAreaElement;
+      await act(async () => {
+        box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      expect(send).not.toHaveBeenCalled();
+      await click(labelled("Send the report to the chat"));
+      expect(send).toHaveBeenCalledWith({ runId: "run_dg_23", text: "" });
+    });
+
+    it("a refused send says why, keeps the words and never claims success", async () => {
+      const send = vi.fn(() => Promise.reject(new Error("Couldn't reach the chat: session not found")));
+      await open(routineRunMessages(), {}, { routinesSendToChat: send });
+      const box = composer().querySelector("textarea") as HTMLTextAreaElement;
+      await act(async () => {
+        const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+        set.call(box, "fix this");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click(labelled("Send the report to the chat"));
+      const alert = composer().querySelector('[role="alert"]');
+      expect(alert?.textContent).toBe("Couldn't send — Couldn't reach the chat: session not found");
+      expect(box.value).toBe("fix this");
+      expect(composer().textContent).not.toContain("Sent to the");
+    });
+
+    it("a run with no report has nothing to send: no composer", async () => {
+      const store = createRoutinesStore();
+      const { run } = await store.runGet("run_dg_23");
+      await open(routineRunMessages(), { run: { ...run, report: null, status: "failed", error: "boom" } });
+      expect(composer()).toBeNull();
+    });
   });
 
   it("previous / next move between runs; next is disabled on the latest run", async () => {
@@ -121,35 +203,5 @@ describe("ChatPanel — routine run", () => {
     await open(routineRunMessages(), { run: { ...run, memoryDiff: null } });
     expect(h!.container.querySelector(".manta-routines-memory-updated")).toBeNull();
     expect(h!.container.querySelectorAll(".manta-routines-report").length).toBe(1);
-  });
-
-  describe("replies default to the routine's model", () => {
-    async function openView(prefs: Record<string, unknown>) {
-      pinDemoClock(ROUTINES_T0);
-      const store = createRoutinesStore();
-      const detail = await store.runGet("run_dg_23");
-      const modelPrefsSet = vi.fn(() => Promise.resolve());
-      installMockApi({
-        opencodeMessages: () => Promise.resolve(routineRunMessages()),
-        routinesRunGet: () => Promise.resolve(detail),
-        modelPrefsGet: () => Promise.resolve({ sessions: prefs, recents: [] }),
-        modelPrefsSet,
-      });
-      resetStore({} as never);
-      h = mount(<RoutineRunView runId="run_dg_23" onBack={vi.fn()} onOpenRoutine={vi.fn()} onOpenRun={vi.fn()} onClosePane={vi.fn()} onChanged={vi.fn()} />);
-      await h.flush();
-      await h.flush();
-      return modelPrefsSet;
-    }
-
-    it("seeds the run session's saved model with the routine's when it has none", async () => {
-      const set = await openView({});
-      expect(set).toHaveBeenCalledWith({ sessionId: SID, selection: { providerID: "anthropic", modelID: "claude-sonnet-5-5", variant: "medium" } });
-    });
-
-    it("leaves a model the user already picked for the session alone", async () => {
-      const set = await openView({ [SID]: { providerID: "anthropic", modelID: "claude-opus-4-7" } });
-      expect(set).not.toHaveBeenCalled();
-    });
   });
 });

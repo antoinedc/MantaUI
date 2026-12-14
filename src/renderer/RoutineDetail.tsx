@@ -33,7 +33,8 @@ import { IconButton } from "./IconButton";
 import { Dropdown } from "./MenuItem";
 import { MenuOption } from "./MenuOption";
 import { OutputWell } from "./OutputWell";
-import { MemoryUpdatedLine, NotifiedLine, ReportCard } from "./RoutineRunParts";
+import { MemoryUpdatedLine, NotifiedLine, ReportCard, SentLine } from "./RoutineRunParts";
+import { RoutineComposer } from "./RoutineComposer";
 import {
   Box,
   CrumbLink,
@@ -47,7 +48,7 @@ import {
   TextLink,
   useNowMs,
 } from "./RoutinesParts";
-import { errMessage, hasReportView, keepRunInSidebar, routinesToast, runAction, useRoutinesRefetch } from "./routinesData";
+import { errMessage, hasReportView, openChatAt, routinesToast, runAction, useRoutinesRefetch } from "./routinesData";
 import {
   ABOUT_ITEM,
   cadenceText,
@@ -103,7 +104,7 @@ export function RoutineDetail({
   /** The selection changed (kept in the pane's view so a transcript's × comes back to it). */
   onSelectRun: (runId: string) => void;
   onOpenTranscript: (runId: string) => void;
-  /** Leave the Routines pane (after Follow up). */
+  /** Leave the Routines pane (when the status line opens the project chat). */
   onClosePane: () => void;
   onEdit: (routine: Routine, memory: string) => void;
   onMoveToChat: (routine: Routine, ctx: { runCount: number; memory: string }) => void;
@@ -560,24 +561,29 @@ export function RoutineDetail({
           )}
         </div>
 
-        <div className="manta-routines-reading min-h-0 overflow-y-auto px-8 py-6">
-          <div className="flex flex-col gap-4" style={{ maxWidth: "var(--measure)" }}>
-            {aboutSelected ? (
-              about
-            ) : selectedRun ? (
-              <RunReading
-                run={selectedRun}
-                routine={routine}
-                waitingPos={waitingPosOf(selectedRun.id)}
-                now={now}
-                onSeeTranscript={() => onOpenTranscript(selectedRun.id)}
-                onOpenRun={select}
-                onFollowUp={() => void keepRunInSidebar(selectedRun.id, { onClosePane, onChanged, what: "open the run as a session" })}
-              />
-            ) : (
-              <div className="text-body text-text-faint">Loading…</div>
-            )}
+        {/* The reading pane is a column: the report scrolls in its own region and the composer under it never does (it is pinned by
+            being the column's last, non-shrinking item — no sticky positioning to get wrong inside a nested scroller). */}
+        <div className="manta-routines-reading flex min-h-0 min-w-0 flex-col">
+          <div className="manta-routines-reading-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-8 py-6">
+            <div className="flex flex-col gap-4" style={{ maxWidth: "var(--measure)" }}>
+              {aboutSelected ? (
+                about
+              ) : selectedRun ? (
+                <RunReading
+                  run={selectedRun}
+                  routine={routine}
+                  waitingPos={waitingPosOf(selectedRun.id)}
+                  now={now}
+                  onSeeTranscript={() => onOpenTranscript(selectedRun.id)}
+                  onOpenRun={select}
+                  onOpenChat={(sessionId, messageId) => openChatAt(sessionId, messageId, { onClosePane })}
+                />
+              ) : (
+                <div className="text-body text-text-faint">Loading…</div>
+              )}
+            </div>
           </div>
+          {!aboutSelected && selectedRun?.report && <RoutineComposer run={selectedRun} routine={routine} onSent={onChanged} />}
         </div>
       </div>
     </div>
@@ -636,7 +642,7 @@ function RunReading({
   now,
   onSeeTranscript,
   onOpenRun,
-  onFollowUp,
+  onOpenChat,
 }: {
   run: RoutineRun;
   routine: Routine;
@@ -645,7 +651,8 @@ function RunReading({
   onSeeTranscript: () => void;
   /** Select a run by id (the page's `select`); a run that no longer exists takes its not-found path. */
   onOpenRun: (runId: string) => void;
-  onFollowUp: () => void;
+  /** The status line: open the chat the run wrote in, at that message. */
+  onOpenChat: (sessionId: string, messageId: string) => void;
 }) {
   const hasSession = run.sessionID != null;
   const transcriptButton = (label: string, tone: "default" | "primary" = "default") =>
@@ -686,14 +693,7 @@ function RunReading({
               {replaces.more > 0 && ` and ${replaces.more} more`} you hadn't read
             </span>
           )}
-          {hasSession && (
-            <span className="ml-auto flex gap-2">
-              {transcriptButton("See transcript")}
-              <Button tone="primary" onClick={onFollowUp}>
-                Follow up
-              </Button>
-            </span>
-          )}
+          {hasSession && <span className="ml-auto flex gap-2">{transcriptButton("See transcript")}</span>}
         </div>
         {run.foldedInto && (
           <Callout tone="info" size="note">
@@ -702,6 +702,7 @@ function RunReading({
           </Callout>
         )}
         <ReportCard run={run} routine={routine} footer={false} />
+        <SentLine run={run} onOpenChat={onOpenChat} />
         {added.length > 0 && <MemoryUpdatedLine added={added} />}
       </>
     );

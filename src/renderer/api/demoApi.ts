@@ -758,7 +758,7 @@ export const explicitMethods = {
   routinesRunGet: routinesStore.runGet,
   routinesMarkRead: routinesStore.markRead,
   routinesMemorySet: routinesStore.memorySet,
-  routinesKeepInSidebar: routinesStore.keepInSidebar,
+  routinesSendToChat: routinesStore.sendToChat,
   routinesConvertPreview: routinesStore.convertPreview,
   routinesConvertCommit: routinesStore.convertCommit,
   routinesMoveToChat: routinesStore.moveToChat,

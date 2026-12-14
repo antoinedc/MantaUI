@@ -22,7 +22,7 @@ import type { ScheduledJob } from "../shared/types";
 import { useStore } from "./store";
 import { resetPackageAgentsForTest } from "./packageAgents";
 import { pinDemoClock } from "./clock";
-import type { RoutinesSummary } from "../shared/routines";
+import type { RoutinesSummary, SendToChatInput } from "../shared/routines";
 
 async function click(h: Harness, el: Element | null) {
   expect(el).toBeTruthy();
@@ -382,8 +382,8 @@ describe("Routines", () => {
       installMockApi();
       const run = (await store.runGet("run_dg_23")).run;
       const routine = (await store.get("a1b2c3d4")).routine;
-      const onFollowUp = vi.fn();
-      const ctx: RoutineRunContextValue = { run, routine, prevRunId: null, nextRunId: null, onNavigate: vi.fn(), onKeep: vi.fn(), onBack: vi.fn(), onOpenRoutine: vi.fn(), onFollowUp, firstUserMessageId: null };
+      const onOpenChat = vi.fn();
+      const ctx: RoutineRunContextValue = { run, routine, prevRunId: null, nextRunId: null, onNavigate: vi.fn(), onBack: vi.fn(), onOpenRoutine: vi.fn(), onOpenChat, firstUserMessageId: null };
       h = mount(
         <RoutineRunContext.Provider value={ctx}>
           <RoutineToolCard part={part("routine_report", { outcome: "findings" })} />
@@ -400,8 +400,9 @@ describe("Routines", () => {
       expect(h.text()).not.toMatch(/findings/i);
       expect(h.text()).toContain("Signups up 18% week over week");
       expect(h.text()).toContain("Notified you at 9:04");
-      await click(h, buttonByText(h, "Follow up"));
-      expect(onFollowUp).toHaveBeenCalled();
+      expect(h.text()).not.toContain("Follow up");
+      await click(h, buttonByText(h, "Sent to the ronda chat · Manta handed it to @dev"));
+      expect(onOpenChat).toHaveBeenCalledWith("ses_routines_analytics", "msg_demo_card_23");
     });
 
     it("a routine tool that has not completed is left to the generic tool card", () => {
@@ -580,14 +581,14 @@ describe("the routine page — the run inbox", () => {
     const store = over.store ?? createRoutinesStore();
     const routinesGet = vi.fn((id: string, opts?: { beforeSeq?: number; findingsOnly?: boolean }) => store.get(id, opts));
     const routinesMarkRead = vi.fn((ids: string[] | "all") => store.markRead(ids));
-    const routinesKeepInSidebar = vi.fn(() => Promise.resolve({ tmuxSession: "ronda", windowIndex: 3, sessionID: "ses_run" }));
+    const routinesSendToChat = vi.fn((input: SendToChatInput) => store.sendToChat(input));
     const tmuxSelectWindow = vi.fn(() => Promise.resolve());
     const routinesRunNow = vi.fn((id: string) => store.runNow(id));
-    installMockApi({ routinesGet, routinesRunGet: store.runGet, routinesMarkRead, routinesKeepInSidebar, tmuxSelectWindow, routinesRunNow, ...over.api });
+    installMockApi({ routinesGet, routinesRunGet: store.runGet, routinesMarkRead, routinesSendToChat, tmuxSelectWindow, routinesRunNow, ...over.api });
     const page = await mountDetailPage(over.routineId ?? DIGEST, await store.summary(), over.runId);
     h = page.h;
     const props = page.props;
-    return { props, store, routinesGet, routinesMarkRead, routinesKeepInSidebar, tmuxSelectWindow, routinesRunNow };
+    return { props, store, routinesGet, routinesMarkRead, routinesSendToChat, tmuxSelectWindow, routinesRunNow };
   }
   const reading = () => h!.container.querySelector(".manta-routines-reading") as HTMLElement;
   const list = () => h!.container.querySelector(".manta-routines-runlist") as HTMLElement;
@@ -640,23 +641,68 @@ describe("the routine page — the run inbox", () => {
     expect(reading().textContent).toContain("Filed quietly");
   });
 
-  it("See transcript opens the run's transcript; Follow up keeps it in the sidebar and opens it", async () => {
+  it("AC-7: See transcript opens the transcript; there is no Follow up; the status line opens the project chat and closes the pane", async () => {
     const m = await mountDetail();
     await click(h!, readingButton("See transcript") ?? null);
     expect(m.props.onOpenTranscript).toHaveBeenCalledWith("run_dg_23");
-    await click(h!, readingButton("Follow up") ?? null);
-    await h!.flush();
-    expect(m.routinesKeepInSidebar).toHaveBeenCalledWith("run_dg_23");
+    expect(readingButton("Follow up")).toBeUndefined();
+    expect(h!.text()).not.toContain("Keep in sidebar");
+    useStore.setState({ projects: [{ tmuxSession: "ronda", defaultCwd: "/p", windows: [{ index: 3, name: "Manta", opencodeSessionId: "ses_routines_analytics", paneCurrentPath: "/p" }] }] } as never);
+    await click(h!, readingButton("Sent to the ronda chat · Manta handed it to @dev") ?? null);
     expect(m.props.onClosePane).toHaveBeenCalled();
-    expect(m.tmuxSelectWindow).toHaveBeenCalledWith({ sessionName: "ronda", windowIndex: 3 });
+    expect(useStore.getState().jumpTarget).toEqual({ sid: "ses_routines_analytics", messageId: "msg_demo_card_23" });
   });
 
-  it("a failed run shows its error with the danger label and the same two actions", async () => {
+  it("the status line of a chat that is no longer open says so and changes nothing", async () => {
+    const m = await mountDetail();
+    useStore.setState({ projects: [] } as never);
+    await click(h!, readingButton("Sent to the ronda chat · Manta handed it to @dev") ?? null);
+    expect(m.props.onClosePane).not.toHaveBeenCalled();
+    expect(useStore.getState().appToasts?.at(-1)?.message ?? "").toContain("isn't open in the sidebar");
+  });
+
+  it("AC-7: the composer is pinned under the report: the report scrolls in its own region and the composer is outside it", async () => {
+    await mountDetail();
+    const composer = reading().querySelector('[data-testid="routine-composer"]') as HTMLElement;
+    expect(composer).toBeTruthy();
+    const scroller = reading().querySelector(".manta-routines-reading-scroll") as HTMLElement;
+    expect(scroller.className).toContain("overflow-y-auto");
+    expect(scroller.contains(composer)).toBe(false);
+    expect(composer.parentElement).toBe(reading());
+    expect(composer.className).toContain("shrink-0");
+    expect(scroller.className).toContain("flex-1");
+    for (const gone of ["schedules", "secrets", "webhooks"]) expect(composer.querySelector(`[aria-label="${gone}"]`), gone).toBeNull();
+    expect(composer.textContent).toContain("Sends this report to the ronda chat");
+  });
+
+  it("AC-8: sending posts the run id and the words, says it went, and the status line gains the composer's entry", async () => {
+    const m = await mountDetail();
+    const box = reading().querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "fix this");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(h!, reading().querySelector('[aria-label="Send the report to the chat"]'));
+    expect(m.routinesSendToChat).toHaveBeenCalledWith({ runId: "run_dg_23", text: "fix this" });
+    expect(reading().textContent).toContain("Sent to the ronda chat.");
+    expect(m.props.onChanged).toHaveBeenCalled();
+  });
+
+  it("AC-4: the report marks a problem the chat already knows 'still open', and the run says nothing new was sent", async () => {
+    await mountDetail({ runId: "run_dg_21" });
+    expect(reading().querySelector(".manta-routines-items")?.textContent).toContain("Activation dip");
+    expect(reading().querySelector(".manta-routines-items")?.textContent).toContain("still open");
+    expect(reading().querySelector(".manta-routines-sentline")?.textContent).toBe("Already sent · still open");
+    expect(readingButton("Already sent · still open")).toBeUndefined();
+  });
+
+  it("a failed run shows its error with the danger label, can be opened, and has no report to send: no composer", async () => {
     await mountDetail({ runId: "run_dg_18" });
     expect(reading().textContent).toContain("PostHog returned 401");
     expect(reading().textContent).toContain("Failed");
     expect(readingButton("See transcript")).toBeTruthy();
-    expect(readingButton("Follow up")).toBeTruthy();
+    expect(readingButton("Follow up")).toBeUndefined();
+    expect(reading().querySelector('[data-testid="routine-composer"]')).toBeNull();
     expect(option("PostHog returned 401")?.textContent).toContain("Failed");
   });
 

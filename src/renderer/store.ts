@@ -459,6 +459,8 @@ type State = {
   // (the user reviews + hits Enter). Delivered to the session's ChatPanel like
   // autoSubmitPrompt, but the panel only fills the input — no submit().
   seedPrompt: { sid: string; text: string } | null;
+  // A one-shot "open this chat AT this message" (the routines' status line): the chat's panel scrolls to the message once it is loaded, then clears it.
+  jumpTarget: { sid: string; messageId: string } | null;
   // sessionName -> windowIndex -> status
   status: Record<string, Record<number, WindowStatusUI>>;
   // opencode sessionId -> accumulated cost (USD), read off the same
@@ -660,6 +662,7 @@ type State = {
     p: { sid: string; text: string; model?: ModelSelection; plan?: boolean; attachments?: Attachment[] } | null,
   ) => void;
   setSeedPrompt: (p: { sid: string; text: string } | null) => void;
+  setJumpTarget: (t: { sid: string; messageId: string } | null) => void;
   refresh: () => Promise<void>;
   // Onboarding lifecycle. `skipOnboarding` persists onboardingSkipped (so the
   // flow doesn't re-trigger) and clears the forced flag. `relaunchOnboarding`
@@ -888,6 +891,7 @@ export const useStore = create<State>((set, get) => ({
   drafts: [],
   autoSubmitPrompt: null,
   seedPrompt: null,
+  jumpTarget: null,
   status: {},
   jobs: {},
   jobSkew: {},
@@ -1042,6 +1046,7 @@ export const useStore = create<State>((set, get) => ({
   setActiveDraft: (id) => set((prev) => ({ activeDraftId: id, navSeq: prev.navSeq + 1 })),
   setAutoSubmitPrompt: (p) => set({ autoSubmitPrompt: p }),
   setSeedPrompt: (p) => set({ seedPrompt: p }),
+  setJumpTarget: (t) => set({ jumpTarget: t }),
 
   refresh: async () => {
     // GUARD (fresh-install deadlock): on an UNPAIRED desktop boot main.tsx

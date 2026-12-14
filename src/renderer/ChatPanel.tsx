@@ -111,6 +111,7 @@ import type { ExplorerOwner } from "./explorer/types";
 import { QuoteToolbar } from "./QuoteToolbar";
 import { Composer } from "./Composer";
 import { RoutineRunContext, type RoutineRunBinding, type RoutineRunContextValue } from "./routineRunContext";
+import { RoutineComposer } from "./RoutineComposer";
 import { RoutineReportCard, RoutineRunBar, routineHeaderChrome } from "./RoutineRunParts";
 import { hasReportView } from "./routinesData";
 import { SessionHeader } from "./SessionHeader";
@@ -237,8 +238,8 @@ type Props = {
   // by the "Back to current" bar; no card, menu or send exists. Set only by the
   // parent panel's own previous-session view.
   readOnlyView?: { label: string; onBack: () => void };
-  // Mounted on a routine run's session (spec §6.5): header crumb + Keep in sidebar,
-  // the run bar, the instruction block and the report card. Replies stay with the run.
+  // Mounted on a routine run's session (spec §6.5): header crumb, the run bar, the instruction block and the report card. Its composer
+  // (RoutineComposer) sends the report to the project chat; the run's own session is never written to.
   routineRun?: RoutineRunBinding;
 };
 
@@ -2326,6 +2327,17 @@ export function ChatPanel({
     };
   }, [seedPrompt, setInput]);
 
+  // The routines' status line opens this chat AT a message: once the transcript holds it, scroll there (one-shot, cleared either way).
+  const jumpTarget = useStore((s) => (s.jumpTarget?.sid === sessionId ? s.jumpTarget.messageId : null));
+  useEffect(() => {
+    if (!jumpTarget || !isActive || !messages?.some((m) => m.info.id === jumpTarget)) return;
+    const t = setTimeout(() => {
+      scrollToMessage(jumpTarget, "auto");
+      useStore.getState().setJumpTarget(null);
+    }, 150);
+    return () => clearTimeout(t);
+  }, [jumpTarget, isActive, messages, scrollToMessage]);
+
   const abort = useCallback(async () => {
     try {
       await window.api.opencodeAbort(sessionId);
@@ -3884,6 +3896,10 @@ export function ChatPanel({
 
       {readOnlyView ? (
         <PreviousSessionBar label={readOnlyView.label} deleted={false} onBack={readOnlyView.onBack} />
+      ) : routineRun ? (
+        // A routine's run: its composer sends the report to the project chat, not to this session (which a task of that chat owns).
+        // Only a run with a report has anything to send.
+        routineRun.run.report ? <RoutineComposer run={routineRun.run} routine={routineRun.routine} /> : null
       ) : jobOwnership ? (
         <ReadOnlyJobBar
           view={jobOwnership}
@@ -3917,10 +3933,9 @@ export function ChatPanel({
       )}
       <Composer
         {...composer.composerProps}
-        showHandoffMode={!routineRun && !agentChat}
+        showHandoffMode={!agentChat}
         agentChat={!!agentChat}
         webhookCount={webhooks.length}
-        metaHint={routineRun ? "Replies stay with this run · “Keep in sidebar” makes it a normal session" : undefined}
         // The send transport is ChatPanel's own — its `submit` is entangled with
         // routing / optimistic transcript / compaction and is NOT composer state,
         // so it is spread on top of the controller's ready-to-render bundle. The

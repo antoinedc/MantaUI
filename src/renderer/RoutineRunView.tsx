@@ -12,9 +12,8 @@ import { X } from "lucide-react";
 import { ChatPanel } from "./ChatPanel";
 import { IconButton } from "./IconButton";
 import { RoutinesHeader, CrumbLink, CrumbSep, PageColumn } from "./RoutinesParts";
-import { errMessage, keepRunInSidebar, useRoutinesRefetch } from "./routinesData";
+import { errMessage, openChatAt, useRoutinesRefetch } from "./routinesData";
 import { basename, isTerminal, runCrumbLabel } from "./routinesView";
-import { readSessionAuto, sessionBoxSelection, setSessionChoice } from "./modelPrefs";
 import type { RoutineRunBinding } from "./routineRunContext";
 
 interface Loaded {
@@ -38,7 +37,7 @@ export function RoutineRunView({
   onOpenRoutine: (routineId: string, runId: string) => void;
   /** Previous / next run: stays in the transcript view. */
   onOpenRun: (runId: string) => void;
-  /** Leave the Routines pane (after Keep in sidebar / Follow up). */
+  /** Leave the Routines pane (when the status line opens the project chat). */
   onClosePane: () => void;
   /** Something the summary / badge should pick up (a run got marked read). */
   onChanged: () => void;
@@ -84,36 +83,6 @@ export function RoutineRunView({
       });
   }, [data, onChanged]);
 
-  // Replies from the composer default to the routine's own model: seed the run session's
-  // per-session model choice once, only when it has none (the user's own pick always wins).
-  const seededFor = useRef<string | null>(null);
-  const seedSession = data?.run.sessionID ?? null;
-  const seedModel = data?.routine.model ?? null;
-  useEffect(() => {
-    if (!seedSession || !seedModel || seededFor.current === seedSession) return;
-    seededFor.current = seedSession;
-    void window.api
-      .modelPrefsGet?.()
-      .then((prefs) => {
-        const has = prefs?.sessions?.[seedSession] || sessionBoxSelection(seedSession) || readSessionAuto(seedSession);
-        if (has) return;
-        const { providerID, modelID, variant } = seedModel;
-        setSessionChoice(seedSession, { kind: "model", model: { providerID, modelID, ...(variant ? { variant } : {}) } });
-      })
-      .catch(() => {
-        /* no saved choice could be read: the composer keeps the server default */
-      });
-  }, [seedSession, seedModel]);
-
-  const runId_ = data?.run.id ?? null;
-  const keepInSidebar = useCallback(
-    (what?: string) => {
-      if (!runId_) return;
-      void keepRunInSidebar(runId_, { onClosePane, onChanged, what });
-    },
-    [runId_, onClosePane, onChanged],
-  );
-
   if (!data) {
     return (
       <div className="manta-routines-run flex h-full w-full flex-col bg-bg" data-screen="routines">
@@ -128,7 +97,7 @@ export function RoutineRunView({
   }
 
   const { run, routine, prevRunId, nextRunId } = data;
-  if (!run.sessionID || run.status === "queued") {
+  if (!run.sessionID || run.status === "queued" || run.waitingForSlot) {
     return (
       <div className="manta-routines-run flex h-full w-full flex-col bg-bg" data-screen="routines">
         <RoutinesHeader right={<IconButton label="Close run" title="Close and go back to the routine" size="xl" icon={<X />} onClick={() => onOpenRoutine(routine.id, run.id)} />}>
@@ -140,7 +109,9 @@ export function RoutineRunView({
         </RoutinesHeader>
         <PageColumn>
           <div className="text-body text-text-faint">
-            {run.status === "queued" ? "This run is waiting in line. Its session starts as soon as a slot is free." : run.error ?? "This run never started a session."}
+            {run.status === "queued" || run.waitingForSlot
+              ? "This run is waiting in line. Its session starts as soon as a slot is free."
+              : run.error ?? "This run never started a session."}
           </div>
         </PageColumn>
       </div>
@@ -153,10 +124,9 @@ export function RoutineRunView({
     prevRunId,
     nextRunId,
     onNavigate: onOpenRun,
-    onKeep: () => keepInSidebar(),
     onBack,
     onOpenRoutine: () => onOpenRoutine(routine.id, run.id),
-    onFollowUp: () => keepInSidebar("open the run as a session"),
+    onOpenChat: (sessionId, messageId) => openChatAt(sessionId, messageId, { onClosePane }),
   };
 
   return (

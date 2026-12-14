@@ -21,6 +21,8 @@ import type {
   RoutineMoveTarget,
   RoutineRun,
   RoutinesSummary,
+  SendToChatInput,
+  SentEntry,
 } from "../../shared/routines.js";
 import type { OpencodeMessage, OpencodeModel, OpencodeSessionListItem, Project, ScheduledJob } from "../../shared/types.js";
 
@@ -318,7 +320,24 @@ const initialRuns = (rs: Routine[]): RoutineRun[] => {
         title: "Signups up 18% week over week; checkout errors doubled since Tuesday",
         summary: "412 signups (vs 349). Checkout error rate 2.1% → 4.3%, all on Safari 17 — started with Tuesday's deploy.",
         body: DIGEST_BODY,
+        items: [
+          { key: "signups-up", title: "Signups up 18% week over week", detail: "412 vs 349, mostly organic search", status: "new" },
+          { key: "checkout-safari17", title: "Checkout errors doubled on Safari 17", detail: "2.1% → 4.3% since deploy a41c9e2", status: "new" },
+          { key: "activation-dip", title: "Activation dip", detail: "back to 33%", status: "resolved" },
+        ],
       },
+      sent: [
+        {
+          via: "auto",
+          at: at(30, 9, 4, 20),
+          sessionId: SES_ANALYTICS,
+          chatName: "ronda",
+          messageId: "msg_demo_card_23",
+          delivery: "delivered",
+          next: [{ jobId: "job_demo_dev", agent: "dev", title: "Fix the Safari 17 checkout errors", status: "running" }],
+          replied: true,
+        },
+      ],
       reportCount: 1,
       notes: ["Safari 17 only — lines up with Tuesday's deploy"],
       notifiedAt: at(30, 9, 4),
@@ -334,7 +353,14 @@ const initialRuns = (rs: Routine[]): RoutineRun[] => {
       queuedAt: at(28, 9, 0),
       startedAt: at(28, 9, 7),
       endedAt: at(28, 9, 9, 30),
-      report: { outcome: "findings", title: "Activation dipped to 31% after the onboarding copy change", summary: "", body: "" },
+      report: {
+        outcome: "findings",
+        title: "Activation dipped to 31% after the onboarding copy change",
+        summary: "",
+        body: "",
+        items: [{ key: "activation-dip", title: "Activation dip", detail: "31% after the onboarding copy change", status: "still-open" }],
+      },
+      alreadyOpen: 1,
       notes: ["Waited 6 min in line behind Dependency audit"],
       ...read(at(28, 10, 0)),
     }),
@@ -800,7 +826,17 @@ export function createRoutinesStore() {
       memory[id] = text;
       return Promise.resolve({ ok: true as const });
     },
-    keepInSidebar: (_runId: string) => Promise.reject(new Error("Not available in the demo.")),
+    // The composer under a report: the demo has no project chat to post into, so the send is recorded on the run (its status line updates).
+    sendToChat: (input: SendToChatInput) => {
+      const r = runs.find((x) => x.id === input.runId);
+      if (!r) return Promise.reject(new Error("That run no longer exists."));
+      if (!r.report) return Promise.reject(new Error("This run has no report yet."));
+      const chatName = r.projectName ?? "chat";
+      const messageId = `msg_demo_${mint(8)}`;
+      const entry: SentEntry = { via: "composer", at: ROUTINES_T0, sessionId: SES_ANALYTICS, chatName, messageId, delivery: "delivered", next: [], replied: false };
+      runs = runs.map((x) => (x.id === r.id ? { ...x, sent: [...(x.sent ?? []), entry] } : x));
+      return Promise.resolve({ ok: true as const, sessionId: SES_ANALYTICS, messageId, chatName });
+    },
     convertPreview: (followupId: string) => {
       const f = followups.find((x) => x.id === followupId);
       if (!f) return Promise.reject(new Error("No follow-up with that id"));
