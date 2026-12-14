@@ -1,0 +1,78 @@
+{
+ "exec": {
+  "v": 1,
+  "type": "exec",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHC",
+  "re": "01KCPWTZ00GGGGGGGGGGGGGGHB",
+  "body": {
+   "exitCode": 0,
+   "stdout": "a\n",
+   "stderr": "",
+   "truncated": false,
+   "durationMs": 12
+  }
+ },
+ "fs.read": {
+  "v": 1,
+  "type": "fs.read",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHE",
+  "re": "01KCPWTZ00GGGGGGGGGGGGGGHD",
+  "body": {
+   "content": "x"
+  }
+ },
+ "fs.list": {
+  "v": 1,
+  "type": "fs.list",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHG",
+  "re": "01KCPWTZ00GGGGGGGGGGGGGGHF",
+  "body": {
+   "entries": [
+    {
+     "name": "a",
+     "type": "file"
+    }
+   ]
+  }
+ },
+ "fs.grep": {
+  "v": 1,
+  "type": "fs.grep",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHJ",
+  "re": "01KCPWTZ00GGGGGGGGGGGGGGHH",
+  "body": {
+   "matches": []
+  }
+ },
+ "pty.open": {
+  "v": 1,
+  "type": "pty.open",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHM",
+  "re": "01KCPWTZ00GGGGGGGGGGGGGGHK",
+  "body": {
+   "ok": true
+  }
+ },
+ "pty.attach": {
+  "v": 1,
+  "type": "pty.attach",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHT",
+  "re": "01KCPWTZ00GGGGGGGGGGGGGGHS",
+  "body": {
+   "gap": false,
+   "data": "aGk=",
+   "offset": 10
+  }
+ },
+ "prepare": {
+  "v": 1,
+  "type": "prepare",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHX",
+  "re": "01KCPWTZ00GGGGGGGGGGGGGGHW",
+  "body": {
+   "ok": true,
+   "lockHash": "h",
+   "log": ""
+  }
+ }
+}

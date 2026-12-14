@@ -1,0 +1,554 @@
+{
+ "hello": {
+  "v": 1,
+  "type": "hello",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGG",
+  "body": {
+   "protocol": 1,
+   "build": "1.4.0",
+   "workerId": "w1",
+   "kind": "byo",
+   "credMode": "local",
+   "os": "linux",
+   "arch": "x64",
+   "capacity": {
+    "slots": 2,
+    "ptys": 4
+   },
+   "repos": [
+    {
+     "url": "https://example.com/r.git",
+     "fetchable": true
+    }
+   ],
+   "opencode": {
+    "version": "1.0.0"
+   },
+   "lastAck": 0,
+   "runs": [
+    {
+     "jobId": "job-1",
+     "attempt": 1,
+     "epoch": 2,
+     "state": "running"
+    }
+   ],
+   "convs": [
+    {
+     "convId": "conv-1",
+     "sessionId": "ses-1",
+     "state": "idle"
+    }
+   ],
+   "ptys": [
+    {
+     "ptyId": "pty-1",
+     "offset": 10
+    }
+   ]
+  }
+ },
+ "welcome": {
+  "v": 1,
+  "type": "welcome",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGH",
+  "ack": 5,
+  "body": {
+   "ack": 0,
+   "serverTime": 1766000000000,
+   "desired": {
+    "build": "1.4.0",
+    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "url": "https://example.com/w.tgz"
+   },
+   "accept": {
+    "min": "1.2.0",
+    "max": "1.9.9"
+   },
+   "timers": {
+    "heartbeatMs": 15000,
+    "deadAfterMs": 45000,
+    "idleAfterMs": 600000
+   },
+   "reconcile": [
+    {
+     "jobId": "job-1",
+     "attempt": 1,
+     "epoch": 2,
+     "action": "continue"
+    }
+   ]
+  }
+ },
+ "refuse": {
+  "v": 1,
+  "type": "refuse",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGJ",
+  "ack": 5,
+  "body": {
+   "reason": "version"
+  }
+ },
+ "ping": {
+  "v": 1,
+  "type": "ping",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGK",
+  "body": {
+   "t": 1766000000000
+  }
+ },
+ "pong": {
+  "v": 1,
+  "type": "pong",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGM",
+  "body": {
+   "t": 1766000000000
+  }
+ },
+ "claim": {
+  "v": 1,
+  "type": "claim",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGN",
+  "body": {
+   "free": 1
+  }
+ },
+ "offer": {
+  "v": 1,
+  "type": "offer",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGP",
+  "ack": 5,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2,
+   "params": {
+    "kind": "job",
+    "convId": "conv-1",
+    "project": "proj-1",
+    "workdir": {
+     "repoUrl": "https://example.com/r.git",
+     "branch": "main"
+    },
+    "session": {
+     "id": "ses-1",
+     "agent": "build",
+     "model": "anthropic/claude",
+     "ruleset": [],
+     "prompt": {
+      "messageId": "msg-1",
+      "text": "do it"
+     }
+    },
+    "limits": {
+     "ceilingMs": 3600000,
+     "stallMs": 600000
+    },
+    "credMode": "local"
+   }
+  }
+ },
+ "accept": {
+  "v": 1,
+  "type": "accept",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGQ",
+  "seq": 1,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2
+  }
+ },
+ "decline": {
+  "v": 1,
+  "type": "decline",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGR",
+  "seq": 2,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2,
+   "reason": "busy"
+  }
+ },
+ "start": {
+  "v": 1,
+  "type": "start",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGS",
+  "ack": 5,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2
+  }
+ },
+ "withdraw": {
+  "v": 1,
+  "type": "withdraw",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGT",
+  "ack": 5,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2
+  }
+ },
+ "job.state": {
+  "v": 1,
+  "type": "job.state",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGV",
+  "seq": 3,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2,
+   "state": "running",
+   "at": 1766000000000
+  }
+ },
+ "job.progress": {
+  "v": 1,
+  "type": "job.progress",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGW",
+  "seq": 4,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2,
+   "at": 1766000000000,
+   "label": "tests",
+   "todos": [],
+   "milestones": [],
+   "lastActivityAt": 1766000000000
+  }
+ },
+ "job.usage": {
+  "v": 1,
+  "type": "job.usage",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGX",
+  "seq": 5,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2,
+   "usageSeq": 1,
+   "model": "anthropic/claude",
+   "tokens": {
+    "input": 10,
+    "output": 20,
+    "cacheRead": 0,
+    "cacheWrite": 5
+   },
+   "usd": 0.01
+  }
+ },
+ "job.result": {
+  "v": 1,
+  "type": "job.result",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGY",
+  "seq": 6,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2,
+   "outcome": "done",
+   "endReason": "complete",
+   "resultText": "ok",
+   "git": {
+    "branch": "manta/job-1",
+    "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "pushed": true,
+    "commits": 3
+   },
+   "at": 1766000000000
+  }
+ },
+ "job.cancel": {
+  "v": 1,
+  "type": "job.cancel",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGGZ",
+  "ack": 5,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2,
+   "mode": "stop",
+   "reason": "user"
+  }
+ },
+ "job.limits": {
+  "v": 1,
+  "type": "job.limits",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH0",
+  "ack": 5,
+  "body": {
+   "jobId": "job-1",
+   "attempt": 1,
+   "epoch": 2,
+   "limits": {
+    "ceilingMs": 1000
+   }
+  }
+ },
+ "conv.open": {
+  "v": 1,
+  "type": "conv.open",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH1",
+  "ack": 5,
+  "body": {
+   "convId": "conv-1",
+   "sessionId": "ses-1",
+   "projectId": "proj-1",
+   "workdir": {
+    "localPath": "/w/p"
+   },
+   "agent": "build",
+   "model": "anthropic/claude",
+   "ruleset": []
+  }
+ },
+ "conv.prompt": {
+  "v": 1,
+  "type": "conv.prompt",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH2",
+  "ack": 5,
+  "body": {
+   "convId": "conv-1",
+   "messageId": "msg-1",
+   "parts": [
+    {
+     "type": "text",
+     "text": "hi"
+    }
+   ]
+  }
+ },
+ "conv.abort": {
+  "v": 1,
+  "type": "conv.abort",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH3",
+  "ack": 5,
+  "body": {
+   "convId": "conv-1"
+  }
+ },
+ "conv.answer": {
+  "v": 1,
+  "type": "conv.answer",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH4",
+  "ack": 5,
+  "body": {
+   "convId": "conv-1",
+   "askId": "ask-1",
+   "answer": "yes"
+  }
+ },
+ "conv.status": {
+  "v": 1,
+  "type": "conv.status",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH5",
+  "seq": 7,
+  "body": {
+   "convId": "conv-1",
+   "state": "busy",
+   "at": 1766000000000
+  }
+ },
+ "conv.part": {
+  "v": 1,
+  "type": "conv.part",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH6",
+  "seq": 8,
+  "body": {
+   "convId": "conv-1",
+   "sessionId": "ses-1",
+   "messageId": "msg-1",
+   "partId": "prt-1",
+   "rev": 2,
+   "final": true,
+   "part": {
+    "type": "text",
+    "text": "hello"
+   }
+  }
+ },
+ "conv.ask": {
+  "v": 1,
+  "type": "conv.ask",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH7",
+  "seq": 9,
+  "body": {
+   "convId": "conv-1",
+   "askId": "ask-1",
+   "kind": "permission",
+   "body": {
+    "tool": "bash"
+   }
+  }
+ },
+ "watch": {
+  "v": 1,
+  "type": "watch",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH8",
+  "ack": 5,
+  "body": {
+   "convIds": [
+    "conv-1"
+   ]
+  }
+ },
+ "unwatch": {
+  "v": 1,
+  "type": "unwatch",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH9",
+  "ack": 5,
+  "body": {
+   "convIds": [
+    "conv-1"
+   ]
+  }
+ },
+ "conv.delta": {
+  "v": 1,
+  "type": "conv.delta",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHA",
+  "body": {
+   "convId": "conv-1",
+   "partId": "prt-1",
+   "rev": 1,
+   "text": "he"
+  }
+ },
+ "exec": {
+  "v": 1,
+  "type": "exec",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHB",
+  "ack": 5,
+  "body": {
+   "execId": "ex-1",
+   "cwd": "/w/p",
+   "command": "ls",
+   "timeoutMs": 1000,
+   "maxOutput": 1024
+  }
+ },
+ "fs.read": {
+  "v": 1,
+  "type": "fs.read",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHD",
+  "ack": 5,
+  "body": {
+   "path": "/w/p/a.txt"
+  }
+ },
+ "fs.list": {
+  "v": 1,
+  "type": "fs.list",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHF",
+  "ack": 5,
+  "body": {
+   "path": "/w/p"
+  }
+ },
+ "fs.grep": {
+  "v": 1,
+  "type": "fs.grep",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHH",
+  "ack": 5,
+  "body": {
+   "pattern": "TODO"
+  }
+ },
+ "pty.open": {
+  "v": 1,
+  "type": "pty.open",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHK",
+  "ack": 5,
+  "body": {
+   "ptyId": "pty-1",
+   "cwd": "/w/p",
+   "cols": 80,
+   "rows": 24
+  }
+ },
+ "pty.in": {
+  "v": 1,
+  "type": "pty.in",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHN",
+  "ack": 5,
+  "body": {
+   "ptyId": "pty-1",
+   "data": "bHMK"
+  }
+ },
+ "pty.resize": {
+  "v": 1,
+  "type": "pty.resize",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHP",
+  "ack": 5,
+  "body": {
+   "ptyId": "pty-1",
+   "cols": 100,
+   "rows": 30
+  }
+ },
+ "pty.close": {
+  "v": 1,
+  "type": "pty.close",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHQ",
+  "ack": 5,
+  "body": {
+   "ptyId": "pty-1"
+  }
+ },
+ "pty.out": {
+  "v": 1,
+  "type": "pty.out",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHR",
+  "body": {
+   "ptyId": "pty-1",
+   "offset": 10,
+   "data": "aGk="
+  }
+ },
+ "pty.attach": {
+  "v": 1,
+  "type": "pty.attach",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHS",
+  "ack": 5,
+  "body": {
+   "ptyId": "pty-1",
+   "fromOffset": 0
+  }
+ },
+ "worker.idle": {
+  "v": 1,
+  "type": "worker.idle",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHV",
+  "seq": 10,
+  "body": {
+   "idleSince": 1766000000000
+  }
+ },
+ "prepare": {
+  "v": 1,
+  "type": "prepare",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHW",
+  "ack": 5,
+  "body": {
+   "projectId": "proj-1",
+   "repoUrl": "https://example.com/r.git",
+   "ref": "main"
+  }
+ },
+ "revoke": {
+  "v": 1,
+  "type": "revoke",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHY",
+  "ack": 5,
+  "body": {
+   "reason": "removed"
+  }
+ }
+}
