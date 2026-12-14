@@ -1503,7 +1503,8 @@ const delegateEngine = createDelegateEngine({
   gitAddWorktree: (input) => local.gitAddWorktree(input),
   gitRemoveWorktree: (input) => local.gitRemoveWorktree(input),
   gitRun: (args, opts) => gitRun(args, opts),
-  listMessages: (sid) => oc.listMessages(sid),
+  // (`opts.signal`: the delegate engine's read limit aborts the request, so a timed-out transcript read does not keep its socket)
+  listMessages: (sid, opts) => oc.listMessages(sid, opts),
   // The plain-language title of a new task, written once when it starts (the same one-shot, on the same writer, as auto-rename): the
   // Summary model, else the asking conversation's own. "" on any failure — the first sentence of the request stays.
   generateTitle: async ({ text, sessionID }) => {
@@ -1544,8 +1545,8 @@ const delegateEngine = createDelegateEngine({
   readSession: (sid, opts) => oc.readSession(sid, opts),
   listActiveIds: () => oc.listActiveSessionIds(),
   // A run waiting on a person is never judged cut off (delegate.judgeLostRun).
-  listPermissions: (sid) => oc.listPermissions(sid),
-  listQuestions: (sid) => oc.listQuestions(sid),
+  listPermissions: (sid, opts) => oc.listPermissions(sid, opts),
+  listQuestions: (sid, opts) => oc.listQuestions(sid, opts),
   listChildSessions: (sid, opts) => oc.listChildSessions(sid, opts),
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
   listInbox: (sid, opts) => oc.listInbox(sid, opts),
@@ -1585,7 +1586,7 @@ const delegateEngine = createDelegateEngine({
   // and the unscoped form is box-wide, so a healthy parent that simply isn't
   // among the 100 most recent sessions read as "gone" and the sweeper stopped
   // the job. See opencode.mjs:sessionExists.
-  sessionExists: (sid) => oc.sessionExists(sid),
+  sessionExists: (sid, opts) => oc.sessionExists(sid, opts),
   oc,
   // BET-790: the job card shows the child's live progress record and clears it
   // when the job ends. Reads the same progress.json store delegate reads —
@@ -1594,7 +1595,7 @@ const delegateEngine = createDelegateEngine({
   clearProgress: (sid) => clearProgress(sid),
   // Liveness (spec 2026-11-14): the tail of a session's transcript (what is running NOW) for the sweep's reconstruction,
   // the pump backstop's rejections, and the evidence log the follow-up routine reads.
-  listTailMessages: (sid) => oc.listMessages(sid, { limit: 3 }),
+  listTailMessages: (sid, opts) => oc.listMessages(sid, { limit: 3, ...opts }),
   rejectPermission: (a) => oc.replyPermission({ ...a, reply: "reject" }),
   rejectQuestion: (a) => oc.rejectQuestion(a),
   livenessLog: createLivenessLog(),

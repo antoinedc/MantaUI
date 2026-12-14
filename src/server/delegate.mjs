@@ -181,10 +181,17 @@ const SLOW_SETTLE_PASS_MS = 60_000;
 // which settle already treats as "not decided yet". Before, one stalled request held the whole serial pass, and with it every job's release.
 const READ_LIMIT_MS = 15_000;
 // A job whose event-path settle was inconclusive is looked at again this long after the previous look: 15 s, 45 s, 2 min, 5 min after the event.
+// (the gaps are measured from the EVENT, as deadlines: a slow look shortens the wait for the next one instead of pushing every later look back)
 const RECHECK_GAPS_MS = [15_000, 30_000, 75_000, 180_000];
+const RECHECK_AT_MS = RECHECK_GAPS_MS.map((_, i) => RECHECK_GAPS_MS.slice(0, i + 1).reduce((a, b) => a + b, 0));
+// How many finished jobs one settle pass reads at once: a few hung reads (15 s each) must not hold up the healthy jobs behind them, and the
+// shared opencode pool (16 sockets) must not be fanned out either.
+const SETTLE_CONCURRENCY = 4;
 const RECHECK_MAX_JOBS = 200;
 // Why a settle can be inconclusive for a job whose run may well be over (the reads were unreliable, or the evidence was not there yet).
-const RECHECK_REASONS = new Set(["unknown", "no-outcome", "lost-pending", "descendants", "reply-pending", "no-input"]);
+const RECHECK_REASONS = new Set(["unknown", "no-outcome", "lost-pending", "descendants", "reply-pending", "no-input", "result-unread"]);
+// The code of the error a time-limited read rejects with (finishV2Job tells a timed-out transcript read from a failed one by it).
+const READ_TIMEOUT = "READ_TIMEOUT";
 // Active-session reconciler cadence (adopts busy sessions nothing tracks).
 const ACTIVE_RECONCILE_INTERVAL_MS = 15_000;
 
@@ -199,6 +206,7 @@ function timeLimited(fn, ms, label, { takesOptions = true } = {}) {
       const ac = new AbortController();
       const timer = setTimeout(() => {
         const err = new Error(`${label} timed out after ${ms < 1000 ? ms + " ms" : Math.round(ms / 1000) + " s"}`);
+        err.code = READ_TIMEOUT;
         reject(err);
         ac.abort(err);
       }, ms);
@@ -3337,6 +3345,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   let result = null;
   let filesChanged = null;
   const endHead = await readEndHead(job, deps); // the branch head at the end of this round, before cleanup removes the worktree
+  let resultUnread = false; // the transcript read timed out: a finished job must not be written with a result that was never read
   let actions = null; // a specialist's told / blocked / exceeded actions (Agents Phase 3 §5), read from this attempt's transcript
   const wantsActions = job.specialist === true && !!job.childSessionID && typeof listMessages === "function" && !(interrupted && job.pauseRequested);
   if (wantsActions && status !== "done") {
@@ -3354,6 +3363,8 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       result = await lastAssistantText(messages);
       resultText = (await lastAssistantText(attemptMessages(job, messages))) || null;
     } catch (e) {
+      // A read that timed out proves nothing about what the child said: the result is unread, not empty (see below).
+      if (e?.code === READ_TIMEOUT && !interrupted) resultUnread = true;
       console.warn("[delegate] listMessages failed:", e?.message ?? e);
     }
     if (job.worktree && deps.gitRun) filesChanged = await countFilesChanged(job, deps);
@@ -3373,6 +3384,10 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       }
     }
   }
+
+  // A successful job whose transcript could not be read in time is left running: the caller re-reads (re-check, settle poller) and the one
+  // terminal write then carries the result. (Writing it done now would post a null result, and delivery cannot recover the text later.)
+  if (resultUnread && !result) return { ok: false, skipped: "result-unread" };
 
   // the questions this task still has waiting for the user (a synchronous read of the question store's picture: nothing under the jobs lock waits on I/O)
   let waiting = [];
@@ -4095,7 +4110,22 @@ function relayResultFromRetiredParent(job, deps) {
  * newest descendant result — a wrapper that backgrounded itself replies to that
  * result in a turn of its own. `hint` is the raw outcome the pump just saw.
  */
-export async function settleV2Job(job, deps = {}, { hint, settledBy = null } = {}) {
+export async function settleV2Job(job, deps = {}, opts = {}) {
+  // (the stall rule must not fail a job whose end is being settled: see judgeLiveness)
+  settling.set(job.id, (settling.get(job.id) ?? 0) + 1);
+  try {
+    return await settleV2JobInner(job, deps, opts);
+  } finally {
+    const left = (settling.get(job.id) ?? 1) - 1;
+    if (left > 0) settling.set(job.id, left);
+    else settling.delete(job.id);
+  }
+}
+
+// Jobs a settle is reading right now (job id -> how many).
+const settling = new Map();
+
+async function settleV2JobInner(job, deps, { hint, settledBy = null } = {}) {
   deps = limitReads(deps);
   const { listActiveIds, readSession } = deps;
   if (typeof listActiveIds !== "function" || typeof readSession !== "function") return { settled: false, reason: "no-readers" };
@@ -4220,7 +4250,8 @@ export async function settleV2Job(job, deps = {}, { hint, settledBy = null } = {
   // A specialist's round that finished well may hold an answer to its own question (steered in, or waiting for the round to end): the gate runs
   // BEFORE the terminal write so that write can say `deferred` (spec §4.3).
   if (manta && t.status === "done" && !interrupted && job.specialist === true) await runEndingGate(job, deps);
-  await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt });
+  const finished = await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt });
+  if (finished?.skipped === "result-unread") return { settled: false, reason: "result-unread" };
   if (!manta) relayResultFromRetiredParent(job, deps);
   return { settled: true, status: t.status };
 }
@@ -4314,9 +4345,17 @@ async function resumeUnsentLaunch(job, deps) {
   }
 }
 
+async function settlePool(items, fn) {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: Math.min(SETTLE_CONCURRENCY, queue.length) }, async () => {
+    while (queue.length > 0) await fn(queue.shift());
+  }));
+}
+
 /**
  * Re-check every unfinished job (boot, reconnect, each sweep).
- * Sequential: a box with a handful of background rows must not fan out reads.
+ * At most SETTLE_CONCURRENCY jobs at a time: a box with a handful of background rows must not fan out reads, but the jobs behind a few
+ * hung reads (15 s each) are not made to wait for them one after another either.
  */
 export async function reconcileV2Jobs(deps = {}) {
   deps = limitReads(deps);
@@ -4327,10 +4366,10 @@ export async function reconcileV2Jobs(deps = {}) {
   if (typeof deps.listActiveIds !== "function") return 0;
   // (a paused job has no run to re-check: it is parked until someone resumes it)
   const targets = (await load()).filter((j) => j.status === "running" && j.childSessionID);
-  for (let job of targets) {
+  await settlePool(targets, async (job) => {
     try {
-      if (job.launchState === "request-reserved") continue;
-      if (inLaunch.has(job.id) || resuming.has(job.id)) continue;
+      if (job.launchState === "request-reserved") return;
+      if (inLaunch.has(job.id) || resuming.has(job.id)) return;
       // A record still mid-launch that no launch in THIS process owns was cut off
       // (a restart): what happened to its requests is unknown, so say so.
       if (job.launchState === "creating" || job.launchState === "submitting") {
@@ -4340,18 +4379,18 @@ export async function reconcileV2Jobs(deps = {}) {
       // routine (never resumeUnsentLaunch, whose move step and abandon path delete the session).
       if (job.launch?.continuation && job.launchState !== "running") {
         await recoverContinuation(job, deps);
-        continue;
+        return;
       }
       if (completionOwnerOf(job) === "manta" && job.submittedAt == null && (job.launchState === "creating" || job.launchState === "uncertain")) {
         const rs = await deps.readSession(job.childSessionID);
         if (rs.state === "found") await resumeUnsentLaunch(job, deps);
-        continue;
+        return;
       }
       await settleV2Job(job, deps, { settledBy: "sweep" });
     } catch (e) {
       console.warn(`[delegate] reconcile of ${job.id} failed:`, e?.message ?? e);
     }
-  }
+  });
   return targets.length;
 }
 
@@ -6430,11 +6469,25 @@ async function judgeLiveness(job, deps) {
   if (job.launchState !== "running" || !liveness) return;
   const verdict = liveness.judgeStall(job.id, clock());
   if (!verdict.stalled) return;
+  // A job whose end is being settled is not stalled, it is finishing: its settle (an idle child that succeeded, its transcript still being read)
+  // decides first. A settle already reading it here is left to finish (the next sweep judges again); otherwise the settle runs now, as it did
+  // before the sweep and the settle pass became two pollers, and only a job it did not end goes on to the stall verdict.
+  if (settling.has(job.id)) return;
+  let settled = null;
+  try {
+    settled = await settleV2Job(job, deps, { settledBy: "sweep" });
+  } catch (e) {
+    console.warn(`[delegate] settling ${job.id} before judging it stalled failed:`, e?.message ?? e);
+  }
+  if (settled?.settled || settled?.reason === "result-unread") return; // (an unreadable result is retried, never failed as stalled; the time limit above still ends it)
   const message = stallMessage(verdict, deps.jobViews?.headlineFor(job) ?? "");
   const res = await finishV2Job(job, "failed", message, deps, {
     endReason: "stalled",
     onlyIf: (live) =>
-      sameRun(live) && liveness.get(job.id)?.lastProgressAt === verdict.lastProgressAt && liveness.judgeStall(job.id, clock()).stalled,
+      sameRun(live) &&
+      !settling.has(job.id) && // (a settle that started since: its end wins)
+      liveness.get(job.id)?.lastProgressAt === verdict.lastProgressAt &&
+      liveness.judgeStall(job.id, clock()).stalled,
   });
   await endChild(res);
 }
@@ -6763,17 +6816,19 @@ export function createDelegateEngine(baseDeps) {
     clearTimer(timer);
     rechecks.delete(jobId);
   };
-  function scheduleRecheck(job, step, hint) {
+  // `eventAt`: when the event came. Each look is due at a fixed time after it (15 s, 45 s, 2 min, 5 min), so a slow look makes the wait for the next shorter.
+  function scheduleRecheck(job, step, hint, eventAt) {
     cancelRecheck(job.id);
-    if (step >= RECHECK_GAPS_MS.length) return;
+    if (step >= RECHECK_AT_MS.length) return;
     while (rechecks.size >= RECHECK_MAX_JOBS) cancelRecheck(rechecks.keys().next().value);
+    const wait = Math.max(0, eventAt + RECHECK_AT_MS[step] - nowFn());
     const timer = setTimer(() => {
       rechecks.delete(job.id);
-      void serialize(`raw:${job.childSessionID}`, () => recheckJob(job.id, step, hint));
-    }, RECHECK_GAPS_MS[step]);
+      void serialize(`raw:${job.childSessionID}`, () => recheckJob(job.id, step, hint, eventAt));
+    }, wait);
     rechecks.set(job.id, timer);
   }
-  async function recheckJob(jobId, step, hint) {
+  async function recheckJob(jobId, step, hint, eventAt) {
     const live = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === jobId);
     if (!live || live.status !== "running") return;
     let res = null;
@@ -6782,7 +6837,7 @@ export function createDelegateEngine(baseDeps) {
     } catch (e) {
       console.warn(`[delegate] re-check of ${jobId} failed:`, e?.message ?? e);
     }
-    if (!res || (!res.settled && RECHECK_REASONS.has(res.reason))) scheduleRecheck(live, step + 1, hint);
+    if (!res || (!res.settled && RECHECK_REASONS.has(res.reason))) scheduleRecheck(live, step + 1, hint, eventAt);
   }
 
   async function onExecutionEvent(raw) {
@@ -6802,6 +6857,7 @@ export function createDelegateEngine(baseDeps) {
       // A start only matters as proof an uncertain launch was admitted.
       if (!outcome && !(own && job.launchState === "uncertain")) continue;
       const hint = own && outcome ? lifecycle.get(sid) : undefined;
+      const eventAt = nowFn();
       let res = null;
       try {
         res = await settleV2Job(job, deps, { hint, settledBy: "event" });
@@ -6811,7 +6867,7 @@ export function createDelegateEngine(baseDeps) {
       // Only the end of the job's own run can be looked at again; a read that failed leaves the answer open too.
       if (!outcome || !own) continue;
       if (res?.settled) cancelRecheck(job.id);
-      else if (!res || RECHECK_REASONS.has(res.reason)) scheduleRecheck(job, 0, hint);
+      else if (!res || RECHECK_REASONS.has(res.reason)) scheduleRecheck(job, 0, hint, eventAt);
     }
   }
 

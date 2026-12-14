@@ -8,11 +8,16 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDelegateEngine, reconcileV2Jobs, settleV2Job, startSweeper, loadJobs, saveJobs, _resetLostRuns } from "./delegate.mjs";
+import { readFileSync } from "node:fs";
+import { createDelegateEngine, reconcileV2Jobs, settleV2Job, sweepDelegateJobs, startSweeper, loadJobs, saveJobs, _resetLostRuns } from "./delegate.mjs";
+import { createJobLiveness } from "./jobLiveness.mjs";
+import * as oc from "./opencode.mjs";
+import { _setOcTransport, _pooledOcRequest } from "./opencode.mjs";
+import http from "node:http";
 
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
-const childOf = (n) => `ses_child${n}`.padEnd(36, "0");
+const childOf = (n) => `ses_child${n}x`.padEnd(36, "0");
 const flush = async (n = 30) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r));
 };
@@ -71,6 +76,7 @@ function world(n = 1, { store = null, deps: extra = {} } = {}) {
   const calls = { synth: [] };
   const segments = [];
   const timers = [];
+  const hooks = {}; // `read`: runs at the start of every readSession
   const state = { now: T0 + 1000 };
   const deps = {
     ...(store ? {} : { load: async () => jobs.map((j) => structuredClone(j)), save: async (next) => void jobs.splice(0, jobs.length, ...next.map((j) => structuredClone(j))) }),
@@ -78,6 +84,7 @@ function world(n = 1, { store = null, deps: extra = {} } = {}) {
     now: () => state.now,
     readSession: async (sid, opts) => {
       signals.push(opts?.signal);
+      hooks.read?.(sid);
       if (hang.has(sid)) return new Promise(() => {});
       if (failNext.delete(sid)) throw new Error("socket hang up");
       if (alwaysUnknown.has(sid)) return { state: "unknown" };
@@ -108,7 +115,7 @@ function world(n = 1, { store = null, deps: extra = {} } = {}) {
     oc: {},
     ...extra,
   };
-  return { deps, jobs, sessions, hang, failNext, alwaysUnknown, signals, calls, segments, timers, state, job: (i = 1) => jobs.find((j) => j.id === `job${i}`) };
+  return { deps, jobs, sessions, hang, failNext, hooks, alwaysUnknown, signals, calls, segments, timers, state, job: (i = 1) => jobs.find((j) => j.id === `job${i}`) };
 }
 
 const endEvent = (n) => ({ type: "session.execution.succeeded", data: { sessionID: childOf(n) } });
@@ -189,6 +196,7 @@ test("re-checks come 15 s, 45 s, 2 min and 5 min after the event, then stop (the
     if (next.length === 0) break;
     assert.equal(next.length, 1, "one chain per job");
     gaps.push(next[0].ms);
+    w.state.now += next[0].ms; // (the timer fires on time)
     fire(next[0]);
     await flush();
   }
@@ -230,10 +238,10 @@ async function fileStore() {
 test("retention still runs while a settle read hangs (the settle pass has its own poller)", async () => {
   const s = await fileStore();
   const NOW = T0 + 30 * 86_400_000;
-  const w = world(1, { store: s, deps: { storePath: s.path, now: () => NOW, readLimitMs: 60_000, backupStore: { ensure: async () => ({ ok: true }) } } });
+  const w = world(1, { store: s, deps: { storePath: s.path, now: () => NOW, readLimitMs: 300, backupStore: { ensure: async () => ({ ok: true }) } } });
   const old = jobRecord(9, { status: "done", finishedAt: NOW - 8 * 86_400_000, cleanedUp: true, completionDelivery: "delivered" });
   await saveJobs([...w.jobs, old], s.path);
-  w.hang.add(childOf(1)); // a read that stays hung for a minute
+  w.hang.add(childOf(1)); // a read that stays hung well past this test
   const sweeper = startSweeper(w.deps, { intervalMs: 20, settleIntervalMs: 20 });
   try {
     const end = Date.now() + 3000;
@@ -246,6 +254,7 @@ test("retention still runs while a settle read hangs (the settle pass has its ow
     assert.deepEqual(ids, ["job1"], "the 8-day-old record was pruned although the settle read never answered");
   } finally {
     sweeper.stop();
+    await new Promise((r) => setTimeout(r, 350)); // the hung read reaches its limit: nothing of this test is still in flight for the next one
     await s.done();
   }
 });
@@ -289,4 +298,176 @@ test("a settle pass longer than a minute is logged with its duration and job cou
     sweeper.stop();
     await s.done();
   }
+});
+
+// ---------------------------------------------------------------------------
+// a successful job never loses its result to a timed-out transcript read
+// ---------------------------------------------------------------------------
+
+const said = (text) => [{ info: { role: "assistant" }, parts: [{ type: "text", text }] }];
+
+test("a transcript read that times out leaves the successful job running; the re-check reads it and delivers ONE complete result", async () => {
+  let reads = 0;
+  const w = world(1, { deps: { readLimitMs: 25, listMessages: async () => (++reads === 1 ? new Promise(() => {}) : said("the final answer")) } });
+  const engine = createDelegateEngine(w.deps);
+  await engine.observeRaw(endEvent(1));
+  assert.equal(w.job().status, "running", "not written done with a result that was never read");
+  assert.equal(w.job().result, null);
+  assert.equal(w.calls.synth.length, 0, "nothing posted yet");
+  assert.deepEqual(pending(w).map((t) => t.ms), [15_000], "the re-check will look again");
+
+  w.state.now += 15_000;
+  fire(pending(w)[0]);
+  await until(() => w.job().status === "done");
+  assert.equal(w.job().result, "the final answer");
+  assert.equal(w.calls.synth.length, 1, "exactly one delivery");
+  assert.ok(w.calls.synth[0].body.text.includes("the final answer"), "and it carries the result");
+  await reconcileV2Jobs(w.deps); // the sweep finds nothing left to do
+  assert.equal(w.calls.synth.length, 1);
+});
+
+test("settle says why it did not finish a job whose transcript could not be read in time", async () => {
+  const w = world(1, { deps: { readLimitMs: 25, listMessages: async () => new Promise(() => {}) } });
+  const res = await settleV2Job(w.job(), w.deps);
+  assert.deepEqual(res, { settled: false, reason: "result-unread" });
+  assert.equal(w.job().status, "running");
+});
+
+// ---------------------------------------------------------------------------
+// the stall rule never beats a successful settle
+// ---------------------------------------------------------------------------
+
+const MIN = 60_000;
+/** One job whose idle child succeeded, quiet for 17 minutes (past the stall rule's 15). */
+function quietWorld(extra = {}) {
+  const w = world(1, { deps: extra });
+  w.deps.liveness = createJobLiveness({ now: () => w.state.now });
+  w.deps.liveness.syncRoots(w.jobs);
+  w.deps.liveness.applyReconstruction("job1", w.deps.liveness.get("job1").generation, {});
+  w.state.now = T0 + 17 * MIN;
+  assert.equal(w.deps.liveness.judgeStall("job1", w.state.now).stalled, true, "the stall rule would end this job");
+  return w;
+}
+
+test("a settle still reading the transcript wins over the stall rule: the job ends done with its result", async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const w = quietWorld({ listMessages: async () => (await gate, said("the final answer")) });
+  const settling = settleV2Job(w.job(), w.deps); // reading the transcript, held
+  await flush();
+  await sweepDelegateJobs(w.deps, { settle: false }); // the stall judgment lands in the middle of it
+  assert.equal(w.job().status, "running", "not failed as stalled while its settle is in flight");
+  release();
+  await settling;
+  assert.equal(w.job().status, "done");
+  assert.equal(w.job().result, "the final answer");
+  assert.equal(w.job().endReason ?? null, null);
+  assert.equal(w.calls.synth.length, 1);
+});
+
+test("an idle child that succeeded is settled before the stall rule is applied to its job", async () => {
+  const w = quietWorld({ listMessages: async () => said("the final answer") });
+  await sweepDelegateJobs(w.deps, { settle: false }); // the settle poller has not got to it yet
+  assert.equal(w.job().status, "done");
+  assert.equal(w.job().result, "the final answer");
+  assert.equal(w.calls.synth.length, 1);
+});
+
+test("a stalled job whose child is still busy is still failed as stalled", async () => {
+  const w = quietWorld({ listActiveIds: async () => [childOf(1)] });
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.equal(w.job().status, "failed");
+  assert.equal(w.job().endReason, "stalled");
+});
+
+// ---------------------------------------------------------------------------
+// the time limit reaches the request itself
+// ---------------------------------------------------------------------------
+
+/** A transport that never answers a request and records the signal it was given; resolves `aborted` when that signal fires. */
+function hangingTransport() {
+  const seen = [];
+  _setOcTransport((url, init = {}) => {
+    const call = { path: new URL(String(url)).pathname, signal: init.signal, abortedAt: null };
+    seen.push(call);
+    return new Promise((_, reject) => {
+      init.signal?.addEventListener("abort", () => {
+        call.abortedAt = Date.now();
+        reject(init.signal.reason ?? new Error("aborted"));
+      });
+    });
+  });
+  return seen;
+}
+
+test("the transcript read the delegate engine makes through the production reader is cancelled at the limit", async () => {
+  const seen = hangingTransport();
+  try {
+    // the reader exactly as index.mjs wires it into the delegate engine
+    const w = world(1, { deps: { readLimitMs: 25, listMessages: (sid, opts) => oc.listMessages(sid, opts) } });
+    const res = await settleV2Job(w.job(), w.deps);
+    assert.deepEqual(res, { settled: false, reason: "result-unread" });
+    const read = seen.find((c) => /message/.test(c.path));
+    assert.ok(read, "the transcript request went out");
+    assert.equal(read.signal?.aborted, true, "and was aborted when the limit passed, not left holding its socket");
+    assert.ok(read.abortedAt != null);
+  } finally {
+    _setOcTransport(null);
+  }
+});
+
+test("an aborted signal cancels the pooled request: the server sees the connection close", async () => {
+  let closed;
+  const sawClose = new Promise((r) => (closed = r));
+  const server = http.createServer((req) => req.on("close", closed)); // never answers
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const ac = new AbortController();
+  try {
+    const req = _pooledOcRequest(`http://127.0.0.1:${server.address().port}/hang`, { signal: ac.signal });
+    req.catch(() => {});
+    await new Promise((r) => setTimeout(r, 50));
+    ac.abort();
+    await assert.rejects(req);
+    await Promise.race([sawClose, new Promise((_, rej) => setTimeout(() => rej(new Error("the request was left open")), 2000))]);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("index.mjs gives the settle path's transcript readers the signal (production wiring)", () => {
+  const src = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  assert.match(src, /^\s*listMessages: \(sid, opts\) => oc\.listMessages\(sid, opts\),$/m);
+  assert.match(src, /^\s*listTailMessages: \(sid, opts\) => oc\.listMessages\(sid, \{ limit: 3, \.\.\.opts \}\),$/m);
+});
+
+// ---------------------------------------------------------------------------
+// hung reads do not queue up behind each other, and the re-check deadlines do not drift
+// ---------------------------------------------------------------------------
+
+test("with nine jobs whose reads hang, the healthy tenth is released after two limits, not nine", async () => {
+  const LIMIT = 100;
+  const w = world(10, { deps: { readLimitMs: LIMIT } });
+  for (let i = 1; i <= 9; i++) w.hang.add(childOf(i));
+  const t0 = Date.now();
+  const pass = reconcileV2Jobs(w.deps);
+  await until(() => w.job(10).status === "done");
+  const took = Date.now() - t0;
+  await pass;
+  assert.ok(took < LIMIT * 5, `released after ${took} ms; one at a time it would wait for nine limits (${LIMIT * 9} ms)`);
+  for (let i = 1; i <= 9; i++) assert.equal(w.job(i).status, "running");
+});
+
+test("a slow look shortens the wait for the next re-check: they are due 15 s, 45 s, 2 min, 5 min after the event", async () => {
+  const w = world(1);
+  w.alwaysUnknown.add(childOf(1));
+  const engine = createDelegateEngine(w.deps);
+  const eventAt = w.state.now;
+  await engine.observeRaw(endEvent(1));
+  assert.deepEqual(pending(w).map((t) => t.ms), [15_000]);
+  w.state.now = eventAt + 15_000;
+  w.hooks.read = () => void (w.state.now += 8_000); // this look takes 8 s
+  fire(pending(w)[0]);
+  await until(() => pending(w).length === 1);
+  assert.deepEqual(pending(w).map((t) => t.ms), [22_000], "due at 45 s after the event, 23 s have passed");
 });
