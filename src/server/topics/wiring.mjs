@@ -111,13 +111,16 @@ export function createTopicsEngine(p) {
   const store = options.store ?? createTopicStore();
   // Every window's status is computed over all of the box's windows, and the topics engine asks for it once per thread
   // it summarizes: on a busy box that was a tenth of the server's main thread. Running/asking state a second or two old
-  // is fine for summaries, so one computation is shared for WINDOW_STATUS_TTL_MS.
+  // is fine for SUMMARIES, so one computation is shared for WINDOW_STATUS_TTL_MS. Anything that ACTS on the state (posting
+  // an outcome card, closing a topic and its refusals) reads it fresh (`liveFactsFresh`): a turn that has just started
+  // must not be missed.
   let statusCache = null;
   const windowStatus = () => {
     const t = Date.now();
     if (!statusCache || t - statusCache.at >= WINDOW_STATUS_TTL_MS) statusCache = { at: t, value: p.windowStatus?.() ?? {} };
     return statusCache.value;
   };
+  const freshWindowStatus = () => p.windowStatus?.() ?? {};
   const readRequests = () => readRequestFacts({ path: options.requestStorePath ?? requestStorePath(), now: (options.now ?? Date.now)() });
   const planner = createTopicPlanner({
     store,
@@ -157,16 +160,18 @@ export function createTopicsEngine(p) {
     writeReport: (markdown) => writeReportFile(options.reportFile ?? reportPath(), markdown),
   });
 
-  const liveFacts = () => {
+  const factsOf = (status) => {
     const running = new Set();
     const asks = new Map();
-    for (const [sid, st] of Object.entries(windowStatus())) {
+    for (const [sid, st] of Object.entries(status)) {
       if (st?.running) running.add(sid);
       if (st?.attention === "permission") asks.set(sid, "permission");
       else if (st?.attention === "question" || st?.attentionBelow) asks.set(sid, "question");
     }
     return { running, asks };
   };
+  const liveFacts = () => factsOf(windowStatus());
+  const liveFactsFresh = () => factsOf(freshWindowStatus());
   /** The cheap writer's "where it stood" for a topic that went quiet: the Summary model, on a hidden session, inside the background budget. */
   async function writer({ input, sessionId }) {
     const model = await p.summaryModel.resolveCheapWriter(sessionId);
@@ -188,6 +193,7 @@ export function createTopicsEngine(p) {
     openDecision: p.openDecision,
     loadScheduleJobs: p.loadScheduleJobs,
     liveFacts,
+    liveFactsFresh,
     projectOfSession: p.projectOfSession,
     projectName: p.projectName,
     sessionTitle: p.sessionTitle,

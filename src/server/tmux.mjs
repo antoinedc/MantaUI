@@ -240,8 +240,18 @@ let runImpl = spawnRun;
 const TMUX_READ_ONLY = new Set(["list-sessions", "list-windows", "list-panes", "list-clients", "display-message", "capture-pane", "show-options", "show-window-options", "has-session"]);
 
 export function run(cmd, args) {
-  if (cmd === "tmux" && !TMUX_READ_ONLY.has(args?.[0])) dropProjectListCache();
-  return runImpl(cmd, args);
+  if (cmd !== "tmux" || TMUX_READ_ONLY.has(args?.[0])) return runImpl(cmd, args);
+  // Dropped when the command starts AND when it settles, success or failure: a listing made while it ran can hold the state from before it
+  // (and the listing a caller takes right after, `kill-window` then `listProjects()`, must not reuse that one).
+  dropProjectListCache();
+  let pending;
+  try {
+    pending = Promise.resolve(runImpl(cmd, args));
+  } catch (e) {
+    dropProjectListCache();
+    throw e;
+  }
+  return pending.finally(dropProjectListCache);
 }
 
 // The server's OWN install home — derived from this module's location, never

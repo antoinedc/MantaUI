@@ -20,7 +20,7 @@ const forbidden = (name) => () => {
   throw new Error(`the sorting plan must never call ${name}`);
 };
 
-async function box({ now, onDbTask } = {}) {
+async function box({ now, onDbTask, windowStatus = () => ({}), postSynthetic } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "topics-wiring-"));
   const fx = await createFixtureDb({
     sessions: [{ id: "ses_a", directory: "/w/envie", title: "Envie chat", timeCreated: 1, timeUpdated: 2 }],
@@ -44,7 +44,8 @@ async function box({ now, onDbTask } = {}) {
     commandOf: () => null,
     handoff: { chainOf: (s) => [s], successorOf: () => null },
     agentHomes: async () => ({ roots: [join(dir, "agents")], leads: ["manta"] }),
-    windowStatus: () => ({}),
+    windowStatus,
+    ...(postSynthetic ? { postSynthetic } : {}),
     runDbTask: async (task, args, opts) => (onDbTask?.(task, args, opts), TASKS[task](db, args)),
     summaryModel: { resolveCheapWriter: forbidden("the writer (nothing here needs the model)") },
     oc: { generateTextStrict: forbidden("oc.generateTextStrict") },
@@ -198,6 +199,47 @@ test("the planner reads a conversation's messages with a generous budget (a chat
     assert.ok(seen.length > 0);
     for (const [budget, timeout] of seen) assert.deepEqual([budget >= 30_000, timeout > budget], [true, true]);
     assert.deepEqual(seen[0], [READ_BUDGET_MS, READ_BUDGET_MS + 15_000]);
+  } finally {
+    b.done();
+  }
+});
+
+// The window status is shared for a couple of seconds (summaries); what acts on it reads it fresh.
+async function topicBox(status, posts) {
+  const b = await box({ windowStatus: () => status.value, postSynthetic: async (sid, body) => void posts.push({ sid, body }) });
+  const live = b.engine.live.live;
+  live.createThread({ project: "envie", key: "ses_a", liveSessionId: "ses_a", createdBy: "migration" });
+  live.createTopic({ id: "t_a", project: "envie", threadKey: "ses_a", title: "Fix the thing", createdBy: "manta", at: Date.now() - 3_600_000 });
+  live.setRow({ sessionId: "ses_a", messageId: "m1", topicId: "t_a", reason: "manta", at: Date.now() - 3_600_000 });
+  const thread = live.threads().find((t) => t.key === "ses_a");
+  await b.engine.live.core.summaries(thread); // a summary read: the status is now cached as idle
+  return b;
+}
+
+test("an outcome card is held when a turn started inside the status cache window: the post reads the status fresh", async () => {
+  const status = { value: {} };
+  const posts = [];
+  const b = await topicBox(status, posts);
+  try {
+    status.value = { ses_a: { running: true } }; // the turn started after the cached read
+    const live = b.engine.live.live; // a closed topic whose card waits for the sweep (not Manta's own Done from inside the turn, which skips the hold)
+    live.setDone({ id: "t_a", at: Date.now(), kind: "done" });
+    live.beginPost({ topicId: "t_a", kind: "outcome", messageId: "msg_card", at: Date.now() });
+    await b.engine.live.pumpPosts();
+    assert.equal(posts.length, 0, "held while the turn runs");
+    assert.equal(b.engine.live.live.post("t_a", "outcome").state, "pending");
+  } finally {
+    b.done();
+  }
+});
+
+test("Done is refused for a question that appeared inside the status cache window: the refusal reads the status fresh", async () => {
+  const status = { value: {} };
+  const b = await topicBox(status, []);
+  try {
+    status.value = { ses_a: { attention: "question" } };
+    assert.deepEqual(await b.engine.live.lead.done({ sessionId: "ses_a", topicId: "t_a", conclusion: "Fixed.", kind: "done" }), { ok: false, error: "A question is waiting on you in this topic" });
+    assert.equal(b.engine.live.live.topic("t_a").doneAt, null);
   } finally {
     b.done();
   }

@@ -8996,6 +8996,14 @@ export function createAgentsEngine({
       return null;
     }
   }
+  // The tracker asks whether an item's work landed on every pass, and each answer spawns several git processes from this large
+  // process (a main-thread cost on a busy box). A version that landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped), so that
+  // answer is kept; "not yet" is asked again after `trackerLandedRecheckMs`, and the default branch of a repository is reused for as long.
+  const LANDED_VERSIONS_MAX = 5_000;
+  const landedVersions = new Set(); // `${directory}\0${commitSha}`, oldest first
+  const notLandedAt = new Map(); // same key → when it was last found not landed (on that target)
+  const targetRefCache = new Map(); // directory → { at, ref }
+  let landedPrunedAt = 0;
   /**
    * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
    * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
@@ -9003,31 +9011,59 @@ export function createAgentsEngine({
    * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
    * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing.
    */
-  // The tracker asks whether an item's work landed on every pass, and each answer spawns several git processes from this large
-  // process (a main-thread cost on a busy box). A version that landed stays landed, so that answer is kept for good; "not yet" is
-  // asked again after `trackerLandedRecheckMs`, and the default branch of a repository is reused for as long.
-  const landedVersions = new Set(); // `${directory}\0${commitSha}`
-  const notLandedAt = new Map(); // same key → when it was last found not landed (on that target)
-  const targetRefCache = new Map(); // directory → { at, ref }
   async function trackerLanded(project, versions) {
     if (!Array.isArray(versions) || versions.length === 0) return false;
+    pruneLandedCaches();
+    const cachedPositives = [];
+    let checkedNow = false;
     for (const v of versions) {
       if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
       const key = `${v.directory}\0${v.commitSha}`;
-      if (trackerLandedRecheckMs > 0 && landedVersions.has(key)) continue; // 0 = nothing is kept (tests)
+      if (trackerLandedRecheckMs > 0 && landedVersions.has(key)) {
+        cachedPositives.push(v);
+        continue; // 0 = nothing is kept (tests)
+      }
       const seen = notLandedAt.get(key);
       if (seen != null && Date.now() - seen < trackerLandedRecheckMs) return false;
+      checkedNow = true;
       const target = await cachedDefaultTargetRef(v.directory);
       if (!target) return false;
-      if ((await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, target])) === 0 || (await squashLanded(v.directory, v.commitSha, target))) {
-        landedVersions.add(key);
+      if (await landedOn(v, target)) {
+        rememberLanded(key);
         notLandedAt.delete(key);
         continue;
       }
       notLandedAt.set(key, Date.now());
       return false;
     }
+    // The verdict just became "landed" through a version that was checked now: the kept answers it rests on were found true at some earlier time, and the
+    // default branch may have been rewound or force-pushed since. They are read again before the item is closed on them.
+    if (checkedNow) {
+      for (const v of cachedPositives) {
+        const key = `${v.directory}\0${v.commitSha}`;
+        const target = await defaultTargetRef(v.directory);
+        targetRefCache.set(v.directory, { at: Date.now(), ref: target });
+        if (target && (await landedOn(v, target))) continue;
+        landedVersions.delete(key);
+        notLandedAt.set(key, Date.now());
+        return false;
+      }
+    }
     return true;
+  }
+  const landedOn = async (v, target) => (await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, target])) === 0 || (await squashLanded(v.directory, v.commitSha, target));
+  function rememberLanded(key) {
+    landedVersions.delete(key);
+    landedVersions.add(key);
+    if (landedVersions.size > LANDED_VERSIONS_MAX) landedVersions.delete(landedVersions.values().next().value); // the oldest goes
+  }
+  /** Expired "not yet" answers and default-branch reads are dropped, so neither map grows with every item and repository ever asked about. */
+  function pruneLandedCaches() {
+    const t = Date.now();
+    if (t - landedPrunedAt < Math.max(trackerLandedRecheckMs, 1)) return;
+    landedPrunedAt = t;
+    for (const [k, at] of notLandedAt) if (t - at >= trackerLandedRecheckMs) notLandedAt.delete(k);
+    for (const [k, c] of targetRefCache) if (t - c.at >= trackerLandedRecheckMs) targetRefCache.delete(k);
   }
   async function cachedDefaultTargetRef(directory) {
     const c = targetRefCache.get(directory);
