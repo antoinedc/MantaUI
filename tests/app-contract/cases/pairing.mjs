@@ -8,7 +8,7 @@ export const cases = [
     id: "pairing-flow",
     area: "pairing",
     title: "mint a code, check it, claim it as a new device, list devices, unpair that device",
-    surfaces: ["rpc:auth:pair", "http:POST /auth/claim", "http:GET /auth/devices", "http:DELETE /auth/revoke"],
+    surfaces: ["rpc:auth:pair", "http:POST /auth/claim", "http:GET /auth/devices"],
     async run(ctx) {
       const unauth = await ctx.http("POST", "/rpc/config:get", { auth: false, body: { args: [] }, name: "rpc without a token", mode: "exact" });
       ctx.expect(unauth.status === 401, `an /rpc call without a token must be refused 401, got ${unauth.status}`);
@@ -36,8 +36,9 @@ export const cases = [
       const devices = await ctx.http("GET", "/auth/devices", { ...asDevice, name: "list devices as the new device", unordered: ["body.devices[]"], volatile: ["body.devices[].last_seen", "body.devices[].created_at"] });
       ctx.expect(devices.status === 200 && devices.body.devices.some((d) => d.name === "contract-phone" && d.current === true), "the claimed device lists itself as current");
 
-      const revoke = await ctx.http("DELETE", "/auth/revoke", { ...asDevice, name: "unpair this device" });
-      ctx.expect(revoke.status === 200, `revoke by the device's own token must succeed, got ${revoke.status} ${JSON.stringify(revoke.body)}`);
+      // per-device revoke: ?device_id= names ONE device (the desktop's "linked devices" list); everyone else keeps working
+      const revoke = await ctx.http("DELETE", `/auth/revoke?device_id=${claim.body.device_id}`, { name: "revoke one device (the primary token removes it)" });
+      ctx.expect(revoke.status === 200 && revoke.body?.reset === false, `a per-device revoke must succeed without a reset, got ${revoke.status} ${JSON.stringify(revoke.body)}`);
 
       await sleep(200);
       const after = await ctx.http("GET", "/auth/devices", { ...asDevice, name: "the revoked token no longer works", mode: "status" });
@@ -68,6 +69,30 @@ export const cases = [
       await ctx.rpc("server:cli-update", [{ cliId: "no-such-cli" }], { name: "server:cli-update (unknown target)" });
       await ctx.rpc("plugins:registry", [], { mode: "schema" });
       await ctx.http("GET", "/api/plugins/registry", { mode: "schema" });
+    },
+  },
+  {
+    id: "pairing-reset",
+    area: "pairing",
+    title: "unpair the whole box: DELETE /auth/revoke without a device id rotates the identity; every old token is dead (RUNS LAST)",
+    surfaces: ["http:DELETE /auth/revoke"],
+    resetsBox: true,
+    async run(ctx) {
+      const minted = await ctx.rpc("auth:pair", [], { name: "mint a pairing code", mode: "schema" });
+      const claim = await ctx.http("POST", "/auth/claim", { auth: false, body: { pairing_code: minted.result.pairingCode, name: "contract-tablet" }, name: "claim it as a device", mode: "schema" });
+      ctx.expect(claim.status === 200, "the device claims the code");
+      ctx.alias("hex32", claim.body.box_token, "tablet-token");
+      const asTablet = { headers: { authorization: `Bearer ${claim.body.box_token}` }, auth: false };
+      const bad = await ctx.http("DELETE", "/auth/revoke", { auth: false, headers: { authorization: "Bearer not-a-token" }, name: "revoke with a malformed token", mode: "exact" });
+      ctx.expect(bad.status === 400, `a malformed token is 400, got ${bad.status}`);
+      const none = await ctx.http("DELETE", "/auth/revoke", { auth: false, name: "revoke with no token", mode: "exact" });
+      ctx.expect(none.status === 401, `no token is 401, got ${none.status}`);
+      const reset = await ctx.http("DELETE", "/auth/revoke", { ...asTablet, name: "unpair: the whole box is reset", mode: "schema" });
+      ctx.expect(reset.status === 200 && reset.body?.reset === true, `an unpair without a device id resets the box, got ${reset.status} ${JSON.stringify(reset.body)}`);
+      const old = await ctx.http("GET", "/auth/devices", { name: "the old primary token no longer works", mode: "status" });
+      ctx.expect(old.status === 401, `the old primary token is refused, got ${old.status}`);
+      const gone = await ctx.http("GET", "/auth/devices", { ...asTablet, name: "nor does the device's", mode: "status" });
+      ctx.expect(gone.status === 401, `the device token is refused, got ${gone.status}`);
     },
   },
 ];

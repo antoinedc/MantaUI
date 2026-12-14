@@ -50,7 +50,8 @@ try {
   }
   const fixtureInfo = await describeFixture(client, { root: val("--root") });
   console.log(`[run] replaying against ${baseUrl}`);
-  for (const testCase of selectCases(only)) {
+  // a case that unpairs the whole box would destroy the identity of a real install (U14's migrated copy): only with --include-reset, always with --local
+  for (const testCase of selectCases(only, { skipReset: !local && !flag("--include-reset") })) {
     const recorded = readRecording(testCase.id);
     if (!recorded) {
       failed++;

@@ -32,10 +32,11 @@ export async function describeFixture(client, { root, home } = {}) {
   return { root: r, home: h, boxId: status?.box_id, projects: { alpha: alphaDir, beta: betaDir }, uploadsDir: join(h, "fixture-files") };
 }
 
-export function selectCases(only) {
-  if (!only) return CASES;
+export function selectCases(only, { skipReset = false } = {}) {
+  const all = skipReset ? CASES.filter((c) => !c.resetsBox) : CASES;
+  if (!only) return all;
   const wanted = only.split(",").map((s) => s.trim()).filter(Boolean);
-  const picked = CASES.filter((c) => wanted.includes(c.area) || wanted.includes(c.id));
+  const picked = all.filter((c) => wanted.includes(c.area) || wanted.includes(c.id));
   if (!picked.length) throw new Error(`--only ${only}: no such area or case (areas: ${[...new Set(CASES.map((c) => c.area))].join(", ")})`);
   return picked;
 }

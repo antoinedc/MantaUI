@@ -25,7 +25,8 @@ const f = byId(files);
 const tl = byId(tools);
 
 export const CASES = [
-  ...pairing,
+  pairing[0],
+  pairing[1],
   t["projects-read"],
   c["chat-read"],
   c["chat-send-stream"],
@@ -49,6 +50,7 @@ export const CASES = [
   ...events,
   ...channels,
   t["projects-mutate"],
+  pairing[2], // unpairs the whole box: always last
 ].filter(Boolean);
 
 export const AREAS = [...new Set(CASES.map((x) => x.area))];
