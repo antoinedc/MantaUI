@@ -374,7 +374,8 @@ private struct BackgroundGroupView: View {
             header
         } content: {
             VStack(alignment: .leading, spacing: Metrics.spacing.sp3) {
-                ForEach(members, id: \.unit.id) { member in
+                // Newest first: the latest update is the one a person opens the group for.
+                ForEach(members.reversed(), id: \.unit.id) { member in
                     BackgroundSourceRow(member: member, tokens: tokens, cards: cards, onRetry: onRetry)
                 }
             }
