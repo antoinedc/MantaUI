@@ -9002,17 +9002,39 @@ export function createAgentsEngine({
    * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
    * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing.
    */
+  // The tracker asks whether an item's work landed on every pass, and each answer spawns several git processes from this large
+  // process (a main-thread cost on a busy box). A version that landed stays landed, so that answer is kept for good; "not yet" is
+  // asked again after TRACKER_LANDED_RECHECK_MS, and the default branch of a repository is reused for as long.
+  const TRACKER_LANDED_RECHECK_MS = 60_000;
+  const landedVersions = new Set(); // `${directory}\0${commitSha}`
+  const notLandedAt = new Map(); // same key → when it was last found not landed (on that target)
+  const targetRefCache = new Map(); // directory → { at, ref }
   async function trackerLanded(project, versions) {
     if (!Array.isArray(versions) || versions.length === 0) return false;
     for (const v of versions) {
       if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
-      const target = await defaultTargetRef(v.directory);
+      const key = `${v.directory}\0${v.commitSha}`;
+      if (landedVersions.has(key)) continue;
+      const seen = notLandedAt.get(key);
+      if (seen != null && Date.now() - seen < TRACKER_LANDED_RECHECK_MS) return false;
+      const target = await cachedDefaultTargetRef(v.directory);
       if (!target) return false;
-      if ((await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, target])) === 0) continue;
-      if (await squashLanded(v.directory, v.commitSha, target)) continue;
+      if ((await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, target])) === 0 || (await squashLanded(v.directory, v.commitSha, target))) {
+        landedVersions.add(key);
+        notLandedAt.delete(key);
+        continue;
+      }
+      notLandedAt.set(key, Date.now());
       return false;
     }
     return true;
+  }
+  async function cachedDefaultTargetRef(directory) {
+    const c = targetRefCache.get(directory);
+    if (c && Date.now() - c.at < TRACKER_LANDED_RECHECK_MS) return c.ref;
+    const ref = await defaultTargetRef(directory);
+    targetRefCache.set(directory, { at: Date.now(), ref });
+    return ref;
   }
   async function defaultTargetRef(directory) {
     const remote = await gitStdout(["-C", directory, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
