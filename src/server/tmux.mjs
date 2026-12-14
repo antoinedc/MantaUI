@@ -235,8 +235,23 @@ async function reconcileOwnedSessions(liveSessions) {
 // the `_setOcTransport` pattern in src/server/opencode.mjs.
 let runImpl = spawnRun;
 
+// tmux subcommands that only read. Any other tmux command may change what `listProjects` would return, so it drops
+// the short listing cache below (a window created or killed here is seen by the very next listing).
+const TMUX_READ_ONLY = new Set(["list-sessions", "list-windows", "list-panes", "list-clients", "display-message", "capture-pane", "show-options", "show-window-options", "has-session"]);
+
 export function run(cmd, args) {
-  return runImpl(cmd, args);
+  if (cmd !== "tmux" || TMUX_READ_ONLY.has(args?.[0])) return runImpl(cmd, args);
+  // Dropped when the command starts AND when it settles, success or failure: a listing made while it ran can hold the state from before it
+  // (and the listing a caller takes right after, `kill-window` then `listProjects()`, must not reuse that one).
+  dropProjectListCache();
+  let pending;
+  try {
+    pending = Promise.resolve(runImpl(cmd, args));
+  } catch (e) {
+    dropProjectListCache();
+    throw e;
+  }
+  return pending.finally(dropProjectListCache);
 }
 
 // The server's OWN install home — derived from this module's location, never
@@ -250,6 +265,7 @@ export const INSTALL_HOME = join(dirname(fileURLToPath(import.meta.url)), "..", 
 /** Test-only: override the tmux command transport. Pass null to restore. */
 export function _setRun(fn) {
   runImpl = fn ?? spawnRun;
+  dropProjectListCache();
 }
 
 export function parseSessions(sessStdout, winStdout, owned = new Set()) {
@@ -396,7 +412,39 @@ export class DuplicateSessionNameError extends Error {
   }
 }
 
+// listProjects is asked for by many readers at once (the sidebar sync, session status, routines, the topics engine,
+// Fleet), and every call spawns two tmux processes from this large process — on a busy box that spawning was the
+// largest single cost on the server's main thread. Callers within PROJECT_LIST_TTL_MS share one listing (and a call
+// made while one is in flight waits for it). Any tmux command that changes something drops the cache (see `run`).
+// Each caller gets its own copy, so a caller that annotates the result can't change another's.
+export const PROJECT_LIST_TTL_MS = 1_000;
+let projectListCache = null; // { gen, installHome, at, promise }
+let projectListGen = 0;
+
+function dropProjectListCache() {
+  projectListGen++;
+  projectListCache = null;
+}
+
+/** Test-only: forget the cached listing. */
+export function _resetProjectListCache() {
+  dropProjectListCache();
+}
+
 export async function listProjects(installHome = INSTALL_HOME) {
+  const now = Date.now();
+  const c = projectListCache;
+  if (!c || c.gen !== projectListGen || c.installHome !== installHome || now - c.at >= PROJECT_LIST_TTL_MS) {
+    const gen = projectListGen;
+    const entry = { gen, installHome, at: now, promise: listProjectsUncached(installHome) };
+    projectListCache = entry;
+    // a failed listing is never reused
+    entry.promise.catch(() => { if (projectListCache === entry) projectListCache = null; });
+  }
+  return structuredClone(await projectListCache.promise);
+}
+
+async function listProjectsUncached(installHome) {
   const sessFmt = `#{session_name}${FS}#{?session_attached,1,0}${FS}#{session_path}`;
   const winFmt = `#{session_name}${FS}#{window_index}${FS}#{window_name}${FS}#{?window_active,1,0}${FS}#{pane_current_path}${FS}#{@manta-session-id}${FS}#{@manta-worktree-path}${FS}#{@manta-owner}${FS}#{@manta-view-armed}`;
   const sess = await tmuxListOutput(["list-sessions", "-F", sessFmt]);

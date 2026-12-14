@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { rm } from "node:fs/promises";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { statePath } from "../shared/paths.mjs";
+import { saveJobs } from "./delegate.mjs";
 import {
   classifyPushEvent,
   buildSessionLabel,
@@ -1465,15 +1466,16 @@ test("sendApnsFanout REGRESSION: collapses case-differing duplicate tokens to ON
 // call is a clean per-notification observable.
 // ---------------------------------------------------------------------------
 
-function primeDelegateJob(childId) {
+// Written with the store's own writer: it drops the shared snapshot, which a raw write could not (an mtime repeats within one clock tick).
+async function primeDelegateJob(childId) {
   const jobsPath = statePath("delegate-jobs.json");
   mkdirSync(statePath(), { recursive: true });
-  writeFileSync(jobsPath, JSON.stringify({ jobs: [{ childSessionID: childId }] }));
+  await saveJobs([{ childSessionID: childId }], jobsPath);
   return jobsPath;
 }
 
 test("request attachment suppression reads only informational done, never blocking asks/errors", async () => {
-  const jobsPath = primeDelegateJob("ses_request_bound");
+  const jobsPath = await primeDelegateJob("ses_request_bound");
   _resetPushState();
   let attachmentReads = 0;
   const seen = [];
@@ -1493,7 +1495,7 @@ test("request attachment suppression reads only informational done, never blocki
 });
 
 test("firePush REGRESSION: firing the same event twice → ONE notification (BET-1044)", async () => {
-  const jobsPath = primeDelegateJob("ses_dup1");
+  const jobsPath = await primeDelegateJob("ses_dup1");
   _resetPushState();
   const sinkCalls = [];
   setDesktopSink(() => sinkCalls.push(1));
@@ -1513,7 +1515,7 @@ test("firePush REGRESSION: firing the same event twice → ONE notification (BET
 });
 
 test("firePush: two events with different ids → two notifications", async () => {
-  const jobsPath = primeDelegateJob("ses_dup2");
+  const jobsPath = await primeDelegateJob("ses_dup2");
   _resetPushState();
   const sinkCalls = [];
   setDesktopSink(() => sinkCalls.push(1));
@@ -1530,7 +1532,7 @@ test("firePush: two events with different ids → two notifications", async () =
 });
 
 test("firePush: an event with no id is not dropped", async () => {
-  const jobsPath = primeDelegateJob("ses_noid");
+  const jobsPath = await primeDelegateJob("ses_noid");
   _resetPushState();
   const sinkCalls = [];
   setDesktopSink(() => sinkCalls.push(1));
