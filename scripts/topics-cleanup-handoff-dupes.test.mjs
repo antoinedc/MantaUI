@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { makeLive, NOW, HOUR, DAY } from "../src/server/topics/liveKit.mjs";
 import { QUIET_AFTER_MS } from "../src/server/topics/status.mjs";
-import { applyPlan, fingerprint, main, planCleanup, readEvidence, sameContent, undoCleanup, whatIf } from "./topics-cleanup-handoff-dupes.mjs";
+import { applyMoveJob, applyPlan, fingerprint, main, planCleanup, planMoveJob, readEvidence, sameContent, undoCleanup, whatIf } from "./topics-cleanup-handoff-dupes.mjs";
 
 // "now" is five days after the clock of liveKit: topics made at NOW - x are old enough for the quiet window unless a test says otherwise
 const TODAY = NOW + 5 * DAY;
@@ -367,5 +367,43 @@ test("--schedule-leftovers keeps what is not a leftover: a live or disabled sche
     assert.deepEqual(Object.fromEntries(p.decisions.map((d) => [d.topicId, d.kind])), {
       top_live: "keep-active", top_disabled: "keep-recent", top_running: "keep-active", top_held: "keep-active", top_touched: "keep-touched", top_sameTitle: "keep-recent", top_noevidence: "keep-recent", top_failed: "keep-active",
     });
+  });
+});
+
+test("--move-job moves one job link and nothing else, and the undo puts it back", async () => {
+  await run({}, async (w) => {
+    older(w, "top_target", "m_target");
+    handoff(w, "top_grab", { jobs: ["job_a", "job_b", "job_c"] });
+    w.live.addHold({ topicId: "top_grab", kind: "tracker", text: "waiting", sourceRef: "item_1" });
+    const before = fingerprint(w.store.path);
+    const move = planMoveJob({ store: w.store, live: w.live, jobId: "job_b", toTopicId: "top_target" });
+    assert.deepEqual([move.from, move.to, move.jobsLeft, move.jobsAfter], ["top_grab", "top_target", 2, 1]);
+    assert.ok(sameContent(before, fingerprint(w.store.path)), "planning writes nothing");
+    const r = await applyMoveJob({ store: w.store, live: w.live, move, runId: "run_move", now: TODAY });
+    assert.equal(r.runId, "run_move");
+    assert.deepEqual(["job_a", "job_b", "job_c"].map((j) => w.live.jobTopic(j)), ["top_grab", "top_target", "top_grab"]);
+    assert.equal(w.live.topic("top_grab").title, "Handoff top_grab", "the title is left alone");
+    assert.equal(w.live.topic("top_grab").titleSource, "handoff");
+    assert.equal(rows(w, "SELECT count(*) AS n FROM topic_hold WHERE topic_id = 'top_grab'")[0].n, 1, "nothing else moved");
+    assert.equal(rows(w, "SELECT count(*) AS n FROM topic_message WHERE topic_id = 'top_grab'")[0].n, 1);
+    undoCleanup({ store: w.store, runId: "run_move", now: TODAY });
+    assert.ok(sameContent(before, fingerprint(w.store.path)), "the undo brings the store back");
+  });
+});
+
+test("--move-job refuses a job that is not linked, the same topic, a closed target and another conversation", async () => {
+  await run({}, async (w) => {
+    older(w, "top_target", "m_target");
+    handoff(w, "top_grab", { jobs: ["job_a"] });
+    older(w, "top_closed", "m_closed");
+    w.live.setDone({ id: "top_closed", at: NOW, kind: "done" });
+    w.live.createThread({ project: "ronda", key: "ses_other", liveSessionId: "ses_other", createdBy: "migration" });
+    w.live.createTopic({ id: "top_elsewhere", project: "ronda", threadKey: "ses_other", title: "Elsewhere", createdBy: "manta", at: NOW });
+    const plan = (jobId, to) => () => planMoveJob({ store: w.store, live: w.live, jobId, toTopicId: to });
+    assert.throws(plan("job_nope", "top_target"), /not linked/);
+    assert.throws(plan("job_a", "top_grab"), /already in/);
+    assert.throws(plan("job_a", "top_closed"), /closed/);
+    assert.throws(plan("job_a", "top_elsewhere"), /different conversations/);
+    assert.throws(plan("job_a", "top_missing"), /no topic/);
   });
 });

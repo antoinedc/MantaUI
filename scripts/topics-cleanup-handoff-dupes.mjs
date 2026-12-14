@@ -19,6 +19,7 @@
 //   --apply              make a verified copy of the store beside it (resort.mjs `backup`, VACUUM INTO, table counts compared, never overwritten), then write, ONE
 //                        TRANSACTION PER CONVERSATION (busy timeout 5 s: manta-server keeps the file open in WAL mode). Every row it deletes or changes goes into
 //                        `topic_resort_journal` under the run id. On the box's own store (the default path) it needs --live.
+//   --move-job <jobId> --to <topicId>   (with --dry-run or --apply) move ONE job's link to another open topic of the same conversation; nothing else moves
 //   --undo <runId>       take a run back from its journal. A row somebody changed since is left as it is and listed.
 //   --schedule-leftovers also close, whatever their age, the topics a schedule made and left behind: linked to schedules that are all gone from schedule.json,
 //                        nothing running or waiting, no hold, and a title that is not that of any of its jobs (a schedule's label). Closed as seen (nothing for the founder to read).
@@ -500,6 +501,54 @@ export function undoCleanup({ store, runId, now = Date.now() }) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// move one job
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Move one job's link from the topic it is in to another open topic of the same conversation (the operator names both; the evidence is the operator's).
+ * Nothing else moves: not the topic's messages, not its other jobs, not its title (a title change would make the topic "touched").
+ * @returns {{ jobId: string, from: string, fromTitle: string, to: string, toTitle: string, threadKey: string, jobsLeft: number, jobsAfter: number }}
+ */
+export function planMoveJob({ store, live, jobId, toTopicId }) {
+  live.ensure();
+  const from = live.jobTopic(jobId);
+  if (!from) throw new Error(`job ${jobId} is not linked to any topic`);
+  const to = live.follow(toTopicId);
+  const src = live.topic(from);
+  const dest = live.topic(to);
+  if (!dest) throw new Error(`there is no topic ${toTopicId}`);
+  if (from === to) throw new Error(`job ${jobId} is already in ${to}`);
+  if (src.threadKey !== dest.threadKey) throw new Error("the two topics are in different conversations");
+  if (dest.doneAt != null) throw new Error("the target topic is closed (moving the job would reopen it)");
+  return { jobId, from, fromTitle: src.title, to, toTitle: dest.title, threadKey: dest.threadKey, jobsLeft: live.jobsOfTopic(from).length - 1, jobsAfter: live.jobsOfTopic(to).length + 1 };
+}
+
+/** Write a planned move: verified copy first, then one transaction, journalled under the run id (undo with `undoCleanup`). */
+export async function applyMoveJob({ store, live, move, runId, now }) {
+  const backup = await createResort({ store, live, now: () => now }).backup({ toVersion: `cleanup-${runId}` });
+  if (!backup.ok) throw new Error(`no verified copy of the store, nothing written: ${backup.reason}`);
+  store.write((h) => {
+    const j = journalWriter(h, runId, move.threadKey);
+    const link = h.get("SELECT * FROM topic_job WHERE job_id = ?", move.jobId);
+    const dest = h.get("SELECT * FROM topic WHERE id = ?", move.to);
+    if (link?.topic_id !== move.from) throw new Error(`job ${move.jobId} is not in ${move.from} any more`);
+    if (!dest || dest.done_at != null || dest.thread_key !== move.threadKey) throw new Error("the target topic changed since the plan");
+    j("was", "topic_job", { key: { job_id: move.jobId }, prior: { ...link }, to: { topic_id: move.to } });
+    h.run("UPDATE topic_job SET topic_id = ? WHERE job_id = ?", move.to, move.jobId);
+    // liveStore.linkJob: the target is as new as the work it took
+    const updated = Math.max(dest.updated_at ?? 0, link.at ?? 0);
+    if (updated !== (dest.updated_at ?? 0)) {
+      j("was", "topic", { key: { id: move.to }, prior: { ...dest }, to: { updated_at: updated } });
+      h.run("UPDATE topic SET updated_at = ? WHERE id = ?", updated, move.to);
+    }
+    j("run", "cleanup", { runId, at: now, moveJob: move.jobId, from: move.from, to: move.to });
+    bumpRevision(h, move.threadKey);
+  });
+  live.flush();
+  return { runId, backup: backup.path };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // fingerprint and report
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -585,7 +634,7 @@ const row0 = () => ({ merge: 0, close: 0, "keep-active": 0, "keep-recent": 0, "k
 
 export function parseArgs(argv) {
   const a = { mode: "dry-run", samples: 10 };
-  const takes = new Set(["--store", "--requests", "--jobs", "--schedule", "--quiet-hours", "--now", "--run-id", "--report", "--samples", "--undo"]);
+  const takes = new Set(["--store", "--requests", "--jobs", "--schedule", "--quiet-hours", "--now", "--run-id", "--report", "--samples", "--undo", "--move-job", "--to"]);
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--apply") a.mode = "apply";
@@ -596,7 +645,7 @@ export function parseArgs(argv) {
     else if (takes.has(k)) {
       const v = argv[++i];
       if (v == null) throw new Error(`${k} needs a value`);
-      if (k === "--undo") { a.mode = "undo"; a.undo = v; } else a[k.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v;
+      if (k === "--undo") { a.mode = "undo"; a.undo = v; } else if (k === "--move-job") a.moveJob = v; else a[k.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v;
     } else throw new Error(`unknown option ${k}`);
   }
   return a;
@@ -619,6 +668,13 @@ export async function main(argv = process.argv.slice(2), io = { log: console.log
       const r = undoCleanup({ store, runId: a.undo, now });
       io.log(JSON.stringify(r, null, 2));
       return r;
+    }
+    if (a.moveJob) {
+      if (!a.to) throw new Error("--move-job needs --to <topicId>");
+      const move = planMoveJob({ store, live, jobId: a.moveJob, toTopicId: a.to });
+      const applied = a.mode === "apply" ? await applyMoveJob({ store, live, move, runId: a.runId ?? `cleanup_move_${new Date(now).toISOString().replace(/\D/g, "").slice(0, 14)}`, now }) : null;
+      io.log(JSON.stringify({ mode: a.mode, move, applied }, null, 2));
+      return { move, applied };
     }
     const evidence = readEvidence({ requestsPath: a.requests ?? join(home, "requests", "state.sqlite"), jobsPath: a.jobs ?? join(home, "delegate-jobs.json"), schedulePath: a.schedule ?? join(home, "schedule.json") });
     try {
