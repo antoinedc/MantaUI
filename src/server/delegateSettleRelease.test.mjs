@@ -459,15 +459,20 @@ test("with nine jobs whose reads hang, the healthy tenth is released after two l
 });
 
 test("four deliveries that hang do not keep a fifth finished job's slot", async () => {
-  const w = world(5, { deps: { postSynthetic: async (sid) => (sid === PARENT ? new Promise(() => {}) : undefined) } });
-  // every job posts to the same parent; make only jobs 1-4 hang: the fifth job's parent is another session
-  w.jobs[4].parentSessionID = "ses_other";
-  const pass = reconcileV2Jobs(w.deps);
-  const outcome = await Promise.race([pass.then(() => "pass-ended"), new Promise((r) => setTimeout(() => r("pass-hung"), 1000))]);
-  assert.equal(outcome, "pass-ended", "the settle pass does not wait for a delivery to a parent");
-  assert.deepEqual(w.jobs.map((j) => j.status), ["done", "done", "done", "done", "done"]);
-  for (let i = 0; i < 4; i++) assert.equal(w.jobs[i].completionDelivery, "pending", "a delivery that has not finished stays pending: the retry posts it");
-  await until(() => w.job(5).completionDelivery === "delivered");
+  let open;
+  const gate = new Promise((r) => (open = r)); // the parent answers when the test ends (a delivery in flight is remembered process-wide)
+  const w = world(5, { deps: { postSynthetic: async (sid) => (sid === PARENT ? gate : undefined) } });
+  w.jobs[4].parentSessionID = "ses_other"; // jobs 1-4 post to the hanging parent; the fifth to another
+  try {
+    const outcome = await Promise.race([reconcileV2Jobs(w.deps).then(() => "pass-ended"), new Promise((r) => setTimeout(() => r("pass-hung"), 1000))]);
+    assert.equal(outcome, "pass-ended", "the settle pass does not wait for a delivery to a parent");
+    assert.deepEqual(w.jobs.map((j) => j.status), ["done", "done", "done", "done", "done"]);
+    for (let i = 1; i <= 4; i++) assert.equal(w.job(i).completionDelivery, "pending", "a delivery that has not finished stays pending: the retry posts it");
+    await until(() => w.job(5).completionDelivery === "delivered");
+  } finally {
+    open();
+    await until(() => w.jobs.every((j) => j.completionDelivery === "delivered"));
+  }
 });
 
 test("a slow look shortens the wait for the next re-check: they are due 15 s, 45 s, 2 min, 5 min after the event", async () => {
