@@ -121,10 +121,13 @@ export const cases = [
       await ctx.http("POST", `/api/delegate/${done.id}/send`, { body: { prompt: "x" }, name: "POST /api/delegate/:id/send without a live tool call", mode: "status" });
       await ctx.http("POST", `/api/delegate/${done.id}/extend`, { body: { minutes: 15, reason: "x" }, name: "POST /api/delegate/:id/extend without a live tool call", mode: "status" });
       await ctx.http("POST", `/api/delegate/${done.id}/stop`, { body: {}, name: "POST /api/delegate/:id/stop without a live tool call", mode: "status" });
-      const viaTool = await turn(ctx, "beta/Jobs", callToolPrompt("delegate_stop", { id: done.id }), { step: "opencode:prompt (the model calls delegate_stop)" });
-      const stopPart = toolParts(await readMessages(ctx, parent.id), "delegate_stop").at(-1);
-      ctx.expect(stopPart?.state?.status === "completed", "the delegate_stop tool call completed (its route answered)");
-      viaTool.ev.close();
+      const stop = await toolCall(ctx, "beta/Jobs", "delegate_stop", { id: done.id }, ["http:POST /api/delegate/:param/stop"], { expectStatus: "error", mask: [/[0-9a-f]{8}/g] });
+      ctx.expect(/not running|finished|already/i.test(stop.output), `stopping a finished job is refused with a sentence, got ${stop.output}`);
+      await toolCall(ctx, "beta/Jobs", "delegate_extend", { id: done.id, minutes: 15, reason: "contract" }, ["http:POST /api/delegate/:param/extend"], { expectStatus: "error", mask: [/[0-9a-f]{8}/g] });
+      const sentRound = await toolCall(ctx, "beta/Jobs", "delegate_send", { id: done.id, prompt: "Reply with exactly: second round" }, ["http:POST /api/delegate/:param/send"], { mask: [/[0-9a-f]{8}/g] });
+      ctx.expect(sentRound.part.state.status === "completed", "delegate_send starts another round of a finished job");
+      await ctx.until(async () => (await listJobs(ctx, parent.id)).some((j) => j.status === "done" && j.result === "second round"), { what: "the second round to finish", timeoutMs: 90_000 });
+      await parentIdle(ctx, parent.id);
       ctx.observeEvents("the /events stream of an approval", ["event:delegate.approval.requested", "event:delegate.updated"], ev.frames, { only: (k) => k.startsWith("delegate."), chain: [] });
       ev.close();
       t.ev.close();

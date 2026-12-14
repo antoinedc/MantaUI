@@ -190,6 +190,12 @@ export async function startStack({ log = () => {}, keepRoot = false } = {}) {
     } catch {
       /* diagnostics only */
     }
+    try {
+      const withTools = mock.requests.findLast((r) => (r.body?.tools ?? []).some((t) => t.name === "subagent"));
+      writeFileSync(join(root, "logs", "tool-schemas.json"), JSON.stringify((withTools?.body?.tools ?? []).filter((t) => ["subagent", "write", "skill"].includes(t.name)), null, 1));
+    } catch {
+      /* diagnostics only */
+    }
     await mock.close?.();
     await sleep(300);
     for (const c of [server, oc]) {

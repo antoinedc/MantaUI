@@ -5,7 +5,7 @@
 // Needs a real model or a network and is therefore NOT covered (see notcovered.mjs): research_fetch / research_search (outside web),
 // agent_trial / agent_propose (model runs), plan_render with a real plan, topic_* and agent_* on a chat Manta leads.
 
-import { fixture, readMessages, toolCall } from "./_kit.mjs";
+import { describeMsgs, fixture, readMessages, toolCall } from "./_kit.mjs";
 
 const CHAT = "beta/Chat one";
 
@@ -113,7 +113,12 @@ export const cases = [
       const before = (await readMessages(ctx, jobsChat.id)).length;
       await ctx.http("POST", `/api/cap/${id}/done`, { body: { status: "done", result: { ok: true } }, name: "finish the job", mode: "exact" });
       await ctx.until(async () => (await readMessages(ctx, jobsChat.id)).length > before, { what: "the chat to be told the capability job finished", timeoutMs: 60_000 });
-      await ctx.until(async () => (await ctx.client.rpc("sessions:window-status")).body?.result?.[jobsChat.id]?.busy === false, { what: "the chat to go idle", timeoutMs: 60_000 });
+      await ctx
+        .until(async () => (await ctx.client.rpc("sessions:window-status")).body?.result?.[jobsChat.id]?.busy === false, { what: "the chat to go idle", timeoutMs: 40_000 })
+        .catch(async (e) => {
+          const st = (await ctx.client.rpc("sessions:window-status")).body?.result?.[jobsChat.id];
+          throw new Error(`${e.message}; status ${JSON.stringify(st)}; transcript ${describeMsgs(await readMessages(ctx, jobsChat.id), 4)}`);
+        });
       const done = await ctx.http("GET", `/api/cap/${id}`, { name: "read the finished job", mode: "schema" });
       ctx.expect(done.body?.status === "done", "the job is done");
       await ctx.http("GET", `/api/cap?sessionID=${encodeURIComponent(jobsChat.id)}`, { name: "list a chat's capability jobs", mode: "schema" });
