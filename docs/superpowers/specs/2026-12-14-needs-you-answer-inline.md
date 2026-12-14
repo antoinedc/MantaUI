@@ -330,5 +330,5 @@ All four open questions were answered with the recommended option, and the spec 
 - **Order:**
   - PR A (server): §4 and §5, tests in `engine.test.mjs` and `routes`/`agents` tests, and the gate run.
   - PR B (renderer): card and View item.
-  - @product-designer first for the card layout (question, three buttons, next line) and the View item dialog.
+  - @product-designer first for the card layout (question, three buttons, next line) and the View item dialog: done, see `2026-12-14-needs-you-answer-inline-design.md` and `2026-12-14-needs-you-answer-inline-mockup.html`.
   - @reviewer checks against §7.
