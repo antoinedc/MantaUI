@@ -79,8 +79,8 @@ export function ViewItemDialog({ itemId, number, title, asked, onClose }: { item
         {read.phase === "loading" && (
           <>
             <p className="m-0 text-text-muted">Loading item…</p>
-            <div className="my-2 h-3 w-4/5 rounded-xs bg-fill-active motion-safe:animate-pulse" />
-            <div className="my-2 h-3 w-3/5 rounded-xs bg-fill-active motion-safe:animate-pulse" />
+            <div className="my-2 h-3 w-[80%] rounded-xs bg-fill-active motion-safe:animate-pulse" />
+            <div className="my-2 h-3 w-[60%] rounded-xs bg-fill-active motion-safe:animate-pulse" />
             <div className="my-2 h-3 w-[70%] rounded-xs bg-fill-active motion-safe:animate-pulse" />
           </>
         )}
