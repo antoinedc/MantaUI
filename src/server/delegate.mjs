@@ -1428,7 +1428,8 @@ function launchRefusal(jobs, parentSessionID, input = null) {
 const isQueued = (j) => j?.status === "queued";
 // a queued record held back by the budget waits for that, not for a slot: it does not block the tracker's launches
 const waitsForSlot = (j) => isQueued(j) && j.waitReason !== "budget";
-const byQueuedAt = (a, b) => (a.queuedAt ?? 0) - (b.queuedAt ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+// (records queued in the same millisecond keep the order they were stored in: the sort is stable)
+const byQueuedAt = (a, b) => (a.queuedAt ?? 0) - (b.queuedAt ?? 0);
 /** The queued records in the order they start: oldest first, across every project. */
 export const queuedInOrder = (jobs) => (Array.isArray(jobs) ? jobs : []).filter(isQueued).sort(byQueuedAt);
 /** The 1-based place of a queued record in line; null when it isn't queued. */

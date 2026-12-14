@@ -7,7 +7,16 @@ import { call as serverCall } from "../lib/server.ts";
 import { arr, input, noInput, obj, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 import { requestArgs, requestFields, requestOptional } from "../lib/requestFields.ts";
-import { queuedText } from "../lib/queued.ts";
+
+// What a model is told when the box was full and its launch was queued instead of refused (the box starts it by itself). Also what
+// `agent_handoff` and `agent_start_task` say (agents.ts imports it: this file is installed with the V1 tools, that one is V2 only).
+export function queuedText(position: unknown, jobId: unknown): string {
+  return (
+    `Queued: all background slots are busy. It is number ${Number(position) || 1} in line and starts by itself when a slot frees; ` +
+    "its result comes back to this chat like any task. Do not schedule a retry and do not hand it off again. " +
+    `To cancel it, stop it like a running task. (job ${jobId})`
+  );
+}
 
 function humanMs(ms: number): string {
   const total = Math.max(0, Math.round(ms / 60_000));

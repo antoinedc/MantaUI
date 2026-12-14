@@ -21,7 +21,7 @@ import { call } from "../lib/server.ts";
 import { arr, input, noInput, obj, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 import { requestArgs, requestFields, requestOptional } from "../lib/requestFields.ts";
-import { queuedText } from "../lib/queued.ts";
+import { queuedText } from "./delegate.ts";
 
 const nullableStr = (description: string): Record<string, unknown> => ({ type: ["string", "null"], description });
 

@@ -77,6 +77,19 @@ test("shapeFleetTasks: running and paused tasks only; paused is 'paused by you';
   assert.deepEqual(out.running.map((t) => t.jobId).includes("x"), false, "not a specialist task");
 });
 
+test("shapeFleetTasks: a queued task is a row of its own that says its place in line; it has no session to read", () => {
+  const first = job({ id: "job_q1", status: "queued", queuedAt: NOW - 2 * MIN, createdAt: NOW - 2 * MIN, startedAt: null, finishedAt: null, childSessionID: "ses_never" });
+  const second = job({ id: "job_q2", status: "queued", queuedAt: NOW - MIN, createdAt: NOW - MIN, startedAt: null, finishedAt: null, childSessionID: "ses_never2", waitReason: "budget" });
+  const asked = [];
+  const { running } = shape([first, second, job({ status: "running", finishedAt: null })], { queueOrder: ["job_q1", "job_q2"], lineOf: (t) => (asked.push(t.sessionId), "reading the spec") });
+  const rows = Object.fromEntries(running.map((r) => [r.jobId, r]));
+  assert.equal(rows.job_q1.oneLiner, "Waiting for a slot · 1st in line");
+  assert.equal(rows.job_q2.oneLiner, "Waiting for the background budget");
+  assert.deepEqual([rows.job_q1.status, rows.job_q1.kind, rows.job_q1.sessionId, rows.job_q1.startedAt], ["in-progress", "task", null, NOW - 2 * MIN]);
+  assert.equal(asked.includes("ses_never") || asked.includes("ses_never2"), false, "the line of a session that doesn't exist yet is never read");
+  assert.equal(running.length, 3);
+});
+
 test("shapeFleetTasks: a row's title is plain words — the stored title, a handoff's own title, or the first sentence of the prompt — never the slug", () => {
   const out = shape([
     job({ id: "t1", status: "running", finishedAt: null, name: "build-the-fleet-needs-you-redesign", request: "Build the Fleet / Needs you redesign", requestedBy: "manta" }),
