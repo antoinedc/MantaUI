@@ -471,3 +471,72 @@ test("a slow look shortens the wait for the next re-check: they are due 15 s, 45
   await until(() => pending(w).length === 1);
   assert.deepEqual(pending(w).map((t) => t.ms), [22_000], "due at 45 s after the event, 23 s have passed");
 });
+
+// ---------------------------------------------------------------------------
+// a job known to have ended well is never failed as stalled while its result is unread
+// ---------------------------------------------------------------------------
+
+/** The warnings logged while `fn` runs. */
+async function withWarnings(fn) {
+  const lines = [];
+  const orig = console.warn;
+  console.warn = (...a) => lines.push(a.join(" "));
+  try {
+    await fn();
+  } finally {
+    console.warn = orig;
+  }
+  return lines;
+}
+
+test("result-unread → unknown read → recovery: never failed as stalled, one complete delivery", async () => {
+  let readable = false;
+  const w = quietWorld({ readLimitMs: 25, listMessages: async () => (readable ? said("the final answer") : new Promise(() => {})) });
+  const warns = await withWarnings(async () => {
+    assert.deepEqual(await settleV2Job(w.job(), w.deps), { settled: false, reason: "result-unread" });
+    assert.equal(w.job().resultUnreadSince, w.state.now, "the record remembers the job ended well (persisted with it)");
+
+    w.alwaysUnknown.add(childOf(1)); // the next look at the session is inconclusive, and the job is long quiet
+    await sweepDelegateJobs(w.deps, { settle: false });
+    assert.equal(w.job().status, "running", "an unknown read does not turn it into a stalled failure");
+    assert.equal(w.job().endReason ?? null, null);
+
+    w.alwaysUnknown.delete(childOf(1));
+    w.state.now += 31 * MIN; // still unreadable half an hour later
+    assert.equal((await settleV2Job(w.job(), w.deps)).reason, "result-unread");
+    w.state.now += MIN;
+    assert.equal((await settleV2Job(w.job(), w.deps)).reason, "result-unread");
+
+    readable = true;
+    await reconcileV2Jobs(w.deps);
+  });
+  assert.equal(w.job().status, "done");
+  assert.equal(w.job().result, "the final answer");
+  assert.equal(w.calls.synth.length, 1, "exactly one delivery");
+  assert.ok(w.calls.synth[0].body.text.includes("the final answer"));
+  assert.equal(warns.filter((l) => /still unread \(held/.test(l)).length, 3, "one line per re-read, with how long it has been held");
+  assert.ok(warns.some((l) => /still unread \(held 32 minutes/.test(l)) || warns.some((l) => /still unread \(held 3[12]/.test(l)), "the hold time is in the line");
+  assert.equal(warns.filter((l) => /WARNING .* held its slot/.test(l)).length, 1, "the long-hold warning is logged once");
+});
+
+test("a result-unread job is still ended by the time limit", async () => {
+  const w = quietWorld({ readLimitMs: 25, listMessages: async () => new Promise(() => {}) });
+  await withWarnings(() => settleV2Job(w.job(), w.deps));
+  assert.equal(w.job().status, "running");
+  w.state.now = T0 + 5 * 60 * MIN; // past the 4 h ceiling
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.equal(w.job().status, "failed");
+  assert.equal(w.job().endReason, "time-limit");
+});
+
+test("a result-unread job whose child is busy again goes back to the normal stall rule", async () => {
+  let active = false;
+  const w = quietWorld({ readLimitMs: 25, listMessages: async () => new Promise(() => {}), listActiveIds: async () => (active ? [childOf(1)] : []) });
+  await withWarnings(() => settleV2Job(w.job(), w.deps));
+  assert.notEqual(w.job().resultUnreadSince, null);
+  active = true; // a steered continuation is running
+  await settleV2Job(w.job(), w.deps);
+  assert.equal(w.job().resultUnreadSince, null);
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.equal(w.job().endReason, "stalled");
+});

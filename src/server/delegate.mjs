@@ -192,6 +192,11 @@ const RECHECK_MAX_JOBS = 200;
 const RECHECK_REASONS = new Set(["unknown", "no-outcome", "lost-pending", "descendants", "reply-pending", "no-input", "result-unread"]);
 // The code of the error a time-limited read rejects with (finishV2Job tells a timed-out transcript read from a failed one by it).
 const READ_TIMEOUT = "READ_TIMEOUT";
+// A job that finished well but whose result cannot be read stays running (its slot is held) and is re-read by the re-checks and the 30 s settle
+// poller. THE GUARANTEE, stated plainly: there is no separate recovery path. While the transcript keeps timing out the job holds its slot until
+// the read works or the job's time-limit ceiling ends it (the stall rule never does: `resultUnreadSince` on the record exempts it). Each re-read logs
+// one line with how long the job has been held, and a job held longer than this logs one warning.
+const RESULT_UNREAD_WARN_MS = 30 * 60_000;
 // Active-session reconciler cadence (adopts busy sessions nothing tracks).
 const ACTIVE_RECONCILE_INTERVAL_MS = 15_000;
 
@@ -4125,6 +4130,33 @@ export async function settleV2Job(job, deps = {}, opts = {}) {
 // Jobs a settle is reading right now (job id -> how many).
 const settling = new Map();
 
+/**
+ * A job known to have ended well whose result could not be read: remember it ON THE RECORD (persisted, so a restart keeps it), so no inconclusive
+ * read can make the stall rule fail it later (judgeLiveness); log how long it has been held, and warn once past RESULT_UNREAD_WARN_MS.
+ */
+async function noteResultUnread(job, deps) {
+  const nowMs = (deps.now ?? (() => Date.now()))();
+  try {
+    let live = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id);
+    if (!live || live.status !== "running") return;
+    if (live.resultUnreadSince == null) live = (await patchJob(job.id, { resultUnreadSince: nowMs }, deps, { onlyIf: (j) => j.status === "running" && j.resultUnreadSince == null })) ?? live;
+    const held = Math.max(0, nowMs - (live.resultUnreadSince ?? nowMs));
+    console.warn(`[delegate] ${job.id} finished well but its result is still unread (held ${formatDuration(held)}); re-reading it`);
+    if (held > RESULT_UNREAD_WARN_MS && !live.resultUnreadWarned) {
+      await patchJob(job.id, { resultUnreadWarned: true }, deps, { onlyIf: (j) => j.status === "running" });
+      console.warn(`[delegate] WARNING ${job.id} has held its slot for ${formatDuration(held)}: its transcript keeps timing out. Only a read that works, or its time limit, will end it.`);
+    }
+  } catch (e) {
+    console.warn(`[delegate] noting the unread result of ${job.id} failed:`, e?.message ?? e);
+  }
+}
+
+/** The job is running again (its child is busy): it no longer holds a finished result, so the marker goes. */
+async function clearResultUnread(job, deps) {
+  if (job.resultUnreadSince == null) return;
+  await patchJob(job.id, { resultUnreadSince: null, resultUnreadWarned: null }, deps, { onlyIf: (j) => j.status === "running" && j.resultUnreadSince != null });
+}
+
 async function settleV2JobInner(job, deps, { hint, settledBy = null } = {}) {
   deps = limitReads(deps);
   const { listActiveIds, readSession } = deps;
@@ -4190,6 +4222,7 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null } = {}) {
   }
   if (active.has(job.childSessionID)) {
     lostRuns.delete(job.id);
+    await clearResultUnread(job, deps);
     return { settled: false, reason: "active" };
   }
   if (!outcome || !fresh) return judgeLostRun(job, session, active, deps, { confirmed });
@@ -4251,7 +4284,10 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null } = {}) {
   // BEFORE the terminal write so that write can say `deferred` (spec §4.3).
   if (manta && t.status === "done" && !interrupted && job.specialist === true) await runEndingGate(job, deps);
   const finished = await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt });
-  if (finished?.skipped === "result-unread") return { settled: false, reason: "result-unread" };
+  if (finished?.skipped === "result-unread") {
+    await noteResultUnread(job, deps);
+    return { settled: false, reason: "result-unread" };
+  }
   if (!manta) relayResultFromRetiredParent(job, deps);
   return { settled: true, status: t.status };
 }
@@ -6467,6 +6503,8 @@ async function judgeLiveness(job, deps) {
   }
 
   if (job.launchState !== "running" || !liveness) return;
+  // A job known to have ended well (its result could not be read in time) is not stalled, whatever a later read says: only the time limit above ends it.
+  if (job.resultUnreadSince != null) return;
   const verdict = liveness.judgeStall(job.id, clock());
   if (!verdict.stalled) return;
   // A job whose end is being settled is not stalled, it is finishing: its settle (an idle child that succeeded, its transcript still being read)
@@ -6486,6 +6524,7 @@ async function judgeLiveness(job, deps) {
     onlyIf: (live) =>
       sameRun(live) &&
       !settling.has(job.id) && // (a settle that started since: its end wins)
+      live.resultUnreadSince == null &&
       liveness.get(job.id)?.lastProgressAt === verdict.lastProgressAt &&
       liveness.judgeStall(job.id, clock()).stalled,
   });
