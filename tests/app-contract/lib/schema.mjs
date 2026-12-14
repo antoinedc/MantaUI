@@ -36,7 +36,7 @@ export function mergeSchemas(a, b) {
 export function inferSchema(v) {
   const t = typeOf(v);
   if (t === "object") {
-    const keys = Object.keys(v).sort();
+    const keys = Object.keys(v).filter((k) => v[k] !== undefined).sort();
     return { type: "object", properties: Object.fromEntries(keys.map((k) => [k, inferSchema(v[k])])), required: keys };
   }
   if (t === "array") {
@@ -56,15 +56,17 @@ export function validateAgainst(schema, value) {
   if (!fn) cache.set(schema, (fn = ajv.compile(schema)));
   if (fn(value)) return [];
   return (fn.errors ?? []).slice(0, 12).map((e) => {
-    const where = e.instancePath || "(body)";
+    // ajv 8 reports `instancePath` ("/a/0/b"), ajv 6 `dataPath` (".a[0].b"): both are accepted
+    const dp = e.dataPath ? e.dataPath.replace(/\['?([^\]']+)'?\]/g, "/$1").replace(/\./g, "/") : "";
+    const where = (e.instancePath ?? dp) || "(body)";
     if (e.keyword === "required") return `${where}: missing field "${e.params.missingProperty}"`;
-    if (e.keyword === "type") return `${where}: expected ${[].concat(e.params.type).join("|")}, got ${typeOf(valueAt(value, e.instancePath))}`;
+    if (e.keyword === "type") return `${where}: expected ${[].concat(e.params.type).join("|")}, got ${typeOf(valueAt(value, where))}`;
     return `${where}: ${e.message}`;
   });
 }
 
 function valueAt(v, pointer) {
-  if (!pointer) return v;
+  if (!pointer || pointer === "(body)") return v;
   let cur = v;
   for (const part of pointer.split("/").slice(1)) cur = cur?.[part.replace(/~1/g, "/").replace(/~0/g, "~")];
   return cur;

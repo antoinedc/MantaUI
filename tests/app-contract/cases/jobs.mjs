@@ -99,6 +99,7 @@ export const cases = [
         });
       const shown = await ctx.rpc("delegate:pending-approvals", [parent.id], { name: "the pending approval", mode: "schema" });
       ctx.expect(shown.result.length === 1 && JSON.stringify(shown.result[0]).includes(parent.id), `one approval is pending for this chat, got ${JSON.stringify(shown.result)?.slice(0, 300)}`);
+      ctx.observe("the approval card the delegate tool raised", ["http:POST /api/delegate"], { held: true, toolsDeclared: pending[0].tools });
       const approvalId = pending[0].id;
       const approved = await ctx.rpc("delegate:approve", [{ id: approvalId }], { name: "approve it", mode: "schema" });
       ctx.expect(approved.result?.ok === true, `approve answered ${JSON.stringify(approved.body)}`);

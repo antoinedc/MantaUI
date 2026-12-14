@@ -35,7 +35,7 @@ export const keyOf = (f) => {
 const noise = new Set(["heartbeat", "(unparsed)"]);
 
 /** The frame as a client receives it (envelope + payload), with binary frames described by their size only. */
-const shapeSource = (f) => ({ kind: f.kind, ...(f.sub !== undefined ? { sub: f.sub } : {}), ...(f.sessionId !== undefined ? { sessionId: typeof f.sessionId } : {}), payload: f.payload });
+const shapeSource = (f) => ({ kind: f.kind, ...(f.sub !== undefined ? { sub: f.sub } : {}), ...(f.sessionId !== undefined ? { sessionId: typeof f.sessionId } : {}), ...(f.payload !== undefined ? { payload: f.payload } : {}) });
 
 /** Reduce raw frames to the recorded summary + the in-memory samples used for shape validation on replay. */
 export function summarizeEvents(frames, { chain = CHAIN, only = null } = {}) {

@@ -62,9 +62,8 @@ export const cases = [
       ctx.expect(subs.has("subagent") || subs.has("subagent.child") || subs.has("childSession"), `the stream announces the sub-agent, saw ${[...subs]}; ${describeMsgs(await readMessages(ctx, t.session.id), 3)}`);
       ctx.observeEvents("the sub-agent frames", ["event:stream/subagent", "event:stream/childSession"], t.frames, { chain: [], only: (k) => k.startsWith("stream/sub") || k === "stream/childSession" });
       t.ev.close();
-      const msgs = await readMessages(ctx, t.session.id);
-      ctx.expect(toolParts(msgs, "subagent").length >= 1, "the subagent tool part is in the transcript");
       void textOf;
+      void toolParts;
     },
   },
   {

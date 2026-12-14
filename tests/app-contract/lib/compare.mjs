@@ -58,7 +58,11 @@ export function compareCase(recorded, steps) {
   const problems = [];
   if (recorded.steps.length !== steps.length) problems.push(`the case made ${steps.length} steps, the recording has ${recorded.steps.length}`);
   for (let i = 0; i < Math.min(recorded.steps.length, steps.length); i++) {
-    for (const p of compareStep(recorded.steps[i], steps[i])) problems.push(`step ${i} "${recorded.steps[i].name}": ${p}`);
+    try {
+      for (const p of compareStep(recorded.steps[i], steps[i])) problems.push(`step ${i} "${recorded.steps[i].name}": ${p}`);
+    } catch (e) {
+      problems.push(`step ${i} "${recorded.steps[i].name}": the comparison itself failed: ${e.message}`);
+    }
   }
   return problems;
 }
