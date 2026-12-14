@@ -321,3 +321,50 @@ test("a topic that takes a merge and is itself quiet is merged into first, then 
     assert.equal(w.live.topic("top_t").doneKind, "quiet");
   });
 });
+
+test("--schedule-leftovers closes a topic a schedule made once its schedule is gone, whatever its age, and marks it seen", async () => {
+  await run({}, async (w) => {
+    handoff(w, "top_empty", { at: TODAY - HOUR, message: null, title: "retry 5 handoffs" });
+    w.live.linkSchedule("sch_gone", "top_empty");
+    handoff(w, "top_launch", { at: TODAY - HOUR, title: "retry 6 handoffs" }); // the launch message the floor guessed is not a message the founder sent in
+    w.live.linkSchedule("sch_gone2", "top_launch");
+    handoff(w, "top_job", { at: TODAY - 2 * HOUR, title: "retry 7 handoffs", jobs: ["job_done"] }); // one finished job with a title of its own
+    w.live.linkSchedule("sch_gone3", "top_job");
+    const ev = evidence({ ops: { job_done: op("m_top_job", { titles: ["Reel moments: player shows the whole embed"] }) } });
+    assert.deepEqual(plan(w, ev).decisions.map((d) => d.kind), ["keep-recent", "keep-recent", "keep-recent"], "without the option the quiet window holds them");
+    const p = plan(w, ev, { scheduleLeftovers: true });
+    assert.deepEqual(p.decisions.map((d) => [d.topicId, d.kind, d.leftover]).sort(), [["top_empty", "close", true], ["top_job", "close", true], ["top_launch", "close", true]]);
+    const r = await applyPlan({ store: w.store, live: w.live, plan: p, runId: "run_left", now: TODAY });
+    assert.deepEqual(r.applied, { merged: 0, closed: 3 });
+    const done = rows(w, "SELECT id, done_at, done_kind, outcome_seen_at FROM topic ORDER BY id");
+    assert.ok(done.every((d) => d.done_kind === "quiet" && d.outcome_seen_at === d.done_at), "closed quiet and seen (nothing for the founder to read)");
+    assert.deepEqual(rows(w, "SELECT 1 FROM topic_post"), [], "no card");
+    // and the undo takes them back
+    const before = fingerprint(w.store.path);
+    undoCleanup({ store: w.store, runId: "run_left", now: TODAY });
+    assert.equal(rows(w, "SELECT count(*) AS n FROM topic WHERE done_at IS NOT NULL")[0].n, 0);
+    assert.ok(!sameContent(before, fingerprint(w.store.path)));
+  });
+});
+
+test("--schedule-leftovers keeps what is not a leftover: a live or disabled schedule, running or waiting work, a held topic, a touched one, a title that is a job's own, an unexplained job", async () => {
+  await run({}, async (w) => {
+    const sched = (id, schedule = `sch_${id}`) => { handoff(w, id, { at: TODAY - HOUR, message: null, title: `retry ${id}` }); w.live.linkSchedule(schedule, id); };
+    sched("top_live"); sched("top_disabled"); sched("top_running"); sched("top_held"); sched("top_touched"); sched("top_sameTitle"); sched("top_noevidence"); sched("top_failed");
+    w.live.linkJob("job_run", "top_running", TODAY - HOUR);
+    w.live.linkJob("job_same", "top_sameTitle", TODAY - HOUR);
+    w.live.linkJob("job_unknown", "top_noevidence", TODAY - HOUR);
+    w.live.linkJob("job_failed", "top_failed", TODAY - HOUR);
+    w.live.addHold({ topicId: "top_held", kind: "tracker", text: "waiting", sourceRef: "item_1" });
+    w.live.setRow({ sessionId: "ses_chat", messageId: "m_chip", topicId: "top_touched", reason: "chip", at: TODAY - HOUR });
+    const ev = evidence({
+      ops: { job_same: op("m_x", { titles: ["retry top_sameTitle"] }) },
+      jobs: [{ id: "job_run", status: "running", title: "other" }, { id: "job_failed", status: "failed", finishedAt: TODAY - HOUR, title: "other" }],
+      schedules: [{ id: "sch_top_live" }, { id: "sch_top_disabled", disabled: true }],
+    });
+    const p = plan(w, ev, { scheduleLeftovers: true });
+    assert.deepEqual(Object.fromEntries(p.decisions.map((d) => [d.topicId, d.kind])), {
+      top_live: "keep-active", top_disabled: "keep-recent", top_running: "keep-active", top_held: "keep-active", top_touched: "keep-touched", top_sameTitle: "keep-recent", top_noevidence: "keep-recent", top_failed: "keep-active",
+    });
+  });
+});

@@ -12,7 +12,7 @@
 // into it, a title somebody set, a Done that is not a quiet close, a card / promotion / suggestion / post). It is listed.
 //
 //   node scripts/topics-cleanup-handoff-dupes.mjs [--store <state.sqlite>] [--dry-run | --apply | --undo <runId>] [--live]
-//     [--requests <requests/state.sqlite>] [--jobs <delegate-jobs.json>] [--schedule <schedule.json>] [--quiet-hours <n>] [--now <ms>] [--run-id <id>]
+//     [--requests <requests/state.sqlite>] [--jobs <delegate-jobs.json>] [--schedule <schedule.json>] [--quiet-hours <n>] [--schedule-leftovers] [--now <ms>] [--run-id <id>]
 //     [--report <file.json>] [--samples <n>] [--json]
 //
 //   --dry-run (default)  plan and print; nothing is written (no backup, no journal)
@@ -20,6 +20,8 @@
 //                        TRANSACTION PER CONVERSATION (busy timeout 5 s: manta-server keeps the file open in WAL mode). Every row it deletes or changes goes into
 //                        `topic_resort_journal` under the run id. On the box's own store (the default path) it needs --live.
 //   --undo <runId>       take a run back from its journal. A row somebody changed since is left as it is and listed.
+//   --schedule-leftovers also close, whatever their age, the topics a schedule made and left behind: linked to schedules that are all gone from schedule.json,
+//                        nothing running or waiting, no hold, and a title that is not that of any of its jobs (a schedule's label). Closed as seen (nothing for the founder to read).
 //   --quiet-hours        the quiet window (default: the box's, `QUIET_AFTER_MS` = 72 h). The report also says what a shorter window would close.
 //
 // Evidence (all read-only; never written): the topic store; the request store (`operation`: the job's request, its source message, `continueJob`, `item`);
@@ -66,14 +68,15 @@ export function readEvidence({ requestsPath, jobsPath, schedulePath }) {
   const rq = new DatabaseSync(requestsPath, { readOnly: true });
   rq.exec("PRAGMA query_only = 1");
   const opSql = rq.prepare(
-    `SELECT request_id, json_extract(source_span, '$.userMessageId') AS source, json_extract(intent, '$.intent.input.continueJob') AS cont, json_extract(intent, '$.intent.input.item') AS item
-       FROM operation WHERE job_id = ? ORDER BY rowid LIMIT 1`,
+    `SELECT o.request_id, json_extract(o.source_span, '$.userMessageId') AS source, json_extract(o.intent, '$.intent.input.continueJob') AS cont, json_extract(o.intent, '$.intent.input.item') AS item,
+            json_extract(o.intent, '$.intent.input.title') AS ititle, r.title AS rtitle
+       FROM operation o LEFT JOIN request r ON r.id = o.request_id WHERE o.job_id = ? ORDER BY o.rowid LIMIT 1`,
   );
   const itemSql = rq.prepare("SELECT job_id FROM operation WHERE job_id IS NOT NULL AND json_extract(intent, '$.intent.input.item') = ?");
   return {
     opOfJob(id) {
       const r = opSql.get(id);
-      return r ? { requestId: r.request_id ?? null, source: r.source || null, continueJob: r.cont || null, item: r.item || null } : null;
+      return r ? { requestId: r.request_id ?? null, source: r.source || null, continueJob: r.cont || null, item: r.item || null, titles: [r.ititle, r.rtitle].filter(Boolean) } : null;
     },
     jobsOnItem: (item) => itemSql.all(item).map((r) => r.job_id),
     job: (id) => jobs.get(id) ?? null,
@@ -146,7 +149,21 @@ function votesOfJob({ jobId, own, ownCreatedAt, ev, topicOfJob, topicsOfMessage,
       for (const t of older) vote(t.id, "request source, a copy of it in an older topic", label);
     } else for (const t of holders) vote(t.id, "request source", label);
   }
-  return { votes, selfSource, hasEvidence: !!op || !!rec };
+  return { votes, selfSource, hasEvidence: !!op || !!rec, titles: [...(op?.titles ?? []), ...(rec?.title ? [rec.title] : [])] };
+}
+
+/**
+ * A topic a schedule made and left behind: it is linked to schedules and every one of them is gone from schedule.json, and its title is not the title of any of
+ * its jobs (the floor titles a topic from its job's request, else the job, else the launch message; a title that is none of them is the schedule's own label,
+ * "retry 5 handoffs"). The caller has already established that nothing runs, nothing waits and no hold is set; its jobs, if any, have finished or are gone.
+ * A job nobody left a record of (no request, no job record) makes it undecidable: not a leftover. The launch message the floor attached (reason "handoff") is
+ * the box's guess, not something the founder sent into the topic: a message he sent there makes the topic "touched" and it never gets here.
+ */
+function isScheduleLeftover(d, f) {
+  if (!(f.schedules > 0 && f.existingSchedules === 0)) return false;
+  if (!d.jobEvidence.every((j) => j.hasEvidence)) return false;
+  const own = titleKey(d.title).slice(0, 50);
+  return !d.jobEvidence.some((j) => j.titles.some((t) => titleKey(t).slice(0, 50) === own));
 }
 
 /** `a` and `b` name the same work: the same title once case and spacing are ignored. */
@@ -155,9 +172,10 @@ const prToken = (t) => /\bPR\s*#?(\d{2,6})\b/i.exec(String(t ?? ""))?.[1] ?? nul
 
 /**
  * Read everything and decide, for every open handoff topic, one of: merge, close, keep-active, keep-recent, keep-touched. Writes nothing.
- * @param {{ store: ReturnType<typeof createTopicStore>, live: ReturnType<typeof createLiveStore>, evidence: ReturnType<typeof readEvidence>, now: number, quietMs?: number }} a
+ * `scheduleLeftovers`: also close, whatever their age, the topics a schedule made whose schedules are all gone (`isScheduleLeftover`).
+ * @param {{ store: ReturnType<typeof createTopicStore>, live: ReturnType<typeof createLiveStore>, evidence: ReturnType<typeof readEvidence>, now: number, quietMs?: number, scheduleLeftovers?: boolean }} a
  */
-export function planCleanup({ store, live, evidence: ev, now, quietMs = QUIET_AFTER_MS }) {
+export function planCleanup({ store, live, evidence: ev, now, quietMs = QUIET_AFTER_MS, scheduleLeftovers = false }) {
   live.ensure();
   const threads = live.threads();
   const sql = (fn) => store.read(fn);
@@ -195,7 +213,8 @@ export function planCleanup({ store, live, evidence: ev, now, quietMs = QUIET_AF
       const links = ids.flatMap((i) => jobsOf.get(i) ?? []);
       const records = [...new Map(links.map((l) => [l.job_id, resolveJob(ev, l.job_id)]).filter(([, r]) => r)).values()];
       const schedules = ids.flatMap((i) => live.scheduleIdsOf(i));
-      const liveSchedules = schedules.filter((s) => { const r = ev.schedule(s); return r && !r.disabled; });
+      const existingSchedules = schedules.filter((s) => ev.schedule(s));
+      const liveSchedules = existingSchedules.filter((s) => !ev.schedule(s).disabled);
       const working = records.filter((j) => WORKING_JOB.has(j.status));
       const ended = records.filter((j) => !working.includes(j) && Number.isFinite(j.finishedAt)).sort((a, b) => b.finishedAt - a.finishedAt);
       const last = ended[0] ?? null;
@@ -204,7 +223,7 @@ export function planCleanup({ store, live, evidence: ev, now, quietMs = QUIET_AF
       const newestMessageAt = Math.max(...ids.map((i) => newestMember.get(i) ?? 0), ...links.map((l) => l.at ?? 0), 0) || null;
       const status = topicStatus({ openAsks: 0, holds: holds.length, lastWork, seenAt: thread.lastSeenAt, runningWork: working.length, turnRunning: false, liveCard: false, doneAt: null, newestMessageAt }, now);
       const lastActivity = Math.max(...ids.map((i) => Math.max(byId.get(i)?.createdAt ?? 0, byId.get(i)?.updatedAt ?? 0)), newestMessageAt ?? 0, ...records.map((j) => j.finishedAt ?? 0));
-      return { ids, jobs: links.length, working: working.length, holds: holds.length, schedules: schedules.length, liveSchedules: liveSchedules.length, status, lastWork, lastActivity, newestMessageAt };
+      return { ids, jobs: links.length, working: working.length, holds: holds.length, schedules: schedules.length, existingSchedules: existingSchedules.length, liveSchedules: liveSchedules.length, status, lastWork, lastActivity, newestMessageAt };
     };
 
     const handoffs = topics.filter((t) => t.createdBy === "handoff" && t.doneAt == null).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
@@ -254,7 +273,7 @@ export function planCleanup({ store, live, evidence: ev, now, quietMs = QUIET_AF
         }
       }
       if (blocked && !ownMessage && per.some((p) => p.votes.size)) candidates.push({ ...base, kind: "merge-blocked", reason: blocked, jobs: links.length });
-      decisions.push({ ...base, kind: "pending-close" });
+      decisions.push({ ...base, kind: "pending-close", ownLaunch: ownMessage, jobEvidence: per.map((p) => ({ jobId: p.jobId, hasEvidence: p.hasEvidence, selfSource: p.selfSource, titles: p.titles })) });
     }
 
     // ----- 2/3. close or keep: with the duplicates merged in, so a target's facts include what it took over
@@ -262,7 +281,7 @@ export function planCleanup({ store, live, evidence: ev, now, quietMs = QUIET_AF
       if (d.threadKey !== thread.key || d.kind !== "pending-close") continue;
       const f = factsOf(d.topicId);
       d.lastActivity = f.lastActivity;
-      d.facts = { jobs: f.jobs, working: f.working, holds: f.holds, schedules: f.schedules, liveSchedules: f.liveSchedules, status: f.status };
+      d.facts = { jobs: f.jobs, working: f.working, holds: f.holds, schedules: f.schedules, existingSchedules: f.existingSchedules, liveSchedules: f.liveSchedules, status: f.status };
       const running = f.working > 0;
       const waiting = f.status === "waiting" || f.holds > 0;
       const ended = !running && !waiting && f.liveSchedules === 0 && f.status !== "inProgress";
@@ -270,6 +289,12 @@ export function planCleanup({ store, live, evidence: ev, now, quietMs = QUIET_AF
       if (!ended) {
         d.kind = "keep-active";
         d.reason = running ? "a job is running" : waiting ? "waiting on the founder" : f.liveSchedules > 0 ? "a schedule is still firing" : "work in progress";
+      } else if (scheduleLeftovers && isScheduleLeftover(d, f)) {
+        // whatever its age: a schedule made it (its title is the schedule's label), the schedule is gone, no job of it runs or waits, no hold
+        d.kind = "close";
+        d.at = f.lastActivity;
+        d.leftover = true;
+        d.reason = `schedule leftover (${f.schedules} schedule(s) gone, ${f.jobs} job(s) ended), last activity ${stamp(f.lastActivity)}`;
       } else if (now - f.lastActivity >= quietMs) {
         d.kind = "close";
         d.at = f.lastActivity;
@@ -371,7 +396,7 @@ function mergeRows(h, j, { from, to, runId, at }) {
 }
 
 /** Close a topic the way outcome.mjs `closeSorted` does (no card, no model call): `setDone` kind quiet, `saveOutcome` from the note, seen when it is already old. */
-function closeRows(h, j, { id, doneAt, now }) {
+function closeRows(h, j, { id, doneAt, now, seen = false }) {
   const t = h.get("SELECT * FROM topic WHERE id = ?", id);
   j("was", "topic", { key: { id }, prior: { ...t }, to: { done_at: doneAt, done_kind: "quiet" } });
   const o = h.get("SELECT * FROM topic_outcome WHERE topic_id = ?", id);
@@ -386,7 +411,7 @@ function closeRows(h, j, { id, doneAt, now }) {
   // liveStore.setDone
   h.run("UPDATE topic SET done_at = ?, done_kind = ?, outcome_seen_at = NULL, updated_at = MAX(COALESCE(updated_at,0), ?) WHERE id = ?", doneAt, "quiet", doneAt, id);
   // liveStore.markSeen, as closeSorted calls it: a topic that went quiet over two days ago is already seen (Older)
-  if (doneAt <= now - OLDER_AFTER_MS) h.run("UPDATE topic SET outcome_seen_at = ? WHERE id = ? AND done_at IS NOT NULL AND outcome_seen_at IS NULL", doneAt, id);
+  if (seen || doneAt <= now - OLDER_AFTER_MS) h.run("UPDATE topic SET outcome_seen_at = ? WHERE id = ? AND done_at IS NOT NULL AND outcome_seen_at IS NULL", doneAt, id);
 }
 
 /**
@@ -420,7 +445,7 @@ export async function applyPlan({ store, live, plan, runId, now }) {
             const newest = h.get("SELECT max(at) AS m FROM topic_message WHERE topic_id = ?", d.topicId).m ?? 0;
             const linked = h.get("SELECT max(at) AS m FROM topic_job WHERE topic_id = ?", d.topicId).m ?? 0;
             if (Math.max(newest, linked, t.created_at ?? 0) > d.at) { res.skipped.push({ topicId: d.topicId, why: "new activity since the plan" }); continue; }
-            closeRows(h, j, { id: d.topicId, doneAt: d.at, now });
+            closeRows(h, j, { id: d.topicId, doneAt: d.at, now, seen: d.leftover === true });
             res.closed++;
           }
         }
@@ -566,6 +591,7 @@ export function parseArgs(argv) {
     if (k === "--apply") a.mode = "apply";
     else if (k === "--dry-run") a.mode = "dry-run";
     else if (k === "--live") a.live = true;
+    else if (k === "--schedule-leftovers") a.scheduleLeftovers = true;
     else if (k === "--json") a.json = true;
     else if (takes.has(k)) {
       const v = argv[++i];
@@ -596,7 +622,7 @@ export async function main(argv = process.argv.slice(2), io = { log: console.log
     }
     const evidence = readEvidence({ requestsPath: a.requests ?? join(home, "requests", "state.sqlite"), jobsPath: a.jobs ?? join(home, "delegate-jobs.json"), schedulePath: a.schedule ?? join(home, "schedule.json") });
     try {
-      const plan = planCleanup({ store, live, evidence, now, quietMs });
+      const plan = planCleanup({ store, live, evidence, now, quietMs, scheduleLeftovers: a.scheduleLeftovers === true });
       let applied = null;
       if (a.mode === "apply") applied = await applyPlan({ store, live, plan, runId: a.runId ?? `cleanup_${new Date(now).toISOString().replace(/\D/g, "").slice(0, 14)}`, now });
       const report = { mode: a.mode, plan, whatIf: whatIf(plan), applied, after: applied ? openCounts(store) : null };
