@@ -183,7 +183,12 @@ export function createCore(d) {
     const stats = new Map(live.statsOfThread(key).map((r) => [r.id, { n: Number(r.n), newest: r.newest ?? 0 }]));
     const group = (rows, f = (r) => r.topic_id) => {
       const m = new Map();
-      for (const r of rows) m.set(f(r), [...(m.get(f(r)) ?? []), r]);
+      for (const r of rows) {
+        const k = f(r);
+        const list = m.get(k);
+        if (list) list.push(r);
+        else m.set(k, [r]);
+      }
       return m;
     };
     const sessionRows = live.rowsOfSession(liveSid);
