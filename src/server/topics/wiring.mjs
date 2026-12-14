@@ -104,9 +104,20 @@ export function createTopicModel({ summaryModel, oc, budget = null, caps }) {
  * @param {{ running?: Function, ids?: Function }} [p.liveCards]  stage 4a
  * @param {{ store?: object, requestStorePath?: string, reportFile?: string, now?: () => number, delayMs?: number, log?: Function }} [p.options]
  */
+export const WINDOW_STATUS_TTL_MS = 2_000;
+
 export function createTopicsEngine(p) {
   const { options = {} } = p;
   const store = options.store ?? createTopicStore();
+  // Every window's status is computed over all of the box's windows, and the topics engine asks for it once per thread
+  // it summarizes: on a busy box that was a tenth of the server's main thread. Running/asking state a second or two old
+  // is fine for summaries, so one computation is shared for WINDOW_STATUS_TTL_MS.
+  let statusCache = null;
+  const windowStatus = () => {
+    const t = Date.now();
+    if (!statusCache || t - statusCache.at >= WINDOW_STATUS_TTL_MS) statusCache = { at: t, value: p.windowStatus?.() ?? {} };
+    return statusCache.value;
+  };
   const readRequests = () => readRequestFacts({ path: options.requestStorePath ?? requestStorePath(), now: (options.now ?? Date.now)() });
   const planner = createTopicPlanner({
     store,
@@ -135,7 +146,7 @@ export function createTopicsEngine(p) {
     live: () => {
       const running = new Set();
       const asks = new Map();
-      for (const [sid, st] of Object.entries(p.windowStatus() ?? {})) {
+      for (const [sid, st] of Object.entries(windowStatus())) {
         if (st?.running) running.add(sid);
         if (st?.attention === "question" || st?.attention === "permission" || st?.attentionBelow) asks.set(sid, 1);
       }
@@ -149,7 +160,7 @@ export function createTopicsEngine(p) {
   const liveFacts = () => {
     const running = new Set();
     const asks = new Map();
-    for (const [sid, st] of Object.entries(p.windowStatus() ?? {})) {
+    for (const [sid, st] of Object.entries(windowStatus())) {
       if (st?.running) running.add(sid);
       if (st?.attention === "permission") asks.set(sid, "permission");
       else if (st?.attention === "question" || st?.attentionBelow) asks.set(sid, "question");
