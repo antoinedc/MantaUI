@@ -5861,36 +5861,17 @@ function queuedInputOf(input) {
 // reservation (`launchState:"request-reserved"`, the request's operation stays `launching`); its code version's checkout is already prepared.
 function queuedRecordOf({ input, prompt, name, tracked, requestedModel, now: t }) {
   const jobId = tracked?.operation.jobId ?? genId();
-  const specialist = input?.specialist === true;
   return {
-    id: jobId,
-    ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash, requestCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
-    ...(!tracked && currentUntrackedLaunch() ? { requestUntracked: { reason: currentUntrackedLaunch().reason } } : {}),
-    name,
-    ...initialTitle(input, prompt),
-    prompt,
-    ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
-    ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
-    model: requestedModel ?? null,
-    requestedModel: requestedModel ?? null,
+    ...askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }),
     parentSessionID: input.parentSessionID,
     parentDirectory: input.parentDirectory,
     childSessionID: tracked?.operation.childSessionId ?? mintSessionId(),
     origin: "delegate",
     link: input?.link ?? null,
     actor: input?.actor ?? "user",
-    ...(specialist ? { specialist: true } : {}),
+    ...(input?.specialist === true ? { specialist: true } : {}),
     rootJobId: jobId,
-    ...(seatAddedOf(input?.project, "slug", "name") ? { project: seatAddedOf(input.project, "slug", "name") } : {}),
-    ...(input?.startedFrom === "agent-chat" || input?.startedFrom === "lead-handoff" ? { startedFrom: input.startedFrom } : {}),
-    ...(typeof input?.knowledgeProject === "string" && input.knowledgeProject ? { knowledgeProject: input.knowledgeProject } : {}),
-    ...(typeof input?.agentName === "string" && input.agentName ? { agentName: input.agentName } : {}),
-    ...(typeof input?.request === "string" && input.request ? { request: input.request } : {}),
-    ...topicStampOf(input),
-    ...(typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {}),
-    ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
-    ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
-    ...(input?.allowPr === false ? { allowPr: false } : {}),
+    ...askerFieldsOf(input),
     agent: launchAgentOf(input),
     engine: "v2",
     completionOwner: "manta",
@@ -5907,6 +5888,44 @@ function queuedRecordOf({ input, prompt, name, tracked, requestedModel, now: t }
     completionDelivery: null,
     launch: { messageId: tracked?.operation.launchMessageId ?? mintMessageId() },
     queued: { input: queuedInputOf(input) },
+  };
+}
+
+// What every launch record, queued or running, says about the work that was asked for: its id, the request it is bound to, its names and
+// titles, what two launches are compared by (findDuplicateLaunch) and the project the work runs in (the lead's running-work list).
+function askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }) {
+  return {
+    id: jobId,
+    ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash, requestCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
+    // started without a request because none could be attached (the work is never held for tracking)
+    ...(!tracked && currentUntrackedLaunch() ? { requestUntracked: { reason: currentUntrackedLaunch().reason } } : {}),
+    name,
+    ...initialTitle(input, prompt),
+    prompt,
+    ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
+    ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
+    model: requestedModel ?? null,
+    requestedModel: requestedModel ?? null,
+  };
+}
+
+// What every launch record says about who asked and where the task is placed: a task an agent started from its own conversation (the project it
+// runs in, where it started, the project its knowledge pin must be — the launch is refused otherwise), the agent and the request, what the topics'
+// floor reads (topics/floor.mjs: the topic the launch named, the user message its turn answers, the tracker item it named) and what admission
+// reads later (where the agent works, who asked, whether it may open a PR).
+function askerFieldsOf(input) {
+  return {
+    ...(seatAddedOf(input?.project, "slug", "name") ? { project: seatAddedOf(input.project, "slug", "name") } : {}),
+    // "lead-handoff": the lead handed it to a project other than its chat's (agents `handoff` with `project`)
+    ...(input?.startedFrom === "agent-chat" || input?.startedFrom === "lead-handoff" ? { startedFrom: input.startedFrom } : {}),
+    ...(typeof input?.knowledgeProject === "string" && input.knowledgeProject ? { knowledgeProject: input.knowledgeProject } : {}),
+    ...(typeof input?.agentName === "string" && input.agentName ? { agentName: input.agentName } : {}),
+    ...(typeof input?.request === "string" && input.request ? { request: input.request } : {}),
+    ...topicStampOf(input),
+    ...(typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {}),
+    ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
+    ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
+    ...(input?.allowPr === false ? { allowPr: false } : {}),
   };
 }
 
@@ -6126,18 +6145,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const contextReport = await taskContextReport({ input, prompt, launchText, directory: executionDirectory, now: t, deps });
     const jobId = tracked?.operation.jobId ?? preminted?.jobId ?? genId();
     const job = {
-      id: jobId,
-      ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash, requestCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
-      // started without a request because none could be attached (the work is never held for tracking)
-      ...(!tracked && currentUntrackedLaunch() ? { requestUntracked: { reason: currentUntrackedLaunch().reason } } : {}),
-      name,
-      ...initialTitle(input, prompt),
-      prompt,
-      // what two launches are compared by (findDuplicateLaunch) and the project the work runs in (the lead's running-work list)
-      ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
-      ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
-      model: requestedModel ?? null,
-      requestedModel: requestedModel ?? null,
+      ...askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }),
       parentSessionID,
       parentDirectory,
       childSessionID,
@@ -6171,24 +6179,11 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       rootJobId: jobId,
       // this launch placed the agent in a project it had no seat in (the run card says so)
       ...(seatAddedOf(input?.seatAdded) ? { seatAdded: seatAddedOf(input.seatAdded) } : {}),
-      // a task an agent started from its own conversation (agent chat tasks): the project it runs in, where it started, the project its
-      // knowledge pin must be (the launch is refused otherwise) and the seat it owes once its launch is confirmed
-      ...(seatAddedOf(input?.project, "slug", "name") ? { project: seatAddedOf(input.project, "slug", "name") } : {}),
-      // "lead-handoff": the lead handed it to a project other than its chat's (agents `handoff` with `project`)
-      ...(input?.startedFrom === "agent-chat" || input?.startedFrom === "lead-handoff" ? { startedFrom: input.startedFrom } : {}),
-      ...(typeof input?.knowledgeProject === "string" && input.knowledgeProject ? { knowledgeProject: input.knowledgeProject } : {}),
+      // what an agent's task says about who asked and where it is placed (see `askerFieldsOf`), and the seat it owes once its launch is confirmed
+      ...askerFieldsOf(input),
       ...(seatAddedOf(input?.seatOwed) ? { seatOwed: seatAddedOf(input.seatOwed) } : {}),
       // never post this job's result (a refresh task runs under a headless session nobody reads); inherited by every round
       ...(input?.deliverResult === false ? { deliverResult: false } : {}),
-      ...(typeof input?.agentName === "string" && input.agentName ? { agentName: input.agentName } : {}),
-      ...(typeof input?.request === "string" && input.request ? { request: input.request } : {}),
-      // what the topics' floor reads (topics/floor.mjs): the topic the launch named, the user message its turn answers, the tracker item it named
-      ...topicStampOf(input),
-      ...(typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {}),
-      // what admission reads later: where the agent works, who asked, in which user turn, and whether it may open a PR
-      ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
-      ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
-      ...(input?.allowPr === false ? { allowPr: false } : {}),
       status: "running",
       activity: null,
       createdAt: t,
