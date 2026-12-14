@@ -16,6 +16,7 @@ import { startJob, startQueued, continueJob, resumeJob, startSweeper, sweepDeleg
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
+import { policyKey, normalizePolicy } from "./autonomy.mjs";
 import { delegateStopResponse } from "./delegateRoute.mjs";
 import { waitingWords, ordinal } from "../shared/jobQueue.mjs";
 
@@ -447,6 +448,28 @@ test("a request-bound continuation at the cap is queued too, and starts with its
   await startQueued(w.deps);
   assert.equal(w.job(rec.id).status, "running");
   assert.equal(store.resolvePending(reply.operationId).status, "started");
+});
+
+test("a request-bound round of a specialist's task keeps the settings it must run under as data: read again at its start, and a change refuses it", async (t) => {
+  const { w, store, delivery, body, repo, messages } = await trackedWorld(t);
+  const old = finishedTask({ parentDirectory: repo, executionDirectory: repo, specialist: true, autonomyKey: policyKey(MODES.balanced), autonomyPolicy: normalizePolicy(MODES.balanced), basePermission: [], permission: [] });
+  w.jobs.push(old);
+  messages[0].parts[0].state.input = { ...messages[0].parts[0].state.input, continueJob: old.id };
+  let policy = MODES.balanced;
+  let reads = 0;
+  w.deps.autonomyPolicy = async () => (reads++, policy);
+  const launch = (input) => continueJob(old.id, round({ prompt: input.brief, title: input.title }), w.deps);
+  const reply = await delivery.dispatch({ tool: "agent_handoff", input: { ...body, continueJob: old.id }, launch });
+  assert.equal(reply.status, "queued", JSON.stringify(reply));
+  const readsWhenQueued = reads;
+  assert.equal(JSON.stringify(w.jobs.find((j) => j.status === "queued")).includes('"autonomy":{'), false, "functions are not stored");
+  policy = { ...MODES.balanced, merge: "never" }; // the settings changed while it waited
+  w.jobs.find((j) => j.status === "running").status = "done";
+  await startQueued(w.deps);
+  assert.ok(reads > readsWhenQueued, "the settings were read when it started");
+  const ended = w.jobs.find((j) => j.id === store.resolvePending(reply.operationId).jobId);
+  assert.equal(ended.status, "failed", "a task runs only under the settings it started with");
+  assert.equal(w.calls.send.length, 0);
 });
 
 // ---- the tracker's lane covers its resumes ----
