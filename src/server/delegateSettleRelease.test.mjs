@@ -232,7 +232,7 @@ test("a re-check that finds the job already ended does nothing", async () => {
 
 async function fileStore() {
   const dir = await mkdtemp(join(tmpdir(), "delegate-settle-"));
-  return { dir, path: join(dir, "delegate-jobs.json"), done: () => rm(dir, { recursive: true, force: true }) };
+  return { dir, path: join(dir, "delegate-jobs.json"), done: () => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }) };
 }
 
 test("retention still runs while a settle read hangs (the settle pass has its own poller)", async () => {
