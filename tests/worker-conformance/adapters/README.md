@@ -43,3 +43,17 @@ Always close proxies and stop processes in close(), also on setup failure.
   those fixtures. For separateContainer, mount **no** common workdir or profile;
   use a private bridge for the proxy, probe a worker-only sentinel from the
   coordinator namespace and audit coordinator filesystem reads during the job.
+
+## Reducer binding assumptions
+
+The reducer run needs `src/shared/workerProtocol` (tested against `118ddc7c`),
+not vendored here. A daemon kill restores job checkpoints and reloads the actual
+journal. Lost active execution feeds `opencodeLost`; a checkpoint already in
+finishing resumes its finish step, not the original work. This models recovery,
+not durability of a real daemon's checkpoints.
+
+`producePart(convId, text, final, messageId?, partId?, rev?)` returns the worker
+export body. To test backpressure, a rejected append surfaces `JournalFull`;
+the fixture retries that rejected final from the export after trim. It never
+repairs admitted frames. `compact-revision-gap` tests a different case: if an
+unacknowledged draft is compacted away, the subsequent final must still arrive.

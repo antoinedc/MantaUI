@@ -53,7 +53,7 @@ export async function create({ workers, slots, seed, capBytes }) {
         if (p.isDurableType(packet.type)) {
           const seq = await append(w, packet)
           // The journal, not the pure reducer, assigns the result sequence.
-          if (packet.type === 'job.result') m.state = { ...m.state, resultSeq: seq }
+          if (packet.type === 'job.result') await step(m, cmd('journaled', { frameType: packet.type, seq }), w)
         } else send(w, 'C2W', packet)
       } else if (effect.toOpencode?.op === 'prompt') {
         const b = effect.toOpencode
@@ -97,8 +97,22 @@ export async function create({ workers, slots, seed, capBytes }) {
   }
   async function coordinator(w, f) {
     const b = f.body
+    await step(w.link, incoming(f), w)
     if (f.type === 'hello') {
-      await step(w.link, incoming(f), w)
+      if (status(w.link) !== 'online') return
+      const reconcile = b.runs.map(entry => ({ ...ids(entry),
+        action: p.reconcileAction(runs.get(runKey(entry)).state, entry) }))
+      send(w, 'C2W', frame('welcome', { ack: w.ack.ack(), serverTime: now, reconcile,
+        timers: p.TIMERS, accept: { min: '1.0.0', max: '1.0.0' },
+        desired: { build: '1.0.0', sha256: 'a'.repeat(64), url: 'https://example.invalid/build' } }))
+      for (const r of allRuns().filter(r => r.workerId === w.id)) {
+        await step(r, cmd('workerReachable'), w)
+        const reported = b.runs.some(entry => jobKey(entry) === jobKey(r.state))
+        await step(r, cmd('helloReport', { reported }), w)
+        await step(r, cmd('resync'), w)
+      }
+      for (const c of chats.values()) if (c.state.workerId === w.id) await step(c, cmd('resync'), w)
+      await place()
       return
     }
     const decision = w.ack.offer(f.seq)
@@ -119,10 +133,27 @@ export async function create({ workers, slots, seed, capBytes }) {
   async function worker(w, f) {
     await w.journal.trim(f.ack)
     w.lastAck = Math.max(w.lastAck, f.ack)
+    // Backpressure: retry only rejected appends from the independent worker
+    // export after trim. Never reconstruct a frame lost by compaction.
+    if (w.id === 'w1' && !w.journal.pending().length) {
+      for (const body of exported.filter(part => deferred.has(part.partId))) {
+        await append(w, frame('conv.part', body))
+        deferred.delete(body.partId)
+      }
+    }
     for (const j of w.jobs.values()) {
-      if (status(j) === 'reported' && j.state.resultSeq <= f.ack) await step(j, cmd('ack', { ack: f.ack }), w)
+      if (status(j) === 'reported') await step(j, cmd('ack', { ack: f.ack }), w)
     }
     const b = f.body
+    if (f.type === 'welcome') {
+      for (const packet of w.journal.pending()) send(w, 'W2C', packet)
+      for (const j of w.jobs.values()) {
+        const before = status(j)
+        await step(j, incoming(f), w)
+        if (before !== status(j)) drive(w, j)
+      }
+      return
+    }
     if (b.convId) {
       if (!w.convs.has(b.convId)) w.convs.set(b.convId, machine(p.reduceWorkerConv, p.initialWorkerConv(b)))
       return step(w.convs.get(b.convId), incoming(f), w)
@@ -186,14 +217,21 @@ export async function create({ workers, slots, seed, capBytes }) {
       branchHeadSha: results.find(x => runKey(x) === runKey(previous)).git.headSha }
     const key = { jobId, attempt }
     attempts.push(key)
-    runs.set(runKey(key), { ...machine(p.reduceRun, p.initialRun(key)), ...key, params, target: workerId })
+    runs.set(runKey(key), { ...machine(p.reduceRun, p.initialRun(key)), ...key, params, created: now, target: workerId })
     schedule(0, place)
     return jobId
   }
-  async function producePart(convId, text, final, messageId = uid()) {
-    const body = { convId, sessionId: convId, messageId, partId: uid(), rev: 1, final, part: { type: 'text', text } }
+  const deferred = new Set()
+  async function producePart(convId, text, final, messageId = uid(), partId = uid(), rev = 1) {
+    const body = { convId, sessionId: convId, messageId, partId, rev, final, part: { type: 'text', text } }
     exported.push(structuredClone(body))
-    await append(fleet.get('w1'), frame('conv.part', body))
+    try {
+      await append(fleet.get('w1'), frame('conv.part', body))
+    } catch (error) {
+      if (error instanceof p.JournalFull && final) deferred.add(partId)
+      throw error
+    }
+    return body
   }
   async function prompt(convId, text) {
     const w = fleet.get('w1')
@@ -217,18 +255,18 @@ export async function create({ workers, slots, seed, capBytes }) {
       lastAck: w.lastAck, runs: [...w.jobs.values()].map(j => p.helloEntry(j.state)).filter(Boolean), convs: [], ptys: [] })
     assert.ok(p.checkHello(hello.body, { protocol: 1, accept: { min: '1.0.0', max: '1.0.0' } }).ok)
     send(w, 'W2C', hello)
-    schedule(0, async () => {
-      for (const packet of await w.journal.pending()) send(w, 'W2C', packet)
-      for (const r of allRuns().filter(r => r.workerId === w.id)) await step(r, cmd('resync'), w)
-      for (const c of chats.values()) await step(c, cmd('resync'), w)
-      await place()
-    })
   }
   function disconnect(id, ms) {
     const w = fleet.get(id)
     wire.cut(id)
     schedule(45000, async () => {
-      if (w.offline) await step(w.link, { kind: 'tick', now }, w)
+      if (!w.offline) return
+      await step(w.link, { kind: 'tick', now }, w)
+      if (status(w.link) === 'unreachable') {
+        for (const r of allRuns().filter(r => r.workerId === id)) {
+          await step(r, cmd('workerUnreachable', { remainingCeilingMs: Math.max(0, r.params.limits.ceilingMs - now + r.created) }), w)
+        }
+      }
     })
     schedule(ms, () => connect(w))
   }
@@ -244,9 +282,9 @@ export async function create({ workers, slots, seed, capBytes }) {
       const restored = { ...j, state: structuredClone(j.state), timers: new Map() }
       w.jobs.set(jobKey(j), restored)
       if (!['reported', 'retained', 'accepted'].includes(status(restored))) {
-        const before = status(restored)
-        await step(restored, cmd('restart'), w)
-        assert.notEqual(status(restored), before, `contract gap: restart ignored after SIGKILL in ${before}`)
+        // Lost execution is cut off; a checkpointed finish can resume the push.
+        if (status(restored) !== 'finishing') await step(restored, cmd('opencodeLost'), w)
+        assert.equal(status(restored), 'finishing')
         drive(w, restored)
       }
     }
@@ -306,9 +344,12 @@ export async function create({ workers, slots, seed, capBytes }) {
     async probe(id) {
       const w = fleet.get(id)
       const hello = sent.find(f => f.type === 'hello' && f.workerId === id)
-      await step(w.link, incoming(hello), w)
-      if (status(w.link) === 'revoked') record('refused', { workerId: id })
-      return status(w.link)
+      const start = sent.length
+      send(w, 'W2C', frame('hello', hello.body))
+      await pump(now)
+      const refusal = sent.slice(start).find(f => f.workerId === id && f.type === 'refuse')
+      if (refusal) record('refused', { workerId: id })
+      return refusal?.body.reason
     },
     killOpencode: unsupported, openPty: unsupported, ptyWrite: unsupported, ptyRead: unsupported, exec: unsupported,
     linkState: id => status(fleet.get(id).link), sent: type => sent.filter(f => f.type === type),

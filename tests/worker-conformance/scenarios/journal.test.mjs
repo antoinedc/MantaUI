@@ -52,5 +52,28 @@ async function compactFinal(s) {
 
 // Keep the overflow case separate: if append rejects the first final part,
 // that failure must not mask whether compact() preserves admitted frames.
-scenario('compact-final', compactFinal, { capBytes: 4096 })
+scenario('compact-final', async s => {
+  await s.prompt('chat', 'baseline')
+  await s.settle()
+  await s.disconnect('w1', 5000)
+  await s.producePart('chat', 'x'.repeat(2048), true)
+  await assert.rejects(s.producePart('chat', 'y'.repeat(2048), true), { name: 'JournalFull' })
+  await s.compact('w1')
+  await s.kill('w1')
+  await s.settle()
+  // JournalFull is expected; I9 still requires recovery of both produced finals.
+  assert.ok(s.opencodeParts('chat').filter(p => p.final).length >= 3, 'I9')
+}, { capBytes: 4096 })
 scenario('compact-final-admitted', compactFinal, { capBytes: 20000 })
+
+scenario('compact-revision-gap', async s => {
+  await s.prompt('chat', 'baseline')
+  await s.settle()
+  await s.disconnect('w1', 5000)
+  const draft = await s.producePart('chat', 'draft', false)
+  await s.producePart('chat', 'final', true, draft.messageId, draft.partId, 2)
+  await s.compact('w1')
+  await s.settle()
+  assert.ok(s.storedParts('chat').some(p => p.partId === draft.partId && p.rev === 2 && p.final),
+    'I9 final revision blocked behind compacted sequence')
+})
