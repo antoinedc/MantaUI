@@ -1,87 +1,297 @@
 {
  "version": 1,
- "about": "The 24 hand-offs of 11 Dec 2026 that each made a topic of their own, as the hand-off join check would have seen them (launching message, request title, the thread's open topics at that moment, newest activity first), REWRITTEN in generic words: the real chat text is private and this repository is public. Threads: a = a web app with a plugin program and a paid plan (11 cases), b = an app that finds venues from short videos (10), c = a rent-collection app (3). label.topics lists the open topics that count as right for a join (the first is the best). borderline = a person could reasonably label it the other way; listed for the founder. Edit a case only with a re-record (scripts/topics/join-replay-record.mjs) and a reviewed reason, never to make a replay pass.",
+ "about": "The 24 hand-offs of 11 Dec 2026 that each made a topic of their own, as the hand-off join check would have seen them (launching message, request title, the thread's open topics at that moment, newest activity first), REWRITTEN in generic words: the real chat text is private and this repository is public. Threads: a = a web app with a plugin program and a paid plan (11 cases), b = an app that finds venues from short videos (10), c = a rent-collection app (3). label.topics lists the open topics that count as right for a join (the first is the best). borderline = a person could reasonably label it the other way; listed for the founder. Each topic carries a title and an 'asked' note (the first message of the topic, as the real notes hold it), because the floor shows the model both. Edit a case only with a re-record (scripts/topics/join-replay-record.mjs) and a reviewed reason, never to make a replay pass.",
  "threads": {
   "a": {
    "topics": {
-    "a01": "Pricing model strategy",
-    "a02": "Live test of the crash-recovery fix on a real project start",
-    "a03": "Approve icon hosting and favicon update",
-    "a04": "Find or host a higher-quality app icon on the marketing site",
-    "a05": "Generate a 2048x2048 app icon",
-    "a06": "Record Kite plugin 1.2.0 published; reserve 1.2.1",
-    "a07": "Server validation issues to fix for the Kite listing",
-    "a08": "Upload bundled Kite plugin 1.1.2 and run the tool scan",
-    "a09": "Notify when to upload a new version",
-    "a10": "Build plugin, send artifact, then deploy",
-    "a11": "Pin the privacy and compatibility scan fixes",
-    "a12": "Compatibility-scan fixes + snake_case input aliases",
-    "a13": "Analytics server high error rates analysis",
-    "a14": "Pro plan: link the upgrade page from Kite limit messages too",
-    "a15": "Revise Orbit plugin for the marketplace policy (remove sensitive text from docs and manifest)",
-    "a16": "Orbit plugin 2.0.2: clear 'download, web address, or link' flags",
-    "a17": "Orbit plugin 2.0.3: drop 'address', URL/link field and tool names",
-    "a18": "Orbit plugin 2.0.4: remove dotted names that look like domains",
-    "a19": "Marketing: the app is live in the Orbit plugin marketplace",
-    "a20": "Verify analytics attribution for the Orbit plugin with cloud users",
-    "a21": "Add yearly billing option (monthly-equivalent price) to the upgrade page and checkout",
-    "a22": "Pro: 10 sandboxes per project + same unit on Free/Pro cards",
-    "a23": "Pro card: yearly/monthly switch proposals (yearly default)"
+    "a01": {
+     "title": "Pricing model strategy",
+     "asked": "Think through how the paid plan should be priced and what each plan includes."
+    },
+    "a02": {
+     "title": "Live test of the crash-recovery fix on a real project start",
+     "asked": "Check on a real project start that the crash-recovery fix really works."
+    },
+    "a03": {
+     "title": "Approve icon hosting and favicon update",
+     "asked": "Agree where the app icon is hosted and update the favicon."
+    },
+    "a04": {
+     "title": "Find or host a higher-quality app icon on the marketing site",
+     "asked": "The icon looks blurry; find or host a sharper one on the marketing site."
+    },
+    "a05": {
+     "title": "Generate a 2048x2048 app icon",
+     "asked": "Make a large square icon at 2048 by 2048 pixels."
+    },
+    "a06": {
+     "title": "Record Kite plugin 1.2.0 published; reserve 1.2.1",
+     "asked": "Note that version 1.2.0 of the Kite plugin is out and keep 1.2.1 free for the next one."
+    },
+    "a07": {
+     "title": "Server validation issues to fix for the Kite listing",
+     "asked": "The listing check reported server validation errors; fix them."
+    },
+    "a08": {
+     "title": "Upload bundled Kite plugin 1.1.2 and run the tool scan",
+     "asked": "Upload the bundled 1.1.2 build and run the tool scan on it."
+    },
+    "a09": {
+     "title": "Notify when to upload a new version",
+     "asked": "Tell me when it is time to upload the next version."
+    },
+    "a10": {
+     "title": "Build plugin, send artifact, then deploy",
+     "asked": "Build the plugin, send me the file, then deploy it."
+    },
+    "a11": {
+     "title": "Pin the privacy and compatibility scan fixes",
+     "asked": "Write down which fixes the privacy and compatibility scans need."
+    },
+    "a12": {
+     "title": "Compatibility-scan fixes + snake_case input aliases",
+     "asked": "Fix what the compatibility scan found and accept snake_case names for inputs."
+    },
+    "a13": {
+     "title": "Analytics server high error rates analysis",
+     "asked": "The analytics server shows a high error rate; find out why."
+    },
+    "a14": {
+     "title": "Pro plan: link the upgrade page from Kite limit messages too",
+     "asked": "When a limit message appears in the Kite plugin, link to the Pro upgrade page as well."
+    },
+    "a15": {
+     "title": "Revise Orbit plugin for the marketplace policy (remove sensitive text from docs and manifest)",
+     "asked": "The marketplace refused the Orbit plugin; rewrite the docs and manifest to meet the policy."
+    },
+    "a16": {
+     "title": "Orbit plugin 2.0.2: clear 'download, web address, or link' flags",
+     "asked": "The review flags some files for download, address or link text; clear those flags."
+    },
+    "a17": {
+     "title": "Orbit plugin 2.0.3: drop 'address', URL/link field and tool names",
+     "asked": "The next review round flagged an address field and some tool names; remove them."
+    },
+    "a18": {
+     "title": "Orbit plugin 2.0.4: remove dotted names that look like domains",
+     "asked": "Remove names with dots that the review reads as web domains."
+    },
+    "a19": {
+     "title": "Marketing: the app is live in the Orbit plugin marketplace",
+     "asked": "The Orbit plugin is live in the marketplace; prepare the announcement."
+    },
+    "a20": {
+     "title": "Verify analytics attribution for the Orbit plugin with cloud users",
+     "asked": "Check that usage is credited to the right plugin in the analytics tool now that there are cloud users."
+    },
+    "a21": {
+     "title": "Add yearly billing option (monthly-equivalent price) to the upgrade page and checkout",
+     "asked": "Offer a yearly plan on the upgrade page and at checkout, shown as a monthly-equivalent price."
+    },
+    "a22": {
+     "title": "Pro: 10 sandboxes per project + same unit on Free/Pro cards",
+     "asked": "Raise the Pro limit to 10 sandboxes per project and show the same unit on both plan cards."
+    },
+    "a23": {
+     "title": "Pro card: yearly/monthly switch proposals (yearly default)",
+     "asked": "Design a yearly/monthly switch inside the Pro card, yearly by default, with a few proposals."
+    }
    }
   },
   "b": {
    "topics": {
-    "b01": "Name venues as soon as they exist (naming queue)",
-    "b02": "Name venues as soon as they're found, not at the nightly run",
-    "b03": "Clip audio: two-pass transcription (language + place names)",
-    "b04": "Clip audio: detect language, then re-transcribe with language + clean names",
-    "b05": "Owner review: audio-switch transcription + gate ruling",
-    "b06": "Clip highlights: founder tweaks (creator chips, carousel)",
-    "b07": "Integrate 3 approved iOS branches onto main + install-ready build",
-    "b08": "Logo D: replace the app's logo assets + loader view",
-    "b09": "Sign-off: stranded map searches sweep",
-    "b10": "Logo D: replace the app's logo assets + loader view",
-    "b11": "Feasibility: clip audio to transcript, what data it unlocks",
-    "b12": "Share sheet B: pin the progress contract + two dev briefs",
-    "b13": "Logo E: a different dish, same style and served/eaten loop as D",
-    "b14": "Logo D: new served-and-eaten loader animation",
-    "b15": "Logo proposals: new app mark that animates as a loader",
-    "b16": "Share sheet B: round 3 of founder notes",
-    "b17": "Proposals: share-sheet progress while a clip is processed",
-    "b18": "Share sheet: revise option B, livelier and more on-brand",
-    "b19": "Owner review: fewer map-provider photo calls",
-    "b20": "iOS: map filters, direction A (approved)",
-    "b21": "iOS: hours & phone section on the venue page (approved mockup)",
-    "b22": "Map filters A: revise for 40+ flags/dishes, drop unknown-hours count",
-    "b23": "Owner review: round 2 of the list fixes",
-    "b24": "iOS list bugs: old venue page, grouped venues, lost photos",
-    "b25": "Cross-family check: stored menu kept on no-menu endings",
-    "b26": "A no-menu ending never deletes a stored menu",
-    "b27": "Owner review: cascade step 2 runner",
-    "b28": "Research + plan: menu sourcing as a stack of simple strategies",
-    "b29": "Model-choice brief step 0: capture test pages (retry)",
-    "b30": "Third-party design recovers only 2-5: reconcile with the 21-22 experiment",
-    "b31": "Clip chain: how much more can we parallelize?",
-    "b32": "Clip chain stage 2: the share's tail runs on the clip queue",
-    "b33": "Duplicate venues in one clip: expected count + AI dedupe",
-    "b34": "Duplicate venues in a clip: AI pair check + announced count",
-    "b35": "Owner review round 2: duplicate mentions suspect fix",
-    "b36": "Spike: can we drive the video player (seek, position, duration) in iOS?",
-    "b37": "Clip viewer v3: compact on-clip dish/place cards, swipe to dismiss",
-    "b38": "Clip highlights v3: build plan (API + iOS), dev briefs, review",
-    "b39": "Clip highlights v3: API + reader build"
+    "b01": {
+     "title": "Name venues as soon as they exist (naming queue)",
+     "asked": "Venues should get their names as soon as they exist, through a naming queue."
+    },
+    "b02": {
+     "title": "Name venues as soon as they're found, not at the nightly run",
+     "asked": "Give each venue its name when it is found instead of waiting for the nightly run."
+    },
+    "b03": {
+     "title": "Clip audio: two-pass transcription (language + place names)",
+     "asked": "Transcribe clip audio in two passes: first the language, then place names."
+    },
+    "b04": {
+     "title": "Clip audio: detect language, then re-transcribe with language + clean names",
+     "asked": "Detect the audio language, then transcribe again with that language and clean place names."
+    },
+    "b05": {
+     "title": "Owner review: audio-switch transcription + gate ruling",
+     "asked": "Review the audio-switch transcription change and rule on its gate."
+    },
+    "b06": {
+     "title": "Clip highlights: founder tweaks (creator chips, carousel)",
+     "asked": "Tweak the clip highlights: creator chips and the carousel."
+    },
+    "b07": {
+     "title": "Integrate 3 approved iOS branches onto main + install-ready build",
+     "asked": "Bring the three approved iOS branches onto main and give me a build I can install."
+    },
+    "b08": {
+     "title": "Logo D: replace the app's logo assets + loader view",
+     "asked": "Use logo D: replace the app's logo assets and the loader view."
+    },
+    "b09": {
+     "title": "Sign-off: stranded map searches sweep",
+     "asked": "Sign off on the sweep that cleans up map searches left stranded."
+    },
+    "b10": {
+     "title": "Logo D: replace the app's logo assets + loader view",
+     "asked": "Use logo D: replace the app's logo assets and the loader view."
+    },
+    "b11": {
+     "title": "Feasibility: clip audio to transcript, what data it unlocks",
+     "asked": "Is it feasible to turn clip audio into a transcript, and what data would that unlock?"
+    },
+    "b12": {
+     "title": "Share sheet B: pin the progress contract + two dev briefs",
+     "asked": "Pin down the progress contract for share sheet B and write two briefs for the developers."
+    },
+    "b13": {
+     "title": "Logo E: a different dish, same style and served/eaten loop as D",
+     "asked": "Draw logo E: a different dish, same style and the same served-and-eaten loop as D."
+    },
+    "b14": {
+     "title": "Logo D: new served-and-eaten loader animation",
+     "asked": "Animate logo D as a loader where the dish is served and eaten."
+    },
+    "b15": {
+     "title": "Logo proposals: new app mark that animates as a loader",
+     "asked": "Propose a new app mark that animates as a loader."
+    },
+    "b16": {
+     "title": "Share sheet B: round 3 of founder notes",
+     "asked": "Apply the third round of my notes to share sheet B."
+    },
+    "b17": {
+     "title": "Proposals: share-sheet progress while a clip is processed",
+     "asked": "Propose how the share sheet shows progress while a clip is processed."
+    },
+    "b18": {
+     "title": "Share sheet: revise option B, livelier and more on-brand",
+     "asked": "Revise share sheet option B to feel livelier and more on-brand."
+    },
+    "b19": {
+     "title": "Owner review: fewer map-provider photo calls",
+     "asked": "Review the change that makes fewer photo calls to the map provider."
+    },
+    "b20": {
+     "title": "iOS: map filters, direction A (approved)",
+     "asked": "Build the map filters in direction A, which I approved."
+    },
+    "b21": {
+     "title": "iOS: hours & phone section on the venue page (approved mockup)",
+     "asked": "Add the hours and phone section to the venue page, following the approved mockup."
+    },
+    "b22": {
+     "title": "Map filters A: revise for 40+ flags/dishes, drop unknown-hours count",
+     "asked": "Revise map filters A for more than 40 flags or dishes and drop the unknown-hours count."
+    },
+    "b23": {
+     "title": "Owner review: round 2 of the list fixes",
+     "asked": "Review the second round of fixes to the list."
+    },
+    "b24": {
+     "title": "iOS list bugs: old venue page, grouped venues, lost photos",
+     "asked": "Fix the iOS list bugs: the old venue page shows, grouped venues, and photos get lost."
+    },
+    "b25": {
+     "title": "Cross-family check: stored menu kept on no-menu endings",
+     "asked": "Check with a second model that a stored menu is kept when a run ends with no menu."
+    },
+    "b26": {
+     "title": "A no-menu ending never deletes a stored menu",
+     "asked": "A run that finds no menu must never delete a menu that is already stored."
+    },
+    "b27": {
+     "title": "Owner review: cascade step 2 runner",
+     "asked": "Review the runner for step 2 of the cascade."
+    },
+    "b28": {
+     "title": "Research + plan: menu sourcing as a stack of simple strategies",
+     "asked": "Research and plan menu sourcing as a stack of simple strategies tried in turn."
+    },
+    "b29": {
+     "title": "Model-choice brief step 0: capture test pages (retry)",
+     "asked": "Retry step 0 of the model-choice brief: capture the test pages."
+    },
+    "b30": {
+     "title": "Third-party design recovers only 2-5: reconcile with the 21-22 experiment",
+     "asked": "An outside design recovers only 2 to 5 items; reconcile that with the earlier experiment that found 21 to 22."
+    },
+    "b31": {
+     "title": "Clip chain: how much more can we parallelize?",
+     "asked": "How much more of the clip processing chain could run in parallel?"
+    },
+    "b32": {
+     "title": "Clip chain stage 2: the share's tail runs on the clip queue",
+     "asked": "Stage 2 of the clip chain: run the tail of a share on the clip queue."
+    },
+    "b33": {
+     "title": "Duplicate venues in one clip: expected count + AI dedupe",
+     "asked": "The same venue shows twice in one clip; work out the expected count and let the AI merge duplicates."
+    },
+    "b34": {
+     "title": "Duplicate venues in a clip: AI pair check + announced count",
+     "asked": "Check pairs of similar venues with the AI and use the count the clip announces."
+    },
+    "b35": {
+     "title": "Owner review round 2: duplicate mentions suspect fix",
+     "asked": "Review the second round of the fix for suspected duplicate mentions."
+    },
+    "b36": {
+     "title": "Spike: can we drive the video player (seek, position, duration) in iOS?",
+     "asked": "Spike whether we can control the video player on iOS: seek, position and duration."
+    },
+    "b37": {
+     "title": "Clip viewer v3: compact on-clip dish/place cards, swipe to dismiss",
+     "asked": "Make the on-clip dish and place cards compact and dismissible by swiping."
+    },
+    "b38": {
+     "title": "Clip highlights v3: build plan (API + iOS), dev briefs, review",
+     "asked": "Plan the clip highlights v3 build for the API and iOS, write the briefs and review them."
+    },
+    "b39": {
+     "title": "Clip highlights v3: API + reader build",
+     "asked": "Build the API and the reader for clip highlights v3."
+    }
    }
   },
   "c": {
    "topics": {
-    "c01": "Build the whole payment-provider integration, ready for prod testing by 10am tomorrow",
-    "c02": "Final mockup decisions into spec + consolidate docs",
-    "c03": "Bank data provider interface (payment provider v1, other provider ready)",
-    "c04": "Unplaced payments row: add optional validate-guess button, inline home selector",
-    "c05": "Host proposal page on a password-protected subdomain",
-    "c06": "Link application text to proposal URL",
-    "c07": "Rent: apply payments to the oldest unpaid month first",
-    "c08": "Verify payment key permissions, deploy to prod, activate the new customer's account"
+    "c01": {
+     "title": "Build the whole payment-provider integration, ready for prod testing by 10am tomorrow",
+     "asked": "Build the full payment-provider integration so it can be tested in production by tomorrow morning."
+    },
+    "c02": {
+     "title": "Final mockup decisions into spec + consolidate docs",
+     "asked": "Put the final mockup decisions into the spec and consolidate the docs."
+    },
+    "c03": {
+     "title": "Bank data provider interface (payment provider v1, other provider ready)",
+     "asked": "Define the bank data provider interface: the first provider now, with room for a second."
+    },
+    "c04": {
+     "title": "Unplaced payments row: add optional validate-guess button, inline home selector",
+     "asked": "On the unplaced payments row, add an optional button to confirm the guess and an inline home selector."
+    },
+    "c05": {
+     "title": "Host proposal page on a password-protected subdomain",
+     "asked": "Host the proposal page on a subdomain behind a password."
+    },
+    "c06": {
+     "title": "Link application text to proposal URL",
+     "asked": "Make the application text link to the proposal page."
+    },
+    "c07": {
+     "title": "Rent: apply payments to the oldest unpaid month first",
+     "asked": "Apply each payment to the oldest unpaid month first."
+    },
+    "c08": {
+     "title": "Verify payment key permissions, deploy to prod, activate the first account",
+     "asked": "Check the payment keys have the right permissions, deploy to production and switch on the first account."
+    }
    }
   }
  },
@@ -89,7 +299,7 @@
   {
    "id": "c01",
    "thread": "a",
-   "message": "lets link hte upgrade page",
+   "message": "let's link the upgrade page from there too",
    "requestTitle": "Link upgrade page from limit-hit flow",
    "candidates": [
     "a01",
@@ -118,7 +328,7 @@
   {
    "id": "c02",
    "thread": "b",
-   "message": "can we parralelize more?",
+   "message": "can we parallelize this more?",
    "requestTitle": "Clip chain: how much more can we parallelize?",
    "candidates": [
     "b01",
@@ -165,7 +375,7 @@
   {
    "id": "c03",
    "thread": "a",
-   "message": "we got the following in the marketplace review: \"Directory policy refused this version. Reason: Not accepted by the automated review. Remove install steps, download and shell commands, package manager names such as npm, variables such as $TOKEN, and names of settings or credentials files such as .config from every file, including the README and the manifest. Remove web addresses too, including bare domains and email addresses. These can stay in the top-level README, changelog, or license, and in link fields such as homepage or url in the manifest, unless other text names one of those files",
+   "message": "The marketplace's automated review refused this version. It wants install steps, shell commands, package-manager names, variable names, settings-file names and web addresses removed from all files except the top-level readme, changelog and license.",
    "requestTitle": "Revise Orbit plugin for the marketplace policy (remove sensitive text from docs and manifest)",
    "candidates": [
     "a14",
@@ -191,7 +401,7 @@
   {
    "id": "c04",
    "thread": "a",
-   "message": "Getting this now: Files include skills/edit-app/SKILL.md (download, web address, or link), skills/setup/SKILL.md (download, web address, or link) The check found such text in the files listed here. Other files may have it too. Start with these files. The check also flags hook names such as SessionStart, names of agent files such as AGENT.md, command options such as --allowedTools, and steps that start another AI agent. It flags options such as ${user_config.name} in a skill's or command's text, character codes such as &#39;, code that looks like an address such as window.top, and lin",
+   "message": "Getting this now: the check names two skill files as holding download, address or link text, though others may too. It also flags hook names, agent file names, command flags, option placeholders, character codes and address-like code.",
    "requestTitle": "Orbit plugin 2.0.2: clear 'download, web address, or link' flags",
    "candidates": [
     "a15",
@@ -268,7 +478,7 @@
   {
    "id": "c06",
    "thread": "b",
-   "message": "Yes, it's definitely a duplicate. Also, I think there is a way to know for sure how many venues are in the clip, because very often it's going to be in the audio, five places that do this, five places that do this, or even in the caption. And yeah, if the names are matching too much, like this one is an obvious duplicate, maybe we can have the AI decide if those are duplicated.",
+   "message": "That one is definitely a duplicate. The clip often states how many places it covers, in the audio or the caption, so we could know the real count. And where two names are nearly the same, an AI could judge whether they are one place.",
    "requestTitle": "Duplicate venues in one clip: expected count + AI dedupe",
    "candidates": [
     "b32",
@@ -342,7 +552,7 @@
   {
    "id": "c08",
    "thread": "b",
-   "message": "Can you also map out all of the different background processes that we are doing on clips? Their timing and their limitations, like the numbers that can run every day or the limitations that we put in place. And show a timeline for a base case scenario of a clip being processed, like what is going through. If you can do a mockup on a page, like a simple one, that would be great.",
+   "message": "Please also lay out every background process that runs on clips, with timing and limits such as daily caps, and a timeline for a typical clip passing through them. A basic mockup page will do.",
    "requestTitle": "Duplicate venues in a clip: AI pair check + announced count",
    "candidates": [
     "b33",
@@ -422,7 +632,7 @@
   {
    "id": "c10",
    "thread": "b",
-   "message": "> Any wrong merge stops the feature. this is excessive, flag wrong merges, but don't stop it",
+   "message": "Does one wrong merge really have to stop the feature? That is too strict: flag it, but keep going.",
    "requestTitle": "Owner review round 2: duplicate mentions suspect fix",
    "candidates": [
     "b34",
@@ -468,7 +678,7 @@
   {
    "id": "c11",
    "thread": "c",
-   "message": "the other doc is on the box: /home/user/2025-11.pdf",
+   "message": "the other document is on the box",
    "requestTitle": "Rent: apply payments to the oldest unpaid month first",
    "candidates": [
     "c01",
@@ -487,7 +697,7 @@
   {
    "id": "c12",
    "thread": "a",
-   "message": "the plugin is now live in the marketplace, but the icon is not displayed, and neither is the developer name (should be our company name), can we fix that? might have to do with the previous warnings",
+   "message": "The plugin is published in the marketplace, but its icon and developer name (our company name) do not appear. Could you fix that? Possibly linked to the earlier warnings.",
    "requestTitle": "Marketing: the app is live in the Orbit plugin marketplace",
    "candidates": [
     "a18",
@@ -524,7 +734,7 @@
   {
    "id": "c13",
    "thread": "a",
-   "message": "We will also need to make sure that attribution to the right plugin is set up properly in the analytics tool. I think it's okay, but can you double check that now that we have cloud users?",
+   "message": "Please double-check that the analytics tool credits usage to the correct plugin, since cloud users exist now. I expect it is fine.",
    "requestTitle": "Verify analytics attribution for the Orbit plugin with cloud users",
    "candidates": [
     "a19",
@@ -555,7 +765,7 @@
   {
    "id": "c14",
    "thread": "a",
-   "message": "Upgrade shows Pro with the monthly $12, however there is no option for the yearly one. So you will need to implement that. Checkout works for the monthly at $12 but has no yearly option. I'm not going to do any live payment, we'll see in the logs if a user fails to do it. I will also let you archive the whole price and manage the customer portal settings. I think you should be able to do it. If you can't, give me a link.",
+   "message": "Pro is listed on the upgrade page at a monthly rate only, and checkout is the same, so a yearly choice is missing in both. Add it. No live payment from me; failures will show in the logs. Archiving the old price and configuring the billing portal is yours to try, and if it is not possible send me a link.",
    "requestTitle": "Add yearly billing option (monthly-equivalent price) to the upgrade page and checkout",
    "candidates": [
     "a20",
@@ -587,8 +797,8 @@
   {
    "id": "c15",
    "thread": "c",
-   "message": "I've added the public/secret payment keys in secrets here, check they have the right permission, put them in prod and turn on the new customer's account",
-   "requestTitle": "Verify payment key permissions, deploy to prod, activate the new customer's account",
+   "message": "The public and secret payment keys are now in secrets. Verify their permissions, set them in production, and enable the new account.",
+   "requestTitle": "Verify payment key permissions, deploy to prod, activate the first account",
    "candidates": [
     "c07",
     "c01",
@@ -610,7 +820,7 @@
   {
    "id": "c16",
    "thread": "a",
-   "message": "I've done the payment settings change. Also, I want to change the capacity for Pro users. I think 5 sandboxes per project is too little. We should do 10, so there is an actual difference because $12 a month is not nothing for this service. And also on the free and pro card, it's hard to compare because on one it says one sandbox at a time and the other one is five sandboxes per project. So it should be either both displaying per project or at a time. I think, yeah, that's it.",
+   "message": "Payment settings are done on my side. New request: Pro should allow 10 sandboxes per project instead of 5, because 5 is too small a gap to justify paying. Also the Free and Pro cards count differently (at a time versus per project), so make both use the same wording.",
    "requestTitle": "Pro: 10 sandboxes per project + same unit on Free/Pro cards",
    "candidates": [
     "a21",
@@ -643,7 +853,7 @@
   {
    "id": "c17",
    "thread": "a",
-   "message": "The UX to upgrade to Pro from the web page is not great. There should be a switch yearly, monthly, probably inside the Pro card. And it should be on yearly by default. And it should show also how much it comes to per month. Can you do a quick design on that? Show me a few proposals. It's very common to do that if you do some quick research on pricing cards for yearly and monthly.",
+   "message": "Upgrading to Pro from the web page feels awkward. Inside the Pro card I want a yearly or monthly toggle with yearly selected first, plus the per-month figure. Show me several design options, informed by how other pricing cards handle it.",
    "requestTitle": "Design yearly/monthly toggle for Pro upgrade card with per-month pricing display",
    "candidates": [
     "a22",
@@ -681,7 +891,7 @@
   {
    "id": "c18",
    "thread": "b",
-   "message": "Yeah, let's do the player check. It's fine if some clips don't have audio. It should just be like the regular player with the timeline to do some quick navigating without any highlights. Let's try to keep the experience consistent between extracted highlights and no extracted highlights.",
+   "message": "OK, go ahead with the player check. Clips without audio are acceptable. It only needs the normal player and its timeline for quick navigation, no highlights, and it should feel the same as the version that has highlights.",
    "requestTitle": "Spike: can we drive the video player (seek, position, duration) in iOS?",
    "candidates": [
     "b35",
@@ -765,7 +975,7 @@
   {
    "id": "c20",
    "thread": "b",
-   "message": "On the highlights view, the card that shows the dish, can we have on the same line the name of the dish and the timer with like a separation? Basically, what's shown below the timeline, like the card with the icons, the name of the dish, and the timestamp, using the same card to show on the clip to make it more compact and hide less of the video, we don't need the seen-at. Also, make them dismissible by swiping, both the dish card and the place card, because we will want later to measure if people are dismissing them quickly to see if that more annoying than useful And let make sure that we us",
+   "message": "In the highlights view I would like the dish card to show the dish name and its timer side by side, separated, and that same smaller card used over the clip so less video is covered. No need for the seen-at. Make both the dish card and the place card swipeable to dismiss, so we can measure how quickly people dismiss them.",
    "requestTitle": "Clip viewer v3: compact on-clip dish/place cards, swipe to dismiss",
    "candidates": [
     "b36",
@@ -812,7 +1022,7 @@
   {
    "id": "c21",
    "thread": "c",
-   "message": "User is seeing this when trying to connect their account. And remove the limitation that prevents adding an account in \"view as\" mode, you weren't asked to add it.",
+   "message": "A user gets this error when linking their account. Also take out the rule that stops adding an account while in \"view as\" mode; nobody asked for it.",
    "requestTitle": "Bank: allow connect/rent writes in \"view as\"; log provider errors",
    "candidates": [
     "c08",
@@ -837,7 +1047,7 @@
   {
    "id": "c22",
    "thread": "b",
-   "message": "Mockup is great. You can start building it.For now let assume there is audio and if no audio it just doesn't play that's fine for now",
+   "message": "Mockup approved, start the build. Assume sound is present for now; with no sound, nothing plays, and that is acceptable.",
    "requestTitle": "Clip highlights v3: build plan (API + iOS), dev briefs, review",
    "candidates": [
     "b37",
@@ -882,7 +1092,7 @@
   {
    "id": "c23",
    "thread": "b",
-   "message": "To be clear: I still want the highlights in the app for all videos where we were able to transcribe sound. Separately from whether sound will actually play",
+   "message": "Clarification: highlights must appear in the app for each video whose audio we managed to transcribe, whether or not the sound itself plays.",
    "requestTitle": "Clip highlights v3: API + reader build",
    "candidates": [
     "b38",
@@ -928,7 +1138,7 @@
   {
    "id": "c24",
    "thread": "b",
-   "message": "To be clear: I still want the highlights in the app for all videos where we were able to transcribe sound. Separately from whether sound will actually play",
+   "message": "Clarification: highlights must appear in the app for each video whose audio we managed to transcribe, whether or not the sound itself plays.",
    "requestTitle": "Clip highlights v3: API + reader build",
    "candidates": [
     "b39",

@@ -14,9 +14,9 @@ export const MARKS = Object.freeze({ maxWrongJoins: 1, minFoundShare: 0.5 });
 export const candidateId = (key) => `top_${createHash("sha1").update(`join-replay:${key}`).digest("hex").slice(0, 24)}`;
 
 /**
- * The case set as the replay and the recorder use it: every candidate with its id and title, the label as ids.
+ * The case set as the replay and the recorder use it: every candidate with its id, title and asked note (the floor shows the model all three), the label as ids.
  * @param {any} set
- * @returns {{ id: string, message: string, requestTitle: string|null, candidates: { id: string, title: string }[], label: { answer: "join"|"new", ids: string[] }, borderline: boolean }[]}
+ * @returns {{ id: string, message: string, requestTitle: string|null, candidates: { id: string, title: string, asked: string }[], label: { answer: "join"|"new", ids: string[] }, borderline: boolean }[]}
  */
 export function casesOf(set) {
   return set.cases.map((c) => {
@@ -25,7 +25,7 @@ export function casesOf(set) {
       id: c.id,
       message: c.message,
       requestTitle: c.requestTitle ?? null,
-      candidates: c.candidates.map((k) => ({ id: candidateId(k), title: topics[k] })),
+      candidates: c.candidates.map((k) => ({ id: candidateId(k), title: topics[k].title, asked: topics[k].asked })),
       label: { answer: c.label.answer, ids: (c.label.topics ?? []).map(candidateId) },
       borderline: c.borderline === true,
     };

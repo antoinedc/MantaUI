@@ -29,7 +29,10 @@ test("every case is well formed: candidates exist in its thread, at most 30, no 
     const topics = fixture.threads[c.thread].topics;
     assert.ok(c.candidates.length <= JOIN_MAX_CANDIDATES, c.id);
     assert.equal(new Set(c.candidates).size, c.candidates.length, `${c.id} repeats a candidate`);
-    for (const k of c.candidates) assert.equal(typeof topics[k], "string", `${c.id}: ${k} is not a topic of thread ${c.thread}`);
+    for (const k of c.candidates) {
+      assert.equal(typeof topics[k]?.title, "string", `${c.id}: ${k} is not a topic of thread ${c.thread}`);
+      assert.ok(topics[k].asked.trim() && topics[k].asked.length <= 200, `${k} needs an 'asked' note that fits the 200-character read`);
+    }
     assert.ok(c.message.trim() && c.message.length <= 600, `${c.id} message`);
     assert.ok(["join", "new"].includes(c.label.answer), c.id);
     if (c.label.answer === "join") {
@@ -45,9 +48,32 @@ test("a case's prompt is the floor's own prompt: it lists the message, the reque
   const p = promptOf(c);
   assert.ok(p.includes(`Message that started the work: ${c.message}`));
   assert.ok(p.includes(`Title of the request: ${c.requestTitle}`));
-  for (const k of c.candidates) assert.ok(p.includes(`- ${k.id} | ${k.title}`));
+  for (const k of c.candidates) assert.ok(p.includes(`- ${k.id} | ${k.title} | asked: ${k.asked}`), "the floor shows each candidate's asked note too");
   assert.match(candidateId("a01"), /^top_[0-9a-f]{24}$/);
   assert.notEqual(candidateId("a01"), candidateId("b01"));
+});
+
+// This repository is public and the real hand-offs are private chat text. The set is a hand-written generic rewrite; this scan is the tripwire for what
+// must never be in it: addresses, e-mails, paths, amounts of money, ids, and the names of this box's own projects or the vendors it talks to.
+const PRIVATE_LOOKING = [
+  [/https?:\/\/|www\.|\b[a-z0-9-]+\.(com|io|dev|app|ai|net|org|co|pages)\b/i, "a web address"],
+  [/\S@\S+\.\S/, "an e-mail address"],
+  [/(^|[\s"'(])(~\/|\/(home|users|tmp|var|etc|mnt|opt|root)\b)/i, "a file path"],
+  [/[$€£]\s?\d|\d\s?(usd|eur|gbp|dollars?|euros?|cents?)\b|\b\d+(\.\d\d)?\s?\/\s?(mo|month|yr|year)\b/i, "an amount of money"],
+  [/\b[0-9a-f]{8,}\b|\d{6,}/i, "an id or a long number"],
+  [/\b(ronda|envie|leasebot|tenanture|stripe|anthropic|claude|openai|posthog|plaid|instagram|tiktok|reels?)\b/i, "a project or vendor name"],
+];
+
+test("the committed set holds nothing that looks private: no address, e-mail, path, amount, id or real project / vendor name", () => {
+  const texts = [];
+  const walk = (v, where) => {
+    if (typeof v === "string") texts.push([where, v]);
+    else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${where}[${i}]`));
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, `${where}.${k}`);
+  };
+  walk(fixture, "joinCases");
+  assert.ok(texts.length > 200);
+  for (const [where, text] of texts) for (const [re, what] of PRIVATE_LOOKING) assert.ok(!re.test(text), `${where} looks like it holds ${what}: ${text.slice(0, 80)}`);
 });
 
 // ---------- scoring ----------

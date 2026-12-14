@@ -57,7 +57,7 @@ function privateCases() {
       id: `n${String(c.n).padStart(2, "0")}`,
       message: c.message ?? "",
       requestTitle: c.requestTitle ?? null,
-      candidates: c.candidates.map((k) => ({ id: k.id, title: k.title })),
+      candidates: c.candidates.map((k) => ({ id: k.id, title: k.title, asked: k.asked ?? "" })),
       label: { answer: l.answer, ids: l.topics ?? [] },
       borderline: l.borderline === true,
     };
