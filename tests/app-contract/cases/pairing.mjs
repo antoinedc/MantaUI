@@ -1,0 +1,70 @@
+// Area: pairing and version. The apps' first contact with a box: pair, read the version/capabilities, see devices, unpair.
+// The pairing endpoints are rate limited (10 hits then 0.2/s): this area stays under 8 hits on /auth/*.
+
+import { sleep } from "./_kit.mjs";
+
+export const cases = [
+  {
+    id: "pairing-flow",
+    area: "pairing",
+    title: "mint a code, check it, claim it as a new device, list devices, unpair that device",
+    surfaces: ["rpc:auth:pair", "http:POST /auth/claim", "http:GET /auth/devices", "http:DELETE /auth/revoke"],
+    async run(ctx) {
+      const unauth = await ctx.http("POST", "/rpc/config:get", { auth: false, body: { args: [] }, name: "rpc without a token", mode: "exact" });
+      ctx.expect(unauth.status === 401, `an /rpc call without a token must be refused 401, got ${unauth.status}`);
+
+      const minted = await ctx.rpc("auth:pair", [], { name: "mint a pairing code (authenticated rpc)", mode: "schema" });
+      ctx.expect(minted.status === 200 && /^\d{6}$/.test(String(minted.result?.pairingCode)), `auth:pair must return a 6-digit pairingCode, got ${JSON.stringify(minted.body)}`);
+      const code = minted.result.pairingCode;
+
+      const check = await ctx.http("POST", "/auth/check", { auth: false, body: { pairing_code: code }, name: "check the code without consuming it" });
+      ctx.expect(check.status === 200 && check.body?.box_id, "auth/check must validate a live code");
+
+      const wrong = await ctx.http("POST", "/auth/claim", { auth: false, body: { pairing_code: "000000", name: "nobody" }, name: "claim with a wrong code" });
+      ctx.expect(wrong.status >= 400 && wrong.status < 500, `a wrong code must be refused 4xx, got ${wrong.status}`);
+
+      const claim = await ctx.http("POST", "/auth/claim", { auth: false, body: { pairing_code: code, name: "contract-phone" }, name: "claim the code as a named device" });
+      ctx.expect(claim.status === 200 && /^[0-9a-f]{32}$/.test(claim.body?.box_token) && claim.body?.device_id, "a claim returns box_token, box_id and device_id");
+      ctx.alias("hex32", claim.body.box_token, "device-token");
+      ctx.alias("hex32", claim.body.device_id, "device-id");
+      const deviceToken = claim.body.box_token;
+
+      const reuse = await ctx.http("POST", "/auth/claim", { auth: false, body: { pairing_code: code, name: "again" }, name: "claim the same code twice" });
+      ctx.expect(reuse.status >= 400 && reuse.status < 500, `a used code must be refused 4xx, got ${reuse.status}`);
+
+      const asDevice = { headers: { authorization: `Bearer ${deviceToken}` }, auth: false };
+      const devices = await ctx.http("GET", "/auth/devices", { ...asDevice, name: "list devices as the new device", unordered: ["body.devices[]"], volatile: ["body.devices[].last_seen", "body.devices[].created_at"] });
+      ctx.expect(devices.status === 200 && devices.body.devices.some((d) => d.name === "contract-phone" && d.current === true), "the claimed device lists itself as current");
+
+      const revoke = await ctx.http("DELETE", "/auth/revoke", { ...asDevice, name: "unpair this device" });
+      ctx.expect(revoke.status === 200, `revoke by the device's own token must succeed, got ${revoke.status} ${JSON.stringify(revoke.body)}`);
+
+      await sleep(200);
+      const after = await ctx.http("GET", "/auth/devices", { ...asDevice, name: "the revoked token no longer works", mode: "status" });
+      ctx.expect(after.status === 401, `a revoked device token must be refused 401, got ${after.status}`);
+    },
+  },
+  {
+    id: "version-and-upgrade",
+    area: "pairing",
+    title: "capability read, upgrade status, update and changelog reads",
+    surfaces: [
+      "http:GET /api/version", "http:GET /api/upgrade", "http:POST /api/upgrade",
+      "rpc:server:version", "rpc:server:update-check", "rpc:server:changelog", "rpc:server:cli-update",
+      "rpc:plugins:registry", "http:GET /api/plugins/registry",
+    ],
+    async run(ctx) {
+      const v = await ctx.http("GET", "/api/version", { name: "GET /api/version", volatile: ["body.version", "body.opencodeVersion", "body.opencode.version"] });
+      ctx.expect(v.status === 200 && Array.isArray(v.body.capabilities) && typeof v.body.minClient === "string", "version carries minClient and capabilities");
+      ctx.expect(v.body.capabilities.includes("transcript-view-1") && v.body.capabilities.includes("sessions-close-1"), "the capability names the apps gate on are advertised");
+      await ctx.rpc("server:version", [], { mode: "schema", name: "server:version" });
+      await ctx.http("GET", "/api/upgrade", { mode: "schema", name: "GET /api/upgrade" });
+      await ctx.http("POST", "/api/upgrade", { body: { action: "nope" }, mode: "status", name: "POST /api/upgrade with an unknown action" });
+      await ctx.rpc("server:update-check", [], { mode: "status", name: "server:update-check (asks the release feed: only the status is stable)" });
+      await ctx.rpc("server:changelog", [], { mode: "schema", name: "server:changelog" });
+      await ctx.rpc("server:cli-update", [{ cliId: "no-such-cli" }], { name: "server:cli-update (unknown target)" });
+      await ctx.rpc("plugins:registry", [], { mode: "schema" });
+      await ctx.http("GET", "/api/plugins/registry", { mode: "schema" });
+    },
+  },
+];
