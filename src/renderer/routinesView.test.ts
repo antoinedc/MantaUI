@@ -34,6 +34,7 @@ import {
   splitInstructions,
   whenLabel,
   accessLine,
+  filterRoutines,
 } from "./routinesView";
 import { CalendarClock, ChartLine } from "lucide-react";
 import { routineIdOfToolPart, routineToolKind } from "./routineToolParts";
@@ -355,5 +356,31 @@ describe("rolling updates — what the list and the pane say", () => {
     const routine = { name: "n", prompt: "p", icon: "chart", directory: "/x", model: null, cron: "0 9 * * *", access: "read", notify: "findings" } as never;
     expect(draftFromRoutine(routine).agent).toBeNull();
     expect(draftFromRoutine({ ...(routine as object), agent: "seo" } as never).agent).toBe("seo");
+  });
+});
+
+describe("filterRoutines", () => {
+  const r = (name: string, projectName: string | null, enabled = true) =>
+    ({ name, projectName, directory: projectName ? `/x/${projectName}` : "", enabled, destination: { type: "new-session" } }) as never;
+
+  it("drops a chosen project once the search or the switch leaves it no routines, instead of showing an empty list", () => {
+    const list = [r("a", "p1"), r("b", "p2", false)];
+    const out = filterRoutines(list, { query: "", hideDisabled: true, project: "p2" });
+    expect(out.project).toBeNull();
+    expect(out.visible.map((x) => x.name)).toEqual(["a"]);
+  });
+
+  it("puts routines with no project under one 'No project' chip, last", () => {
+    const out = filterRoutines([r("a", null), r("b", "zed"), r("c", null)], { query: "", hideDisabled: true, project: null });
+    expect(out.chips).toEqual([
+      { project: "zed", count: 1 },
+      { project: "No project", count: 2 },
+    ]);
+    expect(filterRoutines([r("a", null), r("b", "zed")], { query: "", hideDisabled: true, project: "No project" }).visible.map((x) => x.name)).toEqual(["a"]);
+  });
+
+  it("never treats a routine that runs inside a chat as disabled", () => {
+    const inChat = { ...(r("c", "p1", false) as object), destination: { type: "session" } } as never;
+    expect(filterRoutines([inChat], { query: "", hideDisabled: true, project: null }).visible).toHaveLength(1);
   });
 });
