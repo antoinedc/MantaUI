@@ -198,14 +198,20 @@ describe("the answer-inline card's words (design note 2026-12-14-needs-you-answe
     expect(itemWaitAnswered(inline({ reason: "duty-conflict", duty: "sort", next: { kind: "apply" } }), "Tech Lead")).toBe("Answer sent: “Tech Lead”. Tech Lead sorts them from now on.");
     expect(itemWaitDismissed(inline({ next: { kind: "sorter" } }))).toBe("Dismissed. Manta picks the next step without asking this again.");
     expect(itemWaitSettled("it was answered on your phone")).toBe("Already settled: it was answered on your phone.");
-    expect(itemWaitSettled("The item was closed.")).toBe("Already settled: The item was closed.");
+    expect(itemWaitSettled("The item was closed.")).toBe("Already settled: the item was closed.");
+    expect(itemWaitSettled("It was answered on another device")).toBe("Already settled: it was answered on another device.");
+    expect(itemWaitSettled("Manta is handling it now")).toBe("Already settled: Manta is handling it now.");
   });
 
   it("each event of an item's history in plain words; a kind this client doesn't know reads 'Updated.'", () => {
     const e = (kind: string, over: object = {}) => itemEventWords({ seq: 1, at: NOW, kind, who: "manta", ...over });
     expect(e("held", { note: "Which part?" })).toBe("Manta asked you: “Which part?”");
     expect(e("answered", { who: "you", answer: "Only the API" })).toBe("You answered: “Only the API”");
-    expect(e("answered", { who: "you" })).toBe("You dismissed the question.");
+    expect(e("answered", { who: "you", dismissed: true })).toBe("You dismissed the question.");
+    expect(e("answered", { who: "you" })).toBe("You answered the question."); // answered in a chat: no text was kept
+    expect(e("answered", { who: "box", by: "recheck", why: "the question no longer applies" })).toBe("The question expired: the question no longer applies");
+    expect(e("answered", { who: "box", by: "facts", why: "the item is done" })).toBe("The question was settled on its own: the item is done");
+    expect(e("answered", { who: "agent", agentName: "Sorter", by: "sorter" })).toBe("Manta settled the question");
     expect(e("answered", { who: "box", why: "the item was closed" })).toBe("The question was settled on its own: the item was closed");
     expect(e("answered", { who: "manta", why: "it was sorted" })).toBe("Manta settled the question: it was sorted");
     expect(e("refreshed", { why: "Still waiting on it." })).toBe("Manta checked the question: still relevant. Still waiting on it.");

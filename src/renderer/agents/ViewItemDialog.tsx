@@ -14,7 +14,7 @@ export const ITEM_NOT_FOUND = "This item no longer exists. It may have been merg
 
 type Read = { phase: "loading" } | { phase: "loaded"; item: TrackerItemView } | { phase: "failed"; text: string };
 
-export function ViewItemDialog({ itemId, number, title, asked, onClose }: { itemId: string; number: number | null; title: string; /** "Asked 2 days ago…", shown under the question. */ asked: string; onClose: () => void }) {
+export function ViewItemDialog({ itemId, number, title, question, asked, onClose }: { itemId: string; number: number | null; title: string; /** The card's own sentence: the box sends `question: ""` for a reason the screen words itself (an open question, not an absent one). */ question: string; /** "Asked 2 days ago…", shown under the question. */ asked: string; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const headingId = useId();
   const [read, setRead] = useState<Read>({ phase: "loading" });
@@ -109,9 +109,9 @@ export function ViewItemDialog({ itemId, number, title, asked, onClose }: { item
               )}
             </Section>
             <Section heading="Question">
-              {item.question ? (
+              {item.question !== null ? (
                 <>
-                  <p className="m-0 break-words border-l-2 border-border-strong pl-[10px]">{item.question}</p>
+                  <p className="m-0 break-words border-l-2 border-border-strong pl-[10px]">{item.question || question}</p>
                   <p className="m-0 mt-[2px] text-meta text-text-muted">{asked}</p>
                 </>
               ) : (

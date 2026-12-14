@@ -4888,6 +4888,10 @@ export interface TrackerItemEvent {
   note?: string;
   answer?: string;
   why?: string;
+  /** `answered` events: who settled the question. Absent on one answered in a chat (no text was kept) and on an older box (`who` then tells). */
+  by?: "you" | "facts" | "recheck" | "sorter";
+  /** `answered` by the user without an answer: "this question isn't relevant any more". */
+  dismissed?: boolean;
 }
 export interface TrackerItemView {
   id: string;

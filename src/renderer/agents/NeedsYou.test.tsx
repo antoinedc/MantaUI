@@ -753,6 +753,16 @@ describe("NeedsYouPage", () => {
       expect(dlg.hasAttribute("role")).toBe(false);
     });
 
+    it("AC-12: a question the screen words itself (the box sends question: \"\") is still shown as the item's open question, not 'No open question'", async () => {
+      const w = iw({ reason: "label-repeat", subject: "needs build", text: "", question: "", options: undefined, recommended: undefined, next: { kind: "sorter" } });
+      await open(withWaits([w]), {}, { agentsTrackerItem: () => Promise.resolve({ ok: true, item: item({ question: "" }) }) });
+      await click(btn(card(), "View item"));
+      await h!.flush();
+      const body = q('[data-testid="view-item-body"]')!.textContent!;
+      expect(body).toContain("Try once more, change the plan, or drop it?");
+      expect(body).not.toContain("No open question.");
+    });
+
     it("AC-12: Close closes it, and so does the browser's own Esc; either way nothing else changes", async () => {
       await open(withWaits([iw()]), {}, { agentsTrackerItem: () => Promise.resolve({ ok: true, item: item() }) });
       await click(btn(card(), "View item"));

@@ -406,7 +406,7 @@ function ItemWaitItem({ item, lead, offline, onDone, onChanged }: { item: Base &
           </button>
         </div>
       )}
-      {viewing && w.itemId && <ViewItemDialog itemId={w.itemId} number={w.number} title={w.title} asked={itemWaitAge(w, nowMs())} onClose={() => setViewing(false)} />}
+      {viewing && w.itemId && <ViewItemDialog itemId={w.itemId} number={w.number} title={w.title} question={question} asked={itemWaitAge(w, nowMs())} onClose={() => setViewing(false)} />}
     </ItemShell>
   );
 }

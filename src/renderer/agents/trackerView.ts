@@ -222,8 +222,8 @@ export function itemWaitAnswered(w: NeedsYouItemWait, shown: string): string {
 
 export const itemWaitDismissed = (w: NeedsYouItemWait): string => `Dismissed. ${itemWaitNext(w).dismiss}`;
 
-/** "Already settled: it was answered on your phone." — the box's reason, with one closing full stop. */
-export const itemWaitSettled = (reason: string): string => `Already settled: ${reason.trim().replace(/\.+$/, "")}.`;
+/** "Already settled: it was answered on your phone." — the box's reason, with one closing full stop. The box words it as a sentence ("It was answered on your phone"); after the colon it reads on, so its first letter drops (Manta's name keeps its capital). */
+export const itemWaitSettled = (reason: string): string => `Already settled: ${reason.trim().replace(/\.+$/, "").replace(/^(?!Manta\b)([A-Z])/, (c) => c.toLowerCase())}.`;
 
 // ---- View item ----
 
@@ -246,11 +246,14 @@ export function itemEventWords(e: TrackerItemEvent): string {
   switch (e.kind) {
     case "held":
       return `${who} asked you: “${e.note ?? ""}”`;
-    case "answered":
-      // the contract tells who settled it, not how: the user's own answer (or a dismissal without one), Manta's sorter, or the box's own facts
-      if (e.who === "you") return e.answer ? `You answered: “${e.answer}”` : "You dismissed the question.";
-      if (e.who === "box") return `The question was settled on its own${colon(e.why)}`;
-      return `${who} settled the question${colon(e.why)}`;
+    case "answered": {
+      // `by` says who settled it (the user's own answer or dismissal, the box's facts, the model's re-check, Manta's sorter); a box that sends no `by` says it in `who`
+      const by = e.by ?? (e.who === "you" ? "you" : e.who === "box" ? "facts" : "sorter");
+      if (by === "you") return e.dismissed ? "You dismissed the question." : e.answer ? `You answered: “${e.answer}”` : "You answered the question.";
+      if (by === "recheck") return `The question expired${colon(e.why)}`;
+      if (by === "sorter") return `Manta settled the question${colon(e.why)}`;
+      return `The question was settled on its own${colon(e.why)}`;
+    }
     case "refreshed":
       return `Manta checked the question: still relevant.${e.why ? ` ${e.why}` : ""}`;
     case "label-added":
