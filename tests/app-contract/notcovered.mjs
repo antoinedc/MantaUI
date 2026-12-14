@@ -20,6 +20,7 @@ const RULES = [
   [is("event:usage-stopped.updated"), "published when a conversation is stopped by a provider usage limit, which the scripted model cannot raise"],
   [is("event:agentFile"), "DEFECT (see the report): published when a file reaches the outbox, but send_file is refused on this build (the tool part carries an extra `filePath` next to `path`, so the delivery check says \"Couldn't verify this file/page call\"), so no file can be sent; the refusal itself is recorded in pages-widgets-outbox"],
   [is("event:desktopNotify"), "published only while a desktop app is connected and present (desktop-presence), which the sandbox has not"],
+  [is("event:stream/subagent.child"), "GAP: mirrors a sub-agent's own streamed messages to the parent; the scripted sub-agent answers in one step and the sandbox box published stream/subagent and stream/childSession only (chat-subagent records those)"],
   [is("event:handoff"), "published while an auto-handoff runs, which needs the cold-cache summary run of a real model"],
   [is("event:screenshot"), "the desktop app's own OS screenshot hook relays it through its main process; manta-server never emits it"],
   [is("event:serverUpdateAvailable", "event:serverUpdateProgress"), "published only by the update poller and the self-update, which need a newer release to exist"],
