@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { RequestError } from "../requests/errors.mjs";
 import { can, canOnOwnItem, WHY_NOT } from "./rights.mjs";
 import { EMPTY_SETUP } from "./setup.mjs";
-import { ASK_REASONS, BATCH_MAX, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildSortPrompt, holdIsForUser, parseBatchReply, replyExcerpt } from "./batch.mjs";
+import { ASK_REASONS, BATCH_MAX, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
 
 export const HOUR = 3_600_000;
 export const ACTIVE_MS = 24 * HOUR;
@@ -53,6 +53,8 @@ const READ_PAGE = 50;
 
 /** A bookkeeping hold not settled by the sorter this long after it reached it goes to the user (the same day the tracker gives an unplaced item). */
 export const MANTA_HOLD_DAYS_MS = DAY_MS;
+/** The sorter and the chaser don't ask the user the same question again this soon after the user answered one on that item. */
+export const REASK_AFTER_ANSWER_MS = 7 * DAY_MS;
 /** The events that say work happened on an item: a hold that comes back with none since the sorter's answer goes straight to the user. */
 const WORK_EVENTS = Object.freeze(["work-started", "work-ended", "code-version", "handler-report"]);
 /** SQL: an item held for the sorter (a bookkeeping hold it has not yet escalated). */
@@ -80,6 +82,7 @@ export function createTrackerEngine({
   setup: readSetup = async () => EMPTY_SETUP, // () → { labels, rules }: the box's tracker setup (setup.mjs); throws when it can't be read
   now = Date.now,
   capabilities = async () => [], // (project) → [{ slug, duties }] of the agents that hold a seat in that project and say what they can take
+  autonomyPolicy = async () => null, // () → the user's autonomy policy `{kind: level}`; throws when the settings can't be read (the sorter and chaser then claim nothing about it)
   mantaDecision = async () => null, // () → the user's own setting for merging work ("auto" | "tell" | "ask" | "never"): what a label only Manta may handle goes through
   seedSeats = async () => {}, // (project, slugs) → gives the setup's default handlers a seat in a project with no tracker configuration yet (never one the user removed)
   postToManta = null, // ({ project, messageId, text }) → { ok } | { ok:false, code:"NO_CHAT" }: asks Manta, in the project's own open chat, to act on a label only it handles
@@ -176,8 +179,20 @@ export function createTrackerEngine({
     if (returned) event(itemId, "held-escalated", { kind: "system", id: "tracker" }, { reason, why: "came back with no work since the sorter settled it" });
     return seq;
   }
+  /**
+   * How many times this label is on the item, for the third-time rule. Counted from the sorter's last pick for a label-repeat hold: its pick grants
+   * a fresh count (the pick's own add is the first), so the next real third repeat is held, never the pick itself.
+   */
+  function repeatsOf(itemId, label, round) {
+    const picked = get("SELECT seq FROM item_event WHERE item_id=? AND kind='answered' AND json_extract(data,'$.by')='sorter' AND json_extract(data,'$.reason')='label-repeat' ORDER BY seq DESC LIMIT 1", itemId)?.seq;
+    if (picked == null) return round;
+    return 1 + Number(get("SELECT COUNT(*) AS n FROM item_event WHERE item_id=? AND seq>? AND kind='label-added' AND json_extract(data,'$.label')=? AND json_extract(data,'$.noop') IS NULL", itemId, picked, label.name).n);
+  }
+  /** Set while the sorter's pick is being applied: a hold written inside that transaction is not "the sorter's answer came straight back". */
+  let applyingPick = false;
   /** Did the sorter settle this item's last bookkeeping hold, with no work (a task started or ended, a code version, a report) since? */
   function settledBySorterWithoutWork(itemId) {
+    if (applyingPick) return false;
     const answered = get("SELECT seq FROM item_event WHERE item_id=? AND kind='answered' AND json_extract(data,'$.by')='sorter' ORDER BY seq DESC LIMIT 1", itemId)?.seq;
     if (answered == null) return false;
     return !get(`SELECT 1 AS x FROM item_event WHERE item_id=? AND seq>? AND kind IN (${WORK_EVENTS.map(() => "?").join(",")}) LIMIT 1`, itemId, answered, ...WORK_EVENTS);
@@ -455,7 +470,7 @@ export function createTrackerEngine({
       return { status: "noop" };
     }
     const round = Number(get("SELECT COALESCE(MAX(round),0)+1 AS n FROM item_label WHERE item_id=? AND label_id=?", i.id, label.id).n);
-    if (round >= LABEL_REPEAT_LIMIT) {
+    if (repeatsOf(i.id, label, round) >= LABEL_REPEAT_LIMIT) {
       hold(i.id, "label-repeat", `"${label.name}" came back a third time on #${i.number}`, actor, cause, { subject: label.name });
       return { status: "held" };
     }
@@ -1388,6 +1403,28 @@ export function createTrackerEngine({
     log.warn?.(`[tracker] the ${kind} batch for ${project}: ${parsed.bad.length} entries didn't match the format (items ${parsed.bad.map((n) => (Number.isInteger(n) ? `#${n}` : "none")).join(", ")})`);
   }
 
+  /** The user's last answer to a question about this item, if it is recent: `{ at, reason, text }` (the question it answered), else null. */
+  function recentUserAnswer(itemId) {
+    const a = get("SELECT seq, at FROM item_event WHERE item_id=? AND kind='answered' AND json_extract(actor,'$.kind')='you' ORDER BY seq DESC LIMIT 1", itemId);
+    if (!a || a.at + REASK_AFTER_ANSWER_MS <= now()) return null;
+    const q = get("SELECT data FROM item_event WHERE item_id=? AND kind='held' AND seq<? ORDER BY seq DESC LIMIT 1", itemId, a.seq);
+    const held = q ? parse(q.data) : {};
+    return { at: a.at, reason: held.reason ?? null, text: held.text ?? "" };
+  }
+  /** What the sorter or chaser is told about an item besides its own notes: the user already answered a question about it. */
+  const notesForBatch = (i) => {
+    const a = recentUserAnswer(i.id);
+    return [...notesOf(i.id), ...(a ? [`The user answered a question about this item on ${day(a.at)}${a.text ? ` ("${oneLine(a.text, 200)}")` : ""}. Don't ask it again; act on the answer.`] : [])];
+  };
+  /** The user's autonomy settings as prompt facts; "" when they can't be read (nothing is claimed then). */
+  async function limitsText() {
+    try { return renderLimits(await autonomyPolicy()); } catch (e) { log.warn?.(`[tracker] couldn't read the autonomy settings for the batch: ${e?.message ?? e}`); return ""; }
+  }
+
+  const reaskedNote = (who) => `The ${who} wanted to ask the user a question they answered within the last 7 days; not asked again.`;
+  /** Is this ask the kind of question the user answered on this item within the last 7 days? */
+  const askedAgain = (itemId, ask) => { const a = recentUserAnswer(itemId); return !!a && a.reason === ask.reason; };
+
   async function runSortBatches() {
     if (budgetPaused()) return 0;
     let ran = 0;
@@ -1414,7 +1451,7 @@ export function createTrackerEngine({
     const owners = [...new Set(labels.flatMap((l) => parse(l.handlers)).filter((s) => s !== "manta" && seats[s]))];
     let instructions = "";
     try { instructions = await instructionsFor("sort", project, slug); } catch (e) { log.warn?.(`[tracker] couldn't read the sorter's instructions: ${e?.message ?? e}`); }
-    const prompt = buildSortPrompt({ instructions, labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesOf(i.id), stopped: i.held && heldForManta(parse(i.held)) ? parse(i.held).text : null })) });
+    const prompt = buildSortPrompt({ instructions, limits: await limitsText(), labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesForBatch(i), stopped: i.held && heldForManta(parse(i.held)) ? parse(i.held).text : null })) });
     const answer = await ask(prompt, { kind: "sort" });
     // the budget says no: nothing is lost, the items stay due and the next pass asks again
     if (!answer?.ok && answer?.code === "budget") { budgetSaidWait("sort batch", project, answer); return { waiting: true }; }
@@ -1475,12 +1512,18 @@ export function createTrackerEngine({
         if (c.owner !== undefined && (c.owner ?? null) !== (row.owner ?? null)) { run("UPDATE item SET owner=? WHERE id=?", c.owner, item.id); event(item.id, "owner-set", actor, { owner: c.owner }); }
         run("UPDATE item SET priority=? WHERE id=?", c.priority, item.id);
         event(item.id, "priority-set", actor, { priority: c.priority });
-        for (const l of named) addLabel(itemRow(item.id), l, actor, { seats });
+        applyingPick = true;
+        try { for (const l of named) addLabel(itemRow(item.id), l, actor, { seats }); } finally { applyingPick = false; }
       });
     } else if (c.mergeInto !== undefined) {
       await set(caller, { item: item.id, mergeInto: into.id }, { expectSeq: item.seq });
     } else if (c.drop !== undefined) {
       await set(caller, { item: item.id, state: "dropped", reason: c.drop.reason }, { expectSeq: item.seq });
+    } else if (askedAgain(item.id, c.ask)) {
+      transact(() => {
+        if (lastSeq(item.id) !== item.seq) throw staleError();
+        commentTx(actorOf(caller), item.id, reaskedNote("sorter"));
+      });
     } else {
       await set(caller, { item: item.id, ask: c.ask }, { expectSeq: item.seq });
     }
@@ -1531,7 +1574,7 @@ export function createTrackerEngine({
     const labels = labelsOfProject(project);
     let instructions = "";
     try { instructions = await instructionsFor("chase", project, slug); } catch (e) { log.warn?.(`[tracker] couldn't read the chaser's instructions: ${e?.message ?? e}`); }
-    const answer = await ask(buildChasePrompt({ instructions, labels: labels.map((l) => l.name), items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesOf(i.id), idleSince: day(i.updated_at) })) }), { kind: "chase" });
+    const answer = await ask(buildChasePrompt({ instructions, limits: await limitsText(), labels: labels.map((l) => l.name), items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesForBatch(i), idleSince: day(i.updated_at) })) }), { kind: "chase" });
     if (!answer?.ok && answer?.code === "budget") { budgetSaidWait("chase batch", project, answer); return { waiting: true }; }
     const parsed = readBatchAnswer("chase", answer);
     if (!parsed.ok) {
@@ -1557,7 +1600,8 @@ export function createTrackerEngine({
           if (lastSeq(item.id) !== item.seq) throw staleError();
           if (c?.comment) commentTx(actor, item.id, oneLine(c.comment, 1000));
           if (c?.suggest && ((c.suggest.labels ?? []).length || c.suggest.priority)) suggestTx(actor, itemRow(item.id), { labels: c.suggest.labels ?? [], priority: c.suggest.priority });
-          if (c?.ask) hold(item.id, c.ask.reason, c.ask.text, actor);
+          if (c?.ask && askedAgain(item.id, c.ask)) commentTx(actor, item.id, reaskedNote("chaser"));
+          else if (c?.ask) hold(item.id, c.ask.reason, c.ask.text, actor);
           // each item covered counts once, whatever the chaser did about it; this is not progress and restarts nothing
           run("UPDATE item SET chase_count=chase_count+1 WHERE id=?", item.id);
           event(item.id, "chased", actor, {});
@@ -1570,9 +1614,17 @@ export function createTrackerEngine({
     return { waiting: false };
   }
 
-  /** The items with a code version, no label open and no launch under way (read by id when one is being decided). */
-  const shipCandidates = (id = null) => all(`SELECT i.* FROM item i WHERE (? IS NULL OR i.id=?) AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=i.id AND e.kind='code-version')
-    AND NOT EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=i.id AND il.removed_at IS NULL) AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=i.id AND d.state IN ('waiting','claimed','launched'))`, id, id);
+  /**
+   * The items with a code version, no label open and no launch under way (read by id when one is being decided). A label only Manta handles
+   * (the setup says which: "ready to ship" is one) doesn't count as open here: it asks someone to act on the landing, so it can't also keep the
+   * landed check from seeing that it happened.
+   */
+  const shipCandidates = (id = null) => {
+    const mantaOnly = all("SELECT * FROM label").filter((l) => handlerOf(l, {}) === "manta").map((l) => l.id);
+    const open = mantaOnly.length ? `il.label_id NOT IN (${mantaOnly.map(() => "?").join(",")})` : "1";
+    return all(`SELECT i.* FROM item i WHERE (? IS NULL OR i.id=?) AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=i.id AND e.kind='code-version')
+    AND NOT EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=i.id AND il.removed_at IS NULL AND ${open}) AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=i.id AND d.state IN ('waiting','claimed','launched'))`, id, id, ...mantaOnly);
+  };
 
   /** An item whose code versions are all in the project's default branch (the landed check Fleet uses, squash merges included) is done. */
   async function shippedSweep() {
@@ -1588,6 +1640,8 @@ export function createTrackerEngine({
       const done = transact(() => {
         // the answer is about the item as it was when asked: a label added, a drop, a hold or a comment since means it is not applied
         if (lastSeq(i.id) !== i.seq || !shipCandidates(i.id).length) return false;
+        // the labels only Manta handles asked for what has now happened: they close with the item
+        for (const l of openLabels(i.id)) removeLabel(itemRow(i.id), labelRow(l.id), { kind: "system", id: "landed" }, { note: "shipped" });
         run("UPDATE item SET state_category='done', held=NULL WHERE id=?", i.id);
         event(i.id, "shipped", { kind: "system", id: "landed" }, { commits: versions.map((v) => v.commitSha) });
         event(i.id, "state-set", { kind: "system", id: "landed" }, { state: "done" });
@@ -1595,6 +1649,37 @@ export function createTrackerEngine({
       });
       if (done) n += 1;
     }
+    return n;
+  }
+
+  /**
+   * A question for the user that the work has overtaken lapses (`answered {by:"facts"}`; a new hold brings it back): the item closed or dropped, a
+   * work event came after the hold was written, or the label round the hold was about has been closed. Only the facts decide; no model, no clock.
+   */
+  function lapseHolds() {
+    const stale = [];
+    for (const i of all("SELECT * FROM item WHERE held IS NOT NULL AND project_slug IS NOT NULL")) {
+      const held = parse(i.held);
+      if (!holdIsForUser(held)) continue;
+      const since = get("SELECT seq FROM item_event WHERE item_id=? AND kind='held' ORDER BY seq DESC LIMIT 1", i.id)?.seq;
+      let why = null;
+      if (isClosed(i)) why = `the item is ${i.state_category}`;
+      else if (since != null && get(`SELECT 1 AS x FROM item_event WHERE item_id=? AND seq>? AND kind IN (${WORK_EVENTS.map(() => "?").join(",")}) LIMIT 1`, i.id, since, ...WORK_EVENTS)) why = "work moved on since the question was asked";
+      else if (held.labelId && held.round != null && get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NOT NULL", i.id, held.labelId, held.round)) why = "the step the question was about was closed";
+      if (why) stale.push({ id: i.id, why });
+    }
+    if (!stale.length) return 0;
+    let n = 0;
+    transact(() => {
+      for (const { id, why } of stale) {
+        const row = itemRow(id);
+        if (!row.held) continue;
+        const held = parse(row.held);
+        clearHeld(row);
+        event(id, "answered", { kind: "system", id: "facts" }, { by: "facts", reason: held.reason, why });
+        n += 1;
+      }
+    });
     return n;
   }
 
@@ -1764,6 +1849,7 @@ export function createTrackerEngine({
       surfaceDue();
       escalateUnplaced();
       routeMantaHolds();
+      lapseHolds(); // before the handler ends are settled: a question the work overtook must not hide the bookkeeping hold that work's end writes next
       await reconcileDuties();
       await recover();
       await settleHandlerEnds();

@@ -8986,6 +8986,8 @@ export function createAgentsEngine({
     if (found.error) throw new Error(found.error);
     return found.folder;
   }
+  /** The user's autonomy policy, as the sorter and chaser are told it; throws when the settings can't be read (they then claim nothing). */
+  const trackerAutonomyPolicy = () => autonomyPolicy();
   /** The user's own setting for merging work (what work only Manta handles goes through); null when the settings can't be read. */
   async function trackerMantaDecision() {
     try {
@@ -9259,7 +9261,7 @@ export function createAgentsEngine({
     }
     return null;
   }
-  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,

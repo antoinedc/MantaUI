@@ -3064,6 +3064,7 @@ const trackerEngine = createTrackerEngine({
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,
   mantaDecision: trackerHost.mantaDecision,
+  autonomyPolicy: trackerHost.autonomyPolicy, // the sorter and chaser are told what the user lets agents do
   seedSeats: trackerHost.seedSeats, // a project's first item seats the setup's default handlers there (never one the user removed)
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
   // a handler isn't finished while its session works; one that ends idle without naming what comes next is asked once; the hold carries its last message
