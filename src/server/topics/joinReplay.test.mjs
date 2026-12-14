@@ -136,15 +136,16 @@ test("strict scoring leaves the borderline cases out, and a description names th
 });
 
 // ---------- the recorded answers (spec §7.3: record once, replay with no network) ----------
-// Until scripts/topics/join-replay-record.mjs has been run on the box with a live model, there is nothing to replay: this test is then reported as TODO
-// (never a pass). Once joinRecorded.json exists it is an ordinary test, and a prompt change, a case change or a missing answer fails it.
+// This is the release gate: a missing recording, a prompt change, a case change, a failed call or a missing answer fails it, and so does a replay outside
+// the marks. Record with `node scripts/topics/join-replay-record.mjs --model <the Summary model>` on the box.
 
 const recorded = existsSync(recordedPath) ? read("joinRecorded.json") : null;
 
-test("the recorded answers replay within the marks of spec §7.3, in every recorded pass", { todo: recorded ? false : "no recording yet: run `node scripts/topics/join-replay-record.mjs --model <the Summary model>` on the box" }, () => {
-  assert.ok(recorded, "src/server/fixtures/joinRecorded.json is missing");
+test("the recorded answers replay within the marks of spec §7.3, in every recorded pass", () => {
+  assert.ok(recorded, "src/server/fixtures/joinRecorded.json is missing: run `node scripts/topics/join-replay-record.mjs --model <the Summary model>` on the box");
   assert.equal(recorded.promptVersion, JOIN_PROMPT_VERSION, "the prompt moved: re-record");
-  assert.ok(recorded.passes.length >= 1);
+  assert.match(recorded.model, /^[^/]+\/.+/, "the recording names the model it was made with");
+  assert.ok(recorded.passes.length >= 2, "one pass can be luck: record at least two");
   for (const c of cases) assert.equal(recorded.promptHashes[c.id], promptHash(promptOf(c)), `${c.id}: the prompt or the case changed since it was recorded: re-record`);
   recorded.passes.forEach((pass, i) => {
     assert.deepEqual(pass.failed, [], `pass ${i + 1} has failed calls`);

@@ -41,6 +41,7 @@ if (privateFile) {
     process.exit(2);
   }
 }
+const ATTEMPTS = 4;
 const [providerID, ...rest] = model.split("/");
 const modelID = rest.join("/");
 
@@ -73,11 +74,13 @@ for (let n = 0; n < passes; n++) {
   const failed = [];
   for (const c of cases) {
     let text = null;
-    for (let attempt = 0; attempt < 2 && text === null; attempt++) {
+    // a busy box answers 503 ("seat service") for a moment: that is the box's state, not the model's answer, so ask again after a pause
+    for (let attempt = 0; attempt < ATTEMPTS && text === null; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, attempt * 8000));
       try {
         text = await generateTextStrict({ instruction: promptOf(c), model: { providerID, modelID } });
       } catch (e) {
-        console.error(`  ${c.id}: ${e?.message ?? e}`);
+        console.error(`  ${c.id} (attempt ${attempt + 1}/${ATTEMPTS}): ${e?.message ?? e}`);
       }
     }
     if (text === null) failed.push(c.id);
@@ -87,7 +90,7 @@ for (let n = 0; n < passes; n++) {
   record.passes.push({ answers, failed });
   const all = scoreReplay(cases, answers);
   const strict = scoreReplay(cases, answers, { strict: true });
-  process.stderr.write(`\npass ${n + 1}: ${failed.length} failed calls\n  all:    ${describeScore(all)} → ${meetsMarks(all) ? "marks met" : "MARKS NOT MET"}\n  strict: ${describeScore(strict)} (borderline cases left out)\n`);
+  process.stderr.write(`\npass ${n + 1}: ${failed.length} failed calls\n  ${all.rows.map((r) => `${r.id}${r.borderline ? "*" : ""}:${r.label}→${r.outcome}`).join("  ")}\n  all:    ${describeScore(all)} → ${meetsMarks(all) ? "marks met" : "MARKS NOT MET"}\n  strict: ${describeScore(strict)} (borderline cases left out)\n`);
 }
 writeFileSync(outPath, `${JSON.stringify(record, null, 1)}\n`, { mode: privateFile ? 0o600 : 0o644 });
 console.error(`wrote ${outPath}`);
