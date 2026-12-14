@@ -305,3 +305,9 @@ Settled:
   - @tech-lead / @dev build the box side and the desktop composer and status line (front-end work follows the modern-web-guidance rule; heavy checks run on Freestyle VMs).
   - @product-designer, only if the user wants a mockup of the pinned composer and status line.
   - @reviewer checks against §8.
+
+## Decisions (user, 15 Dec 2026)
+
+- "Keep in sidebar" in the run view is removed along with Follow up. One sidebar entry per project, no exceptions.
+- The composer drops the model picker, slash commands, "run in background" and handoff mode as well as secrets, schedules and webhooks. Voice and attachments stay.
+- Spec approved for build.
