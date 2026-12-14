@@ -1,6 +1,6 @@
 // Small, additive boot seam. The core owns intake/routes; artifact registration
 // remains independently owned and is never replaced by this.
-import { createRequestDelivery, TRACKING_FIELDS } from "./delivery.mjs";
+import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./delivery.mjs";
 import { RequestError } from "./errors.mjs";
 
 export function createDeliveryBridge(read) {
@@ -13,6 +13,14 @@ export function createDeliveryBridge(read) {
     }
     return adapter.delivery[method](...args);
   } });
+}
+
+/** The user message the calling turn answers, from the proof the delivery adapter holds for this exact call (a live tracked launch, or a retried one); null when there is none. */
+function turnMessageOf(tool, body) {
+  const tracked = currentRequestLaunch();
+  const resumed = currentUntrackedLaunch()?.resumed;
+  const proof = [tracked && { tool: tracked.tool, input: tracked.input, verified: tracked.verified }, resumed].find((p) => p?.tool === tool && p.input?.sessionID === body.sessionID && p.input.messageID === body.messageID && p.input.callID === body.callID);
+  return proof?.verified?.turnMessageId ?? null;
 }
 
 export function registerRequestDelivery({ core, path, oc, delegate, agents, repositoryOf, snapshotRoot, hint = () => {}, configGet = async () => ({}), topicInChat = null, now = Date.now }) {
@@ -30,7 +38,8 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
         if (!named.ok) return { ok: false, error: named.error };
         topicId = named.topicId;
       }
-      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, trustMode: !!(await configGet())?.chatAutoAllow });
+      const turnMessageId = turnMessageOf("delegate", body);
+      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), ...(turnMessageId ? { turnMessageId } : {}), prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, trustMode: !!(await configGet())?.chatAutoAllow });
     },
     delegate_send: (body) => delegate.continueJob(body.id, { prompt: body.prompt, sessionID: body.sessionID }),
   };
