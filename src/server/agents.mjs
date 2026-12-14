@@ -39,7 +39,7 @@ import { buildResearchBlock, appendResearchBlock } from "./researchBlock.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
-import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
+import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, queuedInOrder, MAX_RUNNING_JOBS, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
 import { renderRunningWork } from "./runningWork.mjs";
 import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
@@ -1035,6 +1035,7 @@ const MECHANICS = [
   "- The brief stands alone, because the specialist has not seen this conversation beyond its last few messages: goal, why, done when, output wanted, scope (in / out), decisions already made in this chat.",
   "- When a result arrives, check it against \"done when\" (for code: tests run, commit present), give a 2–4 line summary and the next step. A result that \"needs a decision\" goes to the user.",
   "- When a handoff is refused or fails for a reason that has since been fixed, fix the cause and send it again; stop and ask the user only when the same failure repeats with no fix in sight. Use the generic `delegate` tool only when no teammate fits or the handoff stays blocked for a reason only the user can remove, and say so.",
+  "- A busy box queues the task and starts it by itself: never create a retry schedule for a refused or queued handoff.",
   "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project. A task runs in the project of this chat unless you name another with `project` (an id from `agent_projects`; in your own conversation you must name one). The task gets that project's folder and notes (in a git repository, its own branch), and its result comes back here.",
   "- Leave `model` empty on `agent_handoff` so the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hits a usage limit. A fix round keeps the model the task last ran on unless you set a new one.",
   `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in one question call (all questions of that turn at once, recommended option first, using the block's options; state its "Concern:" plainly). Don't answer on the user's behalf or pick an option because you agree. Once the user answers, send the answer back to the same task with \`agent_handoff\` and \`continueJob: <jobId>\`. A teammate's own question appears to the user as a card in this chat; don't ask it again or answer it, since the server sends the answer to the task.`,
@@ -2821,7 +2822,7 @@ export function createAgentsEngine({
       return { error: "Couldn't read the task list; try again" };
     }
     const stored = records.find((j) => j.id === id) ?? null;
-    if (!stored || stored.status === "running" || stored.status === "paused" || stored.parentSessionID !== sessionID || stored.agent !== agentKey(slug)) {
+    if (!stored || stored.status === "running" || stored.status === "paused" || stored.status === "queued" || stored.parentSessionID !== sessionID || stored.agent !== agentKey(slug)) {
       return { error: "That task can't be continued from here" };
     }
     return { stored };
@@ -3015,6 +3016,9 @@ export function createAgentsEngine({
       // a task placed in another project than its chat: the record names it (Fleet shows it there) and its knowledge pin must be that project's
       ...(target ? { project: { slug: target.id, name: target.name }, startedFrom: "lead-handoff", knowledgeProject: target.id } : {}),
       ...specialistAutonomy({ writer: writerIfNew, handoff: true }),
+      // a full box queues the task instead of refusing it (the box starts it by itself): `autonomyFlags` lets `restoreQueuedInput` rebuild the check at the start
+      queueIfFull: true,
+      autonomyFlags: { writer: writerIfNew, handoff: true },
     };
     const res = await startSpecialistTask(job, writerIfNew);
     if (writerIfNew && !res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) {
@@ -3026,6 +3030,8 @@ export function createAgentsEngine({
       // a duplicate keeps its structured answer: the code and the job that is already running
       return { ...refuse(handoffError(res?.error, "The task couldn't be started")), ...(res?.code === ALREADY_RUNNING ? { code: ALREADY_RUNNING, jobId: res.jobId } : {}) };
     }
+    // the same brief asked again while it waits: the record it already has, nothing new to count or link
+    if (res.duplicate) return { ok: true, jobId: res.job.id, agentName: agent.meta.name, queued: true, position: res.position };
     if (target) await countLaunchForProject(slug, target.id);
     else await countLaunch(slug, directory);
     await linkNamedItem(b.item, target ? target.id : (await registry?.identify?.(directory))?.slug ?? null, res.job);
@@ -3040,7 +3046,7 @@ export function createAgentsEngine({
       }
       noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID });
     }
-    return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.uncertain ? { uncertain: true } : {}) };
+    return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
   /**
@@ -3479,17 +3485,35 @@ export function createAgentsEngine({
       ...(seated ? {} : { seatOwed: { project: project.id, projectName: project.name } }),
       admit,
       ...specialistAutonomy({ writer, handoff: true }),
+      // a full box queues the task instead of refusing it; `autonomyFlags` and `chatOwner` let `restoreQueuedInput` rebuild the checks at the start
+      queueIfFull: true,
+      autonomyFlags: { writer, handoff: true },
+      chatOwner: { sessionID: b.sessionID, slug },
     };
     const res = await startSpecialistTask(job, writer);
     if (writer && !res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) return refuse("The user declined the task");
     if (!res?.ok) return { ...refuse(handoffError(res?.error, "The task couldn't be started")), ...(res?.code === ALREADY_RUNNING ? { code: ALREADY_RUNNING, jobId: res.jobId } : {}) };
+    if (res.duplicate) return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: null, isolation, queued: true, position: res.position };
 
     // 8. confirmed (the opening prompt was accepted) → the seat; an uncertain launch waits for the reconcile
     let seatAdded = false;
     if (res.job?.seatOwed && res.job.launchState === "running" && !res.uncertain) seatAdded = (await settleSeatOf(res.job)).created === true;
     await countLaunchForProject(slug, project.id);
     noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project: project.id, chat: b.sessionID });
-    return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded, branch: res.job.branch ?? null, isolation, ...(res.uncertain ? { uncertain: true } : {}) };
+    return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded, branch: res.job.branch ?? null, isolation, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
+  }
+
+  /**
+   * A queued launch's stored input, back as the launch's own at the moment the box starts it: the functions the data form lost (the user's
+   * autonomy settings, read again right then; an agent's own-conversation check). Anything else was plain data and is unchanged.
+   */
+  async function restoreQueuedInput(input) {
+    const restored = { ...input };
+    const flags = input?.autonomyFlags;
+    if (flags && typeof flags === "object") restored.autonomy = { load: () => autonomyPolicy(), check: (policy) => autonomyCheck(policy, { writer: flags.writer === true, handoff: flags.handoff === true }) };
+    const owner = input?.chatOwner;
+    if (owner && typeof owner.sessionID === "string" && typeof owner.slug === "string") restored.admit = chatOwnershipCheck(owner.sessionID, owner.slug);
+    return restored;
   }
 
   // -------------------------------------------------------------------------
@@ -7141,6 +7165,7 @@ export function createAgentsEngine({
    */
   async function fleetTasks() {
     const t = now();
+    let queueOrder = []; // every queued task on the box, oldest first (read with the running count below)
     // Independent reads go out together. On a busy box every disk, git or opencode call waits its turn, so the page's time was the
     // NUMBER of calls made one after another, not their size.
     const [jobs, names, fleetDoc, changes, boxRunning, summaries, scheduled] = await Promise.all([
@@ -7151,6 +7176,7 @@ export function createAgentsEngine({
       (async () => {
         try {
           const all = (await (delegate.loadRecords ?? delegate.loadRecordsStrict)?.()) ?? [];
+          queueOrder = queuedInOrder(all).map((j) => j.id);
           return (Array.isArray(all) ? all : []).filter(countsTowardCap).length;
         } catch (e) {
           log.warn?.(`[agents] couldn't count the running tasks: ${e?.message ?? e}`);
@@ -7219,6 +7245,7 @@ export function createAgentsEngine({
       stillNeedsYou: (job) => isOpenDecision(job, reviewed),
       boxRunning,
       cap: MAX_RUNNING_JOBS,
+      queueOrder,
     };
     let shaped;
     if (!sessionLines) shaped = shapeFleetTasks({ ...input, sessions });
@@ -9353,6 +9380,7 @@ export function createAgentsEngine({
     conversationDeleted,
     deleteConversation,
     handoff,
+    restoreQueuedInput,
     chatProjects,
     chatStart,
     bindTopicCall,
