@@ -668,6 +668,27 @@ test("join check: a guessed message whose topic is the right one is found by the
   });
 });
 
+test("a guessed launching message already in a topic does not place the work there even when no check can run (no check dependency): the work gets a topic of its own", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }) }, async (w) => {
+    w.topic("t_other", { title: "Background processes", messages: ["m_other"] });
+    assert.equal(await w.engine.floorSweep(), 1);
+    const own = w.engine.topicOfJob("j1");
+    assert.ok(own && own !== "t_other", "not the topic the guessed message sits in");
+    assert.equal(w.live.row("ses_chat", "m_other").topic_id, "t_other", "the message stays where it is");
+    assert.deepEqual(w.live.membersOfTopic(own), [], "a topic of its own, without the guessed message");
+    assert.equal(w.live.jobSource("j1"), null);
+  });
+});
+
+test("a guessed launching message with no row and no check still anchors the work's own topic, and a second job that guessed it does not follow the first into that topic", async () => {
+  const jobs = [job("j1", { childSessionID: "ses_c1", prompt: brief() }), job("j2", { childSessionID: "ses_c2", createdAt: NOW - 30 * 60_000, prompt: "Map every background process the box runs." })];
+  await run({ jobs, sourceMessages: { ses_c1: GUESSED, ses_c2: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }) }, async (w) => {
+    assert.equal(await w.engine.floorSweep(), 2);
+    const [a, b] = [w.engine.topicOfJob("j1"), w.engine.topicOfJob("j2")];
+    assert.ok(a && b && a !== b, "each job has a topic of its own");
+  });
+});
+
 test("join check: a box with no check dependency places work exactly as before", async () => {
   await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }) }, async (w) => {
     w.topic("t_a", { messages: ["m_old"] });

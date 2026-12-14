@@ -343,9 +343,10 @@ export function createFloor({ core, d }) {
       }
       launchOf.delete(j.id);
       const outcome = decision?.outcome;
-      if (launch?.guessed && decision) {
+      if (launch?.guessed) {
         // The launching message is a guess: it is not the job's ask, so it neither joins a topic with the job nor places the job through its own row. The job joins
         // the topic its own check named (the job alone), else it gets a topic of its own: on that message when nothing else holds it, without it when something does.
+        // (With no check configured there is no outcome, so the job always gets its own topic.)
         if (outcome?.kind === "join") {
           const r = live.joinJob({ jobId: j.id, topicId: outcome.topicId, threadKey: where.thread.key, at });
           if (r === "joined" || r === "job-placed") {
