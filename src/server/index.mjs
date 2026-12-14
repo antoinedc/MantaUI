@@ -806,6 +806,17 @@ const routinesEngine = createRoutinesEngine({
     changesForJob: async (jobId) => agentsEngine.changesForJob(jobId),
     outcomeLinesForJob: async (jobId) => agentsEngine.outcomeLinesForJob(jobId),
   },
+  // Routine runs as background jobs of the project chat (all read at call time: the job and agents engines are built further down):
+  // the job engine's own launch and stop, the project a folder belongs to and its chat, the tasks a chat started.
+  jobs: {
+    start: (input) => delegateEngine.startJob(input),
+    stop: (id) => delegateEngine.stopJob(id),
+  },
+  chats: {
+    projectOf: (directory) => agentsEngine.routineProjectOf(directory),
+    open: (input) => agentsEngine.routineChat(input),
+  },
+  jobsOf: async (sessionId) => ((await delegateEngine.loadRecords()) ?? []).filter((j) => j.parentSessionID === sessionId),
   // the work-tracker items a run filed: its report links them (the tracker engine is built further down, read at call time)
   itemsOfRun: (runId) => trackerEngine.itemsOfRun(runId),
   // a delegate job record by id (null: gone; throws when the store can't be read): the refresh run's safety net reads it
@@ -1363,8 +1374,15 @@ const delegateEngine = createDelegateEngine({
   // a task started, paused, resumed or stopped is also a hint for the Fleet page (the client debounces its refetch)
   publish: (evt) => {
     bus.publish(evt);
-    if (evt?.kind === "delegate.updated") bus.publish({ kind: "agentFleet", payload: {} });
+    if (evt?.kind === "delegate.updated") {
+      bus.publish({ kind: "agentFleet", payload: {} });
+      // a task started or ended in a chat a routine run wrote into: that run's "what happened next" line is read again
+      if (typeof evt.payload?.id === "string") routinesEngine.onJobEvent(evt.payload.id).catch((e) => console.warn("[routines] a task event failed:", e?.message ?? e));
+    }
   },
+  // a routine run's task posts only its findings card (or nothing); the run's line learns whether the card arrived
+  routineResult: (job) => routinesEngine.routineResult(job),
+  afterRoutineCard: (job, state) => routinesEngine.afterRoutineCard(job, state),
   listProjects: () => tmux.listProjects(),
   newWindow: (input) => tmux.newWindow(input),
   killWindow: (input) => tmux.killWindow(input),
@@ -2735,6 +2753,7 @@ const agentsEngine = createAgentsEngine({
   checkupSummaries,
   topicsLead: {
     projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null),
+    liveChatOf: async (slug) => (topicsLeadRef.current ? topicsLeadRef.current.liveChatOf(slug) : null), // routines: the project's chat
     topicInChat,
   }, // topics lead (phase 3c)
   projectOverview: readProjectBriefing,

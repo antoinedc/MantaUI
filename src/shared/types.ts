@@ -1824,7 +1824,7 @@ export const IPC = {
   routinesRunGet: "routines:run-get", // (runId) → { run, routine, prevRunId, nextRunId }
   routinesMarkRead: "routines:mark-read", // (runIds | "all") → { updated }
   routinesMemorySet: "routines:memory-set", // (id, text) → { ok }
-  routinesKeepInSidebar: "routines:keep-in-sidebar", // (runId) → { tmuxSession, windowIndex, sessionID }
+  routinesSendToChat: "routines:send-to-chat", // ({ runId, text, files? }) → { ok, sessionId, messageId, chatName }
   routinesConvertPreview: "routines:convert-preview", // (followupId) → { instructions, memory, rewritten }
   routinesConvertCommit: "routines:convert-commit", // (followupId, RoutineInput & {memory}) → Routine
   routinesMoveToChat: "routines:move-to-chat", // (id, target) → { routine, followup }
@@ -2826,7 +2826,7 @@ export type DelegateLaunchState = "creating" | "submitting" | "running" | "uncer
 // the one result.
 export type DelegateCompletionOwner = "manta" | "opencode";
 // P4: whether Manta's own result post (completionOwner "manta") reached the parent.
-export type DelegateCompletionDelivery = "pending" | "delivered" | "abandoned" | "deferred" | "not-needed";
+export type DelegateCompletionDelivery = "pending" | "delivered" | "abandoned" | "deferred" | "not-needed" | "withheld";
 export type DelegateJob = {
   id: string; // 8-char hex
   // Agents: set on jobs started for an agent (@mention or lead handoff).

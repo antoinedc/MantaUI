@@ -353,6 +353,11 @@ export function createTopicsLive(d) {
     const where = core.threadOfSession(sessionId);
     return where ? { slug: where.thread.project, liveSessionId: core.effectiveLive(where.thread) } : null;
   };
+  /** The live session of a project's chat (its newest part after a handoff), or null when the project has no project chat. */
+  const liveChatOf = (slug) => {
+    const thread = live.threads().find((t) => t.project === slug);
+    return thread ? core.effectiveLive(thread) : null;
+  };
   /** A short text about a topic for a background prompt: ≤ 2 KB in all. */
   async function topicBrief(topicId) {
     const topic = live.topic(topicId);
@@ -399,7 +404,7 @@ export function createTopicsLive(d) {
     // contract §7
     ensureTopicForWork: floor.ensureTopicForWork,
     topicOfMessage: core.topicOfMessage,
-    topicOfJob, topicOfScheduleJob, topicBrief, projectChatOf,
+    topicOfJob, topicOfScheduleJob, topicBrief, projectChatOf, liveChatOf,
     lead,
     addHold: (a) => live.addHold(a),
     clearHold: (a) => live.clearHold(a),

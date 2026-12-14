@@ -12,7 +12,7 @@
 import { fileURLToPath } from "node:url";
 import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { execFile } from "node:child_process";
-import { dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
@@ -9213,6 +9213,61 @@ export function createAgentsEngine({
     return { tmuxSession: sessionName, windowIndex: made.windowIndex };
   }
 
+  /**
+   * Routines as background jobs of the project chat: the project a routine's folder belongs to (`{ slug, name }`), or null when it belongs to none.
+   */
+  async function routineProjectOf(directory) {
+    const slug = await trackerProjectOf(directory);
+    if (!slug) return null;
+    const found = await chatProject(slug);
+    return { slug, name: found.error ? slug : found.name };
+  }
+  /**
+   * The chat a routine's findings go to, `{ sessionId, chatName }`. A project: the topics project chat's live session while it exists, else the
+   * most recently active chat Manta leads in the project, else a new chat with Manta in the project's folder (made the way Needs you's "Open
+   * conversation" makes one, and reused by every later run). A folder in no project (`project` null): the most recently active chat Manta leads in
+   * that folder, else a new one there. Throws a sentence when no chat can be made.
+   */
+  async function routineChat({ directory, project = null }) {
+    const slug = project?.slug ?? null;
+    const named = (sessionId) => ({ sessionId, chatName: project?.name ?? basename(String(directory).replace(/\/+$/, "")) ?? "chat" });
+    if (slug && typeof topicsLead?.liveChatOf === "function") {
+      const live = await topicsLead.liveChatOf(slug);
+      if (live) {
+        const rs = await oc.readSession(live).catch(() => null);
+        if (rs?.state === "found") return named(live);
+      }
+    }
+    let open = null;
+    if (slug) {
+      open = (await ledChatsByActivity(slug, { limit: 1 }))[0] ?? null;
+    } else {
+      const lead = await leadEntry();
+      const here = String(directory).replace(/\/+$/, "");
+      if (lead) {
+        for (const w of await chatWindowsByActivity()) {
+          if (String(w.rs.session?.directory ?? "").replace(/\/+$/, "") !== here) continue;
+          if ((await classify(w.sessionId, lead, w.rs)).kind === "led") {
+            open = w;
+            break;
+          }
+        }
+      }
+    }
+    if (open) return named(open.sessionId);
+    const folder = slug ? await trackerFolder(slug) : directory;
+    const projects = (await tmux.listProjects()) ?? [];
+    let sessionName = resolveDirectoryOwner(projects, folder)?.tmuxSession;
+    if (!sessionName) {
+      await ensureAgentsSpace(home);
+      sessionName = AGENTS_TMUX_SESSION;
+    }
+    const made = await tmux.newWindow({ sessionName, windowName: "Manta", cwd: folder, chatMode: true, oc });
+    await syncState?.refreshNow?.();
+    if (typeof made?.sessionId !== "string" || !made.sessionId) throw new Error("the new chat has no session yet");
+    return named(made.sessionId);
+  }
+
   /** The tracker's question to Manta, posted into the project's led chat under the id the row minted (so a retry is the same message). */
   async function trackerPostToManta({ project, messageId, text, itemId }) {
     await trackerFolder(project); // the project must be one with a usable folder
@@ -9376,6 +9431,8 @@ export function createAgentsEngine({
     dispatch,
     openChat,
     openProjectChat,
+    routineProjectOf,
+    routineChat,
     clearChat,
     chats,
     conversations,
