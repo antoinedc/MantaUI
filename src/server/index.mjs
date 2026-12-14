@@ -1540,14 +1540,15 @@ const delegateEngine = createDelegateEngine({
   abortSession: (sid) => oc.abortSession(sid),
   // V2 jobs (Stage B): authoritative reads for completion / reconcile, the
   // wrapped command run's launch, and the one result posted to the parent (N7).
-  readSession: (sid) => oc.readSession(sid),
+  // The readers the settle path uses take `{signal}`: the delegate engine gives each a 15 s limit (delegate.limitReads) and aborts the request.
+  readSession: (sid, opts) => oc.readSession(sid, opts),
   listActiveIds: () => oc.listActiveSessionIds(),
   // A run waiting on a person is never judged cut off (delegate.judgeLostRun).
   listPermissions: (sid) => oc.listPermissions(sid),
   listQuestions: (sid) => oc.listQuestions(sid),
-  listChildSessions: (sid) => oc.listChildSessions(sid),
+  listChildSessions: (sid, opts) => oc.listChildSessions(sid, opts),
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
-  listInbox: (sid) => oc.listInbox(sid),
+  listInbox: (sid, opts) => oc.listInbox(sid, opts),
   createChildSession: (input) => oc.createSession(input),
   // C1: a delegate job's child is moved into its worktree, then gets its opening
   // prompt DIRECTLY (not through promptDelivery, which swallows the failure the

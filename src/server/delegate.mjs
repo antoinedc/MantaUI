@@ -172,8 +172,68 @@ const MAX_TERMINAL_JOBS = 50;
 const ACTIVITY_INTERVAL_MS = 10_000;
 // Sweeper cadence (matches capabilities.mjs SWEEP_INTERVAL_MS).
 const SWEEP_INTERVAL_MS = 60_000;
+// Settle poller cadence: the check that releases a finished job's slot (reconcileV2Jobs) runs on its own timer and guard, so a slow
+// delivery retry or retention pass can never delay it.
+const SETTLE_INTERVAL_MS = 30_000;
+// A settle pass longer than this is logged (how long the pass took is how the shared opencode socket pool is judged).
+const SLOW_SETTLE_PASS_MS = 60_000;
+// Every opencode read (and the git reads of a job's end) on the settle / sweep path gives up after this long: the answer is then "unknown",
+// which settle already treats as "not decided yet". Before, one stalled request held the whole serial pass, and with it every job's release.
+const READ_LIMIT_MS = 15_000;
+// A job whose event-path settle was inconclusive is looked at again this long after the previous look: 15 s, 45 s, 2 min, 5 min after the event.
+const RECHECK_GAPS_MS = [15_000, 30_000, 75_000, 180_000];
+const RECHECK_MAX_JOBS = 200;
+// Why a settle can be inconclusive for a job whose run may well be over (the reads were unreliable, or the evidence was not there yet).
+const RECHECK_REASONS = new Set(["unknown", "no-outcome", "lost-pending", "descendants", "reply-pending", "no-input"]);
 // Active-session reconciler cadence (adopts busy sessions nothing tracks).
 const ACTIVE_RECONCILE_INTERVAL_MS = 15_000;
+
+// The reads of a job's settling that go to opencode. Each gets the time limit (and an abort signal where the reader takes one).
+const LIMITED_READERS = ["readSession", "listActiveIds", "listChildSessions", "listRawTimeline", "listInbox", "listMessages", "listTailMessages", "listPermissions", "listQuestions", "sessionExists"];
+const READS_LIMITED = Symbol("readsLimited"); // marks a time-limited twin, so it is never wrapped twice
+
+/** `fn` that rejects with a timeout after `ms` and aborts what it can (readers that take `{signal}` in their second argument). */
+function timeLimited(fn, ms, label, { takesOptions = true } = {}) {
+  return (...args) =>
+    new Promise((resolve, reject) => {
+      const ac = new AbortController();
+      const timer = setTimeout(() => {
+        const err = new Error(`${label} timed out after ${ms < 1000 ? ms + " ms" : Math.round(ms / 1000) + " s"}`);
+        reject(err);
+        ac.abort(err);
+      }, ms);
+      const finish = (settle) => (v) => {
+        clearTimeout(timer);
+        settle(v);
+      };
+      try {
+        const call = takesOptions && args.length <= 2 ? [args[0], { ...(args[1] ?? {}), signal: ac.signal }] : args;
+        Promise.resolve(fn(...call)).then(finish(resolve), finish(reject));
+      } catch (e) {
+        finish(reject)(e);
+      }
+    });
+}
+
+/** `deps` with every opencode read on the settle path under the time limit (`deps.readLimitMs`, default 15 s). */
+function limitReads(deps) {
+  if (deps[READS_LIMITED]) return deps;
+  const ms = Number.isFinite(deps.readLimitMs) && deps.readLimitMs > 0 ? deps.readLimitMs : READ_LIMIT_MS;
+  // (a copy made per call: the engine's own deps object is filled in after it is created, so a cached copy would miss later additions)
+  const twin = { ...deps, [READS_LIMITED]: true };
+  for (const name of LIMITED_READERS) {
+    if (typeof deps[name] === "function") twin[name] = timeLimited(deps[name], ms, name, { takesOptions: name !== "listActiveIds" });
+  }
+  return twin;
+}
+
+/** `deps` whose git runner gives up after the read limit: for the reads a job's end makes (its head, its file count), never for a cleanup. */
+function limitGit(deps) {
+  if (typeof deps.gitRun !== "function") return deps;
+  const ms = Number.isFinite(deps.readLimitMs) && deps.readLimitMs > 0 ? deps.readLimitMs : READ_LIMIT_MS;
+  const run = deps.gitRun;
+  return { ...deps, gitRun: timeLimited((args, opts) => run(args, { timeoutMs: ms, ...(opts ?? {}) }), ms, "git", { takesOptions: false }) };
+}
 // BET-418 §A: a `delegate` call requesting approval blocks this long for the
 // user's decision before being treated as declined.
 const APPROVAL_TIMEOUT_MS = 2 * 60_000;
@@ -1983,7 +2043,8 @@ export function startActivityPoller(deps = {}, { intervalMs = ACTIVITY_INTERVAL_
 // explicit delete.
 // ---------------------------------------------------------------------------
 
-export async function sweepDelegateJobs(deps = {}) {
+export async function sweepDelegateJobs(deps = {}, { settle = true } = {}) {
+  deps = limitReads(deps);
   const {
     load = loadJobs,
     save = saveJobs,
@@ -1995,7 +2056,8 @@ export async function sweepDelegateJobs(deps = {}) {
     // V2 jobs: the authoritative re-check of every unfinished one (reconnect /
     // boot / a missed event all end here) and the retry of every result not yet
     // posted to its parent. Both are no-ops without their readers injected.
-    await reconcileV2Jobs(deps);
+    // (`settle:false`: the running sweeper settles on its own faster timer — see startSweeper.)
+    if (settle) await reconcileV2Jobs(deps);
     await retryPendingDeliveries(deps);
     await reconcileTaskQuestions(deps);
 
@@ -2242,13 +2304,34 @@ function applyRetention(jobs, nowMs) {
   return { retained, pruned: jobs.filter((j) => pruned.has(j.id)), slimmed };
 }
 
-export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS } = {}) {
+/**
+ * The sweeper is two pollers, each with its own in-flight guard: the settle pass (`reconcileV2Jobs`, every 30 s) releases the slots of
+ * finished jobs and nothing else; the sweep (every 60 s) does the rest (result retries, questions, cleanup, liveness, retention). A slow
+ * delivery or retention pass can no longer delay a release, and a stalled settle read can no longer hold retention.
+ */
+export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS, settleIntervalMs = SETTLE_INTERVAL_MS, slowSettleMs = SLOW_SETTLE_PASS_MS } = {}) {
   const pathBound = {
     ...deps,
     load: () => loadJobs(deps.storePath ?? STORE_PATH),
     save: (jobs) => saveJobs(jobs, deps.storePath ?? STORE_PATH),
   };
-  return startPoller(() => sweepDelegateJobs(pathBound), { intervalMs, label: "delegate" });
+  const now = deps.now ?? (() => Date.now());
+  const sweep = startPoller(() => sweepDelegateJobs(pathBound, { settle: false }), { intervalMs, label: "delegate" });
+  const settle = startPoller(
+    async () => {
+      const startedAt = now();
+      const jobs = await reconcileV2Jobs(pathBound);
+      const took = now() - startedAt;
+      if (took > slowSettleMs) console.warn(`[delegate] settle pass took ${Math.round(took / 1000)}s (${jobs} jobs)`);
+    },
+    { intervalMs: settleIntervalMs, label: "delegate-settle" },
+  );
+  return {
+    stop() {
+      sweep.stop();
+      settle.stop();
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -3190,7 +3273,7 @@ function foldAtBoundary(live, deps, nowMs, { terminal = null, filesChanged } = {
 }
 
 // The evidence-log line for a finished Manta-owned segment, read from the engine's memory at the moment of the decision.
-function segmentEvidence(live, next, deps, nowMs) {
+function segmentEvidence(live, next, deps, nowMs, { settledBy = null, idleAt = null } = {}) {
   const ev = deps.liveness?.evidence(live.id, nowMs);
   const base = withLivenessDefaults(live);
   return {
@@ -3207,6 +3290,9 @@ function segmentEvidence(live, next, deps, nowMs) {
     stepsSource: next.jobProgress?.stepsSource ?? null,
     milestoneCount: next.jobProgress?.milestones?.length ?? 0,
     usage: next.jobProgress?.usage ?? null,
+    // how the end was noticed (event | recheck | sweep) and when the child went idle: the gap to `at` is the slot's release lag
+    settledBy,
+    idleAt,
   };
 }
 
@@ -3231,7 +3317,11 @@ function segmentEvidence(live, next, deps, nowMs) {
  * (a launch / recovery that finishes its own record): the cleanup then runs its lock-held
  * variant instead of waiting on a lock it would never get.
  */
-export async function finishV2Job(job, status, error, deps = {}, { interrupted = false, resourcesHeld = false, resultFallback = null, endReason = null, onlyIf = null } = {}) {
+export async function finishV2Job(job, status, error, deps = {}, { interrupted = false, resourcesHeld = false, resultFallback = null, endReason = null, onlyIf = null, settledBy = null, idleAt = null } = {}) {
+  // The reads that come before the terminal write (the child's last text, its actions, the branch head, the file count) are time-limited
+  // too: a hung read must not keep the finished job's slot. (The cleanup after the write keeps the unlimited git runner.)
+  const cleanupDeps = deps;
+  deps = limitGit(limitReads(deps));
   const {
     load = loadJobs,
     save = saveJobs,
@@ -3355,11 +3445,12 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     };
     jobs[idx] = next;
     await save(jobs);
-    if (manta && deps.livenessLog) segment = segmentEvidence(live, next, deps, endedAt);
+    if (manta && deps.livenessLog) segment = segmentEvidence(live, next, deps, endedAt, { settledBy, idleAt });
     emitUpdate(deps, next, { launchState: next.launchState });
     deps.liveness?.drop(next.id);
     return next;
   });
+  deps = cleanupDeps;
   if (guardSkipped) return { ok: true, skipped: "guard" };
   if (paused) {
     pauseInterrupts.delete(paused.id);
@@ -4004,7 +4095,8 @@ function relayResultFromRetiredParent(job, deps) {
  * newest descendant result — a wrapper that backgrounded itself replies to that
  * result in a turn of its own. `hint` is the raw outcome the pump just saw.
  */
-export async function settleV2Job(job, deps = {}, { hint } = {}) {
+export async function settleV2Job(job, deps = {}, { hint, settledBy = null } = {}) {
+  deps = limitReads(deps);
   const { listActiveIds, readSession } = deps;
   if (typeof listActiveIds !== "function" || typeof readSession !== "function") return { settled: false, reason: "no-readers" };
   if (isTerminal(job)) return { settled: false, reason: "terminal" };
@@ -4128,7 +4220,7 @@ export async function settleV2Job(job, deps = {}, { hint } = {}) {
   // A specialist's round that finished well may hold an answer to its own question (steered in, or waiting for the round to end): the gate runs
   // BEFORE the terminal write so that write can say `deferred` (spec §4.3).
   if (manta && t.status === "done" && !interrupted && job.specialist === true) await runEndingGate(job, deps);
-  await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback });
+  await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt });
   if (!manta) relayResultFromRetiredParent(job, deps);
   return { settled: true, status: t.status };
 }
@@ -4227,6 +4319,7 @@ async function resumeUnsentLaunch(job, deps) {
  * Sequential: a box with a handful of background rows must not fan out reads.
  */
 export async function reconcileV2Jobs(deps = {}) {
+  deps = limitReads(deps);
   const { load = loadJobs } = deps;
   // A pre-C2 record is settled before anything reads the store as V2 (the boot call
   // and the sweeper's first tick can overlap; whichever comes first does it, once).
@@ -4254,7 +4347,7 @@ export async function reconcileV2Jobs(deps = {}) {
         if (rs.state === "found") await resumeUnsentLaunch(job, deps);
         continue;
       }
-      await settleV2Job(job, deps);
+      await settleV2Job(job, deps, { settledBy: "sweep" });
     } catch (e) {
       console.warn(`[delegate] reconcile of ${job.id} failed:`, e?.message ?? e);
     }
@@ -6659,6 +6752,39 @@ export function createDelegateEngine(baseDeps) {
     boundMap(candidates, 200);
   }
 
+  // ---- re-checks of a job whose event-path settle was inconclusive ----
+  // The event fires once; when its reads were unreliable nothing else looked until the sweep. So the job is looked at again alone, 15 s / 45 s /
+  // 2 min / 5 min after the event, with the same `settleV2Job` (nothing new decides an end). In memory, one chain per job, at most
+  // RECHECK_MAX_JOBS chains: a restart loses them and the sweep (the backstop) takes over.
+  const rechecks = new Map(); // job id -> the pending timer
+  const cancelRecheck = (jobId) => {
+    const timer = rechecks.get(jobId);
+    if (timer === undefined) return;
+    clearTimer(timer);
+    rechecks.delete(jobId);
+  };
+  function scheduleRecheck(job, step, hint) {
+    cancelRecheck(job.id);
+    if (step >= RECHECK_GAPS_MS.length) return;
+    while (rechecks.size >= RECHECK_MAX_JOBS) cancelRecheck(rechecks.keys().next().value);
+    const timer = setTimer(() => {
+      rechecks.delete(job.id);
+      void serialize(`raw:${job.childSessionID}`, () => recheckJob(job.id, step, hint));
+    }, RECHECK_GAPS_MS[step]);
+    rechecks.set(job.id, timer);
+  }
+  async function recheckJob(jobId, step, hint) {
+    const live = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === jobId);
+    if (!live || live.status !== "running") return;
+    let res = null;
+    try {
+      res = await settleV2Job(live, deps, { hint, settledBy: "recheck" });
+    } catch (e) {
+      console.warn(`[delegate] re-check of ${jobId} failed:`, e?.message ?? e);
+    }
+    if (!res || (!res.settled && RECHECK_REASONS.has(res.reason))) scheduleRecheck(live, step + 1, hint);
+  }
+
   async function onExecutionEvent(raw) {
     const sid = raw.data?.sessionID;
     const type = raw.type;
@@ -6675,7 +6801,17 @@ export function createDelegateEngine(baseDeps) {
       if (!own && treeIndex.get(sid) !== job.id) continue;
       // A start only matters as proof an uncertain launch was admitted.
       if (!outcome && !(own && job.launchState === "uncertain")) continue;
-      await settleV2Job(job, deps, { hint: own && outcome ? lifecycle.get(sid) : undefined });
+      const hint = own && outcome ? lifecycle.get(sid) : undefined;
+      let res = null;
+      try {
+        res = await settleV2Job(job, deps, { hint, settledBy: "event" });
+      } catch (e) {
+        console.warn(`[delegate] settling ${job.id} after its event failed:`, e?.message ?? e);
+      }
+      // Only the end of the job's own run can be looked at again; a read that failed leaves the answer open too.
+      if (!outcome || !own) continue;
+      if (res?.settled) cancelRecheck(job.id);
+      else if (!res || RECHECK_REASONS.has(res.reason)) scheduleRecheck(job, 0, hint);
     }
   }
 
