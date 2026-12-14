@@ -1989,7 +1989,10 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "array"
@@ -2004,7 +2007,10 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
@@ -2021,7 +2027,10 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
@@ -2036,13 +2045,22 @@
                               "type": "object",
                               "properties": {
                                 "dailyCapUsd": {
-                                  "type": "number"
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
                                 },
                                 "level": {
-                                  "type": "string"
+                                  "type": [
+                                    "null",
+                                    "string"
+                                  ]
                                 },
                                 "runWhenBusy": {
-                                  "type": "boolean"
+                                  "type": [
+                                    "null",
+                                    "boolean"
+                                  ]
                                 }
                               },
                               "required": [
@@ -2052,22 +2070,36 @@
                               ]
                             },
                             "boxTimeZone": {
-                              "type": "null"
+                              "type": [
+                                "null"
+                              ]
                             },
                             "cacheTtlChoiceMigrated": {
-                              "type": "boolean"
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
                             },
                             "chatAutoAllow": {
-                              "type": "boolean"
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
                             },
                             "defaultModel": {
                               "type": "object",
                               "properties": {
                                 "modelID": {
-                                  "type": "string"
+                                  "type": [
+                                    "null",
+                                    "string"
+                                  ]
                                 },
                                 "providerID": {
-                                  "type": "string"
+                                  "type": [
+                                    "null",
+                                    "string"
+                                  ]
                                 }
                               },
                               "required": [
@@ -2076,16 +2108,25 @@
                               ]
                             },
                             "forgeDisconnected": {
-                              "type": "boolean"
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
                             },
                             "forgeHosts": {
                               "type": "array"
                             },
                             "handoffMode": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             },
                             "handoffModeDefaultMigrated": {
-                              "type": "boolean"
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
                             },
                             "launcherFlags": {
                               "type": "object",
@@ -2094,7 +2135,10 @@
                                   "type": "object",
                                   "properties": {
                                     "skipPermissions": {
-                                      "type": "boolean"
+                                      "type": [
+                                        "null",
+                                        "boolean"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -2110,7 +2154,10 @@
                               "type": "object",
                               "properties": {
                                 "preset": {
-                                  "type": "string"
+                                  "type": [
+                                    "null",
+                                    "string"
+                                  ]
                                 }
                               },
                               "required": [
@@ -2123,10 +2170,16 @@
                                 "type": "object",
                                 "properties": {
                                   "defaultCwd": {
-                                    "type": "string"
+                                    "type": [
+                                      "null",
+                                      "string"
+                                    ]
                                   },
                                   "tmuxSession": {
-                                    "type": "string"
+                                    "type": [
+                                      "null",
+                                      "string"
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -2139,16 +2192,28 @@
                               "type": "object",
                               "properties": {
                                 "modelID": {
-                                  "type": "string"
+                                  "type": [
+                                    "null",
+                                    "string"
+                                  ]
                                 },
                                 "pickedAt": {
-                                  "type": "number"
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
                                 },
                                 "providerID": {
-                                  "type": "string"
+                                  "type": [
+                                    "null",
+                                    "string"
+                                  ]
                                 },
                                 "source": {
-                                  "type": "string"
+                                  "type": [
+                                    "null",
+                                    "string"
+                                  ]
                                 }
                               },
                               "required": [
@@ -2159,16 +2224,28 @@
                               ]
                             },
                             "uploadCleanupHours": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             },
                             "voiceNoteTtlHours": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             },
                             "worktreeCleanOnClose": {
-                              "type": "boolean"
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
                             },
                             "worktreePerSession": {
-                              "type": "boolean"
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
                             }
                           },
                           "required": [
@@ -2197,19 +2274,31 @@
                             "type": "object",
                             "properties": {
                               "attached": {
-                                "type": "boolean"
+                                "type": [
+                                  "null",
+                                  "boolean"
+                                ]
                               },
                               "conversation": {
                                 "type": "object",
                                 "properties": {
                                   "dot": {
-                                    "type": "string"
+                                    "type": [
+                                      "null",
+                                      "string"
+                                    ]
                                   },
                                   "kind": {
-                                    "type": "string"
+                                    "type": [
+                                      "null",
+                                      "string"
+                                    ]
                                   },
                                   "sessionId": {
-                                    "type": "string"
+                                    "type": [
+                                      "null",
+                                      "string"
+                                    ]
                                   },
                                   "windowIndex": {
                                     "type": [
@@ -2226,16 +2315,28 @@
                                 ]
                               },
                               "defaultCwd": {
-                                "type": "string"
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
                               },
                               "mantaOwned": {
-                                "type": "boolean"
+                                "type": [
+                                  "null",
+                                  "boolean"
+                                ]
                               },
                               "startPath": {
-                                "type": "string"
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
                               },
                               "tmuxSession": {
-                                "type": "string"
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
                               },
                               "tree": {
                                 "type": "array",
@@ -2246,40 +2347,75 @@
                                       "type": "array"
                                     },
                                     "createdAt": {
-                                      "type": "number"
+                                      "type": [
+                                        "null",
+                                        "number"
+                                      ]
                                     },
                                     "empty": {
-                                      "type": "boolean"
+                                      "type": [
+                                        "null",
+                                        "boolean"
+                                      ]
                                     },
                                     "job": {
-                                      "type": "null"
+                                      "type": [
+                                        "null"
+                                      ]
                                     },
                                     "key": {
-                                      "type": "string"
+                                      "type": [
+                                        "null",
+                                        "string"
+                                      ]
                                     },
                                     "kind": {
-                                      "type": "string"
+                                      "type": [
+                                        "null",
+                                        "string"
+                                      ]
                                     },
                                     "live": {
-                                      "type": "boolean"
+                                      "type": [
+                                        "null",
+                                        "boolean"
+                                      ]
                                     },
                                     "outside": {
-                                      "type": "boolean"
+                                      "type": [
+                                        "null",
+                                        "boolean"
+                                      ]
                                     },
                                     "projectChat": {
-                                      "type": "boolean"
+                                      "type": [
+                                        "null",
+                                        "boolean"
+                                      ]
                                     },
                                     "role": {
-                                      "type": "string"
+                                      "type": [
+                                        "null",
+                                        "string"
+                                      ]
                                     },
                                     "sessionId": {
-                                      "type": "string"
+                                      "type": [
+                                        "null",
+                                        "string"
+                                      ]
                                     },
                                     "title": {
-                                      "type": "string"
+                                      "type": [
+                                        "null",
+                                        "string"
+                                      ]
                                     },
                                     "windowIndex": {
-                                      "type": "number"
+                                      "type": [
+                                        "null",
+                                        "number"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -2302,28 +2438,50 @@
                                   "type": "object",
                                   "properties": {
                                     "active": {
-                                      "type": "boolean"
+                                      "type": [
+                                        "null",
+                                        "boolean"
+                                      ]
                                     },
                                     "index": {
-                                      "type": "number"
+                                      "type": [
+                                        "null",
+                                        "number"
+                                      ]
                                     },
                                     "job": {
-                                      "type": "null"
+                                      "type": [
+                                        "null"
+                                      ]
                                     },
                                     "name": {
-                                      "type": "string"
+                                      "type": [
+                                        "null",
+                                        "string"
+                                      ]
                                     },
                                     "opencodeSessionId": {
-                                      "type": "string"
+                                      "type": [
+                                        "null",
+                                        "string"
+                                      ]
                                     },
                                     "owner": {
-                                      "type": "string"
+                                      "type": [
+                                        "null",
+                                        "string"
+                                      ]
                                     },
                                     "paneCurrentPath": {
-                                      "type": "string"
+                                      "type": [
+                                        "null",
+                                        "string"
+                                      ]
                                     },
                                     "worktreePath": {
-                                      "type": "null"
+                                      "type": [
+                                        "null"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -2355,10 +2513,16 @@
                       "required": []
                     },
                     "gen": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "seq": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     }
                   },
                   "required": [

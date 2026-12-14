@@ -241,7 +241,7 @@
       "mode": "exact",
       "request": {
         "args": [
-          "19edcb96"
+          "34781e96"
         ]
       },
       "response": {
@@ -481,25 +481,43 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "createdAt": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "name": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "parentSessionID": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "prompt": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "tools": {
                       "type": "array",
@@ -507,10 +525,16 @@
                         "type": "object",
                         "properties": {
                           "pattern": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           },
                           "permission": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           }
                         },
                         "required": [
@@ -539,28 +563,45 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "activity": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "launchState": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "status": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "view": {
                       "type": "object",
                       "properties": {
                         "asOf": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "bar": {
                           "type": [
@@ -569,10 +610,15 @@
                           ]
                         },
                         "ceilingAt": {
-                          "type": "null"
+                          "type": [
+                            "null"
+                          ]
                         },
                         "endedAt": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "files": {
                           "type": [
@@ -581,7 +627,10 @@
                           ],
                           "properties": {
                             "changed": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             }
                           },
                           "required": [
@@ -589,16 +638,26 @@
                           ]
                         },
                         "headline": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "headlineSource": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "lastProgressAt": {
-                          "type": "null"
+                          "type": [
+                            "null"
+                          ]
                         },
                         "live": {
-                          "type": "null"
+                          "type": [
+                            "null"
+                          ]
                         },
                         "milestones": {
                           "type": "array"
@@ -613,10 +672,16 @@
                           "type": "object",
                           "properties": {
                             "epoch": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             },
                             "n": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             }
                           },
                           "required": [
@@ -625,19 +690,30 @@
                           ]
                         },
                         "startedAt": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "state": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "steps": {
-                          "type": "null"
+                          "type": [
+                            "null"
+                          ]
                         },
                         "usage": {
                           "type": "object",
                           "properties": {
                             "costPartial": {
-                              "type": "boolean"
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
                             },
                             "costUsd": {
                               "type": [
@@ -646,7 +722,10 @@
                               ]
                             },
                             "tokens": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             }
                           },
                           "required": [

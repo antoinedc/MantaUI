@@ -5,7 +5,8 @@
   "surfaces": [
     "rpc:auth:pair",
     "http:POST /auth/claim",
-    "http:GET /auth/devices"
+    "http:GET /auth/devices",
+    "http:DELETE /auth/revoke"
   ],
   "steps": [
     {
@@ -44,7 +45,7 @@
         "body": {
           "result": {
             "ok": true,
-            "pairingCode": "441920",
+            "pairingCode": "307399",
             "boxId": "<box_id>",
             "expiresAt": "<ts>"
           }
@@ -91,7 +92,7 @@
         "method": "POST",
         "path": "/auth/check",
         "body": {
-          "pairing_code": "441920"
+          "pairing_code": "307399"
         },
         "auth": false
       },
@@ -138,7 +139,7 @@
         "method": "POST",
         "path": "/auth/claim",
         "body": {
-          "pairing_code": "441920",
+          "pairing_code": "307399",
           "name": "contract-phone"
         },
         "auth": false
@@ -164,7 +165,7 @@
         "method": "POST",
         "path": "/auth/claim",
         "body": {
-          "pairing_code": "441920",
+          "pairing_code": "307399",
           "name": "again"
         },
         "auth": false

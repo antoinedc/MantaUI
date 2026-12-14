@@ -36,16 +36,50 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "epoch": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "sessions": {
-                      "type": "array"
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "sessionId": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          },
+                          "since": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "type": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sessionId",
+                          "since",
+                          "type"
+                        ]
+                      }
                     }
                   },
                   "required": [

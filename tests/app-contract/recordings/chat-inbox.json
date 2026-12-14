@@ -276,13 +276,19 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "epoch": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "items": {
                       "type": "array",
@@ -290,19 +296,34 @@
                         "type": "object",
                         "properties": {
                           "attachmentCount": {
-                            "type": "number"
+                            "type": [
+                              "null",
+                              "number"
+                            ]
                           },
                           "createdAt": {
-                            "type": "number"
+                            "type": [
+                              "null",
+                              "number"
+                            ]
                           },
                           "delivery": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           },
                           "id": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           },
                           "text": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           }
                         },
                         "required": [
@@ -315,7 +336,10 @@
                       }
                     },
                     "rev": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     }
                   },
                   "required": [
@@ -325,10 +349,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [

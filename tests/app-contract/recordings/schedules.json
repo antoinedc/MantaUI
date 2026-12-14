@@ -325,7 +325,7 @@
       "mode": "exact",
       "request": {
         "args": [
-          "3a67d56f"
+          "f6e876b7"
         ]
       },
       "response": {
@@ -345,7 +345,7 @@
       "mode": "exact",
       "request": {
         "args": [
-          "3a67d56f"
+          "f6e876b7"
         ]
       },
       "response": {
@@ -508,7 +508,7 @@
       "mode": "exact",
       "request": {
         "method": "DELETE",
-        "path": "/api/schedule?id=c71386a1"
+        "path": "/api/schedule?id=f38134bf"
       },
       "response": {
         "status": 200,
@@ -574,7 +574,7 @@
         "method": "POST",
         "path": "/api/schedule",
         "body": {
-          "cron": "0 21 14 12 *",
+          "cron": "15 21 14 12 *",
           "prompt": "Reply with exactly: follow-up fired",
           "recurring": false,
           "label": "fires",
@@ -589,7 +589,7 @@
         },
         "body": {
           "id": "<id8:4>",
-          "cron": "0 21 14 12 *",
+          "cron": "15 21 14 12 *",
           "recurring": false
         }
       },

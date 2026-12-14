@@ -536,7 +536,7 @@
       "mode": "schema",
       "request": {
         "method": "GET",
-        "path": "/api/cap/6f93f612"
+        "path": "/api/cap/c6e743c7"
       },
       "response": {
         "status": 200,
@@ -646,7 +646,7 @@
       "mode": "status",
       "request": {
         "method": "POST",
-        "path": "/api/cap/6f93f612/log",
+        "path": "/api/cap/c6e743c7/log",
         "body": {
           "chunk": "too early"
         }
@@ -669,7 +669,7 @@
       "mode": "exact",
       "request": {
         "method": "POST",
-        "path": "/api/cap/6f93f612/start",
+        "path": "/api/cap/c6e743c7/start",
         "body": {}
       },
       "response": {
@@ -689,7 +689,7 @@
       "mode": "status",
       "request": {
         "method": "POST",
-        "path": "/api/cap/6f93f612/start",
+        "path": "/api/cap/c6e743c7/start",
         "body": {}
       },
       "response": {
@@ -710,7 +710,7 @@
       "mode": "exact",
       "request": {
         "method": "POST",
-        "path": "/api/cap/6f93f612/log",
+        "path": "/api/cap/c6e743c7/log",
         "body": {
           "chunk": "step one\n"
         }
@@ -732,7 +732,7 @@
       "mode": "exact",
       "request": {
         "method": "POST",
-        "path": "/api/cap/6f93f612/done",
+        "path": "/api/cap/c6e743c7/done",
         "body": {
           "status": "done",
           "result": {
@@ -758,7 +758,7 @@
       "mode": "schema",
       "request": {
         "method": "GET",
-        "path": "/api/cap/6f93f612"
+        "path": "/api/cap/c6e743c7"
       },
       "response": {
         "status": 200,

@@ -88,16 +88,25 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "childSessionId": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "parentSessionId": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -106,10 +115,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -123,28 +138,47 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "agent": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "background": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "childSessionId": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "description": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "durationMs": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "model": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "output": {
                       "type": [
@@ -153,19 +187,34 @@
                       ]
                     },
                     "prompt": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "runningCount": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "status": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "title": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "truncated": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     }
                   },
                   "required": [
@@ -184,10 +233,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [

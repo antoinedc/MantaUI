@@ -80,22 +80,35 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "attention": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "attentionBelow": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "busy": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "running": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "startedAt": {
                       "type": [
@@ -104,10 +117,16 @@
                       ]
                     },
                     "stopped": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "subagents": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     }
                   },
                   "required": [
@@ -121,10 +140,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -138,13 +163,19 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "running": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "since": {
                       "type": [
@@ -153,7 +184,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -163,10 +197,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -180,7 +220,10 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
@@ -188,10 +231,16 @@
                   "required": []
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -205,19 +254,30 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "complete": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "running": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "since": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -227,10 +287,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [

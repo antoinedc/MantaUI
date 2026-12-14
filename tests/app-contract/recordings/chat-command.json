@@ -124,13 +124,19 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "running": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "since": {
                       "type": [
@@ -139,7 +145,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -149,10 +158,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -166,22 +181,37 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "field": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "messageID": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "partID": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "text": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -192,10 +222,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -209,19 +245,30 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "complete": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "running": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "since": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -231,10 +278,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [

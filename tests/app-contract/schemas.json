@@ -223,9 +223,6 @@
               "childSessionID": {
                 "type": "string"
               },
-              "cleanedUp": {
-                "type": "boolean"
-              },
               "completionDelivery": {
                 "type": "string"
               },

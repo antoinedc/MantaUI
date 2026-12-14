@@ -44,7 +44,7 @@
       "mode": "exact",
       "request": {
         "method": "GET",
-        "path": "/api/peek?path=%2Ftmp%2Fmanta-contract-ImFTpZ%2Fhome%2F.manta-uploads%2Falpha%2F1797282012604%2Fcontract-upload.txt"
+        "path": "/api/peek?path=%2Ftmp%2Fmanta-contract-vhR8MK%2Fhome%2F.manta-uploads%2Falpha%2F1797282921931%2Fcontract-upload.txt"
       },
       "response": {
         "status": 200,
@@ -64,7 +64,7 @@
       "mode": "exact",
       "request": {
         "method": "GET",
-        "path": "/api/peek?path=%2Ftmp%2Fmanta-contract-ImFTpZ%2Fhome%2Ffixture-files%2Fhello.txt"
+        "path": "/api/peek?path=%2Ftmp%2Fmanta-contract-vhR8MK%2Fhome%2Ffixture-files%2Fhello.txt"
       },
       "response": {
         "status": 200,
@@ -84,7 +84,7 @@
       "mode": "exact",
       "request": {
         "method": "GET",
-        "path": "/api/peek?path=%2Ftmp%2Fmanta-contract-ImFTpZ%2Fhome%2Ffixture-files%2Fdot.png"
+        "path": "/api/peek?path=%2Ftmp%2Fmanta-contract-vhR8MK%2Fhome%2Ffixture-files%2Fdot.png"
       },
       "response": {
         "status": 200,
@@ -104,7 +104,7 @@
       "mode": "exact",
       "request": {
         "method": "GET",
-        "path": "/api/peek?path=%2Ftmp%2Fmanta-contract-ImFTpZ%2Fhome%2Ffixture-files%2Fdoes-not-exist.txt"
+        "path": "/api/peek?path=%2Ftmp%2Fmanta-contract-vhR8MK%2Fhome%2Ffixture-files%2Fdoes-not-exist.txt"
       },
       "response": {
         "status": 404,
@@ -161,7 +161,7 @@
       "mode": "status",
       "request": {
         "method": "HEAD",
-        "path": "/api/peek?path=%2Ftmp%2Fmanta-contract-ImFTpZ%2Fhome%2Ffixture-files%2Fhello.txt"
+        "path": "/api/peek?path=%2Ftmp%2Fmanta-contract-vhR8MK%2Fhome%2Ffixture-files%2Fhello.txt"
       },
       "response": {
         "status": 200,
@@ -179,7 +179,7 @@
       "mode": "status",
       "request": {
         "method": "GET",
-        "path": "/api/download?path=%2Ftmp%2Fmanta-contract-ImFTpZ%2Fhome%2Ffixture-files%2Fhello.txt"
+        "path": "/api/download?path=%2Ftmp%2Fmanta-contract-vhR8MK%2Fhome%2Ffixture-files%2Fhello.txt"
       },
       "response": {
         "status": 200,

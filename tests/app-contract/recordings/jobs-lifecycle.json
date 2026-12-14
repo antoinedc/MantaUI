@@ -611,7 +611,6 @@
               "endLine": "job one done",
               "endHead": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
               "pauseRequested": false,
-              "cleanedUp": true,
               "modelUsed": "anthropic/claude-haiku-4-5",
               "progress": null,
               "view": {
@@ -687,9 +686,6 @@
                 },
                 "childSessionID": {
                   "type": "string"
-                },
-                "cleanedUp": {
-                  "type": "boolean"
                 },
                 "completionDelivery": {
                   "type": "string"
@@ -1267,7 +1263,6 @@
               "endLine": "job one done",
               "endHead": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
               "pauseRequested": false,
-              "cleanedUp": true,
               "modelUsed": "anthropic/claude-haiku-4-5",
               "progress": null,
               "view": {
@@ -1341,9 +1336,6 @@
                 },
                 "childSessionID": {
                   "type": "string"
-                },
-                "cleanedUp": {
-                  "type": "boolean"
                 },
                 "completionDelivery": {
                   "type": "string"
@@ -1973,7 +1965,7 @@
       "mode": "exact",
       "request": {
         "args": [
-          "c42d1a1f"
+          "56a289ee"
         ]
       },
       "response": {
@@ -1994,7 +1986,7 @@
       "mode": "exact",
       "request": {
         "args": [
-          "c42d1a1f"
+          "56a289ee"
         ]
       },
       "response": {
@@ -3336,7 +3328,7 @@
       "mode": "exact",
       "request": {
         "args": [
-          "0b6b4a6f"
+          "765e49a0"
         ]
       },
       "response": {
@@ -3355,7 +3347,7 @@
       "mode": "exact",
       "request": {
         "args": [
-          "0b6b4a6f"
+          "765e49a0"
         ]
       },
       "response": {
@@ -3376,7 +3368,7 @@
       "mode": "schema",
       "request": {
         "args": [
-          "c42d1a1f"
+          "56a289ee"
         ]
       },
       "response": {
@@ -3433,28 +3425,45 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "activity": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "launchState": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "status": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "view": {
                       "type": "object",
                       "properties": {
                         "asOf": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "bar": {
                           "type": [
@@ -3481,7 +3490,10 @@
                           ],
                           "properties": {
                             "changed": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             }
                           },
                           "required": [
@@ -3489,10 +3501,16 @@
                           ]
                         },
                         "headline": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "headlineSource": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "lastProgressAt": {
                           "type": [
@@ -3507,13 +3525,22 @@
                           ],
                           "properties": {
                             "startedAt": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             },
                             "target": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             },
                             "tool": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             }
                           },
                           "required": [
@@ -3526,16 +3553,25 @@
                           "type": "array"
                         },
                         "model": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "rev": {
                           "type": "object",
                           "properties": {
                             "epoch": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             },
                             "n": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             }
                           },
                           "required": [
@@ -3544,19 +3580,30 @@
                           ]
                         },
                         "startedAt": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "state": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "steps": {
-                          "type": "null"
+                          "type": [
+                            "null"
+                          ]
                         },
                         "usage": {
                           "type": "object",
                           "properties": {
                             "costPartial": {
-                              "type": "boolean"
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
                             },
                             "costUsd": {
                               "type": [
@@ -3565,7 +3612,10 @@
                               ]
                             },
                             "tokens": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             }
                           },
                           "required": [
@@ -3610,7 +3660,10 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",

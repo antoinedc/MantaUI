@@ -116,13 +116,19 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "epoch": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "sessions": {
                       "type": "array",
@@ -130,13 +136,22 @@
                         "type": "object",
                         "properties": {
                           "sessionId": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           },
                           "since": {
-                            "type": "number"
+                            "type": [
+                              "null",
+                              "number"
+                            ]
                           },
                           "type": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           }
                         },
                         "required": [
@@ -162,28 +177,48 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "idleMs": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "isStale": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "lastCompleted": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "staleAt": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "staleTokens": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "ttlMs": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     }
                   },
                   "required": [
@@ -196,10 +231,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -213,37 +254,64 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "basis": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "cacheRead": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "cacheWrite": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "freshInput": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "hasLimit": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "limit": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "model": {
                       "type": "object",
                       "properties": {
                         "modelID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "providerID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -252,7 +320,10 @@
                       ]
                     },
                     "pct": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "segments": {
                       "type": "array",
@@ -260,10 +331,16 @@
                         "type": "object",
                         "properties": {
                           "kind": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           },
                           "pct": {
-                            "type": "number"
+                            "type": [
+                              "null",
+                              "number"
+                            ]
                           }
                         },
                         "required": [
@@ -273,7 +350,10 @@
                       }
                     },
                     "totalInput": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     }
                   },
                   "required": [
@@ -290,10 +370,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -307,22 +393,35 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "attention": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "attentionBelow": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "busy": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "running": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "startedAt": {
                       "type": [
@@ -331,10 +430,16 @@
                       ]
                     },
                     "stopped": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "subagents": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     }
                   },
                   "required": [
@@ -348,10 +453,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -365,7 +476,10 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "array"
@@ -380,13 +494,19 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "epoch": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "items": {
                       "type": "array",
@@ -394,19 +514,34 @@
                         "type": "object",
                         "properties": {
                           "attachmentCount": {
-                            "type": "number"
+                            "type": [
+                              "null",
+                              "number"
+                            ]
                           },
                           "createdAt": {
-                            "type": "number"
+                            "type": [
+                              "null",
+                              "number"
+                            ]
                           },
                           "delivery": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           },
                           "id": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           },
                           "text": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           }
                         },
                         "required": [
@@ -419,7 +554,10 @@
                       }
                     },
                     "rev": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     }
                   },
                   "required": [
@@ -429,10 +567,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -446,31 +590,46 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "inboxID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "item": {
                           "type": "object",
                           "properties": {
                             "delivery": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             },
                             "payload": {
                               "type": "object",
                               "properties": {
                                 "text": {
-                                  "type": "string"
+                                  "type": [
+                                    "null",
+                                    "string"
+                                  ]
                                 }
                               },
                               "required": [
@@ -478,7 +637,10 @@
                               ]
                             },
                             "type": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             }
                           },
                           "required": [
@@ -488,7 +650,10 @@
                           ]
                         },
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -501,13 +666,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -517,13 +691,19 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "location": {
                       "type": "object",
                       "properties": {
                         "directory": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -531,7 +711,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -553,13 +736,19 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "running": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "since": {
                       "type": [
@@ -568,7 +757,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -578,10 +770,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -595,19 +793,28 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -618,13 +825,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -634,10 +850,16 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -658,7 +880,10 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
@@ -667,13 +892,22 @@
                       "type": "array"
                     },
                     "epoch": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "full": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "gen": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "layout": {
                       "type": "array",
@@ -681,13 +915,22 @@
                         "type": "object",
                         "properties": {
                           "kind": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           },
                           "messageID": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           },
                           "partID": {
-                            "type": "string"
+                            "type": [
+                              "null",
+                              "string"
+                            ]
                           }
                         },
                         "required": [
@@ -715,10 +958,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -732,13 +981,19 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "messageID": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -746,10 +1001,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -763,22 +1024,34 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "inboxID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -790,13 +1063,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -806,13 +1088,19 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "location": {
                       "type": "object",
                       "properties": {
                         "directory": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -820,7 +1108,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -842,13 +1133,19 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
@@ -857,7 +1154,10 @@
                           "type": "object",
                           "properties": {
                             "directory": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             }
                           },
                           "required": [
@@ -871,7 +1171,10 @@
                               "type": "object",
                               "properties": {
                                 "internal": {
-                                  "type": "boolean"
+                                  "type": [
+                                    "null",
+                                    "boolean"
+                                  ]
                                 }
                               },
                               "required": [
@@ -887,10 +1190,16 @@
                           "type": "object",
                           "properties": {
                             "id": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             },
                             "providerID": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             }
                           },
                           "required": [
@@ -904,13 +1213,22 @@
                             "type": "object",
                             "properties": {
                               "action": {
-                                "type": "string"
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
                               },
                               "effect": {
-                                "type": "string"
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
                               },
                               "resource": {
-                                "type": "string"
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
                               }
                             },
                             "required": [
@@ -921,22 +1239,40 @@
                           }
                         },
                         "projectID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "slug": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "subpath": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "title": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "version": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -956,13 +1292,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -972,13 +1317,19 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "location": {
                       "type": "object",
                       "properties": {
                         "directory": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -986,7 +1337,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1008,19 +1362,28 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1031,13 +1394,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -1047,10 +1419,16 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1071,34 +1449,55 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "agent": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "assistantMessageID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "model": {
                           "type": "object",
                           "properties": {
                             "id": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             },
                             "providerID": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             },
                             "variant": {
-                              "type": "string"
+                              "type": [
+                                "null",
+                                "string"
+                              ]
                             }
                           },
                           "required": [
@@ -1108,13 +1507,22 @@
                           ]
                         },
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "snapshot": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "started": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -1130,13 +1538,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -1146,13 +1563,19 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "location": {
                       "type": "object",
                       "properties": {
                         "directory": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1160,7 +1583,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1182,25 +1608,40 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "assistantMessageID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "ordinal": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1213,13 +1654,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -1229,13 +1679,19 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "location": {
                       "type": "object",
                       "properties": {
                         "directory": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1243,7 +1699,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1265,22 +1724,37 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "field": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "messageID": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "partID": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "text": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1291,10 +1765,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -1308,28 +1788,46 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "assistantMessageID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "delta": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "ordinal": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1340,13 +1838,19 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "location": {
                       "type": "object",
                       "properties": {
                         "directory": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1354,7 +1858,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1375,28 +1882,46 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "assistantMessageID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "ordinal": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "text": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1410,13 +1935,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -1426,13 +1960,19 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "location": {
                       "type": "object",
                       "properties": {
                         "directory": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1440,7 +1980,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1462,22 +2005,34 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "assistantMessageID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1489,13 +2044,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -1505,13 +2069,19 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "location": {
                       "type": "object",
                       "properties": {
                         "directory": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1519,7 +2089,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1541,19 +2114,31 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "cost": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "finish": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "messageID": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "tokens": {
                       "type": "object",
@@ -1562,10 +2147,16 @@
                           "type": "object",
                           "properties": {
                             "read": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             },
                             "write": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             }
                           },
                           "required": [
@@ -1574,13 +2165,22 @@
                           ]
                         },
                         "input": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "output": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "reasoning": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -1599,10 +2199,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -1616,37 +2222,61 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "assistantMessageID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "cost": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "files": {
                           "type": "array"
                         },
                         "finish": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "rawFinish": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "snapshot": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "tokens": {
                           "type": "object",
@@ -1655,10 +2285,16 @@
                               "type": "object",
                               "properties": {
                                 "read": {
-                                  "type": "number"
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
                                 },
                                 "write": {
-                                  "type": "number"
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
                                 }
                               },
                               "required": [
@@ -1667,13 +2303,22 @@
                               ]
                             },
                             "input": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             },
                             "output": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             },
                             "reasoning": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             }
                           },
                           "required": [
@@ -1699,13 +2344,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -1715,13 +2369,19 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "location": {
                       "type": "object",
                       "properties": {
                         "directory": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1729,7 +2389,10 @@
                       ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1751,22 +2414,34 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "cost": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "tokens": {
                           "type": "object",
@@ -1775,10 +2450,16 @@
                               "type": "object",
                               "properties": {
                                 "read": {
-                                  "type": "number"
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
                                 },
                                 "write": {
-                                  "type": "number"
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
                                 }
                               },
                               "required": [
@@ -1787,13 +2468,22 @@
                               ]
                             },
                             "input": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             },
                             "output": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             },
                             "reasoning": {
-                              "type": "number"
+                              "type": [
+                                "null",
+                                "number"
+                              ]
                             }
                           },
                           "required": [
@@ -1811,10 +2501,16 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1834,19 +2530,30 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "complete": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "running": {
-                      "type": "boolean"
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
                     },
                     "since": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -1856,10 +2563,16 @@
                   ]
                 },
                 "sessionId": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "sub": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -1873,19 +2586,28 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "created": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "data": {
                       "type": "object",
                       "properties": {
                         "sessionID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         }
                       },
                       "required": [
@@ -1896,13 +2618,22 @@
                       "type": "object",
                       "properties": {
                         "aggregateID": {
-                          "type": "string"
+                          "type": [
+                            "null",
+                            "string"
+                          ]
                         },
                         "seq": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         },
                         "version": {
-                          "type": "number"
+                          "type": [
+                            "null",
+                            "number"
+                          ]
                         }
                       },
                       "required": [
@@ -1912,10 +2643,16 @@
                       ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -2054,8 +2791,8 @@
         "status": 200,
         "body": {
           "result": {
-            "gen": "591a3525",
-            "seq": 24,
+            "gen": "cb757a45",
+            "seq": 22,
             "changed": {
               "projects": [
                 {
@@ -2191,10 +2928,6 @@
                   {
                     "tmuxSession": "alpha",
                     "defaultCwd": "<ROOT>/home/projects/alpha"
-                  },
-                  {
-                    "tmuxSession": "beta",
-                    "defaultCwd": "<ROOT>/home/projects/beta"
                   }
                 ],
                 "chatAutoAllow": false,

@@ -8,6 +8,7 @@
     "http:POST /api/upgrade",
     "http:POST /api/upgrade/:param",
     "http:POST /api/upgrade/reclaim",
+    "http:GET /api/upgrade/reclaim",
     "rpc:server:version",
     "rpc:server:update-check",
     "rpc:server:changelog",
@@ -359,6 +360,29 @@
     },
     {
       "n": 6,
+      "name": "is there old-engine space to reclaim?",
+      "surface": "http:GET /api/upgrade/reclaim",
+      "mode": "status",
+      "request": {
+        "method": "GET",
+        "path": "/api/upgrade/reclaim"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "available": false,
+          "reason": "Only available after the upgrade finishes",
+          "mode": null,
+          "bytes": null,
+          "state": "none"
+        }
+      }
+    },
+    {
+      "n": 7,
       "name": "reclaim old-engine space when there is none",
       "surface": "http:POST /api/upgrade/reclaim",
       "mode": "status",
@@ -379,7 +403,7 @@
       }
     },
     {
-      "n": 7,
+      "n": 8,
       "name": "server:update-check (asks the release feed: only the status is stable)",
       "surface": "rpc:server:update-check",
       "mode": "status",
@@ -482,7 +506,7 @@
       }
     },
     {
-      "n": 8,
+      "n": 9,
       "name": "server:changelog",
       "surface": "rpc:server:changelog",
       "mode": "schema",
@@ -686,7 +710,7 @@
       }
     },
     {
-      "n": 9,
+      "n": 10,
       "name": "server:cli-update (unknown target)",
       "surface": "rpc:server:cli-update",
       "mode": "exact",
@@ -708,7 +732,7 @@
       }
     },
     {
-      "n": 10,
+      "n": 11,
       "name": "plugins:registry",
       "surface": "rpc:plugins:registry",
       "mode": "schema",
@@ -734,7 +758,7 @@
       }
     },
     {
-      "n": 11,
+      "n": 12,
       "name": "GET /api/plugins/registry",
       "surface": "http:GET /api/plugins/registry",
       "mode": "schema",

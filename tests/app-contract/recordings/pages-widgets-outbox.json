@@ -500,7 +500,7 @@
       "mode": "exact",
       "request": {
         "method": "GET",
-        "path": "/widgets/107b2ee6ba2be8b87428320ed7f587500de9c2eff10a971609e9fa5efa2f692f",
+        "path": "/widgets/9a194f0fa587f8d58cf2d09dc123d938741f8f71ac9ea3045c2cf7d9b7cd8a72",
         "auth": false
       },
       "response": {
@@ -905,7 +905,10 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 }
               },
               "required": [
@@ -916,37 +919,66 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "action": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "aspectRatio": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "height": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "id": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "messageId": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "sessionId": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "title": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "url": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "width": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     }
                   },
                   "required": [
@@ -971,49 +1003,87 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "action": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "aspectRatio": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "count": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "handle": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "height": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "kind": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "messageID": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "mime": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "path": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "sessionID": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "size": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     },
                     "title": {
-                      "type": "null"
+                      "type": [
+                        "null"
+                      ]
                     },
                     "width": {
-                      "type": "number"
+                      "type": [
+                        "null",
+                        "number"
+                      ]
                     }
                   },
                   "required": [

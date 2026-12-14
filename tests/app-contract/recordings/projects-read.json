@@ -315,8 +315,8 @@
         "status": 200,
         "body": {
           "result": {
-            "gen": "591a3525",
-            "seq": 24,
+            "gen": "cb757a45",
+            "seq": 22,
             "changed": {
               "projects": [
                 {
@@ -452,10 +452,6 @@
                   {
                     "tmuxSession": "alpha",
                     "defaultCwd": "<ROOT>/home/projects/alpha"
-                  },
-                  {
-                    "tmuxSession": "beta",
-                    "defaultCwd": "<ROOT>/home/projects/beta"
                   }
                 ],
                 "chatAutoAllow": false,
@@ -811,8 +807,8 @@
       "request": {
         "args": [
           {
-            "sinceSeq": 24,
-            "sinceGen": "591a3525"
+            "sinceSeq": 22,
+            "sinceGen": "cb757a45"
           }
         ]
       },
@@ -820,8 +816,8 @@
         "status": 200,
         "body": {
           "result": {
-            "gen": "591a3525",
-            "seq": 24,
+            "gen": "cb757a45",
+            "seq": 22,
             "changed": {}
           }
         }
@@ -1453,7 +1449,10 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "array"

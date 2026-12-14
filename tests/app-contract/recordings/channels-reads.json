@@ -973,28 +973,28 @@
             "supported": true,
             "totals": {
               "turns": 106,
-              "cost": 0.010170000000000016,
-              "input": 2650,
-              "output": 1400,
+              "cost": 0.010165000000000014,
+              "input": 2625,
+              "output": 1404,
               "cacheRead": 0,
               "cacheWrite": 0
             },
             "cacheShare": {
-              "output": 0.345679012345679,
+              "output": 0.3484735666418466,
               "cacheRead": 0,
               "cacheWrite": 0,
-              "input": 0.654320987654321
+              "input": 0.6515264333581534
             },
             "byModel": [
               {
                 "key": "anthropic/claude-haiku-4-5",
                 "turns": 104,
-                "cost": 0.009520000000000015,
-                "costPerTurn": 0.00009153846153846168,
-                "outPerTurn": 13.307692307692308,
-                "tokensPerSec": 35.93218578809359,
-                "p50Ms": 24,
-                "p90Ms": 42
+                "cost": 0.009515000000000013,
+                "costPerTurn": 0.00009149038461538474,
+                "outPerTurn": 13.346153846153847,
+                "tokensPerSec": 34.81488913414268,
+                "p50Ms": 82,
+                "p90Ms": 30
               },
               {
                 "key": "anthropic/claude-opus-4-6",
@@ -1002,7 +1002,7 @@
                 "cost": 0.00065,
                 "costPerTurn": 0.000325,
                 "outPerTurn": 8,
-                "tokensPerSec": 118.5185185185185,
+                "tokensPerSec": 105.26315789473685,
                 "p50Ms": null,
                 "p90Ms": null
               }
@@ -1012,8 +1012,8 @@
                 "agent": "build",
                 "isChild": true,
                 "turns": 105,
-                "cost": 0.010105000000000015,
-                "costPerTurn": 0.00009623809523809539
+                "cost": 0.010100000000000013,
+                "costPerTurn": 0.00009619047619047632
               },
               {
                 "agent": "general",
@@ -1026,13 +1026,13 @@
             "byProject": [
               {
                 "directory": "<ROOT>/home/projects/beta",
-                "turns": 79,
-                "cost": 0.007235000000000001
+                "turns": 80,
+                "cost": 0.007360000000000001
               },
               {
                 "directory": "<ROOT>/home/projects/alpha",
-                "turns": 23,
-                "cost": 0.002095
+                "turns": 22,
+                "cost": 0.001965
               },
               {
                 "directory": "<ROOT>/home/projects/beta-reply-with-exactly-approved",
@@ -1082,15 +1082,15 @@
                 {
                   "key": "anthropic/claude-haiku-4-5",
                   "turns": 104,
-                  "costPerTurn": 0.00009153846153846168,
-                  "tokensPerSec": 35.93218578809359,
-                  "cost": 0.009520000000000015
+                  "costPerTurn": 0.00009149038461538474,
+                  "tokensPerSec": 34.81488913414268,
+                  "cost": 0.009515000000000013
                 },
                 {
                   "key": "anthropic/claude-opus-4-6",
                   "turns": 2,
                   "costPerTurn": 0.000325,
-                  "tokensPerSec": 118.5185185185185,
+                  "tokensPerSec": 105.26315789473685,
                   "cost": 0.00065
                 }
               ],
@@ -1099,8 +1099,8 @@
                   "label": "build",
                   "isChild": true,
                   "turns": 105,
-                  "costPerTurn": 0.00009623809523809539,
-                  "cost": 0.010105000000000015
+                  "costPerTurn": 0.00009619047619047632,
+                  "cost": 0.010100000000000013
                 },
                 {
                   "label": "general",
@@ -1420,17 +1420,17 @@
             "windowDays": 30,
             "totals": {
               "turns": 106,
-              "cost": 0.010170000000000016,
-              "input": 2650,
-              "output": 1400,
+              "cost": 0.010165000000000014,
+              "input": 2625,
+              "output": 1404,
               "cacheRead": 0,
               "cacheWrite": 0
             },
             "cacheShare": {
-              "output": 0.345679012345679,
+              "output": 0.3484735666418466,
               "cacheRead": 0,
               "cacheWrite": 0,
-              "input": 0.654320987654321
+              "input": 0.6515264333581534
             },
             "dailySeries": [
               {
@@ -1638,7 +1638,7 @@
               },
               {
                 "day": "2026-12-14",
-                "tokensSent": 4050,
+                "tokensSent": 4029,
                 "actualTrimmedTokens": 0,
                 "potentialTrimmedTokens": 0,
                 "maskedTokens": 0
@@ -1654,16 +1654,16 @@
               },
               {
                 "sessionID": "<ses:beta/Jobs>",
-                "turns": 15,
-                "cost": 0.0012749999999999997,
-                "tokensSent": 555,
+                "turns": 16,
+                "cost": 0.0013999999999999998,
+                "tokensSent": 600,
                 "savedPct": 0
               },
               {
                 "sessionID": "<ses:alpha/Chat two>",
-                "turns": 9,
-                "cost": 0.0008849999999999998,
-                "tokensSent": 357,
+                "turns": 8,
+                "cost": 0.0007549999999999999,
+                "tokensSent": 291,
                 "savedPct": 0
               },
               {
@@ -1945,42 +1945,42 @@
               {
                 "name": "anthropic · claude-fable-5-2",
                 "role": "pay-per-token endpoint",
-                "price": "$38.12 / Mtok blended"
+                "price": "$38.30 / Mtok blended"
               },
               {
                 "name": "anthropic · claude-fable-5-1",
                 "role": "pay-per-token endpoint",
-                "price": "$23.83 / Mtok blended"
+                "price": "$23.94 / Mtok blended"
               },
               {
                 "name": "anthropic · claude-opus-5",
                 "role": "pay-per-token endpoint",
-                "price": "$23.83 / Mtok blended"
+                "price": "$23.94 / Mtok blended"
               },
               {
                 "name": "anthropic · claude-fable-5",
                 "role": "pay-per-token endpoint",
-                "price": "$23.83 / Mtok blended"
+                "price": "$23.94 / Mtok blended"
               },
               {
                 "name": "anthropic · claude-opus-5-5",
                 "role": "pay-per-token endpoint",
-                "price": "$19.06 / Mtok blended"
+                "price": "$19.15 / Mtok blended"
               },
               {
                 "name": "anthropic · claude-opus-4-8",
                 "role": "pay-per-token endpoint",
-                "price": "$11.91 / Mtok blended"
+                "price": "$11.97 / Mtok blended"
               },
               {
                 "name": "anthropic · claude-opus-4-7",
                 "role": "pay-per-token endpoint",
-                "price": "$11.91 / Mtok blended"
+                "price": "$11.97 / Mtok blended"
               },
               {
                 "name": "anthropic · claude-opus-4-6",
                 "role": "pay-per-token endpoint",
-                "price": "$11.91 / Mtok blended"
+                "price": "$11.97 / Mtok blended"
               }
             ],
             "view": {
@@ -2003,42 +2003,42 @@
                 {
                   "name": "anthropic · claude-fable-5-2",
                   "role": "pay-per-token endpoint",
-                  "price": "$38.12 / Mtok blended"
+                  "price": "$38.30 / Mtok blended"
                 },
                 {
                   "name": "anthropic · claude-fable-5-1",
                   "role": "pay-per-token endpoint",
-                  "price": "$23.83 / Mtok blended"
+                  "price": "$23.94 / Mtok blended"
                 },
                 {
                   "name": "anthropic · claude-opus-5",
                   "role": "pay-per-token endpoint",
-                  "price": "$23.83 / Mtok blended"
+                  "price": "$23.94 / Mtok blended"
                 },
                 {
                   "name": "anthropic · claude-fable-5",
                   "role": "pay-per-token endpoint",
-                  "price": "$23.83 / Mtok blended"
+                  "price": "$23.94 / Mtok blended"
                 },
                 {
                   "name": "anthropic · claude-opus-5-5",
                   "role": "pay-per-token endpoint",
-                  "price": "$19.06 / Mtok blended"
+                  "price": "$19.15 / Mtok blended"
                 },
                 {
                   "name": "anthropic · claude-opus-4-8",
                   "role": "pay-per-token endpoint",
-                  "price": "$11.91 / Mtok blended"
+                  "price": "$11.97 / Mtok blended"
                 },
                 {
                   "name": "anthropic · claude-opus-4-7",
                   "role": "pay-per-token endpoint",
-                  "price": "$11.91 / Mtok blended"
+                  "price": "$11.97 / Mtok blended"
                 },
                 {
                   "name": "anthropic · claude-opus-4-6",
                   "role": "pay-per-token endpoint",
-                  "price": "$11.91 / Mtok blended"
+                  "price": "$11.97 / Mtok blended"
                 }
               ],
               "meteredCaption": "Pay-per-token endpoints have no window and never reset, so there is nothing to fill — only a role and the price at which they beat the subscription.",
@@ -2244,14 +2244,14 @@
               },
               {
                 "t": "<ts>",
-                "tokensSent": 2904,
+                "tokensSent": 0,
                 "actualTrimmedTokens": 0,
                 "potentialTrimmedTokens": 0,
                 "maskedTokens": 0
               },
               {
                 "t": "<ts>",
-                "tokensSent": 1146,
+                "tokensSent": 4029,
                 "actualTrimmedTokens": 0,
                 "potentialTrimmedTokens": 0,
                 "maskedTokens": 0
@@ -2260,8 +2260,8 @@
             "counterfactualAvailable": false,
             "totals": {
               "turns": 106,
-              "cost": 0.010170000000000016,
-              "tokensSent": 4050,
+              "cost": 0.010165000000000014,
+              "tokensSent": 4029,
               "actualTrimmedTokens": 0,
               "potentialTrimmedTokens": 0,
               "maskedTokens": 0,
@@ -2309,8 +2309,8 @@
                 0,
                 0,
                 0,
-                2904,
-                1146
+                0,
+                4029
               ],
               "stats": [
                 {
@@ -4247,7 +4247,7 @@
         "body": {
           "result": {
             "supported": true,
-            "revision": 4,
+            "revision": 6,
             "project": {
               "slug": "alpha-<slug>",
               "name": "alpha"
@@ -4256,7 +4256,48 @@
             "liveSessionId": "<ses:alpha/Chat one>",
             "topics": [
               {
-                "id": "top_406e6aeeaaa65bf27c3e7a69",
+                "id": "top_1c25fd60d8e2cc7b466df4ca",
+                "title": "first answer",
+                "status": "open",
+                "older": false,
+                "doneKind": null,
+                "createdAt": "<ts>",
+                "updatedAt": "<ts>",
+                "doneAt": null,
+                "createdBy": "migration",
+                "anchorMessageId": "<msg:1>",
+                "source": null,
+                "startedFrom": null,
+                "waiting": null,
+                "work": [],
+                "messageCount": 3,
+                "outcome": null,
+                "liveCardIds": []
+              },
+              {
+                "id": "top_4f3d1fbf4d4b79358471b2b7",
+                "title": "ok",
+                "status": "open",
+                "older": false,
+                "doneKind": null,
+                "createdAt": "<ts>",
+                "updatedAt": "<ts>",
+                "doneAt": null,
+                "createdBy": "migration",
+                "anchorMessageId": null,
+                "source": {
+                  "sessionId": "<ses:alpha/Chat two>",
+                  "title": "Chat two"
+                },
+                "startedFrom": null,
+                "waiting": null,
+                "work": [],
+                "messageCount": 0,
+                "outcome": null,
+                "liveCardIds": []
+              },
+              {
+                "id": "top_5d86d9623fb5eba2206978e8",
                 "title": "weekly check",
                 "status": "open",
                 "older": false,
@@ -4265,7 +4306,7 @@
                 "updatedAt": "<ts>",
                 "doneAt": null,
                 "createdBy": "handoff",
-                "anchorMessageId": "<msg:1>",
+                "anchorMessageId": "<msg:2>",
                 "source": null,
                 "startedFrom": null,
                 "waiting": null,
@@ -4298,10 +4339,13 @@
         "body": {
           "result": {
             "supported": true,
-            "revision": 4,
+            "revision": 6,
             "sessionTopic": null,
             "messages": {
-              "<msg:1>": "top_406e6aeeaaa65bf27c3e7a69"
+              "<msg:3>": "top_1c25fd60d8e2cc7b466df4ca",
+              "<msg:1>": "top_1c25fd60d8e2cc7b466df4ca",
+              "<msg:4>": "top_1c25fd60d8e2cc7b466df4ca",
+              "<msg:2>": "top_5d86d9623fb5eba2206978e8"
             },
             "suggestions": {},
             "promotions": {},
@@ -4607,9 +4651,9 @@
                 },
                 "reliability": "unmeasured",
                 "telemetry": {
-                  "p50Ms": 63,
-                  "p90Ms": 63,
-                  "tokensPerSec": 111.11111111111111
+                  "p50Ms": 61,
+                  "p90Ms": 61,
+                  "tokensPerSec": 87.91208791208791
                 }
               }
             },

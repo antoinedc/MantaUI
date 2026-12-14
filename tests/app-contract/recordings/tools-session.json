@@ -667,7 +667,7 @@
           "capturedAt": "<iso>",
           "memory": {
             "totalBytes": 16769875968,
-            "availableBytes": 15445544960,
+            "availableBytes": 15505129472,
             "opencodeCgroup": {
               "currentBytes": null,
               "limitBytes": null,
@@ -676,40 +676,40 @@
           },
           "cpu": {
             "count": 8,
-            "load1": 0.26,
-            "load5": 0.26,
-            "load15": 0.11
+            "load1": 0.32,
+            "load5": 0.16,
+            "load15": 0.06
           },
           "disk": {
             "path": "/work",
             "totalBytes": 67049664512,
-            "availableBytes": 55994978304
+            "availableBytes": 55993917440
           },
           "topProcesses": [
             {
               "pid": 3501,
               "name": "opencode",
-              "rssBytes": 527298560
+              "rssBytes": 520474624
             },
             {
-              "pid": 3535,
+              "pid": 3533,
               "name": "node-MainThread",
-              "rssBytes": 338595840
+              "rssBytes": 279748608
             },
             {
               "pid": 3471,
               "name": "node-MainThread",
-              "rssBytes": 139554816
+              "rssBytes": 154271744
             },
             {
               "pid": 1599,
               "name": "dockerd",
-              "rssBytes": 78053376
+              "rssBytes": 77979648
             },
             {
               "pid": 1539,
               "name": "containerd",
-              "rssBytes": 46399488
+              "rssBytes": 46571520
             },
             {
               "pid": 1,
@@ -719,7 +719,7 @@
             {
               "pid": 491,
               "name": "systemd-journal",
-              "rssBytes": 12861440
+              "rssBytes": 12869632
             },
             {
               "pid": 1547,
@@ -727,14 +727,14 @@
               "rssBytes": 12283904
             },
             {
-              "pid": 5897,
-              "name": "docker",
-              "rssBytes": 10928128
+              "pid": 4312,
+              "name": "bash",
+              "rssBytes": 9789440
             },
             {
-              "pid": 4313,
-              "name": "bash",
-              "rssBytes": 9748480
+              "pid": 1840,
+              "name": "sshd",
+              "rssBytes": 8032256
             }
           ],
           "containers": {
@@ -742,7 +742,7 @@
             "items": []
           },
           "status": "ok",
-          "suggestedJobMemoryBytes": 3089108992,
+          "suggestedJobMemoryBytes": 3101025894,
           "warnings": [
             "memory: opencode unit cgroup could not be identified or read"
           ]
@@ -1007,13 +1007,19 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "sessionID": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
@@ -1030,19 +1036,31 @@
               "type": "object",
               "properties": {
                 "kind": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "payload": {
                   "type": "object",
                   "properties": {
                     "action": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "name": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     },
                     "sessionId": {
-                      "type": "string"
+                      "type": [
+                        "null",
+                        "string"
+                      ]
                     }
                   },
                   "required": [
