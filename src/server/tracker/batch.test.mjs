@@ -112,8 +112,8 @@ test("the prompts tell the model the question is one plain sentence and when to 
 });
 
 test("the re-check's reply is a list of keep or expire per item, each with a reason; anything else is discarded", () => {
-  const r = parseBatchReply("recheck", '[{"item": 1, "verdict": "keep", "why": "still open"}, {"item": 2, "verdict": "expire", "why": "it shipped"}, {"item": 3, "verdict": "maybe", "why": "x"}, {"item": 4, "verdict": "keep"}]');
-  assert.deepEqual(r.choices.map((c) => [c.item, c.verdict]), [[1, "keep"], [2, "expire"]]);
+  const r = parseBatchReply("recheck", '[{"item": 1, "decision": "keep", "why": "still open"}, {"item": 2, "decision": "expire", "why": "it shipped"}, {"item": 3, "decision": "maybe", "why": "x"}, {"item": 4, "decision": "keep"}]');
+  assert.deepEqual(r.choices.map((c) => [c.item, c.decision]), [[1, "keep"], [2, "expire"]]);
   assert.deepEqual(r.bad, [3, 4]);
   const prompt = buildRecheckPrompt({ items: [{ item: 1, question: "Which part?" }] });
   assert.match(prompt, /"question":"Which part\?"/);

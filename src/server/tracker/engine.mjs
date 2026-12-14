@@ -2021,7 +2021,7 @@ export function createTrackerEngine({
             if (lastSeq(item.id) !== item.seq) throw staleError();
             const row = itemRow(item.id);
             if (!row.held || !dueForRecheck(parse(row.held), t)) return;
-            if (c.verdict === "keep") refreshTx(row, c.why);
+            if (c.decision === "keep") refreshTx(row, c.why);
             else {
               lapseUserHold(row, c.why, "recheck");
               if (row.project_slug != null) run("UPDATE item SET sort_due_at=? WHERE id=?", now(), row.id);

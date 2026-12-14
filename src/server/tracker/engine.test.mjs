@@ -3460,7 +3460,7 @@ const rechecks = (w) => w.askOpts.filter((o) => o?.kind === "recheck").length;
 test("AC-10: the model-made questions due in one project are re-checked in ONE call: keep refreshes, expire clears the hold with the reason and makes the item due for the sorter", async (t) => {
   const { w, ids } = await threeModelHolds(t);
   w.store.trackerHandle().run("UPDATE item SET sort_due_at=NULL");
-  recheckReply(w, () => ({ ok: true, text: JSON.stringify([{ item: 1, verdict: "keep", why: "still open" }, { item: 2, verdict: "expire", why: "it shipped in another item" }]) }));
+  recheckReply(w, () => ({ ok: true, text: JSON.stringify([{ item: 1, decision: "keep", why: "still open" }, { item: 2, decision: "expire", why: "it shipped in another item" }]) }));
   w.now = T0 + 25 * HOUR;
   await w.engine.tick();
   assert.equal(rechecks(w), 1, "exactly one call for three due questions");
@@ -3472,7 +3472,7 @@ test("AC-10: the model-made questions due in one project are re-checked in ONE c
   assert.equal(w.engine.item(ids[1]).held, null, "expire clears the hold");
   assert.deepEqual(answeredEvents(w, ids[1]).map((e) => [e.actor, e.data.by, e.data.why]), [[{ kind: "system", id: "recheck" }, "recheck", "it shipped in another item"]]);
   assert.equal(dueAt(w, ids[1]), w.now, "the item goes to the sorter");
-  assert.deepEqual([w.engine.item(ids[2]).held.refreshes ?? 0, answeredEvents(w, ids[2]).length], [0, 0], "no verdict for it: untouched, asked again next pass");
+  assert.deepEqual([w.engine.item(ids[2]).held.refreshes ?? 0, answeredEvents(w, ids[2]).length], [0, 0], "no decision for it: untouched, asked again next pass");
 });
 
 test("AC-10: a budget refusal, a failed call and an unreadable reply change no question and write no event; a model never expires a question for want of an answer", async (t) => {
@@ -3498,10 +3498,10 @@ test("AC-10: an answer for a question that changed meanwhile is dropped", async 
     // the user answers item 1 while the model is thinking
     w.store.trackerHandle().run("UPDATE item SET held=NULL WHERE id=?", ids[0]);
     w.store.trackerHandle().run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", ids[0], "answered", JSON.stringify({ kind: "you", id: "user" }), JSON.stringify({ by: "you", via: "needs-you" }), w.now);
-    return { ok: true, text: JSON.stringify([{ item: 1, verdict: "expire", why: "x" }]) };
+    return { ok: true, text: JSON.stringify([{ item: 1, decision: "expire", why: "x" }]) };
   });
   await w.engine.tick();
-  assert.deepEqual(answeredEvents(w, ids[0]).map((e) => e.data.by), ["you"], "the model's late verdict wrote nothing");
+  assert.deepEqual(answeredEvents(w, ids[0]).map((e) => e.data.by), ["you"], "the model's late decision wrote nothing");
 });
 
 test("the View item read gives the item, its open steps, its question and its last 20 events oldest first; an unknown item is NOT_FOUND", async (t) => {

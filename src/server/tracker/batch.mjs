@@ -30,8 +30,8 @@ const ask = {
 export const askRefused = (a) => (a && a.recommended !== undefined && !(Array.isArray(a.options) && a.options.includes(a.recommended)) ? "recommended must be one of options" : null);
 // The re-check of a question that has waited: keep it on the list (still relevant) or let it expire (the work moved on), with one line why.
 const recheckEntry = {
-  type: "object", additionalProperties: false, required: ["item", "verdict", "why"],
-  properties: { item: { type: "integer", minimum: 1 }, verdict: { enum: ["keep", "expire"] }, why: { type: "string", minLength: 1, maxLength: 200 } },
+  type: "object", additionalProperties: false, required: ["item", "decision", "why"],
+  properties: { item: { type: "integer", minimum: 1 }, decision: { enum: ["keep", "expire"] }, why: { type: "string", minLength: 1, maxLength: 200 } },
 };
 const sortEntry = {
   type: "object", additionalProperties: false, required: ["item"],
@@ -193,6 +193,6 @@ export function buildRecheckPrompt({ items }) {
     "Items:",
     JSON.stringify(items),
     "",
-    'Reply with ONLY a JSON array, with no other text before or after it, one entry per item: [{"item": 12, "verdict": "keep", "why": "one short line"}] (verdict is "keep" or "expire").',
+    'Reply with ONLY a JSON array, with no other text before or after it, one entry per item: [{"item": 12, "decision": "keep", "why": "one short line"}] (decision is "keep" or "expire").',
   ].join("\n");
 }
