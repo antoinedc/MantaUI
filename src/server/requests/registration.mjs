@@ -39,7 +39,7 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
         topicId = named.topicId;
       }
       const turnMessageId = turnMessageOf("delegate", body);
-      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), ...(turnMessageId ? { turnMessageId } : {}), prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, trustMode: !!(await configGet())?.chatAutoAllow });
+      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), ...(turnMessageId ? { turnMessageId } : {}), prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, trustMode: !!(await configGet())?.chatAutoAllow, queueIfFull: true });
     },
     delegate_send: (body) => delegate.continueJob(body.id, { prompt: body.prompt, sessionID: body.sessionID }),
   };

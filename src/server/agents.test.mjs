@@ -1,6 +1,7 @@
 // Agents, Phase 1 (src/server/agents.mjs): file format, slugs, compile, config sync, create, dispatch, open-chat.
 // A real temp folder stands in for ~/.manta/agents; opencode config, opencode, tmux and delegate are fakes.
 import { MODES } from "../shared/autonomyShared.mjs";
+import { CODE_OFF, HANDOFF_OFF } from "./autonomy.mjs";
 import { assertOpenChatRefusedCreatingNothing } from "./fixtures/agentOpenChatAssertions.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -1121,6 +1122,50 @@ test("handoff: a full box is relayed as 'wait, then hand it off again', never 'd
   }
 });
 
+test("handoff: a launch asks the box to queue it when full, and a queued answer says so with its place in line", async () => {
+  const f = await leadFixture({ delegateOver: { startJobWithApproval: async (i) => (f0.calls.startApproval.push(i), { ok: true, queued: true, position: 3, job: { id: "job_queued1" } }) } });
+  const f0 = f;
+  try {
+    f.w.trust = true;
+    const res = await ok(f, call());
+    assert.deepEqual(res, { ok: true, jobId: "job_queued1", agentName: "Dev", queued: true, position: 3 });
+    const sent = f.calls.startApproval[0];
+    assert.equal(sent.queueIfFull, true, "a full box queues it instead of refusing it");
+    assert.deepEqual(sent.autonomyFlags, { writer: true, handoff: true }, "what the box needs to read the user's settings again when it starts");
+    assert.match(HANDOFF_BUSY, /hand it off again/, "(the refusal text is only for a continuation round now)");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("handoff: the same brief asked again while it is queued answers with the record it already has", async () => {
+  const f = await leadFixture({ delegateOver: { startJobWithApproval: async () => ({ ok: true, queued: true, duplicate: true, position: 1, job: { id: "job_queued1" } }) } });
+  try {
+    f.w.trust = true;
+    assert.deepEqual(await ok(f, call()), { ok: true, jobId: "job_queued1", agentName: "Dev", queued: true, position: 1 });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("restoreQueuedInput gives a stored launch its autonomy check back, read at the start, and its ownership check", async () => {
+  const f = await leadFixture();
+  try {
+    const stored = { prompt: "x", autonomyFlags: { writer: true, handoff: true } };
+    const restored = await f.engine.restoreQueuedInput(stored);
+    assert.equal(typeof restored.autonomy.load, "function");
+    assert.equal(restored.autonomy.check({ ...MODES.balanced, edit_code: "never" }), CODE_OFF, "code changes set to Never refuse the start");
+    assert.equal(restored.autonomy.check({ ...MODES.balanced, handoff: "never" }), HANDOFF_OFF, "so does handing off set to Never");
+    assert.equal(restored.autonomy.check({ ...MODES.balanced, edit_code: "auto", handoff: "auto" }), null);
+    assert.equal("admit" in restored, false);
+    const own = await f.engine.restoreQueuedInput({ prompt: "z", chatOwner: { sessionID: "ses_x", slug: "dev" } });
+    assert.equal(typeof own.admit, "function", "an agent's own-conversation start is checked again when it starts");
+    assert.equal(await f.engine.restoreQueuedInput({ prompt: "y" }).then((r) => "autonomy" in r), false, "a launch with no flags gets nothing added");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("handoff: a code agent in a folder that is not a git repository is a writer like anywhere else — the same approval flow, isolation worktree, never read-only", async () => {
   const f = await leadFixture();
   try {
@@ -1199,6 +1244,19 @@ test("handoff admission: there is no per-request cap — five handoffs in one us
     const results = [];
     for (let i = 1; i <= 5; i++) results.push(await f.engine.handoff(call({ agent: "seo", callID: `c${i}`, messageID: `m${i}`, title: `Audit ${i}` })));
     assert.deepEqual(results.map((r) => r.ok), [true, true, true, true, true], JSON.stringify(results));
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("handoff continueJob: a full box queues the round (the same task, session and branch) instead of refusing it with the busy sentence", async () => {
+  const f = await leadFixture({ delegateOver: { continueJob: async (id, i) => (f0.calls.cont.push({ id, ...i }), { ok: true, queued: true, position: 2, job: { id: "round2" } }) } });
+  const f0 = f;
+  try {
+    f.w.records = [{ id: "abcd1234", parentSessionID: "ses_chat", agent: "agent-dev", requestedBy: "manta", status: "done", isolation: "worktree" }];
+    const res = await ok(f, call({ continueJob: "abcd1234", title: "Round two" }));
+    assert.deepEqual(res, { ok: true, jobId: "round2", agentName: "Dev", queued: true, position: 2 });
+    assert.equal(f.calls.cont[0].queueIfFull, true, "a round asks to be queued when the box is full");
   } finally {
     await f.cleanup();
   }

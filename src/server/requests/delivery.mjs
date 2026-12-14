@@ -208,8 +208,22 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
         journal.put("dispatch", rec.key, { ...rec, refusal: res?.error ?? "Launch wasn't confirmed", reply });
         return reply;
       }
+      if (res.queued && res.duplicate && op.status === "prepared") {
+        // The same work is already queued for this chat: this call is the record it already has, and its own operation never started.
+        store.transitionOperation(op.operationId, "never_started");
+        const reply = { ...res, ok: true, status: "queued", operationId: op.operationId, launchState: "never_started" };
+        journal.put("dispatch", rec.key, { ...rec, reply });
+        return reply;
+      }
       if (op.status !== "launching") refuse("unavailable", "The job launch didn't cross its verified reservation boundary", 503);
       if (res.uncertain) { store.transitionOperation(op.operationId, "unknown"); return unknown(op); }
+      if (res.queued) {
+        // The box keeps the launch until a slot frees: nothing started, so the operation stays `launching`. `queuedStarted` moves it on when the
+        // task starts, `cancelQueued` gives it back when the task is taken away; the task's end settles it from either.
+        const reply = { ...res, ok: true, status: "queued", operationId: op.operationId };
+        journal.put("dispatch", rec.key, { ...rec, reply });
+        return reply;
+      }
       op = store.transitionOperation(op.operationId, "started");
       const reply = { ...res, ok: true, status: "started", ...op };
       journal.put("dispatch", rec.key, { ...rec, reply });
@@ -480,6 +494,33 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     }
     return settled;
   }
+  // The receipt a queued launch left (`status:"queued"`) says what is true now, wherever the operation's receipts are kept.
+  function replaceQueuedReceipt(operationId, replace) {
+    for (const family of ["dispatch", "resume"]) {
+      const rec = journal.rows(family).find((r) => r.operationId === operationId);
+      if (rec?.reply?.status === "queued") journal.put(family, rec.key, { ...rec, reply: replace(rec.reply) });
+    }
+  }
+  // A queued task's start: its operation leaves `launching` for `started`. Idempotent.
+  function queuedStarted(operationId) {
+    const op = store.resolvePending(operationId);
+    if (op.status !== "launching") return op;
+    const started = store.transitionOperation(operationId, "started");
+    replaceQueuedReceipt(operationId, ({ position: _place, queued: _queued, ...reply }) => ({ ...reply, status: "started" }));
+    onChanged(started.request);
+    return started;
+  }
+  // A queued task taken away before it started (the chat stopped it, or it waited too long): never started. Unlike an abandoned launch the box does
+  // not tell the lead to retry it (`settledBy` is not "box"): somebody ended it on purpose. Idempotent.
+  function cancelQueued(operationId, error) {
+    const op = store.resolvePending(operationId);
+    if (op.status !== "launching") return op;
+    const settled = store.transitionOperation(operationId, "never_started");
+    const refusal = { ok: false, code: "never_started", error, launchState: "never_started", operationId, settledBy: "queue", at: now() };
+    journal.put("dispatch-refusal", operationId, refusal);
+    replaceQueuedReceipt(operationId, () => refusal);
+    return settled;
+  }
   // A bound launch proven gone (see `reconcile`): launching/unknown → started → terminal, with the receipt that said "couldn't confirm" replaced by what is
   // true. Terminal never replays, so a retry by the operation id gets this answer and starts nothing. Idempotent: a terminal operation is left alone.
   function endUnrecorded(rec, op) {
@@ -555,7 +596,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     return maintaining;
   }
   const api = {
-    dispatch, journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted,
+    dispatch, journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted, queuedStarted, cancelQueued,
     setOnChanged(callback) { onChanged = callback; },
     async resume(job, launch) {
       const rec = journal.reserveResume(job);

@@ -38,7 +38,8 @@ export async function delegateStopResponse(engine, id, body, { listMessages }) {
   }
   const result = await engine.stopOwnedJob(id, { sessionID });
   if (!result.ok) return { status: result.status ?? 409, body: { ok: false, error: result.error } };
-  return { status: 200, body: { ok: true } };
+  // a task that was still waiting for a slot never started: it is taken away and no result is posted
+  return { status: 200, body: { ok: true, ...(result.queued ? { queued: true } : {}) } };
 }
 
 /** `GET /api/delegate?sessionID=`: the session's jobs, each with `title` = the plain-language title (never the slug in `name`). */

@@ -21,6 +21,7 @@ import { call } from "../lib/server.ts";
 import { arr, input, noInput, obj, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 import { requestArgs, requestFields, requestOptional } from "../lib/requestFields.ts";
+import { queuedText } from "./delegate.ts";
 
 const nullableStr = (description: string): Record<string, unknown> => ({ type: ["string", "null"], description });
 
@@ -141,6 +142,7 @@ export const tools: ToolDef[] = [
       "It runs in the background in its own session (code-editing agents get their own branch).",
       "A task runs in the project of this chat unless you name another with `project`; in your own conversation you must name one. Call agent_projects for the ids.",
       "Returns immediately; the result arrives later as a separate message — do not guess it.",
+      "When all background slots are busy the box queues the task and starts it by itself; never create a retry schedule for a refused or queued handoff.",
       "To see which tasks you handed off and whether they still run, call `delegate_list`; to end one that is no longer wanted (it also frees its background slot), call `delegate_stop` with its job id.",
       "Leave `model` empty to use the agent's own model; set it (an approved \"provider/model\") only when the user asks, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hit a usage limit.",
     ].join(" "),
@@ -192,6 +194,7 @@ export const tools: ToolDef[] = [
       }
       if (res?.ok === true) {
         if (res.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Manta will reconcile this operation; do not launch another.`;
+        if (res.queued === true) return queuedText(res.position, res.jobId);
         const independent = args.agent.replace(/^@/, "").toLowerCase() === "architect"
           ? ", except for today's independent work alongside an Architect consultation. Never guess its result."
           : ".";
@@ -246,6 +249,7 @@ export const tools: ToolDef[] = [
     description:
       "Start a task in one of your projects from your own conversation. It runs in the background in that project (your own branch if you edit files). " +
       "Returns at once; the result arrives later as a separate message — don't guess it. Only in your own conversation. " +
+      "When all background slots are busy the box queues the task and starts it by itself; never create a retry schedule for a refused or queued task. " +
       "To see which tasks you started and whether they still run, call `delegate_list`; to end one that is no longer wanted, call `delegate_stop` with its task id.",
     // `continueJob` is optional and last: an optional key before a required one is silently dropped by strict tool schemas
     input: input(
@@ -277,6 +281,7 @@ export const tools: ToolDef[] = [
         return `Not started: ${e?.message ?? e}`;
       }
       if (res?.ok === true) {
+        if (res.queued === true) return queuedText(res.position, res.jobId);
         const where = res.branch ? `branch ${res.branch}` : "read-only in its folder";
         if (res.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Manta will reconcile this operation; do not launch another.`;
         const seat = res.seatAdded ? ` You now have a seat in ${res.project?.name}.` : "";

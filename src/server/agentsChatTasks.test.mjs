@@ -883,6 +883,8 @@ test("AC-9.1/9.2 continueJob: only a finished task of THIS conversation, this ag
     assert.equal(f.calls.continueJob[0].input.prompt, "Fix round: also cover retries.");
     assert.equal(f.calls.continueJob[0].input.sessionID, SES);
     assert.equal(f.calls.continueJob[0].input.allowPr, false);
+    assert.equal(f.calls.continueJob[0].input.queueIfFull, true, "a full box queues the round instead of refusing it");
+    assert.deepEqual(f.calls.continueJob[0].input.chatOwner, { sessionID: SES, slug: "dev" }, "what the box needs to check the conversation again when the round starts");
     assert.equal(f.world.records.length, before + 1);
     assert.deepEqual([r.project, r.seatAdded], [{ id: RONDA, name: "Ronda" }, false]);
     assert.equal(f.calls.startJob.length + f.calls.startApproval.length, 1, "a continuation starts no new job and reads no memory");

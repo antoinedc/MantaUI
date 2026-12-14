@@ -7,6 +7,7 @@ import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { jobModelOf, workedInPlace } from "./jobModel.mjs";
 import { stillRunningText } from "../shared/jobEndFacts.mjs";
+import { waitingWords } from "../shared/jobQueue.mjs";
 
 /** Ended today holds at most this many rows (newest first). */
 export const FLEET_ENDED_MAX = 50;
@@ -126,12 +127,13 @@ function rootDirectory(project, root, job) {
  * @param {(job) => boolean} a.stillNeedsYou
  * @param {number} a.boxRunning running jobs box-wide, of every kind (what the cap counts)
  * @param {number} a.cap
+ * @param {string[]} [a.queueOrder] the ids of every queued task on the box, oldest first: a queued task is a row of its own whose one-liner says its place in line
  * @param {(target: {sessionId: string|null, jobProgress: object|null, job: object|null}) => string} [a.lineOf] the one-liner of a row
  * @param {object|null} [a.sessions] the session tree (spec §5b): rows are working top-level sessions, jobs beneath one are its `subs`.
  *   `{ projects, statusOf(sid) → {running, busy, startedAt}, agentOfSession(sid) → slug|null, projectOfDir(dir) → {slug, name}|null, lineOf? }`
  *   `projects` is the annotated session list (each with its `tree`). Absent (an older tree, not hydrated): every job is a row.
  */
-export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, proposalWaiting, stillNeedsYou, boxRunning, cap, lineOf: lineOfDep, sessions = null }) {
+export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, proposalWaiting, stillNeedsYou, boxRunning, cap, lineOf: lineOfDep, sessions = null, queueOrder = [] }) {
   const lineOf = sessions?.lineOf ?? lineOfDep ?? (() => "");
   rounds = rounds.filter((j) => j?.specialist === true);
   const jobById = new Map(rounds.map((j) => [j.id, j]));
@@ -218,7 +220,8 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
 
   // ---- every running or paused agent task is a row: its own tree root, else a row of its own (never folded under the session that started it) ----
   const orphans = [];
-  const live = rounds.filter((j) => j.status === "running" || j.status === "paused");
+  // (a queued task has no session yet: it is a row of its own, working in the sense that it is in line)
+  const live = rounds.filter((j) => j.status === "running" || j.status === "paused" || j.status === "queued");
   for (const j of live) {
     if (ownRootJobIds.has(j.id)) continue;
     orphans.push(j);
@@ -272,9 +275,9 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
       ...jobBase(j),
       key: j.id,
       kind: "task",
-      sessionId: j.childSessionID ?? null,
+      sessionId: j.status === "queued" ? null : (j.childSessionID ?? null),
       window: null,
-      oneLiner: lineOf({ sessionId: j.childSessionID ?? null, jobProgress: j.jobProgress ?? null, job: j }) || "",
+      oneLiner: j.status === "queued" ? waitingWords({ position: queueOrder.indexOf(j.id) + 1 || null, waitReason: j.waitReason }) : lineOf({ sessionId: j.childSessionID ?? null, jobProgress: j.jobProgress ?? null, job: j }) || "",
       status: j.status === "paused" ? "paused-by-you" : "in-progress",
       pausedAt: j.status === "paused" ? (j.pausedAt ?? null) : null,
       subs: jobNodes.has(j.id) ? descendantsOf(jobNodes.get(j.id), isLiftedNode).map(subOfNode) : [],
