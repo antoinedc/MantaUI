@@ -209,3 +209,19 @@ test("a release with no commit anywhere still merges (version-only fallback)", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("carries each arch's sha256_bin_manta_<arch> through (U13); a sidecar without one merges as before", () => {
+  const dir = fresh();
+  try {
+    const a = writeSidecar(dir, "a.txt", "version=1.2.3\nfile_linux_x64=manta-1.2.3-linux-x64.tar.gz\nsha256_linux_x64=aaaa\nsha256_bin_manta_linux_x64=1111\n");
+    const b = writeSidecar(dir, "b.txt", "version=1.2.3\nfile_linux_arm64=manta-1.2.3-linux-arm64.tar.gz\nsha256_linux_arm64=bbbb\n");
+    const out = join(dir, "combined.txt");
+    runMerge([a, b, "--out", out]);
+    assert.equal(
+      readFileSync(out, "utf-8"),
+      "version=1.2.3\nfile_linux_x64=manta-1.2.3-linux-x64.tar.gz\nsha256_linux_x64=aaaa\nsha256_bin_manta_linux_x64=1111\nfile_linux_arm64=manta-1.2.3-linux-arm64.tar.gz\nsha256_linux_arm64=bbbb\n",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

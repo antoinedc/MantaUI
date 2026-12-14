@@ -5,7 +5,8 @@
 //
 //   node scripts/release/merge-manifest.mjs <sidecar1.txt> [<sidecar2.txt> ...] --out <combined.txt>
 //
-// Each sidecar carries `version=`, `file_<archkey>=`, `sha256_<archkey>=` where
+// Each sidecar carries `version=`, `file_<archkey>=`, `sha256_<archkey>=` (and, since U13,
+// `sha256_bin_manta_<archkey>=`, the hash of bin/manta in that tarball) where
 // `<archkey>` is the underscore form (`linux_x64`, `linux_arm64`,
 // `darwin_arm64`). The combined manifest echoes `version=` first, then each
 // sidecar's arch pair in the order the sidecars were passed in. Unknown keys
@@ -48,13 +49,15 @@ function parseSidecar(body) {
       continue;
     }
     // Recognize file_<archkey> + sha256_<archkey>. Drop unknown keys.
-    const m = key.match(/^(file|sha256)_(linux_(?:x64|arm64)|darwin_arm64)$/);
+    const m = key.match(/^(file|sha256|sha256_bin_manta)_(linux_(?:x64|arm64)|darwin_arm64)$/);
     if (!m) continue;
     const [, kind, archKey] = m;
     const arch = (out.arches[archKey] ||= {});
     // First occurrence wins (matches install.sh's manifest_get shape).
     if (kind === "file") arch.file ??= value;
-    else arch.sha ??= value;
+    else if (kind === "sha256") arch.sha ??= value;
+    // The hash of bin/manta in that arch's tarball (optional: sidecars from before U13 have none).
+    else arch.binMantaSha ??= value;
   }
   return out;
 }
@@ -121,9 +124,10 @@ async function main() {
   } else if (gitSha !== null) {
     log(`⚠ dropping git_sha — not every sidecar carried one; boxes fall back to comparing versions`);
   }
-  for (const [archKey, { file, sha }] of Object.entries(arches)) {
+  for (const [archKey, { file, sha, binMantaSha }] of Object.entries(arches)) {
     lines.push(`file_${archKey}=${file}`);
     lines.push(`sha256_${archKey}=${sha}`);
+    if (binMantaSha) lines.push(`sha256_bin_manta_${archKey}=${binMantaSha}`);
   }
   await writeFile(outPath, lines.join("\n") + "\n");
   log(`merged ${inputs.length} sidecar(s) → ${outPath} (${Object.keys(arches).join(", ")})`);

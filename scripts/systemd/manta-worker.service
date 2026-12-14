@@ -1,0 +1,38 @@
+# manta-worker.service — systemd --user unit for the Manta worker daemon (v3 plan, U13).
+#
+# The worker runs the agents. It is deliberately INDEPENDENT of manta-server:
+# this unit names no dependency on it (no binding, no ordering), and has its own
+# Restart= policy, so a coordinator restart or update leaves the worker and its
+# agents running.
+#
+# Agent environment parity (plan §13.3): every Environment= line, PATH, PrivateTmp
+# and memory limit below comes from the CAPTURED environment of today's opencode
+# service (scripts/install/captured-env.schema.json), rendered by
+# scripts/install/render-worker-unit.mjs — never from a default list in this file.
+# The captured drop-ins are written next to this unit as manta-worker.service.d/.
+# So the unit carries whatever the captured variables hold (passwords included) and
+# is written 0600.
+#
+# Written by scripts/install.sh only with --with-worker; the @@…@@ placeholders are
+# substituted by the renderer.
+
+[Unit]
+Description=manta worker (runs the agents)
+Documentation=https://github.com/antoinedc/MantaUI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@@MANTA_HOME@@
+ExecStart=@@NODE_BIN@@ @@MANTA_HOME@@/src/cli/manta.mjs worker run
+@@CAPTURED_ENVIRONMENT@@
+@@CAPTURED_RESOURCES@@
+Restart=on-failure
+# Exit 3 = "worker not built in this release" (src/cli/manta.mjs): not a crash, never retried.
+RestartPreventExitStatus=3
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

@@ -615,4 +615,11 @@ case "$(opencode_restart_plan "$PAYLOAD_REPLACED" "$OPENCODE_CHANGED" "$PLUGINS_
     ;;
 esac
 
+# The worker (only present on an install made with --with-worker) is never restarted with the
+# server: it is restarted only when it reports idle, else left running (see update_worker_after_swap).
+# Guarded like the other lib helpers: an old script can meet a new lib across the swap.
+if declare -F update_worker_after_swap >/dev/null 2>&1; then
+  update_worker_after_swap "$PAYLOAD_REPLACED"
+fi
+
 echo "✓ self-update: complete"

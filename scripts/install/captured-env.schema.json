@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://mantaui.com/schemas/captured-env.schema.json",
+  "title": "Captured agent environment",
+  "description": "The environment today's opencode service gives its agents, captured so the worker starts agents with exactly it (v3 plan §13.3). Written by the migration pre-flight (U12) from the live service and its drop-ins; consumed by scripts/install/render-worker-unit.mjs. Values can hold secrets: never log them, compare names and hashes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "source", "path", "environment", "privateTmp", "limits", "dropIns"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "source": {
+      "description": "Where the capture came from. 'login' = a fresh install with no service to copy: the installing user's own environment.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["systemd", "launchd", "login"] },
+        "unit": { "type": "string", "minLength": 1 },
+        "capturedAt": { "type": "string" }
+      }
+    },
+    "home": {
+      "description": "HOME of the captured service. When present, the render refuses if the installing user's HOME differs (the worker must run as the same user with the same HOME).",
+      "type": "string",
+      "pattern": "^/[^\\n\\r\\u0000]*$"
+    },
+    "path": {
+      "description": "The captured PATH, verbatim (it includes ~/.local/bin on a box whose agents need it).",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\n\\r\\u0000]+$"
+    },
+    "environment": {
+      "description": "Every other Environment= variable of the captured service, name → value. PATH is not repeated here.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "not": { "const": "PATH" } },
+      "additionalProperties": { "type": "string", "pattern": "^[^\\n\\r\\u0000]*$" }
+    },
+    "privateTmp": {
+      "description": "PrivateTmp of the captured service (false when it set none). systemd only.",
+      "type": "boolean"
+    },
+    "limits": {
+      "description": "Memory limits of the captured service, systemd syntax. systemd only.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "MemoryHigh": { "$ref": "#/definitions/memoryValue" },
+        "MemoryMax": { "$ref": "#/definitions/memoryValue" },
+        "MemorySwapMax": { "$ref": "#/definitions/memoryValue" }
+      }
+    },
+    "dropIns": {
+      "description": "The captured service's drop-in files, copied verbatim next to the worker unit. systemd only.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "content"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*\\.conf$" },
+          "content": { "type": "string" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "memoryValue": { "type": "string", "pattern": "^(infinity|[0-9]+(\\.[0-9]+)?[KMGT]?|[0-9]{1,3}%)$" }
+  }
+}
