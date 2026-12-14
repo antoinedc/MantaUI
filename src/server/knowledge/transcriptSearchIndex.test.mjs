@@ -36,6 +36,7 @@ import {
   createTranscriptSearchIndex,
   _defaultSearchIndexPath,
   _setSyncFault,
+  _evidenceDeleteSql,
 } from "./transcriptSearchIndex.mjs";
 import { ftsAnyTermExpression, ftsMatchExpression, FTS_ANY_TERM_MAX } from "../ftsQuery.mjs";
 import {
@@ -994,7 +995,7 @@ test("size cap: over the cap the OLDEST sessions are evicted, the index ends und
 
   // Pass 2: a cap well under it.
   const cap = Math.floor(full * 0.6);
-  await withIndexSource(seed, async (fixture, idx) => {
+  await withIndexSource(seed, async (fixture, idx, indexPath) => {
     const sync = await idx.sync({ limit: 500, provenanceFilter: NO_FILTER });
     assert.equal(sync.status, "ok");
     assert.ok(sync.size.evicted.sessions > 0 && sync.size.evicted.parts > 0, "an eviction round ran");
@@ -1020,6 +1021,186 @@ test("size cap: over the cap the OLDEST sessions are evicted, the index ends und
     const after = await idx.status();
     assert.equal(after.counts.parts, present.length);
     assert.equal(await found(idx, "marker0x"), 0);
+    assertMapped(indexPath); // eviction removed the mappings with the FTS rows (#1901)
     assert.ok(after.size.liveBytes <= cap);
   }, { maxBytes: cap });
+});
+
+// ---- #1901: evidence is deleted by FTS rowid (evidence_rows), never by a scan of the FTS table ----
+
+// Text parts (one FTS row) and tool parts (name + input + output rows), distinct terms each.
+function mixedParts(n) {
+  return Array.from({ length: n }, (_, i) => ({
+    id: `p${i}`, messageId: "m1", sessionId: "s1", timeCreated: NOW - i, timeUpdated: NOW - i,
+    data: i % 3 === 0
+      ? { type: "tool", tool: "bash", state: { status: "completed", input: { command: `run cmd${i}x` }, output: `out${i}x done` } }
+      : { type: "text", text: `note${i}x about topic` },
+  }));
+}
+const MIXED_SEED = (n) => ({ sessions: BASE_SEED.sessions.slice(0, 1), messages: BASE_SEED.messages.slice(0, 1), parts: mixedParts(n) });
+const mixedQueries = (n) => Array.from({ length: n }, (_, i) => (i % 3 === 0 ? [`cmd${i}x`, `out${i}x`] : [`note${i}x`])).flat();
+
+const rawRows = (path, sql, ...args) => {
+  const raw = new DatabaseSync(path, { readOnly: true });
+  try {
+    return raw.prepare(sql).all(...args);
+  } finally {
+    raw.close();
+  }
+};
+// FTS rowids vs the side table: they must be the same set, each mapped to the part the FTS row names.
+function assertMapped(path, expectRows) {
+  const fts = rawRows(path, "SELECT rowid AS rid, part_id FROM indexed_evidence ORDER BY rowid");
+  const map = rawRows(path, "SELECT rid, part_id FROM evidence_rows ORDER BY rid");
+  assert.deepEqual(map, fts, "evidence_rows mirrors the FTS rows exactly (no stale, no missing)");
+  if (expectRows != null) assert.equal(fts.length, expectRows);
+  return fts;
+}
+const hitIds = async (idx, queries) => {
+  const out = {};
+  for (const q of queries) out[q] = (await idx.search({ query: q })).hits.map((h) => `${h.partId ?? h.part_id}:${h.field}`);
+  return out;
+};
+
+test("#1901 the per-part and eviction evidence deletes are FTS rowid lookups, not scans of the FTS table", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  await withIndexSource(MIXED_SEED(6), async (fixture, idx, indexPath) => {
+    assert.equal((await idx.sync({ limit: 500, provenanceFilter: NO_FILTER })).status, "ok");
+    const raw = new DatabaseSync(indexPath, { readOnly: true });
+    try {
+      raw.exec("CREATE TEMP TABLE evict_parts (part_id TEXT PRIMARY KEY)");
+      const plan = (sql) => raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join(" | ");
+      // FTS5 reports its rowid-equality filter as "INDEX 0:=" and a full scan as a bare "INDEX 0:".
+      const rowidLookup = /SCAN indexed_evidence VIRTUAL TABLE INDEX \d+:=/;
+      assert.match(plan(_evidenceDeleteSql.part), rowidLookup);
+      assert.match(plan(_evidenceDeleteSql.part), /SEARCH evidence_rows USING COVERING INDEX evidence_rows_part \(part_id=\?\)/);
+      assert.match(plan(_evidenceDeleteSql.evicted), rowidLookup);
+      assert.match(plan(_evidenceDeleteSql.evicted), /SEARCH evidence_rows USING COVERING INDEX evidence_rows_part/);
+      // Control: the statement this replaces IS the full scan the regex must not accept.
+      const old = plan("DELETE FROM indexed_evidence WHERE part_id = ?");
+      assert.doesNotMatch(old, rowidLookup);
+      assert.match(old, /SCAN indexed_evidence VIRTUAL TABLE INDEX \d+:$/);
+    } finally {
+      raw.close();
+    }
+  });
+});
+
+test("#1901 upsert → change → delete leaves no stale FTS rows and no stale mappings", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  const N = 12; // p0,p3,p6,p9 are tool parts (3 rows); the other 8 are text parts (1 row)
+  await withIndexSource(MIXED_SEED(N), async (fixture, idx, indexPath) => {
+    const sync = () => idx.sync({ limit: 500, provenanceFilter: NO_FILTER });
+    assert.equal((await sync()).status, "ok");
+    assertMapped(indexPath, 4 * 3 + 8);
+    assert.equal((await idx.search({ query: "out3x" })).hits.length, 1);
+
+    // change: a tool part becomes shorter text; a text part becomes a tool part
+    const db = editSource(fixture);
+    try {
+      editPart(db, "p3", { type: "text", text: "p3 now plain freshterm" });
+      editPart(db, "p1", { type: "tool", tool: "bash", state: { status: "completed", input: { command: "newcmd" }, output: "newout" } });
+    } finally {
+      db.close();
+    }
+    assert.equal((await sync()).status, "ok");
+    assertMapped(indexPath, 20);
+    assert.equal((await idx.search({ query: "out3x" })).hits.length, 0, "old rows of the changed part are gone");
+    assert.equal((await idx.search({ query: "freshterm" })).hits.length, 1);
+    assert.equal((await idx.search({ query: "newout" })).hits.length, 1);
+    assert.equal((await idx.search({ query: "note1x" })).hits.length, 0);
+
+    // becomes ineligible: every row removed, mapping too
+    const db2 = editSource(fixture);
+    try {
+      editPart(db2, "p6", { type: "reasoning", text: "not evidence" });
+    } finally {
+      db2.close();
+    }
+    assert.equal((await sync()).status, "ok");
+    assert.equal(rawRows(indexPath, "SELECT count(*) AS n FROM indexed_evidence WHERE part_id = 'p6'")[0].n, 0);
+    assert.equal(rawRows(indexPath, "SELECT count(*) AS n FROM evidence_rows WHERE part_id = 'p6'")[0].n, 0);
+    assertMapped(indexPath, 17);
+
+    // deleted at the source: the deletion reconcile removes both
+    const db3 = editSource(fixture);
+    try {
+      dropTrailingParts(db3, "m1", 3); // content is newest-first, so the tail is p2, p1, p0
+    } finally {
+      db3.close();
+    }
+    for (let i = 0; i < 3; i++) assert.equal((await sync()).status, "ok");
+    for (const id of ["p0", "p1", "p2"]) {
+      assert.equal(rawRows(indexPath, "SELECT count(*) AS n FROM indexed_evidence WHERE part_id = ?", id)[0].n, 0, `${id} FTS rows`);
+      assert.equal(rawRows(indexPath, "SELECT count(*) AS n FROM evidence_rows WHERE part_id = ?", id)[0].n, 0, `${id} mapping`);
+    }
+    assertMapped(indexPath);
+    assert.equal((await idx.search({ query: "out0x" })).hits.length, 0);
+    assertMapped(indexPath, 10);
+  });
+});
+
+test("#1901 an index file written before evidence_rows upgrades in place: bounded resumable backfill, no re-read of the source, same search results", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  const N = 30;
+  const fixture = await createFixtureDb(MIXED_SEED(N));
+  const indexPath = uniqueIndexPath();
+  const queries = mixedQueries(N);
+  try {
+    await withFixtureDb(fixture, async () => {
+      // Build with the current code, then strip what the old code never had.
+      let idx = createTranscriptSearchIndex({ path: indexPath });
+      assert.equal((await idx.sync({ limit: 500, provenanceFilter: NO_FILTER })).status, "ok");
+      const before = await hitIds(idx, queries);
+      idx.close();
+      const legacy = new DatabaseSync(indexPath);
+      legacy.exec("DROP TABLE evidence_rows; DELETE FROM index_meta WHERE key = 'evidence_rows_backfill'");
+      const ftsRows = legacy.prepare("SELECT count(*) AS n FROM indexed_evidence").get().n;
+      const sweepBefore = legacy.prepare("SELECT value FROM index_meta WHERE key = 'sweep'").get().value;
+      legacy.close();
+      assert.ok(ftsRows > 40);
+
+      // Chunks of 16 rows: the first sync maps 16 and does nothing else.
+      idx = createTranscriptSearchIndex({ path: indexPath, backfillBatch: 16 });
+      const first = await idx.sync({ limit: 500, provenanceFilter: NO_FILTER });
+      assert.equal(first.status, "ok");
+      assert.deepEqual(first.backfill, { done: false, mapped: 16 });
+      assert.equal(first.scanned.parts.scanned, 0, "no source work while upgrading");
+      assert.equal(rawRows(indexPath, "SELECT count(*) AS n FROM evidence_rows")[0].n, 16);
+      assert.equal(rawRows(indexPath, "SELECT value FROM index_meta WHERE key = 'sweep'")[0].value, sweepBefore, "sweep position untouched");
+      assert.deepEqual(await hitIds(idx, queries), before, "search is unchanged mid-upgrade");
+
+      // Resumable: a fresh instance (restart) continues from the stored cursor.
+      idx.close();
+      idx = createTranscriptSearchIndex({ path: indexPath, backfillBatch: 16 });
+      let syncs = 1;
+      let last = first;
+      while (last.backfill?.done === false) {
+        last = await idx.sync({ limit: 500, provenanceFilter: NO_FILTER });
+        assert.equal(last.status, "ok");
+        syncs++;
+        assert.ok(syncs <= Math.ceil(ftsRows / 16) + 1, "bounded number of chunks");
+      }
+      assert.equal(syncs, Math.floor(ftsRows / 16) + 1, "one chunk per 16 rows, the short one finishes");
+      assert.equal(last.backfill, undefined, "the sync that maps the last chunk goes on to a normal sync");
+      assertMapped(indexPath, ftsRows);
+      assert.equal(rawRows(indexPath, "SELECT value FROM index_meta WHERE key = 'evidence_rows_backfill'")[0].value, "done");
+      assert.deepEqual(await hitIds(idx, queries), before, "search is unchanged after the upgrade");
+
+      // From here on it is the normal path: a changed part replaces its rows, nothing stale.
+      const db = editSource(fixture);
+      try {
+        editPart(db, "p3", { type: "text", text: "p3 now plain freshterm" });
+      } finally {
+        db.close();
+      }
+      assert.equal((await idx.sync({ limit: 500, provenanceFilter: NO_FILTER })).status, "ok");
+      assertMapped(indexPath, ftsRows - 3 + 1);
+      assert.equal((await idx.search({ query: "out3x" })).hits.length, 0);
+      assert.equal((await idx.search({ query: "freshterm" })).hits.length, 1);
+      idx.close();
+    });
+  } finally {
+    cleanupIndexPath(indexPath);
+  }
 });
