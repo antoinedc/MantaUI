@@ -374,9 +374,8 @@ export function QuestionCard({
   const errorId = `${uid}-err`;
   const fieldRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const groupRef = useRef<HTMLDivElement | null>(null);
-  // an empty Submit (or leaving the emptied required field) shows what is missing; typing or choosing clears it
+  // an empty Submit shows what is missing (and moves focus to it, which is what announces it); typing or choosing clears it
   const [missing, setMissing] = useState(false);
-  const typedOnce = useRef(false);
   const showMissing = answerInline && missing && !canSubmit;
 
   function handleSubmit() {
@@ -476,10 +475,7 @@ export function QuestionCard({
       const common = {
         value,
         maxLength: ANSWER_MAX_LENGTH,
-        onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-          typedOnce.current = true;
-          setValue(e.target.value);
-        },
+        onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setValue(e.target.value),
         onKeyDown,
         "aria-label": hasOptions ? "Or type your own answer" : "Your answer",
         "aria-invalid": showMissing && !hasOptions ? true : false,
@@ -499,9 +495,6 @@ export function QuestionCard({
                 rows={2}
                 placeholder="Type your answer…"
                 {...common}
-                onBlur={() => {
-                  if (typedOnce.current && !value.trim()) setMissing(true);
-                }}
                 className={common.className + " w-full resize-none leading-[1.45] [field-sizing:content] min-h-[2lh] max-h-[8lh]"}
               />
             )}
