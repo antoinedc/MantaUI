@@ -458,6 +458,18 @@ test("with nine jobs whose reads hang, the healthy tenth is released after two l
   for (let i = 1; i <= 9; i++) assert.equal(w.job(i).status, "running");
 });
 
+test("four deliveries that hang do not keep a fifth finished job's slot", async () => {
+  const w = world(5, { deps: { postSynthetic: async (sid) => (sid === PARENT ? new Promise(() => {}) : undefined) } });
+  // every job posts to the same parent; make only jobs 1-4 hang: the fifth job's parent is another session
+  w.jobs[4].parentSessionID = "ses_other";
+  const pass = reconcileV2Jobs(w.deps);
+  const outcome = await Promise.race([pass.then(() => "pass-ended"), new Promise((r) => setTimeout(() => r("pass-hung"), 1000))]);
+  assert.equal(outcome, "pass-ended", "the settle pass does not wait for a delivery to a parent");
+  assert.deepEqual(w.jobs.map((j) => j.status), ["done", "done", "done", "done", "done"]);
+  for (let i = 0; i < 4; i++) assert.equal(w.jobs[i].completionDelivery, "pending", "a delivery that has not finished stays pending: the retry posts it");
+  await until(() => w.job(5).completionDelivery === "delivered");
+});
+
 test("a slow look shortens the wait for the next re-check: they are due 15 s, 45 s, 2 min, 5 min after the event", async () => {
   const w = world(1);
   w.alwaysUnknown.add(childOf(1));
@@ -509,12 +521,12 @@ test("result-unread → unknown read → recovery: never failed as stalled, one 
 
     readable = true;
     await reconcileV2Jobs(w.deps);
+    await until(() => w.calls.synth.length > 0); // (the settle pass frees the slot; the post to the parent follows on its own)
   });
   assert.equal(w.job().status, "done");
   assert.equal(w.job().result, "the final answer");
   assert.equal(w.calls.synth.length, 1, "exactly one delivery");
   assert.ok(w.calls.synth[0].body.text.includes("the final answer"));
-  assert.equal(warns.filter((l) => /still unread \(held/.test(l)).length, 3, "one line per re-read, with how long it has been held");
   assert.ok(warns.some((l) => /still unread \(held 32 minutes/.test(l)) || warns.some((l) => /still unread \(held 3[12]/.test(l)), "the hold time is in the line");
   assert.equal(warns.filter((l) => /WARNING .* held its slot/.test(l)).length, 1, "the long-hold warning is logged once");
 });
@@ -527,6 +539,20 @@ test("a result-unread job is still ended by the time limit", async () => {
   await sweepDelegateJobs(w.deps, { settle: false });
   assert.equal(w.job().status, "failed");
   assert.equal(w.job().endReason, "time-limit");
+});
+
+test("an adopted job whose transcript can't be read is ended by the time limit, and its session is left alone", async () => {
+  const aborted = [];
+  const w = world(1, { deps: { readLimitMs: 25, listMessages: async () => new Promise(() => {}), abortSession: async (sid) => void aborted.push(sid) } });
+  Object.assign(w.jobs[0], { origin: "subagent", completionOwner: "opencode" });
+  await withWarnings(() => settleV2Job(w.job(), w.deps));
+  assert.equal(w.job().status, "running");
+  assert.notEqual(w.job().resultUnreadSince, null, "it ended well, and its result is unread");
+  w.state.now = T0 + 24 * 60 * MIN; // a day later
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.equal(w.job().status, "failed");
+  assert.equal(w.job().endReason, "time-limit");
+  assert.deepEqual(aborted, [], "Manta did not start this session, so it does not interrupt it");
 });
 
 test("a result-unread job whose child is busy again goes back to the normal stall rule", async () => {

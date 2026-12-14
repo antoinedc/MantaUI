@@ -3330,7 +3330,7 @@ function segmentEvidence(live, next, deps, nowMs, { settledBy = null, idleAt = n
  * (a launch / recovery that finishes its own record): the cleanup then runs its lock-held
  * variant instead of waiting on a lock it would never get.
  */
-export async function finishV2Job(job, status, error, deps = {}, { interrupted = false, resourcesHeld = false, resultFallback = null, endReason = null, onlyIf = null, settledBy = null, idleAt = null } = {}) {
+export async function finishV2Job(job, status, error, deps = {}, { interrupted = false, resourcesHeld = false, resultFallback = null, endReason = null, onlyIf = null, settledBy = null, idleAt = null, detachTail = false } = {}) {
   // The reads that come before the terminal write (the child's last text, its actions, the branch head, the file count) are time-limited
   // too: a hung read must not keep the finished job's slot. (The cleanup after the write keeps the unlimited git runner.)
   const cleanupDeps = deps;
@@ -3486,6 +3486,20 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     return { ok: true, paused: true, status: "paused" };
   }
   if (!updated) return { ok: true, alreadyTerminal: true };
+  const endedAs = updated.status;
+  // Everything after the terminal write (the budget booking, the hooks, the post to the parent, the cleanup) can wait on a parent that never answers.
+  // The slot is already free; a caller that settles many jobs in one pass (`detachTail`) must not hold the next job behind that wait.
+  // An unfinished delivery stays `pending`, and the retry (sweep / boot) posts it.
+  const tail = () => finishV2Tail(updated, deps, { segment, resourcesHeld, clearProgress });
+  if (detachTail) {
+    void tail().catch((e) => console.warn(`[delegate] finishing ${updated.id} after its end failed:`, e?.message ?? e));
+    return { ok: true, status: endedAs };
+  }
+  return tail();
+}
+
+/** What follows a job's terminal write: spend booking, hooks, the post to the parent, cleanup. */
+async function finishV2Tail(updated, deps, { segment, resourcesHeld, clearProgress }) {
   await recordBudgetSpend(updated, deps); // the final record catches the rest (§5.4)
   const endedAs = updated.status;
   if (segment) void deps.livenessLog.appendSegment(segment);
@@ -4157,7 +4171,7 @@ async function clearResultUnread(job, deps) {
   await patchJob(job.id, { resultUnreadSince: null, resultUnreadWarned: null }, deps, { onlyIf: (j) => j.status === "running" && j.resultUnreadSince != null });
 }
 
-async function settleV2JobInner(job, deps, { hint, settledBy = null } = {}) {
+async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail = false } = {}) {
   deps = limitReads(deps);
   const { listActiveIds, readSession } = deps;
   if (typeof listActiveIds !== "function" || typeof readSession !== "function") return { settled: false, reason: "no-readers" };
@@ -4283,7 +4297,7 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null } = {}) {
   // A specialist's round that finished well may hold an answer to its own question (steered in, or waiting for the round to end): the gate runs
   // BEFORE the terminal write so that write can say `deferred` (spec §4.3).
   if (manta && t.status === "done" && !interrupted && job.specialist === true) await runEndingGate(job, deps);
-  const finished = await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt });
+  const finished = await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt, detachTail });
   if (finished?.skipped === "result-unread") {
     await noteResultUnread(job, deps);
     return { settled: false, reason: "result-unread" };
@@ -4422,7 +4436,7 @@ export async function reconcileV2Jobs(deps = {}) {
         if (rs.state === "found") await resumeUnsentLaunch(job, deps);
         return;
       }
-      await settleV2Job(job, deps, { settledBy: "sweep" });
+      await settleV2Job(job, deps, { settledBy: "sweep", detachTail: true });
     } catch (e) {
       console.warn(`[delegate] reconcile of ${job.id} failed:`, e?.message ?? e);
     }
@@ -6485,7 +6499,7 @@ async function judgeLiveness(job, deps) {
   const endChild = async (res) => {
     // A child Manta started keeps running (and spending) after its result said "failed" unless it is interrupted.
     // The record is already terminal here, so the interrupt's own outcome event finds nothing left to do.
-    if (res?.alreadyTerminal || res?.skipped || !deps.abortSession || !job.childSessionID) return;
+    if (res?.alreadyTerminal || res?.skipped || !deps.abortSession || !job.childSessionID || completionOwnerOf(job) !== "manta") return;
     try {
       await deps.abortSession(job.childSessionID);
     } catch (e) {
@@ -6648,6 +6662,8 @@ async function sweepLiveness(skipIds, deps) {
   liveness?.syncRoots(jobs);
   deps.jobViews?.prune(jobs.map((j) => j.id));
   const manta = (j) => j.status === "running" && !skipIds.has(j.id) && !!j.childSessionID && completionOwnerOf(j) === "manta";
+  // An adopted (opencode-owned) job has no time limit of its own, except while it holds a finished result nobody could read: only the limit ends it.
+  const unreadAdopted = (j) => j.status === "running" && !skipIds.has(j.id) && !!j.childSessionID && completionOwnerOf(j) !== "manta" && j.resultUnreadSince != null;
   // a legacy running record gets the new fields at first touch
   for (const j of jobs.filter(manta)) if (lacksLivenessDefaults(j)) await mutateJobProgress(j.id, deps, () => null);
 
@@ -6660,7 +6676,7 @@ async function sweepLiveness(skipIds, deps) {
 
   // The store may have moved while those reads ran: judge from the current records (each end re-checks under the lock).
   jobs = (await load()) ?? [];
-  for (const j of jobs.filter(manta)) {
+  for (const j of jobs.filter((x) => manta(x) || unreadAdopted(x))) {
     // An uncertain launch is never ended on a clock: nothing proves the run did not start. A job with a handoff
     // pending is not judged under it either: the limit is re-evaluated once the handoff commits or fails.
     if (j.startedAt == null || j.launchState === "uncertain" || deps.deferSettlement?.(j.childSessionID)) continue;
