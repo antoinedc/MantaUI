@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
-import { startJob, startQueued, startSweeper, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
+import { startJob, startQueued, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
@@ -277,6 +277,20 @@ test("stopping a queued job removes it and posts nothing; a second stop is refus
   assert.equal(w.calls.create.every((c) => c.id !== queued.childSessionID), true);
 });
 
+test("a queued task whose chat is gone is taken away by the sweep, and a delete removes it too; neither posts anything", async () => {
+  const w = world({ running: MAX_RUNNING_JOBS });
+  const orphan = (await startJob(chatInput(), w.deps)).job;
+  const other = (await startJob(chatInput({ parentSessionID: "ses_alive", taskBrief: "Second", prompt: "Second", name: "second" }), w.deps)).job;
+  w.deps.sessionExists = async (sid) => sid !== PARENT;
+  await sweepDelegateJobs(w.deps);
+  assert.equal(w.job(orphan.id), undefined, "nobody is left to report to");
+  assert.equal(w.job(other.id).status, "queued");
+  assert.deepEqual(await deleteJob(other.id, w.deps), { ok: true });
+  assert.equal(w.job(other.id), undefined);
+  assert.equal(w.calls.synth.length, 0);
+  noLaunch(w);
+});
+
 test("the stop route says a queued task never started", async () => {
   const engine = { stopOwnedJob: async () => ({ ok: true, queued: true }) };
   const listMessages = async () => [{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "tool", tool: "delegate_stop", callID: "call_1", state: { status: "running", input: { id: "abcdef01" } } }] }];
@@ -303,7 +317,6 @@ test("queued records survive a restart and start at boot when slots are free", a
 
 test("every settle pass of the sweeper starts queued work that a free slot can take", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "delegate-queue-store-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const storePath = join(dir, "jobs.json");
   const w = world({ running: MAX_RUNNING_JOBS });
   const queued = (await startJob(chatInput(), w.deps)).job;
@@ -312,8 +325,14 @@ test("every settle pass of the sweeper starts queued work that a free slot can t
   await saveJobs(structuredClone(w.jobs), storePath);
   Object.assign(w.deps, { storePath, load: () => loadJobs(storePath), save: (jobs) => saveJobs(jobs, storePath) });
   const sweeper = startSweeper(w.deps, { intervalMs: 600_000, settleIntervalMs: 600_000 });
-  t.after(() => sweeper.stop());
-  await until(() => w.calls.send.length === 1);
+  t.after(async () => {
+    sweeper.stop();
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  });
+  // (the record is running once the start claims the slot; its launch finishes — `launchState` running — a moment later)
+  const launched = async () => (await loadJobs(storePath)).find((j) => j.id === queued.id)?.launchState === "running";
+  while (!(await launched())) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(w.calls.send.length, 1);
   assert.equal((await loadJobs(storePath)).find((j) => j.id === queued.id).status, "running");
 });
 

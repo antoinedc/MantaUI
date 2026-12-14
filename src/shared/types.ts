@@ -2815,7 +2815,8 @@ export type ProgressRecord = {
   detail: string;
   updatedAt: number; // epoch ms
 };
-export type DelegateJobStatus = "running" | "paused" | "done" | "failed" | "stopped";
+// "queued": a chat's launch that found the box full, waiting for a slot (no session, worktree or window yet; it holds no slot).
+export type DelegateJobStatus = "queued" | "running" | "paused" | "done" | "failed" | "stopped";
 // P4: how far a V2 job's launch got. "uncertain" = a POST's outcome is unknown
 // (timeout / network / 5xx): the job is kept and reconciled, never rolled back,
 // and its card says "Couldn't confirm this started — open the session to check".
@@ -2902,6 +2903,9 @@ export type DelegateJob = {
   // word ("unknown" when empty) and the terminal summary line ("<branch> · N files changed").
   statusLabel?: string;
   summary?: string;
+  // A queued task: its place among all queued work (1 = next), and the plain words for it ("Waiting for a slot · 3rd in line").
+  queuePosition?: number;
+  waiting?: string;
   // The model the task ran on ("provider/model"): the one its newest round was sent on (Auto's pick included), else the one asked for.
   // null when none was recorded. Absent on an older box.
   modelUsed?: string | null;
