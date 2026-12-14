@@ -1,191 +1,307 @@
-# Routine runs as background jobs of the project chat
+# Routine runs as background jobs of the project chat, findings into the chat
 
-Status: spec, for review · 2026-12-14 · branch `spec-routines-report-to-project-chat`
+Status: spec, revised after the user's approval · 2026-12-14 · branch `spec-routines-report-to-project-chat`
 Builds on: routines (`2026-10-30-routines-design.md`, `2026-11-08-routine-rolling-updates.md`), background jobs (`docs/repo-notes/tool-delegate.md`),
-the queue (#1924), background messages (#1913/#1914/#1917), the clean sidebar and topics (`docs/repo-notes/tool-delegate.md` "Roles and the clean sidebar").
+the queue (#1924), background messages (#1913/#1914/#1917), the clean sidebar and topics.
 
 ## 1. Problem
 
-The user's words (14 Dec):
+> "Right now when a routine runs, it runs its own separate session, which is completely separated from the main one, so it's impossible to see its work. […] Basically having the routine report to its project main session."
 
-> "Right now when a routine runs, it runs its own separate session, which is completely separated from the main one, so it's impossible to see its work. Is there a way where we can reconcile it? Basically having the routine report to its project main session."
+> "I like the fact that it's in the routines tab because I can go through those reports every day. I like the fact that if I miss one, it's just that I'm not binding up, I'm just updating the last one. but when I want to act on one, I would like things to go to the main chat and if the routine finds something to act on, I would like Manta in the project chat to be able to dispatch accordingly."
 
-> "For the routine, it's fine if it appears as like a background job or a task inside the project chat. What I don't want is another sidebar entry. Sidebar entry should be for project and there should be only one per project. […] the routine just being run exactly as the background jobs are right now, and it reports to the main chat. And then if the chat decides to dispatch some of the stuff […] to other agents, maybe it can do it."
+> "We can remove the follow-up button and replace it with the same composer that is on the main [Manta] chat, like the lightened one without the secret, schedulers and webhook. And it should be also fixed at the bottom … in a transcript where if I scroll up, I still see it so that I can type or talk while scrolling on the routine result."
 
-**Today.** Every run starts a headless session of its own (role `routineRun`). While it runs it is one more item in the loose "Agent work" line; when it ends it
-disappears from the sidebar. Its report lands only on the Routines page and in a push. The project's chat, where the user and Manta work, never hears of it,
-so nobody acts on a finding unless the user opens the Routines page and copies it over.
+**Today.**
+- A run is a headless session of its own (role `routineRun`). While it runs it sits in the loose "Agent work" line; when it ends it leaves the sidebar.
+- Its report is shown on the Routines tab, where the user reads it daily, and as a push.
+- The project chat never hears of a finding.
+- The report's **Follow up** button (and the run bar's **Keep in sidebar**) turns the run's own session into an ordinary sidebar session, opens it and closes the Routines pane (`keepRunInSidebar` → `routines:keep-in-sidebar`). That adds a sidebar entry, and the work continues in the run's session, not the project chat.
+- The run view's existing composer also writes into the run's own session ("Replies stay with this run").
 
-**On this box (read 14 Dec):** 129 routines (63 enabled), 454 runs on record; 123 `read`, 6 `edit`; 7 run as an agent; 11 are internal kinds (10 agent refresh,
-1 team check-up); 17 live in an agent's home folder (no project). Run outcomes: 204 `findings`, 240 `nothing`. The busiest project (ronda) has ~7 daily routines,
-most at 09:00–10:30.
+**On this box (14 Dec):** 129 routines (63 enabled), 454 runs; 204 ended `findings`, 240 `nothing`. 6 `edit`, 7 with an agent, 11 internal kinds, 17 in agent home folders (no project).
 
-**Done when:** a routine's run shows up in its project's chat exactly as a background job does (running card, then result card, openable transcript), with no
-sidebar row of its own, and a run with findings gets acted on by the lead in that chat.
-Guardrails: no extra sidebar rows; chat handoffs are not starved of slots by the 09:00 burst; an all-clear run does not start a lead turn (recommended, §8 Q1).
+**Done when:**
+- Every finding reaches the project chat once, as one card per run.
+- Manta there acts on it or dispatches it.
+- The report on the Routines tab says what happened next.
+- The user can send any report to the chat from a composer pinned under it.
+- Nothing adds a sidebar entry.
 
 ## 2. Appetite
 
-Two PRs on the box (engine + wiring), ~4–5 days, zero client code if §6.4 holds. Rules out: new screens or settings, a new "routine card" design, topics
-integration, moving internal-kind routines, rewriting run history.
+About 1–1.5 weeks:
+- box: run-as-job, findings card, dedupe, sent status;
+- desktop: composer and status line, swapping out the Follow up button.
 
-## 3. Options
+Rules out:
+- new screens or settings;
+- a per-routine switch;
+- topics integration;
+- moving internal-kind routines;
+- rewriting run history;
+- iOS work (iOS has no Routines tab).
 
-| | Option | Verdict |
-|---|---|---|
-| A | **A run is a real background job** whose parent is the project chat. The routines engine keeps *when* and *what* (cron, catch-up, memory, report, roll-up, notify); the job engine owns *how* (slot, queue, worktree, session, liveness, result delivery). | **Chosen.** It is literally "run exactly as the background jobs are". Every surface that shows jobs (chat cards, task panel, Fleet, Agent work, iOS jobs sheet) already works off the job record + `background-result` part, so clients need nothing. Agent refresh / check-up runs already start a job this way. |
-| B | Keep the routine engine's own session, but create it as a child of the project chat and post a result message itself. | Rejected: the running card, Stop, Fleet row and task panel are all driven by the job store; B needs a second, look-alike path in two clients. |
-| C | Convert every routine to the existing "Move into a chat" follow-up (a prompt injected into the chat). | Rejected: runs inside the lead's own turn and context (blocks the chat, no branch, no isolation), which is not a background job. Stays available as today. |
+## 3. What the user gets
+
+1. **Routines tab unchanged.** It holds every report, and roll-up keeps one up-to-date report, not a stack. A card sent to the chat does **not** mark a report read.
+2. **Findings go to the project chat automatically**, for every routine, with no switch.
+   - A run whose outcome is `findings` posts **one card** ("Routine X found: …") to the project chat and starts a lead turn.
+   - The lead acts or dispatches it like any job result.
+   - An all-clear run (`nothing`, resolved update) posts **nothing** to the chat.
+   - A finding already sent and still open is **not sent again**; the rolled-up report marks it "still open" (§6.4).
+3. **The Follow up button is replaced by a composer** pinned at the bottom of the report view.
+   - It is the main chat composer, lightened.
+   - Sending posts the report plus the user's text into the project chat, and Manta acts there (§6.2).
+4. **The report shows what happened next**, for both paths, e.g. "Sent to the Envie chat · Manta handed it to @dev" (§6.3).
+5. **The run's own work is a background task of the project chat**: running card, openable transcript, no sidebar entry (§5).
 
 ## 4. Scope
 
-**In:** routines of kind `prompt` whose folder belongs to a project (§5.1). Launch, slot, worktree, liveness and result delivery move to the job engine.
-**Out (no-gos):**
-- New UI anywhere (user rule). Nothing on the Routines page changes except what follows from the data (a run links to its job).
-- Internal kinds (agent refresh, team check-up): they live in agent homes, have no project, and already run as a job. Unchanged.
-- Routines with no project (§5.1): unchanged behaviour (headless run, Routines page + push). Listed in Q3.
-- Routines moved into a chat (`destination.type:"session"`, a follow-up): unchanged. None exist on this box today.
-- Topics: a routine result does not create or join a topic (Q5).
-- Re-parenting past runs (§7).
+**In:** routines of kind `prompt`.
+- The automatic card, the run-as-job and the dedupe apply when the routine's folder belongs to a project.
+- The composer works for every report (§6.2 picks the chat).
+
+**Out:**
+- New UI beyond the composer and one status line, both approved.
+- Internal kinds (agent refresh, check-up): they already run as a job and have no project.
+- Routines moved into a chat (follow-ups; none exist here).
+- Topics.
+- Re-parenting past runs.
 
 **Accepted limits:**
-- The project chat is picked when the run *starts*. If it is deleted before the run ends, the result is abandoned exactly as any job's is (delegate's 404 rule) and stays on the Routines page. Rare, visible there, recoverable.
-- A run no longer waits for a person's answer: like any job, a question ends it "needs a decision" (the lead sees that result and can ask the user). No run has been `needs_input` on this box; the Routines page's "needs you" state simply stops occurring.
-- A run's timeout follows job rules: the stall rule (15 min without progress) plus a 30-minute ceiling (today's routine limit, passed as the job's `maxDurationMinutes`). A run doing real work for 20 min with silence is rare and ends `failed` with the job's sentence.
-- The lead chat's transcript gains one result card per run (~7/day in the busiest project). The grouped background block (#1913) does not fold task results; acceptable for v1, Q4.
+- **The chat is picked when the run starts.** If that chat is deleted before the run ends, the card is abandoned exactly as any job result is (delegate's 404 rule); the report stays on the tab, and the composer can still send it.
+- **A run can't wait for a person.** Like any job, a question ends it "needs a decision", which counts as needs-action and is carried by the card. No run has waited on this box.
+- **Time limit.** Job rules apply: stalled after 15 minutes without progress, plus a 30-minute ceiling (today's routine limit).
+- **No re-prompt.** A run that ends without `routine_report` is not asked again, because a job is one round. Its report is synthesized from its final answer with outcome `findings`, as today.
+- **Old-style reports.** A run whose report has no `items` (§6.4) can't be deduped: each such `findings` run posts a card. The run prompt asks for `items`, so this should be rare.
 
-## 5. Behaviour
+## 5. The run as a background job
 
-### 5.1 Which chat is "the project's chat"
-Decided at launch, in this order:
-1. The project of the routine's folder: the same project lookup the tracker uses for a folder. No project → the run goes the old way (Out, Q3).
-2. The project's chat: the topics project chat's live session (end of its handoff chain) when the project has one; else the most recently active chat Manta leads whose own folder belongs to the project (the rule the user approved for Needs-you answers on 14 Dec, `trackerLedChat`).
-3. None open → a new Manta chat in the project's folder, created the way Needs-you's "Open conversation" creates one. That chat *is* the project's one sidebar entry.
+**Which chat is "the project chat"**, decided at launch:
+1. The topics project chat's live session.
+2. Else the most recently active chat Manta leads in the project (the Needs-you rule, `trackerLedChat`).
+3. Else a new Manta chat in the project folder, created the way Needs-you's "Open conversation" does.
 
-### 5.2 What changes and what stays
+If the folder belongs to no project, the run goes the old way (headless, Routines tab only, Q3).
 
-| Thing | Today | After |
-|---|---|---|
-| Session | Headless, own, no parent; role `routineRun` | The job's child session under the project chat; role `job` (sidebar: never a root, live → inside "Agent work" under that chat, as any job) |
-| Visible in chat | No | Running card while it runs, result card when it ends; "Open session" / task panel open its transcript |
-| Routines page | List, history, run detail, report, memory diff | Unchanged. A run's detail keeps its report and memory; its transcript link opens the job's session |
-| Memory | Read at reserve, written by `routine_report` | Unchanged (same tool, same 16 KiB file) |
-| `routine_report` | Stores report + memory; no report → re-prompt once, then synthesized | Stores report + memory. No report when the job ends → synthesized from the job's final answer (outcome `findings`, as today). **The re-prompt is dropped**: a job is one round |
-| Result text in chat | — | The run's report: `title`, `summary`, `body`, tracker items it filed (§6.2) |
-| Lead turn | — | Starts only for `findings`, a synthesized report, or "needs a decision" (recommended, Q1). `nothing` / resolved updates / failures are posted without a turn |
-| `rollUp` | Unread runs fold into the next report | Fold logic unchanged. **A run whose result was delivered into the chat counts as read** (recommended, Q2), so roll-up only folds runs whose result could not be delivered |
-| Notify policy | Push per `findings` / `always` / `failures` / `never` | Unchanged, same push, still opens the run on the Routines page |
-| `read` access | Session with `edit` denied, in the folder | Job with no worktree, in the folder, same ruleset |
-| `edit` access | Routine engine makes `routine-<name>-<stamp>` worktree | Job engine makes the worktree and branch as for any job (never force-removed, same cleanup) |
-| `agent` option | Session created with the agent; opening text = agent's project brief + run prompt | Job runs as that agent with the same opening text; the card reads that agent's name like a handoff. An unavailable / refused agent: same sentences as today |
-| `model` | Session model | Passed as the job's named model (Auto off), as today |
-| Concurrency | Own queue, `routinesConcurrency` (1..5, default 2), separate from the job cap | Every run takes a job slot (box cap 10). At most `routinesConcurrency` routine runs at once (a routine lane, like the tracker's). Lane full → the run waits in the routines engine's own queue as today. Lane free but box full → the run enters the job queue like a chat launch (`queueIfFull`, #1924) and starts when a slot frees |
-| Cron, catch-up, one queued run per routine, 15-min floor | — | Unchanged |
-
-### 5.3 Edge cases (likelihood / damage / cost → placement)
-
-| Case | Placement |
-|---|---|
-| Chat busy in its own turn when the result arrives | Default: `delivery:"queue"` as for every job: never steers a running turn |
-| 09:00 burst (~12 routines across projects) | Requirement (realistic, daily): lane cap keeps ≤ `routinesConcurrency` slots for routines; chat launches queue ahead of nothing they didn't already |
-| Run waits > 24 h in the job queue | Default: job queue's own rule ends it "never started"; the run is `failed` with that sentence |
-| Project chat handed off to a new session mid-run | Default: delegate's existing handoff-chain delivery rule |
-| Box restarts with a run in flight | Default: job engine's lost-run / boot reconcile; the run settles from the job |
-| Run deleted / routine deleted while its job runs | Default: the job is stopped (as Stop), nothing is posted |
-| User stops the job from the chat card or Fleet | Default: run ends `cancelled`, result "stopped" posted as for any job |
-| Folder now belongs to a different project than at the last run | Default: re-resolved every launch |
-
-## 6. Technical approach (high level) and contracts
-
-### 6.1 Launch (routines engine → job engine)
-`startRun` for an eligible routine calls the job engine's ordinary launch with:
+**Launch.** `startRun` calls the job engine's ordinary launch with:
 
 ```js
 {
-  prompt: openingText,                 // built and persisted before launch, exactly as today
-  parentSessionID: projectChatId,      // §5.1
+  prompt: openingText,                       // built + persisted before launch, as today
+  parentSessionID: projectChatId,
   parentDirectory: routine.directory,
-  title: routine.name,                 // displayTitle already falls back to a routine's name
+  title: routine.name,
   isolation: routine.access === "edit" ? "worktree" : "none",
   permission: buildRoutineRuleset(routine.access),
-  model: routine.model ?? undefined,   // named model, Auto off
-  agentKey: agentKey ?? undefined,     // as today's routineAgent()
+  model: routine.model ?? undefined,
+  agentKey,                                  // as today's routineAgent(); brief on top of the opening text
   maxDurationMinutes: 30,
   queueIfFull: true,
-  routine: { routineId, runId },       // NEW on the job record, persisted, sent on the wire
+  routine: { routineId, runId },             // NEW, persisted on the job record and sent on the wire
 }
 ```
-The run record stores `jobId` (the field already exists for refresh runs) and `via: "job"`. The run's `sessionID` is the job's child session id.
-Run-session metadata keeps `manta.routineId/runId` (Routines page and `routine_report` keep resolving the run from the session).
 
-### 6.2 End (job engine → routines engine)
-- The job engine calls an injected hook before it builds the result: `routineResult(job) → { text, wake } | null` (null for every non-routine job; the job's normal result is used).
-  - `text`: the run's report rendered as markdown: `**<title>**`, summary, body, linked tracker items; for a synthesized report, the job's final answer.
-  - `wake`: `true` for outcome `findings`, a synthesized report, or "needs a decision"; `false` otherwise (Q1 decides; one line to change).
-- The result synthetic is the existing one (`buildResultSynthetic`) with `text` replaced and `resume: wake`. `resume:false` posts without a model turn (OpenCode V2's "no reply", already used by topic cards). `metadata.manta` gains `routineId`, `runId`.
-- On settle, the routines engine finishes the run from the job (`settleFromJob`, already exists for refresh runs): done/failed/stopped → `done`/`failed`/`cancelled`; time limit → `timed_out`. Memory, roll-up fold, notify: unchanged code paths.
-- Delivered (`completionDelivery:"delivered"`) → the run is marked read (Q2). `abandoned` → stays unread.
+The run stores `jobId` and `via: "job"`. Run-session metadata keeps `manta.routineId/runId`.
 
-### 6.3 Wire (what clients see), pinned
-- Job rows (`delegate:list`, `delegate.updated`, `agents:tasks`) gain optional `routine: { routineId: string, runId: string }`. Clients may ignore it.
-- `background-result` part / `metadata.manta` gain optional `routineId`, `runId`. Clients may ignore them.
-- Session role of a new run session: `job` (from the job record). Old run sessions keep `routineRun`.
-- `routines:*` channels and `routines.updated`: unchanged shapes; a run gains optional `jobId` (already present on refresh runs).
-No other field changes. No new rpc channel, event or route.
+| Thing | After |
+|---|---|
+| Session | The job's child session under the project chat; role `job`; never a sidebar root |
+| Slots | Every run takes a job slot (box cap 10). At most `routinesConcurrency` (default 2) routine runs at once, as a routine lane like the tracker's. When the box is full, the run waits in the job queue (#1924) |
+| Cron, catch-up, one queued run per routine, memory, `routine_report`, roll-up, notify policy, `edit` worktree/branch, `agent`, `model` | Unchanged in meaning. Edit runs get the job's worktree and branch |
+| End | The routines engine settles the run from the job (`settleFromJob`, which already exists for refresh runs). Job done/failed/stopped/time limit → run `done`/`failed`/`cancelled`/`timed_out` |
 
-### 6.4 Clients
-Checked in code: the desktop draws running cards from the job store by `parentSessionID` and result cards from the `background-result` part
-(`backgroundRun.ts`, `BackgroundCards.tsx`, `ChatTaskCards.tsx`); iOS does the same (`BackgroundJobsSheet.swift`, `TranscriptTurns.swift`,
-`BackgroundMessages.swift`); the sidebar never draws a `job` root (`sessionRail.mjs`). **Desktop and iOS need no change.** The reviewer confirms with the
-desktop demo state for a job result and one iOS run (AC-9).
+**Clients.**
+- The desktop draws running cards from the job store and result cards from the `background-result` part; iOS does the same.
+- The sidebar never draws a `job` root.
+- Desktop and iOS need **no change** for the run's own card.
+- A run that posts nothing (§6.1) ends with `completionDelivery: "withheld"`. Clients keep a running card only while that value is `pending`, so the card simply goes away.
+
+## 6. Contracts
+
+### 6.1 The findings card (box → project chat)
+
+When the job ends, the job engine calls an injected `routineResult(job)`, which returns `{ post: boolean, text, description }`, or `null` for any non-routine job.
+
+**When it posts:**
+- `post` is true when the run is needs-action (outcome `findings`, a synthesized report, or "needs a decision") **and** at least one item is new after dedupe (§6.4).
+- Otherwise `post` is false. The job is marked `completionDelivery: "withheld"`, and nothing is written into the chat.
+
+**What it posts:** the existing result synthetic (`buildResultSynthetic`), with:
+- `description` (card title): `Routine <name> found: <first new item's title>`, plus ` (+N more)` when there are more;
+- `text`, markdown:
+  - one bullet per **new** item (`title` — `detail`);
+  - then, if any, `Still open from earlier: N`;
+  - then the report's `summary`;
+  - then `Report: <routine name> · run #<seq>`;
+- `delivery: "queue"`, `resume: true` (a lead turn starts);
+- `metadata.manta.routine`: `{ routineId, runId, itemKeys: string[] }` (the new keys only).
+
+One card per run, never one per item. On the wire, job rows gain an optional `routine: { routineId, runId }`. Clients may ignore it.
+
+### 6.2 The composer send (report view → project chat)
+
+**Desktop UI.**
+- In the run view (`RoutineRunView`) and on the routine page's report (`RoutineDetail`), the **Follow up** button is removed.
+- The view's composer is pinned at the bottom and stays visible while the report and transcript scroll.
+- It now targets the project chat, not the run's session. The existing composer is reused with these off:
+  - removed by the user: the ⏰ schedules, 🔑 secrets and 🪝 webhooks toolbar;
+  - removed because they act on the current session, which this composer no longer targets: the model picker, slash commands, Run in background and handoff mode.
+- Kept: text, voice/dictation, attachments.
+- The hint line reads `Sends this report to the <project> chat`.
+
+**Call.** `routines:send-to-chat`, input:
+
+```ts
+{ runId: string, text: string, files?: FilePart[] /* same shape the chat composer sends */ }
+```
+
+It returns `{ ok: true, sessionId, messageId, chatName }`, or an error sentence with an rpc status:
+- 404 "That run no longer exists.";
+- 409 "This run has no report yet.";
+- 502 "Couldn't reach the chat: …".
+
+**Which chat:**
+- The run's project chat, by the §5 rule (made if none).
+- For a routine with no project: the most recently active chat Manta leads in the routine's folder, else a new Manta chat there (Q3).
+
+**What it posts:** a message in the chat with `delivery: "queue"` and origin `user`, because a person sent it: it is drawn as the person's own message and starts a lead turn. Its text:
+
+```
+<user's text>
+
+---
+Routine report · <routine name> · run #<seq> · <date>
+**<report title>**
+<summary>
+<body>
+```
+
+The run's `sent[]` gains an entry (§6.3) with `via: "composer"`.
+
+**Empty text** sends the report alone. An empty report can't be sent: the send control is off on a run with no report.
+
+### 6.3 "What happened next" on the report
+
+Run wire field (optional, newest last):
+
+```ts
+sent?: Array<{
+  via: "auto" | "composer",
+  at: number,
+  sessionId: string,
+  chatName: string,             // the chat's title, or the project name
+  messageId: string,            // the card's / the sent message's id
+  delivery: "pending" | "delivered" | "abandoned",
+  next: Array<{ jobId: string, agent: string | null, title: string, status: string }>,
+  replied: boolean,             // an assistant message followed it before the next person message
+}>
+```
+
+**How `next` is derived:** jobs whose `parentSessionID` is that chat and that started after the message and before the next person message in the chat. This is the same "answer span" the background-messages contract uses. The box recomputes it when such a job starts or ends and publishes `routines.updated`.
+
+**One status line**, under the report, replacing where Follow up sat. It shows the newest entry, with `· N earlier` when there are more:
+
+| State | Line |
+|---|---|
+| no handoff | `Sent to the <chat> chat · Manta handed it to @dev` (several: `to @dev and @reviewer`) |
+| replied only | `Sent to the <chat> chat · Manta replied` |
+| delivered, no reply yet | `Sent to the <chat> chat · waiting for Manta` |
+| abandoned | `Couldn't reach the <chat> chat` |
+
+Clicking the line opens that chat at the message.
+
+When nothing was sent:
+- an all-clear run shows no line;
+- a findings run whose items were all already open shows `Already sent · still open`.
+
+### 6.4 Dedupe of findings across runs
+
+`routine_report` gains an optional `items`:
+
+```ts
+items?: Array<{ key: string /* ≤ 80 chars, stable, chosen by the run */, title: string /* ≤ 160 */, detail?: string /* ≤ 400 */, status: "new" | "still-open" | "resolved" }>  // ≤ 20
+```
+
+**Per-routine ledger.** The box keeps a server-side `openItems: Array<{ key, title, sentAt, runId }>` for each routine.
+
+**The run prompt.** It lists the open items with their keys and asks the run to reuse a key for the same problem and to mark problems that are gone `resolved`.
+
+**At the end of a run with `items`:**
+- An item is **new** when its key is not in `openItems`, whatever status the model gave it. Only new items are put on the card and added to `openItems`.
+- An item whose key is open is **still open**: it is not sent again, and the report shows it with a `still open` tag.
+- A key that is open but `resolved` or **not listed** by this run is removed from `openItems`. If it comes back later it is new again and posts a card.
+
+**Unaffected:**
+- Roll-up and read state are unchanged: the ledger only decides what the chat gets.
+- Deleting a routine deletes its ledger.
+
+**A run without `items`:** each needs-action run posts a card (§4, accepted limit).
 
 ## 7. Migration
-- **Routines (129):** no data change. Eligibility (kind `prompt`, project found) is decided at each launch, so a routine moves to the new path at its next run.
-- **Runs in flight at upgrade:** finish on the old path (no `via:"job"`); both paths coexist until no old live run remains.
-- **Past run sessions (454 runs):** left as they are (role `routineRun`, never a sidebar root, openable from the Routines page). Not re-parented: a past result posted into a chat now would be stale noise.
-- `routinesConcurrency`: kept, now the routine lane's size.
 
-## 8. Open questions (none blocking the build; each has a default the build uses)
-1. **Which runs start a lead turn?** Recommend: only `findings`, synthesized reports and "needs a decision"; `nothing`, resolved updates and failures are posted silently. (The user's ask was "reports to the main chat"; this keeps ~half the runs from costing a lead turn.) A failure the lead should retry is an argument for waking on failures too.
-2. **Does "delivered into the chat" mark a run read?** Recommend: yes. Otherwise unread runs keep piling up on the Routines page and every next run's prompt grows with their roll-up.
-3. **Routines with no project (17 in agent homes, a few in unregistered folders):** recommend leave them as today in v1. Alternative: post into Manta's own conversation; it is not a project chat, so it would break "one entry per project".
-4. **Fold routine results into the grouped background block?** Recommend: no in v1; revisit after a week of real volume (a routine is created for that check per the box rule if accepted).
-5. **Topics:** recommend no topic per routine in v1; the lead can attach a finding to a topic when it acts.
-6. **Push tap target:** recommend unchanged (opens the run on the Routines page); opening the chat instead is a later, separate choice.
+- **Routines:** no data change. A routine switches to the new path at its next run; `openItems` starts empty, so the first finding after the upgrade posts once.
+- **Runs in flight:** finish on the old path.
+- **Past run sessions:** stay as they are, openable from the tab.
+- **Past reports:** get no `sent` entry. The composer can send any of them.
+- **Keep in sidebar:** unchanged unless Q7 says otherwise.
 
-## 9. Acceptance criteria
-- **AC-1** Given a `read` routine in a project with a led chat, When it runs, Then a job with `routine:{routineId,runId}` and `parentSessionID` = that chat exists, its running card shows in that chat, And no new sidebar root appears (the run session's role is `job`).
-- **AC-2** Given that run calls `routine_report` with `findings`, When it ends, Then exactly one result message lands in the chat with the report's title and summary, And a lead turn starts.
-- **AC-3** Given outcome `nothing`, When it ends, Then exactly one result message lands, And no lead turn starts (no assistant message follows it).
-- **AC-4** Given a run that ends without `routine_report`, Then the run's report is synthesized from the job's final answer, outcome `findings`, And no re-prompt is sent.
-- **AC-5** Given an `edit` routine, Then the job has its own worktree and branch, And the user's checkout is untouched, And the worktree is never force-removed.
-- **AC-6** Given a routine with `agent:"x"`, Then the job runs as agent x with x's project brief at the top of the opening text.
-- **AC-7** Given `routinesConcurrency` = 2 and 5 routines due at once, Then at most 2 routine jobs run, And with the box at 10 running jobs a due run is `queued` in the job queue (holds no slot) and starts when one frees.
-- **AC-8** Given no chat in the project, Then a new Manta chat is created in the project's folder and the job's parent is it; Given a second run later, Then it reuses that chat (no second chat).
-- **AC-9** The desktop and iOS show the running card, result card, Open session and task panel for a routine job with no client change (existing job tests + one demo state).
-- **AC-10** Given a routine in a folder with no project, Then it runs exactly as today (headless session, no job, no chat message).
-- **AC-11** Given a result delivered into the chat, Then the run is read on the Routines page (if Q2 = yes), And the next run's prompt does not include it as unread.
-- **AC-12** The Routines page, the memory file and push notifications behave as before for every run (existing `routines.test.mjs` pass unchanged except the re-prompt and `needs_input` tests, which are replaced).
-- **AC-13** Given a run in flight on the old path at upgrade, Then it finishes and reports on the old path.
+## 8. Acceptance criteria
 
-## 10. Libraries considered
+- **AC-1** Given a routine in a project, When it runs, Then it is a job with `routine:{routineId,runId}` whose parent is the project chat, And its running card is in that chat, And no sidebar root is added.
+- **AC-2** Given a run reporting `findings` with 3 new items, Then exactly one card titled `Routine <name> found: <first> (+2 more)` is posted, And a lead turn starts.
+- **AC-3** Given a run reporting `nothing`, Then nothing is written to the chat, And the job ends `withheld`, And its running card disappears.
+- **AC-4** Given item `k` was sent by run 1 and run 2 lists `k` again (any status but `resolved`) with no other item, Then no card is posted, And run 2's report shows `k` as `still open`, And its status line reads `Already sent · still open`.
+- **AC-5** Given `k` is resolved (or not listed) by run 3 and listed again by run 4, Then run 4 posts a card with `k`.
+- **AC-6** Given a card was posted, Then the report on the Routines tab is still unread, And the next run's roll-up treats it exactly as before.
+- **AC-7** Given the report view, Then there is no Follow up button, And a composer without the ⏰/🔑/🪝 toolbar, model picker or slash commands is pinned at the bottom and stays visible while the report scrolls, And voice dictation works in it.
+- **AC-8** Given the user types "fix this" in it and sends, Then the project chat gets one message from the person containing "fix this" and the report block (§6.2), And a lead turn starts, And the run's `sent` gains a `composer` entry.
+- **AC-9** Given Manta in that chat started a task for @dev in its answer, Then the report's status line reads `Sent to the <chat> chat · Manta handed it to @dev`. Given it only replied: `· Manta replied`.
+- **AC-10** Given an `edit` routine, Then the job has its own worktree and branch, And the user's checkout is untouched.
+- **AC-11** Given `routinesConcurrency` = 2 and 5 runs due, Then at most 2 run, And with the box full a due run waits in the job queue holding no slot.
+- **AC-12** Given a project with no chat, Then one new Manta chat is created and reused by later runs and sends.
+- **AC-13** Given a routine with no project, Then the run behaves as today, And the composer still sends to a Manta chat in its folder.
+- **AC-14** Push notifications, memory, cron and catch-up behave as before (existing `routines.test.mjs`, except the re-prompt and `needs_input` cases, which are replaced).
+
+## 9. Libraries considered
 
 | Need | Chosen | Considered | Why |
 |---|---|---|---|
-| Cron and catch-up | `croner` (already a dependency, `^10.0.1`) | croner 11.1.0 (2026-12-05), 17.6 M dl/wk, 2.6 k stars, pushed 2026-12-13, MIT, 0 deps | Unchanged; nothing here touches scheduling |
-| Slot cap, queue, lanes | The box's job engine (cap 10, queue #1924, tracker lane) | p-queue 10.0.0 (2026-10-12), 64.7 M dl/wk, 4.3 k stars, MIT, 0 deps; bullmq 6.7.14 (2026-12-12), 15.3 M dl/wk, 9.7 k stars, MIT, 5 deps, needs Redis | The point is to share the job engine's one cap and queue; an in-process queue would be a second cap, BullMQ adds Redis to a single-box app |
-| Result delivery, cards | Existing job result synthetic + clients' job cards | — | Reuse is the requirement |
+| Cron | `croner` (already used, `^10.0.1`) | croner 11.1.0 (2026-12-05), 17.6 M dl/wk, 2.6 k stars, MIT, 0 deps | Untouched |
+| Slots, queue, lanes | The box's job engine | p-queue 10.0.0 (2026-10-12), 64.7 M dl/wk, 4.3 k stars, MIT; bullmq 6.7.14 (2026-12-12), 15.3 M dl/wk, 9.7 k stars, MIT, needs Redis | One shared cap is the point; a second queue would be a second cap, and BullMQ adds Redis |
+| Composer, voice | The existing chat `Composer` / `InputArea` | — | The user asked for the same composer |
+| Dedupe | A small per-routine key ledger on the box | — | ~20 keys per routine; no library fits a model-chosen key |
 
 Numbers fetched 2026-12-14 from registry.npmjs.org, api.npmjs.org and api.github.com.
 
-## 11. Risks
-1. **Lead noise / cost.** ~50 % of runs are findings; a busy project gets several lead turns a morning. Mitigated by Q1; measure after a week (Q4).
-2. **Behaviour drift for routine authors.** No re-prompt and no waiting on a person. Mitigated: no run has needed either recently (0 `needs_input`; synthesized reports still produced).
-3. **The 30-minute ceiling vs the stall rule.** A slow but valid run could be cut at 15 min of silence; the job engine's activity tap counts tool calls, so only a truly silent run is hit.
+## 10. Risks
+
+1. **Unstable keys from the model.** If a run renames a key, a known problem is posted again. Mitigation: open keys are listed in the prompt; a repeat is noise, not loss.
+2. **Lead cost.** Roughly half of runs are findings, but dedupe cuts the repeats. Re-check volume after a week (a routine for that check, per the box rule).
+3. **Wrong `next` attribution.** If the person types in the chat right after a card, a later handoff is not credited to the card. That is visible and harmless.
+
+## 11. Open questions
+
+Settled:
+- Q1: findings / needs-action → card + lead turn; all-clear → nothing.
+- Q2: not marked read.
+- Q4 and Q6: dropped (no grouping change; push unchanged).
+
+1. **Q3 — routines with no project** (17, mostly Manta's home folder). Recommend: no automatic card; the composer sends to a Manta chat in that folder. *Not blocking.*
+2. **Q5 — topics.** Recommend: none in v1; the lead can attach a finding to a topic. *Not blocking.*
+3. **Q7 — "Keep in sidebar" in the run bar** still turns a run into its own sidebar entry, which goes against "one sidebar entry per project". Recommend: remove it with Follow up, since the transcript stays openable from the tab and from the chat's task card. **Needs the user** (it removes a control they didn't name).
 
 ## 12. Hand-off
-- **Goal:** a routine run of a project is a background job of that project's chat and reports into it; no sidebar row of its own.
-- **Must keep:** Routines page, memory, notify policy, cron/catch-up, the agent option, edit-run isolation; one sidebar entry per project; no new UI.
-- **Acceptance:** AC-1…AC-13. **Accepted limits:** §4. **Contracts:** §6.1–6.3.
-- **Check:** `routines.test.mjs`, `delegate*.test.mjs` (new cases for the `routine` field, `routineResult` hook and `resume:false`), the routine lane in `delegateQueue.test.mjs`; one live run on a dev box into a test project chat. Heavy checks run on Freestyle VMs (box rule).
-- **Next:** @tech-lead / @dev build the box side; @reviewer checks against §9. No @product-designer step (no new UI).
+
+- **Goal:** findings reach the project chat once per problem, Manta acts on them, the report shows what happened next, any report can be sent from a pinned composer, and runs are background tasks of the project chat. The Routines tab is unchanged.
+- **Must keep:**
+  - one sidebar entry per project;
+  - Routines tab, roll-up and read state;
+  - notify, memory and cron;
+  - no new screens or settings.
+- **Contracts:** §5 launch, §6.1 card, §6.2 send, §6.3 status, §6.4 dedupe. **Acceptance criteria:** AC-1…AC-14. **Accepted limits:** §4.
+- **Next:**
+  - @tech-lead / @dev build the box side and the desktop composer and status line (front-end work follows the modern-web-guidance rule; heavy checks run on Freestyle VMs).
+  - @product-designer, only if the user wants a mockup of the pinned composer and status line.
+  - @reviewer checks against §8.
