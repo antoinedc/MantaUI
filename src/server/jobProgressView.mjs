@@ -62,7 +62,7 @@ export function lacksLivenessDefaults(job) {
   );
 }
 
-/** The ceiling a job gets at launch: the CTO's allowance and the caller's maxDurationMinutes (the smaller when both). */
+/** The ceiling a job gets at launch: the sweep allowance and the caller's maxDurationMinutes (the smaller when both). */
 export function initialCeilingMs({ sweepAllowanceMs, maxDurationMinutes } = {}) {
   const allow = Number.isFinite(sweepAllowanceMs) && sweepAllowanceMs > 0 ? sweepAllowanceMs : null;
   const max = Number.isFinite(maxDurationMinutes) ? maxDurationMinutes * 60_000 : null;

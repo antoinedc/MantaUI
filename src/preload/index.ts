@@ -39,14 +39,6 @@ ipcRenderer.on(IPC.pairLinkReceived, (_event, url: string) => {
 });
 
 const api = {
-  downloadRequestFile: (input: unknown): Promise<string> => ipcRenderer.invoke("requests:download", input),
-  requestViewerGuard: true,
-  onRequestViewerEscape: (cb: () => void): (() => void) => {
-    const listener = () => cb();
-    ipcRenderer.on("requests:viewer-escape", listener);
-    ipcRenderer.send("requests:viewer-active", true);
-    return () => { ipcRenderer.removeListener("requests:viewer-escape", listener); ipcRenderer.send("requests:viewer-active", false); };
-  },
   // Read ONLY by main.tsx's boot sequence (`chooseDesktopTransport`), before
   // httpApi is installed as `window.api` — used to seed httpApi's
   // localStorage credentials from the desktop's local config.json (pairing
@@ -296,18 +288,6 @@ const api = {
     const listener = (_: unknown, event: InstallerEvent) => cb(event);
     ipcRenderer.on(IPC.installerEvent, listener);
     return () => ipcRenderer.removeListener(IPC.installerEvent, listener);
-  },
-
-  // On-call CTO floating window controls (BET-1166). The call.html renderer
-  // uses these to show/park/hang the window and to fetch the {serverUrl,
-  // boxToken} it needs to open its /call WebSocket. No second transport and
-  // no API key ever reaches this surface — audio + events ride the /call WS.
-  call: {
-    show: (): Promise<void> => ipcRenderer.invoke(IPC.callWindowShow),
-    park: (): Promise<void> => ipcRenderer.invoke(IPC.callWindowPark),
-    hangup: (): Promise<void> => ipcRenderer.invoke(IPC.callWindowHangup),
-    getConfig: (): Promise<{ serverUrl: string; boxToken: string }> =>
-      ipcRenderer.invoke(IPC.callGetConfig),
   },
 };
 

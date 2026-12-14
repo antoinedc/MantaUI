@@ -1,5 +1,5 @@
 // Narrow composition of the independently owned request and byte stores.
-// No classification/consent, dispatch, fixture or desktop policy lives here.
+// No classification, dispatch or desktop policy lives here.
 import { isDeepStrictEqual } from "node:util";
 import { registerDeliverables } from "./deliverableCapture.mjs";
 import { createDeliverables } from "./deliverables.mjs";
@@ -91,16 +91,6 @@ export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, 
     },
   });
   const adapter = { handle: registration.handle, onEnrollment,
-    targetView(input, { readTarget }, principal) {
-      return registration.targetView(input, principal, { readTarget, authorizeTarget: async (query) => {
-        const project = await getProject(query.request.projectSlug);
-        if (project?.slug !== query.request.projectSlug) refuse("not_found", "Test target not found", 404);
-        const detail = service.store.readDetail(query.request).request;
-        const e = service.store.enrollment(detail.source.sessionId);
-        if (!e || e.id !== detail.enrollment.id || !e.enabled || detail.requestRevision !== query.requestRevision) refuse("not_found", "Test target not found", 404);
-        return { enabled: true, scopeEpoch: onEnrollment(e) };
-      } });
-    },
     viewerCapabilities() {
       const base = getBaseUrl();
       if (!URL.canParse(base) || new URL(base).protocol !== "https:") return { supported: false, reason: "Private interactive viewing requires this box's HTTPS connection" };
@@ -118,9 +108,9 @@ export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, 
       return false;
     },
     async proxyRpc(req, res, channel, handlers) {
-      if (!["requests:viewer-status", "requests:target-view"].includes(channel)) return false;
+      if (channel !== "requests:viewer-status") return false;
       const principal = authenticate(req);
-      const scoped = buildRequestHandlers({ adapter: () => ({ viewerStatus: (input) => registration.viewerStatus(input, principal), targetView: (input) => service.adapter("delivery").targetView(input, principal) }) });
+      const scoped = buildRequestHandlers({ adapter: () => ({ viewerStatus: (input) => registration.viewerStatus(input, principal) }) });
       // The core validator/serializer still owns the RPC envelope. Only this
       // request's viewer callbacks capture its verified device identity.
       await handleRpcRequest({ ...handlers, [channel]: scoped[channel] }, channel, req, res);

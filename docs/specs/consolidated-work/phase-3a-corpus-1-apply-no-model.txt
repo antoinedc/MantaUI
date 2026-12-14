@@ -1,0 +1,31 @@
+# Run 1: node scripts/topic-migration-report.mjs --no-model --read-ms 60000 --apply  (no writer: the deterministic plan, then the apply)
+# (the plan's own report is as in phase-2-corpus-report-*.txt; this file keeps its totals and everything the apply added)
+
+# Sorting report
+
+Plan only: nothing was applied. Planner version 1. Run run_9afebfa0-7d4, 2026-12-11T01:44:46.061Z → 2026-12-11T01:45:04.142Z (18 s).
+
+## Totals
+
+- Units: 1237 (699 attached, 46 leftAsIs, 5 nothing, 31 sorted, 419 staysWithRoutine, 37 unattached)
+- By kind: 7 agentConversation, 70 chat, 2 empty, 3 internal, 61 job, 379 routineRun, 715 subagent
+- Topics: 226 (119 done, 1 inProgress, 98 open, 8 waiting) over 6 project chat(s)
+- Messages typed by a person, in topics: 3810; background messages kept out: 3950 (208 no origin record, 2750 origin:unknown, 131 prefix, 861 repeated)
+- Sessions left out of scope (counted only): 18822
+- Model calls behind these plans: 0 (about 0 tokens in, 0 out); made by this run: 0 (about 0 in, 0 out)
+- Failures: 0
+
+[…]
+
+Applied run run_9afebfa0-7d4 to the scratch store: 1243 unit(s), 0 failed; model calls during the apply: 0; posts attempted: 0
+Project chats and topics:
+  cantina-01a7ff7912       project chat ses_e85ae240dffeGPSONnmj1YhIhA (live ses_a8754074a3494fab9368a0e9f4ad2c0f) "Audit-platform Phase 3 orchestration resume" — 11 topic(s): 4 done, 2 open, 5 older
+  envie-e62e8dd2a3         project chat ses_db75efc17ffeTkfXau6jBC6dKI (live ses_8a07f962cdff4143ae96e6eb9caa9ae2) "UI mockups for v1" — 116 topic(s): 49 done, 50 open, 8 waiting, 9 older
+  leasebot-1386489c9a      project chat ses_d9fde0bf7ffenGG3iCEoaTmMgw "Stripe bank account connection for rent reconciliation" — 21 topic(s): 11 older, 4 done, 6 open
+  misc-b74f18e13a          project chat ses_dccbe9a19ffe4kvbX8u1J6tOxi "Connecting to Shakers via llms.txt" — 2 topic(s): 2 older
+  plugin-builder-d874132f06 project chat ses_de6fd9675ffeNpUAeK33Pak1FK "Landing page conversion review agent" — 2 topic(s): 2 older
+  ronda-d1ab1bd8bd         project chat ses_d9f4e1260ffeCWXXnwPlGhmBR6 "Ronda pricing model strategy" — 28 topic(s): 15 older, 12 open, 1 waiting
+Topics by status over the whole box: {"done":57,"open":70,"older":44,"waiting":9}
+Conversations that leave the sidebar (topicSource): 41; project chats: 6
+
+{"runId":"run_9afebfa0-7d4","mode":"no-model","units":1237,"byDisposition":{"attached":699,"leftAsIs":46,"nothing":5,"sorted":31,"staysWithRoutine":419,"unattached":37},"topics":226,"projectChats":6,"failures":0,"modelCallsThisRun":0,"modelTokensInThisRun":0,"modelTokensOutThisRun":0,"modelCallsBehindPlans":0,"fallbacks":24,"durationMs":18429,"planHash":"0e49f6e610e74a2b","apply":{"runId":"run_9afebfa0-7d4","units":1243,"failed":0,"modelCallsDuringApply":0,"projectChats":6,"topicsByStatus":{"done":57,"open":70,"older":44,"waiting":9},"topicSources":41}}

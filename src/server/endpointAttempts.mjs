@@ -14,23 +14,21 @@
 // (registers, statistics, routing) is a projection read in later issues —
 // this file only writes the raw evidence.
 //
-// Conventions inherited from ctoStores.mjs: atomic writes, `v` schema stamp
+// Conventions inherited from storeKit.mjs: atomic writes, `v` schema stamp
 // (§13.2 — a NEWER schema throws loudly and is never destroyed), patchStore
 // as the only read-modify-write path. One deliberate delta: a CORRUPT payload
-// is quarantined aside and rebuilt empty with an alarm row (W7.3 reads the
-// ledger), because an unreadable attempt store must never wedge the runner.
+// is quarantined aside and rebuilt empty with a warning, because an unreadable
+// attempt store must never wedge the runner.
 
 import { randomUUID } from "node:crypto";
 import { statePath } from "../shared/paths.mjs";
 import { classifyFinish } from "../shared/streamInterpretation.mjs";
-import { patchStore, ledgerStore, createQuarantinedJsonStore } from "./ctoStores.mjs";
+import { patchStore, createQuarantinedJsonStore } from "./storeKit.mjs";
 
 export const ENDPOINT_ATTEMPTS_VERSION = 1;
 export const ATTEMPT_RING_CAP = 200;
 export const ATTEMPT_RING_WINDOW_MS = 30 * 86_400_000;
 export const ABANDON_GRACE_MS = 60_000;
-
-const ALARM_RATE_LIMIT_MS = 300_000;
 
 const ATTRIBUTIONS = new Set([
   "not-dispatched", "intended", "dispatched-unattributed", "observed",
@@ -146,20 +144,18 @@ export function abandonExpiredOperations(operations, { nowMs, graceMs = ABANDON_
 
 export function createEndpointAttemptsStore({
   path = endpointAttemptsPath(),
-  ledger = ledgerStore,
   warn = (msg) => console.warn(msg),
   now = Date.now,
 } = {}) {
   // The load/quarantine/alarm/save dance is the SHARED quarantined-store
-  // factory in ctoStores.mjs (one contract, one quarantine semantics); this
+  // factory in storeKit.mjs (one contract, one quarantine semantics); this
   // wrapper only supplies the attempts schema and alarm kind.
   return createQuarantinedJsonStore({
     path,
     name: "endpoint-attempts",
     createPayload: createEndpointAttemptsPayload,
     validate: validateEndpointAttemptsPayload,
-    alarmKind: "cto.endpoint_attempts_quarantined",
-    ledger,
+    alarmKind: "endpoint_attempts_quarantined",
     warn,
     now,
   });
@@ -168,27 +164,17 @@ export function createEndpointAttemptsStore({
 // ---------------------------------------------------------------------------
 // Recorder — the runner-facing API. Every method is guarded: a persistence
 // failure must never skip cleanup, never change what the caller sees, and
-// never be silent (W7.3 reads the alarm rows).
+// never be silent (it is warned).
 // ---------------------------------------------------------------------------
 
 export function createEndpointAttemptRecorder({
   store = createEndpointAttemptsStore(),
   now = Date.now,
-  ledger = ledgerStore,
   warn = (msg) => console.warn(msg),
   onAttempt = null,
 } = {}) {
-  let lastPersistAlarm = -Infinity;
-
   function persistFailed(operation, e) {
     warn(`[endpoint-attempts] persist failed (${operation}): ${e?.message ?? e}`);
-    if (now() - lastPersistAlarm < ALARM_RATE_LIMIT_MS) return;
-    lastPersistAlarm = now();
-    try {
-      void ledger
-        .append({ actor: "cto", ts: now(), kind: "cto.endpoint_attempts_persist_failed", operation })
-        .catch(() => {});
-    } catch { /* best-effort */ }
   }
 
   // §4.1 skeleton at dispatch start: written immediately so a killed server
@@ -221,10 +207,6 @@ export function createEndpointAttemptRecorder({
   // First-writer-wins on attemptId (§4.3 idempotency): a duplicate delivery or
   // a racing sweep is dropped, not merged.
   async function terminalizeOperation({ attemptId, attribution, terminal, cleanupCode }) {
-    // BET-1537 (§W7.3): an operation that settles while its attribution is
-    // STILL "not-dispatched" never reached a provider — one discrete loss
-    // event. The row feeds the infrastructure watcher's sustained-rate signal.
-    let settledAttribution = null;
     try {
       await patchStore(store, (fresh) => {
         const ops = Array.isArray(fresh?.operations) ? fresh.operations : [];
@@ -240,18 +222,10 @@ export function createEndpointAttemptRecorder({
         };
         const next = [...ops];
         next[i] = settled;
-        settledAttribution = settled.attribution;
         return { operations: next };
       });
     } catch (e) {
       persistFailed("terminalize", e);
-    }
-    if (settledAttribution === "not-dispatched") {
-      try {
-        void ledger
-          .append({ actor: "cto", ts: now(), kind: "cto.operation_not_dispatched", operation: attemptId })
-          .catch(() => {});
-      } catch { /* best-effort — the loss row must never break the caller */ }
     }
   }
 
@@ -309,27 +283,15 @@ export function createEndpointAttemptRecorder({
 
   // The store sweep's hook: close abandoned operation records.
   async function sweepAbandoned({ nowMs = now() } = {}) {
-    // BET-1537 (§W7.3): every closure here is an abandoned outcome — the
-    // batch lands as ONE weighted row for the infrastructure watcher's
-    // sustained-rate signal.
-    let closed = 0;
     try {
       await patchStore(store, (fresh) => {
         const ops = Array.isArray(fresh?.operations) ? fresh.operations : [];
         const { operations, changed } = abandonExpiredOperations(ops, { nowMs });
         if (!changed) return {};
-        closed = operations.length - ops.filter((o) => o?.terminal).length;
         return { operations };
       });
     } catch (e) {
       persistFailed("sweep", e);
-    }
-    if (closed > 0) {
-      try {
-        void ledger
-          .append({ actor: "cto", ts: now(), kind: "cto.operations_abandoned", count: closed })
-          .catch(() => {});
-      } catch { /* best-effort */ }
     }
   }
 
@@ -342,7 +304,7 @@ export function createEndpointAttemptRecorder({
 }
 
 // An ordinary session's failed assistant turn → a provider attempt for the
-// health registers (2026-09-25: a CTO turn 429'd 37 times on an exhausted
+// health registers (2026-09-25: an agent turn 429'd 37 times on an exhausted
 // plan, and the registers — fed only by the server's own internal runs —
 // still reported the endpoint healthy). Only account-level refusals (402
 // out of credit, 429 usage/rate limit) are folded; anything else is left to

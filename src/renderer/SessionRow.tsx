@@ -109,8 +109,8 @@ const DOT: Record<SessionStatus, string> = {
 const NAME_REST = "flex-1 min-w-0 truncate text-label font-medium text-text-muted";
 const NAME_SELECTED = "flex-1 min-w-0 truncate text-label font-semibold text-text";
 
-const NAME_MARQUEE = "flex-1 min-w-0 text-label font-medium text-text-muted";
-const NAME_MARQUEE_SELECTED = "flex-1 min-w-0 text-label font-semibold text-text";
+export const NAME_MARQUEE = "flex-1 min-w-0 text-label font-medium text-text-muted";
+export const NAME_MARQUEE_SELECTED = "flex-1 min-w-0 text-label font-semibold text-text";
 
 // Age `.age`: mono tabular numerals, right-aligned, never shrinks. `ageStale`
 // hides the slot at rest and reveals it on row hover (visibility-preserving,

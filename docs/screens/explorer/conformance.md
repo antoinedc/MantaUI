@@ -3,9 +3,9 @@
 Compared with `npm run visual:compare -- <id>` (app left, `mockup.html` right) for the
 fifteen `explorer-*` rows. Light and dark were both reviewed for `explorer-default`,
 `-tree`, `-links` and `-quickopen` (`VISUAL_COLOR_SCHEME=dark`); the rest in light.
-Baselines recorded for all fifteen rows (follow-up 2026-11-03: `-default`, `-tree`, `-expanded`, `-narrow` re-recorded for the sidebar button; `-banner-hidden-sidebar` added; then `-states` (no "Show tree" button), `-links` ("unreadable" copy, no home limit) and `-banner-hidden-sidebar` (opens with the tree) re-recorded for §7). Differences left on purpose or open:
+Baselines recorded for all fifteen rows (follow-up 2026-11-03: `-default`, `-tree`, `-expanded`, `-narrow` re-recorded for the sidebar button; `-banner-hidden-sidebar` added; then `-states` (no "Show tree" button), `-links` ("unreadable" copy, no home limit) and `-banner-hidden-sidebar` (opens with the tree) re-recorded for §7; follow-up 2026-12-04: `-default`, `-expanded`, `-narrow` re-recorded for the removed CTO sidebar row, no other pixel changed). Differences left on purpose or open:
 
-Last reviewed: 2026-11-03 (08cba97b)
+Last reviewed: 2026-12-04 (2d38da74)
 
 ## Deliberate
 
@@ -32,7 +32,7 @@ Last reviewed: 2026-11-03 (08cba97b)
 
 - **Window chrome and rail content are context, not design.** The mockup draws a window
   frame (traffic lights, a Theme bar) and a sidebar that lists only the projects; the
-  app shows the real sidebar (Workspace header, CTO / Routines rows, New session /
+  app shows the real sidebar (Workspace header, Routines row, New session /
   New workspace rows, Settings) and a wider column. The `explorer-default|tree|expanded`
   rows compare the layout of transcript · divider · Explorer, not the sidebar's content.
 - **One transcript serves the three windows.** The mockup draws a different, shorter

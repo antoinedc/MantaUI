@@ -87,6 +87,9 @@ extension TranscriptBlock {
         // The id of the assistant message the footer follows — a message has at
         // most one footer.
         case .turnFooter(let footer): return "tf-" + footer.messageID
+        // `bg-<first background message id>`: one row, or the block that grows from it, keeps its id as checks join it,
+        // and a refetch reproduces it from the messages alone.
+        case .background(let row): return row.id
         }
     }
 
@@ -387,7 +390,7 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
     let actions = cards ?? TranscriptCardActions.readOnly()
     switch block {
     case .user(let text, _):
-        UserBand(text: text, tokens: tokens)
+        UserBand(text: text, tokens: tokens, expansionID: block.stableScrollID)
             .padding(.bottom, Metrics.spacing.sp4)
     case .prose(let text, _, _):
         MantaProse(text: text, tokens: tokens)
@@ -435,6 +438,8 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
             onQuote: TranscriptQuoteCapability.canQuote(cards) ? actions.onQuote : nil
         )
             .padding(.horizontal, Metrics.spacing.sp3)
+    case .background(let row):
+        BackgroundRowView(row: row, tokens: tokens, cards: cards, onRetry: onRetry)
     case .notice(let text, let kind):
         SystemNoticeView(text: text, kind: kind, tokens: tokens)
             .padding(.horizontal, Metrics.spacing.sp3)
@@ -445,12 +450,12 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
         // bubble with a tap-to-retry beneath once the send has failed.
         switch prompt.state {
         case .waiting, .sending:
-            UserBand(text: prompt.text, tokens: tokens)
+            UserBand(text: prompt.text, tokens: tokens, expansionID: block.stableScrollID)
                 .opacity(0.45)
                 .padding(.bottom, Metrics.spacing.sp4)
         case .failed:
             VStack(alignment: .leading, spacing: 0) {
-                UserBand(text: prompt.text, tokens: tokens)
+                UserBand(text: prompt.text, tokens: tokens, expansionID: block.stableScrollID)
                 Button {
                     onRetry(prompt.id)
                 } label: {
@@ -473,7 +478,7 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
             // or the transcript; the tap resends under the SAME message id, so a
             // message that did land is not delivered twice.
             VStack(alignment: .leading, spacing: 0) {
-                UserBand(text: prompt.text, tokens: tokens)
+                UserBand(text: prompt.text, tokens: tokens, expansionID: block.stableScrollID)
                     .opacity(0.7)
                 Button {
                     onRetry(prompt.id)

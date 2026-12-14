@@ -1,0 +1,789 @@
+<!doctype html>
+<!-- DESIGN EXPLORATION, ROUND 3: one calm design. One chat per project; topic chips above the composer; topics assigned by rules, not by the model.
+     Round 2: mockup-r2.html (two variants). Round 1: mockup.html. Decisions: decisions.md (round 3 section at the end).
+     Mock behaviour: nothing reaches a box. Sending, answering, moving and "two days later" only change this page; timers fake an agent.
+     URL: ?tab=design|changes&m=1|2|3&theme=light|dark&notes=1 -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One chat per project, calmer: round 3 (mockup)</title>
+<style>
+/* tokens: same as rounds 1 and 2 (the app's own) */
+/* shared with round 1 (mockup.html) */
+:root{
+  --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:20px;--sp-6:24px;--sp-8:32px;--sp-10:40px;
+  --r-xs:4px;--r-sm:6px;--r-md:8px;--r-lg:12px;--r-full:999px;
+  --font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-mono:"JetBrains Mono Variable","JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --motion-fast:120ms;--ease-out:cubic-bezier(0.22,1,0.36,1);
+  --row-h:26px;--row-px:8px;--row-py:4px;
+}
+[data-theme="dark"]{
+  color-scheme:dark;
+  --canvas:#0B1020;--panel:#0F1526;--card:#151C33;--raised:#1C2440;
+  --border-subtle:#222C49;--border:#33406B;--border-strong:#5E6C9B;
+  --tx1:#E3E8F2;--tx2:#BDC7DB;--tx3:#939FB8;--tx4:#6B7690;
+  --accent:#5A88FF;--accent-tx:#7BA0FF;--accent-solid:#5A88FF;--on-accent:#0B1020;
+  --ok:#3DD9A4;--warn:#FACC15;--danger:#FF6B7A;--danger-bg:#FF6B7A1f;--ok-bg:#3DD9A41f;--warn-bg:#FACC151f;--accent-bg:#5A88FF1f;
+  --fill:rgba(255,255,255,.04);--fill-hover:rgba(255,255,255,.07);--fill-active:rgba(255,255,255,.10);
+  --shadow-sm:0 1px 2px rgb(0 0 0 / .4);
+  --anno:#C4B5FD;--anno-bg:#C4B5FD1f;--gone:#FF9AA5;
+}
+[data-theme="light"]{
+  color-scheme:light;
+  --canvas:#FAF9F7;--panel:#F2F0EC;--card:#FFFFFF;--raised:#EAE7E1;
+  --border-subtle:#E8E4DD;--border:#DAD5CC;--border-strong:#857C6E;
+  --tx1:#33302B;--tx2:#48433C;--tx3:#665F55;--tx4:#8A8275;
+  --accent:#2E6BFF;--accent-tx:#1F55D6;--accent-solid:#1F55D6;--on-accent:#FFFFFF;
+  --ok:#0A7A53;--warn:#6E6200;--danger:#BE2F3C;--danger-bg:#BE2F3C14;--ok-bg:#0A7A5314;--warn-bg:#6E620014;--accent-bg:#2E6BFF14;
+  --fill:rgba(26,24,21,.035);--fill-hover:rgba(26,24,21,.06);--fill-active:rgba(26,24,21,.09);
+  --shadow-sm:0 1px 2px rgb(26 24 21 / .06);
+  --anno:#6D28D9;--anno-bg:#6D28D914;--gone:#A3303C;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--canvas);color:var(--tx1);font-family:var(--font-sans);-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-xs)}
+svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+svg.i.s14{width:14px;height:14px}svg.i.s12{width:12px;height:12px}
+.tx3{color:var(--tx3)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* ---------- page chrome (outside the app frame, not product UI) ---------- */
+.demo{position:sticky;top:0;z-index:30;display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-5);align-items:center;padding:var(--sp-2) var(--sp-4);background:var(--raised);border-bottom:1px solid var(--border);font-size:12px;color:var(--tx3)}
+.demo b{font-weight:600;color:var(--tx1);font-size:13px}
+.demo .grp{display:flex;align-items:center;gap:var(--sp-2)}
+.seg{display:inline-flex;background:var(--fill-active);border-radius:var(--r-sm);padding:2px;font-size:12px}
+.seg button{border:0;background:none;border-radius:var(--r-xs);padding:3px var(--sp-3);color:var(--tx3);white-space:nowrap;min-height:24px}
+.seg button[aria-pressed="true"]{background:var(--card);color:var(--tx1);font-weight:500;box-shadow:var(--shadow-sm)}
+.seg.big{font-size:13px}.seg.big button{padding:5px var(--sp-3)}
+.wrap{max-width:1312px;margin:0 auto;padding:var(--sp-4) var(--sp-4) var(--sp-10)}
+.ptabs{display:flex;gap:var(--sp-5);border-bottom:1px solid var(--border);margin-bottom:var(--sp-4)}
+.ptab{position:relative;border:0;background:none;padding:var(--sp-2) 0 10px;font-size:14px;color:var(--tx3)}
+.ptab:hover{color:var(--tx1)}
+.ptab[aria-selected="true"]{color:var(--tx1)}
+.ptab[aria-selected="true"]::after{content:"";position:absolute;inset:auto 0 0 0;border-bottom:3px solid var(--accent)}
+.stepbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-3);margin:0 0 var(--sp-3)}
+.stepbar .lbl{font-size:12px;color:var(--tx3)}
+.stepbar .cap{font-size:13.5px;color:var(--tx2);flex:1;min-width:20rem}
+.stage{display:flex;justify-content:center}
+.app{width:1280px;max-width:100%;height:780px;display:grid;grid-template-columns:232px minmax(0,1fr);background:var(--canvas);border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden;box-shadow:0 10px 30px rgb(0 0 0 / .08)}
+.mockbtn{border:1px dashed var(--anno);background:var(--anno-bg);color:var(--anno);border-radius:var(--r-sm);padding:3px 10px;font-size:12px;font-weight:600;min-height:26px}
+.link{border:0;background:none;padding:0;font-size:12.5px;font-weight:500;color:var(--accent-tx);display:inline-flex;align-items:center;gap:4px;min-height:24px;text-decoration:none}
+.link:hover{text-decoration:underline;text-underline-offset:2px}
+
+/* design notes: NOT product UI; hidden unless "Design notes" is on */
+.newb{display:none;align-items:center;font:700 10px/16px var(--font-sans);letter-spacing:.04em;padding:0 6px;border-radius:var(--r-full);background:var(--anno-bg);color:var(--anno);box-shadow:inset 0 0 0 1px var(--anno);white-space:nowrap;text-transform:uppercase;vertical-align:1px;margin-left:4px}
+.anno{display:none;border:1px dashed var(--anno);background:var(--anno-bg);color:var(--anno);border-radius:var(--r-md);padding:5px 9px;font-size:12px;line-height:1.45}
+body.notes .newb{display:inline-flex}
+body.notes .anno{display:block}
+.okp{display:inline-flex;font:600 10.5px/16px var(--font-sans);padding:0 6px;border-radius:var(--r-full);color:var(--anno);box-shadow:inset 0 0 0 1px var(--anno);white-space:nowrap}
+
+/* ---------- sidebar (unchanged vocabulary) ---------- */
+.sb{border-right:1px solid var(--border);background:var(--panel);padding:var(--sp-3) var(--sp-2) var(--sp-3) var(--sp-3);font-size:13px;overflow-y:auto}
+.sb-h{padding:var(--sp-4) 4px 4px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--tx4)}
+.srow{position:relative;display:flex;align-items:center;gap:var(--sp-2);width:100%;min-height:26px;padding:4px 8px;margin-bottom:2px;border:0;background:none;border-radius:var(--r-md);text-align:left}
+.srow:hover{background:var(--fill-hover)}
+.srow.on{background:var(--raised)}
+.srow.on::before{content:"";position:absolute;left:-8px;top:50%;transform:translateY(-50%);height:16px;width:3px;border-radius:0 3px 3px 0;background:var(--accent)}
+.srow .t{flex:1;min-width:0;font:500 13px/1.4 var(--font-sans);color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow.on .t{color:var(--tx1);font-weight:600}
+.srow .ic{color:var(--tx4);display:flex}
+.badge{border-radius:var(--r-full);background:var(--danger);color:#fff;padding:0 6px;font:600 11px/18px var(--font-sans)}
+.st{width:7px;height:7px;border-radius:50%;flex-shrink:0;background:var(--tx4)}
+.st.run{background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg);animation:pulse 1.6s ease-in-out infinite}
+.st.att{background:var(--danger);box-shadow:0 0 0 3px var(--danger-bg);animation:pulse 1.2s ease-in-out infinite}
+.st.ok{background:var(--ok)}
+.st.idle{opacity:.6}
+.st.none{visibility:hidden}
+@keyframes pulse{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.st{animation:none !important}}
+
+/* ---------- main pane ---------- */
+.main{display:grid;grid-template-columns:minmax(0,1fr) 0;min-width:0;min-height:0;transition:grid-template-columns 200ms var(--ease-out)}
+.main.panel-open{grid-template-columns:minmax(0,1fr) 320px}
+@media (prefers-reduced-motion:reduce){.main{transition:none}}
+.conv{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
+.shead{height:44px;flex:none;display:flex;align-items:center;gap:var(--sp-2);padding:0 var(--sp-3) 0 var(--sp-4);border-bottom:1px solid var(--border)}
+.crumb{font:600 13.5px/1 var(--font-sans)}
+.shead .sp{margin-left:auto;display:flex;align-items:center;gap:var(--sp-2)}
+.hbtn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:var(--r-sm);border:1px solid transparent;background:none;font-size:12.5px;font-weight:500;color:var(--tx2)}
+.hbtn:hover{background:var(--fill-hover)}
+.hbtn[aria-expanded="true"]{background:var(--raised);color:var(--tx1)}
+.hbtn .n{color:var(--tx4);font-variant-numeric:tabular-nums}
+.scroll{flex:1;min-height:0;overflow-y:auto;scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){.scroll{scroll-behavior:auto}}
+.msgs{max-width:720px;margin:0 auto;padding:var(--sp-5);display:flex;flex-direction:column;gap:var(--sp-4)}
+
+/* messages */
+.uwrap{display:flex;justify-content:flex-end;align-items:flex-start;gap:6px;position:relative}
+.umsg{background:var(--fill);border:1px solid var(--border-subtle);border-radius:var(--r-lg);padding:9px 14px;font:400 14.5px/1.55 var(--font-sans);max-width:min(86%,60ch)}
+.amsg{font:400 14.5px/1.6 var(--font-sans);position:relative}
+.amsg p{margin:0}
+.more{opacity:0;width:24px;height:24px;border:0;background:none;border-radius:var(--r-xs);color:var(--tx3);display:grid;place-items:center;margin-top:6px}
+.uwrap:hover .more,.uwrap:focus-within .more,.more[aria-expanded="true"]{opacity:1}
+.more:hover{background:var(--fill-hover);color:var(--tx1)}
+.infull{opacity:0;font-size:12px;position:absolute;right:0;bottom:-22px}
+.mwrap.left .infull{right:auto;left:0}
+.mwrap:hover .infull,.mwrap:focus-within .infull{opacity:1}
+.mwrap{display:flex;flex-direction:column;position:relative}
+.mwrap .infull{align-self:flex-end}
+.mwrap.left .infull{align-self:flex-start}
+.fold{display:flex;align-items:center;gap:var(--sp-3);font-size:12px;color:var(--tx3)}
+.fold .line{flex:1;height:1px;background:var(--border-subtle)}
+.fold button{border:0;background:none;color:var(--tx3);font-size:12px;padding:0;min-height:24px}
+.fold button:hover{color:var(--tx1);text-decoration:underline}
+.since{display:flex;align-items:center;gap:var(--sp-3);font-size:12px;font-weight:600;color:var(--accent-tx)}
+.since .line{flex:1;height:1px;background:var(--accent);opacity:.45}
+.hint{font-size:12.5px;color:var(--tx3);display:flex;flex-wrap:wrap;align-items:center;gap:4px var(--sp-3);margin-top:6px}
+.hint b{color:var(--tx2);font-weight:600}
+.minibtn{height:24px;padding:0 8px;border-radius:var(--r-sm);border:1px solid var(--border);background:var(--card);font-size:12px;font-weight:500}
+.minibtn:hover{background:var(--fill-hover)}
+
+/* topic card (where work started) and outcome card (when it finished) */
+.card{border:1px solid var(--border-subtle);background:var(--card);border-radius:var(--r-md);padding:10px 12px;margin-top:8px}
+.card.flash{animation:flash 1.6s var(--ease-out) 1}
+@keyframes flash{0%,40%{box-shadow:0 0 0 3px var(--accent)}100%{box-shadow:0 0 0 0 transparent}}
+@media (prefers-reduced-motion:reduce){.card.flash{animation:none;outline:2px solid var(--accent)}}
+.ctop{display:flex;align-items:center;gap:var(--sp-2)}
+.ctitle{flex:1;min-width:0;border:0;background:none;padding:0;text-align:left;font-size:14px;font-weight:600;line-height:1.4}
+.ctitle:hover{text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--border-strong)}
+.cmeta{font-size:12px;color:var(--tx3);white-space:nowrap}
+.cline{display:flex;align-items:center;gap:var(--sp-2);margin:5px 0 0 15px;font-size:13px;line-height:1.45;color:var(--tx2)}
+.cline .who{font-weight:600;color:var(--tx1)}
+.cline .dur{margin-left:auto;font:500 11.5px/1 var(--font-mono);color:var(--tx3);white-space:nowrap}
+.cconc{margin:4px 0 0 15px;font-size:13.5px;line-height:1.5;color:var(--tx2);text-wrap:pretty}
+.cfoot{display:flex;flex-wrap:wrap;align-items:center;gap:6px var(--sp-3);margin:6px 0 0 15px}
+.lk{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:var(--r-full);background:var(--fill-active);font-size:12px;color:var(--tx2);border:0;white-space:nowrap}
+.lk:hover{background:var(--accent-bg);color:var(--accent-tx)}
+details.jobs{margin:4px 0 0 15px}
+details.jobs>summary{list-style:none;display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:12.5px;color:var(--tx3);min-height:24px}
+details.jobs>summary::-webkit-details-marker{display:none}
+details.jobs>summary:hover{color:var(--tx1)}
+details.jobs>summary svg{transition:transform var(--motion-fast) var(--ease-out)}
+details.jobs[open]>summary svg{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){details.jobs>summary svg{transition:none}}
+.jl{list-style:none;margin:4px 0 0;padding:2px 10px;background:var(--fill);border-radius:var(--r-sm)}
+.jl li{display:flex;flex-wrap:wrap;align-items:center;gap:2px var(--sp-2);padding:7px 0;font-size:12.5px;line-height:1.4}
+.jl li+li{border-top:1px solid var(--border-subtle)}
+.jl .jm{color:var(--tx3);font-size:12px;white-space:nowrap}
+.av{display:inline-grid;place-items:center;flex:none;font-weight:600;color:#fff;width:16px;height:16px;font-size:8.5px;border-radius:3px}
+/* question card: the existing one */
+.qcard{border:1px solid var(--border);border-left:3px solid var(--danger);background:var(--card);border-radius:var(--r-md);padding:10px 12px;margin-top:8px}
+.qcard .qh{font-size:12px;color:var(--tx3)}
+.qcard .qt{margin-top:3px;font-size:14px;line-height:1.5}
+.qopts{display:flex;flex-wrap:wrap;gap:var(--sp-2);margin-top:10px}
+.qopt{border:1px solid var(--border);background:var(--card);border-radius:var(--r-sm);padding:6px 10px;font-size:13px}
+.qopt:hover{border-color:var(--accent);background:var(--accent-bg)}
+.qdone{margin-top:6px;font-size:12.5px;color:var(--tx3)}
+
+/* focus line at the top of a filtered chat */
+.focusline{display:flex;align-items:center;gap:var(--sp-2);font-size:12.5px;color:var(--tx3);padding-bottom:var(--sp-2);border-bottom:1px solid var(--border-subtle)}
+.focusline b{color:var(--tx1);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---------- composer + topic chips ---------- */
+.composer{padding:0 0 var(--sp-3);flex:none}
+.comp-in{max-width:720px;margin:0 auto;padding:0 var(--sp-5)}
+.chips{display:flex;align-items:center;gap:6px;margin-bottom:8px;min-height:28px;flex-wrap:nowrap;overflow:hidden}
+.chip{display:inline-flex;align-items:center;gap:7px;height:28px;max-width:260px;min-width:96px;padding:0 11px 0 10px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);font-size:12.5px;font-weight:500;color:var(--tx2);flex:0 1 auto;box-shadow:var(--shadow-sm)}
+.chip span.l{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip:hover{border-color:var(--border-strong);color:var(--tx1)}
+.chip.att{border-color:color-mix(in srgb,var(--danger) 45%,transparent);background:var(--danger-bg);color:var(--tx1)}
+.chip.att .q{font-weight:700;color:var(--danger);margin-right:2px}
+.chip[aria-pressed="true"]{background:var(--accent-solid);border-color:transparent;color:var(--on-accent);max-width:300px;padding-right:4px}
+.chip[aria-pressed="true"] .st{background:var(--on-accent);box-shadow:none}
+.chip[aria-pressed="true"] .pre{opacity:.8;font-weight:400}
+.chip .x{width:20px;height:20px;border-radius:50%;display:grid;place-items:center}
+.chip:hover .x{background:rgb(255 255 255 / .18)}
+.chip.ovf{color:var(--tx3);padding:0 10px;flex:none;min-width:0}
+.chip.att{flex-shrink:0;max-width:220px}
+.chip.att[aria-pressed="true"]{max-width:300px}
+.chip[aria-pressed="true"]{flex:0 0 auto}
+.chip.enter{animation:chipin 260ms var(--ease-out)}
+@keyframes chipin{from{opacity:0;transform:translateY(6px)}}
+@media (prefers-reduced-motion:reduce){.chip.enter{animation:none}}
+.cbox{border:1px solid var(--border-subtle);border-radius:var(--r-lg);background:var(--card);padding:var(--sp-3) var(--sp-4);display:flex;align-items:flex-end;gap:var(--sp-2);box-shadow:var(--shadow-sm)}
+.cbox:focus-within{border-color:var(--accent)}
+.cbox textarea{flex:1;border:0;background:none;resize:none;font:400 14.5px/1.55 var(--font-sans);min-height:24px;max-height:120px;outline:none;padding:0;field-sizing:content}
+.cbox textarea::placeholder{color:var(--tx3)}
+.send{width:28px;height:28px;border-radius:var(--r-sm);border:0;display:grid;place-items:center;flex-shrink:0;background:var(--accent);color:var(--on-accent)}
+.send:disabled{background:var(--fill-active);color:var(--tx4);cursor:not-allowed}
+.metarow{display:flex;align-items:center;gap:var(--sp-2);margin-top:4px;font-size:12px;color:var(--tx3)}
+.mbtn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 8px;border-radius:var(--r-sm);border:0;background:transparent;color:var(--tx3);font-size:12px}
+.mbtn:hover{background:var(--fill-hover);color:var(--tx1)}
+
+/* first-use (brand-new project) */
+.first{flex:1;display:flex;flex-direction:column;justify-content:center;padding-bottom:var(--sp-10)}
+.first h2{margin:0 0 6px;text-align:center;font-size:20px;letter-spacing:-.01em}
+.first p{margin:0 auto var(--sp-5);text-align:center;color:var(--tx3);font-size:14px;max-width:46ch;line-height:1.5}
+
+/* ---------- All topics panel ---------- */
+.panel{overflow:hidden;border-left:1px solid var(--border);background:var(--canvas);display:flex;flex-direction:column;min-width:0}
+.panel[hidden]{display:none}
+.panel .ph{height:44px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 var(--sp-2) 0 var(--sp-4);border-bottom:1px solid var(--border);font-size:13px;font-weight:600;white-space:nowrap}
+.iconbtn{width:28px;height:28px;border:0;background:none;border-radius:var(--r-sm);display:grid;place-items:center;color:var(--tx3)}
+.iconbtn:hover{background:var(--fill-hover);color:var(--tx1)}
+.pbody{overflow-y:auto;padding:var(--sp-2) var(--sp-4) var(--sp-6);width:320px}
+.pg{margin-top:var(--sp-4);font-size:12px;font-weight:600;color:var(--tx3);display:flex;gap:6px}
+.pg .n{font-weight:500;color:var(--tx4)}
+.prow{width:100%;display:flex;align-items:flex-start;gap:var(--sp-2);padding:8px 6px;border:0;background:none;border-radius:var(--r-sm);text-align:left;font-size:13.5px;line-height:1.4}
+.prow:hover{background:var(--fill-hover)}
+.prow[aria-current="true"]{background:var(--accent-bg)}
+.prow .st{margin-top:6px}
+.prow .t{flex:1;min-width:0;font-weight:500}
+.prow .s{display:block;font-size:12px;color:var(--tx3);font-weight:400}
+.pnote{font-size:12px;color:var(--tx4);margin:2px 6px 0;line-height:1.45}
+.older{margin-top:var(--sp-4);padding-top:var(--sp-3);border-top:1px solid var(--border-subtle);font-size:12.5px;color:var(--tx3);display:flex;align-items:center;gap:var(--sp-2)}
+
+/* menu (Move to topic) — popover */
+.menu{margin:0;inset:auto;position:fixed;min-width:260px;background:var(--card);color:var(--tx1);border:1px solid var(--border);border-radius:var(--r-md);box-shadow:0 8px 24px rgb(0 0 0 / .16);padding:4px}
+.menu .mh{padding:6px 8px 4px;font-size:11.5px;font-weight:600;color:var(--tx4)}
+.menu button{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;padding:6px 8px;border-radius:var(--r-xs);font-size:13px;text-align:left;min-height:28px}
+.menu button:hover,.menu button:focus-visible{background:var(--fill-hover)}
+.menu button[aria-disabled="true"]{color:var(--tx4);cursor:default}
+.toast{position:absolute;left:50%;bottom:132px;transform:translateX(-50%);background:var(--tx1);color:var(--canvas);border-radius:var(--r-md);padding:8px 14px;font-size:13px;box-shadow:0 8px 24px rgb(0 0 0 / .2);z-index:5;display:flex;gap:var(--sp-3);align-items:center;white-space:nowrap}
+.toast button{border:0;background:none;color:inherit;font-weight:600;text-decoration:underline;padding:0}
+
+/* notes under the frame */
+.notes{margin-top:var(--sp-4);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-4)}
+.note{background:var(--panel);border-radius:var(--r-lg);padding:var(--sp-4)}
+.note h3{margin:0 0 var(--sp-2);font-size:13px;font-weight:600;color:var(--tx2)}
+.note p,.note li{margin:0;font-size:13.5px;line-height:1.5;color:var(--tx2)}
+.note ul,.note ol{margin:0;padding-left:18px}.note li+li{margin-top:5px}
+@media (max-width:1100px){.notes{grid-template-columns:1fr}}
+.doc{max-width:960px}
+.doc h2{font-size:20px;margin:0 0 var(--sp-2);letter-spacing:-.01em}
+.doc h3{font-size:15px;margin:var(--sp-6) 0 var(--sp-2)}
+.doc p,.doc li{font-size:14.5px;line-height:1.6;color:var(--tx2)}
+.doc p{margin:0 0 var(--sp-3)}
+.doc ul,.doc ol{margin:0 0 var(--sp-3);padding-left:20px}
+.doc li+li{margin-top:4px}
+.doc b{color:var(--tx1)}
+.doc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.45;margin:0 0 var(--sp-4)}
+.doc th,.doc td{text-align:left;vertical-align:top;padding:var(--sp-2) var(--sp-3);border-bottom:1px solid var(--border-subtle);color:var(--tx2)}
+.doc thead th{font-size:12px;color:var(--tx3);font-weight:600;border-bottom:1px solid var(--border)}
+.doc tbody th{font-weight:600;color:var(--tx1)}
+.fb{background:var(--panel);border-radius:var(--r-lg);padding:var(--sp-4) var(--sp-5);margin:0 0 var(--sp-4);font-size:14.5px;line-height:1.6;color:var(--tx2)}
+.gone{color:var(--gone);text-decoration:line-through;text-decoration-thickness:1px}
+.rule{counter-increment:r;display:grid;grid-template-columns:28px minmax(0,1fr);gap:var(--sp-2);margin:0 0 var(--sp-3)}
+.rule::before{content:counter(r);width:22px;height:22px;border-radius:50%;background:var(--accent-bg);color:var(--accent-tx);font:600 12px/22px var(--font-sans);text-align:center}
+.rules{counter-reset:r}
+.rule p{margin:0}
+</style>
+</head>
+<body>
+<div class="demo" role="region" aria-label="Mockup controls">
+  <b>One chat per project, calmer: round 3</b>
+  <span>Desktop · mockup, nothing here reaches a box</span>
+  <a class="link" href="https://3655737043030f5927b6c531f05ea650.boxes.mantaui.com/pages/consolidated-work-r2" title="Round 2 (also mockup-r2.html in this folder)">← Round 2</a>
+  <span class="grp" style="margin-left:auto">
+    <label style="display:inline-flex;align-items:center;gap:6px;color:var(--anno);font-weight:600"><input type="checkbox" id="notesT"> Design notes (what’s new)</label>
+  </span>
+  <span class="grp">Theme <span class="seg" id="themeSeg"><button type="button" data-theme-set="light" aria-pressed="true">Light</button><button type="button" data-theme-set="dark" aria-pressed="false">Dark</button></span></span>
+</div>
+
+<div class="wrap">
+  <div class="ptabs" role="tablist" aria-label="Round 3">
+    <button type="button" class="ptab" role="tab" id="t-design" aria-selected="true" aria-controls="p-design" data-tab="design">The design</button>
+    <button type="button" class="ptab" role="tab" id="t-changes" aria-selected="false" aria-controls="p-changes" tabindex="-1" data-tab="changes">What changed, the rules &amp; your decisions</button>
+  </div>
+
+  <section role="tabpanel" id="p-design" aria-labelledby="t-design">
+    <div class="stepbar">
+      <span class="lbl">Same project, three moments:</span>
+      <span class="seg big" id="mSeg">
+        <button type="button" data-m="1" aria-pressed="false">1 · Brand-new project</button>
+        <button type="button" data-m="2" aria-pressed="false">2 · Two topics going</button>
+        <button type="button" data-m="3" aria-pressed="true">3 · Back after a week</button>
+      </span>
+      <button type="button" class="mockbtn" id="laterBtn" title="Mock clock: moves time forward so you can see Done clear itself">Mock: two days later</button>
+    </div>
+    <p class="stepbar cap" id="mCap" style="margin-top:-4px"></p>
+    <div class="stage"><div class="app">
+      <nav class="sb" aria-label="Sidebar" id="sb"></nav>
+      <div class="main" id="main">
+        <div class="conv">
+          <header class="shead"><span class="crumb">Envie</span><span class="sp" id="hdrR"></span></header>
+          <div class="scroll" id="scroll"><div class="msgs" id="msgs"></div></div>
+          <div class="composer" id="composer"><div class="comp-in">
+            <div class="chips" role="group" aria-label="Topics in progress" id="chips"></div>
+            <div class="cbox"><label for="ta" class="vh">Message Manta</label><textarea id="ta" rows="1" placeholder="Message Manta"></textarea><button type="button" class="send" id="sendBtn" aria-label="Send" disabled title="Type a message first"><svg class="i s14" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div>
+            <div class="metarow"><button type="button" class="mbtn" data-toast="The existing model picker: Manta’s own model, which you can change.">Opus 5.5 <svg class="i s12" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><span style="margin-left:auto" id="compHint"></span></div>
+          </div></div>
+          <div id="toastSlot"></div>
+        </div>
+        <aside class="panel" id="panel" aria-label="All topics" hidden></aside>
+      </div>
+    </div></div>
+    <p class="vh" aria-live="polite" id="live"></p>
+    <div class="notes" id="notes"></div>
+  </section>
+
+  <section role="tabpanel" id="p-changes" aria-labelledby="t-changes" hidden>
+    <div class="doc">
+      <h2>Round 3: one design, calmer, with topic chips</h2>
+      <div class="fb">You said round 2 was the right direction but busy; that a message’s topic shouldn’t depend on the model guessing; that in-progress topics could be chips above the composer that filter the chat; that you like “Since you were here”; and that busy is fine if it builds up as a project gets used.</div>
+
+      <h3>Recommendation in one paragraph</h3>
+      <p>Base: round 2’s “Focus on one topic”. The chips above the composer replace the always-open right panel as the way to see and open what’s moving: <b>red with a “?”</b> for waiting on you (as the sidebar marks a question), the sidebar’s <b>pulsing blue dot</b> for in progress. Clicking a chip shows only that topic’s messages and makes it where your next message goes; clicking it again goes back to the whole chat. Which topic a message belongs to follows five plain rules, never a guess. The panel stays, closed, behind “All topics”, which only appears once a project has finished topics or more than four active ones.</p>
+
+      <h3>What I removed or hid, compared with round 2</h3>
+      <table>
+        <thead><tr><th>Round 2</th><th>Round 3</th></tr></thead>
+        <tbody>
+          <tr><td>Right-hand topic panel, always open</td><td>Closed by default, behind <b>All topics</b> in the header. The button only appears when there is something the chips don’t show (finished topics, or more than four active ones).</td></tr>
+          <tr><td>Project title and summary at the top of the panel</td><td><span class="gone">Removed</span> from the chat page. It is Fleet’s job.</td></tr>
+          <tr><td>Bar across the top in focus (“Showing one topic … Back to full chat”)</td><td>The selected chip says it (“Replying in …”, with ×). One quiet line at the top of the filtered chat.</td></tr>
+          <tr><td>Status word on every card (“In progress”, “Done”)</td><td>The dot says it; words only where you act (“Waiting on you”) or when finished (“Done · took 3 h”).</td></tr>
+          <tr><td>“Added to …” under replies + “Not this one?”</td><td><span class="gone">Removed</span>. The rules decide; Manta only suggests, and only when it thinks a message is related.</td></tr>
+          <tr><td>Message split into parts, quoted pieces, “Keep as one topic”</td><td><span class="gone">Removed</span>. A message is never cut up. If one message starts two pieces of work, it belongs to both topics, whole.</td></tr>
+          <tr><td>“In full chat” link under every message in focus</td><td>Shown only when you point at a message.</td></tr>
+          <tr><td>Topic card repeated in the chat and in the panel</td><td>Once, where the work started. Later, only three kinds of update post into the chat: needs you, finished, stopped.</td></tr>
+          <tr><td>“Leaves Done on Saturday” on each finished topic, agent avatars on outcome cards</td><td><span class="gone">Removed</span>. One line in All topics explains when Done clears; agents are inside Agent work.</td></tr>
+          <tr><td>“New 1…8” badges and notes inside the app frame</td><td>Off by default; tick “Design notes” to see them.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Which topic a message belongs to: the rules</h3>
+      <div class="rules">
+        <div class="rule"><p><b>A chip is selected → that topic.</b> What you send while a topic chip is selected goes to that topic, and so does Manta’s reply. The chip reads “Replying in …”, right above where you type, so you always see the target.</p></div>
+        <div class="rule"><p><b>You answer a topic’s question → that topic.</b> Picking an option or typing an answer on a question card adds it to the topic the question came from.</p></div>
+        <div class="rule"><p><b>No chip selected → plain chat with Manta.</b> It becomes a topic only if Manta actually starts work on it (hands it to an agent). That message and Manta’s reply then belong to the new topic. If one message starts two pieces of work, it belongs to both, whole. Questions and quick answers stay plain chat and never make a topic.</p></div>
+        <div class="rule"><p><b>Manta may suggest, never move.</b> If Manta thinks a plain-chat message is about an existing topic, it says so under its reply (“Looks related to … · Move it there”). Nothing moves until you click.</p></div>
+        <div class="rule"><p><b>Moving is one explicit action.</b> Point at any message of yours, open ⋯, “Move to topic…”. You can undo it.</p></div>
+      </div>
+      <p>Why plain chat rather than “every message starts a topic”: most messages are back-and-forth (“which map provider do we use?”). Making each one a topic would fill the chips with things nobody is working on, which is the busyness you’re worried about. A handoff to an agent is something the box sees for certain, so “a topic exists when work exists” needs no guessing. Manta decides whether to start work, as it does today; it no longer decides where your words go.</p>
+
+      <h3>How the page fills up over time</h3>
+      <table>
+        <thead><tr><th>Element</th><th>Appears when</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Chat + composer</th><td>Always. A brand-new project is just “Tell Manta what you need” and the box to type in.</td></tr>
+          <tr><th scope="row">Topic chips</th><td>From the first piece of work Manta starts; each leaves when its topic finishes. Up to four show, then “+N”.</td></tr>
+          <tr><th scope="row">“Since you were here” line</th><td>Only when something happened since your last visit.</td></tr>
+          <tr><th scope="row">All topics</th><td>Once there is a finished topic or more than four active ones.</td></tr>
+          <tr><th scope="row">Older</th><td>Once a finished topic has cleared from Done (inside All topics).</td></tr>
+        </tbody>
+      </table>
+
+      <h3>New concepts (round 3)</h3>
+      <table>
+        <thead><tr><th>#</th><th>Concept</th><th>Asked for, or my proposal</th><th>What it takes to build</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Topic chips above the composer (red “?” = waiting on you, pulsing blue = in progress); click = focus, click again = whole chat</td><td>Asked</td><td>The box’s requests already have status; chips draw them. Focus filters the chat by topic.</td></tr>
+          <tr><td>2</td><td>Selected chip = where your message goes (“Replying in …”)</td><td>Asked (your rule, refined)</td><td>The send carries the selected topic; today the box assigns messages to requests with a model, so this replaces that for focused sends.</td></tr>
+          <tr><td>3</td><td>Topic starts only when Manta hands work to an agent; plain chat otherwise</td><td>Proposal (one of the two options you gave)</td><td>Tie topic creation to the handoff, which the box already records with its asking message.</td></tr>
+          <tr><td>4</td><td>All topics: the round 2 panel, closed by default; button appears progressively</td><td>Proposal <span class="okp">proposed, needs your OK</span></td><td>Same panel as round 2, behind a header button.</td></tr>
+          <tr><td>5</td><td>“Looks related to … · Move it there” suggestion</td><td>Asked (suggest, never move)</td><td>One check after Manta replies; shown only when it finds a match.</td></tr>
+          <tr><td>6</td><td>⋯ → Move to topic…, with Undo</td><td>Asked (one explicit action)</td><td>Re-tag a message; the topic’s agent sees it on its next round.</td></tr>
+          <tr><td>7</td><td>“Since you were here” line</td><td>Liked in round 2</td><td>Stored “last seen” per project.</td></tr>
+          <tr><td>8</td><td>Done clears itself 2 days after you first saw it; Older keeps it</td><td>Asked (rule is my proposal)</td><td>Stored “first seen” per finished topic.</td></tr>
+        </tbody>
+      </table>
+      <p>Reused as they are: the chat composer and model picker, the question card, the sidebar’s status dots and colours, Agent work and the outcome card from round 2.</p>
+
+      <h3>Your decisions (my recommendation)</h3>
+      <ol>
+        <li><b>A message sent with no chip selected:</b> plain chat that becomes a topic only when Manta starts work, or always a new topic? <i>Plain chat.</i></li>
+        <li><b>The right-hand panel:</b> closed behind “All topics”, appearing only once there’s something to list? <i>Yes.</i> <span class="okp">proposed, needs your OK</span></li>
+        <li><b>The in-progress indicator on chips:</b> you said “spinning”; I used the sidebar’s pulsing blue dot so “in progress” looks the same everywhere. <i>Keep the dot.</i></li>
+        <li><b>Chips shown before “+N”:</b> <i>four</i>, waiting-on-you first.</li>
+        <li><b>A finished topic:</b> its chip leaves at once; the outcome posts into the chat and sits in Done (All topics) until 2 days after you first saw it. <i>Yes.</i></li>
+        <li><b>Replying in a finished topic</b> (click its card, then write): reopens it and its chip comes back. <i>Yes.</i></li>
+      </ol>
+    </div>
+  </section>
+</div>
+
+<script>
+"use strict";
+const AG={manta:{n:"Manta",c:"#2E6BFF",i:"M"},dev:{n:"Dev",c:"#0A7A53",i:"D"},des:{n:"Designer",c:"#A63D86",i:"Pd"},rev:{n:"Reviewer",c:"#8A5A00",i:"R"}};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const I={
+  chev:'<svg class="i s12" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  x:'<svg class="i s12" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  dots:'<svg class="i s14" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>',
+  list:'<svg class="i s14" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
+  bell:'<svg class="i s14" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
+  grid:'<svg class="i s14" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
+  pr:'<svg class="i s12" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6 8v8M18 16V9a3 3 0 0 0-3-3h-4"/></svg>',
+  live:'<svg class="i s12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  search:'<svg class="i s12" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>'
+};
+const av=k=>`<span class="av" style="background:${AG[k].c}" aria-hidden="true">${AG[k].i}</span>`;
+const NEW=n=>`<span class="newb" title="New concept ${n}: see the second tab">New ${n}</span>`;
+
+/* ---------------- Envie, three moments ---------------- */
+const TOPICS={
+  menus:{title:"Read menus from restaurants’ own sites",asked:"Monday",
+    now:{a:"dev",t:"Building the menu reader",d:"2 h 05 min"},
+    jobs:[{a:"dev",t:"Build the menu reader",s:"run",m:"Opus 5.5",d:"2 h 05 min"}],
+    done:{concl:"Menus are read for 41 of the 50 test restaurants. The 9 misses only publish PDF menus; a follow-up is suggested, not started.",took:"1 day 5 h",when:"Tuesday",links:[["pr","PR #212 · merged"],["live","Live on envie.app"]],
+      jobs:[{a:"dev",t:"Build the menu reader",s:"ok",m:"Opus 5.5",d:"3 h 10 min"},{a:"rev",t:"Review",s:"ok",m:"GPT-6.2",d:"18 min"},{a:"dev",t:"Fix round: 2 review findings",s:"ok",m:"Sonnet 5",d:"40 min"},{a:"dev",t:"Check the 50 test restaurants",s:"ok",m:"Sonnet 5",d:"1 h 5 min"}]}},
+  dish:{title:"Dish filter: show full dish names",asked:"Monday",
+    now:{a:"des",t:"Mocking up the dish list with names on two lines",d:"25 min"},
+    jobs:[{a:"des",t:"Mock up the dish list",s:"run",m:"Opus 5.5",d:"25 min"}]},
+  address:{title:"Two-line address on quotes",
+    done:{concl:"Every quote now shows the address on two lines; long street names no longer get cut.",took:"3 h 20 min",when:"Wednesday",links:[["pr","PR #208 · merged"]],
+      jobs:[{a:"dev",t:"Build",s:"ok",m:"Sonnet 5",d:"1 h 2 min"},{a:"rev",t:"Review",s:"ok",m:"GPT-6.2",d:"11 min"}]}},
+  map:{title:"iOS map filters",
+    q:{who:"Designer",text:"Filter chips above the map (direction A), or in a sheet under it (direction B)? Both mockups are in Agent work.",opts:["Chips above the map (A)","A sheet under the map (B)"]},
+    jobs:[{a:"des",t:"Mock up both directions",s:"ok",m:"Opus 5.5",d:"41 min"}]},
+  refresh:{title:"Keep menus when a restaurant’s site is down",
+    now:{a:"dev",t:"Building the fix: a failing site keeps its last good menu",d:"1 h 10 min"},
+    jobs:[{a:"dev",t:"Find why menus were deleted",s:"ok",m:"Opus 5.5",d:"12 min"},{a:"rev",t:"Check the plan",s:"ok",m:"GPT-6.2",d:"6 min"},{a:"dev",t:"Build the fix",s:"run",m:"Sonnet 5",d:"1 h 10 min"}]},
+  photos:{title:"Restaurant photos from Google Places",
+    now:{a:"dev",t:"Adding photos to the restaurant page",d:"40 min"},jobs:[{a:"dev",t:"Add photos",s:"run",m:"Sonnet 5",d:"40 min"}]},
+  robots:{title:"Respect robots.txt when reading menus",
+    now:{a:"dev",t:"Checking each test site’s robots.txt",d:"15 min"},jobs:[{a:"dev",t:"Check robots.txt",s:"run",m:"Sonnet 5",d:"15 min"}]}
+};
+const clone=o=>JSON.parse(JSON.stringify(o));
+function moment(m){
+  const T=clone(TOPICS);
+  const tp=(id,st,extra={})=>Object.assign({id,st},T[id],extra);
+  if(m===1) return {topics:[],msgs:[],older:0,sinceSeen:false};
+  if(m===2) return {older:0,topics:[tp("menus","run"),tp("dish","run")],msgs:[
+    {k:"u",at:"Monday 10:02",text:"read menus from the restaurants’ own sites instead of Google, start with the 50 test ones",t:["menus"]},
+    {k:"m",text:"Dev will build it, and the reviewer checks it before it ships.",card:"menus",t:["menus"]},
+    {k:"u",at:"Monday 10:20",text:"which map provider do we use on iOS right now?",t:[]},
+    {k:"m",text:"Apple Maps on iOS, Mapbox on the web. Switching iOS to Mapbox would make the two look the same, at about $50 a month for your traffic.",t:[]},
+    {k:"u",at:"Monday 10:31",text:"the dish filter cuts names, show them in full",t:["dish"]},
+    {k:"m",text:"The Designer will mock up the dish list first, so you can pick before Dev builds it.",card:"dish",t:["dish"]}
+  ]};
+  /* m===3: a week later */
+  return {older:6,sinceOpen:false,topics:[
+    tp("map","att"),tp("refresh","run"),tp("dish","run",{now:{a:"des",t:"Second pass on the dish list after your note",d:"12 min"}}),tp("photos","run"),tp("robots","run"),
+    tp("menus","ok",{seen:false}),tp("address","ok",{seen:false})],
+  msgs:[
+    {k:"fold",n:11},
+    {k:"u",at:"Monday 10:02",text:"read menus from the restaurants’ own sites instead of Google, start with the 50 test ones",t:["menus"],early:true},
+    {k:"m",text:"Dev will build it, and the reviewer checks it before it ships.",card:"menus",t:["menus"],early:true},
+    {k:"u",at:"Monday 10:31",text:"the dish filter cuts names, show them in full",t:["dish"],early:true},
+    {k:"m",text:"The Designer will mock up the dish list first, so you can pick before Dev builds it.",card:"dish",t:["dish"],early:true},
+    {k:"u",at:"Tuesday 9:12",text:"addresses get cut off on quotes, put them on two lines",t:["address"]},
+    {k:"m",text:"Dev is on it.",card:"address",t:["address"]},
+    {k:"u",at:"Wednesday 17:20",text:"map filters for iOS: mock up two directions, I want to pick. Also add restaurant photos from Google Places",t:["map","photos"]},
+    {k:"m",text:"Two pieces of work: the Designer mocks up both map directions, and Dev adds the photos.",cards:["map","photos"],t:["map","photos"]},
+    {k:"u",at:"Wednesday 17:45",text:"the refresh deleted Chez Paul’s menu when their site was down, fix that and make sure we respect robots.txt",t:["refresh","robots"]},
+    {k:"m",text:"Two pieces of work, both for Dev: the refresh fix first, then a robots.txt check on every test site.",cards:["refresh","robots"],t:["refresh","robots"]},
+    {k:"since",t:[]},
+    {k:"upd",kind:"done",tid:"menus",t:["menus"]},
+    {k:"upd",kind:"done",tid:"address",t:["address"]},
+    {k:"upd",kind:"ask",tid:"map",t:["map"]}
+  ]};
+}
+const CAPS={
+  1:"A project you just added. Only the chat and the box to type in. No chips, no panel, nothing to read yet. Try typing a piece of work (“fix the quote PDF”) or a question.",
+  2:"A couple of days in. Two pieces of work are moving, so two chips sit above the composer. A plain question (“which map provider…”) stayed chat and made no chip. No “All topics” yet: the chips already show everything.",
+  3:"Back after a week. The chat opens at “Since you were here”: two things finished, one question waits. Five topics are active: four chips and “+1”. “All topics” has appeared, because there are finished topics to list."
+};
+
+/* ---------------- state ---------------- */
+let S;
+const tpc=id=>S.topics.find(t=>t.id===id);
+function reset(m){
+  S=Object.assign({m,focus:null,panel:false,toast:null,later:false,showEarly:false,starting:0,uid:0,suggest:null},moment(m));
+  S.msgs.forEach(x=>x.id="m"+(S.uid++));
+}
+const active=()=>S.topics.filter(t=>t.st==="att"||t.st==="run");
+const doneT=()=>S.topics.filter(t=>t.st==="ok"&&!t.cleared);
+
+/* ---------------- sidebar ---------------- */
+function renderSb(){
+  const envDot=S.topics.some(t=>t.st==="att")?"att":S.topics.some(t=>t.st==="run")?"run":"idle";
+  const att=S.topics.filter(t=>t.st==="att").length;
+  const proj=[["Envie",envDot,true],["ronda","run"],["Leasebot","att"],["Capo","idle"],["cantina","idle"],["MantaUI","idle"]];
+  document.getElementById("sb").innerHTML=`
+    <button type="button" class="srow" data-toast="Needs you: unchanged."><span class="ic">${I.bell}</span><span class="t">Needs you</span><span class="badge">${att+1}</span></button>
+    <button type="button" class="srow" data-toast="Fleet: unchanged (title, first paragraph, Working now)."><span class="ic">${I.grid}</span><span class="t">Fleet</span></button>
+    <div class="sb-h">Projects</div>
+    ${proj.map(([n,d,on])=>`<button type="button" class="srow${on?" on":""}" ${on?'aria-current="page"':`data-toast="${n}: opens its one chat."`}><span class="st ${d}"></span><span class="t">${n}</span></button>`).join("")}
+    <div class="sb-h">Personal</div>
+    <button type="button" class="srow" data-toast="Personal: the one chat for things that belong to no project."><span class="st idle"></span><span class="t">Personal</span></button>`;
+}
+
+/* ---------------- chat ---------------- */
+function jobs(list,key){
+  return `<details class="jobs" data-k="${key}"><summary>${I.chev} Agent work · ${list.length}</summary><ul class="jl">${list.map(j=>`<li>${av(j.a)}<span>${esc(AG[j.a].n)} · ${esc(j.t)}</span><span class="jm"><span class="st ${j.s==="run"?"run":"ok"}" style="display:inline-block;vertical-align:1px;margin-right:4px"></span>${j.s==="run"?"running "+esc(j.d):"took "+esc(j.d)} · ${esc(j.m)}</span><button type="button" class="link" data-toast="Opens “${esc(AG[j.a].n+" · "+j.t)}” read-only, as Open session does today.">Open</button></li>`).join("")}</ul></details>`;
+}
+function topicCard(id){
+  const t=tpc(id); if(!t) return "";
+  let line="";
+  if(t.starting) line=`<div class="cline"><span class="tx3">Manta is choosing who takes it…</span></div>`;
+  else if(t.st==="att") line=`<div class="cline"><span>Waiting on you · <button type="button" class="link" data-act="scrollq" data-id="${t.id}">see the question</button></span></div>`;
+  else if(t.st==="run"&&t.now) line=`<div class="cline">${av(t.now.a)}<span><span class="who">${esc(AG[t.now.a].n)}</span> · ${esc(t.now.t)}</span><span class="dur">${esc(t.now.d)}</span></div>`;
+  else if(t.st==="ok") line=`<div class="cline tx3">Done ${esc(t.done.when)} · <button type="button" class="link" data-act="scrollo" data-id="${t.id}">see the outcome</button></div>`;
+  const dot=t.starting?"run":t.st;
+  return `<div class="card" data-card="${t.id}"><div class="ctop"><span class="st ${dot}"></span><button type="button" class="ctitle" data-act="focus" data-id="${t.id}" title="Show only this topic">${esc(t.title)}</button>${NEW(3)}</div>${line}${t.st!=="ok"&&t.jobs&&!t.starting?jobs(t.jobs,"c-"+t.id):""}</div>`;
+}
+function outcomeCard(id){
+  const t=tpc(id),d=t.done;
+  return `<div class="card" data-outcome="${t.id}"><div class="ctop"><span class="st ok"></span><button type="button" class="ctitle" data-act="focus" data-id="${t.id}" title="Show only this topic">${esc(t.title)}</button><span class="cmeta">Done · took ${esc(d.took)}</span></div>
+    <p class="cconc">${esc(d.concl)}</p>
+    <div class="cfoot">${d.links.map(([k,l])=>`<button type="button" class="lk" data-toast="Opens ${esc(l)}.">${I[k]}${esc(l)}</button>`).join("")}</div>${jobs(d.jobs,"o-"+t.id)}</div>`;
+}
+function qCard(id){
+  const t=tpc(id);
+  if(!t.q) return "";
+  if(t.answered) return `<div class="qcard" style="border-left-color:var(--border)"><div class="qh">${esc(t.q.who)} asked</div><div class="qt">${esc(t.q.text)}</div><div class="qdone">You answered: ${esc(t.answered)}</div></div>`;
+  return `<div class="qcard" data-q="${t.id}"><div class="qh">${esc(t.q.who)} needs you · ${esc(t.title)}</div><div class="qt">${esc(t.q.text)}</div>
+    <div class="qopts">${t.q.opts.map(o=>`<button type="button" class="qopt" data-act="answer" data-id="${t.id}" data-v="${esc(o)}">${esc(o)}</button>`).join("")}</div>
+    <div class="hint" style="margin-top:8px">Or select its chip and write your own answer.</div></div>`;
+}
+function msgHtml(x){
+  const inFocus=!!S.focus;
+  const full=inFocus?`<button type="button" class="link infull" data-act="infull" data-mid="${x.id}">In full chat</button>`:"";
+  if(x.k==="fold") return S.showEarly?"":`<div class="fold"><span class="line"></span><button type="button" data-act="early">Earlier this week · ${x.n} messages</button><span class="line"></span></div>`;
+  if(x.early&&!S.showEarly&&!inFocus) return "";
+  if(x.k==="since") return `<div class="since" id="sinceLine"><span>Since you were here · last Thursday</span>${NEW(7)}<span class="line"></span></div>`;
+  if(x.k==="u") return `<div class="mwrap" data-mid="${x.id}"><div class="uwrap"><button type="button" class="more" data-act="menu" data-mid="${x.id}" aria-label="More for this message" aria-haspopup="menu" aria-expanded="false">${I.dots}</button><div class="umsg">${esc(x.text)}</div></div>${full}</div>`;
+  if(x.k==="m"){
+    let s=`<div class="amsg"><p>${esc(x.text)}</p>`;
+    let cs=x.cards||(x.card?[x.card]:[]);
+    if(S.focus) cs=cs.filter(c=>c===S.focus&&tpc(c).st!=="ok");
+    s+=cs.map(topicCard).join("");
+    if(x.sugg){
+      const t=tpc(x.sugg);
+      s+= x.suggState==="moved"?`<div class="hint"><span>Moved to <b>${esc(t.title)}</b>.</span></div>`
+        : x.suggState==="kept"?"":`<div class="hint"><span>Looks related to <b>${esc(t.title)}</b>.</span><button type="button" class="minibtn" data-act="suggmove" data-mid="${x.id}">Move it there</button><button type="button" class="link" data-act="suggkeep" data-mid="${x.id}">Keep here</button>${NEW(5)}</div>`;
+    }
+    return `<div class="mwrap left" data-mid="${x.id}">${s}</div>${full}</div>`;
+  }
+  if(x.k==="upd"){
+    const t=tpc(x.tid);
+    if(x.kind==="done") return `<div class="mwrap left" data-mid="${x.id}"><div class="amsg">${outcomeCard(x.tid)}</div>${full}</div>`;
+    if(x.kind==="ask") return `<div class="mwrap left" data-mid="${x.id}"><div class="amsg">${qCard(x.tid)}</div>${full}</div>`;
+  }
+  return "";
+}
+function visibleMsgs(){
+  if(!S.focus) return S.msgs;
+  return S.msgs.filter(x=>x.t&&x.t.includes(S.focus));
+}
+function renderChat(keepScroll){
+  const el=document.getElementById("msgs"),sc=document.getElementById("scroll");
+  const prev=sc.scrollTop;
+  const conv=document.querySelector(".conv");
+  const first=S.m===1&&S.msgs.length===0;
+  conv.querySelector(".scroll").hidden=first;
+  let fe=conv.querySelector(".first");
+  if(first){
+    if(!fe){fe=document.createElement("div");fe.className="first";conv.insertBefore(fe,document.getElementById("composer"));}
+    fe.innerHTML=`<h2>Tell Manta what you need in Envie</h2><p>Ask a question, or describe a piece of work. When Manta starts work on something, it shows up above the box as a topic you can follow.</p>`;
+    fe.appendChild(document.getElementById("composer"));
+    return;
+  }
+  if(fe){conv.insertBefore(document.getElementById("composer"),fe);fe.remove();}
+  let html="";
+  if(S.focus){
+    const t=tpc(S.focus);
+    html+=`<div class="focusline"><span>Only messages about</span><b>${esc(t.title)}</b><button type="button" class="link" data-act="unfocus" style="margin-left:auto">Show the whole chat</button></div>`;
+    if(t.st==="ok") html+=`<p class="hint" style="margin:0">This topic is done. Writing here reopens it.</p>`;
+  }
+  html+=visibleMsgs().map(msgHtml).join("");
+  if(S.focus&&tpc(S.focus).st!=="ok"&&!visibleMsgs().some(x=>x.k==="upd")){/* nothing extra */}
+  el.innerHTML=html;
+  el.querySelectorAll("details.jobs").forEach(d=>{if(S.openJobs&&S.openJobs.has(d.dataset.k))d.open=true;d.addEventListener("toggle",()=>{S.openJobs=S.openJobs||new Set();d.open?S.openJobs.add(d.dataset.k):S.openJobs.delete(d.dataset.k);});});
+  if(keepScroll) sc.scrollTop=prev;
+}
+
+/* ---------------- chips ---------------- */
+const MAXCHIPS=4;
+function renderChips(){
+  const box=document.getElementById("chips");
+  let list=active().sort((a,b)=>(a.st==="att"?0:1)-(b.st==="att"?0:1));
+  const sel=S.focus?tpc(S.focus):null;
+  /* a focused done topic still shows as the selected chip: it's where your message goes */
+  /* order stays put when you click (no jumping); a selected topic that isn't among the first chips is shown first */
+  const max=sel?MAXCHIPS-1:MAXCHIPS;
+  if(sel&&list.indexOf(sel)<0) list=[sel,...list];
+  else if(sel&&list.indexOf(sel)>=max) list=[sel,...list.filter(t=>t!==sel)];
+  const shown=list.slice(0,max),rest=list.length-shown.length;
+  box.innerHTML=shown.map(t=>{
+    const on=S.focus===t.id;
+    const dot=t.starting?"run":t.st;
+    const lbl=t.st==="att"?`<span class="q" aria-hidden="true">?</span> ${esc(t.title)}<span class="vh"> (needs you)</span>`:esc(t.title);
+    return `<button type="button" class="chip ${t.st==="att"?"att":""} ${S.enter===t.id?"enter":""}" aria-pressed="${on}" data-act="chip" data-id="${t.id}" title="${esc(t.title)}${t.st==="att"?" · needs you":""} · ${on?"click for the whole chat":"click to show only this topic"}">`+
+      `<span class="st ${dot}"></span><span class="l">${on?`<span class="pre">Replying in </span>`:""}${on?esc(t.title):lbl}</span>${on?`<span class="x" aria-hidden="true">${I.x}</span>`:""}</button>`;
+  }).join("")+(rest>0?`<button type="button" class="chip ovf" data-act="panel" title="Show all topics">+${rest}</button>`:"")+(list.length?NEW(1)+(sel?NEW(2):""):"");
+  box.hidden=list.length===0;
+  S.enter=null;
+  const ta=document.getElementById("ta");
+  ta.placeholder=sel?(sel.st==="ok"?"Write to reopen this topic":"Reply about this topic"):(S.m===1&&!S.msgs.length?"e.g. read menus from the restaurants’ own sites":"Message Manta");
+  document.getElementById("compHint").textContent=sel?"Esc · whole chat":"";
+}
+
+/* ---------------- header + panel ---------------- */
+function panelAvailable(){return doneT().length>0||S.older>0||active().length>MAXCHIPS;}
+function renderHdr(){
+  const r=document.getElementById("hdrR");
+  if(!panelAvailable()){r.innerHTML="";S.panel=false;}
+  else r.innerHTML=`<button type="button" class="hbtn" data-act="panel" aria-expanded="${S.panel}" aria-controls="panel">${I.list} All topics <span class="n">${active().length+doneT().length}</span></button>${NEW(4)}`;
+  const p=document.getElementById("panel"),main=document.getElementById("main");
+  main.classList.toggle("panel-open",S.panel);
+  p.hidden=!S.panel;
+  if(!S.panel) return;
+  const row=t=>`<button type="button" class="prow" data-act="focus" data-id="${t.id}" ${S.focus===t.id?'aria-current="true"':""}><span class="st ${t.starting?"run":t.st}"></span><span class="t">${esc(t.title)}<span class="s">${t.st==="att"?esc(t.q.who)+" asked you":t.st==="run"&&t.now?esc(AG[t.now.a].n)+" · "+esc(t.now.d):t.st==="ok"?"Done "+esc(t.done.when)+" · took "+esc(t.done.took):"Starting"}</span></span></button>`;
+  const wt=active().filter(t=>t.st==="att"),ip=active().filter(t=>t.st==="run"),dn=doneT();
+  p.innerHTML=`<div class="ph">All topics<button type="button" class="iconbtn" data-act="panel" aria-label="Close all topics">${I.x}</button></div><div class="pbody">
+    ${wt.length?`<div class="pg">Waiting on you <span class="n">${wt.length}</span></div>${wt.map(row).join("")}`:""}
+    ${ip.length?`<div class="pg">In progress <span class="n">${ip.length}</span></div>${ip.map(row).join("")}`:""}
+    <div class="pg">Done <span class="n">${dn.length}</span></div>${dn.length?dn.map(row).join(""):`<p class="pnote">Nothing finished recently.</p>`}
+    <p class="pnote">A finished topic stays here until 2 days after you first see it.${NEW(8)}</p>
+    ${S.older?`<div class="older">Older · ${S.older} <button type="button" class="link" data-toast="Lists older topics; ⌘F searches all of them.">${I.search} Show</button></div>`:""}
+  </div>`;
+}
+
+/* ---------------- notes under the frame ---------------- */
+function renderNotes(){
+  const n={
+    1:[["What you see","<ul><li>The chat and the box to type in. Nothing else.</li><li>Sidebar and Needs you are unchanged.</li></ul>"],
+       ["Try it","<ul><li>Type a piece of work (“fix the quote PDF”): Manta starts it, and its chip appears above the box.</li><li>Type a question (“how many restaurants do we have?”): plain answer, no chip.</li></ul>"],
+       ["What appears later","<ul><li>Chips: from the first piece of work.</li><li>“Since you were here”: when something happened while you were away.</li><li>All topics: once something has finished.</li></ul>"]],
+    2:[["What you see","<ul><li>Two chips: two pieces of work moving.</li><li>Each topic’s card sits where you asked, with Agent work folded.</li><li>The map question stayed plain chat: no chip.</li></ul>"],
+       ["Try it","<ul><li>Click a chip: only that topic’s messages; the chip reads “Replying in …”. Click it again (or Esc) for the whole chat.</li><li>Write with no chip selected about menus: Manta suggests moving it, but doesn’t.</li><li>Point at one of your messages, ⋯ → Move to topic…</li></ul>"],
+       ["Rules for where a message goes","<ol><li>Chip selected → that topic.</li><li>Answer a topic’s question → that topic.</li><li>No chip → plain chat; a topic only if Manta starts work.</li><li>Manta suggests, you move.</li></ol>"]],
+    3:[["What you see","<ul><li>Opens at “Since you were here”: two outcomes and one question.</li><li>Red chip first (waiting on you), then the blue ones; “+1” opens All topics.</li><li>Earlier messages are folded above the line.</li></ul>"],
+       ["Try it","<ul><li>Answer the map question: its chip turns blue.</li><li>Click an outcome’s title: focus on a finished topic; writing reopens it.</li><li>All topics, then “Mock: two days later”: Done clears into Older.</li></ul>"],
+       ["Rules for where a message goes","<ol><li>Chip selected → that topic.</li><li>Answer a topic’s question → that topic.</li><li>No chip → plain chat; a topic only if Manta starts work.</li><li>Manta suggests, you move.</li></ol>"]]
+  }[S.m];
+  document.getElementById("notes").innerHTML=n.map(([h,b])=>`<div class="note"><h3>${h}</h3>${b}</div>`).join("");
+  document.getElementById("mCap").textContent=CAPS[S.m];
+  document.getElementById("laterBtn").hidden=S.m!==3;
+  document.getElementById("laterBtn").disabled=S.later;
+  document.getElementById("laterBtn").title=S.later?"Already moved two days on":"Mock clock: moves time forward so you can see Done clear itself";
+}
+function renderToast(){
+  const s=document.getElementById("toastSlot");
+  s.innerHTML=S.toast?`<div class="toast" role="status">${esc(S.toast.text)}${S.toast.undo?` <button type="button" data-act="undo">Undo</button>`:""}</div>`:"";
+}
+function render(o={}){renderSb();renderChat(o.keepScroll);renderChips();renderHdr();renderNotes();renderToast();}
+function announce(t){document.getElementById("live").textContent=t;}
+let toastTimer;
+function toast(text,undo){S.toast={text,undo};renderToast();clearTimeout(toastTimer);toastTimer=setTimeout(()=>{S.toast=null;renderToast();},undo?6000:3200);}
+function scrollBottom(){const sc=document.getElementById("scroll");sc.scrollTop=sc.scrollHeight;}
+function scrollToEl(sel){const e=document.querySelector(sel);if(!e)return;const sc=document.getElementById("scroll");sc.scrollTop+=e.getBoundingClientRect().top-sc.getBoundingClientRect().top-sc.clientHeight/3;const c=e.classList.contains("card")||e.classList.contains("qcard")?e:e.querySelector(".card,.qcard,.umsg")||e;c.classList.remove("flash");void c.offsetWidth;c.classList.add("flash");}
+
+/* ---------------- actions ---------------- */
+function setFocus(id){
+  const go=()=>{S.focus=id;render();if(!id){scrollBottom();}else{scrollBottom();}announce(id?`Showing only ${tpc(id).title}. Messages you send go there.`:"Showing the whole chat.");};
+  if(document.startViewTransition&&!matchMedia("(prefers-reduced-motion: reduce)").matches) document.startViewTransition(go); else go();
+}
+const WORK=/\b(fix|build|make|add|mock|change|redo|show|put|remove|move|update|create|design|write|ship|check|start)\b/i;
+function titleFrom(t){let s=t.trim().replace(/\s+/g," ").replace(/^(also|and|please|can you|could you)\s+/i,"");s=s.split(/[.!?\n]/)[0];const w=s.split(" ");return (w.slice(0,7).join(" ").replace(/^./,c=>c.toUpperCase())+(w.length>7?"…":"")).replace(/,$/,"");}
+function send(){
+  const ta=document.getElementById("ta"),text=ta.value.trim();if(!text)return;
+  ta.value="";updSend();
+  const focus=S.focus;
+  if(focus){
+    const t=tpc(focus);
+    const reopened=t.st==="ok";
+    S.msgs.push({id:"m"+S.uid++,k:"u",at:"now",text,t:[focus]});
+    if(t.st==="att"){t.answered=text;t.st="run";t.now={a:t.q.who==="Designer"?"des":"dev",t:"Working from your answer",d:"just now"};}
+    else if(reopened){t.st="run";t.now={a:"dev",t:"Picking it back up",d:"just now"};t.jobs=t.done.jobs.concat([{a:"dev",t:"Follow-up",s:"run",m:"Sonnet 5",d:"just now"}]);delete t.cleared;}
+    render();scrollBottom();
+    setTimeout(()=>{S.msgs.push({id:"m"+S.uid++,k:"m",text:reopened?`Reopened. ${AG[t.now.a].n} is on it.`:`Passed to ${AG[(t.now||{a:"dev"}).a].n}.`,t:[focus]});render();scrollBottom();},600);
+    announce(`Sent to ${t.title}.`);
+    return;
+  }
+  S.msgs.push({id:"m"+S.uid++,k:"u",at:"now",text,t:[]});
+  render();scrollBottom();
+  setTimeout(()=>{
+    const related=/menu/i.test(text)?S.topics.find(t=>(t.id==="refresh"||t.id==="menus")&&t.st!=="ok"&&!t.cleared):null;
+    if(WORK.test(text)&&!related){
+      const id="n"+S.uid++;
+      S.topics.push({id,st:"run",starting:true,title:titleFrom(text),jobs:[]});
+      const um=S.msgs[S.msgs.length-1];um.t=[id];
+      S.msgs.push({id:"m"+S.uid++,k:"m",text:"Dev will take it.",card:id,t:[id]});
+      S.enter=id;render();scrollBottom();announce(`New topic: ${titleFrom(text)}.`);
+      setTimeout(()=>{const t=tpc(id);if(!t)return;t.starting=false;t.now={a:"dev",t:"Working on it",d:"just now"};t.jobs=[{a:"dev",t:"Build",s:"run",m:"Sonnet 5",d:"just now"}];render();if(!S.focus||S.focus===id)scrollBottom();},1600);
+    }else{
+      const m={id:"m"+S.uid++,k:"m",t:[],text:related?"Yes, every night at 3:00. Nothing about it changes unless you ask.":"Envie has 50 test restaurants today, 41 with menus read from their own sites."};
+      if(related) m.sugg=related.id, m.suggFor=S.msgs[S.msgs.length-1].id;
+      S.msgs.push(m);render();scrollBottom();
+    }
+  },650);
+}
+function moveMsg(mid,to){
+  const x=S.msgs.find(m=>m.id===mid);if(!x)return;
+  const before=x.t.slice();
+  x.t=to?[to]:[];
+  /* Manta's reply right after a moved message follows it */
+  const i=S.msgs.indexOf(x),nx=S.msgs[i+1];let nb=null;
+  if(nx&&nx.k==="m"&&!nx.card&&!nx.cards){nb=nx.t.slice();nx.t=x.t.slice();}
+  render({keepScroll:true});
+  toast(to?`Moved to ${tpc(to).title}`:"Moved to plain chat",()=>{x.t=before;if(nb)nx.t=nb;render({keepScroll:true});});
+}
+function openMenu(btn){
+  closeMenu();
+  const mid=btn.dataset.mid,x=S.msgs.find(m=>m.id===mid);
+  const opts=S.topics.filter(t=>!t.cleared);
+  const m=document.createElement("div");m.className="menu";m.popover="auto";m.id="moveMenu";m.setAttribute("aria-label","Move to topic");
+  m.innerHTML=`<div class="mh">Move to topic ${NEW(6)}</div><div role="menu">${opts.map(t=>`<button type="button" role="menuitem" data-mv="${t.id}" ${x.t.length===1&&x.t[0]===t.id?'aria-disabled="true" title="Already here"':""}><span class="st ${t.starting?"run":t.st}"></span>${esc(t.title)}${x.t.length===1&&x.t[0]===t.id?' <span class="tx3">· here</span>':""}</button>`).join("")}<button type="button" role="menuitem" data-mv="" ${x.t.length===0?'aria-disabled="true" title="Already plain chat"':""}><span class="st idle"></span>No topic (plain chat)${x.t.length===0?' <span class="tx3">· here</span>':""}</button></div>`;
+  document.body.appendChild(m);
+  const r=btn.getBoundingClientRect();
+  m.style.left=Math.max(8,Math.min(r.left-200,innerWidth-280))+"px";
+  m.style.top=Math.min(r.bottom+4,innerHeight-m.scrollHeight-8)+"px";
+  if(m.showPopover) m.showPopover(); else m.style.display="block";
+  btn.setAttribute("aria-expanded","true");
+  m.addEventListener("toggle",e=>{if(e.newState==="closed"){btn.setAttribute("aria-expanded","false");m.remove();}});
+  m.addEventListener("click",e=>{const b=e.target.closest("[data-mv]");if(!b||b.getAttribute("aria-disabled")==="true")return;m.hidePopover?m.hidePopover():m.remove();moveMsg(mid,b.dataset.mv||null);});
+  m.addEventListener("keydown",e=>{const items=[...m.querySelectorAll("[data-mv]")];const i=items.indexOf(document.activeElement);if(e.key==="ArrowDown"){e.preventDefault();items[(i+1)%items.length].focus();}if(e.key==="ArrowUp"){e.preventDefault();items[(i-1+items.length)%items.length].focus();}});
+  m.querySelector("[data-mv]").focus();
+}
+function closeMenu(){const m=document.getElementById("moveMenu");if(m){m.hidePopover?m.hidePopover():m.remove();}}
+
+document.addEventListener("click",e=>{
+  const b=e.target.closest("[data-act],[data-toast],[data-theme-set],[data-m],[data-tab]");if(!b)return;
+  if(b.dataset.tab){selTab(b.dataset.tab);return;}
+  if(b.dataset.themeSet){setTheme(b.dataset.themeSet);return;}
+  if(b.dataset.m){go(+b.dataset.m);return;}
+  if(b.dataset.toast&&!b.dataset.act){toast(b.dataset.toast);return;}
+  const a=b.dataset.act,id=b.dataset.id;
+  if(a==="chip") setFocus(S.focus===id?null:id);
+  else if(a==="focus") setFocus(id);
+  else if(a==="unfocus") setFocus(null);
+  else if(a==="panel"){S.panel=!S.panel;render({keepScroll:true});}
+  else if(a==="early"){S.showEarly=true;render({keepScroll:true});}
+  else if(a==="answer"){const t=tpc(id);t.answered=b.dataset.v;S.msgs.push({id:"m"+S.uid++,k:"u",at:"now",text:b.dataset.v,t:[id]});t.st="run";t.now={a:"des",t:"Finishing direction "+(b.dataset.v.includes("(A)")?"A":"B"),d:"just now"};render();scrollBottom();announce(`Answered. ${t.title} is back in progress.`);setTimeout(()=>{S.msgs.push({id:"m"+S.uid++,k:"m",text:"Thanks. The Designer is finishing that direction.",t:[id]});render();scrollBottom();},600);}
+  else if(a==="scrollq") scrollToEl(`[data-q="${id}"]`);
+  else if(a==="scrollo"){S.showEarly=true;render({keepScroll:true});scrollToEl(`[data-outcome="${id}"]`);}
+  else if(a==="infull"){const mid=b.dataset.mid;S.focus=null;S.showEarly=true;render();scrollToEl(`[data-mid="${mid}"]`);announce("Showing the whole chat at that message.");}
+  else if(a==="menu") openMenu(b);
+  else if(a==="suggmove"){const x=S.msgs.find(m=>m.id===b.dataset.mid);x.suggState="moved";const u=S.msgs.find(m=>m.id===x.suggFor);u.t=[x.sugg];x.t=[x.sugg];render({keepScroll:true});toast(`Moved to ${tpc(x.sugg).title}`,()=>{x.suggState=null;u.t=[];x.t=[];render({keepScroll:true});});}
+  else if(a==="suggkeep"){const x=S.msgs.find(m=>m.id===b.dataset.mid);x.suggState="kept";render({keepScroll:true});}
+  else if(a==="undo"){const u=S.toast&&S.toast.undo;S.toast=null;if(u)u();renderToast();}
+});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&S.focus&&!document.getElementById("moveMenu")){setFocus(null);}});
+const ta=document.getElementById("ta");
+function updSend(){const s=document.getElementById("sendBtn");s.disabled=!ta.value.trim();s.title=s.disabled?"Type a message first":"Send";}
+ta.addEventListener("input",updSend);
+ta.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();}});
+document.getElementById("sendBtn").addEventListener("click",send);
+document.getElementById("laterBtn").addEventListener("click",()=>{S.later=true;doneT().forEach(t=>{t.cleared=true;S.older++;});S.msgs.forEach(x=>{});if(S.focus&&tpc(S.focus).cleared)S.focus=null;render({keepScroll:true});toast("Two days later: finished topics moved from Done to Older. They stay in the chat and in search.");});
+document.getElementById("notesT").addEventListener("change",e=>{document.body.classList.toggle("notes",e.target.checked);syncUrl();});
+
+function go(m){
+  reset(m);
+  document.querySelectorAll("#mSeg button").forEach(b=>b.setAttribute("aria-pressed",String(+b.dataset.m===m)));
+  render();
+  if(m===3){const s=document.getElementById("sinceLine");if(s){const sc=document.getElementById("scroll");sc.scrollTop=s.offsetTop-12;}}
+  else scrollBottom();
+  syncUrl();
+}
+function setTheme(t){document.documentElement.dataset.theme=t;document.querySelectorAll("[data-theme-set]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.themeSet===t)));syncUrl();}
+function selTab(t){document.querySelectorAll(".ptab").forEach(b=>{const on=b.dataset.tab===t;b.setAttribute("aria-selected",on);b.tabIndex=on?0:-1;});document.getElementById("p-design").hidden=t!=="design";document.getElementById("p-changes").hidden=t!=="changes";syncUrl();}
+document.querySelector(".ptabs").addEventListener("keydown",e=>{if(e.key!=="ArrowRight"&&e.key!=="ArrowLeft")return;const tabs=[...document.querySelectorAll(".ptab")];const i=tabs.findIndex(b=>b.getAttribute("aria-selected")==="true");const n=tabs[(i+1)%tabs.length];selTab(n.dataset.tab);n.focus();});
+function syncUrl(){const u=new URL(location.href);u.searchParams.set("m",S?S.m:3);u.searchParams.set("tab",document.getElementById("p-changes").hidden?"design":"changes");u.searchParams.set("theme",document.documentElement.dataset.theme);document.body.classList.contains("notes")?u.searchParams.set("notes","1"):u.searchParams.delete("notes");history.replaceState(null,"",u);}
+(function init(){
+  const q=new URLSearchParams(location.search);
+  if(q.get("theme")==="dark") setTheme("dark");
+  if(q.get("notes")==="1"){document.body.classList.add("notes");document.getElementById("notesT").checked=true;}
+  if(q.get("tab")==="changes") selTab("changes");
+  go(+(q.get("m")||3));
+})();
+</script>
+</body>
+</html>

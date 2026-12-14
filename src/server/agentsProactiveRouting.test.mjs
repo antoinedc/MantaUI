@@ -28,7 +28,7 @@ async function box(customize = (s) => s) {
     await writeFile(join(root, slug, "agent.md"), customize(originals[slug], slug));
   }
   const engine = createAgentsEngine({ root, templatesDir: templates, home: "/h", retryDelayMs: 0,
-    isGitRepo: async () => true, log: { warn() {} }, editConfig: async () => ({ ok: true, changed: false }), reload: async () => ({ ok: true }),
+    log: { warn() {} }, editConfig: async () => ({ ok: true, changed: false }), reload: async () => ({ ok: true }),
     oc: { readSession: async () => ({ state: "missing" }), listMessages: async () => [] },
     delegate: { loadRecordsStrict: async () => [] }, tmux: { listProjects: async () => [] },
   });
@@ -53,17 +53,37 @@ test("existing pristine built-ins receive proactive consultation instructions at
   } finally { await b.cleanup(); }
 });
 
+// The Manta body was rewritten as a whole (F-04), so a note appended at the very end of it sits next to rewritten lines and cannot be merged
+// automatically (see the next test). A note between the intro and the list of how it leads merges cleanly, like the Architect's note at its end.
+const addOwn = (text, slug) => slug === "manta" ? text.replace("How you lead:", `${OWN.trim()}\n\nHow you lead:`) : text + OWN;
+const OWN = "\n## My preference\n\nUse short sentences.\n";
+
 test("proactive built-in update preserves unrelated user instructions", async () => {
-  const own = "\n## My preference\n\nUse short sentences.\n";
-  const b = await box((text) => text + own);
+  const b = await box(addOwn);
   try {
     await b.engine.init();
     for (const slug of ["manta", "architect"]) {
       const current = await readFile(join(templates, slug, "agent.md"), "utf8");
       const live = await readFile(join(b.root, slug, "agent.md"), "utf8");
       assert.ok(live.includes("Use short sentences."));
-      assert.notEqual(live, b.originals[slug] + own, "the template change must also land");
-      assert.ok(live.includes(current.split("---").slice(2).join("---").trim()));
+      assert.notEqual(live, addOwn(b.originals[slug], slug), "the template change must also land");
+      // every line of the new body is there (the user's note sits between two of them, so the body isn't one unbroken run)
+      for (const line of current.split("---").slice(2).join("---").split("\n").filter((l) => l.trim())) assert.ok(live.includes(line), `missing: ${line.slice(0, 60)}`);
     }
+  } finally { await b.cleanup(); }
+});
+
+test("a note appended at the end of an old Manta body conflicts with the rewritten body: the user's file is kept and the new one waits on a card", async () => {
+  const b = await box((text, slug) => text + (slug === "manta" ? OWN : ""));
+  try {
+    await b.engine.init();
+    const live = await readFile(join(b.root, "manta", "agent.md"), "utf8");
+    assert.ok(live.includes("Use short sentences."));
+    assert.ok(live.includes(b.originals.manta.split("---").slice(2).join("---").trim()), "the user's body is untouched");
+    const cards = (await b.engine.history("manta")).filter((r) => r.origin?.kind === "template-update");
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].state, "pending");
+    assert.equal(cards[0].needsClick, true);
+    assert.equal(cards[0].origin.shipped, await readFile(join(templates, "manta", "agent.md"), "utf8"), "the shipped text is on the card");
   } finally { await b.cleanup(); }
 });

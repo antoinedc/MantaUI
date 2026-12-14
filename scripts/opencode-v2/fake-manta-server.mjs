@@ -116,10 +116,11 @@ export function cannedResponse(req) {
   if (is("POST", "/api/plan-render")) return json({ url: "https://box.example/pages/plan-1" });
   if (is("POST", "/api/progress")) return json({ ok: true });
   if (is("POST", "/api/outbox/push")) return json({ row: { name: "export.csv", expiresAt: 1700000000000 } });
-  if (is("POST", "/api/cto/inbound")) return json({ parked: true });
-  if (is("POST", "/api/cto/facts")) return json({ queued: false, proposalId: "p1", outcome: { action: "accepted", reason: "evidence ok" } });
-  if (is("POST", "/api/cto/verdict")) return json({ effects: { facts: 1, trust: 2 } });
-  if (is("POST", "/api/cto")) return json({ ok: true, data: { sessions: ["a", "b"] } });
+  // box_read: the real route answers a known verb with {ok:true, data}, an unknown one with 400 {ok:false, error}.
+  if (is("POST", "/api/box-read")) {
+    if (body?.tool === "read_inbox") return json({ ok: false, error: "unknown box_read tool: read_inbox (known: list_sessions)" }, 400);
+    return json({ ok: true, data: { sessions: ["a", "b"] } });
+  }
 
   if (is("POST", "/api/serve-page")) return json({ url: "https://box.example/pages/preview" });
   if (is("GET", "/api/serve-page"))

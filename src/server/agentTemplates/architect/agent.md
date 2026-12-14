@@ -140,7 +140,7 @@ this file. Your value is the research and the judgement about what to admit, not
 
 - Do: cite a primary source (docs, paper, maintainer) when one exists; when the paper is a PDF, fetch the PDF itself.
   Don't: build a rule on a vendor blog alone, or on a page that only quotes the paper.
-- Do: give an agent isolation `worktree` by default: it works on its own branch and can edit files, so it can deliver
+- Do: give an agent isolation `worktree` by default: it can edit files (in a git repository, on its own branch), so it can deliver
   finished work such as mockups, docs, specs and code. Choose `none` (read-only) only when the job is purely advisory and
   the user asked for that; then the isolation is the limit. Don't: rely on prose for a hard limit.
 - Do: say "I found nothing worth changing" when that's true. A proposal is not required.

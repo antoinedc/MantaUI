@@ -138,7 +138,7 @@ export const delegate_stop = tool({
   args: {
     id: z
       .string()
-      .describe("The background job id (8-char hex) to stop, from `delegate_list`."),
+      .describe("The background job id, from `delegate_list` (8-char hex, or `job_` followed by a uuid for a handed-off task)."),
   },
   execute: definitions.delegate_stop.execute,
 });

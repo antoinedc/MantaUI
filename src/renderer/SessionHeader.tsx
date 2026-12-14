@@ -55,7 +55,7 @@ import { previousEntryLabel, type PreviousSessionEntry } from "./handoff";
 
 // Auto-handoff wiring for the header (spec §9): the "Hand off" button in the
 // context popover and the "Previous sessions" group in the ⋯ menu. Optional so
-// callers that have no handoff (tests, the CTO surface) render byte-identically.
+// callers that have no handoff (tests) render byte-identically.
 export interface SessionHeaderHandoff {
   previous: PreviousSessionEntry[];
   onOpenPrevious: (id: string) => void;
@@ -98,6 +98,7 @@ export function SessionHeader({
   availableLaunchers,
   artifactsOpen,
   onToggleArtifacts,
+  allTopics,
   hiddenStatusItems,
   pr,
   checks,
@@ -165,6 +166,8 @@ export function SessionHeader({
   // harnesses / non-desktop callers that don't own the panel omit them.
   artifactsOpen?: boolean;
   onToggleArtifacts?: () => void;
+  // The project chat's "All topics" button (consolidated work, phase 3): present only when something is not shown by the chips.
+  allTopics?: { count: number; open: boolean; onToggle: () => void };
   // BET-782: ids of registry items the user has permanently hidden (see
   // AppConfig.hiddenStatusItems). An id in this list is never rendered, in the
   // bar or the overflow. Optional so the prop doesn't break callers that
@@ -235,10 +238,11 @@ export function SessionHeader({
   // (a run has no window to clear or delete).
   routineChrome?: { crumb: ReactNode; tag: ReactNode; lead: ReactNode };
   // An AGENT's conversation: the crumb reads "<Name> / <conversation>"; there is no branch chip, forge item, Explorer toggle or
-  // hand-off (it runs from the agent's home folder, and a conversation is summarized in place); a Profile button goes to the agent and
-  // a New conversation button starts another (nothing to confirm: this one stays listed); the session menu holds only
-  // "Summarize earlier messages now" and the ordinary "Delete session" (with its confirmation).
-  agentConversation?: { name: string; onOpenProfile: () => void; onNew: () => void; earlierParts: number | null; partsProblem?: string | null; onRetryParts?: () => void };
+  // hand-off (it runs from the agent's home folder, and a conversation is summarized in place); a Profile button goes to the agent and,
+  // for the LEAD only (`onNew` given), a New conversation button starts another (nothing to confirm: this one stays listed; a specialist has
+  // none, consolidated work phase 1); the session menu holds only "Summarize earlier messages now" and the ordinary "Delete session"
+  // (with its confirmation).
+  agentConversation?: { name: string; onOpenProfile: () => void; onNew?: () => void; earlierParts: number | null; partsProblem?: string | null; onRetryParts?: () => void };
 }) {
   const { pct, hasLimit, segments, freshInput, cacheRead, cacheWrite, totalInput } =
     ctxBreakdown;
@@ -257,7 +261,7 @@ export function SessionHeader({
   // Explorer with no owning window is not rendered.
   const rightPanel = useShownRightPanel(sessionId ?? null);
   const panelOwnsRightEdge =
-    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || (rightPanel === "explorer" && hasOwnerWindow));
+    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || rightPanel === "topics" || (rightPanel === "explorer" && hasOwnerWindow));
   // The Explorer's Expanded mode folds this header away; its top bar then
   // carries the sidebar restore button instead, so exactly one copy shows.
   const explorerExpanded = useExplorerExpanded(sessionId ?? null) && hasOwnerWindow;
@@ -410,6 +414,24 @@ export function SessionHeader({
       ),
     });
   }
+  if (allTopics) {
+    registry.push({
+      id: "all-topics",
+      priority: 82,
+      render: () => (
+        <button
+          type="button"
+          data-testid="all-topics-button"
+          aria-expanded={allTopics.open}
+          onClick={allTopics.onToggle}
+          title={allTopics.open ? "Hide all topics" : "Show all topics"}
+          className="inline-flex h-7 items-center gap-2 rounded-sm border border-transparent bg-transparent px-2 text-label font-medium text-text-muted outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent aria-expanded:bg-bg-elev aria-expanded:text-text"
+        >
+          All topics<span className="ml-1 tabular-nums text-text-quiet">{allTopics.count}</span>
+        </button>
+      ),
+    });
+  }
   if (artifactsToggle) {
     registry.push({
       id: "artifacts",
@@ -542,10 +564,12 @@ export function SessionHeader({
         {routineChrome?.lead}
         {agentConversation && (
           <>
-            <Button tone="ghost" onClick={agentConversation.onNew} title={`Starts a fresh conversation with ${agentConversation.name}; this one stays listed`}>
-              <Plus size={14} aria-hidden="true" />
-              New conversation
-            </Button>
+            {agentConversation.onNew && (
+              <Button tone="ghost" onClick={agentConversation.onNew} title={`Starts a fresh conversation with ${agentConversation.name}; this one stays listed`}>
+                <Plus size={14} aria-hidden="true" />
+                New conversation
+              </Button>
+            )}
             <Button tone="ghost" onClick={agentConversation.onOpenProfile} title={`Open ${agentConversation.name}'s profile`}>
               Profile
             </Button>
@@ -734,7 +758,7 @@ function ContextPill({
   modelName: string | null;
   staleCache: StaleCacheResult;
   onRequestClear?: () => void;
-  /** The stale-cache action's label (an agent's conversation says "New conversation"). */
+  /** The stale-cache action's label (the lead's conversation says "New conversation"). */
   clearLabel?: string;
   onHandOff?: () => Promise<void>;
 }) {

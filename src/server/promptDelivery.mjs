@@ -63,8 +63,6 @@ function sameModel(a, b) {
  * @param {object} deps
  * @param {(args:{sessionId:string, text:string, model?:{providerID:string, modelID:string, variant?:string}})=>Promise<unknown>} deps.sendPrompt
  *        The underlying opencode prompt injector (oc.sendPrompt).
- * @param {((args:object)=>Promise<{result:object}|null>)|null} [deps.redirect]
- *        CTO admission redirect; runs first in deliver().
  * @param {((sessionId:string)=>{target:string, fenced?:boolean})|null} [deps.resolveTarget]
  *        Auto-handoff admission resolver (§6.1): follows replacement links to the
  *        live session. SYNCHRONOUS; queues, busy tracking and receipts are keyed
@@ -78,11 +76,14 @@ function sameModel(a, b) {
  * @param {number} [deps.startTimeoutMs] How long to wait for a drained send to start a turn.
  * @param {number} [deps.staleAfterMs] Silence after which a busy session is re-checked.
  * @param {number} [deps.sweepIntervalMs] Stale sweep cadence.
- * @returns {{deliver: Function, observeEvent:(evt:unknown)=>void, isBusy:(sessionId:string)=>boolean, anyBusy:()=>boolean, startStaleSweep:()=>{stop:()=>void}, sweepStale:()=>Promise<void>}}
+ * @param {((scheduleId:string)=>boolean)|null} [deps.isCancelled]
+ *        SYNCHRONOUS: has this schedule been cancelled (confirmed, by the user)? A delivery carrying a
+ *        `scheduleId` is asked wherever a waiting prompt could be merged into or sent, so a firing that waited
+ *        behind a busy turn is dropped (logged) instead of delivered late.
+ * @returns {{deliver: Function, observeEvent:(evt:unknown)=>void, isBusy:(sessionId:string)=>boolean, startStaleSweep:()=>{stop:()=>void}, sweepStale:()=>Promise<void>}}
  */
 export function createPromptDelivery({
   sendPrompt,
-  redirect = null,
   resolveTarget = null,
   getSessionStatus = null,
   now = Date.now,
@@ -95,9 +96,13 @@ export function createPromptDelivery({
   startTimeoutMs = 60_000,
   staleAfterMs = 10 * 60_000,
   sweepIntervalMs = 60_000,
+  isCancelled = null,
 }) {
   const busy = new Set(); // sessionIds currently running a turn
-  const pending = new Map(); // sessionId -> [{text, model, coalesceKey}, ...] queued while busy
+  // sessionId -> [item, ...] queued while busy. An item is ONE prompt waiting to be sent; it may stand for several senders
+  // (a repeated firing of one schedule, or identical prompts of two): `contribs` keeps each sender's own identity
+  // ({coalesceKey, scheduleId, text, model, origin, sourceRef}) so a cancel of one never loses the others' prompt.
+  const pending = new Map();
   // sessionId -> {token, timer}: a drained item was sent and its turn has not
   // been seen to start yet. Idle/error events are stale until it clears.
   const awaitingStart = new Map();
@@ -105,8 +110,19 @@ export function createPromptDelivery({
 
   // Build the sendPrompt argument, including `model` only when one was given —
   // an omitted model must leave the call byte-identical to the pre-model engine.
-  function withModel(sessionId, text, model) {
-    return model ? { sessionId, text, model } : { sessionId, text };
+  // `origin` / `sourceRef` (who sent it, and which of that sender's things) ride the
+  // same way: only when given, so an unlabelled delivery is unchanged.
+  // `scheduleIds` (the schedules that still want this prompt) rides along ONLY when every sender behind it is a schedule:
+  // the handoff admission journal keeps it so a cancel can recall a firing held behind a transition fence, even after a restart.
+  function withModel(sessionId, text, model, origin, sourceRef, scheduleIds) {
+    return {
+      sessionId,
+      text,
+      ...(model ? { model } : {}),
+      ...(origin ? { origin } : {}),
+      ...(sourceRef ? { sourceRef } : {}),
+      ...(scheduleIds ? { scheduleIds } : {}),
+    };
   }
 
   // Upper bound on deferred prompts per session (BET-772). Chosen well above
@@ -115,6 +131,54 @@ export function createPromptDelivery({
   // unbounded cap under a sustained flood is the exact unbounded-growth case
   // this bound exists to prevent.
   const MAX_PENDING_PER_SESSION = 20;
+
+  function cancelledWhy(c) {
+    if (!c.scheduleId || typeof isCancelled !== "function") return null;
+    try {
+      return isCancelled(c.scheduleId) ? `its schedule ${c.scheduleId} was cancelled` : null;
+    } catch (e) {
+      console.warn("[promptDelivery] cancel check failed; keeping the prompt:", e?.message ?? e);
+      return null;
+    }
+  }
+
+  // The item is spoken for by its newest remaining sender (the one whose text, model and origin it now carries).
+  function speak(item) {
+    const c = item.contribs[item.contribs.length - 1];
+    item.text = c.text;
+    item.model = c.model;
+    item.origin = c.origin;
+    item.sourceRef = c.sourceRef;
+  }
+
+  // Drop every sender whose schedule was cancelled. An item survives while ANY sender behind it still wants it
+  // (delivered once, in its queue position); one with none left is dropped, with a log line.
+  function dropCancelled(sessionId, queue) {
+    const kept = [];
+    for (const it of queue) {
+      const live = [];
+      for (const c of it.contribs) {
+        const why = cancelledWhy(c);
+        if (why) console.warn(`[promptDelivery] dropped a waiting prompt for ${sessionId}: ${why}`);
+        else live.push(c);
+      }
+      if (live.length === 0) {
+        it.voided = true;
+        continue;
+      }
+      if (live.length !== it.contribs.length) {
+        it.contribs = live;
+        speak(it);
+      }
+      kept.push(it);
+    }
+    if (kept.length === queue.length) return queue;
+    queue.splice(0, queue.length, ...kept); // in place: callers hold this array
+    if (queue.length === 0) pending.delete(sessionId);
+    return queue;
+  }
+
+  const scheduleIdsOf = (item) => (item.contribs.every((c) => c.scheduleId) ? item.contribs.map((c) => c.scheduleId) : undefined);
 
   function clearAwaiting(sessionId) {
     const a = awaitingStart.get(sessionId);
@@ -127,16 +191,12 @@ export function createPromptDelivery({
   // next item goes out. Everything that decides "this call owns the send" runs
   // synchronously before the first await, so concurrent drain calls (opencode
   // emits status-idle + session.idle for one boundary) send exactly one item.
-  //
-  // P3a3 note: the drain flushes RAW (sendPrompt), bypassing the cto
-  // redirect. That is safe by construction — a conversation-targeted
-  // delivery is redirected BEFORE the busy check in deliver and never enters
-  // this queue; only ordinary deliveries (and a delivery that slipped in
-  // while the binding was unreadable) reach this degraded flush path.
   async function drain(sessionId) {
     for (;;) {
       if (busy.has(sessionId) || awaitingStart.has(sessionId)) return;
-      const queue = pending.get(sessionId);
+      let queue = pending.get(sessionId);
+      // Asked synchronously right before the send below: a cancel that landed while the item waited is honoured here.
+      if (queue && queue.length) queue = dropCancelled(sessionId, queue);
       if (!queue || queue.length === 0) {
         pending.delete(sessionId);
         return;
@@ -151,7 +211,7 @@ export function createPromptDelivery({
         return;
       }
       const item = queue.shift();
-      const { text, model } = item;
+      const { text, model, origin, sourceRef } = item;
       if (queue.length === 0) pending.delete(sessionId);
       busy.add(sessionId);
       lastEventAt.set(sessionId, now());
@@ -159,7 +219,7 @@ export function createPromptDelivery({
       awaitingStart.set(sessionId, mark);
       let sent;
       try {
-        sent = await sendPrompt(withModel(sessionId, text, model));
+        sent = await sendPrompt(withModel(sessionId, text, model, origin, sourceRef, scheduleIdsOf(item)));
       } catch (e) {
         // Warn and move on: one wedged delivery must not strand the rest of
         // the queued prompts behind it.
@@ -174,6 +234,13 @@ export function createPromptDelivery({
           continue;
         }
         return; // a busy event arrived meanwhile: the session is really running
+      }
+      if (sent && typeof sent === "object" && sent.dropped === true) {
+        // Recalled by a cancel while it waited behind a handoff: nothing was posted, no turn starts, so the session is not busy.
+        item.voided = true;
+        clearAwaiting(sessionId);
+        busy.delete(sessionId);
+        continue;
       }
       item.sent = true;
       if (sent && typeof sent === "object" && sent.held === true) {
@@ -200,7 +267,7 @@ export function createPromptDelivery({
   }
 
   // A deleted session can never go idle: drop every trace of it so the sweep
-  // stops polling it and anyBusy() stops blocking the restart manager.
+  // stops polling it.
   function forget(sid) {
     clearAwaiting(sid);
     busy.delete(sid);
@@ -303,53 +370,36 @@ export function createPromptDelivery({
     return busy.has(sessionId);
   }
 
-  // Box-level idle view for consumers that need "ANY opencode turn in
-  // flight?" (the doctrine restart manager): the same firehose-derived set
-  // the per-session gate trusts. claude-TUI/shell panes are not opencode
-  // sessions and never appear here.
-  function anyBusy() {
-    return busy.size > 0;
-  }
-
-  async function deliver({ sessionId: requestedId, text, model, ctoKey, coalesceKey }) {
-    // Auto-handoff §6.1: the resolver runs FIRST (before the redirect and the
+  async function deliver({ sessionId: requestedId, text, model, coalesceKey, origin, sourceRef, scheduleId }) {
+    // A schedule cancelled before its firing got here is dropped before anything is queued or sent.
+    const cancelledNow = cancelledWhy({ scheduleId });
+    if (cancelledNow) {
+      console.warn(`[promptDelivery] dropped a prompt for ${requestedId}: ${cancelledNow}`);
+      return { delivered: false, queued: false, dropped: true };
+    }
+    // Auto-handoff §6.1: the resolver runs FIRST (before the
     // busy check), so everything below is keyed by the live session id.
     const sessionId = resolveTarget ? resolveTarget(requestedId).target : requestedId;
     const redirected = sessionId !== requestedId ? { deliveredTo: sessionId } : {};
-    // P3a3 (spec §8.3): every writer to the CTO role session goes through the
-    // durable admission queue — including this engine's background senders.
-    // The redirect runs FIRST so a conversation-targeted delivery never
-    // enters the in-memory defer queue below. `ctoKey` is the caller's
-    // stable delivery identity (schedule job+minute, capability job+status)
-    // that becomes the admission dedupe id; senders without one omit it and
-    // each delivery mints a fresh unique id. The redirect never throws (its
-    // own contract); the guard keeps even a buggy redirect from breaking
-    // ordinary delivery — it degrades to the historical path with a warn.
-    if (redirect) {
-      try {
-        const r = await redirect({ sessionId, text, model, ctoKey });
-        if (r) return r.result;
-      } catch (e) {
-        console.warn(
-          `[promptDelivery] cto redirect failed for ${sessionId}; delivering ordinarily:`,
-          e?.message ?? e,
-        );
-      }
-    }
     // Idle and busy sessions share ONE path: enqueue (coalesce / cap rules),
     // then drain. drain claims the session (busy + awaiting-start) before its
     // first await, so a second delivery a few ms later sees busy and queues or
     // merges instead of also sending immediately.
+    // Waiting prompts whose schedules were cancelled go first, so a new delivery is never merged into one about to be
+    // dropped and a voided one never counts against the cap.
     const q = pending.get(sessionId) ?? [];
+    if (q.length) dropCancelled(sessionId, q);
+    const contrib = { text, model, origin, sourceRef, ...(coalesceKey ? { coalesceKey } : {}), ...(scheduleId ? { scheduleId } : {}) };
     // A recurring sender's newer firing supersedes its own waiting one
     // (keeps the queue position); identical text+model is never queued twice.
     // Neither counts against the cap.
     const same = coalesceKey
-      ? q.find((it) => it.coalesceKey === coalesceKey)
+      ? q.find((it) => it.contribs.some((c) => c.coalesceKey === coalesceKey))
       : undefined;
     if (same) {
-      same.text = text;
-      same.model = model;
+      // Only THIS sender's part is replaced: other senders merged into the item keep their own identity.
+      same.contribs = [...same.contribs.filter((c) => c.coalesceKey !== coalesceKey), contrib];
+      speak(same);
       void drain(sessionId);
       return { delivered: false, queued: true, coalesced: true, ...redirected };
     }
@@ -357,10 +407,10 @@ export function createPromptDelivery({
     // to start yet (the send is in flight): the same prompt twice in that
     // window is a duplicate, not a new request.
     const inflight = awaitingStart.get(sessionId);
-    if (
-      q.some((it) => it.text === text && sameModel(it.model, model)) ||
-      (inflight && inflight.text === text && sameModel(inflight.model, model))
-    ) {
+    const twin = q.find((it) => it.text === text && sameModel(it.model, model));
+    if (twin || (inflight && inflight.text === text && sameModel(inflight.model, model))) {
+      // One waiting prompt now stands for both senders; it is dropped only when every one of them is cancelled.
+      if (twin) twin.contribs = [...twin.contribs, contrib];
       void drain(sessionId);
       return { delivered: false, queued: true, coalesced: true, ...redirected };
     }
@@ -374,7 +424,7 @@ export function createPromptDelivery({
       );
       return { delivered: false, queued: false, rejected: true, ...redirected };
     }
-    const item = { text, model, ...(coalesceKey ? { coalesceKey } : {}) };
+    const item = { text, model, ...(origin ? { origin } : {}), ...(sourceRef ? { sourceRef } : {}), contribs: [contrib] };
     q.push(item);
     pending.set(sessionId, q);
     // drain never rejects (sendPrompt failures are caught inside it).
@@ -384,8 +434,9 @@ export function createPromptDelivery({
     if (item.held) return { delivered: false, queued: true, held: true, ...redirected };
     if (item.sent) return { delivered: true, queued: false, ...redirected };
     if (item.failed) return { delivered: false, queued: false, ...redirected };
+    if (item.voided) return { delivered: false, queued: false, dropped: true, ...redirected };
     return { delivered: false, queued: true, ...redirected };
   }
 
-  return { deliver, observeEvent, isBusy, anyBusy, startStaleSweep, sweepStale };
+  return { deliver, observeEvent, isBusy, startStaleSweep, sweepStale };
 }

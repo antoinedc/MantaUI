@@ -1,0 +1,27 @@
+# Topic waiting gate — 2026-12-12 15:53 UTC
+
+Real topics engine over COPIES of the box's topic store, job store and Needs-you counters (read-only on the live files).
+before = old rule (a task that ended blocked waits, whether it asked or not; fixed line "The last piece of work didn't finish")
+after  = shared rule (openDecision.mjs: blocked WITH a stored question, not marked Done in Needs you) and the specific line
+
+topics read: 96   waiting before: 1   waiting after: 0   status changed: 1
+
+| project | topic | before | after | line before | line after |
+|---|---|---|---|---|---|
+| envie | Add to the rethink: caption already gives the a… (top_ae2c772b) | waiting | open | The last piece of work didn't finish |  |
+
+Topics whose newest ended task failed, was stopped, never started or asked for a decision, but that do not wait now (seen since, or two days on):
+the line each WOULD carry while waiting.
+
+| project | topic | status now | line it would carry |
+|---|---|---|---|
+| envie | Aggressive menu sourcing v2: Mac mini proxy, gu… (top_1e0c2df7) | done | "Improve the overall menu sourcing process" never started — nothing ran |
+| envie | Reel processing pipeline: consolidate naming st… (top_28e26d45) | open | "Reel chain stage 4: name dishes right after the menu is…" never started — nothing ran |
+| envie | Menu pipeline rethink: simple strategies stacke… (top_62cdc988) | done | "Cascade step 2: strategy runner + method record (retry on…" didn't finish: the run was cut off — opencode st… |
+| envie | Map filters, place info, and restaurant list re… (top_82386463) | done | "Mockups: restaurant info section + animated map filters" didn't finish: Provider request failed with HTTP 403 |
+| envie | Build place-richer design: card, page, glass pi… (top_8a9a844f) | done | "Verify restaurant menus build d255913 (step V)" never started — nothing ran |
+| envie | Logo redesign: animated loader that replaces AI… (top_d77989bd) | done | "Spike: can Instagram's player start at / report a second?" never started — nothing ran |
+| leasebot | Verify Stripe key permissions, deploy to prod, … (top_dd4af243) | open | "Rent FIFO: fix round 2 (tracking-start defects)" never started — nothing ran |
+| mantaui | Prevent agent setup misconfiguration and enforc… (top_399de116) | done | "Fix round: tracker handler completion (review findings 1–4)" never started — nothing ran |
+| mantaui | Research YouTube as agent-accessible video sour… (top_a4346c78) | done | "Review token steps 1–2 (PR #1876) + attribute the…" never started — nothing ran |
+

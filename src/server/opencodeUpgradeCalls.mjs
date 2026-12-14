@@ -64,13 +64,13 @@ export function createUpgradeV2Calls({ fetchImpl, opencodeUrl, password, home })
         .filter(Boolean);
     },
 
-    // One tiny real turn through the Claude login proves auth + plugins + model routing end to end.
-    tinyTurn: async () => {
+    // One tiny real turn on `model` (`{ providerID, id }`, the cheapest usable approved one) proves auth + plugins + model routing end to end.
+    tinyTurn: async (/** @type {{ providerID: string, id: string }} */ model) => {
       /** @type {string|null} */
       let id = null;
       try {
         const created = await v2Call("POST", "/api/session", (c, o) =>
-          c.session.create({ location: { directory: home }, model: { providerID: "anthropic", id: "claude-haiku-4-5" }, metadata: withInternalMarker() }, o),
+          c.session.create({ location: { directory: home }, model, metadata: withInternalMarker() }, o),
         );
         const sessionID = created.id;
         id = sessionID;

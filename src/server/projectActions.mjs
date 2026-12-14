@@ -17,13 +17,6 @@ import { makeReportCost } from "./knowledge/capture.mjs";
 /** The kinds a task could meet; merging is the lead's job, handoff / edit_code are decided before a task starts. */
 export const TASK_KINDS = Object.freeze(["deploy", "publish", "send_external", "delete_data", "spend", "settings", "agent_change"]);
 
-export const KNOWN_TOOLS = Object.freeze([
-  "npm", "pnpm", "yarn", "bun", "make", "just", "git", "gh", "fly", "flyctl", "vercel", "wrangler", "netlify", "firebase",
-  "heroku", "railway", "render", "docker", "kubectl", "helm", "terraform", "pulumi", "aws", "gcloud", "az", "supabase", "eas",
-  "fastlane", "rsync", "scp", "psql", "mysql", "mongosh", "curl", "node", "python", "python3", "deno", "npx", "bunx", "cargo",
-  "twine", "gem", "dotnet", "hcloud", "doctl", "stripe",
-]);
-
 const SCRIPT_EXTS = [".sh", ".bash", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb"];
 const TOKEN_RE = /^[A-Za-z0-9_.:/@=+,%-]+$/;
 const FILE_RE = /^[A-Za-z0-9_./-]{1,200}$/;
@@ -60,9 +53,7 @@ export function validateEntry(e) {
   const first = tokens[0];
   if (isScriptPath(first)) {
     if (first.split("/").includes("..")) return null;
-  } else if (KNOWN_TOOLS.includes(first)) {
-    if (tokens.length === 1) return null;
-  } else return null;
+  } else if (tokens.length === 1) return null; // a bare tool word names nothing specific
   let file = null;
   if (typeof e.file === "string" && FILE_RE.test(e.file) && !e.file.startsWith("/") && !e.file.split("/").includes("..")) file = e.file;
   return { kind: e.kind, command, what: sanitizeWhat(e.what), file };
@@ -457,38 +448,6 @@ export async function collectSources(root, fsOverride = {}) {
   return { sources, partial, why, hash };
 }
 
-const NAME_RE = /(^|[^a-z])(deploy|release|publish|ship|rollout|promote)([^a-z]|$)/i;
-const TARGET_RE = /^([A-Za-z0-9_.-]+)\s*:(?!=)/gm;
-
-/** Entries from names alone (no model): package scripts, make / just targets and script files called deploy, release… */
-export function nameBasedEntries(sources) {
-  const out = [];
-  const seen = new Set();
-  const add = (command, file) => {
-    const v = validateEntry({ kind: "deploy", command, what: "found by its name", file });
-    if (v && !seen.has(entryKey(v))) {
-      seen.add(entryKey(v));
-      out.push(v);
-    }
-  };
-  for (const s of Array.isArray(sources) ? sources : []) {
-    const base = basename(s.path);
-    if (base === "package.json") {
-      let scripts = null;
-      try {
-        scripts = JSON.parse(s.content)?.scripts;
-      } catch {
-        scripts = null;
-      }
-      if (scripts && typeof scripts === "object") for (const name of Object.keys(scripts)) if (NAME_RE.test(name)) add(`npm run ${name}`, s.path);
-    } else if (["Makefile", "makefile", "GNUmakefile", "justfile", "Justfile"].includes(base)) {
-      const tool = /just/i.test(base) ? "just" : "make";
-      for (const m of s.content.matchAll(TARGET_RE)) if (NAME_RE.test(m[1])) add(`${tool} ${m[1]}`, s.path);
-    } else if (SCRIPT_DIRS.some((d) => s.path.startsWith(`${d}/`)) && NAME_RE.test(base)) add(s.path, s.path);
-  }
-  return out;
-}
-
 // ---------------------------------------------------------------------------
 // The scan call (spec §6.7)
 // ---------------------------------------------------------------------------
@@ -663,7 +622,6 @@ export function createProjectActions(deps = {}) {
   const setTimer = deps.setTimer ?? setTimeout;
   const clearTimer = deps.clearTimer ?? clearTimeout;
   const collecting = new Map(); // root → in-flight collection (one serves concurrent tasks)
-  const namedCache = new Map(); // root → the last SCREENED name-based entries
   const scans = new Map(); // slug → in-flight promise
   const attempts = new Map(); // slug → { startedAt, failedAt }
   const pageRel = (slug) => `projects/${slug}/actions.md`;
@@ -713,9 +671,8 @@ export function createProjectActions(deps = {}) {
       root = directory;
     }
     st.root = root;
-    const snap = await collect(root);
-    const named = nameBasedEntries(snap.sources);
-    let merged = [...named];
+    // the project's commands come from its page (written by the model scan) only; Manta keeps no list of names or tools of its own
+    let merged = [];
     let slug = null;
     const k = knowledgeOf();
     if (!k) log("[actions] no page read or scan: shared knowledge is not available");
@@ -727,6 +684,7 @@ export function createProjectActions(deps = {}) {
         else if (id.canonicalId === "box") log("[actions] no page read or scan: the folder is not in a project");
         else {
           slug = id.slug;
+          const snap = await collect(root);
           const text = await k.store.read(pageRel(slug));
           const page = text === null ? null : parseActionsPage(text);
           if (page) {
@@ -746,7 +704,6 @@ export function createProjectActions(deps = {}) {
       }
     }
     st.merged = merged;
-    const namedKeys = new Set(named.map(entryKey));
     await Promise.all(
       merged.map(async (e) => {
         const verdict = await screen(e);
@@ -754,12 +711,6 @@ export function createProjectActions(deps = {}) {
         if (verdict === "flagged") log(`[actions] dropped a ${e.kind} entry that looked like a secret`);
       }),
     );
-    const verdictOf = (e) => st.verdicts.get(entryKey(e));
-    if (merged.every((e) => verdictOf(e) === "clean" || verdictOf(e) === "flagged")) {
-      const clean = merged.filter((e) => verdictOf(e) === "clean");
-      if (namedCache.size > 200) namedCache.clear();
-      namedCache.set(root, clean.filter((e) => namedKeys.has(entryKey(e))));
-    }
     return slug;
   }
 
@@ -780,10 +731,7 @@ export function createProjectActions(deps = {}) {
       clearTimer(timer);
     }
     const merged = st.merged;
-    if (!merged) {
-      const cached = st.root ? namedCache.get(st.root) : namedCache.get(directory);
-      return { entries: cached ? [...cached] : [], promptEntries: [] };
-    }
+    if (!merged) return { entries: [], promptEntries: [] };
     const verdictOf = (e) => st.verdicts.get(entryKey(e));
     const kept = merged.filter((e) => verdictOf(e) !== "flagged");
     const allClean = outcome === "done" && kept.every((e) => verdictOf(e) === "clean");
@@ -903,7 +851,7 @@ export function createProjectActions(deps = {}) {
     }
     const all = [];
     const seen = new Set();
-    for (const e of [...fromModel, ...nameBasedEntries(snap.sources)]) {
+    for (const e of fromModel) {
       if (seen.has(entryKey(e))) continue;
       seen.add(entryKey(e));
       const verdict = await screen(e);

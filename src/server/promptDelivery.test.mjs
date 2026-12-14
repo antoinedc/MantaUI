@@ -314,7 +314,7 @@ test("15. incident: 25 deliveries with one coalesceKey → one waiting item (new
   const results = [];
   for (let i = 0; i < 25; i++) {
     results.push(
-      await engine.deliver({ sessionId: "s1", text: `tick ${i}`, coalesceKey: "sched:j1", ctoKey: `sched:j1:${i}` }),
+      await engine.deliver({ sessionId: "s1", text: `tick ${i}`, coalesceKey: "sched:j1" }),
     );
   }
   assert.deepEqual(results[0], { delivered: false, queued: true });
@@ -515,7 +515,6 @@ test("22e. stale sweep with an empty queue still releases the busy mark", async 
   time.advance(601_000);
   await engine.sweepStale();
   assert.equal(engine.isBusy("s1"), false);
-  assert.equal(engine.anyBusy(), false);
 });
 
 test("23. no getSessionStatus injected → sweep is a no-op and nothing throws", async () => {
@@ -589,7 +588,6 @@ test("26. F3: session.deleted clears busy, queue, awaiting-start and its timer",
     assert.equal(time.pendingTimeouts(), 1);
     engine.observeEvent({ type: "session.deleted", properties: shape });
     assert.equal(engine.isBusy("s1"), false);
-    assert.equal(engine.anyBusy(), false);
     assert.equal(time.pendingTimeouts(), 0);
     boundary(engine, "s1");
     await tick();
@@ -609,19 +607,6 @@ test("27. resolveTarget: a delivery to a replaced session is keyed by, sent to a
   assert.equal(engine.isBusy("old"), false);
   // an unredirected delivery keeps the historical result shape (no deliveredTo)
   assert.deepEqual(await engine.deliver({ sessionId: "other", text: "x" }), { delivered: true, queued: false });
-});
-
-test("28. resolveTarget runs before the cto redirect", async () => {
-  const seen = [];
-  const { engine } = makeEngine({
-    resolveTarget: () => ({ target: "live" }),
-    redirect: async (a) => {
-      seen.push(a.sessionId);
-      return null;
-    },
-  });
-  await engine.deliver({ sessionId: "dead", text: "x" });
-  assert.deepEqual(seen, ["live"]);
 });
 
 test("29. an item queued under a session that is replaced while it waits is re-keyed to the live session at drain time", async () => {
@@ -651,4 +636,196 @@ test("30. a send answered {held:true} (parked behind a transition fence) is not 
   assert.deepEqual(b, { delivered: false, queued: true, held: true });
   assert.deepEqual(calls, ["one", "two"], "not stuck behind a turn that never starts");
   assert.equal(engine.isBusy("s1"), false);
+});
+
+test("30b. a send answered {dropped:true} (recalled by a cancel while held) posts nothing, leaves the session idle, and the caller learns it was dropped", async () => {
+  const calls = [];
+  const engine = createPromptDelivery({
+    sendPrompt: async (args) => {
+      calls.push(args.text);
+      return calls.length === 1 ? { deliveredTo: "s1", dropped: true } : undefined;
+    },
+  });
+  const a = await engine.deliver({ sessionId: "s1", text: "one" });
+  assert.deepEqual(a, { delivered: false, queued: false, dropped: true });
+  assert.equal(engine.isBusy("s1"), false, "no turn started, so the session is not left busy");
+  const b = await engine.deliver({ sessionId: "s1", text: "two" });
+  assert.equal(b.delivered, true, "the next prompt goes out straight away");
+  assert.deepEqual(calls, ["one", "two"]);
+});
+
+// ---------------------------------------------------------------------------
+// Who sent it (promptOrigins): origin + sourceRef ride every delivery
+// ---------------------------------------------------------------------------
+
+test("31. origin and sourceRef reach sendPrompt on an idle delivery; without them the call stays byte-identical", async () => {
+  const { engine, calls } = makeEngine();
+  await engine.deliver({ sessionId: "s1", text: "tick", origin: "schedule", sourceRef: "job_1" });
+  await engine.deliver({ sessionId: "s2", text: "plain" });
+  assert.deepEqual(calls[0], { sessionId: "s1", text: "tick", origin: "schedule", sourceRef: "job_1" });
+  assert.deepEqual(calls[1], { sessionId: "s2", text: "plain" });
+});
+
+test("32. a deferred delivery keeps its origin and sourceRef through the busy drain, one per sender", async () => {
+  const { engine, calls } = makeEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "from a hook", origin: "webhook", sourceRef: "hook_1" });
+  await engine.deliver({ sessionId: "s1", text: "from a peer", origin: "peer", sourceRef: "ses_x" });
+  boundary(engine, "s1");
+  await tick();
+  engine.observeEvent(status("s1", "busy"));
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls, [
+    { sessionId: "s1", text: "from a hook", origin: "webhook", sourceRef: "hook_1" },
+    { sessionId: "s1", text: "from a peer", origin: "peer", sourceRef: "ses_x" },
+  ]);
+});
+
+test("33. coalescing: the newest firing's origin and sourceRef replace the waiting item's, queue position kept", async () => {
+  const { engine, calls } = makeEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "a", coalesceKey: "sched:j1", origin: "schedule", sourceRef: "j1" });
+  await engine.deliver({ sessionId: "s1", text: "b", origin: "webhook", sourceRef: "hook_1" });
+  await engine.deliver({ sessionId: "s1", text: "a2", coalesceKey: "sched:j1", origin: "schedule", sourceRef: "j1" });
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls[0], { sessionId: "s1", text: "a2", origin: "schedule", sourceRef: "j1" });
+  engine.observeEvent(status("s1", "busy"));
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls[1], { sessionId: "s1", text: "b", origin: "webhook", sourceRef: "hook_1" });
+});
+
+test("34. an item re-keyed to the live session after a handoff keeps its origin and sourceRef", async () => {
+  let live = "s1";
+  const { engine, calls } = makeEngine({ resolveTarget: (sid) => ({ target: sid === "s1" ? live : sid }) });
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "waiting", origin: "plugin", sourceRef: "cap_1" });
+  live = "s2";
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls, [{ sessionId: "s2", text: "waiting", origin: "plugin", sourceRef: "cap_1" }]);
+});
+
+// ---- scheduleId + isCancelled: a schedule cancelled while its prompt waited ----
+
+const captureWarn = () => {
+  const lines = [];
+  const orig = console.warn;
+  console.warn = (...a) => lines.push(a.join(" "));
+  return { lines, restore: () => (console.warn = orig) };
+};
+
+function makeCancelEngine() {
+  const cancelled = new Set();
+  const made = makeEngine({ isCancelled: (id) => cancelled.has(id) });
+  return { ...made, cancel: (id) => cancelled.add(id) };
+}
+
+test("35. a waiting prompt whose schedule was cancelled is dropped (logged), never sent; others still go out", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "mine", scheduleId: "a", coalesceKey: "sched:a" });
+  await engine.deliver({ sessionId: "s1", text: "other" });
+  cancel("a");
+  const warn = captureWarn();
+  try {
+    boundary(engine, "s1");
+    await tick();
+  } finally {
+    warn.restore();
+  }
+  assert.deepEqual(calls.map((c) => c.text), ["other"]);
+  assert.ok(warn.lines.some((w) => w.includes("s1") && w.includes("a") && /cancel/i.test(w)), JSON.stringify(warn.lines));
+});
+
+test("36. a delivery whose schedule is already cancelled when it arrives is dropped before the send and reports dropped", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  cancel("a");
+  const r = await engine.deliver({ sessionId: "s1", text: "late", scheduleId: "a" });
+  assert.equal(calls.length, 0);
+  assert.equal(r.delivered, false);
+  assert.equal(r.dropped, true);
+});
+
+/** A then B enqueue the same prompt while busy (B merges into A's item), then `again` fires a second time. */
+async function deliverMergedTwins(engine, again) {
+  const send = (id) => engine.deliver({ sessionId: "s1", text: "same", scheduleId: id, coalesceKey: `sched:${id}` });
+  await send("a");
+  await send("b");
+  await send(again);
+}
+
+test("37. A recurring + B one-shot enqueue the same prompt while busy; A fires again; cancel A: B's prompt is still delivered, once", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await deliverMergedTwins(engine, "a"); // B merges into A's waiting item, then A fires again
+  cancel("a");
+  boundary(engine, "s1");
+  await tick();
+  assert.equal(calls.length, 1, "the merged prompt still stands for B");
+  assert.equal(calls[0].text, "same");
+  assert.deepEqual(calls[0].scheduleIds, ["b"], "what travels on carries only the schedule that still wants it");
+});
+
+test("38. the merge works the other way round too: the twin that arrived second is the one cancelled", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await deliverMergedTwins(engine, "b"); // B fires again: refreshes B's own part
+  cancel("b");
+  boundary(engine, "s1");
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].scheduleIds, ["a"]);
+});
+
+test("39. dropped once EVERY schedule that wanted the merged prompt is cancelled", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "a", coalesceKey: "sched:a" });
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "b", coalesceKey: "sched:b" });
+  cancel("a");
+  cancel("b");
+  boundary(engine, "s1");
+  await tick();
+  assert.equal(calls.length, 0);
+});
+
+test("40. a sender with no schedule that merged into the same prompt keeps it alive whatever happens to the schedules", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "same", scheduleId: "a", coalesceKey: "sched:a" });
+  await engine.deliver({ sessionId: "s1", text: "same" }); // e.g. a webhook with identical text
+  cancel("a");
+  boundary(engine, "s1");
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].scheduleIds, undefined, "not every sender is a schedule: nothing on it can be recalled by a cancel");
+});
+
+test("41. repeated firings of one schedule still merge into one waiting prompt, in its queue position, newest text wins", async () => {
+  const { engine, calls } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "v1", scheduleId: "a", coalesceKey: "sched:a" });
+  await engine.deliver({ sessionId: "s1", text: "mid" });
+  await engine.deliver({ sessionId: "s1", text: "v2", scheduleId: "a", coalesceKey: "sched:a" });
+  boundary(engine, "s1");
+  await tick();
+  engine.observeEvent(status("s1", "busy")); // the first drained turn starts
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls.map((c) => c.text), ["v2", "mid"]);
+});
+
+test("42. a schedule cancelled while its prompt is merged does not leave a voided item counting against the queue cap", async () => {
+  const { engine, calls, cancel } = makeCancelEngine();
+  engine.observeEvent(status("s1", "busy"));
+  for (let i = 0; i < 20; i++) await engine.deliver({ sessionId: "s1", text: `p${i}`, scheduleId: `s${i}`, coalesceKey: `sched:s${i}` });
+  for (let i = 0; i < 20; i++) cancel(`s${i}`);
+  const r = await engine.deliver({ sessionId: "s1", text: "fresh" });
+  assert.notEqual(r.rejected, true, "the cancelled ones were dropped, so there was room");
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls.map((c) => c.text), ["fresh"]);
 });

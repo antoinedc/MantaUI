@@ -17,6 +17,19 @@ import { writeJsonAtomic, readJsonSync } from "./jsonStore.mjs";
 import * as cap from "./capabilities.mjs";
 import * as del from "./delegate.mjs";
 
+// A capability-job store in a temp folder, with one created job.
+async function capJobStore() {
+  const dir = await tmpDir();
+  const path = join(dir, "cap.json");
+  const load = () => cap.loadJobs(path);
+  const save = (jobs) => cap.saveJobs(jobs, path);
+  const made = await cap.createCapJob(
+    { capability: "cap", host: "desktop", sessionID: "s" },
+    { load, save },
+  );
+  return { dir, path, load, save, made };
+}
+
 async function tmpDir() {
   return mkdtemp(join(tmpdir(), "manta-audit-jobs-"));
 }
@@ -87,14 +100,7 @@ test("two concurrent same-path jsonStore writes both land (no ENOENT, no clobber
 // lost update; both chunks survive.
 // ---------------------------------------------------------------------------
 test("two concurrent appendLog writers to one job: no lost update", async () => {
-  const dir = await tmpDir();
-  const path = join(dir, "cap.json");
-  const load = () => cap.loadJobs(path);
-  const save = (jobs) => cap.saveJobs(jobs, path);
-  const made = await cap.createCapJob(
-    { capability: "cap", host: "desktop", sessionID: "s" },
-    { load, save },
-  );
+  const { dir, path, load, save, made } = await capJobStore();
   await cap.startJob(made.job.id, { load, save });
   await Promise.all([
     cap.appendLog(made.job.id, "AA", { load, save }),
@@ -134,7 +140,7 @@ test("concurrent delegate starts never exceed MAX_RUNNING_JOBS", async () => {
 
   const N = del.MAX_RUNNING_JOBS + 3;
   const attempt = (i) =>
-    del.startJob({ prompt: `job ${i}`, parentSessionID: "PARENT", parentDirectory: "/repo", actor: "cto" }, deps);
+    del.startJob({ prompt: `job ${i}`, parentSessionID: "PARENT", parentDirectory: "/repo", actor: "agent" }, deps);
   const results = await Promise.all(Array.from({ length: N }, (_, i) => attempt(i)));
 
   const okCount = results.filter((r) => r.ok).length;
@@ -204,14 +210,7 @@ test("a completing delegate job racing the timeout sweep is not flipped to timed
 // to "timed out" / not notified of a false timeout.
 // ---------------------------------------------------------------------------
 test("a completing cap job racing the timeout sweep is not flipped to timed out", async () => {
-  const dir = await tmpDir();
-  const path = join(dir, "cap.json");
-  const load = () => cap.loadJobs(path);
-  const save = (jobs) => cap.saveJobs(jobs, path);
-  const made = await cap.createCapJob(
-    { capability: "cap", host: "desktop", sessionID: "s" },
-    { load, save },
-  );
+  const { dir, path, load, save, made } = await capJobStore();
   // Back-date startedAt so a still-running job would time out under the sweep's `now`.
   await cap.startJob(made.job.id, { load, save, now: () => 1 });
 

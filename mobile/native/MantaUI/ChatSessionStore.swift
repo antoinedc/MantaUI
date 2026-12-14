@@ -217,6 +217,14 @@ final class ChatSessionStore: ObservableObject {
     @Published private(set) var commandByMessageID: [String: StreamCommandExecutedPayload] = [:]
     @Published private(set) var todos: StreamTodosPayload?
     @Published private(set) var questions: [QuestionRequest] = []
+    /// The names of this chat's own schedules and hooks, for the source rows of background messages (read from the box
+    /// when the transcript first holds one this list cannot name). Empty until then: a row names its sender from the
+    /// box's own wrapper text, else shows its label alone.
+    private(set) var backgroundNames = BackgroundSourceNames()
+    private var backgroundNameKeysTried = Set<String>()
+    /// Ids of assistant messages that held a pending question at some point. Only grows: a background message whose reply
+    /// asked the user never folds back once the question is answered.
+    private(set) var askedMessageIDs = Set<String>()
     @Published private(set) var permissions: [PermissionRequest] = []
     @Published private(set) var planOn: Bool?
     @Published private(set) var subagents: [StreamSubagentPayload] = []
@@ -767,6 +775,10 @@ final class ChatSessionStore: ObservableObject {
             let visibleQuestions = incoming.filter { !locallyAnsweredQuestionIDs.contains($0.id) }
             if questions != visibleQuestions { questions = visibleQuestions }
         }
+        // A question waiting on one of the reply messages of a background message keeps that message's row open for good.
+        let askingNow = Set(questions.compactMap { $0.tool?.messageID })
+        let askingChanged = !askingNow.isSubset(of: askedMessageIDs)
+        if askingChanged { askedMessageIDs.formUnion(askingNow) }
 
         // --- permissions: live updates ride the interpreted stream. Unlike
         // questions there is no locally-answered tombstone filter — instead
@@ -871,7 +883,7 @@ final class ChatSessionStore: ObservableObject {
             lastRunRebuildSeq = s.liveRuns.rebuildSeq
             scheduleRefetch()
         }
-        if commandsChanged || truncationChanged || wentIdle || rebuilt {
+        if commandsChanged || truncationChanged || wentIdle || rebuilt || askingChanged {
             remap()
         } else {
             rebuildBlocks()
@@ -985,7 +997,8 @@ final class ChatSessionStore: ObservableObject {
     /// holds it.
     func activityRun(id: String) -> ToolRun? {
         if let trailingRun, trailingRun.id == id { return trailingRun }
-        for block in blocks {
+        // A run folded inside a background row (its reply) is still a run of this transcript.
+        for block in blocks.flattened {
             if case .activity(let run) = block, run.id == id { return run }
         }
         return nil
@@ -1266,6 +1279,7 @@ final class ChatSessionStore: ObservableObject {
                     voiceNoteMap = ChatTranscriptMapper.buildVoiceNoteMap(messages: loaded, notes: voiceNotes)
                     transcript = ChatTranscriptMapper.blocks(
                         from: presentedMessages, voiceNotes: voiceNotes, widgets: widgets, options: mapOptions())
+                    refreshBackgroundNamesIfNeeded()
                     // The transcript now carries these messages, so any live
                     // copy of them is a duplicate — retire it BEFORE rebuilding
                     // or the finished answer renders twice, once from each
@@ -2035,8 +2049,30 @@ extension ChatSessionStore {
             },
             liveTruncation: truncation.flatMap { TranscriptLiveTruncation.from(payload: $0) },
             liveMedia: TranscriptMediaStore.shared.entries(for: sessionId),
-            runStore: eventStore.sessionStates[sessionId]?.liveRuns.store ?? TranscriptRunStore()
+            runStore: eventStore.sessionStates[sessionId]?.liveRuns.store ?? TranscriptRunStore(),
+            backgroundNames: backgroundNames,
+            askingMessageIDs: askedMessageIDs
         )
+    }
+
+    /// Read this chat's schedules and hooks once when the transcript first holds a background message they could name
+    /// (and again for a message from one added since), so its source row can say which check it is. The names only dress a
+    /// row: a failed read leaves the row named from the box's wrapper text or by its label alone, and is not retried in a loop.
+    fileprivate func refreshBackgroundNamesIfNeeded() {
+        guard !isReadOnly else { return }
+        let missing = backgroundNames.unresolved(in: messages).subtracting(backgroundNameKeysTried)
+        guard !missing.isEmpty else { return }
+        backgroundNameKeysTried.formUnion(missing)
+        Task { [weak self] in
+            guard let self else { return }
+            let schedules = (try? await self.api.listSchedules(sessionId: self.sessionId)) ?? []
+            let hooks = (try? await self.api.listWebhooks(sessionId: self.sessionId)) ?? []
+            let names = BackgroundSourceNames.build(schedules: schedules, webhooks: hooks)
+            if names != self.backgroundNames {
+                self.backgroundNames = names
+                self.remap()
+            }
+        }
     }
 
     /// Re-map the canonical messages (the live inputs changed) under the same

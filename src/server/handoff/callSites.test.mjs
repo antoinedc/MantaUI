@@ -38,7 +38,7 @@ const EXEMPT = {
   "handoff/wiring.mjs": { count: 2, why: "adapter handing the raw client to the engine" },
   "delegate.mjs": { count: 3, why: "the opening prompt / command of a child session created seconds earlier — nothing can replace or fence it yet; and the answer to a task's question steered into the task's RUNNING child (`deliverToTask`): a child with a handoff pending is never steered into (it waits for the round to end, deferSettlement), and the record points at the live child" },
   "rpc.mjs": { count: 5, why: "forge ship-preview's own throwaway session; the user send + command paths each run behind handoff.admitPrompt / handoff.guardCommand (asserted below), the raw fallback is only for an engine-less test build" },
-  "index.mjs": { count: 6, why: "CTO conversation admission (a role session, never handed off), a delegate child's opening prompt, the CTO runner's own sessions, and the knowledge skill trial's session client (a headless session the trial creates itself, marked manta.knowledgeTrial and never auto-handed-off)" },
+  "index.mjs": { count: 3, why: "a delegate child's opening prompt and command, and the knowledge skill trial's session client (a headless session the trial creates itself, marked manta.knowledgeTrial and never auto-handed-off)" },
   "routines.mjs": { count: 3, why: "a routine run's own headless session (opening prompt, the one missing-report re-prompt, a crash-recovery resend): created by the engine, marked manta.routineId, and never auto-handed-off (maybeAuto skips it)" },
   "knowledge/trial.mjs": { count: 1, why: "the skill trial's opening prompt to a headless session it created seconds earlier, marked manta.knowledgeTrial; maybeAuto skips it and nothing can replace or fence it" },
   "agentTrials.mjs": { count: 1, why: "an Architect trial case's opening prompt to a headless session it created seconds earlier, marked manta.agentTrial; maybeAuto skips it and nothing can replace or fence it" },
@@ -84,10 +84,10 @@ test("the senders that DO reach a session are wired through the resolver in inde
   assert.match(index, /notifyCapSession\(args, \{ deliver: promptDelivery\.deliver \}\)/);
 });
 
-test("promptDelivery resolves before the redirect/busy check, and again at drain time", () => {
+test("promptDelivery resolves before anything is queued, and again at drain time", () => {
   const pd = read("promptDelivery.mjs");
   const deliver = pd.slice(pd.indexOf("async function deliver("));
-  assert.ok(deliver.indexOf("resolveTarget(") > 0 && deliver.indexOf("resolveTarget(") < deliver.indexOf("if (redirect)"), "resolve is the first thing deliver does");
+  assert.ok(deliver.indexOf("resolveTarget(") > 0 && deliver.indexOf("resolveTarget(") < deliver.indexOf("const q = pending.get("), "resolve is the first thing deliver does");
   const drain = pd.slice(pd.indexOf("async function drain("), pd.indexOf("function forget("));
   assert.match(drain, /resolveTarget\(sessionId\)/, "a queued item is re-resolved when it is finally sent");
 });
@@ -107,7 +107,6 @@ test("the client send and command rpc handlers run the resolver before anything 
 // one must be a deliberate decision made here.
 const USER_ORIGIN_SITES = {
   "rpc.mjs": { count: 1, why: "the opencode:prompt handler: the one place a client's send becomes user-authored (a client can only lower it)" },
-  "ctoAdmission.mjs": { count: 1, why: "the CTO conversation's dispatch: a HUMAN-origin submission (typed by the user in the CTO conversation, the origin set by the admission engine itself) is user-authored; background submissions are never" },
 };
 
 test("only the allow-listed sites stamp a prompt origin of user (shared-knowledge §9.2)", () => {
@@ -127,10 +126,9 @@ test("only the allow-listed sites stamp a prompt origin of user (shared-knowledg
   const problems = [];
   for (const [rel, n] of Object.entries(seen)) {
     const want = USER_ORIGIN_SITES[rel];
-    if (!want) problems.push(`${rel}: ${n} site(s) that can stamp a prompt origin of "user" — only the opencode:prompt handler and the CTO admission may; add it to USER_ORIGIN_SITES with the reason only if it is truly user-typed`);
+    if (!want) problems.push(`${rel}: ${n} site(s) that can stamp a prompt origin of "user" — only the opencode:prompt handler may; add it to USER_ORIGIN_SITES with the reason only if it is truly user-typed`);
     else if (want.count !== n) problems.push(`${rel}: expected ${want.count} stamping site(s), found ${n} (${want.why})`);
   }
   for (const rel of Object.keys(USER_ORIGIN_SITES)) if (!seen[rel]) problems.push(`${rel}: listed but no stamping site found — update the table`);
   assert.deepEqual(problems, []);
-  assert.match(read("ctoAdmission.mjs"), /origin: claimed\.origin === "human" \? "user" : undefined/, "admission stamps user only for a human submission");
 });

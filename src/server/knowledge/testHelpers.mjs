@@ -100,7 +100,6 @@ export function baseEngineDeps({ dir, repos, sessions, config, notes, clock }) {
     git: execGitRunner(dir),
     config,
     getSession: async (id) => ({ directory: repos[sessions[id]] ?? repos[Object.keys(repos)[0]] }),
-    isCtoSession: async () => false,
     loadLint: fakeLint,
     secretValues: () => [],
     fireNotify: async (n) => notes.push(n),

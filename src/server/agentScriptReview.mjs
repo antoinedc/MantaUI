@@ -3,7 +3,7 @@
 // When a proposal adds or changes a script in a skill, a SEPARATE headless OpenCode session with no tools reads only those scripts as data and
 // answers `{verdict: "clean" | "flagged", reasons}`. It never sees the Architect's transcript, its summary or evidence, or any page the Architect
 // read: the prompt is built here, from the saved files of the record alone, so what the Architect said can't talk the reviewer into anything.
-// It runs on a different model from the Architect's. A clean verdict lets the release follow the user's level as for any change; a flagged
+// It runs on a model other than the Architect's when the user's approved models have one (checkModel.mjs), else on whatever is available. A clean verdict lets the release follow the user's level as for any change; a flagged
 // one, a failed, timed-out or unreadable review, waits for a click (fail closed). The check catches clearly harmful scripts, not subtle
 // ones: it is a second pair of eyes, not a sandbox.
 //
@@ -12,20 +12,12 @@
 
 import { randomBytes } from "node:crypto";
 
-export const MODEL_OPUS = "anthropic/claude-opus-5-5";
-export const MODEL_SONNET = "anthropic/claude-sonnet-5-5";
 export const REVIEW_TIMEOUT_MS = 5 * 60_000;
 export const REVIEW_POLL_MS = 2000; // × REVIEW_ATTEMPTS = the timeout
 export const REVIEW_ATTEMPTS = REVIEW_TIMEOUT_MS / REVIEW_POLL_MS;
 export const REVIEW_DATA_MAX = 150 * 1024; // all the text the reviewer is given; a bigger change is refused, never cut
 export const REASONS_MAX = 10;
 export const REASON_MAX = 300;
-
-/** A different model from the Architect's: opus pinned → sonnet; any other pinned model → opus; Auto (nothing pinned) → opus. */
-export function pickReviewModel(architectModel) {
-  const pinned = typeof architectModel === "string" ? architectModel.trim() : "";
-  return pinned === MODEL_OPUS ? MODEL_SONNET : MODEL_OPUS;
-}
 
 /** `"provider/model"` → `{ providerID, modelID }`. */
 export function parseModelRef(ref) {
@@ -132,9 +124,23 @@ export function parseVerdict(text) {
 
 const failed = (model, at, reason) => ({ verdict: "error", reasons: [reason], model, at });
 
+// the one sentence when no approved model can run a check right now (a script change then waits for a click; a learned rule isn't stored this time)
+const NO_MODEL = (what) => `${what} couldn't be run (no approved model is available)`;
+
+/** The model for a check of `taskClass`'s strength, another one than `excludeModel` when there is one: "provider/model" or null. Never throws. */
+async function checkModelOf(resolveModel, taskClass, excludeModel) {
+  if (typeof resolveModel !== "function") return null;
+  try {
+    const m = await resolveModel({ taskClass, excludeModel });
+    return typeof m === "string" && m ? m : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The one tool-less model call every independent check makes (scripts, a learned rule, a routine round's change): a headless session
- * created with every tool denied, on `model`, one retry on a transport error. `{ ok: true, text }` or `{ ok: false, reason }` (a fixed
+ * created with every tool denied, on `model`, one retry on a transport error. `{ ok: true, text, usage? }` or `{ ok: false, reason }` (a fixed
  * sentence naming `what`; the model's words are never a failure reason).
  */
 export async function runToollessReview({ run, directory, model, instruction, title, operation, what = "The check", log = console }) {
@@ -149,7 +155,7 @@ export async function runToollessReview({ run, directory, model, instruction, ti
   };
   let r = await ask();
   if (r?.ok !== true && r?.code === "transport-error") r = await ask();
-  if (r?.ok === true) return { ok: true, text: String(r.text ?? "") };
+  if (r?.ok === true) return { ok: true, text: String(r.text ?? ""), ...(r.usage ? { usage: r.usage } : {}) };
   if (r?.code === "timeout") return { ok: false, reason: `${what} didn't finish within 5 minutes` };
   return { ok: false, reason: `${what} couldn't be run (${typeof r?.code === "string" ? r.code : "no answer"})` };
 }
@@ -159,11 +165,12 @@ export async function runToollessReview({ run, directory, model, instruction, ti
  * unreadable answer is "error" with one fixed sentence (the model's own words are never passed on as a failure reason).
  * One retry on a transport error; no other retry.
  */
-export async function reviewScripts({ run, directory, architectModel = null, agent, skills, now = Date.now, log = console }) {
-  const model = pickReviewModel(architectModel);
+export async function reviewScripts({ run, resolveModel, directory, architectModel = null, agent, skills, now = Date.now, log = console }) {
   const at = now();
   const built = buildReviewPrompt({ agent, skills });
-  if (built.error) return failed(model, at, built.error);
+  if (built.error) return failed(null, at, built.error);
+  const model = await checkModelOf(resolveModel, "agent-script-review", architectModel);
+  if (!model) return failed(null, at, NO_MODEL("The script check"));
   const r = await runToollessReview({ run, directory, model, instruction: built.prompt, title: "manta-script-review", operation: "agent-script-review", what: "The script check", log });
   if (!r.ok) return failed(model, at, r.reason);
   const verdict = parseVerdict(r.text);
@@ -172,11 +179,6 @@ export async function reviewScripts({ run, directory, architectModel = null, age
 }
 
 // ---- a learned rule against the user's words (security review H1) ----
-
-/** A model other than the learner's: sonnet, or opus when the learner ran on sonnet. */
-export function pickRuleCheckModel(learnerModel) {
-  return typeof learnerModel === "string" && learnerModel.trim() === MODEL_SONNET ? MODEL_OPUS : MODEL_SONNET;
-}
 
 /** The rule check's prompt: the user's words and the rule a learner drew from them, and nothing else, inside a random-id data boundary. */
 export function buildRuleCheckPrompt({ quote, rule }) {
@@ -200,9 +202,10 @@ export function buildRuleCheckPrompt({ quote, rule }) {
 }
 
 /** `{ verdict: "clean" | "flagged" | "error", reasons, model, at }` for one learned rule. Never throws. */
-export async function checkLearnedRule({ run, directory, learnerModel = null, quote, rule, now = Date.now, log = console }) {
-  const model = pickRuleCheckModel(learnerModel);
+export async function checkLearnedRule({ run, resolveModel, directory, learnerModel = null, quote, rule, now = Date.now, log = console }) {
   const at = now();
+  const model = await checkModelOf(resolveModel, "agent-rule-check", learnerModel);
+  if (!model) return failed(null, at, NO_MODEL("The rule check"));
   const r = await runToollessReview({ run, directory, model, instruction: buildRuleCheckPrompt({ quote, rule }), title: "manta-rule-check", operation: "agent-rule-check", what: "The rule check", log });
   if (!r.ok) return failed(model, at, r.reason);
   const verdict = parseVerdict(r.text);
@@ -281,15 +284,16 @@ export function parseContentVerdict(text, foldIds = []) {
 }
 
 /** `{ verdict: "clean" | "flagged" | "error", reasons, carried, model, at }` for one routine change. Never throws. */
-export async function reviewRoutineChange({ run, directory, architectModel = null, agent, purpose, files, folds = [], now = Date.now, log = console }) {
-  const model = pickReviewModel(architectModel);
+export async function reviewRoutineChange({ run, resolveModel, directory, architectModel = null, agent, purpose, files, folds = [], now = Date.now, log = console }) {
   const at = now();
-  const fail = (reason) => ({ ...failed(model, at, reason), carried: [] });
+  const fail = (reason, model = null) => ({ ...failed(model, at, reason), carried: [] });
   const built = buildContentReviewPrompt({ agent, purpose, files, folds });
   if (built.error) return fail(built.error);
+  const model = await checkModelOf(resolveModel, "agent-change-review", architectModel);
+  if (!model) return fail(NO_MODEL("The change check"));
   const r = await runToollessReview({ run, directory, model, instruction: built.prompt, title: "manta-change-review", operation: "agent-change-review", what: "The change check", log });
-  if (!r.ok) return fail(r.reason);
+  if (!r.ok) return fail(r.reason, model);
   const verdict = parseContentVerdict(r.text, folds.map((f) => f.id));
-  if (!verdict) return fail("The change check's answer couldn't be read");
+  if (!verdict) return fail("The change check's answer couldn't be read", model);
   return { ...verdict, model, at };
 }

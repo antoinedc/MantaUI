@@ -30,7 +30,7 @@
 // the coordinator ran this preload first — the node 20 behavior, which is what
 // CI pins via setup-node — every child therefore saw the ALREADY-SET
 // MANTA_STATE_HOME and reused it, so all concurrent test-file processes shared
-// ONE sandbox and raced on the same stores (e.g. the cto ledger): a test
+// ONE sandbox and raced on the same stores (e.g. a shared ledger file): a test
 // asserting exact ledger contents intermittently observed rows appended by a
 // different file's process. Newer runners (node ≥ 22) spawn children before
 // their own `--import` preload evaluates, so each child created a fresh root —

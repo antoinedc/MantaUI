@@ -9,7 +9,7 @@ const COULD_NOT = "Request tracking couldn't start for this conversation. Retry 
 
 /**
  * `conversationKind(id)` → "human" | "machine" | "unknown" (agents.mjs): a conversation a person talks to — Manta's lead chats, an agent's own
- * conversation, the CTO conversation — or one the box runs for itself
+ * conversation — or one the box runs for itself
  * `readSession(id)` → `{ state: "found", session: { directory } }` (opencode.mjs)
  * `identify(directory)` → `{ slug }` | null (the project registry)
  *

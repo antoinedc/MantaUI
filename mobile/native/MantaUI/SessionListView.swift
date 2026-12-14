@@ -137,16 +137,6 @@ struct SessionListView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        SessionHaptics.fire(.selection, enabled: store.hapticsEnabled)
-                        sheetRoute = .inbox
-                    } label: {
-                        Image(systemName: "tray")
-                            .foregroundColor(tokens.tx2)
-                    }
-                    .accessibilityLabel("Inbox")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
                     orderMenu
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -185,8 +175,8 @@ struct SessionListView: View {
         // present while a chat or terminal is pushed on the stack.
         .background(
             Color.clear.sheet(isPresented: $navigator.switcherPresented) {
-                SessionSwitcherSheet(sessionStore: store) { candidate in
-                    navigator.open(.session(windowKey: candidate.key))
+                SessionSwitcherSheet(sessionStore: store, project: navigator.switcherProject) { candidate in
+                    openSwitcherCandidate(candidate)
                 }
             }
         )
@@ -316,11 +306,6 @@ struct SessionListView: View {
             // M-06-2: search every conversation's messages, seeded with the
             // session-list capsule's text (no conversation is favoured).
             SearchScreen(primarySessionId: nil, seed: seed)
-        case .inbox:
-            // WS05 M-05-2: the work inbox. Start-a-session closes it and hands a
-            // draft to the create sheet through the navigator.
-            InboxWorkScreen(onClose: { sheetRoute = nil })
-                .presentationDetents([.large])
         case .review(let sessionID):
             // WS05 M-05-3: the C2 `.review` route — the session's pull request.
             NavigationStack {
@@ -820,17 +805,36 @@ struct SessionListView: View {
     }
 
     private func openVirtual(_ virtual: SessionVirtualRow) {
+        materializeAndOpen(sessionId: virtual.sessionId) { project, windowIndex, sessionId in
+            let name = store.window(session: project, index: windowIndex)?.name ?? virtual.displayTitle
+            openRow = SessionRowEntry.id(project: project, windowIndex: windowIndex)
+            push(SessionOpenTarget(project: project, windowIndex: windowIndex, name: name, sessionId: sessionId))
+        }
+    }
+
+    /// The switcher's pick: a window opens through the route; a window-less session first asks the box for a window
+    /// (as tapping its row does) and then opens that one the same way.
+    private func openSwitcherCandidate(_ candidate: SessionSwitcherCandidate) {
+        guard let sessionId = candidate.virtualSessionId else {
+            navigator.open(.session(windowKey: candidate.key))
+            return
+        }
+        materializeAndOpen(sessionId: sessionId) { project, windowIndex, _ in
+            navigator.open(.session(windowKey: SessionRouteLogic.windowKey(project: project, windowIndex: windowIndex)))
+        }
+    }
+
+    /// Ask the box to make the window of a window-less session; `onOpened` gets it, a refusal or failure is said.
+    private func materializeAndOpen(sessionId: String, onOpened: @escaping (_ project: String, _ windowIndex: Int, _ sessionId: String) -> Void) {
         Task {
-            switch await store.materialize(sessionId: virtual.sessionId) {
+            switch await store.materialize(sessionId: sessionId) {
             case .ignored:
                 break
             case .message(let text):
                 SessionHaptics.fire(.warning, enabled: store.hapticsEnabled)
                 showFeedback(text)
-            case .opened(let project, let windowIndex, let sessionId):
-                let name = store.window(session: project, index: windowIndex)?.name ?? virtual.displayTitle
-                openRow = SessionRowEntry.id(project: project, windowIndex: windowIndex)
-                push(SessionOpenTarget(project: project, windowIndex: windowIndex, name: name, sessionId: sessionId))
+            case .opened(let project, let windowIndex, let openedSessionId):
+                onOpened(project, windowIndex, openedSessionId)
             }
         }
     }
@@ -1479,7 +1483,6 @@ private enum SheetRoute: Identifiable {
     case renameProject(name: String)
     case confirmDelete(window: MantaWindow)
     case conversationSearch(seed: String)
-    case inbox
     case review(sessionID: String)
 
     var id: String {
@@ -1490,7 +1493,6 @@ private enum SheetRoute: Identifiable {
         case .renameProject(let name): return "rename-project:\(name)"
         case .confirmDelete(let window): return "delete:\(window.index)"
         case .conversationSearch(let seed): return "search:\(seed)"
-        case .inbox: return "inbox"
         case .review(let sessionID): return "review:\(sessionID)"
         }
     }

@@ -43,3 +43,11 @@ export function dotFor(status: WindowStatusUI | undefined): { variant: SessionSt
   }
   return { variant: "default", title: "Idle" };
 }
+
+/** The dot of a workspace's one conversation (live feedback, phase 3; contract C3): the box decides it, the sidebar only draws it — red and pulsing while it waits on
+ *  you, blue and pulsing while something runs, plain otherwise. The same dot variants every other row uses. */
+export function conversationDotFor(dot: "waiting" | "running" | "idle"): { variant: SessionStatus; title: string } {
+  if (dot === "waiting") return { variant: "att", title: "Waiting on you" };
+  if (dot === "running") return { variant: "run", title: "Working" };
+  return { variant: "default", title: "Idle" };
+}

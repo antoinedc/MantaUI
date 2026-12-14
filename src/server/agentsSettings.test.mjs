@@ -205,7 +205,7 @@ test("approvedModels: the models the Model select offers (sorted); an unreadable
   }
   const base = await mkdtemp(join(tmpdir(), "agents-settings-nomodels-"));
   try {
-    const engine = createAgentsEngine({ root: join(base, "agents"), templatesDir: join(base, "t"), isGitRepo: async () => true, log: { warn: () => {} }, listApprovedModels: async () => { throw new Error("opencode down"); } });
+    const engine = createAgentsEngine({ root: join(base, "agents"), templatesDir: join(base, "t"), log: { warn: () => {} }, listApprovedModels: async () => { throw new Error("opencode down"); } });
     assert.deepEqual(await engine.approvedModels(), []);
   } finally {
     await rm(base, { recursive: true, force: true });

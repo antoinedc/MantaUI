@@ -91,6 +91,15 @@ struct OpencodeCommandOrigin: Codable, Equatable, Sendable {
     var arguments: String?
 }
 
+/// Who the box recorded as the sender of a user message it did not get from a person (`info.origin`,
+/// docs/screens/background-messages/wire-contract.md). Absent for a person's own message, for an unknown sender and
+/// on an older box; a kind this client does not know is read as "a person's message" (see `BackgroundKind`).
+struct OpencodeMessageOrigin: Codable, Equatable, Sendable {
+    var kind: String
+    /// Which one of that sender's things (a schedule's id, a hook's id, the sending session's id…). Optional.
+    var ref: String?
+}
+
 struct OpencodeMessageInfo: Codable, Equatable, Sendable {
     var id: String
     var sessionID: String
@@ -101,14 +110,18 @@ struct OpencodeMessageInfo: Codable, Equatable, Sendable {
     var tokens: OpencodeTokenUsage?
     var finish: String?
     var command: OpencodeCommandOrigin?
+    /// The program that sent this user message, when the box recorded one. nil = today's rendering.
+    var origin: OpencodeMessageOrigin?
+    /// The box posted this message itself (a background task's result): never an answer to the user message before it.
+    var background: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, sessionID, role, time, modelID, providerID, tokens, finish, command
+        case id, sessionID, role, time, modelID, providerID, tokens, finish, command, origin, background
     }
 }
 
 // The decoding lives in an EXTENSION so the memberwise initializer that tests and
-// fixtures use stays available. The three newer keys decode with `try?`: a
+// fixtures use stays available. The newer keys (tokens … background) decode with `try?`: a
 // malformed value is nil and never fails the message (which would fail the whole
 // transcript). The older keys decode exactly as before.
 extension OpencodeMessageInfo {
@@ -123,6 +136,8 @@ extension OpencodeMessageInfo {
         tokens = try? container.decodeIfPresent(OpencodeTokenUsage.self, forKey: .tokens)
         finish = try? container.decodeIfPresent(String.self, forKey: .finish)
         command = try? container.decodeIfPresent(OpencodeCommandOrigin.self, forKey: .command)
+        origin = try? container.decodeIfPresent(OpencodeMessageOrigin.self, forKey: .origin)
+        background = try? container.decodeIfPresent(Bool.self, forKey: .background)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -136,6 +151,8 @@ extension OpencodeMessageInfo {
         try container.encodeIfPresent(tokens, forKey: .tokens)
         try container.encodeIfPresent(finish, forKey: .finish)
         try container.encodeIfPresent(command, forKey: .command)
+        try container.encodeIfPresent(origin, forKey: .origin)
+        try container.encodeIfPresent(background, forKey: .background)
     }
 }
 
@@ -497,6 +514,8 @@ struct ScheduledJob: Codable, Equatable, Sendable, Identifiable {
     var directory: String
     var createdAt: Int
     var lastFiredMinute: String?
+    /// Set on a routine moved into this chat: a message from that routine names this id as its origin `ref`.
+    var routineId: String?
 }
 
 /// Metadata for a stored secret (box store: ~/.manta/secrets.json). Values are

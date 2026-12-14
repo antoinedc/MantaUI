@@ -10,7 +10,7 @@ const SLUG = "alpha-0123456789";
 const SID = "ses_abc123";
 const est = (t) => Math.ceil(String(t).length / 4);
 
-async function rig({ pages = {}, sessions = {}, mapped = { [SID]: SLUG }, cto = new Set(), active = true, stored, directoryProject = SLUG, onApplied } = {}) {
+async function rig({ pages = {}, sessions = {}, mapped = { [SID]: SLUG }, active = true, stored, directoryProject = SLUG, onApplied } = {}) {
   const state = await memState();
   const dir = await tmpDir("knowledge-briefing-");
   let t = 1_000_000_000_000;
@@ -34,7 +34,6 @@ async function rig({ pages = {}, sessions = {}, mapped = { [SID]: SLUG }, cto = 
       if (sessions[id] === "throw") throw new Error("boom");
       return sessions[id] ?? { directory: "/repo/a" };
     },
-    isCtoSession: async (id) => cto.has(id),
     isActive: () => flags.active,
     onApplied,
     dir,
@@ -169,16 +168,15 @@ test("reset permits exactly one fresh start regardless of assistantMessages (com
   assert.notEqual(again.token, fresh.token);
 });
 
-test("empty for internal sessions, the CTO conversation, routine runs, curator sessions, disabled/observe-only, unmapped-with-no-directory", async () => {
+test("empty for internal sessions, routine runs, curator sessions, disabled/observe-only, unmapped-with-no-directory", async () => {
   const pages = { [`projects/${SLUG}/overview.md`]: overview("Hello.") };
   const sessions = {
     ses_internal: { directory: "/r", metadata: { manta: { internal: true } } },
     ses_routine: { directory: "/r", metadata: { manta: { routineId: "ab12cd34" } } },
     ses_curator: { directory: "/r", metadata: { manta: { knowledgeCurator: true } } },
-    ses_cto: { directory: "/r" },
   };
   const mapped = Object.fromEntries(Object.keys(sessions).map((s) => [s, SLUG]));
-  const r = await rig({ pages, sessions, mapped, cto: new Set(["ses_cto"]) });
+  const r = await rig({ pages, sessions, mapped });
   await r.b.precompute(SLUG);
   for (const id of Object.keys(sessions)) assert.deepEqual(await r.b.request({ sessionID: id, assistantMessages: 0 }), { text: "", token: null }, id);
   r.flags.active = false;
@@ -241,7 +239,7 @@ test("onApplied: told once, at the first ack, with the session and the byte size
   assert.deepEqual(bad.b.ack({ sessionID: SID, token: t.token }), { ok: true });
 });
 
-test("assign: Manta can pin an otherwise excluded (internal) session to a project's briefing — only for sessions it names; cto stays excluded only if not assigned; forget undoes it", async () => {
+test("assign: Manta can pin an otherwise excluded (internal) session to a project's briefing — only for sessions it names; forget undoes it", async () => {
   const pages = { [`projects/${SLUG}/overview.md`]: overview("Trial notes.") };
   const sessions = { ses_trial1: { directory: "/tmp/clone", metadata: { manta: { internal: true, agentTrial: "t1" } } }, ses_other1: { directory: "/tmp/clone", metadata: { manta: { internal: true } } } };
   const r = await rig({ pages, sessions, mapped: {}, directoryProject: null });

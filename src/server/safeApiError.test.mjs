@@ -17,7 +17,6 @@ import assert from "node:assert/strict";
 import { Writable } from "node:stream";
 
 import {
-  CTO_SAFE_500_MESSAGE,
   HOOK_SAFE_500_MESSAGE,
   UPLOAD_SAFE_500_MESSAGE,
   respondSafe500,
@@ -51,10 +50,10 @@ const INTERNAL_MESSAGE =
 
 test("respondSafe500 writes 500 + application/json with EXACTLY the safe literal", () => {
   const res = new FakeRes();
-  respondSafe500(res, "cto/verdict", CTO_SAFE_500_MESSAGE, new Error(INTERNAL_MESSAGE));
+  respondSafe500(res, "hook", HOOK_SAFE_500_MESSAGE, new Error(INTERNAL_MESSAGE));
   assert.equal(res.statusCode, 500);
   assert.equal(res.headers["content-type"], "application/json");
-  assert.deepEqual(JSON.parse(res.body), { error: CTO_SAFE_500_MESSAGE });
+  assert.deepEqual(JSON.parse(res.body), { error: HOOK_SAFE_500_MESSAGE });
 });
 
 test("the underlying error text never reaches the response body", () => {
@@ -67,7 +66,6 @@ test("the underlying error text never reaches the response body", () => {
 
 test("the safe literals are pinned literally (wording drift is review-visible)", () => {
   assert.equal(UPLOAD_SAFE_500_MESSAGE, "Couldn't save the upload on the box.");
-  assert.equal(CTO_SAFE_500_MESSAGE, "The box's assistant service hit an unexpected error.");
   assert.equal(HOOK_SAFE_500_MESSAGE, "The box could not process this webhook delivery.");
 });
 
@@ -76,14 +74,14 @@ test("the underlying error goes to console.warn tagged with the route", () => {
   try {
     const err = new Error(INTERNAL_MESSAGE);
     const res = new FakeRes();
-    respondSafe500(res, "cto/ledger", CTO_SAFE_500_MESSAGE, err);
+    respondSafe500(res, "upload", UPLOAD_SAFE_500_MESSAGE, err);
     assert.ok(
       warnSpy.mock.calls.some(
         (c) =>
-          c.arguments[0] === "[api/cto/ledger] 500 → safe body:" &&
+          c.arguments[0] === "[api/upload] 500 → safe body:" &&
           c.arguments[1] === INTERNAL_MESSAGE,
       ),
-      "expected console.warn('[api/cto/ledger] 500 → safe body:', <underlying message>)",
+      "expected console.warn('[api/upload] 500 → safe body:', <underlying message>)",
     );
   } finally {
     warnSpy.mock.restore();

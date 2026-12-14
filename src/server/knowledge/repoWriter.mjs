@@ -147,7 +147,6 @@ export function createRepoWriter({ dir, git, registry, settings, state, scanner,
     if (hint) return hint;
     const head = await g.try(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
     if (head) return head.replace(/^origin\//, "");
-    for (const b of ["main", "master"]) if (await g.ok(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${b}`])) return b;
     throw new Error("Couldn't tell the repository's default branch.");
   }
 

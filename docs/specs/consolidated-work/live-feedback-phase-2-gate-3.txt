@@ -1,0 +1,91 @@
+Live feedback, one-time re-sort: gate run 3. Code at 63408533. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.
+
+# Run 3 — the AI is unavailable: nothing may use the rough split
+
+Each condition is a fresh copy of the live stores; no answer cache. The planner runs, the re-apply runs, then the clock is moved 7 days and the waiting conversations are asked about again.
+
+## no-writer (writer: no-writer)
+
+Waiting units: 19; ticks after the clock moved 7 days: 19.
+- PASS  0 units planned by request groups — 0
+- PASS  no conversation that needs the AI was sorted without it
+- PASS  every conversation that needs the AI is waiting — 19 waiting
+- PASS  no call was made that was not forced to fail — 0 calls booked, 0 reached the real writer
+- PASS  the real writer received no call — 0
+- PASS  the old rows of every waiting conversation are byte-identical to the input — 19 identical
+- PASS  after 7 days every waiting conversation became one closed topic — 19 of 19 (19 ticks)
+- PASS  each is ONE "Earlier in …" topic — Ronda pricing model strategy; UI mockups for v1; Stripe bank account connection for rent reconciliation …
+- PASS  and it is closed, with no card — 19 closed; 0 posts queued
+- PASS  still no call reached the real writer; the apply after 7 days failed nothing — 0 calls, 0 failed
+
+## throw (writer: throw)
+
+Waiting units: 19; ticks after the clock moved 7 days: 19.
+- PASS  0 units planned by request groups — 0
+- PASS  no conversation that needs the AI was sorted without it
+- PASS  every conversation that needs the AI is waiting — 19 waiting
+- PASS  no call was made that was not forced to fail — 38 calls booked, 0 reached the real writer
+- PASS  the real writer received no call — 0
+- PASS  the old rows of every waiting conversation are byte-identical to the input — 19 identical
+- PASS  after 7 days every waiting conversation became one closed topic — 19 of 19 (19 ticks)
+- PASS  each is ONE "Earlier in …" topic — Ronda pricing model strategy; UI mockups for v1; Stripe bank account connection for rent reconciliation …
+- PASS  and it is closed, with no card — 19 closed; 0 posts queued
+- PASS  still no call reached the real writer; the apply after 7 days failed nothing — 0 calls, 0 failed
+
+## invalid (writer: invalid)
+
+Waiting units: 19; ticks after the clock moved 7 days: 19.
+- PASS  0 units planned by request groups — 0
+- PASS  no conversation that needs the AI was sorted without it
+- PASS  every conversation that needs the AI is waiting — 19 waiting
+- PASS  no call was made that was not forced to fail — 38 calls booked, 0 reached the real writer
+- PASS  the real writer received no call — 0
+- PASS  the old rows of every waiting conversation are byte-identical to the input — 19 identical
+- PASS  after 7 days every waiting conversation became one closed topic — 19 of 19 (19 ticks)
+- PASS  each is ONE "Earlier in …" topic — Ronda pricing model strategy; UI mockups for v1; Stripe bank account connection for rent reconciliation …
+- PASS  and it is closed, with no card — 19 closed; 0 posts queued
+- PASS  still no call reached the real writer; the apply after 7 days failed nothing — 0 calls, 0 failed
+
+## cost-cap (writer: cost-cap)
+
+Waiting units: 19; ticks after the clock moved 7 days: 19.
+- PASS  0 units planned by request groups — 0
+- PASS  no conversation that needs the AI was sorted without it
+- PASS  every conversation that needs the AI is waiting — 19 waiting
+- PASS  no call was made that was not forced to fail — 0 calls booked, 0 reached the real writer
+- PASS  the real writer received no call — 0
+- PASS  the old rows of every waiting conversation are byte-identical to the input — 19 identical
+- PASS  after 7 days every waiting conversation became one closed topic — 19 of 19 (19 ticks)
+- PASS  each is ONE "Earlier in …" topic — UI mockups for v1; Ronda pricing model strategy; Stripe bank account connection for rent reconciliation …
+- PASS  and it is closed, with no card — 19 closed; 0 posts queued
+- PASS  still no call reached the real writer; the apply after 7 days failed nothing — 0 calls, 0 failed
+
+## off (budget forced to off)
+
+Waiting units: 19; ticks after the clock moved 7 days: 19.
+- PASS  0 units planned by request groups — 0
+- PASS  no conversation that needs the AI was sorted without it
+- PASS  every conversation that needs the AI is waiting — 19 waiting
+- PASS  no call was made that was not forced to fail — 0 calls booked, 0 reached the real writer
+- PASS  the real writer received no call — 0
+- PASS  the old rows of every waiting conversation are byte-identical to the input — 19 identical
+- PASS  after 7 days every waiting conversation became one closed topic — 19 of 19 (19 ticks)
+- PASS  each is ONE "Earlier in …" topic — Ronda pricing model strategy; UI mockups for v1; Stripe bank account connection for rent reconciliation …
+- PASS  and it is closed, with no card — 19 closed; 0 posts queued
+- PASS  still no call reached the real writer; the apply after 7 days failed nothing — 0 calls, 0 failed
+
+## usd-cap (budget forced to usd-cap)
+
+Waiting units: 19; ticks after the clock moved 7 days: 19.
+- PASS  0 units planned by request groups — 0
+- PASS  no conversation that needs the AI was sorted without it
+- PASS  every conversation that needs the AI is waiting — 19 waiting
+- PASS  no call was made that was not forced to fail — 0 calls booked, 0 reached the real writer
+- PASS  the real writer received no call — 0
+- PASS  the old rows of every waiting conversation are byte-identical to the input — 19 identical
+- PASS  after 7 days every waiting conversation became one closed topic — 19 of 19 (19 ticks)
+- PASS  each is ONE "Earlier in …" topic — Ronda pricing model strategy; UI mockups for v1; Stripe bank account connection for rent reconciliation …
+- PASS  and it is closed, with no card — 19 closed; 0 posts queued
+- PASS  still no call reached the real writer; the apply after 7 days failed nothing — 0 calls, 0 failed
+
+Result: ALL MARKS PASS
