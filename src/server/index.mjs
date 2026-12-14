@@ -2728,6 +2728,9 @@ const agentsEngine = createAgentsEngine({
   trackerLink: (link) => trackerEngine.linkWork(link), // a handoff that names an item is linked to it (the engine is built further down)
   postPrompt: (args) => handoffEngine.admitPrompt(args), // the tracker's question to Manta goes through the same admission as every message into a chat
   trackerFleetView: (opts) => trackerEngine.fleetView(opts), // Fleet and Needs you read what the tracker holds (the engine is built further down)
+  trackerWaitAnswer: (input) => trackerEngine.answerWait(input), // Needs you: the user's inline answer to a question the tracker holds
+  trackerWaitDismiss: (input) => trackerEngine.dismissWait(input),
+  trackerItemDetail: (itemId) => trackerEngine.itemDetail(itemId), // View item
   trackerAgentLine: (slug) => trackerEngine.agentLine(slug), // the agent page's one line
   trackerTakeNotes: (project) => trackerEngine.takeNotes(project), // the one-line notes Manta says in the project's next chat reply
   trackerStillWanted: (spec) => trackerEngine.stillWanted(spec), // after an approval: is the tracker launch still wanted
@@ -3076,6 +3079,8 @@ const trackerEngine = createTrackerEngine({
   autonomyPolicy: trackerHost.autonomyPolicy, // the sorter and chaser are told what the user lets agents do
   seedSeats: trackerHost.seedSeats, // a project's first item seats the setup's default handlers there (never one the user removed)
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
+  folderOf: trackerHost.folderOf, // an inline answer to a step only Manta handles needs a folder to post in
+  projectChoices: trackerHost.projectChoices, // the projects a "which project?" question offers
   // a handler isn't finished while its session works; one that ends idle without naming what comes next is asked once; the hold carries its last message
   sessionWorking: trackerHost.sessionWorking,
   nudge: trackerHost.nudge,

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MODES } from "../../shared/autonomyShared.mjs";
-import { buildChasePrompt, buildSortPrompt, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
+import { buildChasePrompt, buildRecheckPrompt, buildSortPrompt, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
 
 const JSON_REPLY = '[{"item": 3, "priority": "high", "owner": null, "labels": ["l1"]}, {"item": 4, "priority": "low"}]';
 const expectChoices = (r) => {
@@ -81,4 +81,42 @@ test("limits, everything never but code changes: every level is named, Never don
   assert.match(text, /A recoverable update of production data \(one that can be undone or run again\) is an action agents take themselves/);
   assert.match(text, /Deleting data, or overwriting it in a way that can't be undone, follows the lines above/);
   assert.equal(renderLimits(null), "", "unreadable settings claim nothing");
+});
+
+// ---- Needs you: options and a recommendation on a model's ask; the re-check's reply
+const askOf = (extra) => JSON.stringify([{ item: 3, ask: { reason: "scope", text: "Which part should it cover?", ...extra } }]);
+
+test("an ask may carry 2 to 4 options and one recommended option, in the sorter's and the chaser's replies", () => {
+  for (const kind of ["sort", "chase"]) {
+    const r = parseBatchReply(kind, askOf({ options: ["The API", "The UI"], recommended: "The UI" }));
+    assert.deepEqual(r.bad, [], kind);
+    assert.deepEqual(r.choices[0].ask, { reason: "scope", text: "Which part should it cover?", options: ["The API", "The UI"], recommended: "The UI" });
+    assert.deepEqual(parseBatchReply(kind, askOf({})).choices.length, 1, "an ask with no options is as before");
+    assert.deepEqual(parseBatchReply(kind, askOf({ options: ["A", "B", "C", "D"] })).bad, [], "no recommendation is fine");
+  }
+});
+
+test("an ask whose recommended is not one of its options, or whose options break the format, is discarded like any invalid entry", () => {
+  for (const kind of ["sort", "chase"]) {
+    for (const bad of [{ options: ["A", "B"], recommended: "C" }, { recommended: "A" }, { options: ["A"] }, { options: ["A", "B", "C", "D", "E"] }, { options: ["A", "A"] }, { options: ["A", ""] }, { options: ["A", "x".repeat(81)] }]) {
+      const r = parseBatchReply(kind, askOf(bad));
+      assert.deepEqual([r.choices.length, r.bad], [0, [3]], `${kind} ${JSON.stringify(bad)}`);
+    }
+  }
+});
+
+test("the prompts tell the model the question is one plain sentence and when to give options", () => {
+  const sort = buildSortPrompt({ instructions: "", labels: [], owners: [], items: [] });
+  const chase = buildChasePrompt({ instructions: "", labels: [], items: [] });
+  for (const p of [sort, chase]) assert.match(p, /ONE plain question sentence[\s\S]*options[\s\S]*recommended \(exactly one of the options\)/);
+});
+
+test("the re-check's reply is a list of keep or expire per item, each with a reason; anything else is discarded", () => {
+  const r = parseBatchReply("recheck", '[{"item": 1, "verdict": "keep", "why": "still open"}, {"item": 2, "verdict": "expire", "why": "it shipped"}, {"item": 3, "verdict": "maybe", "why": "x"}, {"item": 4, "verdict": "keep"}]');
+  assert.deepEqual(r.choices.map((c) => [c.item, c.verdict]), [[1, "keep"], [2, "expire"]]);
+  assert.deepEqual(r.bad, [3, 4]);
+  const prompt = buildRecheckPrompt({ items: [{ item: 1, question: "Which part?" }] });
+  assert.match(prompt, /"question":"Which part\?"/);
+  assert.match(prompt, /When you can't tell, keep it/);
+  assert.ok(prompt.trimEnd().split("\n").at(-1).startsWith("Reply with ONLY a JSON array"), "the output instruction is last");
 });

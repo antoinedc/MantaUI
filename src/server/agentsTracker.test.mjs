@@ -13,6 +13,7 @@ import { createBackgroundBudget } from "./backgroundBudget.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
+import { RequestError } from "./requests/errors.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA } from "./fixtures/agentProjectFixture.mjs";
 
 const PREMINT = { jobId: "job_11111111-aaaa", childSessionId: "ses_22222222-bbbb", launchMessageId: "msg_33333333-cccc", completionMessageId: "msg_44444444-dddd" };
@@ -50,7 +51,7 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
     ...baseDeps, root, home, templatesDir, delegate,
     oc: { ...baseDeps.oc, ...oc },
     postPrompt: async (i) => { world.prompts.push(i); },
-    tmux: { listProjects: async () => world.tmuxProjects.map((p) => ({ ...p })), newWindow: async (a) => (world.newWindows.push(a), { windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
+    tmux: { listProjects: async () => world.tmuxProjects.map((p) => ({ ...p })), newWindow: async (a) => (world.newWindows.push(a), { windowIndex: 3, ...(world.newWindowSession ? { sessionId: world.newWindowSession } : {}) }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
     registry: projectRegistry(world), jobSessionState: async (sid) => (world.records.some((j) => j.childSessionID === sid && j.status === "running") ? "live" : "none"),
     configGet: async () => ({ chatAutoAllow: true }), autonomyPolicy: async () => world.policy, listApprovedModels: async () => [],
     isUserAuthored: async () => world.human, syncState: { refreshNow: async () => {} },
@@ -750,4 +751,64 @@ test("Open conversation for a question Manta holds: the most recently ACTIVE cha
   assert.equal(typeof loose.windowIndex, "number");
   assert.equal(f.world.newWindows.at(-1).cwd, f.world.home);
   await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
+}));
+
+// ---------------------------------------------------------------------------
+// Needs you: answer inline, dismiss, View item (spec 2026-12-14-needs-you-answer-inline §5)
+// ---------------------------------------------------------------------------
+test("Needs you words what the card answers with: the next step's agent by name, the project choices, and the agents plus Manta for a conflict", () => run(async (f) => {
+  const waits = (await f.engine.needsYou()).itemWaits;
+  assert.deepEqual(waits[0].next, { kind: "resume", agentName: "Dev" }, "the agent is named, not its slug");
+  assert.deepEqual(waits[1].next, { kind: "manta-step", step: "L5" });
+  assert.deepEqual([waits[2].options, waits[2].optionValues], [["Dev", "Scout", "Manta"], ["dev", "scout", "manta"]]);
+  assert.deepEqual([waits[3].options, waits[3].optionValues], [["Ronda"], [RONDA]], "the projects an unplaced item can go to");
+  assert.deepEqual([waits[0].waitId, waits[0].holdSeq, waits[0].options, waits[0].recommended], ["itm_9", 41, ["A", "B"], "B"], "the engine's own fields pass through");
+}, { extra: { trackerFleetView: () => ({ projects: {}, itemOfJob: {}, waits: [
+  { itemId: "itm_9", number: 9, project: RONDA, title: "T", reason: "scope", text: "Which?", since: 1_000, waitId: "itm_9", holdSeq: 41, question: "Which?", options: ["A", "B"], recommended: "B", next: { kind: "resume", agent: "dev" }, surfacedAt: 1_000, refreshes: 0 },
+  { itemId: "itm_8", number: 8, project: RONDA, title: "T", reason: "user-visible", text: "x", since: 900, waitId: "itm_8", holdSeq: 5, question: "x", next: { kind: "manta-step", step: "L5" }, surfacedAt: 900, refreshes: 0 },
+  { itemId: null, number: null, project: RONDA, title: "", reason: "duty-conflict", text: "", since: 800, duty: "sort", agents: ["dev", "scout"], waitId: `duty:${RONDA}:sort`, holdSeq: 3, question: "", choiceOnly: true, next: { kind: "apply" }, surfacedAt: 800, refreshes: 0 },
+  { itemId: "itm_7", number: null, project: null, title: "Loose end", reason: "no-project", text: "", since: 700, waitId: "itm_7", holdSeq: 2, question: "", choiceOnly: true, next: { kind: "apply" }, surfacedAt: 700, refreshes: 0 },
+] }) } }));
+
+test("item-wait-answer, item-wait-dismiss and tracker-item pass the engine's answer through; a refusal is { ok:false, code, error } with the engine's sentence; anything else is UNAVAILABLE", () => run(async (f) => {
+  assert.deepEqual(await f.engine.itemWaitAnswer({ waitId: "itm_1", holdSeq: 3, answer: "x" }), { ok: true, route: "resume" });
+  assert.deepEqual(await f.engine.itemWaitDismiss({ waitId: "itm_1", holdSeq: 3 }), { ok: true, route: "sorter" });
+  assert.deepEqual(await f.engine.itemWaitAnswer({ waitId: "itm_stale", holdSeq: 3, answer: "x" }), { ok: false, code: "STALE", error: "It was answered on another device" });
+  assert.deepEqual(await f.engine.itemWaitDismiss({ waitId: "itm_stale", holdSeq: 3 }), { ok: false, code: "STALE", error: "It was answered on another device" });
+  assert.deepEqual(await f.engine.itemWaitAnswer({ waitId: "itm_broken", holdSeq: 3, answer: "x" }), { ok: false, code: "UNAVAILABLE", error: "The tracker couldn't read its store. Try again in a moment" });
+  assert.deepEqual(await f.engine.trackerItem({ itemId: "itm_gone" }), { ok: false, code: "NOT_FOUND", error: "This item no longer exists" });
+}, { extra: {
+  trackerWaitAnswer: async (i) => { if (i.waitId === "itm_stale") throw new RequestError("STALE", "It was answered on another device", 409); if (i.waitId === "itm_broken") throw new Error("SQLITE_BUSY /home/dev/x"); return { ok: true, route: "resume" }; },
+  trackerWaitDismiss: async (i) => { if (i.waitId === "itm_stale") throw new RequestError("STALE", "It was answered on another device", 409); return { ok: true, route: "sorter" }; },
+  trackerItemDetail: (id) => { throw new RequestError("NOT_FOUND", "This item no longer exists", 404); },
+} }));
+
+test("item-wait-answer on a box without the tracker is UNAVAILABLE, never a crash", () => run(async (f) => {
+  assert.equal((await f.engine.itemWaitAnswer({})).code, "UNAVAILABLE");
+  assert.equal((await f.engine.itemWaitDismiss({})).code, "UNAVAILABLE");
+  assert.equal((await f.engine.trackerItem({})).code, "UNAVAILABLE");
+}));
+
+test("tracker-item words the project and the agents by name, and keeps the engine's other fields", () => run(async (f) => {
+  const { item } = await f.engine.trackerItem({ itemId: "itm_1" });
+  assert.deepEqual([item.projectName, item.title, item.question], ["Ronda", "T", "Which?"]);
+  assert.deepEqual(item.events.map((e) => [e.kind, e.agentName]), [["work-started", "Dev"], ["commented", undefined], ["work-ended", undefined]], "an agent that isn't on this box is left unnamed");
+}, { extra: { trackerItemDetail: () => ({ ok: true, item: { id: "itm_1", number: 1, project: RONDA, title: "T", why: "w", state: "open", steps: [], question: "Which?", events: [
+  { seq: 1, at: 1, kind: "work-started", who: "box", agent: "dev", step: "L1" }, { seq: 2, at: 2, kind: "commented", who: "you", note: "n" }, { seq: 3, at: 3, kind: "work-ended", who: "box", agent: "gone-agent" },
+] } }) } }));
+
+test("a question to Manta from an inline answer makes a chat in the project's folder when none is open and posts into it; without that, none open is still NO_CHAT", () => run(async (f) => {
+  assert.deepEqual(await f.host.postToManta({ project: RONDA, messageId: "msg_q1", text: "x" }), { ok: false, code: "NO_CHAT" });
+  assert.equal(f.world.newWindows.length, 0, "nothing was opened for an ordinary ask");
+  f.world.newWindowSession = "ses_made"; // the conversation the new chat window is made with
+  assert.deepEqual(await f.host.postToManta({ project: RONDA, messageId: "msg_q2", text: "The user answered", itemId: "itm_1", createChat: true }), { ok: true });
+  assert.equal(f.world.newWindows.at(-1).cwd, f.folders[RONDA], "in the project's folder");
+  assert.equal(f.world.newWindows.at(-1).chatMode, true);
+  assert.deepEqual(f.world.prompts.map((p) => [p.sessionId, p.messageID, p.text, p.origin, p.sourceRef]), [["ses_made", "msg_q2", "The user answered", "tracker", "itm_1"]]);
+  // with a chat open, the most recent one is used and no new one is made
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: [{ index: 1, opencodeSessionId: "ses_lead", paneCurrentPath: f.folders[RONDA] }] });
+  const made = f.world.newWindows.length;
+  assert.deepEqual(await f.host.postToManta({ project: RONDA, messageId: "msg_q3", text: "again", createChat: true }), { ok: true });
+  assert.equal(f.world.newWindows.length, made);
+  assert.equal(f.world.prompts.at(-1).sessionId, "ses_lead");
 }));

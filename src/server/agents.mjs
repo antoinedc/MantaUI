@@ -1349,6 +1349,9 @@ export function createAgentsEngine({
   trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
   trackerFleetView = null, // ({ runningJobIds }) → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
+  trackerWaitAnswer = null, // (input) → { ok, route }: the user's inline answer to a question the tracker holds (Needs you); throws RequestError (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
+  trackerWaitDismiss = null, // (input) → { ok, route }: the user's dismissal of one
+  trackerItemDetail = null, // (itemId) → { ok, item }: the View item read; throws RequestError (NOT_FOUND)
   trackerAgentLine = null, // (slug) → { sort, chase, handle } | null: what an agent does in the tracker, per project (slugs)
   trackerTakeNotes = null, // (project | null) → the one-line notes waiting for a chat of that project, as one block, or null
   isUserAuthored = null, // (messageID, {sessionID}) → boolean | Promise<boolean>: the prompt-origin record says a person typed this message (the tracker's "you" caller)
@@ -7481,15 +7484,68 @@ export function createAgentsEngine({
     const [names, { entries }] = await Promise.all([projectNames(), scan()]);
     const agentNameOf = (slug) => entries.find((e) => e.slug === slug)?.info.name ?? slug;
     return tracked.waits.map((w) => {
-      const { agents, ...rest } = w;
+      const { agents, next, ...rest } = w;
       const out = { ...rest };
+      if (next) out.next = { kind: next.kind, ...(next.agent ? { agentName: agentNameOf(next.agent) } : {}), ...(next.step ? { step: next.step } : {}) };
       if (w.reason === "no-next-label") out.subject = agentNameOf(agents?.[0] ?? "");
       if (w.reason === "duty-conflict") {
         out.agentNames = (agents ?? []).map(agentNameOf);
         out.title = `Who should ${w.duty === "chase" ? "chase stuck items" : "sort new items"} in ${names.get(w.project) ?? w.project}?`;
+        // the choices of a conflict: the agents that can take it, or Manta keeping it (the value is what `agents:item-wait-answer` takes back)
+        out.options = [...out.agentNames, "Manta"];
+        out.optionValues = [...(agents ?? []), "manta"];
+      }
+      if (w.reason === "no-project") {
+        const projects = [...names].map(([slug, name]) => ({ slug, name })).sort((a, b) => a.name.localeCompare(b.name));
+        out.options = projects.map((p) => p.name);
+        out.optionValues = projects.map((p) => p.slug);
       }
       return out;
     });
+  }
+
+  /** A refusal the tracker's engine made (`code` + a sentence the client shows) as the wire answer; anything else is logged and answered as the store being unreadable. */
+  const trackerRefusal = (route, e) => {
+    if (e?.name === "RequestError" && typeof e.code === "string") return { ok: false, code: e.code, error: e.message };
+    log.warn?.(`[agents] ${route} failed: ${e?.message ?? e}`);
+    return { ok: false, code: "UNAVAILABLE", error: "The tracker couldn't read its store. Try again in a moment" };
+  };
+  const noTracker = { ok: false, code: "UNAVAILABLE", error: "The work tracker isn't available on this box" };
+  /** `agents:item-wait-answer` — `{ waitId, holdSeq, answer? | choice? }` → `{ ok:true, route }` | `{ ok:false, code, error }`. The caller is the user. */
+  async function itemWaitAnswer(input) {
+    if (typeof trackerWaitAnswer !== "function") return noTracker;
+    try {
+      return await trackerWaitAnswer(input && typeof input === "object" ? input : {});
+    } catch (e) {
+      return trackerRefusal("item-wait-answer", e);
+    }
+  }
+  /** `agents:item-wait-dismiss` — `{ waitId, holdSeq }` → `{ ok:true, route }` | `{ ok:false, code, error }`. */
+  async function itemWaitDismiss(input) {
+    if (typeof trackerWaitDismiss !== "function") return noTracker;
+    try {
+      return await trackerWaitDismiss(input && typeof input === "object" ? input : {});
+    } catch (e) {
+      return trackerRefusal("item-wait-dismiss", e);
+    }
+  }
+  /** `agents:tracker-item` — `{ itemId }` → `{ ok:true, item }` (View item): the engine's read with the project's and the agents' NAMES in place of slugs. */
+  async function trackerItem(input) {
+    if (typeof trackerItemDetail !== "function") return noTracker;
+    try {
+      const { item } = trackerItemDetail(typeof input?.itemId === "string" ? input.itemId : "");
+      const [names, { entries }] = await Promise.all([projectNames(), scan()]);
+      const agentNameOf = (slug) => entries.find((e) => e.slug === slug)?.info.name;
+      return {
+        ok: true,
+        item: {
+          ...item, projectName: item.project ? names.get(item.project) ?? item.project : "",
+          events: item.events.map(({ agent, ...e }) => { const name = agent ? agentNameOf(agent) : undefined; return name ? { ...e, agentName: name } : e; }),
+        },
+      };
+    } catch (e) {
+      return trackerRefusal("tracker-item", e);
+    }
   }
 
   /**
@@ -9161,7 +9217,11 @@ export function createAgentsEngine({
    * placed yet, in the box's home folder (the chat is where Manta places it). `{ tmuxSession, windowIndex }`, or an AgentError with a sentence.
    */
   async function openProjectChat(input) {
-    const project = typeof input?.project === "string" && input.project ? input.project : null;
+    const chat = await projectChat(typeof input?.project === "string" && input.project ? input.project : null);
+    return { tmuxSession: chat.tmuxSession, windowIndex: chat.windowIndex };
+  }
+  /** The chat for a project (or, with none, anywhere): the most recently active one Manta leads, else a new one made in the folder. `{ sessionId, tmuxSession, windowIndex }`; an AgentError sentence when the folder can't be found. */
+  async function projectChat(project) {
     let folder = home;
     if (project) {
       try {
@@ -9171,7 +9231,7 @@ export function createAgentsEngine({
       }
     }
     const [open] = await ledChatsByActivity(project, { limit: 1 });
-    if (open) return { tmuxSession: open.tmuxSession, windowIndex: open.windowIndex };
+    if (open) return { sessionId: open.sessionId, tmuxSession: open.tmuxSession, windowIndex: open.windowIndex };
     const projects = (await tmux.listProjects()) ?? [];
     let sessionName = project ? resolveDirectoryOwner(projects, folder)?.tmuxSession : null;
     if (!sessionName) {
@@ -9180,13 +9240,21 @@ export function createAgentsEngine({
     }
     const made = await tmux.newWindow({ sessionName, windowName: "Manta", cwd: folder, chatMode: true, oc });
     await syncState?.refreshNow?.();
-    return { tmuxSession: sessionName, windowIndex: made.windowIndex };
+    return { sessionId: made.sessionId ?? null, tmuxSession: sessionName, windowIndex: made.windowIndex };
   }
 
-  /** The tracker's question to Manta, posted into the project's led chat under the id the row minted (so a retry is the same message). */
-  async function trackerPostToManta({ project, messageId, text, itemId }) {
+  /**
+   * The tracker's question to Manta, posted into the project's led chat under the id the row minted (so a retry is the same message). `createChat`
+   * (the user answered a question in Needs you, so nobody is going to open a chat for it): with none open, a new chat is made in the project's folder
+   * and receives it, with no window shown.
+   */
+  async function trackerPostToManta({ project, messageId, text, itemId, createChat = false }) {
     await trackerFolder(project); // the project must be one with a usable folder
-    const sid = await trackerLedChat(project);
+    let sid = await trackerLedChat(project);
+    if (!sid && createChat) {
+      sid = (await projectChat(project)).sessionId;
+      if (!sid) throw new Error("the new chat has no conversation to post in");
+    }
     if (!sid) return { ok: false, code: "NO_CHAT" };
     if (typeof postPrompt !== "function") throw new Error("posting into a chat is not wired");
     await postPrompt({ sessionId: sid, text, messageID: messageId, delivery: "queue", origin: "tracker", ...(itemId ? { sourceRef: itemId } : {}) });
@@ -9334,7 +9402,7 @@ export function createAgentsEngine({
     }
     return null;
   }
-  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,
@@ -9425,6 +9493,9 @@ export function createAgentsEngine({
     questions,
     questionAnswer,
     questionDismiss,
+    itemWaitAnswer,
+    itemWaitDismiss,
+    trackerItem,
     projects,
     trial,
     trialTranscript,
