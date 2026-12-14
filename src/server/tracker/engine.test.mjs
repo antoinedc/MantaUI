@@ -2999,6 +2999,18 @@ test("A2: a different question with the same reason gets through, and so does th
   assert.doesNotMatch(late.w.asks.at(-1), /The user answered a question/);
 });
 
+test("A2: only the same question is suppressed: a reversed direction, another target or a negation gets through; case and punctuation don't make a new one", async (t) => {
+  const asked = "Should we migrate from PostgreSQL to MySQL?";
+  for (const text of ["Should we migrate from MySQL to PostgreSQL?", "Should we migrate from PostgreSQL to SQLite?", "Should we not migrate from PostgreSQL to MySQL?"]) {
+    const { w, id } = await itemAnswered(t, { first: asked });
+    await sortWith(w, [{ item: 1, ask: { reason: "scope", text } }]);
+    assert.equal(w.engine.item(id).held?.text, text, text);
+  }
+  const { w, id } = await itemAnswered(t, { first: asked });
+  await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "should we MIGRATE from postgresql, to mysql??" } }]);
+  assert.equal(w.engine.item(id).held, null);
+});
+
 test("A2: an answer to a question of another reason in between doesn't let the first question through", async (t) => {
   const { w, id } = await itemAnswered(t, { first: "Which part?", before: null });
   // a priority question was answered after the scope one
@@ -3079,6 +3091,29 @@ test("A2: the approval stays when the handler's task then ends, done or failed; 
   await q.engine.jobEnded(endJob(q, q.launches[0], { status: "failed", error: "boom", endReason: "stalled" }));
   await q.engine.tick();
   assert.equal(q.engine.item(item).held?.reason, "scope");
+});
+
+test("A2: a commit left by a handler whose task failed never lapses a question; the same commit from a task that succeeded does", async (t) => {
+  for (const [status, kept] of [["failed", true], ["done", false]]) {
+    const w = world(t);
+    const id = await idOf(w);
+    await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+    await w.engine.dispatchDue();
+    await w.engine.set(you, { item: id, ask: { reason: "scope", text: "Which part?" } });
+    await w.engine.jobEnded(endJob(w, w.launches[0], { status, error: status === "failed" ? "boom" : undefined, worktree: "/wt/x", baseSha: "a", endHead: "b".repeat(40) }));
+    assert.equal(events(w, id, "code-version").length, 1, `${status}: the version is still a fact of the item`);
+    await w.engine.tick();
+    assert.equal(w.engine.item(id).held?.reason === "scope", kept, status);
+  }
+});
+
+test("A2: one set that closes an item and clears its question writes one answered event", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.set(you, { item: id, ask: { reason: "scope", text: "Which part?" } });
+  await w.engine.set(you, { item: id, state: "done", ask: null });
+  assert.equal(w.engine.item(id).held, null);
+  assert.equal(events(w, id, "answered").length, 1);
 });
 
 test("A2: the approval goes when its own step is closed, whatever else happened", async (t) => {

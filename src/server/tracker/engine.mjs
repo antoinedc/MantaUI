@@ -837,6 +837,7 @@ export function createTrackerEngine({
       // a decision made from facts read earlier (the sorter's answer) is dropped when the item has had an event since
       if (expectSeq != null && lastSeq(target.id) !== expectSeq) throw staleError();
       const actor = actorOf(caller);
+      let lapsed = false; // this call's close or merge already reported the user's question as answered by the facts
       // reopening gives "active" when work is under way on it; a request for the state the item already has changes nothing
       const nextState = input.state === undefined ? null : input.state === "open" ? (openLabels(target.id).length || get("SELECT 1 AS x FROM dispatch WHERE item_id=? AND state IN ('claimed','launched')", target.id) ? "active" : "open") : input.state;
       if (input.project != null) {
@@ -861,21 +862,21 @@ export function createTrackerEngine({
       if (input.mergeInto !== undefined) {
         const into = find({ ...caller, kind: "system" }, input.mergeInto, { input: { project: target.project_slug }, mutate: false });
         if (into.id === target.id || into.project_slug !== target.project_slug || ["done", "dropped"].includes(into.state_category)) fail("INVALID", "Merge into another open item of the same project");
-        lapseUserHold(itemRow(target.id), `the item was merged into #${into.number}`);
+        lapsed = lapseUserHold(itemRow(target.id), `the item was merged into #${into.number}`);
         run("UPDATE item SET state_category='dropped', merged_into=?, drop_reason=?, sort_due_at=NULL WHERE id=?", into.id, `merged into #${into.number}`, target.id);
         closeWaiting(target.id);
         event(target.id, "merged", actor, { into: into.number });
         event(target.id, "state-set", actor, { state: "dropped", reason: `merged into #${into.number}` });
       } else if (nextState != null && nextState !== target.state_category) {
         const state = nextState;
-        if (input.state !== "open") lapseUserHold(itemRow(target.id), `the item is ${state}`);
+        if (input.state !== "open") lapsed = lapseUserHold(itemRow(target.id), `the item is ${state}`);
         run("UPDATE item SET state_category=?, drop_reason=?, sort_due_at=NULL, held=CASE WHEN ?='open' THEN held ELSE NULL END WHERE id=?", state, input.state === "dropped" ? oneLine(input.reason, 200) : null, input.state, target.id);
         if (input.state !== "open") closeWaiting(target.id);
         event(target.id, "state-set", actor, { state: input.state, ...(input.reason ? { reason: oneLine(input.reason, 200) } : {}) });
       }
       if (input.ask === null) {
         clearHeld(target);
-        event(target.id, "answered", actor, {});
+        if (!lapsed) event(target.id, "answered", actor, {}); // closing the item already reported this hold as answered by the facts: once
         // The user's answer to a question ABOUT a label only Manta handles IS the handling of it: that label is closed (the work it waited on is theirs
         // to have decided). An answer to any other question (a scope question, a stall) leaves a Manta-only label and its pending ask alone.
         // Only the user's answer is that: an agent clearing its own question or item's hold hasn't decided the work.
@@ -1208,7 +1209,7 @@ export function createTrackerEngine({
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
       // makes the item's code version, so a parallel handler's commit never runs another label's rule.
       const moved = job.endHead && (job.worktree ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
-      if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null }, seats, { labelId: lab.id, round: d.round });
+      if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null, endStatus: job.status }, seats, { labelId: lab.id, round: d.round });
       const stillOpen = open();
       if (stillOpen && relaunch) {
         run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, now() + RETRY_DELAYS_MS[tries], mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
@@ -1428,13 +1429,8 @@ export function createTrackerEngine({
     }
     return out;
   }
-  /** The same question: the same words once case and punctuation are gone, or nearly (four in five words shared). When in doubt it is a different question. */
-  function sameQuestion(a, b) {
-    const x = new Set(normalise(a).split(" ").filter(Boolean)), y = new Set(normalise(b).split(" ").filter(Boolean));
-    if (!x.size || !y.size) return false;
-    const shared = [...x].filter((w) => y.has(w)).length;
-    return shared / (x.size + y.size - shared) >= 0.8;
-  }
+  /** The same question: the same words in the same order once case and punctuation are gone. Anything else (a reversed direction, another target, a negation) is a different question: when in doubt, ask. */
+  const sameQuestion = (a, b) => !!normalise(a) && normalise(a) === normalise(b);
   /** What the sorter or chaser is told about an item besides its own notes: the user already answered questions about it. */
   const notesForBatch = (i) => [...notesOf(i.id), ...recentUserAnswers(i.id).slice(0, 3).map((a) => `The user answered a question about this item on ${day(a.at)} ("${oneLine(a.text, 200)}"). Don't ask it again; act on the answer.`)];
   /** The user's autonomy settings as prompt facts; "" when they can't be read (nothing is claimed then). */
@@ -1691,7 +1687,7 @@ export function createTrackerEngine({
       let why = null;
       if (isClosed(i)) why = `the item is ${i.state_category}`;
       else if (aboutStep && !stepOpen && get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NOT NULL", i.id, held.labelId, held.round)) why = "the step the question was about was closed";
-      else if (!stepOpen && since != null && get("SELECT 1 AS x FROM item_event WHERE item_id=? AND seq>? AND (kind IN ('work-started','code-version') OR (kind='work-ended' AND json_extract(data,'$.status')='done')) LIMIT 1", i.id, since)) why = "work moved on since the question was asked";
+      else if (!stepOpen && since != null && get("SELECT 1 AS x FROM item_event WHERE item_id=? AND seq>? AND (kind='work-started' OR (kind='code-version' AND COALESCE(json_extract(data,'$.endStatus'),'done')='done') OR (kind='work-ended' AND json_extract(data,'$.status')='done')) LIMIT 1", i.id, since)) why = "work moved on since the question was asked";
       if (why) stale.push({ id: i.id, why });
     }
     if (!stale.length) return 0;
