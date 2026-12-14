@@ -232,7 +232,8 @@ const GroupBlock = memo(function GroupBlock({ units, names, drawing }: { units: 
       </summary>
       {open && (
         <div className="px-2 pb-2 flex flex-col gap-1 border-t border-border-subtle pt-1">
-          {units.map((u) => (
+          {/* newest first: the latest update is the one a person opens the group for */}
+          {[...units].reverse().map((u) => (
             <SourceRow key={u.id} unit={u} names={names} drawing={drawing} />
           ))}
         </div>

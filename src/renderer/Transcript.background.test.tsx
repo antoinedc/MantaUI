@@ -218,13 +218,13 @@ describe("grouped background updates in the transcript (B)", () => {
     expect(rows(h)).toHaveLength(0);
   });
 
-  it("opened, the block lists every event as its own source row, in order", () => {
+  it("opened, the block lists every event as its own source row, newest first", () => {
     h = mount(<Transcript {...props([...check(0, "one"), ...check(1, "two")], { backgroundNames: names })} />);
     open(groups(h)[0]);
     const rs = rows(h);
-    expect(rs.map((r) => r.dataset.messageId)).toEqual(["s0", "s1"]);
-    expect(rs[0].textContent).toContain("one");
-    expect(rs[1].textContent).toContain("two");
+    expect(rs.map((r) => r.dataset.messageId)).toEqual(["s1", "s0"]);
+    expect(rs[0].textContent).toContain("two");
+    expect(rs[1].textContent).toContain("one");
   });
 
   it("a person's message splits the run into two blocks", () => {
@@ -261,7 +261,7 @@ describe("grouped background updates in the transcript (B)", () => {
     h.rerender(<Transcript {...props([...base, ...check(2, "c")])} />);
     expect(groups(h)).toHaveLength(1);
     expect(groups(h)[0].hasAttribute("open")).toBe(true);
-    expect(rows(h).map((r) => r.dataset.messageId)).toEqual(["s0", "s1", "s2"]);
+    expect(rows(h).map((r) => r.dataset.messageId)).toEqual(["s2", "s1", "s0"]);
     expect(groups(h)[0].dataset.count).toBe("3");
   });
 

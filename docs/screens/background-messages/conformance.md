@@ -59,3 +59,5 @@ per row (`BackgroundRowViews.swift`, `BackgroundTranscriptTests` on the Mac). No
 - **Opened row**: the sent text is shown in full; the row grows to fit (desktop: a 200px scroll box).
 - **`info.background`** is read too (desktop's rule for a message the box posted); the contract lists only `origin`.
 - **Open for review**: the "didn't reach the chat" row is not built (out of scope), no new controls beyond the two disclosures.
+
+- **Opened group order (2026-12-14, user request):** an opened block lists its updates newest first, oldest last, on desktop and iPhone. The closed digest is unchanged.
