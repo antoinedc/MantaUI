@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildChasePrompt, buildSortPrompt, parseBatchReply, replyExcerpt } from "./batch.mjs";
+import { MODES } from "../../shared/autonomyShared.mjs";
+import { buildChasePrompt, buildSortPrompt, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
 
 const JSON_REPLY = '[{"item": 3, "priority": "high", "owner": null, "labels": ["l1"]}, {"item": 4, "priority": "low"}]';
 const expectChoices = (r) => {
@@ -60,4 +61,24 @@ test("replyExcerpt is one short line", () => {
   assert.equal(replyExcerpt("a\n\n  b\tc"), "a b c");
   assert.equal(replyExcerpt("x".repeat(500)).length, 200);
   assert.equal(replyExcerpt(undefined), "");
+});
+
+test("limits, balanced preset: what needs approval is named under Ask first, the allowed levels are named in the rule, no line is referred to by position", () => {
+  const text = renderLimits(MODES.balanced);
+  assert.match(text, /- Done without asking: change code[^\n]*hand work to your team's agents\./);
+  assert.match(text, /- Done, and the user is told afterwards: \(nothing\)\./, "an empty level is still named");
+  assert.match(text, /- Ask first \(only after the user says yes\): merge work into another branch; deploy or release anything;/);
+  assert.match(text, /Never ask the user about an action listed under "Done without asking" or "Done, and the user is told afterwards"/);
+  assert.doesNotMatch(text, /first two|last two|first line|last line/);
+  // a merge is under Ask first, so the rule that forbids asking never covers it
+  assert.doesNotMatch(text.split("\n").filter((l) => /^- (Done without asking|Done, and the user is told afterwards)/.test(l)).join("\n"), /merge work into another branch/);
+});
+
+test("limits, everything never but code changes: every level is named, Never done lists the rest, and an irreversible overwrite still follows the delete setting", () => {
+  const never = Object.fromEntries(Object.keys(MODES.balanced).map((k) => [k, "never"]));
+  const text = renderLimits({ ...never, edit_code: "auto" });
+  assert.match(text, /- Done without asking: change code[^\n]*\.\n- Done, and the user is told afterwards: \(nothing\)\.\n- Ask first \(only after the user says yes\): \(nothing\)\.\n- Never done: [^\n]*delete or overwrite data that cannot be recovered/);
+  assert.match(text, /A recoverable update of production data \(one that can be undone or run again\) is an action agents take themselves/);
+  assert.match(text, /Deleting data, or overwriting it in a way that can't be undone, follows the lines above/);
+  assert.equal(renderLimits(null), "", "unreadable settings claim nothing");
 });
