@@ -13,7 +13,7 @@ export const cases = [
     title: "the sidebar's reads: project list, sync snapshot, window status, config",
     surfaces: [
       "rpc:tmux:list", "rpc:sync:snapshot", "rpc:sessions:window-status", "rpc:config:get", "rpc:sessions:propose-name", "rpc:sessions:close-preview", "rpc:tmux:restore-preview",
-      "rpc:tmux:config-status", "event:sync", "event:status", "event:sessions.nesting", "event:stream/windowStatus",
+      "rpc:tmux:config-status", "event:status",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -36,7 +36,7 @@ export const cases = [
       await ev.opened();
       await ctx.until(() => ev.frames.some((f) => f.kind === "runningSet" || f.kind === "status" || f.kind === "sync"), { what: "a first frame", timeoutMs: 10_000 });
       await sleep(2500);
-      ctx.observeEvents("the sidebar's live frames at connect", ["event:sync", "event:status", "event:sessions.nesting"], ev.frames, { chain: [], only: (k) => ["runningSet", "sync", "status", "sessions.nesting"].includes(k) });
+      ctx.observeEvents("the sidebar's live frames at connect", ["event:status"], ev.frames, { chain: [], only: (k) => ["runningSet", "status"].includes(k) });
       ev.close();
     },
   },
@@ -46,7 +46,7 @@ export const cases = [
     title: "new project, new chat, rename chat and project, select, close (preview then close), materialize, config update",
     surfaces: [
       "rpc:tmux:new-session", "rpc:tmux:new-window", "rpc:tmux:rename-window", "rpc:tmux:rename-session", "rpc:tmux:select-window", "rpc:tmux:kill-window", "rpc:tmux:kill-session",
-      "rpc:sessions:close", "rpc:sessions:materialize", "rpc:project:meta:delete", "rpc:config:update", "rpc:tmux:restore-topology", "rpc:tmux:setup-config", "rpc:tmux:restore-config", "rpc:accounts:session-seat",
+      "rpc:sessions:close", "rpc:sessions:materialize", "rpc:project:meta:delete", "rpc:config:update", "rpc:tmux:restore-topology", "event:sync", "event:sessions.nesting", "rpc:tmux:setup-config", "rpc:tmux:restore-config", "rpc:accounts:session-seat",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -80,7 +80,7 @@ export const cases = [
       await ctx.rpc("tmux:setup-config", [], { name: "write the managed tmux config", mode: "status" });
       await ctx.rpc("tmux:restore-config", [], { name: "restore the tmux config", mode: "status" });
       await sleep(1500);
-      ctx.observeEvents("the sidebar's live frames while projects change", ["event:sync", "event:status", "event:sessions.nesting"], ev.frames, { chain: [], only: (k) => ["sync", "status", "sessions.nesting"].includes(k) });
+      ctx.observeEvents("the sidebar's live frames while projects change", ["event:sync", "event:sessions.nesting"], ev.frames, { chain: [], only: (k) => ["sync", "status", "sessions.nesting"].includes(k) });
       ctx.expect(ev.frames.filter((f) => f.kind === "sync").length >= 2, "sync deltas are published as projects change");
       ev.close();
     },

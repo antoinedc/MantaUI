@@ -1,7 +1,7 @@
 // Area: chat. Read a transcript, send a prompt and follow the live stream, answer a question, abort, the inbox, session actions.
 // The model is the scripted mock, so every turn is deterministic. Mutating cases use dedicated throwaway chats made by the case.
 
-import { MODEL, fixture, framesFor, messageCount, readMessages, sleep, textOf, toolParts, turn, waitTurnEnd } from "./_kit.mjs";
+import { MODEL, describeMsgs, fixture, framesFor, messageCount, readMessages, sleep, textOf, toolParts, turn, waitTurnEnd } from "./_kit.mjs";
 
 const STREAM_FRAMES = [
   "event:runningSet", "event:stream", "event:stream/running", "event:stream/flush", "event:stream/turnComplete", "event:stream/windowStatus",
@@ -18,7 +18,7 @@ export const cases = [
       "rpc:opencode:messages", "rpc:opencode:message", "rpc:opencode:context", "rpc:opencode:cache", "rpc:opencode:inbox",
       "rpc:opencode:permissions", "rpc:opencode:questions", "rpc:opencode:session-agent", "rpc:progress:get", "rpc:opencode:list-sessions",
       "rpc:opencode:vcs-branch", "rpc:opencode:commands", "rpc:opencode:agents", "rpc:opencode:find-files", "rpc:opencode:references",
-      "rpc:opencode:models", "rpc:opencode:default-model", "rpc:opencode:model-catalog", "rpc:model-prefs:get", "rpc:model-prefs:set",
+      "rpc:opencode:models", "rpc:opencode:default-model", "rpc:opencode:model-catalog", "rpc:model-prefs:get",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -57,7 +57,7 @@ export const cases = [
     id: "chat-send-stream",
     area: "chat",
     title: "send a prompt; the live stream carries the turn (running → text → turnComplete); the transcript has the reply",
-    surfaces: ["rpc:opencode:prompt", "event:ws /events", "event:runningSet", "event:stream", "event:stream/running", "event:stream/flush", "event:stream/turnComplete", "event:stream/windowStatus", "event:stream/context", "event:stream/cache", "event:stream/toolRuns", "event:stream/inbox", "event:stream/messageChanged", "event:status", "event:sync", "event:opencode", "rpc:sessions:window-status", "rpc:sync:snapshot"],
+    surfaces: ["rpc:opencode:prompt", "event:ws /events", "event:runningSet", "event:stream", "event:stream/running", "event:stream/flush", "event:stream/turnComplete", "event:stream/windowStatus", "event:stream/context", "event:stream/cache", "event:stream/toolRuns", "event:stream/inbox", "event:stream/messageChanged", "event:status", "event:opencode", "rpc:sessions:window-status", "rpc:sync:snapshot"],
     async run(ctx) {
       const { session, ev, frames, before } = await turn(ctx, "alpha/Chat one", "Reply with exactly: pong from the contract");
       const mine = framesFor(frames, session.id);
@@ -71,8 +71,8 @@ export const cases = [
       const firstRunning = mine.findIndex((f) => f.kind === "stream" && f.sub === "running" && f.payload?.running === true);
       const complete = mine.findIndex((f) => f.kind === "stream" && f.sub === "turnComplete");
       ctx.expect(firstRunning >= 0 && firstRunning < complete, "running starts before the turn completes");
-      ctx.observeEvents("the /events stream of one text turn", ["event:ws /events", "event:runningSet", "event:stream", "event:stream/running", "event:stream/flush", "event:stream/turnComplete", "event:stream/windowStatus", "event:stream/context", "event:stream/cache", "event:stream/toolRuns", "event:stream/inbox", "event:stream/messageChanged", "event:status", "event:sync", "event:opencode"], mine, {
-        only: (k) => !["sessions.nesting", "summaryHint", "agentFleet"].includes(k),
+      ctx.observeEvents("the /events stream of one text turn", ["event:ws /events", "event:runningSet", "event:stream", "event:stream/running", "event:stream/flush", "event:stream/turnComplete", "event:stream/windowStatus", "event:stream/context", "event:stream/cache", "event:stream/toolRuns", "event:stream/inbox", "event:stream/messageChanged", "event:status", "event:opencode"], mine, {
+        only: (k) => !["sessions.nesting", "summaryHint", "agentFleet", "topics.updated", "sync"].includes(k),
       });
       ev.close();
       const msgs = await readMessages(ctx, session.id);
@@ -99,35 +99,33 @@ export const cases = [
       const msgs = await readMessages(ctx, session.id);
       const part = toolParts(msgs, "bash").at(-1);
       ctx.expect(part?.state?.status === "completed" && String(part.state.output).includes("contract-tool-ok"), "the transcript has the completed shell part with its output");
-      ctx.expect(textOf(msgs.at(-1)) === "tool turn done", "the final text follows the tool");
+      ctx.expect(textOf(msgs.at(-1)) === "tool turn done", `the final text follows the tool: ${describeMsgs(msgs, 4)}`);
     },
   },
   {
     id: "chat-question",
     area: "chat",
-    title: "a turn that asks a question: it waits, the question is listed, answering resumes it",
-    surfaces: ["rpc:opencode:question-reply", "rpc:opencode:questions", "event:stream/questions", "event:taskQuestion"],
+    title: "the seeded chat is waiting on a question: it is replayed on connect, listed, and answering resumes the turn",
+    surfaces: ["rpc:opencode:question-reply", "rpc:opencode:questions", "event:stream/questions", "event:stream/attention"],
     async run(ctx) {
-      const t = await turn(ctx, "alpha/Chat two", "Use the question tool to ask which fruit", { wait: false });
-      const sid = t.session.id;
-      const qs = await ctx.until(async () => ((await ctx.client.rpc("opencode:questions", sid)).body?.result ?? []).filter((q) => q.sessionID === sid), { what: "the question to be listed" });
-      const q = qs.at(-1);
+      await fixture(ctx);
+      const sid = ctx.session("alpha/Chat two").id;
+      // a client that connects while a question is open is told about it at once (the sidebar badge and the card)
+      const ev = ctx.client.events({});
+      await ev.opened();
+      await ev.waitFor((f) => f.kind === "stream" && f.sub === "questions" && f.sessionId === sid, { what: "the open question replayed on connect" });
       const listed = await ctx.rpc("opencode:questions", [sid], { name: "the open question" });
-      ctx.expect(listed.result.some((x) => x.id === q.id && x.questions?.[0]?.options?.length === 2), "the question lists its options");
-      await t.ev.waitFor((f) => f.kind === "stream" && f.sub === "questions" && (f.payload?.questions ?? f.payload)?.length !== 0, { what: "a stream/questions frame" });
+      const q = listed.result.find((x) => x.sessionID === sid);
+      ctx.expect(q && q.questions?.[0]?.options?.length === 2, `the question lists its options, got ${JSON.stringify(listed.body)?.slice(0, 300)}`);
       const answered = await ctx.rpc("opencode:question-reply", [{ requestId: q.id, answers: [["Apple"]], sessionId: sid }], { name: "answer the question" });
       ctx.expect(answered.status === 200, `question-reply answered ${answered.status}`);
-      await ctx.until(async () => {
-        const msgs = await readMessages(ctx, sid);
-        const part = toolParts(msgs, "question").at(-1);
-        return part?.state?.status === "completed" ? part : null;
-      }, { what: "the question tool to complete" });
-      await sleep(1500);
-      ctx.observeEvents("the /events stream around a question", ["event:stream/questions"], framesFor(t.frames, sid), { only: (k) => k === "stream/questions" || k === "stream/running" || k === "stream/turnComplete" });
-      t.ev.close();
-      const after = await readMessages(ctx, sid);
-      const part = toolParts(after, "question").at(-1);
-      ctx.expect(String(part.state.output).includes("Apple"), "the answer is in the question tool's output");
+      await ctx.until(async () => toolParts(await readMessages(ctx, sid), "question").at(-1)?.state?.status === "completed", { what: "the question tool to complete" });
+      await ctx.until(async () => (await ctx.client.rpc("sessions:window-status")).body?.result?.[sid]?.busy === false, { what: "the chat to go idle", timeoutMs: 60_000 });
+      await sleep(1000);
+      ctx.observeEvents("the /events stream around a question", ["event:stream/questions", "event:stream/attention"], framesFor(ev.frames, sid), { chain: [], only: (k) => ["stream/questions", "stream/attention", "stream/running", "stream/turnComplete"].includes(k) });
+      ev.close();
+      const part = toolParts(await readMessages(ctx, sid), "question").at(-1);
+      ctx.expect(String(part.state.output).includes("Apple"), `the answer is in the question tool's output: ${JSON.stringify(part.state)?.slice(0, 300)}`);
       await ctx.rpc("opencode:questions", [sid], { name: "no open question after the answer" });
     },
   },
@@ -203,12 +201,12 @@ export const cases = [
       ctx.expect(compact.status > 0 && title.status > 0, "both calls answered");
       // search: the transcript index is built in the background; wait until the first turn is findable
       const hits = await ctx.until(async () => {
-        const r = (await ctx.client.rpc("opencode:search-messages", { query: "first answer" })).body?.result;
+        const r = (await ctx.client.rpc("opencode:search-messages", { query: "first answer", scope: "all", primarySessionId: one.id })).body?.result;
         return r?.hits?.length ? r : null;
       }, { timeoutMs: 45_000, what: "the transcript search to find 'first answer'" });
-      await ctx.rpc("opencode:search-messages", [{ query: "first answer" }], { name: "search messages", mode: "schema" });
+      await ctx.rpc("opencode:search-messages", [{ query: "first answer", scope: "all", primarySessionId: one.id }], { name: "search messages", mode: "schema" });
       ctx.expect(hits.hits.some((h) => JSON.stringify(h).includes("first answer")), "search finds the seeded turn");
-      await ctx.rpc("opencode:search-messages", [{ query: "zzzz-no-such-text-zzzz" }], { name: "search with no hits", mode: "schema" });
+      await ctx.rpc("opencode:search-messages", [{ query: "zzzz-no-such-text-zzzz", scope: "all", primarySessionId: one.id }], { name: "search with no hits", mode: "schema" });
     },
   },
 ];

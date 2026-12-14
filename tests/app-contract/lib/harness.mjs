@@ -180,6 +180,14 @@ export async function startStack({ log = () => {}, keepRoot = false } = {}) {
       p.once("exit", r);
       p.once("error", r);
     });
+    try {
+      writeFileSync(
+        join(root, "logs", "mock-requests.json"),
+        JSON.stringify(mock.requests.slice(-120).map((r) => ({ decision: r.decision, lastUser: JSON.stringify(r.body?.messages?.at(-1))?.slice(0, 300), tools: (r.body?.tools ?? []).length })), null, 1),
+      );
+    } catch {
+      /* diagnostics only */
+    }
     await mock.close?.();
     await sleep(300);
     for (const c of [server, oc]) {

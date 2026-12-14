@@ -82,7 +82,7 @@ export const cases = [
       await ctx.http("GET", "/widgets/not-a-widget-id", { auth: false, name: "fetch an unknown widget", mode: "status" });
       await ctx.http("POST", "/api/widgets", { body: { html: "" }, name: "a widget without html (refused)", mode: "status" });
 
-      const sent = await toolCall(ctx, chat, "send_file", { path: `${ctx.fixture.uploadsDir}/notes.md` }, ["http:POST /api/outbox/push"], { mask: [/\/\S+/g] });
+      const sent = await toolCall(ctx, chat, "send_file", { path: `${ctx.fixture.uploadsDir}/notes.md`, ttlHours: 24, notify: false }, ["http:POST /api/outbox/push"], { mask: [/\/\S+/g] });
       ctx.expect(sent.part.state.status === "completed", "send_file completes");
       const box = await ctx.rpc("outbox:list", [sid], { name: "the outbox of the chat", mode: "schema" });
       const row = box.result.find((r) => String(r.name ?? r.path ?? "").includes("notes.md")) ?? box.result.at(-1);

@@ -71,8 +71,9 @@ export function createContext({ client, normalizer, declared = [], mode, fixture
 
   function surfaceForHttp(method, path) {
     const clean = path.split("?")[0];
-    const d = declared.find((s) => matchesDeclared(s, method, clean));
-    return d ?? `http:${method} ${clean}`;
+    const exact = `http:${method} ${clean}`;
+    if (declared.includes(exact)) return exact;
+    return declared.find((s) => matchesDeclared(s, method, clean)) ?? exact;
   }
 
   function finish(step, opts) {

@@ -1,7 +1,7 @@
 // Area: chat, the rarer frames and actions: todos, a permission ask, a sub-agent, compaction, rejecting a question.
 // Same rules as chat.mjs: a scripted model, one throwaway turn per behaviour, frames reduced to their order-sensitive core.
 
-import { callToolPrompt, framesFor, readMessages, sleep, textOf, toolParts, turn } from "./_kit.mjs";
+import { callToolPrompt, describeMsgs, framesFor, readMessages, scratchChat, sleep, textOf, toolParts, turn } from "./_kit.mjs";
 
 const ONLY = (keys) => (k) => keys.includes(k);
 
@@ -25,7 +25,7 @@ export const cases = [
     id: "chat-permission",
     area: "chat",
     title: "a tool outside the project asks permission: it is listed, the stream says so, the reply releases the turn",
-    surfaces: ["event:stream/permissions", "event:stream/attention", "rpc:opencode:permission-reply"],
+    surfaces: ["event:stream/permissions", "rpc:opencode:permission-reply"],
     async run(ctx) {
       const t = await turn(ctx, "alpha/Chat two", callToolPrompt("read", { filePath: "/etc/hostname" }), { wait: false, step: "opencode:prompt (read a file outside the project)" });
       const sid = t.session.id;
@@ -40,7 +40,7 @@ export const cases = [
       ctx.expect(reply.status === 200, `permission-reply answered ${reply.status} ${JSON.stringify(reply.body)}`);
       await ctx.until(async () => (await ctx.client.rpc("sessions:window-status")).body?.result?.[sid]?.busy === false, { what: "the chat to go idle after the rejection", timeoutMs: 60_000 });
       await sleep(1000);
-      ctx.observeEvents("the permission frames", ["event:stream/permissions", "event:stream/attention"], framesFor(t.frames, sid), { chain: [], only: ONLY(["stream/permissions", "stream/attention", "stream/running"]) });
+      ctx.observeEvents("the permission frames", ["event:stream/permissions"], framesFor(t.frames, sid), { chain: [], only: ONLY(["stream/permissions", "stream/attention", "stream/running"]) });
       t.ev.close();
       await ctx.rpc("opencode:permissions", [sid], { name: "no request open after the reply", mode: "schema" });
     },
@@ -51,10 +51,11 @@ export const cases = [
     title: "a turn that starts a sub-agent: child-session and sub-agent frames, the child's transcript",
     surfaces: ["event:stream/subagent", "event:stream/subagent.child", "event:stream/childSession"],
     async run(ctx) {
-      const t = await turn(ctx, "beta/Chat one", callToolPrompt("task", { description: "sub task", prompt: "Reply with exactly: sub done", subagent_type: "general" }), { settleMs: 2000 });
+      await scratchChat(ctx, "beta", "Sub");
+      const t = await turn(ctx, "beta/Sub", callToolPrompt("task", { description: "sub task", prompt: "Reply with exactly: sub done", subagent_type: "general" }), { settleMs: 2000 });
       const mine = framesFor(t.frames, t.session.id);
       const subs = new Set(mine.filter((f) => f.kind === "stream").map((f) => f.sub));
-      ctx.expect(subs.has("subagent") || subs.has("subagent.child") || subs.has("childSession"), `the stream announces the sub-agent, saw ${[...subs]}`);
+      ctx.expect(subs.has("subagent") || subs.has("subagent.child") || subs.has("childSession"), `the stream announces the sub-agent, saw ${[...subs]}; ${describeMsgs(await readMessages(ctx, t.session.id), 3)}`);
       ctx.observeEvents("the sub-agent frames", ["event:stream/subagent", "event:stream/subagent.child", "event:stream/childSession"], t.frames, { chain: [], only: (k) => k.startsWith("stream/sub") || k === "stream/childSession" });
       t.ev.close();
       const msgs = await readMessages(ctx, t.session.id);
@@ -66,10 +67,13 @@ export const cases = [
     id: "chat-compaction",
     area: "chat",
     title: "compact a chat that has history: compaction frames, the transcript is marked stale for readers",
-    surfaces: ["event:stream/compaction", "event:stream/transcriptStale", "rpc:opencode:compact-session"],
+    surfaces: ["event:stream/compaction", "rpc:opencode:compact-session"],
     async run(ctx) {
-      await ctx.loadEntities();
-      const s = ctx.session("beta/Chat one");
+      const s = await scratchChat(ctx, "beta", "Compact");
+      for (const word of ["alpha", "beta"]) {
+        const t = await turn(ctx, "beta/Compact", `Reply with exactly: ${word} word`);
+        t.ev.close();
+      }
       const ev = ctx.client.events({});
       await ev.opened();
       await ev.waitFor((f) => f.kind === "runningSet", { what: "runningSet" });
@@ -78,7 +82,7 @@ export const cases = [
       await ctx.until(() => ev.frames.some((f) => f.kind === "stream" && f.sub === "compaction"), { what: "a stream/compaction frame", timeoutMs: 60_000 });
       await ctx.until(async () => (await ctx.client.rpc("sessions:window-status")).body?.result?.[s.id]?.busy === false, { what: "idle after compaction", timeoutMs: 60_000 });
       await sleep(1500);
-      ctx.observeEvents("the compaction frames", ["event:stream/compaction", "event:stream/transcriptStale"], framesFor(ev.frames, s.id), { chain: [], only: ONLY(["stream/compaction", "stream/transcriptStale"]) });
+      ctx.observeEvents("the compaction frames", ["event:stream/compaction"], framesFor(ev.frames, s.id), { chain: [], only: ONLY(["stream/compaction"]) });
       ev.close();
     },
   },

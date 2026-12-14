@@ -64,6 +64,23 @@ export const partsOf = (m) => m?.parts ?? [];
 export const textOf = (m) => partsOf(m).filter((p) => p.type === "text").map((p) => p.text).join("");
 export const toolParts = (msgs, name) => msgs.flatMap((m) => partsOf(m)).filter((p) => p.type === "tool" && (!name || p.tool === name));
 
+/** A short description of the last transcript messages, for failure messages. */
+export function describeMsgs(msgs, n = 3) {
+  return msgs
+    .slice(-n)
+    .map((m) => `${m.info?.role}[${(m.parts ?? []).map((p) => (p.type === "tool" ? `tool ${p.tool}:${p.state?.status}${p.state?.status === "error" ? ` ${JSON.stringify(p.state.error)?.slice(0, 120)}` : ` ${JSON.stringify(p.state?.output ?? "")?.slice(0, 120)}`}` : `${p.type}:${JSON.stringify(p.text ?? "")?.slice(0, 80)}`)).join(" | ")}]`)
+    .join("  ");
+}
+
+/** A throwaway chat (a new window in `project`), recorded as the app would: tmux:new-window. Returns its fixture entry. */
+export async function scratchChat(ctx, project, name) {
+  const made = await ctx.rpc("tmux:new-window", [{ sessionName: project, windowName: name, cwd: ctx.fixture.projects[project], chatMode: true }], { name: `new chat "${name}"`, volatile: ["body.result.projects"] });
+  ctx.expect(made.status === 200 && /^ses_/.test(made.result?.sessionId), `tmux:new-window answered ${made.status} ${JSON.stringify(made.body)?.slice(0, 200)}`);
+  await ctx.loadEntities();
+  ctx._loaded = true;
+  return ctx.session(`${project}/${name}`);
+}
+
 export async function readMessages(ctx, sessionId) {
   return (await ctx.client.rpc("opencode:messages", sessionId)).body?.result ?? [];
 }
@@ -87,7 +104,7 @@ export async function toolCall(ctx, chat, tool, args, surfaces, { mask = [], exp
   t.ev.close();
   const msgs = await readMessages(ctx, t.session.id);
   const part = toolParts(msgs, tool).at(-1);
-  ctx.expect(part, `the transcript has a ${tool} tool part`);
+  ctx.expect(part, `the transcript has a ${tool} tool part; the end of the transcript: ${describeMsgs(msgs)}`);
   ctx.expect(part.state?.status === expectStatus, `${tool} ended ${part.state?.status}, expected ${expectStatus}: ${JSON.stringify(part.state?.output ?? part.state?.error)?.slice(0, 300)}`);
   let output = String(part.state?.output ?? part.state?.error ?? "");
   let value = output;

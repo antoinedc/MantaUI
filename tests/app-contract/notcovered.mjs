@@ -15,6 +15,7 @@ const RULES = [
   // ---- /events frames the box publishes only inside a flow the suite cannot start ------------------------------------------------
   [is("event:accounts.moved", "event:accounts.updated"), "published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"],
   [is("event:agentChange"), "published by the agent-change flow (agent_change / agent_propose), which runs a trial on a real model"],
+  [is("event:taskQuestion", "event:stream/transcriptStale"), "published only for a question a background task holds / a transcript the box rewrote under a reader (a revert); neither can be started from the scripted model"],
   [is("event:handoff"), "published while an auto-handoff runs, which needs the cold-cache summary run of a real model"],
   [is("event:screenshot"), "the desktop app's own OS screenshot hook relays it through its main process; manta-server never emits it"],
   [is("event:serverUpdateAvailable", "event:serverUpdateProgress"), "published only by the update poller and the self-update, which need a newer release to exist"],

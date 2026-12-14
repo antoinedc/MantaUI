@@ -3,7 +3,7 @@
 // Not reachable from any client: PAUSE (delegate.pauseJob is called only by the box's own usage stopper / the migration), so the
 // paused → resume path cannot be recorded; delegate:resume is recorded against a job that is not paused (its refusal).
 
-import { MODEL, callToolPrompt, fixture, readMessages, sleep, textOf, toolParts, turn } from "./_kit.mjs";
+import { MODEL, callToolPrompt, describeMsgs, fixture, readMessages, sleep, textOf, toolParts, turn } from "./_kit.mjs";
 
 const JOB_VOLATILE = ["body.result.job.launch", "body.result[].launch"];
 
@@ -89,10 +89,14 @@ export const cases = [
       await ev.opened();
       // the tool → plugin → POST /api/delegate; trust mode is off, so the job waits for the user's approval
       const t = await turn(ctx, "beta/Jobs", callToolPrompt("delegate", { prompt: "Reply with exactly: approved job done" }), { wait: false, step: "opencode:prompt (the model calls the delegate tool)" });
-      const pending = await ctx.until(async () => {
-        const r = (await ctx.client.rpc("delegate:pending-approvals", parent.id)).body?.result ?? [];
-        return r.length ? r : null;
-      }, { what: "an approval card" });
+      const pending = await ctx
+        .until(async () => {
+          const r = (await ctx.client.rpc("delegate:pending-approvals", parent.id)).body?.result ?? [];
+          return r.length ? r : null;
+        }, { what: "an approval card", timeoutMs: 20_000 })
+        .catch(async (e) => {
+          throw new Error(`${e.message}; transcript: ${describeMsgs(await readMessages(ctx, parent.id), 3)}`);
+        });
       const shown = await ctx.rpc("delegate:pending-approvals", [parent.id], { name: "the pending approval", mode: "schema" });
       ctx.expect(shown.result.length === 1 && shown.result[0].sessionID === parent.id, "one approval is pending for this chat");
       const approvalId = pending[0].id;

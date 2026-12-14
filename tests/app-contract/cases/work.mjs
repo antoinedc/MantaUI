@@ -108,13 +108,14 @@ export const cases = [
       await fixture(ctx);
       const chat = ctx.session("alpha/Chat two");
       const created = await ctx.rpc("schedule:create", [{ cron: "15 9 * * 2", prompt: "Weekly contract check", recurring: true, label: "weekly", sessionID: chat.id, directory: chat.cwd }], { name: "create a recurring follow-up", mode: "schema" });
-      ctx.expect(/^[0-9a-f]{8}$/.test(created.result?.id), `schedule:create returns the job, got ${JSON.stringify(created.body)}`);
+      const jobId = created.result?.job?.id;
+      ctx.expect(/^[0-9a-f]{8}$/.test(jobId), `schedule:create returns {ok, job}, got ${JSON.stringify(created.body)}`);
       const listed = await ctx.rpc("schedule:list", [chat.id], { name: "list a chat's follow-ups", mode: "schema" });
-      ctx.expect(listed.result.some((j) => j.id === created.result.id && j.cron === "15 9 * * 2" && j.recurring === true), "the follow-up is listed with its cron");
+      ctx.expect(listed.result.some((j) => j.id === jobId && j.cron === "15 9 * * 2" && j.recurring === true), "the follow-up is listed with its cron");
       await ctx.rpc("schedule:list", [], { name: "list every follow-up", mode: "schema" });
-      const del = await ctx.rpc("schedule:delete", [created.result.id], { name: "delete it", mode: "exact" });
+      const del = await ctx.rpc("schedule:delete", [jobId], { name: "delete it", mode: "exact" });
       ctx.expect(del.result?.deleted === true, "delete answers {deleted:true}");
-      await ctx.rpc("schedule:delete", [created.result.id], { name: "delete it again", mode: "exact" });
+      await ctx.rpc("schedule:delete", [jobId], { name: "delete it again", mode: "exact" });
 
       const viaRoute = await ctx.http("POST", "/api/schedule", { body: { cron: "0 5 1 1 *", prompt: "once a year", recurring: false, label: "yearly", sessionID: chat.id, directory: chat.cwd }, name: "POST /api/schedule", mode: "schema" });
       ctx.expect(viaRoute.status === 200 && viaRoute.body?.id, "the tools' route creates a follow-up");

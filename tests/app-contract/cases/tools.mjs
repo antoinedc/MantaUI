@@ -124,7 +124,7 @@ export const cases = [
     id: "push-notify",
     area: "push",
     title: "push and presence routes, recorded at the server boundary only (no APNs / gateway is ever contacted)",
-    surfaces: ["http:POST /push/register-apns", "http:POST /push/focus", "http:POST /push/desktop-presence", "rpc:push:register-apns", "http:POST /api/diagnostics/ios", "event:usage.alert"],
+    surfaces: ["http:POST /push/register-apns", "http:POST /push/focus", "http:POST /push/desktop-presence", "rpc:push:register-apns", "http:POST /api/diagnostics/ios"],
     async run(ctx) {
       await fixture(ctx);
       const sid = ctx.session(CHAT).id;

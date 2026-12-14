@@ -42,7 +42,7 @@ export const cases = [
       const sid = ctx.session("alpha/Chat one").id;
       const ev = ctx.client.events({ kinds: ["model-prefs.updated", "models.updated", "usage-stopped.updated"] });
       await ev.opened();
-      await ctx.rpc("model-prefs:set", [{ sessionId: sid, providerID: "anthropic", modelID: "claude-haiku-4-5" }], { name: "choose a model for a chat", mode: "schema" });
+      await ctx.rpc("model-prefs:set", [{ sessionId: sid, selection: { providerID: "anthropic", modelID: "claude-haiku-4-5" } }], { name: "choose a model for a chat", mode: "schema" });
       const table = (await ctx.client.rpc("models:table")).body.result;
       const key = table.defaultKey ?? "anthropic/claude-haiku-4-5";
       await ctx.rpc("models:set-default", [{ key }], { name: "set the default model (to what it already is)", mode: "status" });
