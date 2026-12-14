@@ -49,14 +49,14 @@ test("a handoff whose jobs all name an older topic is merged into it: messages, 
     handoff(w, "top_dup", { jobs: ["job_1", "job_2"] });
     w.live.linkSchedule("sch_1", "top_dup");
     w.live.addHold({ topicId: "top_dup", kind: "tracker", text: "waiting", sourceRef: "item_1" });
-    handoff(w, "top_other", { jobs: ["job_3"] }); // an unrelated handoff with its own launch message
+    handoff(w, "top_other", { jobs: ["job_3"] }); // an unrelated handoff with its own launch message: its work ended long ago, so it is closed, not merged
     const ev = evidence({ ops: { job_1: op("m_old"), job_2: op("m_old"), job_3: op("m_top_other") } });
     const p = plan(w, ev);
     assert.equal(decision(p, "top_dup").kind, "merge");
     assert.equal(decision(p, "top_dup").target, "top_old");
     assert.notEqual(decision(p, "top_other").kind, "merge");
     const r = await applyPlan({ store: w.store, live: w.live, plan: p, runId: "run_a", now: TODAY });
-    assert.deepEqual(r.applied, { merged: 1, closed: 0 });
+    assert.deepEqual(r.applied, { merged: 1, closed: 1 });
     assert.equal(w.live.topic("top_dup"), null, "the duplicate is gone");
     assert.equal(w.live.row("ses_chat", "m_top_dup").topic_id, "top_old");
     assert.equal(w.live.jobTopic("job_1"), "top_old");
@@ -64,7 +64,9 @@ test("a handoff whose jobs all name an older topic is merged into it: messages, 
     assert.equal(w.live.scheduleTopic("sch_1"), "top_old");
     assert.equal(rows(w, "SELECT topic_id FROM topic_hold WHERE source_ref = 'item_1'")[0].topic_id, "top_old");
     assert.equal(w.live.follow("top_dup"), "top_old", "a send or a move that names the old id lands in the target");
-    assert.equal(w.live.jobTopic("job_3"), "top_other", "an unrelated topic is untouched");
+    assert.equal(w.live.jobTopic("job_3"), "top_other", "an unrelated topic keeps its job");
+    assert.equal(w.live.topic("top_other").doneKind, "quiet");
+    assert.equal(w.live.topic("top_old").doneAt, null, "the target stays open");
     assert.ok(rows(w, "SELECT 1 FROM topic_resort_journal WHERE run_id = 'run_a' AND op = 'run'").length === 1);
   });
 });
