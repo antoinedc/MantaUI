@@ -2952,11 +2952,12 @@ test("AC-1: a routine in a project starts as a background job of the project cha
 
 test("AC-1: the run's own session events never settle it: its job does", async () => {
   const { w, run } = await jobRun();
+  // (the report is filed, so a headless run would be finished by this very event)
+  await w.report(run.sessionID, { outcome: "nothing" });
   w.active.delete(run.sessionID);
   await w.engine.observeRaw({ type: "session.execution.succeeded", data: { sessionID: run.sessionID } });
   await w.engine.drain();
   assert.equal(w.run(run.id).status, "running", "an event of the child session is not the run's end");
-  await w.report(run.sessionID, { outcome: "nothing" });
   await w.endJob(run.id);
   assert.equal(w.run(run.id).status, "done");
 });
