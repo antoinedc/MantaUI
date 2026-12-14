@@ -104,8 +104,9 @@ function serverRouteLiterals() {
   for (const f of files) {
     const text = readFileSync(f, "utf8");
     for (const m of text.matchAll(/["'`](\/(?:api|auth|push|pair|hook|pages|events|pty)[A-Za-z0-9/_.:-]*)["'`]/g)) lits.push({ lit: m[1], ref: `${rel(f)}:${lineOf(text, m.index)}` });
-    for (const m of text.matchAll(/\/\^?((?:\\\/)(?:api|auth|push|pair|hook|pages)(?:\\\/[A-Za-z0-9_.-]+|\([^)]*\))*)/g)) {
-      lits.push({ lit: m[1].replace(/\\\//g, "/").replace(/\([^)]*\)/g, ":param"), ref: `${rel(f)}:${lineOf(text, m.index)}` });
+    // a regex route: keep its literal leading path (`/^\/api\/voice(?:\/…)?$/` → /api/voice, `/^\/api\/cap\/([0-9a-f]{8})…/` → /api/cap/:param)
+    for (const m of text.matchAll(/\^?((?:\\\/(?:api|auth|push|pair|hook|pages))(?:\\\/(?:[A-Za-z0-9_.-]+|\([^)]*\)))*)/g)) {
+      lits.push({ lit: m[1].replace(/\\\//g, "/").replace(/\/\([^)]*\)/g, "/:param"), ref: `${rel(f)}:${lineOf(text, m.index)}` });
     }
   }
   return lits;
@@ -165,9 +166,13 @@ const normPath = (p) =>
     .replace(/(:param)+(\/:param)*$/, ":param") || "/";
 
 function methodNear(text, idx, fallback = "GET") {
-  const win = text.slice(Math.max(0, idx - 500), Math.min(text.length, idx + 700));
-  const m = win.match(/method:\s*["'](GET|POST|PUT|PATCH|DELETE|HEAD)["']|httpMethod\s*=\s*"(GET|POST|PUT|PATCH|DELETE|HEAD)"/);
-  return (m && (m[1] ?? m[2])) || fallback;
+  // the verb follows the path in every client: `postApi(c, path, "POST", …)`, `fetch(url, { method: "POST" })`, Swift `httpMethod = "POST"`
+  const after = text.slice(idx, idx + 260);
+  const m = after.match(/,\s*"(GET|POST|PUT|PATCH|DELETE|HEAD)"|method:\s*["'](GET|POST|PUT|PATCH|DELETE|HEAD)["']|httpMethod\s*=\s*"(GET|POST|PUT|PATCH|DELETE|HEAD)"/);
+  if (m) return m[1] ?? m[2] ?? m[3];
+  const before = text.slice(Math.max(0, idx - 300), idx);
+  const b = [...before.matchAll(/method:\s*["'](GET|POST|PUT|PATCH|DELETE|HEAD)["']|httpMethod\s*=\s*"(GET|POST|PUT|PATCH|DELETE|HEAD)"/g)].pop();
+  return (b && (b[1] ?? b[2])) || fallback;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -299,6 +304,23 @@ function scanTools(S, lits, unmatched) {
   S.add("http", "GET /pages/:param", "tools", "docs/opencode-plugins-v2/manta/tools/serve-page.ts:1");
 }
 
+// Routes a consumer uses that no path literal names in code the scanners read (a URL built from a base, a WebKit scheme handler). Each
+// carries the exact text that proves the consumer uses it; if that text goes away, buildInventory throws, so this list cannot rot.
+const EXTRA_HTTP = [
+  { method: "GET", path: "/widgets/:param", consumer: "ios", file: "mobile/native/MantaUI/WidgetWebView.swift", marker: 'comps?.path = "/widgets/\\(id)"' },
+  { method: "GET", path: "/widgets/:param", consumer: "desktop", file: "src/renderer/chatUtils.ts", marker: "served by the box at GET /widgets/<id>" },
+  { method: "GET", path: "/pages/:param", consumer: "desktop", file: "src/shared/planMode.mjs", marker: "}/pages/${slug}" },
+];
+
+function scanExtras(S) {
+  for (const e of EXTRA_HTTP) {
+    const t = readFileSync(join(REPO, e.file), "utf8");
+    const i = t.indexOf(e.marker);
+    if (i < 0) throw new Error(`inventory: EXTRA_HTTP marker for ${e.method} ${e.path} (${e.consumer}) is gone from ${e.file}: ${e.marker}`);
+    S.add("http", `${e.method} ${e.path}`, e.consumer, `${e.file}:${lineOf(t, i)}`);
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------
 // assemble
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -315,6 +337,7 @@ export async function buildInventory() {
   scanDesktop(S, ipc, handlers, lits, unmatched);
   const iosSubs = scanIos(S, handlers, lits, unmatched);
   scanTools(S, lits, unmatched);
+  scanExtras(S);
 
   // iOS stream subs: a `case "x"` in the event store's router that is a real sub the box emits or the desktop also consumes
   const desktopSubs = new Set([...S.map.values()].filter((s) => s.name.startsWith("stream/")).map((s) => s.name.slice(7)));

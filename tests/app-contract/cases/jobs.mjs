@@ -25,7 +25,7 @@ export const cases = [
     title: "start a job, follow it to its result, start a long one and stop it, resume a non-paused job, delete",
     surfaces: [
       "rpc:delegate:start", "rpc:delegate:list", "rpc:delegate:stop", "rpc:delegate:resume", "rpc:delegate:delete", "rpc:delegate:job-for-session",
-      "rpc:delegate:open-session", "http:GET /api/delegate", "event:delegate.updated", "event:progress.updated", "rpc:progress:get",
+      "rpc:delegate:open-session", "http:GET /api/delegate", "event:delegate.updated", "event:agentFleet", "rpc:progress:get",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -65,8 +65,8 @@ export const cases = [
       ctx.expect(del.result?.ok === true, `delete answered ${JSON.stringify(del.body)}`);
       await ctx.until(async () => !(await listJobs(ctx, parent.id)).some((j) => j.id === quick), { what: "the deleted job to leave the list" });
       await parentIdle(ctx, parent.id);
-      ctx.observeEvents("the /events stream of the job lifecycle", ["event:delegate.updated", "event:progress.updated"], ev.frames, {
-        only: (k) => k === "delegate.updated" || k === "progress.updated",
+      ctx.observeEvents("the /events stream of the job lifecycle", ["event:delegate.updated", "event:agentFleet"], ev.frames, {
+        only: (k) => k === "delegate.updated" || k === "agentFleet",
         chain: [],
       });
       ctx.expect(ev.frames.some((f) => f.kind === "delegate.updated" && f.payload?.status === "running"), "a delegate.updated frame says a job is running");

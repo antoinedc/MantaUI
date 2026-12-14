@@ -5,7 +5,7 @@
 // Needs a real model or a network and is therefore NOT covered (see notcovered.mjs): research_fetch / research_search (outside web),
 // agent_trial / agent_propose (model runs), plan_render with a real plan, topic_* and agent_* on a chat Manta leads.
 
-import { fixture, toolCall } from "./_kit.mjs";
+import { fixture, readMessages, toolCall } from "./_kit.mjs";
 
 const CHAT = "beta/Chat one";
 
@@ -15,7 +15,7 @@ export const cases = [
     area: "tools",
     title: "peers, notify, progress, app control, box read, resource snapshot, plugin and forge-rule docs",
     surfaces: [
-      "http:GET /api/peers", "http:POST /api/peers", "http:POST /api/notify", "http:POST /api/progress", "http:POST /api/app-control", "http:POST /api/box-read",
+      "http:GET /api/peers", "http:POST /api/peers", "http:POST /api/notify", "http:POST /api/progress", "http:POST /api/app-control",
       "http:GET /api/plugins/docs", "http:GET /api/forge-rules", "http:POST /api/forge-rules", "http:GET /api/forge-rules/docs", "http:POST /api/session-links",
       "http:POST /api/plan-render", "rpc:progress:get", "event:progress.updated", "event:appControl", "event:desktopNotify", "rpc:forge:rules-list",
     ],
@@ -68,7 +68,7 @@ export const cases = [
       "http:POST /api/agents/change", "http:POST /api/agents/chat-projects", "http:POST /api/agents/chat-start", "http:POST /api/agents/handoff", "http:POST /api/agents/read",
       "http:POST /api/agents/skills-installed", "http:POST /api/agents/propose", "http:POST /api/agents/trial", "http:POST /api/agents/trial-read", "http:POST /api/agents/trial-wait",
       "http:POST /api/topics/lead/:op", "http:GET /api/requests/context", "http:POST /api/requests/report",
-      "http:POST /api/cap", "http:GET /api/cap/:param", "http:PUT /api/plugins/registry", "http:GET /api/plugins/registry",
+      "http:POST /api/cap", "http:GET /api/cap", "http:GET /api/cap/:param", "http:POST /api/cap/:param/start", "http:POST /api/cap/:param/log", "http:POST /api/cap/:param/done", "http:PUT /api/plugins/registry", "http:GET /api/plugins/registry",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -92,16 +92,32 @@ export const cases = [
         await ctx.http("POST", path, { body: { ...body, ...extra }, name: `POST ${path} outside a lead chat`, mode: "status" });
       }
       await ctx.http("GET", `/api/requests/context?sessionID=${sid}&messageID=&callID=`, { name: "GET /api/requests/context outside a request", mode: "status" });
-      await ctx.http("GET", "/api/topics/lead/turn-context?sessionID=" + sid, { name: "turn context of a chat Manta does not lead", mode: "status", surfaceId: "x" });
+      await ctx.http("GET", "/api/topics/lead/turn-context?sessionID=" + sid, { name: "turn context of a chat Manta does not lead", mode: "status" });
 
       // the desktop app's plugin executor (src/main/capExecutor.ts): publish the registry, create / read / run a cap job
       const reg = await ctx.http("PUT", "/api/plugins/registry", { body: [{ name: "contract-plugin", description: "d", valid: true, inputs: [], yaml: "name: contract-plugin\n" }], name: "publish the plugin registry", mode: "schema" });
       ctx.expect(reg.status === 200, `registry publish answered ${reg.status} ${JSON.stringify(reg.body)}`);
       await ctx.http("GET", "/api/plugins/registry", { name: "read the registry back", mode: "schema" });
       await ctx.http("PUT", "/api/plugins/registry", { body: [], name: "clear the registry", mode: "schema" });
-      const job = await ctx.http("POST", "/api/cap", { body: { plugin: "contract-plugin", inputs: {}, sessionID: sid }, name: "create a cap job for a plugin that is not installed", mode: "status" });
-      await ctx.http("GET", "/api/cap/0badf00d", { name: "read an unknown cap job", mode: "status" });
-      void job;
+      const jobsChat = ctx.session("beta/Jobs");
+      const made = await ctx.http("POST", "/api/cap", { body: { capability: "contract.noop", input: { n: 1 }, sessionID: jobsChat.id, directory: jobsChat.cwd }, name: "queue a capability job", mode: "schema" });
+      ctx.expect(made.status === 200 && /^[0-9a-f]{8}$/.test(made.body?.id), `POST /api/cap answered ${made.status} ${JSON.stringify(made.body)}`);
+      const id = made.body.id;
+      const queued = await ctx.http("GET", `/api/cap/${id}`, { name: "read the queued job", mode: "schema" });
+      ctx.expect(queued.body?.status === "queued", "a new job is queued");
+      await ctx.http("POST", `/api/cap/${id}/log`, { body: { chunk: "too early" }, name: "log before the job started (refused)", mode: "status" });
+      const start = await ctx.http("POST", `/api/cap/${id}/start`, { body: {}, name: "the executor claims the job", mode: "exact" });
+      ctx.expect(start.status === 200 && start.body?.ok === true, "a queued job can be started");
+      await ctx.http("POST", `/api/cap/${id}/start`, { body: {}, name: "claim it twice (refused)", mode: "status" });
+      await ctx.http("POST", `/api/cap/${id}/log`, { body: { chunk: "step one\n" }, name: "append to the job's log", mode: "exact" });
+      const before = (await readMessages(ctx, jobsChat.id)).length;
+      await ctx.http("POST", `/api/cap/${id}/done`, { body: { status: "done", result: { ok: true } }, name: "finish the job", mode: "exact" });
+      await ctx.until(async () => (await readMessages(ctx, jobsChat.id)).length > before, { what: "the chat to be told the capability job finished", timeoutMs: 60_000 });
+      await ctx.until(async () => (await ctx.client.rpc("sessions:window-status")).body?.result?.[jobsChat.id]?.busy === false, { what: "the chat to go idle", timeoutMs: 60_000 });
+      const done = await ctx.http("GET", `/api/cap/${id}`, { name: "read the finished job", mode: "schema" });
+      ctx.expect(done.body?.status === "done", "the job is done");
+      await ctx.http("GET", `/api/cap?sessionID=${encodeURIComponent(jobsChat.id)}`, { name: "list a chat's capability jobs", mode: "schema" });
+      await ctx.http("GET", "/api/cap/0badf00d", { name: "read an unknown job", mode: "exact" });
     },
   },
   {

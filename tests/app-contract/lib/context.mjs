@@ -21,7 +21,7 @@
 
 import { createHash } from "node:crypto";
 import { inferSchema } from "./schema.mjs";
-import { summarizeEvents } from "./events.mjs";
+import { keyOf, summarizeEvents } from "./events.mjs";
 
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -141,6 +141,14 @@ export function createContext({ client, normalizer, declared = [], mode, fixture
 
     /** An /events (or other) frame list as one recorded observation. `opts.only(key, frame)` narrows what counts. */
     observeEvents(name, surfaces, frames, opts = {}) {
+      // a declared event surface must really have been seen: a case cannot claim coverage of a frame that never arrived
+      const seen = new Set(frames.map(keyOf));
+      for (const sfc of surfaces) {
+        if (!sfc.startsWith("event:")) continue;
+        const key = sfc.slice(6);
+        const ok = key === "ws /events" ? frames.length > 0 : key === "stream" ? [...seen].some((k) => k.startsWith("stream/")) : seen.has(key);
+        if (!ok) throw new CaseFailure(`${name}: declares ${sfc} but no such frame arrived (saw: ${[...seen].sort().join(", ") || "nothing"})`);
+      }
       const { value, samples } = summarizeEvents(frames, opts);
       finish({ n: steps.length, name, surface: surfaces[0], surfaces, request: { observe: name }, response: { status: 0, body: value }, samples }, { mode: "events" });
       return value;

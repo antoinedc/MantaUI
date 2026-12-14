@@ -14,6 +14,8 @@ import { cases as files } from "./files.mjs";
 import { cases as tools } from "./tools.mjs";
 import { cases as terminals } from "./terminals.mjs";
 import { cases as channels } from "./channels.mjs";
+import { cases as events } from "./events.mjs";
+import { cases as extras } from "./chat-extras.mjs";
 
 const byId = (list) => Object.fromEntries(list.map((c) => [c.id, c]));
 const t = byId(topologyCases);
@@ -32,6 +34,7 @@ export const CASES = [
   c["chat-abort"],
   c["chat-inbox"],
   c["chat-sessions"],
+  ...extras,
   ...jobs,
   w["tracker"],
   w["routines"],
@@ -43,6 +46,7 @@ export const CASES = [
   tl["tools-box"],
   tl["push-notify"],
   ...terminals,
+  ...events,
   ...channels,
   t["projects-mutate"],
 ].filter(Boolean);

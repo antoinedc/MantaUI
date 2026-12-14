@@ -14,7 +14,7 @@ export const cases = [
     id: "tracker",
     area: "tracker",
     title: "the work-item tracker through its tools: file (deduped), read, comment, suggest, notes; Fleet and Needs you read it",
-    surfaces: ["http:POST /api/tracker/:op", "http:GET /api/tracker/notes", "rpc:agents:fleet", "rpc:agents:needs-you", "rpc:agents:tasks", "rpc:agents:projects", "rpc:agents:list", "rpc:agents:conversations", "rpc:agents:chats", "rpc:agents:autonomy-get"],
+    surfaces: ["http:POST /api/tracker/:op", "rpc:agents:fleet", "rpc:agents:needs-you", "rpc:agents:tasks", "rpc:agents:projects", "rpc:agents:list", "rpc:agents:conversations", "rpc:agents:chats", "rpc:agents:autonomy-get"],
     async run(ctx) {
       await fixture(ctx);
       const chat = "beta/Chat one";
@@ -142,7 +142,7 @@ export const cases = [
     id: "webhooks-secrets",
     area: "work",
     title: "webhooks (create, deliver, list, delete) and secrets (list names only, provide a path, set, update, delete)",
-    surfaces: ["http:POST /api/webhook", "http:GET /api/webhook", "http:DELETE /api/webhook", "http:POST /hook/:param", "rpc:webhook:list", "rpc:webhook:delete", "http:GET /api/secrets", "http:POST /api/secrets/provide", "rpc:secrets:list", "rpc:secrets:set", "rpc:secrets:update", "rpc:secrets:delete", "rpc:secrets:session-info", "event:webhook.updated"],
+    surfaces: ["http:POST /api/webhook", "http:GET /api/webhook", "http:DELETE /api/webhook", "http:POST /hook/:param", "rpc:webhook:list", "rpc:webhook:delete", "http:GET /api/secrets", "http:POST /api/secrets/provide", "rpc:secrets:list", "rpc:secrets:set", "rpc:secrets:update", "rpc:secrets:delete", "rpc:secrets:session-info"],
     async run(ctx) {
       await fixture(ctx);
       const chat = ctx.session("alpha/Chat two");

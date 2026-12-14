@@ -9,7 +9,7 @@ export const cases = [
     id: "files",
     area: "files",
     title: "upload a file, peek and download it, peek an image, refuse a missing path",
-    surfaces: ["http:POST /api/upload", "http:GET /api/peek", "http:GET /api/download", "rpc:upload:files", "rpc:fs:list-dirs", "rpc:fs:list", "rpc:fs:git-status", "rpc:fs:resolve-paths", "rpc:project:create-scratch", "rpc:git:list-worktrees", "rpc:git:add-worktree", "rpc:git:remove-worktree"],
+    surfaces: ["http:POST /api/upload", "http:GET /api/peek", "http:HEAD /api/peek", "http:GET /api/download", "rpc:upload:files", "rpc:fs:list-dirs", "rpc:fs:list", "rpc:fs:git-status", "rpc:fs:resolve-paths", "rpc:project:create-scratch", "rpc:git:list-worktrees", "rpc:git:add-worktree", "rpc:git:remove-worktree"],
     async run(ctx) {
       const dir = ctx.fixture.uploadsDir;
       const content = "bytes the contract uploads\n";
@@ -48,7 +48,7 @@ export const cases = [
     area: "files",
     title: "agents publish: a hosted page, a widget, a file in the outbox, media; the apps list and fetch them",
     surfaces: [
-      "http:POST /api/serve-page", "http:GET /api/serve-page", "http:DELETE /api/serve-page", "http:GET /pages/:param", "rpc:serve-page:list", "event:servePage.updated",
+      "http:POST /api/serve-page", "http:GET /api/serve-page", "http:DELETE /api/serve-page", "http:GET /pages/:param", "rpc:serve-page:list",
       "http:POST /api/widgets", "http:GET /widgets/:param", "event:widget",
       "http:POST /api/outbox/push", "rpc:outbox:list", "rpc:artifacts:list", "event:agentFile",
       "http:POST /api/media", "event:media",
@@ -100,7 +100,7 @@ export const cases = [
       await ctx.http("POST", "/api/media", { body: { action: "show", handle: begun.body.handle, path: saved.body.path, sessionID: sid }, name: "media show", mode: "schema" });
       await ctx.http("POST", "/api/media", { body: { action: "explode" }, name: "media with an unknown action", mode: "exact" });
       await sleep(800);
-      ctx.observeEvents("media, widget, file and page announcements", ["event:media", "event:widget", "event:agentFile", "event:servePage.updated"], ev.frames, { chain: [] });
+      ctx.observeEvents("media, widget, file and page announcements", ["event:media", "event:widget", "event:agentFile"], ev.frames, { chain: [] });
       ev.close();
     },
   },

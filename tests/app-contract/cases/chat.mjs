@@ -57,7 +57,7 @@ export const cases = [
     id: "chat-send-stream",
     area: "chat",
     title: "send a prompt; the live stream carries the turn (running → text → turnComplete); the transcript has the reply",
-    surfaces: ["rpc:opencode:prompt", "event:ws /events", "event:runningSet", "event:stream", "event:stream/running", "event:stream/flush", "event:stream/turnComplete", "event:stream/windowStatus", "event:stream/context", "event:stream/cache", "event:stream/toolRuns", "event:stream/inbox", "event:status", "event:sync", "event:opencode", "rpc:sessions:window-status", "rpc:sync:snapshot"],
+    surfaces: ["rpc:opencode:prompt", "event:ws /events", "event:runningSet", "event:stream", "event:stream/running", "event:stream/flush", "event:stream/turnComplete", "event:stream/windowStatus", "event:stream/context", "event:stream/cache", "event:stream/toolRuns", "event:stream/inbox", "event:stream/messageChanged", "event:status", "event:sync", "event:opencode", "rpc:sessions:window-status", "rpc:sync:snapshot"],
     async run(ctx) {
       const { session, ev, frames, before } = await turn(ctx, "alpha/Chat one", "Reply with exactly: pong from the contract");
       const mine = framesFor(frames, session.id);
@@ -71,7 +71,7 @@ export const cases = [
       const firstRunning = mine.findIndex((f) => f.kind === "stream" && f.sub === "running" && f.payload?.running === true);
       const complete = mine.findIndex((f) => f.kind === "stream" && f.sub === "turnComplete");
       ctx.expect(firstRunning >= 0 && firstRunning < complete, "running starts before the turn completes");
-      ctx.observeEvents("the /events stream of one text turn", ["event:ws /events", "event:runningSet", "event:stream", "event:stream/running", "event:stream/flush", "event:stream/turnComplete", "event:stream/windowStatus", "event:stream/context", "event:stream/cache", "event:stream/toolRuns", "event:stream/inbox", "event:status", "event:sync", "event:opencode"], mine, {
+      ctx.observeEvents("the /events stream of one text turn", ["event:ws /events", "event:runningSet", "event:stream", "event:stream/running", "event:stream/flush", "event:stream/turnComplete", "event:stream/windowStatus", "event:stream/context", "event:stream/cache", "event:stream/toolRuns", "event:stream/inbox", "event:stream/messageChanged", "event:status", "event:sync", "event:opencode"], mine, {
         only: (k) => !["sessions.nesting", "summaryHint", "agentFleet"].includes(k),
       });
       ev.close();
@@ -181,7 +181,7 @@ export const cases = [
     id: "chat-sessions",
     area: "chat",
     title: "session actions: fork, clear, compact, ephemeral session, delete, slash command",
-    surfaces: ["rpc:opencode:fork-session", "rpc:opencode:clear-session", "rpc:opencode:compact-session", "rpc:opencode:create-ephemeral-session", "rpc:opencode:delete-session-raw", "rpc:opencode:run-command", "rpc:opencode:generate-title", "rpc:opencode:search-messages"],
+    surfaces: ["rpc:opencode:fork-session", "rpc:opencode:clear-session", "rpc:opencode:compact-session", "rpc:opencode:create-ephemeral-session", "rpc:opencode:delete-session-raw", "rpc:opencode:generate-title", "rpc:opencode:search-messages"],
     async run(ctx) {
       await fixture(ctx);
       const one = ctx.session("alpha/Chat one");
@@ -200,8 +200,7 @@ export const cases = [
       ctx.alias("ses", cleared.result.newSessionId, "alpha/Forked (cleared)");
       const compact = await ctx.rpc("opencode:compact-session", [cleared.result.newSessionId], { name: "compact an empty session", mode: "status" });
       const title = await ctx.rpc("opencode:generate-title", [{ directory: one.cwd, instruction: "Reply with exactly: A title", sessionId: one.id }], { name: "generate a title", mode: "status" });
-      const cmd = await ctx.rpc("opencode:run-command", [{ sessionId: cleared.result.newSessionId, command: "init", arguments: "" }], { name: "run a slash command", mode: "status" });
-      ctx.expect(compact.status > 0 && title.status > 0 && cmd.status > 0, "the three calls answered");
+      ctx.expect(compact.status > 0 && title.status > 0, "both calls answered");
       // search: the transcript index is built in the background; wait until the first turn is findable
       const hits = await ctx.until(async () => {
         const r = (await ctx.client.rpc("opencode:search-messages", { query: "first answer" })).body?.result;

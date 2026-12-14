@@ -13,7 +13,7 @@ export const cases = [
     title: "the sidebar's reads: project list, sync snapshot, window status, config",
     surfaces: [
       "rpc:tmux:list", "rpc:sync:snapshot", "rpc:sessions:window-status", "rpc:config:get", "rpc:sessions:propose-name", "rpc:sessions:close-preview", "rpc:tmux:restore-preview",
-      "rpc:tmux:config-status", "http:GET /api/projects", "event:sync", "event:status", "event:sessions.nesting", "event:stream/windowStatus",
+      "rpc:tmux:config-status", "event:sync", "event:status", "event:sessions.nesting", "event:stream/windowStatus",
     ],
     async run(ctx) {
       await fixture(ctx);

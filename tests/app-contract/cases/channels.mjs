@@ -13,7 +13,7 @@ export const cases = [
     area: "settings",
     title: "read channels: usage, models, accounts, agents, optimizer, ledger, knowledge, research, forge, handoff, topics",
     surfaces: [
-      "rpc:usage:list", "rpc:usage:list-seats", "rpc:usage:alerts", "rpc:usage-stopped:list", "rpc:usage-stopped:view", "rpc:models:table", "rpc:models:picker", "rpc:models:unidentified",
+      "rpc:usage:list", "rpc:usage:alerts", "rpc:usage-stopped:list", "rpc:usage-stopped:view", "rpc:models:table", "rpc:models:picker", "rpc:models:unidentified",
       "rpc:ledger:summary", "rpc:optimizer:summary", "rpc:optimizer:series", "rpc:optimizer:prices", "rpc:accounts:health", "rpc:accounts:row-states", "rpc:accounts:list", "rpc:accounts:retry",
       "rpc:accounts:endpoint-probe", "rpc:background:status", "rpc:summary-model:status", "rpc:summary-model:search", "rpc:opencode:get-providers", "rpc:opencode:get-subagents", "rpc:opencode:claude-cli-status",
       "rpc:agents:approved-models", "rpc:agents:history", "rpc:agents:profile", "rpc:agents:questions", "rpc:agents:fleet-seen", "rpc:agents:project-summary-seen", "rpc:agents:needs-you",
@@ -27,7 +27,7 @@ export const cases = [
       const sid = ctx.session("alpha/Chat one").id;
       const none = { mode: "status" };
       await sweep(ctx, [
-        ["usage:list"], ["usage:list-seats"], ["usage:alerts"], ["usage-stopped:list"], ["usage-stopped:view"], ["usage-stopped:stamp-last-looked", [], none],
+        ["usage:list"], ["usage:alerts"], ["usage-stopped:list"], ["usage-stopped:view"], ["usage-stopped:stamp-last-looked", [], none],
         ["models:table"], ["models:picker"], ["models:unidentified"], ["ledger:summary"], ["optimizer:summary", [], { mode: "status" }], ["optimizer:series", [{ range: "24h" }], { mode: "status" }], ["optimizer:prices", [], { mode: "status" }],
         ["accounts:health"], ["accounts:row-states"], ["accounts:list", [{}]], ["accounts:retry", [{ providerID: "no-such-provider" }], none], ["accounts:endpoint-probe", [{ endpointKey: "no-such-endpoint" }], none],
         ["accounts:seat-status", [{ seatId: "no-such-seat" }], none], ["accounts:resign-status", [{ flowId: "no-such-flow" }], none],
