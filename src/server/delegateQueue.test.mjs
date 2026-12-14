@@ -430,6 +430,19 @@ test("a queued continuation that can't start ends failed with the reason and one
   assert.equal(w.calls.synth.filter((x) => x.sid === PARENT && x.body.id === ended.completionMessageId).length, 1);
 });
 
+test("a queued round whose send is refused is undone and ends failed with one result; its task's last round stays superseded by it", async () => {
+  const { w, old } = withFinishedTask();
+  const res = await continueJob(old.id, round(), w.deps);
+  w.deps.sendChildPrompt = async () => { throw Object.assign(new Error("opencode 400"), { status: 400 }); }; // a definite refusal undoes the round and takes its record back
+  w.jobs[0].status = "done";
+  await startQueued(w.deps);
+  const ended = w.job(res.job.id);
+  assert.equal(ended.status, "failed");
+  assert.match(ended.error, /couldn't send to the job/);
+  assert.equal(w.job(old.id).supersededBy, res.job.id, "the undone round was put back as the failed one the task ends on");
+  assert.equal(w.calls.synth.filter((x) => x.sid === PARENT && x.body.id === ended.completionMessageId).length, 1);
+});
+
 test("a request-bound continuation at the cap is queued too, and starts with its reservation when a slot frees", async (t) => {
   const { w, store, delivery, body, repo, messages } = await trackedWorld(t);
   const old = finishedTask({ parentDirectory: repo, executionDirectory: repo });
