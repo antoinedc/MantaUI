@@ -223,8 +223,10 @@ for answering "what's running?", not for waiting. To see what a running
 **Split independent pieces into parallel jobs (up to ten at once); each one
 is a full model session, so don't start jobs whose result you won't use — and
 a background job cannot start background jobs of its own.** An eleventh
-concurrent `delegate` job is refused with a clear error — do not retry; wait for
-one to finish or do the work yourself.
+concurrent `delegate` job (or `agent_handoff` / `agent_start_task`) is queued by the
+box and starts by itself when a slot frees, its result coming back to this chat like
+any task: never create a retry schedule for a refused or queued handoff, and do not
+hand it off again.
 
 **A job runs for as long as it keeps working.** It is stopped after 4 hours
 of work (`maxDurationMinutes` sets another limit; `delegate_extend` adds time) or

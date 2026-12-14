@@ -1740,6 +1740,20 @@ test("tree: live = running, waiting on an answer, a live or paused job, or a res
   assert.deepEqual(live, { chat: false, running: true, asking: true, paused: true, pending: true, ended: false, idle: false });
 });
 
+test("tree: a queued task has no session yet, so its record makes nothing live (a running one does)", async () => {
+  const live = async (status) => {
+    const h = treeHarness({
+      projects: [pj("p", [w(0, "chat"), w(1, "child")])],
+      sessions: { chat: {}, child: { parentID: "chat" } },
+      jobRecords: [delegateRec("jq", "child", "chat", { status })],
+    });
+    await h.boot();
+    return Object.fromEntries(flatNodes(h.tree("p")).map((n) => [n.key, n.live])).child;
+  };
+  assert.equal(await live("running"), true);
+  assert.equal(await live("queued"), false);
+});
+
 test("tree: the roles' background facts are read once, then reused; a failed read leaves the rows as chats and says so", async () => {
   const projects = [pj("p", [w(0, "a")])];
   let reads = 0;

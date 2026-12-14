@@ -8,6 +8,16 @@ import { arr, input, noInput, obj, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 import { requestArgs, requestFields, requestOptional } from "../lib/requestFields.ts";
 
+// What a model is told when the box was full and its launch was queued instead of refused (the box starts it by itself). Also what
+// `agent_handoff` and `agent_start_task` say (agents.ts imports it: this file is installed with the V1 tools, that one is V2 only).
+export function queuedText(position: unknown, jobId: unknown): string {
+  return (
+    `Queued: all background slots are busy. It is number ${Number(position) || 1} in line and starts by itself when a slot frees; ` +
+    "its result comes back to this chat like any task. Do not schedule a retry and do not hand it off again. " +
+    `To cancel it, stop it like a running task. (job ${jobId})`
+  );
+}
+
 function humanMs(ms: number): string {
   const total = Math.max(0, Math.round(ms / 60_000));
   const h = Math.floor(total / 60);
@@ -19,7 +29,8 @@ function humanMs(ms: number): string {
 function describeJob(j: any): string {
   // `title` is the plain-language title; `name` is only the slug that names the branch (older boxes send no title)
   const agent = j?.agentName ?? (typeof j?.agent === "string" ? j.agent.replace(/^agent[-:]/, "") : "");
-  const parts = [`${j?.id ?? ""}`, `"${j?.title || j?.name || ""}"`, j?.status ?? "?"];
+  // a queued job says its place in line (`waiting`, written by the box) instead of the bare status word
+  const parts = [`${j?.id ?? ""}`, `"${j?.title || j?.name || ""}"`, j?.status === "queued" && j?.waiting ? `queued (${j.waiting})` : (j?.status ?? "?")];
   if (agent) parts.push(`agent=${agent}`);
   if (j?.branch) parts.push(`branch=${j.branch}`);
   if (j?.worktree) parts.push(`worktree`);
@@ -67,7 +78,9 @@ export const createTools = (call = serverCall) => ({
       "own; do not report or guess it before then, and do not poll. A background job",
       "cannot start background jobs of its own. A job is stopped after 4 hours of work",
       "(`maxDurationMinutes` sets another limit, 10 to 720) or after 15 minutes with no",
-      "progress; give a job you started more time with `delegate_extend`.",
+      "progress; give a job you started more time with `delegate_extend`. When all ten background slots are",
+      "busy the box queues the job and starts it by itself when a slot frees: never create a retry schedule for a",
+      "refused or queued handoff.",
     ].join(" "),
     input: input(
       {
@@ -147,6 +160,7 @@ export const createTools = (call = serverCall) => ({
       const name = res?.job?.name ?? res?.name ?? "background";
       if (res?.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Do not start another.`;
       const id = res?.job?.id ?? res?.id ?? "";
+      if (res?.queued === true) return queuedText(res.position, id);
       if (res && res.ok === false) {
         // The job was declined (user picked "Not now") or the approval timed out.
         // Surface the reason so the model does not retry blindly.
@@ -169,10 +183,10 @@ export const createTools = (call = serverCall) => ({
       "It lists every job this session started: with `delegate`, with `agent_handoff`",
       "(Manta's lead) or with `agent_start_task` (an agent in its own conversation).",
       "Completion arrives on its own as a separate later message, so do not call this",
-      "in a poll loop. Each entry has id, title, status (running/done/failed/stopped),",
+      "in a poll loop. Each entry has id, title, status (queued/running/done/failed/stopped),",
       "the agent doing it, branch, worktree, and timestamps; a running job also shows its",
       "progress (state, headline, steps, milestones, time left). A job with status",
-      "`running` is the one holding a background slot; stop one you no longer want with",
+      "`running` is the one holding a background slot (`queued` is waiting for one and holds none); stop one you no longer want with",
       "`delegate_stop`. To see what a running job is actually doing, use `peers_inspect`",
       "on that session.",
     ].join(" "),
@@ -282,7 +296,7 @@ export const createTools = (call = serverCall) => ({
       "longer wanted or the job is holding a background slot. Aborts the job's opencode",
       "session, marks it `stopped`, frees its slot and delivers a short completion notice",
       "to this session. Its branch always survives, and so does its worktree when it holds",
-      "uncommitted work (a clean worktree is removed, as when a job ends). Only stops jobs that are currently `running` (or paused); a job that",
+      "uncommitted work (a clean worktree is removed, as when a job ends). A `queued` job (still waiting for a slot) is simply taken away: it never started, so nothing is posted. Only stops jobs that are currently `running`, paused or queued; a job that",
       "already ended, or that belongs to another session, is refused with the reason, so",
       "stopping twice is harmless. Every session of this conversation's handoff lineage (the",
       "parts before and after a handoff) can stop the conversation's jobs. If the job's session",
@@ -294,7 +308,8 @@ export const createTools = (call = serverCall) => ({
     }),
     async execute(args, context) {
       // a refusal (not yours / not running / gone) is a non-2xx: `call` throws it with the box's own sentence
-      await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/stop`, { sessionID: context.sessionID, messageID: context.messageID, callID: context.callID });
+      const res: any = await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/stop`, { sessionID: context.sessionID, messageID: context.messageID, callID: context.callID });
+      if (res?.queued === true) return `Removed queued job "${args.id}". It had not started, so nothing ran and no result will be posted.`;
       return `Stopped background job "${args.id}". Its slot is free.`;
     },
   },

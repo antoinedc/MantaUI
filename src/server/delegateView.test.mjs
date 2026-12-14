@@ -93,6 +93,14 @@ test("jobHeadline with and without a catalog name", () => {
   assert.equal(jobHeadline(null), "Read-only — this is a background job.");
 });
 
+test("a queued job's label and line are the words for its place in line (never the bare status word or '0 files changed')", () => {
+  const q = job({ status: "queued", queuePosition: 3 });
+  assert.equal(jobStatusLabel(q), "Waiting for a slot · 3rd in line");
+  assert.equal(jobStatusLine(q), "Waiting for a slot · 3rd in line");
+  assert.equal(jobStatusLabel(job({ status: "queued", waitReason: "budget" })), "Waiting for the background budget");
+  assert.equal(jobStatusLabel(job({ status: "queued" })), "Waiting for a slot");
+});
+
 test("jobStatusLine: running shows activity, with a fallback", () => {
   assert.equal(jobStatusLine(job()), "editing auth.ts");
   assert.equal(jobStatusLine(job({ activity: "  " })), "running…");

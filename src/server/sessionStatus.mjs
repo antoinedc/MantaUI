@@ -270,7 +270,8 @@ const CYCLE = Symbol("cycle");
 
 const isTerminalStatus = (j) => j?.status === "done" || j?.status === "failed" || j?.status === "stopped";
 /** A job whose child still has a place in the tree: running/paused, or finished with its result not yet delivered. */
-const isLiveJob = (j) => !isTerminalStatus(j) || j?.completionDelivery === "pending" || j?.launchState === "uncertain";
+// (a queued task has no session yet: nothing of it belongs in the tree)
+const isLiveJob = (j) => j?.status !== "queued" && (!isTerminalStatus(j) || j?.completionDelivery === "pending" || j?.launchState === "uncertain");
 
 const ROLE_FACTS_TTL_MS = 60_000; // how long the routine-run / agent-home lists are trusted before a background re-read
 const EMPTY_RECHECK_MS = 60_000; // an "empty" answer is re-read after this (a first message may have arrived); "not empty" is final

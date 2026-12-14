@@ -2819,6 +2819,8 @@ const agentsEngine = createAgentsEngine({
     bus.publish({ kind: "agentFleet", payload: {} });
   },
 });
+// a queued launch (a chat's handoff that found the box full) gets its autonomy / ownership checks back from the agents engine when it starts
+delegateEngine.setQueueRestorer(agentsEngine.restoreQueuedInput);
 agentsEngineRef.current = agentsEngine;
 // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line (src/server/topics/leadRoutes.mjs)
 const topicsLeadRoutes = createTopicsLeadRoutes({
