@@ -16,7 +16,23 @@ export const MANTA_HOLD_REASONS = Object.freeze(["label-repeat", "no-next-label"
 /** Does this hold (the parsed `held` of an item) wait for the user: a real ask, or a bookkeeping hold the sorter had its day with. */
 export const holdIsForUser = (held) => !MANTA_HOLD_REASONS.includes(held?.reason) || !!held?.manta?.escalatedAt;
 
-const ask = { type: "object", additionalProperties: false, required: ["reason", "text"], properties: { reason: { enum: MODEL_ASK_REASONS }, text: { type: "string", minLength: 1, maxLength: 300 } } };
+// A model's question for the user: one plain question sentence; when the answer is a pick, 2 to 4 short options and (optionally) the one it recommends,
+// which must be one of them (a check the schema can't state: `askRefused`).
+const ask = {
+  type: "object", additionalProperties: false, required: ["reason", "text"],
+  properties: {
+    reason: { enum: MODEL_ASK_REASONS }, text: { type: "string", minLength: 1, maxLength: 300 },
+    options: { type: "array", minItems: 2, maxItems: 4, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 80 } },
+    recommended: { type: "string", minLength: 1, maxLength: 80 },
+  },
+};
+/** The one rule of an ask the schema can't state: a recommendation is one of the options. A sentence, or null when the ask is fine. */
+export const askRefused = (a) => (a && a.recommended !== undefined && !(Array.isArray(a.options) && a.options.includes(a.recommended)) ? "recommended must be one of options" : null);
+// The re-check of a question that has waited: keep it on the list (still relevant) or let it expire (the work moved on), with one line why.
+const recheckEntry = {
+  type: "object", additionalProperties: false, required: ["item", "decision", "why"],
+  properties: { item: { type: "integer", minimum: 1 }, decision: { enum: ["keep", "expire"] }, why: { type: "string", minLength: 1, maxLength: 200 } },
+};
 const sortEntry = {
   type: "object", additionalProperties: false, required: ["item"],
   properties: {
@@ -39,7 +55,8 @@ const chaseEntry = {
   },
 };
 const ajv = new Ajv({ allErrors: false, strict: true });
-const validators = { sort: ajv.compile(sortEntry), chase: ajv.compile(chaseEntry) };
+const schemaCheck = { sort: ajv.compile(sortEntry), chase: ajv.compile(chaseEntry), recheck: ajv.compile(recheckEntry) };
+const validators = { ...schemaCheck, sort: (e) => schemaCheck.sort(e) && !askRefused(e.ask), chase: (e) => schemaCheck.chase(e) && !askRefused(e.ask) };
 
 const isList = (v) => Array.isArray(v) && v.every((e) => e && typeof e === "object" && !Array.isArray(e));
 const tryJson = (s) => { try { return { value: JSON.parse(s) }; } catch { return null; } };
@@ -114,6 +131,8 @@ export function renderLimits(policy) {
   ].join("\n");
 }
 
+/** What an ask's text must be, and the optional pick: told to the sorter and the chaser (the user answers it on a card, with no chat to explain it). */
+const ASK_RULE = 'An ask\'s text is ONE plain question sentence the user can answer on its own, with no jargon. When the answer is a pick between alternatives, add options (2 to 4 short answers) and, if you have a view, recommended (exactly one of the options); otherwise leave both out.';
 const oneLine = (text, max) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const itemBlock = (i) => ({
   item: i.number, title: oneLine(i.title, 120), why: oneLine(i.why, 300), filedBy: i.filerKind,
@@ -134,7 +153,8 @@ export function buildSortPrompt({ instructions, labels, owners, items, limits = 
     "An item with a \"stopped\" field was paused by the box, and the field says why: pick its next step, drop it, merge it, or ask the user.",
     ...(limits ? ["", limits] : []),
     "",
-    "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item that is the same work), drop (with a one-line reason), or ask (reason scope, priority or user-visible, and a short text for the user).",
+    "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item that is the same work), drop (with a one-line reason), or ask (reason scope, priority or user-visible, and text for the user).",
+    ASK_RULE,
     "",
     "Items:",
     JSON.stringify(items.map(itemBlock)),
@@ -149,7 +169,8 @@ export function buildChasePrompt({ instructions, labels, items, limits = "" }) {
   return [
     String(instructions || "You chase work items that have not moved.").trim(),
     "",
-    "Each item below has made no progress for its allowed time. For each you may: add a short comment, suggest a next label or priority, or ask the user (reason scope, priority or user-visible).",
+    "Each item below has made no progress for its allowed time. For each you may: add a short comment, suggest a next label or priority, or ask the user (reason scope, priority or user-visible, and text for the user).",
+    ASK_RULE,
     `Labels you may suggest: ${labels.length ? labels.map((l) => JSON.stringify(l)).join(", ") : "none"}.`,
     ...(limits ? ["", limits] : []),
     "",
@@ -157,5 +178,21 @@ export function buildChasePrompt({ instructions, labels, items, limits = "" }) {
     JSON.stringify(items.map((i) => ({ ...itemBlock(i), idleSince: i.idleSince }))),
     "",
     'Reply with ONLY a JSON array, with no other text before or after it: [{"item": 12, "comment": "...", "suggest": {"labels": ["<a label from the list>"]}}]. Leave an item out to do nothing for it.',
+  ].join("\n");
+}
+
+/**
+ * The re-check prompt: questions for the user that have waited a day or more, each with what happened on the item since it was asked and the
+ * items of the project closed since. The model keeps or expires each; it never answers for the user.
+ */
+export function buildRecheckPrompt({ items }) {
+  return [
+    "You re-check questions that were put to the user and have waited a while. A question is still relevant when the user's answer would still change what happens next; it has expired when the work has moved on so that nobody needs the answer any more.",
+    "For each item below, decide from what happened since the question was asked: keep it, or let it expire. When you can't tell, keep it. Never answer for the user.",
+    "",
+    "Items:",
+    JSON.stringify(items),
+    "",
+    'Reply with ONLY a JSON array, with no other text before or after it, one entry per item: [{"item": 12, "decision": "keep", "why": "one short line"}] (decision is "keep" or "expire").',
   ].join("\n");
 }

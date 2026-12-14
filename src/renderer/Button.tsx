@@ -80,6 +80,7 @@ export function Button({
   ariaPressed,
   ariaLabel,
   ariaDisabled = false,
+  describedBy,
 }: {
   /** The visual tone. REQUIRED — the bare base is abstract (C4), so there is no safe default. */
   tone: keyof typeof BUTTON_TONE;
@@ -118,6 +119,8 @@ export function Button({
    * that goes inert while the user's focus is on it (e.g. Apply during its own save). Prefer `disabled` otherwise.
    */
   ariaDisabled?: boolean;
+  /** The id of text that says what pressing it does, read with the button's name (`aria-describedby`). */
+  describedBy?: string;
 }) {
   const inert = disabled || loading;
   const className =
@@ -134,6 +137,7 @@ export function Button({
       aria-disabled={ariaDisabled || undefined}
       aria-pressed={ariaPressed || undefined}
       aria-label={ariaLabel}
+      aria-describedby={describedBy}
       className={className}
     >
       {children}

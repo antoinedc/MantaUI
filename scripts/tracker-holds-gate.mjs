@@ -16,7 +16,7 @@
 // `--expect <json>` is `{ "<project> #<n>": "shipped" | "lapsed" | "stays" | "cleanup" }` (the project is the part of its slug before the first dash): the
 // outcome each named item must have after the pass. `stays` = still the user's, `cleanup` = a same-second boomerang the pass can't undo (listed
 // apart: the cleanup script gives it back to the sorter). Without it, the one rule is that a hold may only leave the list by shipping the item or
-// by a recorded lapse (`answered {by:"facts"}` with its reason): any other vanished hold fails the gate.
+// by a recorded answer (`answered` by the facts or the re-check with its reason, or by the user in Needs you): any other vanished hold fails the gate.
 //
 // Exit 0 when the rule holds on this store: every bookkeeping hold left the user's list after the first pass, every real ask stayed, and after a
 // simulated 25 hours every bookkeeping hold is back in the list marked "Manta couldn't settle this on its own". Exit 1 otherwise.
@@ -98,7 +98,7 @@ try {
 
   console.log(`\nUser holds (Needs you) before the pass: ${userRows.length}${landedMap ? "" : "   (no --landed file: shipping is not checked)"}`);
   console.log(`${"project / item".padEnd(26)} ${"reason".padEnd(15)} after one pass`);
-  const lapsedWhy = new Map(h.all("SELECT item_id, data FROM item_event WHERE kind='answered' AND json_extract(data,'$.by')='facts' ORDER BY seq").map((r) => [r.item_id, parse(r.data).why]));
+  const lapsedWhy = new Map(h.all("SELECT item_id, data FROM item_event WHERE kind='answered' AND json_extract(data,'$.by') IN ('facts','recheck','you') ORDER BY seq").map((r) => [r.item_id, parse(r.data).why ?? `answered by ${parse(r.data).by}`]));
   const shippedIds = new Set(h.all("SELECT item_id FROM item_event WHERE kind='shipped'").map((r) => r.item_id));
   // one outcome per item: shipped | lapsed | sorter | cleanup | stays | vanished (gone with no shipping and no recorded lapse)
   const outcomeOf = (r) => {

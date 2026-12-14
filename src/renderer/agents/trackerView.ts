@@ -3,8 +3,9 @@
 // Pure: every sentence the four tracker pieces draw is made here, so the wording is in one place and testable. The screens never show the
 // words label, duty, workflow, category or config: the box's markers appear as "items marked “X”", and what an agent does as plain sentences.
 
-import type { AgentTrackerLine, FleetBudgetPause, FleetProjectWork, FleetTask, NeedsYouItemWait } from "../../shared/types";
+import type { AgentTrackerLine, FleetBudgetPause, FleetProjectWork, FleetTask, NeedsYouItemWait, TrackerItemEvent, TrackerItemView } from "../../shared/types";
 import { formatResumes, pausedCopy } from "../backgroundWorkFormat";
+import { updatedLabel } from "./fleetView";
 
 // ---- the pause of background work, in Fleet's words ----
 
@@ -107,9 +108,14 @@ export function sinceWhen(at: number, now: number): string {
 
 const join = (...sentences: Array<string | null | undefined>) => sentences.map((s) => (s ?? "").trim()).filter(Boolean).join(" ");
 
+/** Does the box send what the card needs to answer inline? A box that predates it sends none of it, and the card only opens the chat. */
+export const isAnswerableWait = (w: NeedsYouItemWait): boolean => w.waitId != null && w.holdSeq != null && w.next != null;
+
 /**
  * What one question the tracker holds for the user says: the phrase after "Manta" on the who-line, and the paragraph (what happened, the
- * box's or model's own sentence as given, what the user can tell Manta). An unknown reason (a newer box) says only its own sentence.
+ * box's or model's own sentence as given). On a card that can be answered the question has its own place, so the lead leaves out the
+ * sentence that told the user what to say to Manta, and the model's sentence when the question already is that sentence. An unknown reason
+ * (a newer box) says only its own sentence.
  */
 export function itemWaitWords(w: NeedsYouItemWait, now: number): { who: string; lead: string } {
   const words = reasonWords(w, now);
@@ -120,7 +126,10 @@ export function itemWaitWords(w: NeedsYouItemWait, now: number): { who: string; 
 export const AFTER_MANTA = "Manta couldn’t settle this on its own.";
 
 function reasonWords(w: NeedsYouItemWait, now: number): { who: string; lead: string } {
-  const text = (w.text ?? "").trim();
+  const inline = isAnswerableWait(w);
+  // the model's own sentence is the question on an inline card: not said twice
+  const text = inline && (w.question ?? "").trim() === (w.text ?? "").trim() ? "" : (w.text ?? "").trim();
+  const tell = (sentence: string) => (inline ? "" : sentence);
   switch (w.reason) {
     case "user-visible":
       return { who: "needs your OK", lead: join("This changes what people see, so Manta wants your OK before it goes ahead.", text) };
@@ -129,15 +138,15 @@ function reasonWords(w: NeedsYouItemWait, now: number): { who: string; lead: str
     case "priority":
       return { who: "needs your OK", lead: join("Manta wants your OK on how urgent this is.", text) };
     case "no-handler":
-      return { who: "can’t find anyone for the next step", lead: join(w.subject ? `Nobody in this project takes items marked “${w.subject}”, so this can’t move on.` : "Nobody in this project can take the next step, so this can’t move on.", text, "Tell Manta who should, or to skip that step.") };
+      return { who: "can’t find anyone for the next step", lead: join(w.subject ? `Nobody in this project takes items marked “${w.subject}”, so this can’t move on.` : "Nobody in this project can take the next step, so this can’t move on.", text, tell("Tell Manta who should, or to skip that step.")) };
     case "label-repeat":
-      return { who: "stopped it after three rounds", lead: join(`This has gone back to ${w.subject ? `“${w.subject}”` : "the same step"} three times, so Manta stopped it here instead of going round again.`, text, "Tell Manta whether to try once more, change the plan or drop it.") };
+      return { who: "stopped it after three rounds", lead: join(`This has gone back to ${w.subject ? `“${w.subject}”` : "the same step"} three times, so Manta stopped it here instead of going round again.`, text, tell("Tell Manta whether to try once more, change the plan or drop it.")) };
     case "no-next-label":
-      return { who: "doesn’t know the next step", lead: join(`${w.subject || "The agent"} finished its part without saying what comes next.`, text, "Tell Manta the next step, or that this is done.") };
+      return { who: "doesn’t know the next step", lead: join(`${w.subject || "The agent"} finished its part without saying what comes next.`, text, tell("Tell Manta the next step, or that this is done.")) };
     case "stuck":
-      return { who: "found it stuck", lead: join(`Nothing has moved since ${sinceWhen(w.progressAt ?? w.since, now)}, and two reminders didn’t change that.`, text, "Tell Manta whether to hand it to someone else, change it or drop it.") };
+      return { who: "found it stuck", lead: join(`Nothing has moved since ${sinceWhen(w.progressAt ?? w.since, now)}, and two reminders didn’t change that.`, text, tell("Tell Manta whether to hand it to someone else, change it or drop it.")) };
     case "no-project":
-      return { who: "doesn’t know which project this is for", lead: join("Manta couldn’t tell which project this belongs to.", text, "Tell Manta where it goes.") };
+      return { who: "doesn’t know which project this is for", lead: join("Manta couldn’t tell which project this belongs to.", text, tell("Tell Manta where it goes.")) };
     case "duty-conflict": {
       const chase = w.duty === "chase";
       const names = w.agentNames ?? [];
@@ -149,5 +158,122 @@ function reasonWords(w: NeedsYouItemWait, now: number): { who: string; lead: str
     }
     default:
       return { who: "needs your OK", lead: text };
+  }
+}
+
+// ---- the card's own words (design note 2026-12-14-needs-you-answer-inline-design §2) ----
+
+/** The question for a reason the screen words itself (the box sends `question: ""`). */
+const BOX_QUESTIONS: Record<string, (w: NeedsYouItemWait) => string> = {
+  "no-handler": () => "Who should take the next step, or should Manta skip it?",
+  "label-repeat": () => "Try once more, change the plan, or drop it?",
+  "no-next-label": () => "What’s the next step, or is this done?",
+  stuck: () => "Hand it to someone else, change it, or drop it?",
+  "no-project": () => "Which project is this for?",
+  "duty-conflict": (w) => (w.duty === "chase" ? "Who should chase this project’s stuck items?" : "Who should sort this project’s new items?"),
+};
+
+/** The one sentence the card asks: the box's `question`, else the screen's own for the reason, else whatever the box gave. */
+export function itemWaitQuestion(w: NeedsYouItemWait): string {
+  return (w.question ?? "").trim() || BOX_QUESTIONS[w.reason]?.(w) || (w.text ?? "").trim() || w.title;
+}
+
+/** "Asked 2 days ago", then what the re-checks say: "· still relevant, checked 2 hours ago", or "· still open" once the box stopped checking. */
+export function itemWaitAge(w: NeedsYouItemWait, now: number): string {
+  const asked = updatedLabel(w.since, now).replace(/^Updated /, "Asked ");
+  const refreshes = w.refreshes ?? 0;
+  if (refreshes < 1) return asked;
+  const surfaced = w.surfacedAt ?? w.since;
+  if (refreshes >= 2 && now - surfaced >= DAY_MS) return `${asked} · still open`;
+  return `${asked} · still relevant, checked ${updatedLabel(surfaced, now).replace(/^Updated /, "")}`;
+}
+
+const DAY_MS = 86_400_000;
+
+/** A question the box re-checked in the last day goes first in its project; everything else keeps its place. */
+export const isRecentlyRefreshed = (w: NeedsYouItemWait, now: number): boolean => (w.refreshes ?? 0) >= 1 && now - (w.surfacedAt ?? w.since) < DAY_MS;
+
+/** What an answer and a dismissal lead to, said before the press. */
+export function itemWaitNext(w: NeedsYouItemWait): { answer: string; dismiss: string } {
+  const next = w.next ?? { kind: "sorter" as const };
+  const agent = next.agentName || "The agent";
+  switch (next.kind) {
+    case "resume":
+      // a dismissed question the handler asked is not asked again and its step is not done again: the item goes to the sorter; a queued task simply starts
+      return { answer: `${agent} picks this up again with your answer.`, dismiss: next.how === "round" ? `${agent} doesn’t pick it up again. Manta picks the next step without asking this again.` : `${agent}’s step continues without this question.` };
+    case "manta-step":
+      return { answer: `Manta acts on your answer for “${next.step ?? "this step"}”.`, dismiss: `“${next.step ?? "this step"}” is closed without acting.` };
+    case "apply":
+      return w.reason === "duty-conflict"
+        ? { answer: `The agent you choose ${w.duty === "chase" ? "chases" : "sorts"} them from now on.`, dismiss: "Manta keeps doing it." }
+        : { answer: "The item moves to the project you choose, right away.", dismiss: "The item is dropped." };
+    default:
+      return { answer: "Manta picks the next step with your answer.", dismiss: "Manta picks the next step without asking this again." };
+  }
+}
+
+/** The row left after an answer: what was sent, and what it leads to (an applied choice says what is now true). */
+export function itemWaitAnswered(w: NeedsYouItemWait, shown: string): string {
+  const said = `Answer sent: “${shown}”.`;
+  if (w.next?.kind === "apply") {
+    return w.reason === "duty-conflict" ? `${said} ${shown} ${w.duty === "chase" ? "chases" : "sorts"} them from now on.` : `${said} The item is now in ${shown}.`;
+  }
+  return `${said} ${itemWaitNext(w).answer}`;
+}
+
+export const itemWaitDismissed = (w: NeedsYouItemWait): string => `Dismissed. ${itemWaitNext(w).dismiss}`;
+
+/** "Already settled: it was answered on your phone." — the box's reason, with one closing full stop. The box words it as a sentence ("It was answered on your phone"); after the colon it reads on, so its first letter drops (Manta's name keeps its capital). */
+export const itemWaitSettled = (reason: string): string => `Already settled: ${reason.trim().replace(/\.+$/, "").replace(/^(?!Manta\b)([A-Z])/, (c) => c.toLowerCase())}.`;
+
+// ---- View item ----
+
+const STATE_WORDS: Record<TrackerItemView["state"], string> = { open: "Open", active: "In progress", done: "Done", dropped: "Dropped" };
+export const itemStateWords = (state: string): string => STATE_WORDS[state as TrackerItemView["state"]] ?? "Open";
+
+/** "11 Dec, 14:05", in the renderer's own time zone. */
+export function eventTime(at: number): string {
+  const d = new Date(at);
+  if (!Number.isFinite(at) || Number.isNaN(d.getTime())) return "";
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}, ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** One event of an item's history in plain words. A kind this client doesn't know reads "Updated." */
+export function itemEventWords(e: TrackerItemEvent): string {
+  const who = e.who === "you" ? "You" : e.who === "agent" ? e.agentName || "An agent" : "Manta";
+  const colon = (s?: string) => (s ? `: ${s}` : "");
+  const step = e.step ? `“${e.step}”` : "the step";
+  switch (e.kind) {
+    case "held":
+      return `${who} asked you: “${e.note ?? ""}”`;
+    case "answered": {
+      // `by` says who settled it (the user's own answer or dismissal, the box's facts, the model's re-check, Manta's sorter); a box that sends no `by` says it in `who`
+      const by = e.by ?? (e.who === "you" ? "you" : e.who === "box" ? "facts" : "sorter");
+      if (by === "you") return e.dismissed ? "You dismissed the question." : e.answer ? `You answered: “${e.answer}”` : "You answered the question.";
+      if (by === "recheck") return `The question expired${colon(e.why)}`;
+      if (by === "sorter") return `Manta settled the question${colon(e.why)}`;
+      return `The question was settled on its own${colon(e.why)}`;
+    }
+    case "refreshed":
+      return `Manta checked the question: still relevant.${e.why ? ` ${e.why}` : ""}`;
+    case "label-added":
+      return `${who} added the step ${step}${e.agentName ? ` for ${e.agentName}` : ""}.`;
+    case "label-removed":
+      return `The step ${step} was closed${colon(e.note)}.`;
+    case "work-started":
+      return `${e.agentName || "An agent"} started work on ${step}.`;
+    case "work-ended":
+      return `${e.agentName || "An agent"} finished work on ${step}${colon(e.note)}`;
+    case "commented":
+      return `${who} commented${colon(e.note)}`;
+    case "state-set":
+      return `${who} changed its state${colon(e.note)}.`;
+    case "merged":
+      return `Merged into another item${colon(e.note)}.`;
+    case "shipped":
+      return `Shipped${colon(e.note)}.`;
+    default:
+      return "Updated.";
   }
 }
