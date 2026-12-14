@@ -162,7 +162,7 @@ options?: string[];        // model options; no-project: project names; duty-con
 optionValues?: string[];   // same length as options when the value differs from the label (project/agent slug)
 recommended?: string;      // one of options
 choiceOnly?: boolean;      // true for no-project, duty-conflict
-next: { kind: "resume" | "manta-step" | "apply" | "sorter"; agentName?: string; step?: string };
+next: { kind: "resume" | "manta-step" | "apply" | "sorter"; agentName?: string; step?: string; how?: "launch" | "round" /* resume only: a queued task starts, or the asking handler's step is done again */ };
 surfacedAt: number;        // since, or the last refresh
 refreshes: number;         // 0..2
 ```

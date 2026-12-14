@@ -49,7 +49,8 @@ One primary action per card: the primary button. Dismiss is ghost; View item is 
 
 | `next.kind` | If you answer: | If you dismiss: |
 |---|---|---|
-| `resume` | `{Agent} picks this up again with your answer.` | `{Agent}’s step continues without this question.` |
+| `resume`, `how: "launch"` (a task is queued) | `{Agent} picks this up again with your answer.` | `{Agent}’s step continues without this question.` |
+| `resume`, `how: "round"` (the handler that asked) | `{Agent} picks this up again with your answer.` | `{Agent} doesn’t pick it up again. Manta picks the next step without asking this again.` |
 | `manta-step` | `Manta acts on your answer for “{step}”.` | `“{step}” is closed without acting.` |
 | `apply`, no-project | `The item moves to the project you choose, right away.` | `The item is dropped.` |
 | `apply`, duty-conflict | `The agent you choose {sorts / chases} them from now on.` | `Manta keeps doing it.` |

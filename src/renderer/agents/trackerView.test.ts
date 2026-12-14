@@ -185,6 +185,8 @@ describe("the answer-inline card's words (design note 2026-12-14-needs-you-answe
   it("what an answer and a dismissal lead to, by route", () => {
     const next = (kind: "resume" | "manta-step" | "apply" | "sorter", over: Partial<NeedsYouItemWait> = {}, n: object = {}) => itemWaitNext(inline({ next: { kind, ...n }, ...over }));
     expect(next("resume", {}, { agentName: "Dev" })).toEqual({ answer: "Dev picks this up again with your answer.", dismiss: "Dev’s step continues without this question." });
+    expect(next("resume", {}, { agentName: "Dev", how: "launch" }).dismiss).toBe("Dev’s step continues without this question.");
+    expect(next("resume", {}, { agentName: "Dev", how: "round" })).toEqual({ answer: "Dev picks this up again with your answer.", dismiss: "Dev doesn’t pick it up again. Manta picks the next step without asking this again." });
     expect(next("manta-step", {}, { step: "Release plan" })).toEqual({ answer: "Manta acts on your answer for “Release plan”.", dismiss: "“Release plan” is closed without acting." });
     expect(next("apply", { reason: "no-project" })).toEqual({ answer: "The item moves to the project you choose, right away.", dismiss: "The item is dropped." });
     expect(next("apply", { reason: "duty-conflict", duty: "sort" })).toEqual({ answer: "The agent you choose sorts them from now on.", dismiss: "Manta keeps doing it." });

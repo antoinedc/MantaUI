@@ -17,7 +17,7 @@ import { createTrackerEngine } from "../../server/tracker/engine.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA } from "../../server/fixtures/agentProjectFixture.mjs";
 import { httpApi } from "./httpApi.js";
 import type { NeedsYouItemWait } from "../../shared/types";
-import { isAnswerableWait, itemEventWords, itemWaitNext, itemWaitQuestion, itemWaitSettled } from "../agents/trackerView";
+import { isAnswerableWait, itemEventWords, itemWaitAnswered, itemWaitDismissed, itemWaitNext, itemWaitQuestion, itemWaitSettled } from "../agents/trackerView";
 
 const T0 = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -32,9 +32,10 @@ const CHANNELS: Record<string, string> = {
   "agents:tracker-item": "trackerItem",
 };
 
-type World = { clock: { now: number }; tracker: any; engine: Engine; cleanup: () => Promise<void>; file: (title: string, project?: string | null) => Promise<string>; ask: (id: string, ask: object) => Promise<void> };
+type Launch = { prompt: string; ids: { jobId: string }; label: { id: string }; round: number; tracker: unknown };
+type World = { clock: { now: number }; tracker: any; store: any; launches: Launch[]; posts: Array<{ text: string }>; engine: Engine; cleanup: () => Promise<void>; file: (title: string, project?: string | null) => Promise<string>; ask: (id: string, ask: object) => Promise<void> };
 
-async function boot(): Promise<World> {
+async function boot({ team = [{ slug: "dev", duties: ["handle L1"] }] }: { team?: Array<{ slug: string; duties: string[] }> } = {}): Promise<World> {
   const base = await mkdtemp(join(tmpdir(), "needs-you-wire-"));
   const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true });
   const world = {
@@ -42,6 +43,8 @@ async function boot(): Promise<World> {
     dirSlug, messages: {}, sessions: {},
   };
   const clock = { now: T0 };
+  const launches: Launch[] = [];
+  const posts: Array<{ text: string }> = [];
   const store = createRequestStore({ path: join(base, "state.sqlite"), now: () => clock.now });
   let tracker: any;
   const baseDeps = agentProjectEngineDeps(world);
@@ -61,14 +64,16 @@ async function boot(): Promise<World> {
   await engine.init();
   tracker = createTrackerEngine({
     requestStore: store, now: () => clock.now, autoKick: false, setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn() {} },
-    setup: async () => ({ labels: [{ name: "L1", handlers: ["dev"], next: [], oneAtATime: false }], rules: [] }),
-    capabilities: async () => [{ slug: "dev", duties: ["handle L1"] }], hasSeat: async () => true,
-    ensureTrackerSession: async (_p: unknown, existing: unknown) => existing ?? "ses_tracker", launch: async () => ({ ok: true }), jobById: async () => null,
+    setup: async () => ({ labels: [{ name: "L1", handlers: ["dev"], next: [], oneAtATime: false }, { name: "L5", handlers: ["manta"], next: [], oneAtATime: false }], rules: [] }),
+    capabilities: async () => team, hasSeat: async () => true,
+    // a label only Manta handles asks the user first; an answer to it is posted to Manta (recorded here)
+    mantaDecision: async () => "ask", folderOf: async () => "/work", postToManta: async (p: { text: string }) => (posts.push(p), { ok: true }),
+    ensureTrackerSession: async (_p: unknown, existing: unknown) => existing ?? "ses_tracker", launch: async (spec: Launch) => (launches.push(spec), { ok: true }), jobById: async () => null,
     ask: async () => ({ ok: false, code: "budget" }),
     projectChoices: () => engine.trackerHost.projectChoices(),
   });
   return {
-    clock, tracker, engine,
+    clock, tracker, store, launches, posts, engine,
     file: async (title, project = RONDA) => (await tracker.file({ ...you, project }, { title, why: `why: ${title}` })).item.id,
     ask: async (id, ask) => { await tracker.set(you, { item: id, ask }); },
     cleanup: async () => { tracker.stop(); store.close(); await rm(base, { recursive: true, force: true }); },
@@ -191,5 +196,151 @@ describe("Needs you: the renderer's client against the box's real engines", () =
     expect([lapsed.who, lapsed.by]).toEqual(["box", "facts"]);
     expect(itemEventWords(lapsed)).toMatch(/^The question was settled on its own: /);
     expect(await httpApi.agentsTrackerItem({ itemId: "itm_gone" })).toMatchObject({ ok: false, code: "NOT_FOUND" });
+  });
+
+  // The two lines of a card ("If you answer" / "If you dismiss") and the row left after a press are said before the press, so each must be what the box then does.
+  // Per route, on the real engines: the wire's `next` gives the lines, the press is made, and what the box did is read back from its own store.
+  describe("what a card says an answer and a dismissal lead to is what the box does, per route", () => {
+    const pressed = async (id: string, press: "answer" | "dismiss", answer = "Only the API") => {
+      const wait = await waitOf(id);
+      const base = { waitId: wait.waitId as string, holdSeq: wait.holdSeq as number };
+      const r = press === "dismiss" ? await httpApi.agentsItemWaitDismiss(base) : await httpApi.agentsItemWaitAnswer({ ...base, answer });
+      expect(r).toEqual({ ok: true, route: wait.next?.kind });
+      return wait;
+    };
+    const dueAt = (id: string) => w.store.trackerHandle().get("SELECT sort_due_at AS d FROM item WHERE id=?", id).d as number | null;
+    const hold = (id: string) => w.tracker.item(id).held;
+    /** An item with a task queued for its step and a question a chaser asked. */
+    const queued = async (title: string) => {
+      const id = await w.file(title);
+      await w.tracker.label(you, { item: id, add: ["L1"], note: "n" });
+      await w.tracker.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "scope", text: "Which part?" } });
+      return id;
+    };
+    /** An item whose handler (Dev) asked a question and whose task then ended: its step is still open with nothing running. */
+    const handlerAsked = async (title: string) => {
+      const id = await w.file(title);
+      await w.tracker.label(you, { item: id, add: ["L1"], note: "n" });
+      await w.tracker.dispatchDue();
+      const spec = w.launches.at(-1)!;
+      const dev = { kind: "duty", project: RONDA, itemId: id, labelId: spec.label.id, round: spec.round, id: "dev", jobId: spec.ids.jobId, filerKind: "agent", filerId: "dev", capKey: "root" };
+      await w.tracker.set(dev, { item: id, ask: { reason: "scope", text: "Which part?" } });
+      await w.tracker.jobEnded({ id: spec.ids.jobId, status: "stopped", tracker: spec.tracker });
+      return id;
+    };
+
+    it("resume, a task is queued: an answer starts it with the answer; a dismissal starts it without", async () => {
+      const [a, d] = [await queued("Answered"), await queued("Dismissed")];
+      const wa = await pressed(a, "answer");
+      expect(wa.next).toEqual({ kind: "resume", agentName: "Dev", how: "launch" });
+      expect(itemWaitNext(wa).answer).toBe("Dev picks this up again with your answer.");
+      await w.tracker.dispatchDue();
+      expect(w.launches.map((l) => /“Which part\?” → “Only the API”/.test(l.prompt))).toEqual([true]);
+      const wd = await pressed(d, "dismiss");
+      expect(itemWaitNext(wd).dismiss).toBe("Dev’s step continues without this question.");
+      await w.tracker.dispatchDue();
+      expect(w.launches).toHaveLength(2);
+      expect(w.launches[1].prompt).not.toContain("→");
+      expect([hold(a), hold(d)]).toEqual([null, null]);
+    });
+
+    it("resume, the handler that asked: an answer adds a new round for it; a dismissal adds none and the item goes to the sorter", async () => {
+      const [a, d] = [await handlerAsked("Answered"), await handlerAsked("Dismissed")];
+      const before = w.launches.length;
+      const wa = await pressed(a, "answer");
+      expect(wa.next).toEqual({ kind: "resume", agentName: "Dev", how: "round" });
+      expect(itemWaitNext(wa).answer).toBe("Dev picks this up again with your answer.");
+      expect(w.tracker.dispatchRows(a).map((r: { round: number; state: string }) => [r.round, r.state])).toEqual([[1, "ended"], [2, "waiting"]]);
+      await w.tracker.dispatchDue();
+      expect(w.launches).toHaveLength(before + 1);
+      expect(w.launches.at(-1)!.round).toBe(2);
+      expect(w.launches.at(-1)!.prompt).toMatch(/“Which part\?” → “Only the API”/);
+      w.store.trackerHandle().run("UPDATE item SET sort_due_at=NULL WHERE id=?", d);
+      const wd = await pressed(d, "dismiss");
+      expect(itemWaitNext(wd).dismiss).toBe("Dev doesn’t pick it up again. Manta picks the next step without asking this again.");
+      expect(w.tracker.dispatchRows(d).map((r: { round: number; state: string }) => [r.round, r.state])).toEqual([[1, "ended"]]);
+      await w.tracker.dispatchDue();
+      expect(w.launches).toHaveLength(before + 1);
+      expect(dueAt(d)).toBe(T0);
+      expect(hold(d)).toBeNull();
+    });
+
+    it("manta-step: an answer asks Manta again with it and leaves the step open; a dismissal closes the step without acting", async () => {
+      const make = async (title: string) => {
+        const id = await w.file(title);
+        await w.tracker.label(you, { item: id, add: ["L5"], note: "ready" });
+        return id;
+      };
+      const [a, d] = [await make("Answered"), await make("Dismissed")];
+      const wa = await pressed(a, "answer", "Yes, merge it");
+      expect(wa.next).toEqual({ kind: "manta-step", step: "L5" });
+      expect(itemWaitNext(wa).answer).toBe("Manta acts on your answer for “L5”.");
+      await w.tracker.dispatchDue();
+      expect(w.posts).toHaveLength(1);
+      expect(w.posts[0].text).toMatch(/answered: “Yes, merge it”/);
+      expect(w.tracker.item(a).labels.map((l: { name: string }) => l.name)).toEqual(["L5"]);
+      const wd = await pressed(d, "dismiss");
+      expect(itemWaitNext(wd).dismiss).toBe("“L5” is closed without acting.");
+      await w.tracker.dispatchDue();
+      expect(w.posts).toHaveLength(1);
+      expect(w.tracker.item(d).labels).toEqual([]);
+      expect(hold(d)).toBeNull();
+    });
+
+    it("sorter: an answer and a dismissal both make the item due for the sorter at once", async () => {
+      const make = async (title: string) => {
+        const id = await w.file(title);
+        await w.ask(id, { reason: "priority", text: "How urgent is this?" });
+        w.store.trackerHandle().run("UPDATE item SET sort_due_at=NULL WHERE id=?", id);
+        return id;
+      };
+      const [a, d] = [await make("Answered"), await make("Dismissed")];
+      const wa = await pressed(a, "answer");
+      const wd = await pressed(d, "dismiss");
+      expect([wa.next, wd.next]).toEqual([{ kind: "sorter" }, { kind: "sorter" }]);
+      expect([itemWaitNext(wa).answer, itemWaitNext(wd).dismiss]).toEqual(["Manta picks the next step with your answer.", "Manta picks the next step without asking this again."]);
+      expect([dueAt(a), dueAt(d), hold(a), hold(d)]).toEqual([T0, T0, null, null]);
+    });
+
+    it("no project: an answer places the item in the project; a dismissal drops it", async () => {
+      const [a, d] = [await w.file("Answered", null), await w.file("Dismissed", null)];
+      w.clock.now += DAY + 1;
+      await w.tracker.tick();
+      const wa = await waitOf(a);
+      expect(wa.next).toEqual({ kind: "apply" });
+      expect(itemWaitNext(wa).answer).toBe("The item moves to the project you choose, right away.");
+      expect(await httpApi.agentsItemWaitAnswer({ waitId: wa.waitId as string, holdSeq: wa.holdSeq as number, choice: RONDA })).toEqual({ ok: true, route: "apply" });
+      expect(w.tracker.item(a).project).toBe(RONDA);
+      const wd = await waitOf(d);
+      expect(itemWaitNext(wd).dismiss).toBe("The item is dropped.");
+      expect(await httpApi.agentsItemWaitDismiss({ waitId: wd.waitId as string, holdSeq: wd.holdSeq as number })).toEqual({ ok: true, route: "apply" });
+      expect(w.tracker.item(d).state).toBe("dropped");
+    });
+
+    it("duty conflict: an answer makes the chosen agent do it from now on; a dismissal leaves it with Manta", async () => {
+      await w.cleanup();
+      w = await boot({ team: [{ slug: "dev", duties: ["handle L1", "sort", "chase"] }, { slug: "scout", duties: ["sort", "chase"] }] });
+      await w.file("Something");
+      w.clock.now += DAY + 1;
+      const waits = (await httpApi.agentsNeedsYou()).itemWaits ?? [];
+      const sort = waits.find((x) => x.waitId === `duty:${RONDA}:sort`)!;
+      const chase = waits.find((x) => x.waitId === `duty:${RONDA}:chase`)!;
+      const dutyOf = (kind: string) => w.store.trackerHandle().get("SELECT agent_slug AS a FROM duty WHERE project_slug=? AND duty=? AND label_id IS NULL", RONDA, kind)?.a;
+      expect(itemWaitNext(sort).answer).toBe("The agent you choose sorts them from now on.");
+      expect(sort.optionValues).toEqual(["dev", "scout", "manta"]);
+      expect(await httpApi.agentsItemWaitAnswer({ waitId: sort.waitId as string, holdSeq: sort.holdSeq as number, choice: "scout" })).toEqual({ ok: true, route: "apply" });
+      expect(dutyOf("sort")).toBe("scout");
+      expect(itemWaitNext(chase).dismiss).toBe("Manta keeps doing it.");
+      expect(await httpApi.agentsItemWaitDismiss({ waitId: chase.waitId as string, holdSeq: chase.holdSeq as number })).toEqual({ ok: true, route: "apply" });
+      expect(dutyOf("chase")).toBeUndefined();
+      expect(((await httpApi.agentsNeedsYou()).itemWaits ?? []).some((x) => x.waitId === chase.waitId)).toBe(false);
+    });
+
+    it("the rows left after a press say the same thing the lines did", async () => {
+      const id = await handlerAsked("Dismissed");
+      const wait = await waitOf(id);
+      expect(itemWaitDismissed(wait)).toBe("Dismissed. Dev doesn’t pick it up again. Manta picks the next step without asking this again.");
+      expect(itemWaitAnswered(wait, "Only the API")).toBe("Answer sent: “Only the API”. Dev picks this up again with your answer.");
+    });
   });
 });

@@ -7516,7 +7516,7 @@ export function createAgentsEngine({
     return tracked.waits.map((w) => {
       const { agents, next, ...rest } = w;
       const out = { ...rest };
-      if (next) out.next = { kind: next.kind, ...(next.agent ? { agentName: agentNameOf(next.agent) } : {}), ...(next.step ? { step: next.step } : {}) };
+      if (next) out.next = { kind: next.kind, ...(next.agent ? { agentName: agentNameOf(next.agent) } : {}), ...(next.step ? { step: next.step } : {}), ...(next.how ? { how: next.how } : {}) };
       if (w.reason === "no-next-label") out.subject = agentNameOf(agents?.[0] ?? "");
       if (w.reason === "duty-conflict") {
         out.agentNames = (agents ?? []).map(agentNameOf);

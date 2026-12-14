@@ -2173,7 +2173,7 @@ export function createTrackerEngine({
         // what the card answers with: the question token, the sentence, the options a model gave, what the answer leads to, and when it last reached the user
         waitId: i.id, holdSeq: latestHeld(i.id)?.seq ?? 0, question: text,
         ...(held.options ? { options: held.options } : {}), ...(held.recommended ? { recommended: held.recommended } : {}), ...(route.kind === "apply" ? { choiceOnly: true } : {}),
-        next: { kind: route.kind, ...(route.agent ? { agent: route.agent } : {}), ...(route.step ? { step: route.step } : {}) },
+        next: { kind: route.kind, ...(route.agent ? { agent: route.agent } : {}), ...(route.step ? { step: route.step } : {}), ...(route.how ? { how: route.how } : {}) },
         surfacedAt: held.surfacedAt ?? held.manta?.escalatedAt ?? held.since, refreshes: held.refreshes ?? 0,
       };
     });

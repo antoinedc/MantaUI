@@ -4866,7 +4866,7 @@ export interface NeedsYouItemWait {
   /** `no-project` and `duty-conflict`: only one of the options can be sent, no typed answer. */
   choiceOnly?: boolean;
   /** What an answer or a dismissal leads to; the card words it before the press. */
-  next?: { kind: ItemWaitRoute; agentName?: string; step?: string };
+  next?: { kind: ItemWaitRoute; agentName?: string; step?: string; /** `resume` only: "launch" = a task is queued and starts; "round" = the handler that asked has its step done again. Dismissing the first lets the task start, the second sends the item to the sorter. */ how?: "launch" | "round" };
   /** `since`, or the time of the last refresh. */
   surfacedAt?: number;
   /** How often the box re-checked the question and kept it (0..2). */

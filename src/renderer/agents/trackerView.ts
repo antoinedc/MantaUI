@@ -199,7 +199,8 @@ export function itemWaitNext(w: NeedsYouItemWait): { answer: string; dismiss: st
   const agent = next.agentName || "The agent";
   switch (next.kind) {
     case "resume":
-      return { answer: `${agent} picks this up again with your answer.`, dismiss: `${agent}’s step continues without this question.` };
+      // a dismissed question the handler asked is not asked again and its step is not done again: the item goes to the sorter; a queued task simply starts
+      return { answer: `${agent} picks this up again with your answer.`, dismiss: next.how === "round" ? `${agent} doesn’t pick it up again. Manta picks the next step without asking this again.` : `${agent}’s step continues without this question.` };
     case "manta-step":
       return { answer: `Manta acts on your answer for “${next.step ?? "this step"}”.`, dismiss: `“${next.step ?? "this step"}” is closed without acting.` };
     case "apply":
