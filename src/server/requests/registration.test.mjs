@@ -8,6 +8,9 @@ import { createRequestsEngine } from "./engine.mjs";
 import { currentRequestLaunch } from "./delivery.mjs";
 import { registerRequestDelivery, createDeliveryBridge } from "./registration.mjs";
 import { createRequestsRoute } from "./routes.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { makeLive, job } from "../topics/liveKit.mjs";
+import { sourceMessageOfChild } from "../topics/requestFacts.mjs";
 
 test("delivery registration keeps the sibling artifacts adapter, advertises work tracking only, and has no fixture or target surface", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "request-registration-"));
@@ -76,4 +79,32 @@ test("a tracked delegate job carries the user message its own turn answers, so a
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(started.length, 1);
   assert.equal(started[0].turnMessageId, "m_human_1");
+});
+
+test("the topic of a tracked delegate job is the one of the message its own turn answers, though a newer human message is the newest delivered one", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "request-registration-"));
+  const path = join(root, "state.sqlite");
+  const store = createRequestStore({ path, now: () => 10 });
+  const core = createRequestsEngine({ store });
+  store.enroll({ sessionId: "ses_chat", projectSlug: "pilot-1234567890", enabled: true });
+  for (const [messageId, text] of [["m_human_1", "Fix the logo"], ["m_human_2", "What's the weather"]]) {
+    store.reserveHuman({ sessionId: "ses_chat", messageId, text, createdAt: 10 });
+    store.delivered({ sessionId: "ses_chat", messageId, origin: "user" });
+  }
+  const args = { prompt: "Fix it" };
+  const messages = [{ info: { id: "m_reply_1", role: "assistant", parentID: "m_human_1" }, parts: [{ type: "tool", tool: "delegate", callID: "call_1", state: { status: "running", input: args, time: { start: 11 } } }] }];
+  const delegate = { startJobWithApproval: async () => { currentRequestLaunch().beginLaunch(); return { ok: true, job: { id: "job1" } }; } };
+  const registration = registerRequestDelivery({ core, path, oc: { listMessages: async () => messages }, delegate });
+  t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  assert.equal((await registration.dispatch("delegate", { ...args, sessionID: "ses_chat", messageID: "m_reply_1", callID: "call_1", directory: "/p" })).ok, true);
+  const db = new DatabaseSync(path, { readOnly: true });
+  const child = db.prepare("SELECT child_session_id FROM operation").get().child_session_id;
+  db.close();
+  const w = makeLive({ jobs: [job("j1", { childSessionID: child, turnMessageId: "m_human_1" })], sourceMessages: { [child]: sourceMessageOfChild(child, { path }) } });
+  t.after(() => w.close());
+  await w.engine.floorSweep();
+  const topic = w.engine.topicOfJob("j1");
+  assert.ok(topic);
+  assert.equal(w.live.row("ses_chat", "m_human_1")?.topic_id, topic);
+  assert.equal(w.live.row("ses_chat", "m_human_2"), null);
 });

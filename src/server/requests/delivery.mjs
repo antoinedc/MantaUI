@@ -330,7 +330,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
         } catch (e) { warn("[requests] couldn't read the continued task:", e?.code ?? e?.message); }
       }
       const before = Number.isSafeInteger(verified.startedAt) ? verified.startedAt : now();
-      const target = store.attachTarget({ sessionId: input.sessionID, source: hint.source, requestId: hint.requestId, before, project: input.project || null, title: input.title || "" });
+      const target = store.attachTarget({ sessionId: input.sessionID, source: hint.source, requestId: hint.requestId, turnMessageId: verified.turnMessageId, before, project: input.project || null, title: input.title || "" });
       if (!target.requestId) return fallback(target.reason);
       const acceptedInput = { ...input, source: target.source, requestId: target.requestId, requestRevision: target.requestRevision };
       const facts = { key, hash, tool, input, acceptedInput, verified, attachedBy: target.why };

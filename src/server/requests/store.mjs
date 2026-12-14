@@ -795,8 +795,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     },
     // Best-effort choice of the request a launch attaches to; never a refusal. In order: the caller's source (its latest revision
     // when it moved on), the caller's request, the most recent human ask carrying a new/revise request (one for the named project
-    // first), else an implicit request made from the latest delivered human message. `{ reason }` when nothing can attach.
-    attachTarget({ sessionId, source = null, requestId = null, before = null, project = null, title: titleText = "" }) {
+    // first; the message the launching turn answers, when known, instead of the newest), else an implicit request made from the latest delivered human message. `{ reason }` when nothing can attach.
+    attachTarget({ sessionId, source = null, requestId = null, turnMessageId = null, before = null, project = null, title: titleText = "" }) {
       return tx(() => {
         const e = enrollmentOf(sessionId);
         if (!e?.enabled) return { reason: "tracking is off for this conversation" };
@@ -826,8 +826,11 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
             if (r && projectOf(r.id) === project) return pick(r, "the most recent request about that project");
           }
         }
-        let latest = recent[0];
-        for (const s of recent) {
+        // A launch whose own turn is known belongs to the message that turn answers, never to a newer one that arrived meanwhile.
+        const turn = typeof turnMessageId === "string" ? recent.find((s) => s.message_id === turnMessageId) : null;
+        const candidates = turn ? [turn] : recent;
+        let latest = candidates[0];
+        for (const s of candidates) {
           // The newest unclassified ask may be the real one: its work must not land on an older request.
           if (!s.classification) { latest = s; break; }
           const r = requestOf(asksOf(s).at(-1)?.requestId);
