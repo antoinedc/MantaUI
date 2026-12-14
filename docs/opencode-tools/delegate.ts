@@ -80,6 +80,10 @@ export const delegate = tool({
           "of work; the job is also stopped after 15 minutes with no progress. You can add " +
           "time to a running job later with `delegate_extend`.",
       ),
+    topic: z
+      .string()
+      .optional()
+      .describe("Optional: the id of a topic of this chat (from the topic note's list) whose work this job continues. The job then joins that topic instead of opening another."),
     ...requestFields(),
   },
   execute: (args, context) => {
