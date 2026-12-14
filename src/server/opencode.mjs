@@ -519,9 +519,10 @@ const isConversation = (m) => m?.type === "user" || m?.type === "assistant" || (
  * enough conversation records have been seen.
  * @param {string} sessionId
  * `meta.exhausted` is set true when the whole history was read (no older page left).
- * @param {{ limit?: number|null, meta?: {exhausted?: boolean} }} [opts]
+ * @param {{ limit?: number|null, meta?: {exhausted?: boolean}, signal?: AbortSignal }} [opts] `signal` cancels the request (a read a caller gave up on
+ *   must not keep holding one of the pool's sockets).
  */
-async function readTimeline(sessionId, { limit, meta } = {}) {
+async function readTimeline(sessionId, { limit, meta, signal } = {}) {
   const desc = [];
   if (meta) meta.exhausted = false;
   let convo = 0;
@@ -530,7 +531,7 @@ async function readTimeline(sessionId, { limit, meta } = {}) {
     const body = await ocCall(
       "listMessages",
       (c, o) => c.message.list(cursor ? { sessionID: sessionId, cursor, limit: TIMELINE_PAGE } : { sessionID: sessionId, order: "desc", limit: TIMELINE_PAGE }, o),
-      { onHttpError: (f) => { throw plainError("listMessages", f); } },
+      { signal, onHttpError: (f) => { throw plainError("listMessages", f); } },
     );
     const rows = Array.isArray(body?.data) ? body.data : [];
     for (const m of rows) {
@@ -583,8 +584,8 @@ export async function webSearch({ query, directory, signal = AbortSignal.timeout
 }
 
 /** The session's directory (cache first, one lookup on a miss); undefined when unknown. */
-async function directoryForTitles(sessionId) {
-  return cachedSessionDirectory(sessionId) ?? (await getSessionInfo(sessionId))?.directory ?? undefined;
+async function directoryForTitles(sessionId, signal) {
+  return cachedSessionDirectory(sessionId) ?? (await getSessionInfo(sessionId, signal))?.directory ?? undefined;
 }
 
 /** How many extra conversation records a `view` fetch reads before its window (WS11 D11 "Window edges"). */
@@ -597,7 +598,8 @@ export const listMessagesForRebuild = (sessionId) => listMessages(sessionId, { l
 /** Fetch a session's message transcript, in the `{info, parts}[]` shape every client reads.
  *
  *  @param {string} sessionId
- *  @param {{limit?: number, slim?: boolean, view?: boolean, running?: boolean, ledger?: object|null}} [opts]
+ *  @param {{limit?: number, slim?: boolean, view?: boolean, running?: boolean, ledger?: object|null, signal?: AbortSignal}} [opts]
+ *    signal — cancels the transcript requests (the timeline pages and the session lookup) once it aborts.
  *    limit — return only the most recent N messages (the TAIL, chronological).
  *      Omit for the whole history (the desktop's "Load earlier" / refetches).
  *    view  — add `message.view` (turn footer, truncation — WS11 D8; more per step): what the transcript MEANS,
@@ -612,8 +614,10 @@ export async function listMessages(sessionId, opts = {}) {
   // A run can begin before the window: with `view`, read RUN_LOOKBACK extra records so it keeps its true id and owner.
   const wantView = opts.view === true;
   const meta = {};
-  const timeline = await readTimeline(sessionId, { limit: limit != null && wantView ? limit + RUN_LOOKBACK : limit, meta });
-  const all = mapTimeline(timeline, { sessionID: sessionId, directory: await directoryForTitles(sessionId) });
+  const signal = opts.signal;
+  const timeline = await readTimeline(sessionId, { limit: limit != null && wantView ? limit + RUN_LOOKBACK : limit, meta, signal });
+  const all = mapTimeline(timeline, { sessionID: sessionId, directory: await directoryForTitles(sessionId, signal) });
+  signal?.throwIfAborted();
   let mapped = limit != null && all.length > limit ? all.slice(all.length - limit) : all;
   const context = wantView && mapped.length < all.length ? all : null;
   await hydrateRunningShells(mapped, sessionId);
@@ -1276,9 +1280,9 @@ export async function getSessionParent(sessionId) {
   }
 }
 
-async function getSessionInfo(sessionId) {
+async function getSessionInfo(sessionId, signal) {
   try {
-    const record = await ocCall("getSession", (c, o) => c.session.get({ sessionID: sessionId }, o), { onHttpError: () => null });
+    const record = await ocCall("getSession", (c, o) => c.session.get({ sessionID: sessionId }, o), { signal, onHttpError: () => null });
     if (record === null) return null;
     const s = sessionFromV2(record);
     if (s?.id) rememberSessionDirectory(s.id, s.directory);
@@ -1323,13 +1327,15 @@ export async function getSessionDirectory(sessionId) {
  *            "gone" stops a delegated job). Only a definitive 404 is destructive.
  *
  * @param {string} sessionId
+ * @param {{ signal?: AbortSignal }} [opts]
  * @returns {Promise<boolean>}
  */
-export async function sessionExists(sessionId) {
+export async function sessionExists(sessionId, { signal } = {}) {
   if (!sessionId) return false;
   try {
     let exists = true;
     await ocCall("getSession", (c, o) => c.session.get({ sessionID: sessionId }, o), {
+      signal,
       onHttpError: (f) => {
         exists = f.status !== 404;
       },
@@ -1997,12 +2003,13 @@ function extractAssistantText(msgs) {
  *  return []) rather than blanking the card the user is waiting on.
  *  @param {(c: import("@opencode/client").OpenCodeClient, o: { headers: Record<string, string> }) => Promise<any>} read  the client listing
  *  @param {string} label     caller name, for the warning.
- *  @param {{ strict?: boolean }} [o]  `strict`: a non-OK answer throws instead of reading as "nothing pending"
+ *  @param {{ strict?: boolean, signal?: AbortSignal }} [o]  `signal` cancels the request; `strict`: a non-OK answer throws instead of reading as "nothing pending"
  *    (the periodic reconcile must never clear state because opencode answered badly).
  *  @returns {Promise<any[]>}
  */
-async function fetchPendingList(read, label, { strict = false } = {}) {
+async function fetchPendingList(read, label, { strict = false, signal } = {}) {
   const body = await ocCall(label, read, {
+    signal,
     onHttpError: (f) => {
       if (strict) throw plainError(label, f);
       console.warn(`opencode ${label}: non-OK ${f.status} (${f.text}); treating as no pending items`);
@@ -2015,7 +2022,7 @@ async function fetchPendingList(read, label, { strict = false } = {}) {
 
 /** List pending tool-use permissions (one session's, or every session's), in the PermissionCard's shape.
  *  @param {string} [sessionId]
- *  @param {{ strict?: boolean }} [opts]
+ *  @param {{ strict?: boolean, signal?: AbortSignal }} [opts]
  */
 export async function listPermissions(sessionId, opts) {
   const list = await fetchPendingList(
@@ -2044,7 +2051,7 @@ export async function replyPermission({ requestId, reply, sessionId }) {
 /** Pending question forms (the model's `question` tool), in the QuestionRequest shape; the
  *  request `id` is the form id — the key reply/reject take.
  *  @param {string} [sessionId]
- *  @param {{ strict?: boolean }} [opts]
+ *  @param {{ strict?: boolean, signal?: AbortSignal }} [opts]
  */
 export async function listQuestions(sessionId, opts) {
   const forms = (
