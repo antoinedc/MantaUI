@@ -88,7 +88,8 @@ try {
   const repoRoot = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
   const named = (slug) => { const f = expect.projectFolders?.[slug.split("-")[0]]; return f === "@repo" ? repoRoot : f; }; // "@repo": the checkout this script runs from
   const folderOf = (slug) => named(slug) ?? (Array.isArray(registry) ? registry.find((p) => p.slug === slug) : registry[slug])?.paths?.[0] ?? null;
-  const rulesOf = (slug) => { const f = folderOf(slug); try { return f ? cutRules(readFileSync(join(f, "AGENTS.md"), "utf8")) : ""; } catch { return ""; } };
+  // as the box reads them: known only when read (a missing AGENTS.md is a verified absence); a project with no folder, or an unreadable file, has unknown rules (null)
+  const rulesOf = (slug) => { const f = folderOf(slug); if (!f) return null; try { return cutRules(readFileSync(join(f, "AGENTS.md"), "utf8")); } catch (e) { return e?.code === "ENOENT" ? "" : null; } };
 
   /** The question of one `held` event as the engine's settle pass reads it. */
   function questionOf(seq) {
@@ -128,7 +129,7 @@ try {
   const byProject = new Map();
   for (const q of questions) byProject.set(q.project, [...(byProject.get(q.project) ?? []), q]);
   for (const [project, group] of byProject) {
-    const out = await checkQuestions({ questions: group.map((g) => g.q), policy, askModel, rules: { [project]: rulesOf(project) } });
+    const out = await checkQuestions({ questions: group.map((g) => g.q), policy, askModel, rules: rulesOf(project) === null ? {} : { [project]: rulesOf(project) } });
     group.forEach((g, i) => decided.set(g.seq, out[i]));
   }
   if (recordFile) writeFileSync(recordFile, `${JSON.stringify(recorded, null, 1)}\n`);

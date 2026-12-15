@@ -3668,12 +3668,13 @@ test("AC-9: an action outside the tracker is not settled when Manta can't be tol
   assert.deepEqual(waitsOf(w).map((x) => x.itemId), [id]);
 });
 
+const MERGE_NOW = { reason: "user-visible", text: "Merge it now?", options: ["Merge it", "Hold it"], recommended: "Merge it", act: { kind: "merge" } };
 test("AC-9: the project's written rules that can't be read are not 'no rules': a merge is the user's, Manta is told nothing; a close needs no rules and is still settled", async (t) => {
   const posts = [];
   const w = settleWorld(t, { postToManta: async (p) => { posts.push(p); return { ok: true }; }, rulesFor: async () => { throw new Error("disk error"); } });
   w.settleResult = () => settleReply({ option: "Merge it", kind: "merge" });
   const id = await idOf(w);
-  await w.engine.set(sorterCall, { item: id, ask: { reason: "user-visible", text: "Merge it now?", options: ["Merge it", "Hold it"], recommended: "Merge it", act: { kind: "merge" } } });
+  await w.engine.set(sorterCall, { item: id, ask: MERGE_NOW });
   await w.engine.tick();
   assert.deepEqual(posts, []);
   assert.equal(events(w, id, "answered").length, 0);
@@ -3689,7 +3690,7 @@ test("AC-9: a question replaced while the model was deciding is neither acted on
   const posts = [];
   const w = settleWorld(t, { postToManta: async (p) => { posts.push(p); return { ok: true }; } });
   const id = await idOf(w);
-  await w.engine.set(sorterCall, { item: id, ask: { reason: "user-visible", text: "Merge it now?", options: ["Merge it", "Hold it"], recommended: "Merge it", act: { kind: "merge" } } });
+  await w.engine.set(sorterCall, { item: id, ask: MERGE_NOW });
   const NEXT = { reason: "scope", text: "Which of the two screens comes first?", options: ["The list", "The detail"] };
   let replaced = false;
   w.settleResult = async () => {
