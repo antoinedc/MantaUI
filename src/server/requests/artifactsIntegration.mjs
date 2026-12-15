@@ -15,8 +15,14 @@ const immutable = (r) => ({ id: r.id, producer: r.producer, kind: r.kind, label:
 const same = (a, b) => a?.projectSlug === b?.projectSlug && a?.requestId === b?.requestId;
 function normalized(tool, raw) {
   const allowed = tool === "send_file" ? ["path", "ttlHours", "notify"] : ["subdomain", "filePath", "ttlHours"];
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw).some((k) => !allowed.includes(k))) refuse("NOT_BOUND", "Couldn't verify this file/page call. Try again", 403);
-  return clean(tool === "send_file" ? { ...raw, notify: raw.notify === undefined ? false : raw.notify } : raw);
+  const notBound = () => refuse("NOT_BOUND", "Couldn't verify this file/page call. Try again", 403);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) notBound();
+  // oc.getMessage maps tool input through normalizeToolInput, which adds the V1 `filePath` alias next to `path`
+  // (src/shared/opencodeV2.mjs). That alias is the box's own, not a model argument: drop it only when it equals `path`.
+  let input = raw;
+  if (tool === "send_file" && raw.filePath !== undefined && raw.filePath === raw.path) { input = { ...raw }; delete input.filePath; }
+  if (Object.keys(input).some((k) => !allowed.includes(k))) notBound();
+  return clean(tool === "send_file" ? { ...input, notify: input.notify === undefined ? false : input.notify } : input);
 }
 
 export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, getProject,

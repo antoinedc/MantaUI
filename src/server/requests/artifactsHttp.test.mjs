@@ -16,6 +16,7 @@ import { createUpgradeRoutes } from "../upgradeV2.mjs";
 import { pushArtifact } from "../outbox.mjs";
 import { registerRequestArtifacts } from "./artifactsIntegration.mjs";
 import { createDeliverables } from "./deliverables.mjs";
+import { normalizeToolInput } from "../../shared/opencodeV2.mjs";
 
 const PROJECT = "pilot-0123456789";
 const TOKEN = "ab".repeat(16);
@@ -121,6 +122,30 @@ test("registered HTTP file tool capture reaches core answer association and exac
   const result = await resolved.json();
   const bytes = await w.owner(result.contentPath + "&download=1");
   assert.equal(bytes.status, 200); assert.equal(await bytes.text(), HTML1);
+});
+
+// The box's own getMessage maps tool input through normalizeToolInput, which adds the V1 `filePath` alias next to `path`.
+// The delivery check must accept that alias (and only when it equals `path`).
+test("send_file is verified against the tool part as getMessage really returns it (with the filePath alias)", async (t) => {
+  const w = await world(t);
+  const path = join(w.root, "table.html"); await writeFile(path, HTML1);
+  await w.deliver("h1", "Make the private mockup");
+  const context = w.start("a1", "send_file", normalizeToolInput("send_file", { path, ttlHours: 24, notify: false }));
+  const sent = await w.owner("/api/outbox/push", { method: "POST", body: JSON.stringify({ filePath: path, ttlHours: 24, notify: false, ...context }) });
+  assert.equal(sent.status, 200, await sent.text());
+  await w.finish("a1", "The private mockup is ready");
+  const row = (await w.rpc("requests:conversation", { sessionId: "lead" })).requests[0];
+  assert.equal(row.currentAnswer.artifacts.length, 1);
+  assert.equal(row.currentAnswer.artifacts[0].sha256, HASH1);
+});
+
+test("send_file is still refused when the filePath next to path names a different file", async (t) => {
+  const w = await world(t);
+  const path = join(w.root, "table.html"); await writeFile(path, HTML1);
+  await w.deliver("h1", "Make the private mockup");
+  const context = w.start("a1", "send_file", { path, filePath: join(w.root, "other.html"), ttlHours: 24, notify: false });
+  const sent = await w.owner("/api/outbox/push", { method: "POST", body: JSON.stringify({ filePath: path, ttlHours: 24, notify: false, ...context }) });
+  assert.equal(sent.status, 403);
 });
 
 async function captured(w, { id = "a1", source = "h1", page = false, ttlHours = 24, text = HTML1 } = {}) {
