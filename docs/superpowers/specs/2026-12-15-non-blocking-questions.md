@@ -399,3 +399,7 @@ settled?: { by: "manta"; choice: string | null; kind: string; level: "auto" | "t
   2. PR B (§5, AC-8…AC-14). Includes `scripts/settle-gate.mjs` and its expect file.
   3. @reviewer checks against §8 and runs both gates on a store copy.
   4. No design work: no new screens.
+
+## Decisions (user, 15 Dec 2026)
+
+Approved as written. All four open questions take the recommendation: one rule everywhere; the settled line goes in the next reply; close/wait/split are settleable even under Cautious; the chaser gets no new close rights. Irreversible deletes follow the user's setting ("tell me").
