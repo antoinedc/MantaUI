@@ -1,0 +1,63 @@
+// The settle check of a question a session asked (spec 2026-12-15 §5.4, AC-12): the pinned message goes to the asker, the question turns settled and is listed nowhere.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { effectivePolicy } from "./autonomy.mjs";
+import { createCapturedSettler } from "./settleCaptured.mjs";
+
+const AUTONOMOUS = effectivePolicy({ mode: "autonomous" });
+const reply = (over = {}) => async () => ({ ok: true, text: JSON.stringify([{ id: 1, option: "Yes, close all three (Recommended)", kind: "close-item", regression: false, userOnly: false, product: false, projectForbids: false, why: "all three shipped", ...over }]) });
+const QUESTION = (over = {}) => ({
+  id: "sq_aaaaaaaaaaaaaaaa", state: "open", project: "ronda", taskName: "Ronda chat",
+  questions: [{ question: "Close #28, #35 and #39 as already done?", options: [{ label: "Yes, close all three (Recommended)", description: "" }, { label: "No, keep them open", description: "" }], multiple: false }],
+  ...over,
+});
+const rig = (over = {}) => {
+  const settled = [];
+  const warned = [];
+  const run = createCapturedSettler({ policy: async () => AUTONOMOUS, askModel: reply(), settle: async (id, d) => { settled.push([id, d]); return { ok: true }; }, log: { warn: (m) => warned.push(m) }, ...over });
+  return { run, settled, warned };
+};
+
+test("AC-12: the Ronda question \"Close #28, #35 and #39 as already done?\" with a recommended option is settled: the question store is told with the option, the kind and the level", async () => {
+  const r = rig();
+  assert.deepEqual(await r.run(QUESTION()), { settled: true });
+  assert.deepEqual(r.settled, [["sq_aaaaaaaaaaaaaaaa", { option: "Yes, close all three (Recommended)", kind: "close-item", level: "tracker", why: "all three shipped" }]]);
+});
+
+test("a card with several questions, or one that allows several answers, is the user's (no model call)", async () => {
+  const r = rig({ askModel: async () => { throw new Error("no model call was expected"); } });
+  const two = QUESTION({ questions: [QUESTION().questions[0], QUESTION().questions[0]] });
+  assert.equal((await r.run(two)).settled, false);
+  assert.equal((await r.run(QUESTION({ questions: [{ ...QUESTION().questions[0], multiple: true }] }))).settled, false);
+  assert.deepEqual(r.settled, []);
+});
+
+test("everything that isn't a clean yes leaves the question open: unreadable settings, a refused model, a regression, a user-only answer, a settle that is refused", async () => {
+  for (const [name, over] of Object.entries({
+    settings: { policy: async () => { throw new Error("config unreadable") }, askModel: reply({ kind: "merge", option: "Yes, close all three (Recommended)" }) },
+    model: { askModel: async () => ({ ok: false, code: "unavailable" }) },
+    regression: { askModel: reply({ regression: true }) },
+    userOnly: { askModel: reply({ userOnly: true, kind: "user-only" }) },
+    other: { askModel: reply({ option: "No, keep them open" }) },
+    refused: { settle: async () => ({ ok: false, error: "the session is gone" }) },
+  })) {
+    const r = rig(over);
+    const out = await r.run(QUESTION());
+    assert.equal(out.settled, false, name);
+  }
+});
+
+test("a throw anywhere is logged and the question stays open", async () => {
+  const r = rig({ settle: async () => { throw new Error("boom"); } });
+  assert.equal((await r.run(QUESTION())).settled, false);
+  assert.match(r.warned[0], /stays open for the user/);
+});
+
+test("an outside action on a captured question reads the project's rules first (line 6): a release the project forbids stays open", async () => {
+  const q = QUESTION({ questions: [{ question: "Cut the release now?", options: [{ label: "Cut it (Recommended)", description: "" }, { label: "Wait", description: "" }], multiple: false }] });
+  const r = rig({ rulesFor: async () => "An agent never pushes a tag or deploys.", askModel: reply({ option: "Cut it (Recommended)", kind: "deploy", projectForbids: true }) });
+  assert.equal((await r.run(q)).settled, false);
+  const ok = rig({ rulesFor: async () => "Agents may deploy.", askModel: reply({ option: "Cut it (Recommended)", kind: "deploy" }) });
+  assert.equal((await ok.run(q)).settled, true);
+  assert.equal(ok.settled[0][1].level, "tell");
+});

@@ -259,6 +259,7 @@ import { createCheckupSummaries, askThroughRunner } from "./checkupSummaries.mjs
 import { makeTrackerAsk } from "./tracker/ask.mjs";
 import { cutRules } from "./tracker/settle.mjs";
 import { createCapturedSettler } from "./settleCaptured.mjs";
+import { createChatQuestionCapture } from "./chatQuestionCapture.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
@@ -3628,51 +3629,13 @@ function pumpRest(raw) {
   if (raw?.type !== "permission.asked") bus.publish({ kind: "opencode", payload: raw });
 }
 
-/**
- * A question raised in a session no job and no trial owns (spec 2026-12-15 FR-1): a chat Manta leads, the user's own chat, an agent's conversation,
- * or a subagent below one. It is stored and its form answered at once, so the turn never stops. `true`: captured (the caller shows nothing more);
- * `false`: the old path (the form stays pending; Needs you lists it).
- */
-async function captureChatQuestion(form) {
-  const sid = form.sessionID;
-  const read = async (id) => {
-    try {
-      const rs = await oc.readSession(id);
-      return rs?.state === "found" ? rs.session : null;
-    } catch {
-      return null;
-    }
-  };
-  const session = await read(sid);
-  // a subagent: its own parent first, then up to the chat it belongs to (the card shows there)
-  const directParent = typeof session?.parentID === "string" && session.parentID ? session.parentID : null;
-  let top = sid;
-  let topSession = session;
-  for (let hops = 0; hops < 6 && typeof topSession?.parentID === "string" && topSession.parentID; hops++) {
-    top = topSession.parentID;
-    topSession = await read(top);
-  }
-  const directory = topSession?.directory || session?.directory || "";
-  const owner = directory ? await agentsEngine.homeOwnerOf(directory).catch(() => null) : null;
-  const agentChat = owner && !owner.lead ? owner : null;
-  let project = null;
-  try {
-    project = directory ? ((await knowledgeEngine.registry?.identify(directory))?.slug ?? null) : null;
-  } catch {
-    project = null;
-  }
-  const kind = directParent ? "subagent" : agentChat ? "agent-chat" : "chat";
-  const res = await taskQuestions.captureSession(form, {
-    kind,
-    parentSessionID: top,
-    title: directParent ? (session?.title ?? "") : (session?.title ?? ""),
-    ...(agentChat ? { agentSlug: agentChat.slug } : {}),
-    agentName: agentChat?.name ?? "Manta",
-    project,
-    ...(directParent ? { subagent: { title: session?.title ?? "", parentSessionID: directParent } } : {}),
-  });
-  return res.captured === true;
-}
+// A question raised in a session no job and no trial owns (a chat, an agent's conversation, a subagent): stored and answered at once (src/server/chatQuestionCapture.mjs)
+const captureChatQuestion = createChatQuestionCapture({
+  questions: { captureSession: (form, ctx) => taskQuestions.captureSession(form, ctx) },
+  readSession: (id) => oc.readSession(id),
+  homeOwnerOf: (directory) => agentsEngine.homeOwnerOf(directory),
+  projectOf: async (directory) => (await knowledgeEngine.registry?.identify(directory))?.slug ?? null,
+});
 
 // eslint-disable-next-line no-unused-vars
 const stopOpencodePump = oc.subscribeEvents((raw) => {

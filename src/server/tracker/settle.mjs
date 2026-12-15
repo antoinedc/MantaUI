@@ -12,7 +12,7 @@
 // Anything unclear is the user's: every refusal, failure or invalid model answer returns `settle: false`.
 
 import { ACTION_KINDS, SERVER_KINDS, decide } from "../autonomy.mjs";
-import { ACT_KINDS, parseBatchReply, renderLimits } from "./batch.mjs";
+import { ACT_KINDS, MANTA_HOLD_REASONS, parseBatchReply, renderLimits } from "./batch.mjs";
 
 /** Tracker bookkeeping: no setting covers it, it changes nothing outside the tracker and can be undone, so it is allowed at every level. */
 export const TRACKER_KINDS = Object.freeze(["close-item", "wait", "split"]);
@@ -82,6 +82,9 @@ export function judgeModelAnswer(q, out, { policy = null } = {}) {
     if (q.recommended && option !== q.recommended) return user("the model's answer is not the recommended one");
   }
   if (!option && kind === "wait") option = optionOf({ ...q, act: { kind: "wait" } });
+  // A hold the box wrote about its own bookkeeping (stuck, a step that came back, no next step) has no answer of its own: waiting or closing the item on a model's
+  // reading would only hide it. It is settled only by an action the item's own facts name and the settings allow (a delete, a merge, …), never by bookkeeping.
+  if (MANTA_HOLD_REASONS.includes(q.reason) && TRACKER_KINDS.includes(kind)) return user("a bookkeeping hold has no answer of its own");
   const j = judge({ act: { kind, regression: out.regression === true }, option, policy });
   if (!j.settle) return j;
   if (j.outside && out.projectForbids) return user("the project's own rules forbid agents from doing it");
@@ -106,14 +109,20 @@ export function buildSettlePrompt({ questions, policy, rules = {} }) {
     renderLimits(policy) || "(the user's settings couldn't be read)",
     "",
     ...projects.flatMap((p) => (rules[p] ? [`The written rules for agents of ${p || "this project"} (first ${RULES_MAX} characters):`, cutRules(rules[p]), ""] : [])),
-    "For each question answer:",
-    '- "kind": what going with the answer DOES. One of: merge, deploy, publish, send_external, delete_data, spend, settings, agent_change, edit_code, handoff (the settings\' actions); close-item (closes the item: the question says its work is done or shipped); wait (changes nothing: waiting for something); split (splits it into new items); product (adds or changes something users see: a control, notice or flow; or changes what the item promises, its scope or definition of done; or a business or product call); user-only (only the user can do or know it: a secret, a key, their device, their accounts or mail, a business fact).',
-    '- "option": the answer to give. When the question has options it MUST be one of them exactly, and the recommended one when there is a recommendation. Give null unless exactly one answer is consistent with the facts the question states. With no options, a short answer such as "Merge it" when the question is only asking for a go-ahead.',
-    '- "regression": true when going with the answer makes something that works today stop working, or accepts a failing test or a known defect.',
-    '- "userOnly": true when only the user can do or know it.  - "product": true when it adds or changes something users see, or what the item promises.',
-    '- "projectForbids": true when the project\'s written rules forbid agents from taking this action (for example: an agent never releases, deploys or pushes a tag).',
-    '- "why": one short line.',
+    "Work through each question in this order:",
+    '1. What single action would be done if the user simply said yes (or went with the recommendation)? Name its "kind", exactly one of:',
+    '   - merge, deploy, publish, send_external, delete_data, spend, settings, agent_change, edit_code, handoff: the settings\' actions. A go-ahead to ship, release or deploy is deploy; to merge a pull request is merge; to spend or pay is spend; to write, update or delete data (a database row, a VM) is delete_data; to send or post something outside is send_external. Approving such an action is NOT user-only: the user\'s settings above already decide it, and so does the box.',
+    '   - close-item: the answer only closes the item because its work is finished, shipped or no longer needed (not "ship it": that is deploy).',
+    '   - wait: the answer is to wait, or to keep things as they are. Waiting is never product, user-only or a regression.',
+    '   - split: it splits the item into new items.',
+    '   - product: it adds or changes something users see (a control, notice, screen or flow), changes what the item promises (its scope, or its bar for done: accepting known failures, dropping or splitting off requirements), or approves building a new capability or changing how the product itself or its agents work (a design or routing decision), or is a business or product call.',
+    '   - user-only: only the user can do or know it: a secret, a key or token to create, their own device, their accounts or mail, a fact about their business or customers, a personal preference.',
+    '2. "regression": true when going with the answer makes something that works today stop working, or accepts a failing test, a test that no longer passes, or a known defect in what ships ("accept that X fails or stops being stored" is a regression). Otherwise false.',
+    '3. "option": the answer to give. When the question has options it MUST be one of them exactly, and the recommended one when there is a recommendation. When it has no options it asks for a go-ahead: give a short answer such as "Merge it" or "Approve". Give null only when the question asks you to choose between different things and nothing in it says which.',
+    '4. "projectForbids": true only when the project\'s written rules above forbid agents from taking exactly THIS action (for example: the rules say an agent never releases, deploys or pushes a tag, and the action is a release or deploy). A rule about one action does not forbid another: merging a pull request is not a release. false when no rules were given or none covers this action.',
+    '5. "userOnly": true when kind is user-only.  "product": true when kind is product.  "why": one short line.',
     'A question the asker already placed has an "askersReading": for it, still answer every field; the box uses "projectForbids" and your reading of the facts.',
+    'A question whose askedAs is stuck, label-repeat, no-next-label or no-handler is the box\'s own bookkeeping (an item that stopped moving), not a question: answer it only when the item\'s recent events name a concrete action (for example a delete or a merge) the user would be asked to approve; otherwise give option null.',
     "",
     "Questions:",
     JSON.stringify(
@@ -161,6 +170,7 @@ export async function checkQuestions({ questions, policy, askModel, rules = {} }
     if (d?.settle === false) return d;
     const m = d?.out ?? null;
     if (s.outcome === "settle") {
+      if (!s.outside) return { ...s, why: "" }; // tracker bookkeeping the asker described: the table alone
       // the asker placed it: only the project's rules (line 6) come from the model
       if (!m) return user("the model step gave no usable answer");
       return m.projectForbids ? user("the project's own rules forbid agents from doing it") : { ...s, why: oneLine(m.why, 200) };

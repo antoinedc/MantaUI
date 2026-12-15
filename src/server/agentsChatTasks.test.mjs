@@ -132,6 +132,7 @@ async function fixture(extra = {}) {
         return { id };
       },
       listQuestions: async (sid) => {
+        if (sid === undefined) return Object.values(world.questions).flat(); // every pending form on the box
         if (world.questionsFail.has(sid)) throw new Error("opencode down");
         return world.questions[sid] ?? [];
       },
@@ -1004,6 +1005,24 @@ test("conversation questions come from every Team conversation (Manta's too), ne
     await writeFile(join(f.root, "manta", ".chat.json"), JSON.stringify({ sessionId: "ses_manta" }));
     await writeFile(join(f.root, "architect", ".chat.json"), JSON.stringify({ sessionId: "ses_arch" }));
     assert.deepEqual((await f.engine.needsYou()).chatQuestions.map((q) => q.slug), ["manta"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("AC-3 needsYou lists a form still pending in a chat Manta leads (one the box couldn't capture) in chatQuestions and counts it — once, never twice with the agent conversations — and never one of a job's or a trial's session", async () => {
+  const f = await fixture({ trials: { ownsSession: (sid) => sid === "ses_job" } }); // (a delegate job's session is refused the same way)
+  try {
+    f.world.questions.ses_led_chat = [{ id: "form_led", sessionID: "ses_led_chat", questions: [{ question: "Close #28, #35 and #39 as already done?", options: [{ label: "Yes (Recommended)" }, { label: "No" }] }] }];
+    f.world.questions[SES] = [{ id: "form_1", sessionID: SES, questions: [{ question: "Which project?" }] }];
+    f.world.questions.ses_job = [{ id: "form_job", sessionID: "ses_job", questions: [{ question: "A background job's" }] }];
+    const n = await f.engine.needsYou();
+    const led = n.chatQuestions.find((q) => q.id === "form_led");
+    assert.ok(led, "the led chat's pending form is listed");
+    assert.deepEqual([led.slug, led.agentName, led.sessionId, led.question, led.options], ["manta", "Manta", "ses_led_chat", "Close #28, #35 and #39 as already done?", ["Yes (Recommended)", "No"]]);
+    assert.equal(n.chatQuestions.filter((q) => q.id === "form_1").length, 1, "an agent conversation's form is listed once");
+    assert.equal(n.chatQuestions.some((q) => q.id === "form_job"), false, "a job never keeps a question pending");
+    assert.equal(n.count, n.questions.length + n.changes.length + n.reviews.length + n.chatQuestions.length, "the count includes it");
   } finally {
     await f.cleanup();
   }
