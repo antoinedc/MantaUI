@@ -58,6 +58,8 @@ export const FULL_TEXT_NEWEST_RUNS = 3;
 const MEMORY_DIFF_KEEP_LINES = 3;
 const MEMORY_DIFF_LINE_CHARS = 200;
 export const MAX_REPORT_CALLS = 3;
+/** A run with no agent: nothing to resolve (and no await, so a start with no agent takes the steps it always did). */
+const NO_AGENT = Object.freeze({ agentKey: null, seat: "", instructionsBytes: 0, unavailable: null });
 export const ITEMS_MAX = 20;
 export const ITEM_KEY_MAX = 80;
 export const ITEM_TITLE_MAX = 160;
@@ -1762,8 +1764,7 @@ export function createRoutinesEngine(deps) {
    * task, no fallback to another agent.
    */
   async function resolveRunAgent(routine) {
-    const out = { agentKey: null, seat: "", instructionsBytes: 0, unavailable: null };
-    if (!routine.agent) return out;
+    const out = NO_AGENT;
     const found = agents ? await agents.routineAgent(routine.agent, routine.directory).catch(() => null) : null;
     if (found?.refused) throw new Error(found.refused);
     if (!found) return { ...out, unavailable: routine.agent };
@@ -1810,7 +1811,7 @@ export function createRoutinesEngine(deps) {
       const model = routine.model ?? undefined;
       // The agent and the opening text are decided once and written down BEFORE the session exists: a crash-resend
       // sends exactly this, whatever the routine, the agent or the project brief say by then.
-      const { agentKey, seat, instructionsBytes, unavailable } = await resolveRunAgent(routine);
+      const { agentKey, seat, instructionsBytes, unavailable } = routine.agent ? await resolveRunAgent(routine) : NO_AGENT;
       const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable });
       const contextReport = await runContextReport({ cwd, openingText, seat, instructionsBytes });
       if (!(await patchRun(run.id, { agentKey, openingText, contextReport }))) {
@@ -1843,7 +1844,7 @@ export function createRoutinesEngine(deps) {
   async function startJobRun(run, routine, project) {
     try {
       if (!isDirectory(routine.directory)) throw new Error("The folder no longer exists.");
-      const { agentKey, seat, unavailable } = await resolveRunAgent(routine);
+      const { agentKey, seat, unavailable } = routine.agent ? await resolveRunAgent(routine) : NO_AGENT;
       let chat;
       try {
         chat = await chats.open({ directory: routine.directory, project });
