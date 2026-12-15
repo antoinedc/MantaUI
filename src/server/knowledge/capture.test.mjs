@@ -922,6 +922,42 @@ test("tick: a budget refusal marks EVERY due session with unread content as held
   assert.equal(r.runs.length, 4, "from then on one backlog window per tick");
 });
 
+test("tick: transient transcript failures while the budget refuses back off, then mark catch-up on recovery", async () => {
+  const ids = ["ses_1", "ses_2"];
+  const reads = [];
+  let unavailable = true;
+  const r = await rig({ answer: ANSWER, over: { readSince: async ({ sessionID }) => {
+    reads.push(sessionID);
+    if (unavailable) throw new Error("ECONNRESET");
+    return four();
+  } } });
+  for (const id of ids) {
+    r.mapped[id] = { slug: SLUG };
+    r.cap.observeRaw(ev("session.execution.started", id));
+  }
+  r.setBudget(false);
+  r.advance(11 * MIN);
+  await r.cap.tick();
+  assert.deepEqual(reads, ids, "the first refusal and the session held back after it are both probed");
+  for (const id of ids) assert.equal(cursorOf(r, id).backlog_since, null);
+
+  r.advance(MIN);
+  await r.cap.tick();
+  r.advance(29 * MIN - 1);
+  await r.cap.tick();
+  assert.deepEqual(reads, ids, "neither session is probed again before the 30-minute retry");
+
+  unavailable = false;
+  r.advance(1);
+  await r.cap.tick();
+  assert.deepEqual(reads, [...ids, ...ids]);
+  for (const id of ids) assert.ok(cursorOf(r, id).backlog_since > 0);
+  assert.equal(r.runs.length, 0, "no model call while the budget refuses");
+
+  r.setBudget(true);
+  assert.equal((await r.cap.tick()).captured, 2);
+});
+
 test("a window ending behind the bookmark is passed over, not captured again: it moves to the end of the span read, or ends the catch-up when that is behind too", async () => {
   // the reader ignores the bookmark and returns messages at 1..60; the bookmark is set up in backlog at `cursorAt`
   const run = async (cursorAt) => {

@@ -664,6 +664,7 @@ export function createCapture(deps = {}) {
           if (countUsers((await loadSpan(false)).messages) >= need) markBacklog(sessionID, st, t);
           else stopTracking();
         } catch (e) {
+          st.retryAt = t + RETRY_MS;
           log("[knowledge] capture read failed:", e?.message ?? e);
         }
       }
