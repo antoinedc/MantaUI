@@ -2835,6 +2835,30 @@ export async function stopOwnedJob(id, input, deps = {}) {
 }
 
 /**
+ * `delegate_send` to a job that is still RUNNING: steer it. The message goes into the task's own turn (`deliverToTask`'s steer, the way the user's
+ * answers do), so it reads it at its next step; no new round starts and the task's one result still comes back as it would have. Same ownership rule
+ * as `stopOwnedJob`. A job that is not running is `{ notRunning: true }` and nothing happens: the caller's own path (another round of a finished job,
+ * the refusals of a paused or queued one) answers it. A task that is between steps or ending can't take a steer: that is a 409 saying so.
+ * @param {string} id
+ * @param {{ prompt: string, sessionID: string }} input `sessionID` is the caller's own session
+ */
+export async function steerOwnedJob(id, input, deps = {}) {
+  const { load = loadJobs } = deps;
+  const job = ((await load()) ?? []).find((j) => j.id === id);
+  if (!job) return { ok: false, status: 404, error: "that background job no longer exists" };
+  if (job.status !== "running") return { ok: false, notRunning: true };
+  if (!callerOwnsJob(job, input?.sessionID, deps)) return NOT_YOURS;
+  if (typeof input?.prompt !== "string" || !input.prompt.trim()) return { ok: false, status: 400, error: "prompt is required" };
+  if (job.origin === "observed" || completionOwnerOf(job) !== "manta") {
+    return { ok: false, status: 409, error: "only jobs started with delegate or a handoff can be sent a message while they run" };
+  }
+  const out = await deliverToTask(rootJobOf(job), input.prompt, { messageID: mintMessageId(), steerOnly: true }, deps);
+  if (out?.error) return { ok: false, status: 502, error: out.error };
+  if (out?.delivery === "steer") return { ok: true, steered: true };
+  return { ok: false, status: 409, error: "that job is between steps or about to finish, so it can't take a message right now — try again in a moment, or wait for its result" };
+}
+
+/**
  * deleteJob removes the tmux window, then calls
  * local.gitRemoveWorktree({ path, force }), then removes the record.
  * force defaults to false. If gitRemoveWorktree returns {removed:false,
@@ -7698,6 +7722,9 @@ export function createDelegateEngine(baseDeps) {
     reconcileTaskQuestions: () => reconcileTaskQuestions(deps),
     stopJob: (id) => stopJob(id, deps),
     stopOwnedJob: (id, input) => stopOwnedJob(id, input, deps),
+    steerOwnedJob: (id, input) => steerOwnedJob(id, input, deps),
+    /** May `sessionID` act on this job (stop, steer, continue)? The session that started it, or any part of the same conversation. */
+    ownsJob: (job, sessionID) => callerOwnsJob(job, sessionID, deps),
     deleteJob: (id, opts) => deleteJob(id, deps, opts),
     pauseJob: (id) => pauseJob(id, deps),
     resumeJob: (id) => resumeJob(id, deps),

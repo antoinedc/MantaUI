@@ -353,6 +353,11 @@ export function createTopicsLive(d) {
     const where = core.threadOfSession(sessionId);
     return where ? { slug: where.thread.project, liveSessionId: core.effectiveLive(where.thread) } : null;
   };
+  /** Every session of the project chat that `sessionId` is part of (its parts after a handoff, the sessions a clear left behind), the session itself included; `[]` for any other session (another chat, a topic's old source, no project chat). */
+  const lineageOf = (sessionId) => {
+    const where = core.threadOfSession(sessionId);
+    return where?.role === "lineage" ? [...core.lineageOf(where.thread)] : [];
+  };
   /** The live session of a project's chat (its newest part after a handoff), or null when the project has no project chat. */
   const liveChatOf = (slug) => {
     const thread = live.threads().find((t) => t.project === slug);
@@ -404,7 +409,7 @@ export function createTopicsLive(d) {
     // contract §7
     ensureTopicForWork: floor.ensureTopicForWork,
     topicOfMessage: core.topicOfMessage,
-    topicOfJob, topicOfScheduleJob, topicBrief, projectChatOf, liveChatOf,
+    topicOfJob, topicOfScheduleJob, topicBrief, projectChatOf, liveChatOf, lineageOf,
     lead,
     addHold: (a) => live.addHold(a),
     clearHold: (a) => live.clearHold(a),

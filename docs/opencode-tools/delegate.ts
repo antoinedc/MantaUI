@@ -103,12 +103,12 @@ export const delegate_send = tool({
   args: {
     id: z
       .string()
-      .describe("The id of the finished background job to continue, from `delegate_list`."),
+      .describe("The id of the background job to send to, from `delegate_list`: a running one is steered, a finished one gets another round."),
     prompt: z
       .string()
       .describe(
-        "What the job should do in this round. The job keeps its earlier context, " +
-          "but state the new task, paths and constraints explicitly.",
+        "The message. For a running job: what to change or answer, in a few plain sentences. For a finished one: what the job should do in " +
+          "this round; it keeps its earlier context, but state the new task, paths and constraints explicitly.",
       ),
     ...requestFields(),
   },

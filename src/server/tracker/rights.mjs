@@ -3,16 +3,20 @@
 //
 //   you     the user, or the lead acting on the user's words in a chat that is led, on a turn answering a person's message
 //   duty    a job the tracker's dispatcher started, with rights for that one item only
-//   filer   any other job, routine run, agent conversation or lead turn: it can file, suggest and read; on an item it filed, also close it
+//   lead    the lead of a chat that is led, on a turn nobody typed (a task's result, a scheduled prompt): the user's own delegate in ITS project
+//           only. It settles that project's items (done / dropped / reopened with a reason, a step closed with a note) as itself, never as "you";
+//           priority, owner, merging, placing and duties stay the sorter's and the user's. On a turn a person typed it is "you".
+//   filer   any other job, routine run or agent conversation: it can file, suggest and read; on an item it filed, also close it
 //           and clear its holds (OWN_ITEM_ACTIONS; a duty caller likewise, and it may clear a hold it placed)
 //   sorter  the batch that sorts new items (applied by the box from the model's JSON, not through a tool)
 //   chaser  the batch that chases stalled items (same)
 //   system  the box itself (a link rule, a boot repair)
 
-export const CALLER_KINDS = Object.freeze(["you", "duty", "filer", "sorter", "chaser", "system"]);
+export const CALLER_KINDS = Object.freeze(["you", "lead", "duty", "filer", "sorter", "chaser", "system"]);
 
 const TABLE = {
   you: ["file", "read", "suggest", "comment", "label-add", "label-remove", "set-priority", "set-owner", "set-state", "set-project", "set-duty", "merge", "drop", "ask", "ask-clear"],
+  lead: ["file", "read", "suggest", "label-remove", "set-state", "drop"],
   sorter: ["read", "comment", "label-add", "label-remove", "set-priority", "set-owner", "set-state", "merge", "drop", "ask"],
   chaser: ["read", "suggest", "comment", "ask"],
   duty: ["file", "read", "suggest", "comment", "label-remove", "label-next", "ask"],
@@ -26,7 +30,7 @@ export const can = (callerKind, action) => TABLE[callerKind]?.includes(action) =
 // (clear that hold). Whether the item or the hold IS the caller's is the engine's check, from the verified agent identity the filer record
 // and the hold's event store; this only says which actions that check can open.
 export const OWN_ITEM_ACTIONS = Object.freeze(["set-state", "drop", "ask-clear"]);
-export const canOnOwnItem = (callerKind, action) => (callerKind === "filer" || callerKind === "duty") && OWN_ITEM_ACTIONS.includes(action);
+export const canOnOwnItem = (callerKind, action) => (callerKind === "filer" || callerKind === "duty" || callerKind === "lead") && OWN_ITEM_ACTIONS.includes(action);
 
 /** The refusal sentence of an action the caller's kind may never take (it says what to do instead). */
 export const WHY_NOT = Object.freeze({

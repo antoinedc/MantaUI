@@ -322,6 +322,16 @@ test("the project chat's live session follows its handoff chain", async () => {
   });
 });
 
+test("lineageOf lists every session of the project chat the given one belongs to; another chat of the project, a topic's old source and a stranger belong to none", async () => {
+  await run({ successors: { ses_chat: "ses_next" }, projects: { ses_other_chat: "envie" } }, async (w) => {
+    w.live.createTopic({ id: "t_h", project: "envie", threadKey: "ses_chat", title: "History", createdBy: "migration" });
+    w.store.write((h) => h.run("INSERT INTO topic_source (session_id, topic_id, run_id) VALUES ('ses_old', 't_h', 'r')"));
+    w.engine.onConversationReplaced("ses_next", "ses_cleared"); // a /clear: the live session moves to the new one, the old stay in the lineage
+    for (const sid of ["ses_chat", "ses_next", "ses_cleared"]) assert.deepEqual([...w.engine.lineageOf(sid)].sort(), ["ses_chat", "ses_cleared", "ses_next"], sid);
+    for (const sid of ["ses_other_chat", "ses_old", "ses_nobody", undefined]) assert.deepEqual(w.engine.lineageOf(sid), [], String(sid));
+  });
+});
+
 test("a live card keeps its topic in progress, and its ids are listed", async () => {
   await run({}, async (w) => {
     w.topic("t_a", { messages: ["m1"] });

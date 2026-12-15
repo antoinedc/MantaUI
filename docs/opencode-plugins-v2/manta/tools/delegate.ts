@@ -187,8 +187,9 @@ export const createTools = (call = serverCall) => ({
       "the agent doing it, branch, worktree, and timestamps; a running job also shows its",
       "progress (state, headline, steps, milestones, time left). A job with status",
       "`running` is the one holding a background slot (`queued` is waiting for one and holds none); stop one you no longer want with",
-      "`delegate_stop`. To see what a running job is actually doing, use `peers_inspect`",
-      "on that session.",
+      "`delegate_stop`; send one a message with `delegate_send`. It also lists the jobs started by an",
+      "earlier part of this conversation (before a handoff or a clear). To see what a running job is",
+      "actually doing, use `peers_inspect` on that session.",
     ].join(" "),
     input: noInput(),
     async execute(_args, context) {
@@ -205,19 +206,21 @@ export const createTools = (call = serverCall) => ({
   delegate_send: {
     name: "delegate_send",
     description: [
-      "Start another round of work in one of YOUR background jobs that has finished —",
-      "a fix round after a review, the next milestone, a follow-up question. The job",
-      "keeps its session, context, worktree and branch, so this is cheaper and",
-      "better than starting a new job for the same work. Only works once the job's",
-      "previous result has reached you (while it is still working, wait for that",
-      "result). The new round's result comes back to you automatically as a later",
-      "message — do not poll. Returns immediately; you do NOT have the result yet.",
+      "Send a message to one of YOUR background jobs — one you started with `delegate`, `agent_handoff`",
+      "or `agent_start_task` (also in an earlier part of this conversation). While the job is RUNNING the",
+      "message steers it: it reads it at its next step and goes on (no new round, its one result still",
+      "comes back to you). Once it has FINISHED, the message starts another round of work in the same",
+      "session, worktree and branch (a fix round after a review, the next milestone, a follow-up question),",
+      "cheaper and better than a new job for the same work; wait until the previous result has reached you.",
+      "A paused or queued job can't take a message (resume it, or wait for its slot). The result of the new",
+      "round comes back to you automatically as a later message — do not poll. Returns immediately; you do",
+      "NOT have the result yet.",
     ].join(" "),
     input: input({
-      id: str("The id of the finished background job to continue, from `delegate_list`."),
+      id: str("The id of the background job to send to, from `delegate_list`: a running one is steered, a finished one gets another round."),
       prompt: str(
-        "What the job should do in this round. The job keeps its earlier context, " +
-          "but state the new task, paths and constraints explicitly.",
+        "The message. For a running job: what to change or answer, in a few plain sentences. For a finished one: what the job should do in " +
+          "this round; it keeps its earlier context, but state the new task, paths and constraints explicitly.",
       ),
       ...requestFields(),
     }, requestOptional),
@@ -237,6 +240,9 @@ export const createTools = (call = serverCall) => ({
       const name = res?.job?.name ?? args.id;
       if (res?.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Do not start another.`;
       if (res?.ok === false) return `Could not send to background job "${args.id}": ${res.error}.`;
+      if (res?.steered === true) {
+        return `Sent your message to the running job "${args.id}". It reads it at its next step and goes on; its result will still arrive as a separate message. Do not report or guess it before then.`;
+      }
       const id = res?.job?.id ?? "";
       return (
         `Sent another round to background job "${name}" (id ${id}). You do NOT have its\n` +
@@ -298,8 +304,8 @@ export const createTools = (call = serverCall) => ({
       "to this session. Its branch always survives, and so does its worktree when it holds",
       "uncommitted work (a clean worktree is removed, as when a job ends). A `queued` job (still waiting for a slot) is simply taken away: it never started, so nothing is posted. Only stops jobs that are currently `running`, paused or queued; a job that",
       "already ended, or that belongs to another session, is refused with the reason, so",
-      "stopping twice is harmless. Every session of this conversation's handoff lineage (the",
-      "parts before and after a handoff) can stop the conversation's jobs. If the job's session",
+      "stopping twice is harmless. Every part of this conversation (before and after a handoff or a",
+      "clear) can stop the conversation's jobs. If the job's session",
       "can't be interrupted the job is NOT marked stopped and you get the error, so it may still",
       "be running: check `delegate_list`. Find the id with `delegate_list`.",
     ].join(" "),
