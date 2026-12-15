@@ -8,7 +8,8 @@ import { loadV1Tools } from "./v1-tools.mjs";
 
 const TRACKED = "job_f16bb57d-1c2e-4a7b-9d3f-0a1b2c3d4e5f";
 
-test("delegate_stop names the calling session and relays a refusal; delegate_list names title and agent (V1 and V2 twins)", async (t) => {
+// the V2 plugin's tools (transpiled from source) and the V1 registrars, with the box's address and token set; restored when the test ends
+async function loadBothToolSets(t) {
   process.env.MANTA_SERVER_URL = "http://manta.test";
   process.env.MANTA_BOX_TOKEN = "ab".repeat(16);
   const tree = await transpileTree(fileURLToPath(new URL("../../docs/opencode-plugins-v2/manta", import.meta.url)));
@@ -16,6 +17,11 @@ test("delegate_stop names the calling session and relays a refusal; delegate_lis
   const v1 = await loadV1Tools();
   const originalFetch = globalThis.fetch;
   t.after(async () => { globalThis.fetch = originalFetch; await tree.cleanup(); await v1.cleanup(); });
+  return { allTools, v1 };
+}
+
+test("delegate_stop names the calling session and relays a refusal; delegate_list names title and agent (V1 and V2 twins)", async (t) => {
+  const { allTools, v1 } = await loadBothToolSets(t);
   const calls = [];
   let answer = { status: 200, body: { ok: true } };
   globalThis.fetch = async (url, init) => {
@@ -44,13 +50,7 @@ test("delegate_stop names the calling session and relays a refusal; delegate_lis
 });
 
 test("delegate_send says a running job was steered (no new round) and a finished one got another round (V1 and V2 twins)", async (t) => {
-  process.env.MANTA_SERVER_URL = "http://manta.test";
-  process.env.MANTA_BOX_TOKEN = "ab".repeat(16);
-  const tree = await transpileTree(fileURLToPath(new URL("../../docs/opencode-plugins-v2/manta", import.meta.url)));
-  const { allTools } = await import(pathToFileURL(join(tree.dir, "tools", "index.mjs")).href);
-  const v1 = await loadV1Tools();
-  const originalFetch = globalThis.fetch;
-  t.after(async () => { globalThis.fetch = originalFetch; await tree.cleanup(); await v1.cleanup(); });
+  const { allTools, v1 } = await loadBothToolSets(t);
   let answer;
   globalThis.fetch = async () => new Response(JSON.stringify(answer), { status: 200 });
   const ctx = { sessionID: "ses_lead", messageID: "msg_1", callID: "call_1", directory: "/work" };
