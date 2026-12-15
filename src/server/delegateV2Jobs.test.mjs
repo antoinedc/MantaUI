@@ -65,6 +65,11 @@ const netErr = () => new Error("fetch failed");
 // ---------------------------------------------------------------------------
 // The world
 // ---------------------------------------------------------------------------
+
+// a job's ruleset as it is created now: the catch-all deny first, then the question tool granted under it (a question is captured, never left pending)
+const QUESTION_ALLOW = { permission: "question", pattern: "*", action: "allow" };
+const askable = (rules) => [rules[0], QUESTION_ALLOW, ...rules.slice(1)];
+
 function world({ jobs: seed = [], git = true } = {}) {
   const jobs = seed.map((j) => ({ ...j }));
   const calls = { create: [], move: [], send: [], window: [], kill: [], del: [], synth: [], abort: [], rmWorktree: [], addWorktree: [], stamp: [] };
@@ -241,7 +246,7 @@ test("C1 startJob: registers FIRST, then create → move → window → send in 
   assert.equal(c.title, job.name);
   assert.equal(c.directory, REPO, "created at the parent's location");
   assert.equal(c.agent, "build");
-  assert.deepEqual(c.permission, [...job.permission, { permission: "question", pattern: "*", action: "deny" }], "the preflight ruleset, catch-all deny first, a question deny last (a job cannot wait on a person)");
+  assert.deepEqual(c.permission, askable(job.permission), "the preflight ruleset, catch-all deny first, the question tool granted under it (a job may ask; its question is captured)");
   assert.equal(c.permission[0].action, "deny");
 
   assert.deepEqual(w.calls.move, [{ sid: job.childSessionID, directory: WT }], "moved into the worktree");
@@ -378,8 +383,8 @@ test("agent job, isolation none: no worktree, no move, the agent reaches create 
 
   const rules = w.calls.create[0].permission;
   assert.deepEqual(rules[0], { permission: "*", pattern: "**", action: "deny" }, "deny by default, FIRST (last match wins)");
-  assert.deepEqual(rules.at(-1), { permission: "question", pattern: "*", action: "deny" });
-  const allowed = rules.filter((r) => r.action === "allow").map((r) => r.permission);
+  assert.equal(hasQuestionDeny(rules), false);
+  const allowed = rules.filter((r) => r.action === "allow" && r.permission !== "question").map((r) => r.permission);
   assert.deepEqual([...new Set(allowed)].sort(), [...READ_ONLY_KEYS].sort());
   assert.ok(!allowed.includes("bash") && !allowed.includes("edit"), "no bash, no edit");
   assert.ok(rules.some((r) => r.permission === "external_directory" && r.pattern === "/home/x/.manta/agents/scout/**" && r.action === "allow"));
@@ -419,7 +424,7 @@ test("agent job: a caller-supplied permission ruleset wins; plain jobs are uncha
   const w = world();
   const custom = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "read", pattern: "**", action: "allow" }];
   await start(w, { agent: "agent-x", isolation: "none", permission: custom });
-  assert.deepEqual(w.calls.create[0].permission, [...custom, { permission: "question", pattern: "*", action: "deny" }]);
+  assert.deepEqual(w.calls.create[0].permission, askable(custom));
 
   const plain = world();
   const id = await start(plain);
@@ -1451,7 +1456,7 @@ test("C2 startJob: a job from a headless parent is a V2 child, with everything p
   assert.equal(job.launchState, "running");
 
   assert.equal(w.calls.create[0].parentID, HEADLESS);
-  assert.deepEqual(w.calls.create[0].permission, [...job.permission, { permission: "question", pattern: "*", action: "deny" }]);
+  assert.deepEqual(w.calls.create[0].permission, askable(job.permission));
   assert.deepEqual(w.calls.move, [{ sid: job.childSessionID, directory: WT }], "moved from the parent's directory into the worktree");
   assert.equal(w.calls.window[0].sessionName, "proj");
   assert.equal(w.calls.window[0].existingSessionId, job.childSessionID);
@@ -1571,7 +1576,7 @@ test("C2 exactly one result — paused → resumed → done: the pause and the r
   const child2 = w.job(id).childSessionID;
   assert.notEqual(child2, child);
   assert.equal(w.calls.create[1].parentID, HEADLESS);
-  assert.deepEqual(w.calls.create[1].permission, [...headlessInput().permission, { permission: "question", pattern: "*", action: "deny" }], "the resumed child is scoped exactly like the first");
+  assert.deepEqual(w.calls.create[1].permission, askable(headlessInput().permission), "the resumed child is scoped exactly like the first");
   w.say(child2, "finished on attempt two");
   w.finish(child2, "succeeded", T0 + 9);
   await createDelegateEngine(w.deps).observeRaw(raw("session.execution.succeeded", child2));
@@ -2332,6 +2337,15 @@ test("reconstruction leaves a background slash-command job's pending asks alone 
   await sweepDelegateJobs(w.deps);
   assert.ok(w.deps.liveness.get("cmd00001").reconstructedAt != null, "the command job was reconstructed");
   assert.deepEqual(rejected, [child], "only the delegate job's ask is rejected");
+});
+
+test("normalizeJobRuleset with allowQuestion (every job, FR-7): under a leading catch-all deny the question tool is granted right below it, once; no question deny remains; a list with no catch-all is left alone", () => {
+  const grants = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }];
+  const once = normalizeJobRuleset([...grants, { permission: "question", pattern: "*", action: "deny" }], { allowQuestion: true });
+  assert.deepEqual(once, [grants[0], { permission: "question", pattern: "*", action: "allow" }, grants[1]]);
+  assert.deepEqual(normalizeJobRuleset(once, { allowQuestion: true }), once, "idempotent");
+  assert.deepEqual(normalizeJobRuleset([grants[1]], { allowQuestion: true }), [grants[1]]);
+  assert.deepEqual(normalizeJobRuleset(null, { allowQuestion: true }), []);
 });
 
 test("normalizeJobRuleset: a trailing question deny, idempotent, grants untouched; buildJobPrompt carries the budget text for a worktree-less job too", () => {

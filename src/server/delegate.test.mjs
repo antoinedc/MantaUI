@@ -2454,8 +2454,8 @@ test("startJobWithApproval starts the job on approve and forwards the ruleset", 
   const perm = h.createCalls[0]?.permission;
   assert.ok(Array.isArray(perm));
   assert.deepEqual(perm[0], { permission: "*", pattern: "**", action: "deny" });
-  assert.deepEqual(perm.at(-2), { permission: "bash", pattern: "pytest * -x", action: "allow" }, "the EDITED grant is forwarded");
-  assert.deepEqual(perm.at(-1), { permission: "question", pattern: "*", action: "deny" }, "a job can never wait on a person");
+  assert.deepEqual(perm.at(-1), { permission: "bash", pattern: "pytest * -x", action: "allow" }, "the EDITED grant is forwarded");
+  assert.deepEqual(perm[1], { permission: "question", pattern: "*", action: "allow" }, "a job may ask: its question is captured, never left pending");
 });
 
 // ----------------------------------------------------------------------------

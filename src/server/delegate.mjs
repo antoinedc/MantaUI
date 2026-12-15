@@ -598,7 +598,12 @@ export function normalizeJobRuleset(rules, { allowQuestion = false } = {}) {
   const list = (Array.isArray(rules) ? rules : []).filter(
     (r) => !(r?.permission === "question" && r?.pattern === "*" && r?.action === "deny"),
   );
-  return allowQuestion ? list : [...list, { permission: "question", pattern: "*", action: "deny" }];
+  if (!allowQuestion) return [...list, { permission: "question", pattern: "*", action: "deny" }];
+  // A ruleset that opens with the catch-all deny shadows every tool it doesn't grant, the question tool too: grant it, right under that deny (last match wins).
+  const first = list[0];
+  const denyFirst = first?.permission === "*" && first.pattern === "**" && first.action === "deny";
+  if (!denyFirst || list.some((r) => r?.permission === "question" && r.pattern === "*" && r.action === "allow")) return list;
+  return [first, { permission: "question", pattern: "*", action: "allow" }, ...list.slice(1)];
 }
 
 /**
