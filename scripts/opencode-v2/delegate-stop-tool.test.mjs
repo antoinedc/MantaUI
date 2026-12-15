@@ -42,3 +42,25 @@ test("delegate_stop names the calling session and relays a refusal; delegate_lis
     assert.match(out, /abc12345 "slug-only-name" done/, "an older box sends no title: the name still shows");
   }
 });
+
+test("delegate_send says a running job was steered (no new round) and a finished one got another round (V1 and V2 twins)", async (t) => {
+  process.env.MANTA_SERVER_URL = "http://manta.test";
+  process.env.MANTA_BOX_TOKEN = "ab".repeat(16);
+  const tree = await transpileTree(fileURLToPath(new URL("../../docs/opencode-plugins-v2/manta", import.meta.url)));
+  const { allTools } = await import(pathToFileURL(join(tree.dir, "tools", "index.mjs")).href);
+  const v1 = await loadV1Tools();
+  const originalFetch = globalThis.fetch;
+  t.after(async () => { globalThis.fetch = originalFetch; await tree.cleanup(); await v1.cleanup(); });
+  let answer;
+  globalThis.fetch = async () => new Response(JSON.stringify(answer), { status: 200 });
+  const ctx = { sessionID: "ses_lead", messageID: "msg_1", callID: "call_1", directory: "/work" };
+  for (const tool of [v1.tools.delegate_send, allTools.find((x) => x.name === "delegate_send")]) {
+    answer = { ok: true, steered: true };
+    const steered = await tool.execute({ id: TRACKED, prompt: "sort descending" }, ctx);
+    assert.match(steered, /^Sent your message to the running job "job_f16bb57d/);
+    assert.match(steered, /result will still arrive/);
+    assert.doesNotMatch(steered, /another round/);
+    answer = { ok: true, job: { id: "round2", name: "dev-fix" } };
+    assert.match(await tool.execute({ id: TRACKED, prompt: "fix it" }, ctx), /^Sent another round to background job "dev-fix" \(id round2\)/);
+  }
+});
