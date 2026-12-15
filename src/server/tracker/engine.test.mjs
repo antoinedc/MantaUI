@@ -3185,3 +3185,348 @@ test("A4: settings that can't be read are not guessed at: no limits are claimed"
   assert.doesNotMatch(w.asks.at(-1), /What the user lets agents do/);
   assert.ok(w.warnings.some((m) => /autonomy settings/.test(m)));
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Needs you: answer inline, dismiss, refresh or expire (spec 2026-12-14-needs-you-answer-inline §4, §5, §7)
+// ---------------------------------------------------------------------------------------------------------------------------
+const waitFor = (w, id) => {
+  const wait = w.engine.fleetView().waits.find((x) => x.itemId === id);
+  assert.ok(wait, "the question is in the user's list");
+  return wait;
+};
+const answerOf = (w, id, patch = {}) => { const x = waitFor(w, id); return { waitId: x.waitId, holdSeq: x.holdSeq, ...patch }; };
+const answeredEvents = (w, id) => events(w, id, "answered").map((e) => ({ actor: JSON.parse(e.actor), data: JSON.parse(e.data) }));
+const eventCount = (w, id) => events(w, id).length;
+const noChatPosts = () => { const posts = []; return { posts, postToManta: async (p) => { posts.push(p); return { ok: true }; } }; };
+/** The handler of an open L2 round asked the user a question (a duty caller with the job's identity), and its task was stopped. */
+async function handlerAsked(t, extra = {}) {
+  const { w, id, spec } = await itemHandled(t, extra);
+  const caller = { kind: "duty", project: P, itemId: id, labelId: spec.label.id, round: spec.round, id: "h2", jobId: spec.ids.jobId, filerKind: "agent", filerId: "h2", capKey: "root" };
+  await w.engine.set(caller, { item: id, ask: { reason: "scope", text: "Only the API, or the UI too?" } });
+  await w.engine.jobEnded(endJob(w, spec, { status: "stopped" }));
+  return { w, id, spec };
+}
+
+test("AC-1: an inline answer clears the hold, is recorded as the user's, and rides on the queued task's prompt; no chat gets a message", async (t) => {
+  const { posts, postToManta } = noChatPosts();
+  const w = world(t, { postToManta });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "scope", text: "Which part should it cover?" } });
+  assert.equal(waitFor(w, id).next.kind, "resume");
+  assert.equal(waitFor(w, id).next.agent, "h1");
+  const r = await w.engine.answerWait(answerOf(w, id, { answer: "Only the API" }));
+  assert.deepEqual(r, { ok: true, route: "resume" });
+  assert.equal(w.engine.item(id).held, null);
+  const [a] = answeredEvents(w, id);
+  assert.deepEqual(a.actor, { kind: "you", id: "user" });
+  assert.deepEqual({ by: a.data.by, via: a.data.via, answer: a.data.answer, route: a.data.route, reason: a.data.reason, question: a.data.question }, { by: "you", via: "needs-you", answer: "Only the API", route: "resume", reason: "scope", question: "Which part should it cover?" });
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 1, "the queued row launches on the next dispatch");
+  assert.match(w.launches[0].prompt, /The user answered a question on this item \(\d{4}-\d{2}-\d{2}\): “Which part should it cover\?” → “Only the API”\./);
+  assert.deepEqual(posts, [], "no chat received a message");
+});
+
+test("AC-2: the answer to a question a handler asked, with its step still open and no task running, adds a new round of that step for the same handler, whose prompt carries the answer", async (t) => {
+  const { w, id } = await handlerAsked(t);
+  assert.equal(waitFor(w, id).next.kind, "resume");
+  assert.equal(w.engine.dispatchRows(id).filter((d) => d.state === "waiting").length, 0, "nothing queued before the answer");
+  assert.deepEqual(await w.engine.answerWait(answerOf(w, id, { answer: "The API only" })), { ok: true, route: "resume" });
+  const rows = w.engine.dispatchRows(id);
+  assert.deepEqual(rows.map((d) => [d.round, d.handler, d.state]), [[1, "h2", "ended"], [2, "h2", "waiting"]]);
+  assert.deepEqual(w.engine.item(id).labels.map((l) => [l.name, l.round]), [["L2", 2]], "the step is open again, as round 2");
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 2);
+  assert.equal(w.launches[1].round, 2);
+  assert.match(w.launches[1].prompt, /“Only the API, or the UI too\?” → “The API only”/);
+});
+
+test("a step's task is told of the user's answers newer than the step's previous round, never an older one again", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  const chaser = { kind: "chaser", id: "x" };
+  await w.engine.set(chaser, { item: id, ask: { reason: "scope", text: "First question?" } });
+  await w.engine.answerWait(answerOf(w, id, { answer: "first answer" }));
+  await w.engine.label(you, { item: id, add: ["L2"], note: "n" });
+  await w.engine.dispatchDue();
+  assert.match(w.launches[0].prompt, /“First question\?” → “first answer”/, "round 1 hears every answer so far");
+  const spec = w.launches[0];
+  await w.engine.set({ kind: "duty", project: P, itemId: id, labelId: spec.label.id, round: 1, id: "h2", jobId: spec.ids.jobId, filerKind: "agent", filerId: "h2", capKey: "root" }, { item: id, ask: { reason: "scope", text: "Second question?" } });
+  await w.engine.jobEnded(endJob(w, spec, { status: "stopped" }));
+  await w.engine.answerWait(answerOf(w, id, { answer: "second answer" }));
+  await w.engine.dispatchDue();
+  assert.equal(w.launches[1].round, 2);
+  assert.match(w.launches[1].prompt, /“Second question\?” → “second answer”/);
+  assert.doesNotMatch(w.launches[1].prompt, /first answer/);
+});
+
+test("AC-3: an answer with no open step and no queued task makes the item due for the sorter at once, and the next sort batch carries the answer; the item is never left with nothing", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "priority", text: "How urgent is this?" } });
+  w.store.trackerHandle().run("UPDATE item SET sort_due_at=NULL WHERE id=?", id);
+  assert.equal(waitFor(w, id).next.kind, "sorter");
+  assert.deepEqual(await w.engine.answerWait(answerOf(w, id, { answer: "Before Friday" })), { ok: true, route: "sorter" });
+  assert.equal(dueAt(w, id), T0, "due now");
+  assert.deepEqual([w.engine.item(id).held, w.engine.item(id).labels, dueAt(w, id) != null], [null, [], true], "never left with no hold, no open step and no sorter due");
+  await sortWith(w, []);
+  assert.match(w.asks.at(-1), /The user answered a question about this item on \d{4}-\d{2}-\d{2} \(\\"How urgent is this\?\\"\): “Before Friday”\. Act on it\./);
+});
+
+test("AC-4: the answer to a question about a step only Manta handles asks Manta again with the answer (in a chat made when none is open) and does not close the step; the lead's own answer in chat still does", async (t) => {
+  const { posts, postToManta } = noChatPosts();
+  const w = world(t, { mantaDecision: async () => "ask", postToManta });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L5"], note: "ready" });
+  assert.equal(w.engine.item(id).held.reason, "user-visible");
+  const wait = waitFor(w, id);
+  assert.deepEqual({ kind: wait.next.kind, step: wait.next.step }, { kind: "manta-step", step: "L5" });
+  assert.deepEqual(await w.engine.answerWait(answerOf(w, id, { answer: "Yes, merge it" })), { ok: true, route: "manta-step" });
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L5"], "the step stays open: Manta closes it");
+  assert.equal(w.engine.item(id).held, null);
+  assert.equal(posts.length, 0, "queued, not posted yet");
+  await w.engine.dispatchDue();
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].text, /answered: “Yes, merge it”/);
+  assert.equal(posts[0].createChat, true, "with no chat open, a new led chat is made in the project's folder");
+  assert.equal(posts[0].itemId, id);
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L5"], "still open after the ask");
+  // the posted turn is the one that may close the step
+  assert.deepEqual(w.engine.mantaTurn(posts[0].messageId), { project: P, itemId: id, labelId: labelId(w, "L5"), round: 1 });
+  // the lead answering in a chat (tracker_set ask:null) is as before: the answer closes the step
+  const lead = world(t, { mantaDecision: async () => "ask", postToManta: async () => ({ ok: true }) });
+  const b = await idOf(lead);
+  await lead.engine.label(you, { item: b, add: ["L5"], note: "ready" });
+  await lead.engine.set(you, { item: b, ask: null });
+  assert.deepEqual(lead.engine.item(b).labels, []);
+});
+
+test("AC-5: a duty conflict is settled with the user's own duty change, and a project question places the item", async (t) => {
+  const team = [{ slug: "h1", duties: ["sort"] }, { slug: "h2", duties: ["sort"] }];
+  const w = world(t, { capabilities: async () => team, projectChoices: async () => [{ slug: P, name: "Proj" }] });
+  await idOf(w);
+  w.now += DAY + 1;
+  const conflict = w.engine.fleetView().waits.find((x) => x.reason === "duty-conflict");
+  assert.deepEqual([conflict.waitId, conflict.choiceOnly, conflict.next.kind], [`duty:${P}:sort`, true, "apply"]);
+  assert.deepEqual(await w.engine.answerWait({ waitId: conflict.waitId, holdSeq: conflict.holdSeq, choice: "h2" }), { ok: true, route: "apply" });
+  assert.equal(sql(w, "SELECT agent_slug AS a FROM duty WHERE project_slug=? AND duty='sort' AND label_id IS NULL", P).a, "h2");
+  assert.equal(w.engine.fleetView().waits.some((x) => x.reason === "duty-conflict"), false, "it left Needs you");
+  await rejects(w.engine.answerWait({ waitId: conflict.waitId, holdSeq: conflict.holdSeq, choice: "h1" }), "STALE");
+  // no project
+  const loose = (await w.engine.file({ ...filer("a"), project: null }, { title: "Loose end", why: "no project known" })).item;
+  w.now += DAY + 1;
+  await w.engine.tick();
+  const wait = waitFor(w, loose.id);
+  assert.deepEqual([wait.reason, wait.choiceOnly, wait.next.kind], ["no-project", true, "apply"]);
+  await rejects(w.engine.answerWait({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "not-a-project" }), "INVALID");
+  assert.deepEqual(await w.engine.answerWait({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: P }), { ok: true, route: "apply" });
+  const placed = w.engine.item(loose.id);
+  assert.deepEqual([placed.project, placed.held], [P, null]);
+  assert.equal(answeredEvents(w, loose.id)[0].data.choice, P);
+});
+
+test("AC-6: a model's ask keeps its options and recommendation on the hold and on the wire; a recommendation outside the options is refused; none is added when the model gave none", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "One");
+  const b = await idOf(w, "Two");
+  const c = await idOf(w, "Three");
+  await w.engine.set(you, { item: a, ask: { reason: "scope", text: "Which part?", options: ["A", "B"], recommended: "B" } });
+  const wire = waitFor(w, a);
+  assert.deepEqual([wire.options, wire.recommended, wire.question, wire.choiceOnly], [["A", "B"], "B", "Which part?", undefined]);
+  await w.engine.set(you, { item: b, ask: { reason: "scope", text: "Which part?", options: ["A", "B"] } });
+  assert.deepEqual([waitFor(w, b).options, "recommended" in waitFor(w, b)], [["A", "B"], false]);
+  await w.engine.set(you, { item: c, ask: { reason: "scope", text: "Which part?" } });
+  assert.deepEqual(["options" in waitFor(w, c), "recommended" in waitFor(w, c)], [false, false]);
+  await rejects(w.engine.set(you, { item: c, ask: { reason: "scope", text: "Q?", options: ["A", "B"], recommended: "C" } }), "INVALID", /recommended/);
+  await rejects(w.engine.set(you, { item: c, ask: { reason: "scope", text: "Q?", recommended: "A" } }), "INVALID", /recommended/);
+  // the choice that is sent is one of the options, as given
+  await rejects(w.engine.answerWait(answerOf(w, a, { choice: "C" })), "INVALID", /options/);
+  assert.deepEqual(await w.engine.answerWait(answerOf(w, a, { choice: "B" })), { ok: true, route: "sorter" });
+  assert.equal(answeredEvents(w, a)[0].data.choice, "B");
+  // a sorter's ask with options reaches the hold too (the answered item is due for it)
+  await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "Which one?", options: ["X", "Y"], recommended: "X" } }]);
+  assert.deepEqual([waitFor(w, a).question, waitFor(w, a).options, waitFor(w, a).recommended], ["Which one?", ["X", "Y"], "X"]);
+});
+
+test("AC-7: dismissing records it as the user's, makes the sorter due, and the same question is not asked again within 7 days; dismissing a no-project question drops the item", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "scope", text: "Which part should it cover?" } });
+  w.store.trackerHandle().run("UPDATE item SET sort_due_at=NULL WHERE id=?", id);
+  assert.deepEqual(await w.engine.dismissWait(answerOf(w, id)), { ok: true, route: "sorter" });
+  assert.equal(w.engine.item(id).held, null);
+  assert.equal(answeredEvents(w, id)[0].data.dismissed, true);
+  assert.equal(answeredEvents(w, id)[0].data.by, "you");
+  assert.equal(dueAt(w, id), T0);
+  // the sorter asks the very same question: refused as a comment, no hold
+  await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "Which part should it cover?" } }]);
+  assert.equal(w.engine.item(id).held, null);
+  assert.match(w.asks.at(-1), /dismissed a question about this item on \d{4}-\d{2}-\d{2} \(\\"Which part should it cover\?\\"\) as no longer relevant\. Don't ask it again\./);
+  assert.equal(events(w, id, "commented").length, 1, "refused: a comment, no hold");
+  // no project: the only question the item can have, dismissed, drops it
+  const loose = (await w.engine.file({ ...filer("a"), project: null }, { title: "Loose end", why: "no project known" })).item;
+  w.now += DAY + 1;
+  await w.engine.tick();
+  assert.deepEqual(await w.engine.dismissWait(answerOf(w, loose.id)), { ok: true, route: "apply" });
+  const dropped = w.engine.item(loose.id);
+  assert.deepEqual([dropped.state, dropped.dropReason, dropped.held], ["dropped", "dismissed by the user", null]);
+});
+
+test("AC-7: dismissing a question about a step only Manta handles closes the step with the note; dismissing a handler's question starts no new round and hands the item to the sorter", async (t) => {
+  const w = world(t, { mantaDecision: async () => "ask", postToManta: async () => ({ ok: true }) });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L5"], note: "ready" });
+  assert.deepEqual(await w.engine.dismissWait(answerOf(w, id)), { ok: true, route: "manta-step" });
+  assert.deepEqual(w.engine.item(id).labels, []);
+  assert.equal(events(w, id, "label-removed").some((e) => JSON.parse(e.data).note === "dismissed by the user"), true);
+  const h = await handlerAsked(t);
+  assert.deepEqual(await h.w.engine.dismissWait(answerOf(h.w, h.id)), { ok: true, route: "resume" });
+  assert.deepEqual(h.w.engine.dispatchRows(h.id).map((d) => d.round), [1], "no new round");
+  assert.ok(dueAt(h.w, h.id), "the item goes to the sorter");
+});
+
+test("AC-8: an answer for a question that has moved on is refused STALE with the reason, and nothing is written", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  const chaser = { kind: "chaser", id: "x" };
+  await w.engine.set(chaser, { item: id, ask: { reason: "scope", text: "First question?" } });
+  const old = answerOf(w, id, { answer: "x" });
+  await w.engine.set(chaser, { item: id, ask: { reason: "scope", text: "A different question?" } });
+  assert.ok(waitFor(w, id).holdSeq > old.holdSeq);
+  const before = eventCount(w, id);
+  await rejects(w.engine.answerWait(old), "STALE", /changed/);
+  await rejects(w.engine.dismissWait(old), "STALE");
+  assert.deepEqual([eventCount(w, id), w.engine.item(id).held.text], [before, "A different question?"], "nothing was written");
+  // answered meanwhile (on another device), then lapsed by the facts: each says why
+  const first = answerOf(w, id, { answer: "from the phone" });
+  await w.engine.answerWait(first);
+  await rejects(w.engine.answerWait({ ...first, answer: "from the desktop" }), "STALE", /another device/);
+  await rejects(w.engine.answerWait({ waitId: id, holdSeq: 1, answer: "x" }), "STALE");
+  await w.engine.set(you, { item: id, state: "dropped", reason: "no longer needed" });
+  await rejects(w.engine.answerWait(first), "STALE", /closed/);
+  await rejects(w.engine.answerWait({ waitId: "itm_nope", holdSeq: 1, answer: "x" }), "NOT_FOUND");
+  await rejects(w.engine.answerWait({ waitId: id, holdSeq: 1 }), "INVALID");
+  await rejects(w.engine.answerWait({ waitId: id, holdSeq: 1, answer: "a", choice: "b" }), "INVALID");
+  await rejects(w.engine.answerWait({ waitId: id, holdSeq: 1, answer: "x".repeat(1001) }), "INVALID");
+});
+
+test("AC-8: a question the facts lapsed says so", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "scope", text: "Which part?" } });
+  const shown = answerOf(w, id, { answer: "x" });
+  await w.engine.linkWork({ item: id, project: P, jobId: "job_from_a_chat" }); // work started on the item: the question lapses on the next pass
+  await w.engine.tick();
+  await rejects(w.engine.answerWait(shown), "STALE", /lapsed: work moved on/);
+});
+
+test("AC-9: a question the box asked is kept on the list by the facts alone, at 24 and 48 hours, with no model call and an event each; at 72 hours nothing changes", async (t) => {
+  const w = world(t, { mantaDecision: async () => "ask", postToManta: async () => ({ ok: true }) });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L5"], note: "ready" }); // "waiting on your OK": the box's own question about an open step
+  const since = w.engine.item(id).held.since;
+  const recheckAsks = () => w.askOpts.filter((o) => o?.kind === "recheck").length;
+  await w.engine.tick();
+  assert.deepEqual([w.engine.item(id).held.refreshes ?? 0, events(w, id, "refreshed").length], [0, 0], "not before 24 hours");
+  for (const [hours, n] of [[24, 1], [48, 2]]) {
+    w.now = T0 + hours * HOUR;
+    await w.engine.tick();
+    const held = w.engine.item(id).held;
+    assert.deepEqual([held.refreshes, held.checkedAt, held.surfacedAt, held.since, events(w, id, "refreshed").length], [n, w.now, w.now, since, n], `at ${hours} h`);
+    assert.equal(waitFor(w, id).refreshes, n);
+    assert.equal(waitFor(w, id).surfacedAt, w.now);
+  }
+  w.now = T0 + 72 * HOUR;
+  await w.engine.tick();
+  assert.deepEqual([w.engine.item(id).held.refreshes, events(w, id, "refreshed").length], [2, 2], "the cap: no more bumps, no event");
+  assert.equal(recheckAsks(), 0, "no model call for a box-made question");
+  assert.notEqual(w.engine.item(id).held, null, "it stays on the list: never expired at the cap");
+});
+
+/** Three items of the project, each held by the chaser's question (a model-made hold), all asked at T0. */
+async function threeModelHolds(t, extra = {}) {
+  const w = world(t, { ...extra });
+  const ids = [];
+  for (const title of ["One", "Two", "Three"]) {
+    const id = await idOf(w, title);
+    await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "scope", text: `Question about ${title}?` } });
+    ids.push(id);
+  }
+  return { w, ids };
+}
+const recheckReply = (w, verdicts) => { w.askResult = (prompt) => (/re-check questions/.test(prompt) ? verdicts() : { ok: true, text: "[]" }); };
+const rechecks = (w) => w.askOpts.filter((o) => o?.kind === "recheck").length;
+
+test("AC-10: the model-made questions due in one project are re-checked in ONE call: keep refreshes, expire clears the hold with the reason and makes the item due for the sorter", async (t) => {
+  const { w, ids } = await threeModelHolds(t);
+  w.store.trackerHandle().run("UPDATE item SET sort_due_at=NULL");
+  recheckReply(w, () => ({ ok: true, text: JSON.stringify([{ item: 1, decision: "keep", why: "still open" }, { item: 2, decision: "expire", why: "it shipped in another item" }]) }));
+  w.now = T0 + 25 * HOUR;
+  await w.engine.tick();
+  assert.equal(rechecks(w), 1, "exactly one call for three due questions");
+  const prompt = w.asks.find((p) => /re-check questions/.test(p));
+  assert.match(prompt, /Question about One\?/);
+  assert.match(prompt, /Question about Three\?/);
+  assert.deepEqual([w.engine.item(ids[0]).held.refreshes, events(w, ids[0], "refreshed").length], [1, 1], "keep");
+  assert.equal(JSON.parse(events(w, ids[0], "refreshed")[0].data).why, "still open");
+  assert.equal(w.engine.item(ids[1]).held, null, "expire clears the hold");
+  assert.deepEqual(answeredEvents(w, ids[1]).map((e) => [e.actor, e.data.by, e.data.why]), [[{ kind: "system", id: "recheck" }, "recheck", "it shipped in another item"]]);
+  assert.equal(dueAt(w, ids[1]), w.now, "the item goes to the sorter");
+  assert.deepEqual([w.engine.item(ids[2]).held.refreshes ?? 0, answeredEvents(w, ids[2]).length], [0, 0], "no decision for it: untouched, asked again next pass");
+});
+
+test("AC-10: a budget refusal, a failed call and an unreadable reply change no question and write no event; a model never expires a question for want of an answer", async (t) => {
+  const { w, ids } = await threeModelHolds(t);
+  const snapshot = () => ids.map((id) => [JSON.stringify(w.engine.item(id).held), eventCount(w, id)]);
+  const before = snapshot();
+  assert.ok(before.every(([held]) => held));
+  w.now = T0 + 25 * HOUR;
+  for (const [answer, wait] of [[{ ok: false, code: "budget" }, BUDGET_RETRY_MS], [{ ok: false, code: "unavailable" }, 31 * 60_000], [{ ok: true, text: "I think they are all fine." }, 31 * 60_000]]) {
+    const calls = rechecks(w);
+    recheckReply(w, () => answer);
+    await w.engine.tick();
+    assert.equal(rechecks(w), calls + 1, JSON.stringify(answer));
+    assert.deepEqual(snapshot(), before, `no hold changed and no event was written after ${JSON.stringify(answer)}`);
+    w.now += wait + 1;
+  }
+});
+
+test("AC-10: an answer for a question that changed meanwhile is dropped", async (t) => {
+  const { w, ids } = await threeModelHolds(t);
+  w.now = T0 + 25 * HOUR;
+  recheckReply(w, () => {
+    // the user answers item 1 while the model is thinking
+    w.store.trackerHandle().run("UPDATE item SET held=NULL WHERE id=?", ids[0]);
+    w.store.trackerHandle().run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", ids[0], "answered", JSON.stringify({ kind: "you", id: "user" }), JSON.stringify({ by: "you", via: "needs-you" }), w.now);
+    return { ok: true, text: JSON.stringify([{ item: 1, decision: "expire", why: "x" }]) };
+  });
+  await w.engine.tick();
+  assert.deepEqual(answeredEvents(w, ids[0]).map((e) => e.data.by), ["you"], "the model's late decision wrote nothing");
+});
+
+test("the View item read gives the item, its open steps, its question and its last 20 events oldest first; an unknown item is NOT_FOUND", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L2"], note: "go" });
+  await w.engine.dispatchDue();
+  await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "scope", text: "Which part?" } });
+  for (let n = 0; n < 25; n++) await w.engine.comment(you, { item: id, text: `note ${n}` });
+  const { item } = w.engine.itemDetail(id);
+  assert.deepEqual([item.id, item.number, item.project, item.title, item.why, item.state, item.question], [id, 1, P, "Something is wrong", "because", "active", "Which part?"]);
+  assert.deepEqual(item.steps, [{ name: "L2", round: 1, note: "go" }]);
+  assert.equal(item.events.length, 20);
+  assert.deepEqual(item.events.map((e) => e.seq), [...item.events.map((e) => e.seq)].sort((a, b) => a - b), "oldest first");
+  assert.deepEqual([item.events.at(-1).kind, item.events.at(-1).who, item.events.at(-1).note], ["commented", "you", "note 24"]);
+  assert.throws(() => w.engine.itemDetail("itm_nope"), (e) => e.code === "NOT_FOUND");
+  const h = await handlerAsked(t);
+  const ended = h.w.engine.itemDetail(h.id).item.events.find((e) => e.kind === "work-ended");
+  assert.deepEqual([ended.who, ended.agent, ended.step], ["box", "h2", "L2"]);
+});
+
+test("every wait carries its answer fields: the token, the sentence, the next kind with the agent or step, when it last reached the user", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.set(you, { item: id, ask: { reason: "scope", text: "Which part?" } });
+  const x = waitFor(w, id);
+  assert.deepEqual([x.waitId, x.holdSeq > 0, x.question, x.next, x.surfacedAt, x.refreshes], [id, true, "Which part?", { kind: "sorter" }, w.engine.item(id).held.since, 0]);
+});

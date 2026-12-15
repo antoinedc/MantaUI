@@ -82,7 +82,7 @@ export const tools: ToolDef[] = [
       reason: str("Required when dropping: one line."),
       mergeInto: str("The older item this is the same work as (id or #number)."),
       project: str("The project to place an unplaced item in."),
-      ask: { type: ["object", "null"], additionalProperties: false, required: ["reason", "text"], properties: { reason: { type: "string", enum: ["scope", "priority", "user-visible"] }, text: { type: "string", description: "A short question for the user." } }, description: "Hold the item with a question for the user; null clears it: the user's answer, or yours for a question you asked or on an item you filed." },
+      ask: { type: ["object", "null"], additionalProperties: false, required: ["reason", "text"], properties: { reason: { type: "string", enum: ["scope", "priority", "user-visible"] }, text: { type: "string", description: "ONE plain question sentence the user can answer on its own." }, options: { type: "array", minItems: 2, maxItems: 4, items: { type: "string", maxLength: 80 }, description: "When the answer is a pick: 2 to 4 short answers." }, recommended: { type: "string", maxLength: 80, description: "The option you recommend: exactly one of options." } }, description: "Hold the item with a question for the user; null clears it: the user's answer, or yours for a question you asked or on an item you filed." },
     }, ["priority", "owner", "state", "reason", "mergeInto", "project", "ask"]),
     execute: (args, context) => send("set", args, context),
   },

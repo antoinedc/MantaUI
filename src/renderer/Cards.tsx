@@ -12,7 +12,7 @@
 // one shared AskCardShell below (BET-458). BET-415 gave them the 30px icon
 // badge, plain-language titles, checkbox question options and a button ladder.
 
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { DraftingCompass, Shield, HelpCircle, Check, Send, ChevronDown, ArrowUpRight, Link2 } from "lucide-react";
 import type { PermissionRequest, ProgressRecord, QuestionRequest, OpencodeModel } from "../shared/types";
 import {
@@ -272,6 +272,11 @@ export function PermissionCard({
 // "(Recommended)" suffix, badge as a pill and preselect only for
 // single-select. Multiple questions → numbered sections + "N of M answered"
 // + one Submit. One dismissal affordance: the trailing Dismiss text action.
+//
+// Needs you's tracker questions use the same card with `answerInline` (off by default, so task and chat questions are untouched):
+// Submit stays enabled and an empty press says what is missing (native-style validation, the field focused), `custom: false` hides the
+// typed answer (choice-only), no options means one growing textarea, Enter is IME-safe, and the primary reads `Go with “B”` while B (the
+// recommended option) is the only thing chosen and nothing is typed. `busy` words the pressed button while its call is out.
 
 // The "<label> (Recommended)" suffix convention; stripped for display.
 const RECOMMENDED_RE = /\s*\(Recommended\)\s*$/i;
@@ -282,20 +287,41 @@ function parseRecommended(label: string): { text: string; recommended: boolean }
   return { text: label, recommended: false };
 }
 
+export type QuestionDetail = {
+  /** The options chosen, as the request gave them (the "(Recommended)" suffix kept). */
+  selected: string[];
+  /** What was typed, trimmed. */
+  typed: string;
+};
+
+/** The answer-inline limit on a typed answer (the box refuses more). */
+export const ANSWER_MAX_LENGTH = 1000;
+const COUNTER_FROM = 900;
+
 export function QuestionCard({
   request,
   onReply,
   onReject,
   note,
   failed = false,
+  answerInline = false,
+  busy = null,
+  describedBy,
 }: {
   request: QuestionRequest;
-  onReply: (answers: string[][]) => void;
+  /** `detail` tells the options chosen from what was typed (the answers alone can't). */
+  onReply: (answers: string[][], detail: QuestionDetail) => void;
   onReject: () => void;
   /** A line from the page, between the options and Submit (Needs you: what happens if no one answers). */
   note?: ReactNode;
   /** The last send failed: the choice is kept and Submit reads "Submit again". */
   failed?: boolean;
+  /** Needs you's tracker questions: see the header note. Off: the card is exactly the task / chat question card. */
+  answerInline?: boolean;
+  /** The call behind a button is out: the primary reads "Sending…" / Dismiss reads "Dismissing…". */
+  busy?: "submit" | "dismiss" | null;
+  /** The id of the page's text that says what each button leads to; both buttons carry it. */
+  describedBy?: string;
 }) {
   // Defensive: a malformed payload (missing `questions`, or a question with no
   // `options`) must not throw and blank the app. Normalize to safe arrays.
@@ -341,17 +367,38 @@ export function QuestionCard({
     });
   }
 
-  function handleSubmit() {
-    onReply(buildQuestionAnswers(selected, customValues));
-  }
-
   const canSubmit = canSubmitQuestion(selected, customValues);
+
+  const uid = useId();
+  const titleId = `${uid}-q`;
+  const errorId = `${uid}-err`;
+  const fieldRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
+  const groupRef = useRef<HTMLDivElement | null>(null);
+  // an empty Submit shows what is missing (and moves focus to it, which is what announces it); typing or choosing clears it
+  const [missing, setMissing] = useState(false);
+  const showMissing = answerInline && missing && !canSubmit;
+
+  function handleSubmit() {
+    if (answerInline && !canSubmit) {
+      setMissing(true);
+      // a screen reader reads the error with the field it lands on; without options the field is the box
+      (parsedQuestions[0]?.options.length ? groupRef.current?.querySelector("input") : fieldRef.current)?.focus();
+      return;
+    }
+    onReply(buildQuestionAnswers(selected, customValues), {
+      selected: Array.from(selected[0] ?? []),
+      typed: (customValues[0] ?? "").trim(),
+    });
+  }
   const answeredCount = selected.filter(
     (s, i) => s.size > 0 || (customValues[i] ?? "").trim().length > 0,
   ).length;
   const totalQuestions = rawQuestions.length;
   const isMulti = totalQuestions > 1;
   const singleInfo = totalQuestions === 1 ? parsedQuestions[0]?.info : undefined;
+  const recommended = parsedQuestions[0]?.options.find((o) => o.recommended);
+  const goWithOn = answerInline && !!recommended && selected[0]?.size === 1 && selected[0].has(recommended.origLabel) && !(customValues[0] ?? "").trim();
+  const primaryLabel = busy === "submit" ? "Sending…" : goWithOn ? `Go with “${recommended!.displayLabel}”` : failed ? "Submit again" : "Submit";
 
   // One option row — the spec's full-width `.opt` button. Selected/hover →
   // border-accent + accent-bg; the `.mk` mark is the 15px checkbox square,
@@ -409,7 +456,66 @@ export function QuestionCard({
 
   // The `.ask-free` free-text box — a bordered container with a leading Send
   // icon and a transparent input. Enter submits when the request is answerable.
-  function renderFreeText(qIdx: number) {
+  function renderFreeText(qIdx: number, hasOptions: boolean) {
+    const setValue = (v: string) =>
+      setCustomValues((prev) => {
+        const next = [...prev];
+        next[qIdx] = v;
+        return next;
+      });
+    if (answerInline) {
+      // The IME's confirming Enter must not send: `isComposing`, and keyCode 229 for the Safari ordering bug (guide ime-safe-enter-submit).
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key !== "Enter" || e.shiftKey) return;
+        e.preventDefault();
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        handleSubmit();
+      };
+      const value = customValues[qIdx] ?? "";
+      const common = {
+        value,
+        maxLength: ANSWER_MAX_LENGTH,
+        onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setValue(e.target.value),
+        onKeyDown,
+        "aria-label": hasOptions ? "Or type your own answer" : "Your answer",
+        "aria-invalid": showMissing && !hasOptions ? true : false,
+        "aria-describedby": showMissing && !hasOptions ? errorId : undefined,
+        className: "flex-1 min-w-0 bg-transparent border-0 outline-none text-meta text-text placeholder:text-text-faint",
+      };
+      return (
+        <>
+          <div className={"flex items-start gap-2 border rounded-md bg-bg px-3 py-2 focus-within:border-accent " + (showMissing && !hasOptions ? "border-danger" : "border-border")}>
+            <Send size={14} aria-hidden="true" className="text-text-quiet shrink-0 mt-[2px]" />
+            {hasOptions ? (
+              <input ref={(el) => (fieldRef.current = el)} type="text" placeholder="Or type your own answer…" {...common} />
+            ) : (
+              <textarea
+                ref={(el) => (fieldRef.current = el)}
+                required
+                rows={2}
+                placeholder="Type your answer…"
+                {...common}
+                className={common.className + " w-full resize-none leading-[1.45] [field-sizing:content] min-h-[2lh] max-h-[8lh]"}
+              />
+            )}
+          </div>
+          {!hasOptions && showMissing && (
+            <div id={errorId} className="mt-[6px] text-meta text-danger">
+              <span role="img" aria-label="Error">
+                ⚠
+              </span>{" "}
+              Type an answer, or dismiss the question.
+            </div>
+          )}
+          {/* the counter's room is reserved (hidden, not removed) so the card doesn't jump when it appears */}
+          {!hasOptions && (
+            <div aria-hidden={value.length < COUNTER_FROM} className={"mt-1 text-right text-meta text-text-faint " + (value.length >= COUNTER_FROM ? "" : "invisible")}>
+              {value.length} / {ANSWER_MAX_LENGTH}
+            </div>
+          )}
+        </>
+      );
+    }
     return (
       <div className="flex items-center gap-2 border border-border rounded-md bg-bg px-3 py-2">
         <Send size={14} aria-hidden="true" className="text-text-quiet shrink-0" />
@@ -437,7 +543,7 @@ export function QuestionCard({
     );
   }
 
-  return (
+  const shell = (
     <AskCardShell
       badge={<HelpCircle size={16} aria-hidden="true" />}
       badgeBg="var(--accent-bg)"
@@ -445,7 +551,7 @@ export function QuestionCard({
       // Single question → the header IS the question (2-line: header + question
       // sub). Multiple → keep a generic "Question" card title; each sub-question
       // renders its own numbered block in the body.
-      title={isMulti ? "Question" : singleInfo?.header ?? "Question"}
+      title={isMulti ? "Question" : answerInline ? <span id={titleId}>{singleInfo?.header ?? "Question"}</span> : singleInfo?.header ?? "Question"}
       subtitle={isMulti ? undefined : singleInfo?.question}
       body={
         <>
@@ -476,12 +582,26 @@ export function QuestionCard({
                   )}
 
                   {/* Full-width `.opt` option buttons. */}
-                  <div className="space-y-2">
-                    {options.map((opt) => renderOption(qIdx, multiple, opt))}
-                  </div>
+                  {(options.length > 0 || !answerInline) && (
+                    <div
+                      ref={answerInline ? groupRef : undefined}
+                      {...(answerInline && !multiple ? { role: "radiogroup", "aria-labelledby": titleId, "aria-invalid": showMissing, "aria-describedby": showMissing ? errorId : undefined } : {})}
+                      className="space-y-2"
+                    >
+                      {options.map((opt) => renderOption(qIdx, multiple, opt))}
+                    </div>
+                  )}
+                  {answerInline && options.length > 0 && showMissing && (
+                    <div id={errorId} className="mt-[6px] text-meta text-danger">
+                      <span role="img" aria-label="Error">
+                        ⚠
+                      </span>{" "}
+                      Pick one, or dismiss the question.
+                    </div>
+                  )}
 
-                  {/* `.ask-free` free-text box — always available. */}
-                  <div className="mt-2">{renderFreeText(qIdx)}</div>
+                  {/* `.ask-free` free-text box — always available (choice-only hides it on request). */}
+                  {!(answerInline && info.custom === false) && <div className="mt-2">{renderFreeText(qIdx, options.length > 0)}</div>}
                 </div>
               );
             })}
@@ -494,8 +614,15 @@ export function QuestionCard({
       actions={
         <>
           {/* Submit FIRST — the filled accent primary with a trailing ⏎ hint. */}
-          <Button tone="primary" onClick={handleSubmit} disabled={!canSubmit}>
-            {failed ? "Submit again" : "Submit"}
+          <Button
+            tone="primary"
+            // answer-inline: Submit stays enabled and a press with nothing chosen says what is missing (the form's submit)
+            type={answerInline ? "submit" : "button"}
+            onClick={answerInline ? undefined : handleSubmit}
+            disabled={answerInline ? busy != null : !canSubmit}
+            describedBy={describedBy}
+          >
+            {primaryLabel}
             <span className="text-on-accent opacity-70" aria-hidden="true">
               ⏎
             </span>
@@ -508,12 +635,26 @@ export function QuestionCard({
           )}
           {/* spacer pushes Dismiss to the far right */}
           <div className="flex-1" />
-          <Button tone="ghost" onClick={onReject} title="Dismiss this question">
-            Dismiss
+          <Button tone="ghost" onClick={onReject} title={answerInline ? "Stop asking this question" : "Dismiss this question"} describedBy={describedBy} disabled={answerInline && busy != null}>
+            {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
           </Button>
         </>
       }
     />
+  );
+  // a form of its own keeps the option groups of two cards on one page apart, and gives Enter and the button one way to submit
+  return answerInline ? (
+    <form
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        handleSubmit();
+      }}
+    >
+      {shell}
+    </form>
+  ) : (
+    shell
   );
 }
 

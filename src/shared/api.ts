@@ -58,7 +58,9 @@ import type {
   AgentProfile,
   AgentTrial,
   AgentSeat,
+  ItemWaitResult,
   NeedsYou,
+  TrackerItemRead,
   TaskQuestion,
   TaskQuestionEvent,
   ResearchSourceInput,
@@ -1563,6 +1565,12 @@ export interface Api {
   agentsQuestionAnswer(input: { id: string; answers: string[][] }): Promise<TaskQuestion>;
   agentsQuestionDismiss(input: { id: string }): Promise<TaskQuestion>;
   agentsNeedsYou(): Promise<NeedsYou>;
+  /** Needs you: answer a question the work tracker holds, right where it is listed. Exactly one of `answer` / `choice`. `holdSeq` is the token from the read; a hold that moved on is refused `STALE`. A refusal is a result (`ok: false`), a failure to reach the box throws. */
+  agentsItemWaitAnswer(input: { waitId: string; holdSeq: number; answer?: string; choice?: string }): Promise<ItemWaitResult>;
+  /** Needs you: "this question isn't relevant any more, stop asking it". Same token and refusals as the answer. */
+  agentsItemWaitDismiss(input: { waitId: string; holdSeq: number }): Promise<ItemWaitResult>;
+  /** View item: one tracked item, read-only (its why, open steps, question and last 20 events). */
+  agentsTrackerItem(input: { itemId: string }): Promise<TrackerItemRead>;
   /** The Fleet page: what is in progress or paused by the user, and what ended today (Fleet redesign 2026-11-28). */
   agentsTasks(): Promise<FleetTasks>;
   /** The Projects page's refresh icon: rewrite one project's summary now (skips the 15-minute wait). Resolves when the write has settled. */
