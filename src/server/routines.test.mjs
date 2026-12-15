@@ -3273,14 +3273,21 @@ test("AC-13: a routine in no project sends to a chat in its own folder", async (
   assert.equal(w.run(run.id).sent.at(-1).via, "composer");
 });
 
-test("AC-9: the line learns what Manta did: tasks it started after the message and before the person's next one, and whether it replied", async () => {
+/** A run that posted its card; `cardId` is the card's message and `at0` when it was posted (the chat's timeline and tasks are the test's to set). */
+async function cardedRun() {
   const { w, run } = await jobRun();
   await endWithItems(w, run, [item("a")]);
-  const cardId = w.run(run.id).sent[0].messageId;
-  const at0 = w.run(run.id).sent[0].at;
+  const sent = w.run(run.id).sent[0];
+  return { w, run, cardId: sent.messageId, at0: sent.at };
+}
+/** The task Manta handed the card to, started shortly after it. */
+const devTask = (at0) => ({ id: "job_dev", parentSessionID: "ses_chat1", agent: "agent-dev", title: "Fix the disk", status: "running", createdAt: at0 + 1000 });
+
+test("AC-9: the line learns what Manta did: tasks it started after the message and before the person's next one, and whether it replied", async () => {
+  const { w, run, cardId, at0 } = await cardedRun();
   // Manta handed it to @dev (and a routine's own task and a task after the person spoke again are not counted)
   w.tails.set("ses_chat1", [{ id: cardId, type: "synthetic" }, { id: "m2", type: "assistant" }, { id: "m3", type: "user", time: { created: at0 + 5000 } }]);
-  w.jobsDb.set("job_dev", { id: "job_dev", parentSessionID: "ses_chat1", agent: "agent-dev", title: "Fix the disk", status: "running", createdAt: at0 + 1000 });
+  w.jobsDb.set("job_dev", devTask(at0));
   w.jobsDb.set("job_late", { id: "job_late", parentSessionID: "ses_chat1", agent: "agent-reviewer", title: "Later", status: "running", createdAt: at0 + 9000 });
   w.jobsDb.set("job_other", { id: "job_other", parentSessionID: "ses_other", agent: "agent-dev", title: "Elsewhere", status: "running", createdAt: at0 + 1000 });
   const got = (await w.engine.runGet(run.id)).run.sent[0];
@@ -3298,12 +3305,9 @@ test("AC-9: the line learns what Manta did: tasks it started after the message a
 });
 
 test("AC-9: a report whose message has aged out of the newest records keeps what was credited to it and is credited nothing new", async () => {
-  const { w, run } = await jobRun();
-  await endWithItems(w, run, [item("a")]);
-  const cardId = w.run(run.id).sent[0].messageId;
-  const at0 = w.run(run.id).sent[0].at;
+  const { w, run, cardId, at0 } = await cardedRun();
   w.tails.set("ses_chat1", [{ id: cardId, type: "synthetic" }, { id: "m2", type: "assistant" }]);
-  w.jobsDb.set("job_dev", { id: "job_dev", parentSessionID: "ses_chat1", agent: "agent-dev", title: "Fix the disk", status: "running", createdAt: at0 + 1000 });
+  w.jobsDb.set("job_dev", devTask(at0));
   const before = (await w.engine.runGet(run.id)).run.sent[0];
   assert.deepEqual([before.next.map((n) => n.jobId), before.replied], [["job_dev"], true]);
   // days later: 200 newer records push the message out of the window, and unrelated work has started in the chat

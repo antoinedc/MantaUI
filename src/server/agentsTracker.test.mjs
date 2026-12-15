@@ -752,13 +752,14 @@ test("Open conversation for a question Manta holds: the most recently ACTIVE cha
   await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
 }));
 
-test("routines' chat: a project's chat is the topics chat while it exists, else the newest chat Manta leads there, else ONE new chat that every later run and send reuses; a folder in no project gets a chat in that folder", async () => {
-  const holder = { f: null };
-  const tmux = {
+/** A tmux whose new windows register themselves as chats of the fixture world (after `delayMs`, the moment a second lookup must not race). */
+function chatMakingTmux(holder, delayMs = 0) {
+  return {
     listProjects: async () => holder.f.world.tmuxProjects.map((p) => ({ ...p })),
     newWindow: async (a) => {
       const w = holder.f.world;
       w.newWindows.push(a);
+      if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
       const sid = `ses_made${w.newWindows.length}`;
       w.sessions[sid] = { id: sid, directory: a.cwd, time: { created: 1, updated: 9_000 + w.newWindows.length } };
       w.tmuxProjects.push({ tmuxSession: a.sessionName, defaultCwd: a.cwd, windows: [{ index: 1, opencodeSessionId: sid, paneCurrentPath: a.cwd }] });
@@ -767,6 +768,11 @@ test("routines' chat: a project's chat is the topics chat while it exists, else 
     newSession: async () => ({ windowIndex: 0 }),
     restampSessionId: async () => {},
   };
+}
+
+test("routines' chat: a project's chat is the topics chat while it exists, else the newest chat Manta leads there, else ONE new chat that every later run and send reuses; a folder in no project gets a chat in that folder", async () => {
+  const holder = { f: null };
+  const tmux = chatMakingTmux(holder);
   let live = null;
   const f = await fixture({ extra: { tmux, topicsLead: { projectChatOf: async () => null, liveChatOf: async () => live, topicInChat: () => ({ ok: false }) } } });
   holder.f = f;
@@ -798,20 +804,7 @@ test("routines' chat: a project's chat is the topics chat while it exists, else 
 
 test("routines' chat: two runs of a project that has no chat yet, started together, make ONE chat and both get it as their parent", async () => {
   const holder = { f: null };
-  const tmux = {
-    listProjects: async () => holder.f.world.tmuxProjects.map((p) => ({ ...p })),
-    newWindow: async (a) => {
-      const w = holder.f.world;
-      w.newWindows.push(a);
-      await new Promise((r) => setTimeout(r, 25)); // the window takes a moment: a second lookup in that moment must wait, not make its own
-      const sid = `ses_made${w.newWindows.length}`;
-      w.sessions[sid] = { id: sid, directory: a.cwd, time: { created: 1, updated: 9_000 } };
-      w.tmuxProjects.push({ tmuxSession: a.sessionName, defaultCwd: a.cwd, windows: [{ index: 1, opencodeSessionId: sid, paneCurrentPath: a.cwd }] });
-      return { sessionId: sid, windowIndex: 1 };
-    },
-    newSession: async () => ({ windowIndex: 0 }),
-    restampSessionId: async () => {},
-  };
+  const tmux = chatMakingTmux(holder, 25); // the window takes a moment: a second lookup in that moment must wait, not make its own
   const f = await fixture({ extra: { tmux } });
   holder.f = f;
   try {
