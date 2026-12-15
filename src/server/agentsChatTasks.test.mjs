@@ -864,8 +864,8 @@ test("AC-9.1/9.2 continueJob: only a finished task of THIS conversation, this ag
     const first = await f.engine.chatStart(startCall(f));
     const job = f.world.records.find((j) => j.id === first.jobId);
     const cant = "That task can't be continued from here";
-    // still running
-    refused(await f.engine.chatStart(startCall(f, { continueJob: job.id })), cant);
+    // still running: the sentence says what to do instead
+    refused(await f.engine.chatStart(startCall(f, { continueJob: job.id })), "That task is still running. Send it a message with delegate_send, or stop it with delegate_stop");
     job.status = "done";
     // wrong project
     refused(await f.engine.chatStart(startCall(f, { continueJob: job.id, project: MANTAUI })), "That task is in Ronda; continue it there or start a new task");

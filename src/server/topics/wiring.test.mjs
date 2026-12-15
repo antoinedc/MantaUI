@@ -15,6 +15,7 @@ import { createTopicsEngine } from "./wiring.mjs";
 import { createTopicStore } from "./store.mjs";
 import { PLANNER_VERSION } from "./unitPlan.mjs";
 import { READ_BUDGET_MS } from "./migration.mjs";
+import { chatChainOf } from "../chatChain.mjs";
 
 const forbidden = (name) => () => {
   throw new Error(`the sorting plan must never call ${name}`);
@@ -240,6 +241,19 @@ test("Done is refused for a question that appeared inside the status cache windo
     status.value = { ses_a: { attention: "question" } };
     assert.deepEqual(await b.engine.live.lead.done({ sessionId: "ses_a", topicId: "t_a", conclusion: "Fixed.", kind: "done" }), { ok: false, error: "A question is waiting on you in this topic" });
     assert.equal(b.engine.live.live.topic("t_a").doneAt, null);
+  } finally {
+    b.done();
+  }
+});
+
+test("the chat chain the box wires reads the real topics engine's lineage: a /clear predecessor outside the handoff chain is in the chain", async () => {
+  const b = await box();
+  try {
+    b.engine.live.live.createThread({ project: "envie", key: "ses_a", liveSessionId: "ses_a", createdBy: "migration" });
+    b.engine.live.onConversationReplaced("ses_a", "ses_cleared"); // a /clear: ses_cleared is not in any handoff chain of ses_a
+    const handoff = { chainOf: (sid) => [sid] };
+    assert.deepEqual([...chatChainOf("ses_cleared", { handoff, topics: b.engine })].sort(), ["ses_a", "ses_cleared"], "the lineage is read from engine.live, not skipped");
+    assert.deepEqual(chatChainOf("ses_stranger", { handoff, topics: b.engine }), ["ses_stranger"]);
   } finally {
     b.done();
   }

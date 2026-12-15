@@ -224,7 +224,7 @@ test("index.mjs: the engine is wired into every seam the spec names", () => {
   assert.match(index, /deferSettlement: \(sid\) => handoffEngine\.hasPendingSend\(sid\)/);
   assert.match(index, /cancelPendingHandoff: \(sid\) => handoffEngine\.cancelPendingSends\(sid\)/);
   assert.match(index, /isHandoffSuccessor: \(sid\) => handoffEngine\.isSuccessor\(sid\)/);
-  assert.match(index, /replacementChain: \(sid\) => handoffEngine\.chainOf\(sid\)/);
+  assert.match(index, /replacementChain: \(sid\) => chatChainOf\(sid, \{ handoff: handoffEngine, topics: topicsEngineRef\.current \}\)/);
   // the session graph reads the handoff chain / successor (and nothing resolves display parents any more)
   assert.match(index, /successorOf: \(sid\) => handoffEngine\.successorOf\(sid\)/);
   assert.doesNotMatch(index, /findSessionReferences|sessionReferences/);
