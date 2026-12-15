@@ -165,6 +165,41 @@ describe("ChatPanel — routine run", () => {
       expect(composer().textContent).not.toContain("Sent to the");
     });
 
+    it("a send that succeeds clears only what it sent: words typed and files attached while it was in flight stay", async () => {
+      let finish: (v: { ok: true; sessionId: string; messageId: string; chatName: string }) => void = () => {};
+      const send = vi.fn(() => new Promise<{ ok: true; sessionId: string; messageId: string; chatName: string }>((res) => (finish = res)));
+      let uploads = 0;
+      await open(routineRunMessages(), {}, { routinesSendToChat: send, getPathForFile: () => "", uploadBuffer: () => Promise.resolve(`/up/file-${++uploads}.png`) });
+      const attach = async (name: string) => {
+        const input = composer().querySelector('input[type="file"]') as HTMLInputElement;
+        const file = new File([new Uint8Array([1])], name, { type: "image/png" });
+        await act(async () => {
+          Object.defineProperty(input, "files", { value: [file], configurable: true });
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await h!.flush();
+      };
+      const chips = () => composer().querySelectorAll('[aria-label="Remove attachment"]').length;
+      const box = await typeIntoBox("fix this");
+      await attach("first.png");
+      expect(chips()).toBe(1);
+      await click(labelled("Send the report to the chat"));
+      expect(send).toHaveBeenCalledWith({ runId: "run_dg_23", text: "fix this", files: [{ remotePath: "/up/file-1.png", mime: "image/png", filename: "first.png" }] });
+      // while the box is answering: more words and a second file
+      await typeIntoBox("fix this, and also the footer");
+      await attach("second.png");
+      expect(chips()).toBe(2);
+      await act(async () => {
+        finish({ ok: true, sessionId: "ses_chat", messageId: "msg_1", chatName: "better-ui" });
+      });
+      await h!.flush();
+      expect(composer().textContent).toContain("Sent to the better-ui chat.");
+      expect(box.value).toBe("fix this, and also the footer");
+      expect(chips()).toBe(1);
+      expect(composer().textContent).toContain("second.png");
+      expect(composer().textContent).not.toContain("first.png");
+    });
+
     it("a run with no report has nothing to send: no composer", async () => {
       const store = createRoutinesStore();
       const { run } = await store.runGet("run_dg_23");

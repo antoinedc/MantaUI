@@ -636,18 +636,19 @@ export function buildReportMessage(routine, run, userText) {
 
 /**
  * What a chat's timeline says came after one message: whether an assistant message followed it, and when the person next wrote
- * (the end of its answer). A message that is not in the (newest) records read says nothing: not replied, no end.
+ * (the end of its answer). `found:false` when the message is not in the (newest) records read: then the span is UNKNOWN, not empty and
+ * not unbounded, and the caller must neither add credit nor take any back.
  */
 export function answerSpanOf(records, messageId) {
   const list = Array.isArray(records) ? records : [];
   const at = list.findIndex((r) => r?.id === messageId);
-  if (at === -1) return { replied: false, endAt: null };
+  if (at === -1) return { found: false, replied: false, endAt: null };
   let replied = false;
   for (let i = at + 1; i < list.length; i++) {
-    if (list[i]?.type === "user") return { replied, endAt: Number(list[i]?.time?.created) || null };
+    if (list[i]?.type === "user") return { found: true, replied, endAt: Number(list[i]?.time?.created) || null };
     if (list[i]?.type === "assistant") replied = true;
   }
-  return { replied, endAt: null };
+  return { found: true, replied, endAt: null };
 }
 
 /** The agent a task ran as, by its slug (`agent-dev` → `dev`); null for a plain task. */
@@ -2111,6 +2112,8 @@ export function createRoutinesEngine(deps) {
       try {
         const tail = (await chatTail(e.sessionId)) ?? [];
         const span = answerSpanOf(tail, e.messageId);
+        // the message has aged out of the newest records: what was credited to it stays, and nothing later is credited (the span's end is unknown)
+        if (!span.found) continue;
         const started = ((await jobsOf(e.sessionId)) ?? []).filter(
           (j) => !j.routine && !j.supersededBy && (j.createdAt ?? 0) >= e.at && (span.endAt == null || (j.createdAt ?? 0) < span.endAt),
         );

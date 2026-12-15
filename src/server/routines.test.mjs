@@ -3297,6 +3297,31 @@ test("AC-9: the line learns what Manta did: tasks it started after the message a
   assert.deepEqual([waiting.next, waiting.replied], [[], false]);
 });
 
+test("AC-9: a report whose message has aged out of the newest records keeps what was credited to it and is credited nothing new", async () => {
+  const { w, run } = await jobRun();
+  await endWithItems(w, run, [item("a")]);
+  const cardId = w.run(run.id).sent[0].messageId;
+  const at0 = w.run(run.id).sent[0].at;
+  w.tails.set("ses_chat1", [{ id: cardId, type: "synthetic" }, { id: "m2", type: "assistant" }]);
+  w.jobsDb.set("job_dev", { id: "job_dev", parentSessionID: "ses_chat1", agent: "agent-dev", title: "Fix the disk", status: "running", createdAt: at0 + 1000 });
+  const before = (await w.engine.runGet(run.id)).run.sent[0];
+  assert.deepEqual([before.next.map((n) => n.jobId), before.replied], [["job_dev"], true]);
+  // days later: 200 newer records push the message out of the window, and unrelated work has started in the chat
+  w.tails.set("ses_chat1", Array.from({ length: 200 }, (_, i) => ({ id: `new${i}`, type: i % 2 ? "assistant" : "user", time: { created: at0 + 9e6 + i } })));
+  w.jobsDb.set("job_unrelated", { id: "job_unrelated", parentSessionID: "ses_chat1", agent: "agent-reviewer", title: "Something else", status: "running", createdAt: at0 + 9e6 });
+  w.jobsDb.get("job_dev").status = "done";
+  const after = (await w.engine.runGet(run.id)).run.sent[0];
+  assert.deepEqual(after.next, before.next, "what was established stays (not even a status change is read without the span)");
+  assert.equal(after.replied, true);
+  // a report that never had anything credited does not collect unrelated work either
+  const { w: w2, run: run2 } = await jobRun();
+  await endWithItems(w2, run2, [item("b")]);
+  w2.tails.set("ses_chat1", [{ id: "other", type: "user", time: { created: 1 } }]);
+  w2.jobsDb.set("job_late", { id: "job_late", parentSessionID: "ses_chat1", agent: "agent-dev", title: "Later", status: "running", createdAt: w2.run(run2.id).sent[0].at + 5 });
+  const none = (await w2.engine.runGet(run2.id)).run.sent[0];
+  assert.deepEqual([none.next, none.replied], [[], false]);
+});
+
 test("the line's data is told when the card arrives or can never arrive, and a task event in the chat has the run re-read it", async () => {
   const { w, run } = await jobRun();
   const { job } = await endWithItems(w, run, [item("a")]);
@@ -3325,6 +3350,6 @@ test("units: items are cleaned, deduplicated and turned into a card", () => {
   assert.deepEqual(d.open[1], { key: "n", title: "Problem n", sentAt: 9, runId: "r2" });
   assert.deepEqual(dedupeFindings({ outcome: "nothing" }, open, { at: 9, runId: "r" }).open, []);
   assert.deepEqual(dedupeFindings({ outcome: "findings" }, open, { at: 9, runId: "r" }).open, open);
-  assert.deepEqual(answerSpanOf([{ id: "a", type: "synthetic" }, { id: "b", type: "assistant" }], "zzz"), { replied: false, endAt: null });
-  assert.deepEqual(answerSpanOf([{ id: "a", type: "user" }, { id: "b", type: "user", time: { created: 7 } }], "a"), { replied: false, endAt: 7 });
+  assert.deepEqual(answerSpanOf([{ id: "a", type: "synthetic" }, { id: "b", type: "assistant" }], "zzz"), { found: false, replied: false, endAt: null }, "not in the records read: unknown, not empty");
+  assert.deepEqual(answerSpanOf([{ id: "a", type: "user" }, { id: "b", type: "user", time: { created: 7 } }], "a"), { found: true, replied: false, endAt: 7 });
 });

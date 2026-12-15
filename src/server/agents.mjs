@@ -9228,7 +9228,15 @@ export function createAgentsEngine({
    * conversation" makes one, and reused by every later run). A folder in no project (`project` null): the most recently active chat Manta leads in
    * that folder, else a new one there. Throws a sentence when no chat can be made.
    */
-  async function routineChat({ directory, project = null }) {
+  const routineChatLocks = new Map(); // one lookup-and-create at a time per project (or per folder for a folder in no project)
+  function routineChat(input) {
+    const key = input?.project?.slug ?? `dir:${input?.directory}`;
+    let lock = routineChatLocks.get(key);
+    if (!lock) routineChatLocks.set(key, (lock = createMutex()));
+    // (two routines due together both find no chat: the second must wait for the first's, not make another)
+    return lock.runExclusive(() => findOrMakeRoutineChat(input));
+  }
+  async function findOrMakeRoutineChat({ directory, project = null }) {
     const slug = project?.slug ?? null;
     const named = (sessionId) => ({ sessionId, chatName: project?.name ?? basename(String(directory).replace(/\/+$/, "")) ?? "chat" });
     if (slug && typeof topicsLead?.liveChatOf === "function") {

@@ -102,8 +102,10 @@ export function RoutineComposer({ run, routine, onSent }: { run: RoutineRun; rou
     setNotice(null);
     try {
       const r = await window.api.routinesSendToChat({ runId: run.id, text, ...(media.length > 0 ? { files: media } : {}) });
-      setInput("");
-      setAttachments([]);
+      // only the draft that was sent is cleared: words typed and files attached while the send was in flight stay for the next one
+      setInput((now) => (now === input ? "" : now));
+      const sentIds = new Set(sent.map((a) => a.id));
+      setAttachments((now) => now.filter((a) => !sentIds.has(a.id)));
       setNotice(`Sent to the ${r.chatName} chat.`);
       onSent?.();
     } catch (e) {

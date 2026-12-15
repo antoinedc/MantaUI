@@ -795,3 +795,37 @@ test("routines' chat: a project's chat is the topics chat while it exists, else 
     assert.equal(f.world.newWindows.length, 2);
   } finally { await f.cleanup(); }
 });
+
+test("routines' chat: two runs of a project that has no chat yet, started together, make ONE chat and both get it as their parent", async () => {
+  const holder = { f: null };
+  const tmux = {
+    listProjects: async () => holder.f.world.tmuxProjects.map((p) => ({ ...p })),
+    newWindow: async (a) => {
+      const w = holder.f.world;
+      w.newWindows.push(a);
+      await new Promise((r) => setTimeout(r, 25)); // the window takes a moment: a second lookup in that moment must wait, not make its own
+      const sid = `ses_made${w.newWindows.length}`;
+      w.sessions[sid] = { id: sid, directory: a.cwd, time: { created: 1, updated: 9_000 } };
+      w.tmuxProjects.push({ tmuxSession: a.sessionName, defaultCwd: a.cwd, windows: [{ index: 1, opencodeSessionId: sid, paneCurrentPath: a.cwd }] });
+      return { sessionId: sid, windowIndex: 1 };
+    },
+    newSession: async () => ({ windowIndex: 0 }),
+    restampSessionId: async () => {},
+  };
+  const f = await fixture({ extra: { tmux } });
+  holder.f = f;
+  try {
+    const project = await f.engine.routineProjectOf(f.folders[RONDA]);
+    const [a, b, c] = await Promise.all([
+      f.engine.routineChat({ directory: f.folders[RONDA], project }),
+      f.engine.routineChat({ directory: join(f.folders[RONDA], "sub"), project }),
+      f.engine.routineChat({ directory: f.folders[RONDA], project }),
+    ]);
+    assert.equal(f.world.newWindows.length, 1, "exactly one chat was created");
+    assert.deepEqual([a.sessionId, b.sessionId, c.sessionId], ["ses_made1", "ses_made1", "ses_made1"], "every run's parent is that chat");
+    // a folder in no project has its own chat, made once too, without waiting behind the project's
+    const [x, y] = await Promise.all([f.engine.routineChat({ directory: "/nowhere/x", project: null }), f.engine.routineChat({ directory: "/nowhere/x", project: null })]);
+    assert.equal(x.sessionId, y.sessionId);
+    assert.equal(f.world.newWindows.length, 2);
+  } finally { await f.cleanup(); }
+});
