@@ -665,11 +665,12 @@ test("matchKinds with project patterns: whole command and each part of a compoun
   assert.deepEqual(matchKinds(bashPart("make ship"), { home: HOME }), [], "without the page's patterns nothing matches");
 });
 
-test("buildJobPrompt: a specialist's prompt sends a decision to the question tool and its summary before its report section; every other job is unchanged", () => {
+test("buildJobPrompt: every job sends a decision to the question tool (it returns at once, FR-7); a specialist's summary comes before its report section", () => {
   const base = { prompt: "do it", worktree: "/wt", branch: "job/x", ceilingMs: 60_000, autonomy: "## Your limits\nx" };
   const plain = buildJobPrompt(base);
   const spec = buildJobPrompt({ ...base, specialist: true });
-  assert.match(plain, /then\nend your turn with the question\./);
+  assert.match(plain, /If you need the user to decide, use the question tool\. It returns at once\nwith a note that the question is waiting; keep working on what doesn't depend on the\nanswer\./);
+  assert.doesNotMatch(plain, /end your turn with the question/);
   assert.match(plain, /When you are done, end with a short summary of what you changed and why\./);
   assert.match(spec, /If you need the user to decide, use the question tool\. It returns at once\nwith a note that the question is waiting; keep working on what doesn't depend on the\nanswer\. The answer arrives later as a message from the user\. Put what you found and\nwhat you recommend in the question itself \(mark the option you recommend "\(Recommended\)"\)\./);
   assert.match(spec, /When you are done, write a short summary of what you changed and why\./);
