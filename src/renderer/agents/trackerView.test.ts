@@ -216,6 +216,8 @@ describe("the answer-inline card's words (design note 2026-12-14-needs-you-answe
     expect(e("answered", { who: "agent", agentName: "Sorter", by: "sorter" })).toBe("Manta settled the question");
     expect(e("answered", { who: "box", why: "the item was closed" })).toBe("The question was settled on its own: the item was closed");
     expect(e("answered", { who: "manta", why: "it was sorted" })).toBe("Manta settled the question: it was sorted");
+    expect(e("answered", { who: "box", by: "manta", why: "the CLI fix is published" })).toBe("Answered by Manta (your settings): the CLI fix is published");
+    expect(e("settle-undone", { who: "you" })).toBe("You asked to be asked this question instead.");
     expect(e("refreshed", { why: "Still waiting on it." })).toBe("Manta checked the question: still relevant. Still waiting on it.");
     expect(e("label-added", { step: "Build", agentName: "Dev" })).toBe("Manta added the step “Build” for Dev.");
     expect(e("label-removed", { step: "Build", note: "done" })).toBe("The step “Build” was closed: done.");

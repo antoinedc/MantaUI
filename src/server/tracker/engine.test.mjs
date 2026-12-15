@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
 import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, NUDGE_GIVE_UP_MS, FILE_CAP_PER_PROJECT_DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine } from "./engine.mjs";
 import { parseSetup } from "./setup.mjs";
+import { effectivePolicy } from "../autonomy.mjs";
 
 const T0 = 1_800_000_000_000;
 const P = "proj-1";
@@ -33,7 +34,7 @@ function world(t, extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-tracker-"));
   const setupData = extra.setupData ?? SETUP;
   const path = join(dir, "state.sqlite");
-  const w = { now: T0, launches: [], jobs: new Map(), asks: [], askOpts: [], timers: [], seats: null, launchResult: () => ({ ok: true }), askResult: () => ({ ok: false, code: "budget" }), warnings: [], path };
+  const w = { now: T0, launches: [], jobs: new Map(), asks: [], askOpts: [], settleAsks: [], settleResult: () => ({ ok: false, code: "budget" }), timers: [], seats: null, launchResult: () => ({ ok: true }), askResult: () => ({ ok: false, code: "budget" }), warnings: [], path };
   const make = (overrides = {}) => {
     const store = createRequestStore({ path, now: () => w.now });
     const engine = createTrackerEngine({
@@ -47,7 +48,8 @@ function world(t, extra = {}) {
         return out;
       },
       jobById: async (id) => w.jobs.get(id) ?? null,
-      ask: async (prompt, opts) => { w.asks.push(prompt); w.askOpts.push(opts); return w.askResult(prompt); },
+      // the settle check's own call is kept apart: a test that counts the sorter's and chaser's calls never sees it
+      ask: async (prompt, opts) => { if (opts?.kind === "settle") { w.settleAsks.push(prompt); return w.settleResult(prompt); } w.asks.push(prompt); w.askOpts.push(opts); return w.askResult(prompt); },
       setTimer: (fn, ms) => { w.timers.push(ms); return { unref() {} }; }, clearTimer: () => {},
       log: { warn: (m) => w.warnings.push(m) },
       ...extra, ...overrides,
@@ -3573,4 +3575,264 @@ test("every wait carries its answer fields: the token, the sentence, the next ki
   await w.engine.set(you, { item: id, ask: { reason: "scope", text: "Which part?" } });
   const x = waitFor(w, id);
   assert.deepEqual([x.waitId, x.holdSeq > 0, x.question, x.next, x.surfacedAt, x.refreshes], [id, true, "Which part?", { kind: "sorter" }, w.engine.item(id).held.since, 0]);
+});
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the settle check (spec 2026-12-15 §5, AC-8 … AC-13): a question the user's settings already answer is settled by Manta
+// ---------------------------------------------------------------------------------------------------------------------
+const sorterCall = { kind: "sorter", id: "s", project: P };
+const chaserCall = { kind: "chaser", id: "c", project: P };
+const AUTONOMOUS_POLICY = effectivePolicy({ mode: "autonomous", overrides: { spend: "tell" } });
+const BALANCED_POLICY = effectivePolicy({ mode: "balanced" });
+const settleReply = (over = {}) => ({ ok: true, text: JSON.stringify([{ id: 1, option: "Close it", kind: "close-item", regression: false, userOnly: false, product: false, projectForbids: false, why: "the fix shipped", ...over }]) });
+const CLOSE_ASK = { reason: "scope", text: "The CLI fix is published as ethernal-cli 2.4.0, so can this item be closed?", options: ["Close it", "Keep it open"], recommended: "Close it", act: { kind: "close-item" } };
+const settleWorld = (t, extra = {}) => world(t, { settleChecks: true, autonomyPolicy: async () => AUTONOMOUS_POLICY, ...extra });
+const notesOf = (w) => w.engine.takeNotes(P);
+
+test("AC-8: the chaser's ask that says it would close the item (act close-item, recommended) is settled with NO model call: the item is done, one answer by Manta is recorded, one note is queued, and Needs you does not list it", async (t) => {
+  const w = settleWorld(t);
+  const id = await idOf(w);
+  await w.engine.set(chaserCall, { item: id, ask: CLOSE_ASK });
+  assert.deepEqual(waitsOf(w), [], "while the check has not looked at it, it is nobody's question");
+  assert.equal(w.engine.item(id).held.settle.pending, true);
+  await w.engine.tick();
+  assert.deepEqual(w.settleAsks, [], "no model call");
+  const item = w.engine.item(id);
+  assert.equal(item.state, "done");
+  assert.equal(item.held, null);
+  const [a] = events(w, id, "answered").map((e) => JSON.parse(e.data));
+  assert.deepEqual({ by: a.by, via: a.via, kind: a.kind, level: a.level, choice: a.choice, reason: a.reason, question: a.question }, { by: "manta", via: "settle", kind: "close-item", level: "tracker", choice: "Close it", reason: "scope", question: CLOSE_ASK.text });
+  assert.equal(JSON.parse(events(w, id, "answered")[0].actor).id, "manta");
+  const note = notesOf(w);
+  assert.match(note, /I settled #1 myself/);
+  assert.match(note, /closed it/);
+  assert.match(note, /Say “undo #1” to reopen it and have me ask you\./);
+  assert.equal(notesOf(w), null, "said once");
+  assert.deepEqual(waitsOf(w), []);
+});
+
+test("AC-8 (a wait): the answer that is only to wait changes nothing but hides the item for a day, then it is looked at again", async (t) => {
+  const w = settleWorld(t);
+  const id = await idOf(w);
+  await w.engine.set(chaserCall, { item: id, ask: { reason: "scope", text: "The Mac is unreachable: wait, ship unverified, or drop it?", options: ["Wait for the Mac", "Ship unverified", "Drop it"], recommended: "Wait for the Mac", act: { kind: "wait" } } });
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null);
+  assert.equal(w.engine.item(id).state, "open");
+  assert.equal(sql(w, "SELECT not_before AS n FROM item WHERE id=?", id).n, w.now + DAY);
+  assert.deepEqual(w.settleAsks, []);
+});
+
+test("AC-9: a merge under Autonomous is settled through Manta in the project's chat, after the model's project check; under Balanced it goes to the user with no model call; unreadable settings go to the user", async (t) => {
+  const posts = [];
+  const ask = { reason: "user-visible", text: "The fix is approved and green. Merge it now, or tell me what's holding it?", options: ["Merge it", "Hold it"], recommended: "Merge it", act: { kind: "merge" } };
+  // Autonomous
+  const a = settleWorld(t, { postToManta: async (p) => { posts.push(p); return { ok: true }; } });
+  a.settleResult = () => settleReply({ option: "Merge it", kind: "merge" });
+  const ida = await idOf(a);
+  await a.engine.set(sorterCall, { item: ida, ask });
+  await a.engine.tick();
+  assert.equal(a.settleAsks.length, 1, "the one project check");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].project, P);
+  assert.match(posts[0].text, /^Settled under your settings \(done without asking\): “The fix is approved and green\./);
+  assert.match(posts[0].text, /→ “Merge it”\. Do it, then report in one line\.$/);
+  assert.equal(a.engine.item(ida).held, null);
+  const ans = events(a, ida, "answered").map((e) => JSON.parse(e.data))[0];
+  assert.deepEqual([ans.by, ans.kind, ans.level], ["manta", "merge", "auto"]);
+  assert.match(notesOf(a), /I settled #1 myself \(done without asking\): Merge it/);
+  // Balanced: merge = ask
+  const b = settleWorld(t, { autonomyPolicy: async () => BALANCED_POLICY, postToManta: async (p) => { posts.push(p); return { ok: true }; } });
+  const idb = await idOf(b);
+  await b.engine.set(sorterCall, { item: idb, ask });
+  await b.engine.tick();
+  assert.deepEqual(b.settleAsks, [], "no model call");
+  assert.deepEqual(waitsOf(b).map((x) => [x.itemId, x.reason]), [[idb, "user-visible"]]);
+  // unreadable settings
+  const c = settleWorld(t, { autonomyPolicy: async () => { throw new Error("config unreadable"); }, postToManta: async (p) => { posts.push(p); return { ok: true }; } });
+  const idc = await idOf(c);
+  await c.engine.set(sorterCall, { item: idc, ask });
+  await c.engine.tick();
+  assert.deepEqual(c.settleAsks, []);
+  assert.deepEqual(waitsOf(c).map((x) => x.itemId), [idc]);
+  assert.equal(posts.length, 1, "only the Autonomous one told Manta");
+});
+
+test("AC-9: an action outside the tracker is not settled when Manta can't be told (no chat of the project is open): the user is asked as before", async (t) => {
+  const w = settleWorld(t, { postToManta: async () => ({ ok: false, code: "NO_CHAT" }) });
+  w.settleResult = () => settleReply({ option: "Merge it", kind: "merge" });
+  const id = await idOf(w);
+  await w.engine.set(sorterCall, { item: id, ask: { reason: "user-visible", text: "Merge it now?", options: ["Merge it", "Hold it"], recommended: "Merge it", act: { kind: "merge" } } });
+  await w.engine.tick();
+  assert.equal(events(w, id, "answered").length, 0);
+  assert.deepEqual(waitsOf(w).map((x) => x.itemId), [id]);
+});
+
+const MERGE_NOW = { reason: "user-visible", text: "Merge it now?", options: ["Merge it", "Hold it"], recommended: "Merge it", act: { kind: "merge" } };
+test("AC-9: the project's written rules that can't be read are not 'no rules': a merge is the user's, Manta is told nothing; a close needs no rules and is still settled", async (t) => {
+  const posts = [];
+  const w = settleWorld(t, { postToManta: async (p) => { posts.push(p); return { ok: true }; }, rulesFor: async () => { throw new Error("disk error"); } });
+  w.settleResult = () => settleReply({ option: "Merge it", kind: "merge" });
+  const id = await idOf(w);
+  await w.engine.set(sorterCall, { item: id, ask: MERGE_NOW });
+  await w.engine.tick();
+  assert.deepEqual(posts, []);
+  assert.equal(events(w, id, "answered").length, 0);
+  assert.deepEqual(waitsOf(w).map((x) => x.itemId), [id]);
+  const c = settleWorld(t, { rulesFor: async () => { throw new Error("disk error"); } });
+  const cid = await idOf(c);
+  await c.engine.set(chaserCall, { item: cid, ask: CLOSE_ASK });
+  await c.engine.tick();
+  assert.equal(c.engine.item(cid).state, "done");
+});
+
+test("AC-9: a question replaced while the model was deciding is neither acted on nor recorded: Manta is told nothing and no answer is written for the old question", async (t) => {
+  const posts = [];
+  const w = settleWorld(t, { postToManta: async (p) => { posts.push(p); return { ok: true }; } });
+  const id = await idOf(w);
+  await w.engine.set(sorterCall, { item: id, ask: MERGE_NOW });
+  const NEXT = { reason: "scope", text: "Which of the two screens comes first?", options: ["The list", "The detail"] };
+  let replaced = false;
+  w.settleResult = async () => {
+    if (!replaced) { replaced = true; await w.engine.set(sorterCall, { item: id, ask: NEXT }); } // another ask takes the hold's place during the model call
+    return settleReply({ option: "Merge it", kind: "merge" });
+  };
+  await w.engine.tick();
+  assert.equal(replaced, true);
+  assert.deepEqual(posts, [], "nothing is sent to Manta for a question that is no longer the hold");
+  assert.equal(events(w, id, "answered").length, 0, "nothing is recorded");
+  assert.doesNotMatch(notesOf(w) ?? "", /I settled/, "and nothing is said");
+  assert.equal(w.engine.item(id).held.text, NEXT.text, "the new question is the hold");
+});
+
+test("AC-10: a regression, a product call, a user-only thing, no clear answer, and a project that forbids it each reach the user — and the model's refusal, failure or unreadable reply too", async (t) => {
+  const cases = [
+    ["regression", { reason: "scope", text: "Ship and accept the failing test?", options: ["Ship it", "Hold"], recommended: "Ship it", act: { kind: "deploy", regression: true } }, null],
+    ["product", { reason: "user-visible", text: "Add a notice to the empty dashboard?", options: ["Yes", "No"], recommended: "Yes", act: { kind: "product" } }, null],
+    ["user-only", { reason: "user-visible", text: "Does the reel play on your phone?", options: ["Yes", "No"], act: { kind: "user-only" } }, null],
+    ["no clear answer", { reason: "scope", text: "Merge it now or later?", options: ["Now", "Later"], act: { kind: "merge" } }, null],
+    ["project forbids", { reason: "user-visible", text: "Cut the release?", options: ["Cut it", "Wait"], recommended: "Cut it", act: { kind: "deploy" } }, () => settleReply({ option: "Cut it", kind: "deploy", projectForbids: true })],
+    ["model refuses (no act)", { reason: "scope", text: "Close it?" }, () => ({ ok: false, code: "unavailable" })],
+    ["model gives nonsense (no act)", { reason: "scope", text: "Close it?" }, () => ({ ok: true, text: "sure, why not" })],
+  ];
+  for (const [name, ask, reply] of cases) {
+    const w = settleWorld(t, { postToManta: async () => ({ ok: true }) });
+    if (reply) w.settleResult = reply;
+    const id = await idOf(w, name);
+    await w.engine.set(sorterCall, { item: id, ask });
+    await w.engine.tick();
+    assert.equal(events(w, id, "answered").length, 0, name);
+    assert.equal(w.engine.item(id).state, "open", name);
+    assert.deepEqual(waitsOf(w).map((x) => [x.itemId, x.reason]), [[id, ask.reason]], `${name}: the question is the user's`);
+    assert.equal(w.engine.item(id).held.settle.pending, undefined, name);
+  }
+});
+
+test("AC-10: a routing choice (a project for an unplaced item) is never settled, and the sorter's and chaser's own calls are not affected by the check", async (t) => {
+  const w = settleWorld(t);
+  const id = (await w.engine.file({ ...you, project: null }, { title: "Unplaced", why: "w" })).item.id;
+  w.now += DAY + 1;
+  await w.engine.tick();
+  assert.deepEqual(waitsOf(w).map((x) => [x.itemId, x.reason]), [[id, "no-project"]]);
+  assert.deepEqual(w.settleAsks, []);
+});
+
+test("AC-11: a bookkeeping hold sent back to the user is read by the model (no act): the model names the action, the table decides — a delete under the user's `tell` level is settled", async (t) => {
+  const w = settleWorld(t, { postToManta: async () => ({ ok: true }) });
+  w.settleResult = () => settleReply({ option: "Remove them", kind: "delete_data", why: "the project's own dev VMs" });
+  const { id } = await itemHeldStuck(w);
+  assert.equal(w.engine.item(id).held.reason, "stuck");
+  w.now += DAY + SORT_DEBOUNCE_MS + 1;
+  await w.engine.tick();
+  assert.equal(w.settleAsks.length, 1, "one call for the escalated hold");
+  assert.equal(w.engine.item(id).held, null);
+  const ans = events(w, id, "answered").map((e) => JSON.parse(e.data)).at(-1);
+  assert.deepEqual([ans.by, ans.reason, ans.kind, ans.level, ans.fromBookkeeping], ["manta", "stuck", "delete_data", "tell", true]);
+  assert.deepEqual(waitsOf(w), []);
+});
+
+test("AC-11: the same hold under Cautious (delete = ask) stays the user's: the table says so, whatever the model reads", async (t) => {
+  const w = settleWorld(t, { autonomyPolicy: async () => effectivePolicy({ mode: "cautious" }), postToManta: async () => ({ ok: true }) });
+  w.settleResult = () => settleReply({ option: "Remove them", kind: "delete_data" });
+  const { id } = await itemHeldStuck(w);
+  w.now += DAY + SORT_DEBOUNCE_MS + 1;
+  await w.engine.tick();
+  assert.equal(events(w, id, "answered").length, 0);
+  assert.deepEqual(waitsOf(w).map((x) => [x.itemId, x.reason, x.afterManta]), [[id, "stuck", true]]);
+});
+
+test("a question the check never got to (a crash left the mark) is the user's after 15 minutes", async (t) => {
+  const w = settleWorld(t);
+  const id = await idOf(w);
+  await w.engine.set(sorterCall, { item: id, ask: { reason: "scope", text: "Close it?" } });
+  w.settleResult = () => { throw new Error("never answers"); };
+  w.now += 16 * 60_000;
+  await w.engine.tick();
+  assert.deepEqual(waitsOf(w).map((x) => x.itemId), [id]);
+});
+
+test("AC-13: \"undo #N\" reopens what Manta did, writes settle-undone and holds the original question for the user — even though the same question was settled a moment ago", async (t) => {
+  const w = settleWorld(t);
+  const id = await idOf(w);
+  await w.engine.set(chaserCall, { item: id, ask: CLOSE_ASK });
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).state, "done");
+  // only the user, in words, can undo it
+  await rejects(w.engine.set(sorterCall, { item: id, undoSettle: true }), "NOT_ALLOWED");
+  await rejects(w.engine.set(filer("a"), { item: id, undoSettle: true }), "NOT_ALLOWED");
+  const out = await w.engine.set(you, { item: id, undoSettle: true });
+  assert.equal(out.undone, true);
+  assert.equal(out.outside, false);
+  const item = w.engine.item(id);
+  assert.equal(item.state, "open");
+  assert.equal(item.held.reason, "scope");
+  assert.equal(item.held.text, CLOSE_ASK.text);
+  assert.deepEqual(item.held.options, CLOSE_ASK.options);
+  assert.equal(item.held.recommended, "Close it");
+  assert.equal(events(w, id, "settle-undone").length, 1);
+  assert.deepEqual(JSON.parse(events(w, id, "settle-undone")[0].data), { by: "you", question: CLOSE_ASK.text, kind: "close-item" });
+  assert.deepEqual(waitsOf(w).map((x) => [x.itemId, x.reason, x.text]), [[id, "scope", CLOSE_ASK.text]], "the question is the user's, as it was asked");
+  await w.engine.tick();
+  assert.equal(events(w, id, "answered").length, 1, "not settled a second time");
+  assert.equal(waitsOf(w).length, 1);
+  await rejects(w.engine.set(you, { item: id, undoSettle: true }), "INVALID", /already undone/);
+});
+
+test("AC-13: undoing a settled wait clears the day's hiding; undoing something that was never settled is refused; an outside action's undo says it is Manta's to revert", async (t) => {
+  const w = settleWorld(t, { postToManta: async () => ({ ok: true }) });
+  const id = await idOf(w);
+  await rejects(w.engine.set(you, { item: id, undoSettle: true }), "INVALID", /hasn't settled/);
+  await w.engine.set(chaserCall, { item: id, ask: { reason: "scope", text: "Wait for it?", options: ["Wait", "Drop it"], recommended: "Wait", act: { kind: "wait" } } });
+  await w.engine.tick();
+  assert.ok(sql(w, "SELECT not_before AS n FROM item WHERE id=?", id).n > w.now);
+  await w.engine.set(you, { item: id, undoSettle: true });
+  assert.equal(sql(w, "SELECT not_before AS n FROM item WHERE id=?", id).n, null);
+  const m = settleWorld(t, { postToManta: async () => ({ ok: true }) });
+  m.settleResult = () => settleReply({ option: "Merge it", kind: "merge" });
+  const mid = await idOf(m);
+  await m.engine.set(sorterCall, { item: mid, ask: { reason: "user-visible", text: "Merge it now?", options: ["Merge it", "Hold"], recommended: "Merge it", act: { kind: "merge" } } });
+  await m.engine.tick();
+  const undone = await m.engine.set(you, { item: mid, undoSettle: true });
+  assert.deepEqual([undone.outside, undone.kind], [true, "merge"]);
+});
+
+test("a settled answer by Manta does not arm the 7-day re-ask guard (only the user's answers do), and answering a settled question says Manta already settled it", async (t) => {
+  const w = settleWorld(t);
+  const id = await idOf(w);
+  await w.engine.set(chaserCall, { item: id, ask: CLOSE_ASK });
+  await w.engine.tick();
+  const wait = { waitId: id, holdSeq: 1 };
+  await rejects(w.engine.answerWait({ ...wait, choice: "Close it" }), "STALE", /Manta already settled it/);
+  // the same question can be asked again, and is looked at again
+  await w.engine.set(you, { item: id, state: "open" });
+  await w.engine.set(chaserCall, { item: id, ask: CLOSE_ASK });
+  assert.equal(w.engine.item(id).held.reason, "scope", "the ask was not refused as a repeat of an answer the user gave");
+});
+
+test("without the check turned on, an ask is the user's at once, exactly as before", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.set(chaserCall, { item: id, ask: CLOSE_ASK });
+  assert.equal(w.engine.item(id).held.settle, undefined);
+  assert.deepEqual(waitsOf(w).map((x) => x.itemId), [id]);
 });

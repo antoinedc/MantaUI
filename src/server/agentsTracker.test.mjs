@@ -13,6 +13,8 @@ import { createBackgroundBudget } from "./backgroundBudget.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
+import { createIsUserAuthored } from "./knowledge/integration.mjs";
+import { can } from "./tracker/rights.mjs";
 import { RequestError } from "./requests/errors.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA } from "./fixtures/agentProjectFixture.mjs";
 
@@ -142,6 +144,18 @@ test("a lead's chat turn answering a message a person typed is the user's own ca
   const scheduled = await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "high" }, { agent: "build" }));
   assert.deepEqual(scheduled.caller, { kind: "lead", project: RONDA, id: "manta", filerKind: "agent", filerId: "manta", sourceMessageId: "msg_user", principal: "build" });
 }));
+
+test("a lead turn answering what Manta sent in the user's place (a settled question) is the project's lead with the lead's rights, never the user; a person's own answer is the user", async () => {
+  const records = { msg_answer: { origin: "user", sessionID: "ses_lead" }, msg_settled: { origin: "settled", sessionID: "ses_lead" } };
+  const f = await fixture({ extra: { isUserAuthored: createIsUserAuthored({ getRecord: (id) => records[id] ?? null }) } });
+  try {
+    const settled = (await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", state: "done" }, { agent: "build", parentID: "msg_settled" }))).caller;
+    assert.deepEqual([settled.kind, settled.id], ["lead", "manta"]);
+    assert.equal(can(settled.kind, "undo-settle"), false, "the settled turn can't undo a settlement");
+    const answered = (await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", state: "done" }, { agent: "build", parentID: "msg_answer" }))).caller;
+    assert.equal(answered.kind, "you");
+  } finally { await f.cleanup(); }
+});
 
 test("the user's words reach tracker_duty as the user's own call; any other turn is the lead's, which has no say over duties", () => run(async (f) => {
   const asked = await f.host.caller("duty", call(f, "duty", "ses_lead", { duty: "chase", agent: "dev" }, { agent: "build", parentID: "msg_user_9" }));

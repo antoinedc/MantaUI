@@ -65,6 +65,11 @@ const netErr = () => new Error("fetch failed");
 // ---------------------------------------------------------------------------
 // The world
 // ---------------------------------------------------------------------------
+
+// a job's ruleset as it is created now: the catch-all deny first, then the question tool granted under it (a question is captured, never left pending)
+const QUESTION_ALLOW = { permission: "question", pattern: "*", action: "allow" };
+const askable = (rules) => [rules[0], QUESTION_ALLOW, ...rules.slice(1)];
+
 function world({ jobs: seed = [], git = true } = {}) {
   const jobs = seed.map((j) => ({ ...j }));
   const calls = { create: [], move: [], send: [], window: [], kill: [], del: [], synth: [], abort: [], rmWorktree: [], addWorktree: [], stamp: [] };
@@ -241,7 +246,7 @@ test("C1 startJob: registers FIRST, then create → move → window → send in 
   assert.equal(c.title, job.name);
   assert.equal(c.directory, REPO, "created at the parent's location");
   assert.equal(c.agent, "build");
-  assert.deepEqual(c.permission, [...job.permission, { permission: "question", pattern: "*", action: "deny" }], "the preflight ruleset, catch-all deny first, a question deny last (a job cannot wait on a person)");
+  assert.deepEqual(c.permission, askable(job.permission), "the preflight ruleset, catch-all deny first, the question tool granted under it (a job may ask; its question is captured)");
   assert.equal(c.permission[0].action, "deny");
 
   assert.deepEqual(w.calls.move, [{ sid: job.childSessionID, directory: WT }], "moved into the worktree");
@@ -378,7 +383,7 @@ test("agent job, isolation none: no worktree, no move, the agent reaches create 
 
   const rules = w.calls.create[0].permission;
   assert.deepEqual(rules[0], { permission: "*", pattern: "**", action: "deny" }, "deny by default, FIRST (last match wins)");
-  assert.deepEqual(rules.at(-1), { permission: "question", pattern: "*", action: "deny" });
+  assert.equal(hasQuestionDeny(rules), false);
   const allowed = rules.filter((r) => r.action === "allow").map((r) => r.permission);
   assert.deepEqual([...new Set(allowed)].sort(), [...READ_ONLY_KEYS].sort());
   assert.ok(!allowed.includes("bash") && !allowed.includes("edit"), "no bash, no edit");
@@ -419,7 +424,7 @@ test("agent job: a caller-supplied permission ruleset wins; plain jobs are uncha
   const w = world();
   const custom = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "read", pattern: "**", action: "allow" }];
   await start(w, { agent: "agent-x", isolation: "none", permission: custom });
-  assert.deepEqual(w.calls.create[0].permission, [...custom, { permission: "question", pattern: "*", action: "deny" }]);
+  assert.deepEqual(w.calls.create[0].permission, askable(custom));
 
   const plain = world();
   const id = await start(plain);
@@ -1451,7 +1456,7 @@ test("C2 startJob: a job from a headless parent is a V2 child, with everything p
   assert.equal(job.launchState, "running");
 
   assert.equal(w.calls.create[0].parentID, HEADLESS);
-  assert.deepEqual(w.calls.create[0].permission, [...job.permission, { permission: "question", pattern: "*", action: "deny" }]);
+  assert.deepEqual(w.calls.create[0].permission, askable(job.permission));
   assert.deepEqual(w.calls.move, [{ sid: job.childSessionID, directory: WT }], "moved from the parent's directory into the worktree");
   assert.equal(w.calls.window[0].sessionName, "proj");
   assert.equal(w.calls.window[0].existingSessionId, job.childSessionID);
@@ -1571,7 +1576,7 @@ test("C2 exactly one result — paused → resumed → done: the pause and the r
   const child2 = w.job(id).childSessionID;
   assert.notEqual(child2, child);
   assert.equal(w.calls.create[1].parentID, HEADLESS);
-  assert.deepEqual(w.calls.create[1].permission, [...headlessInput().permission, { permission: "question", pattern: "*", action: "deny" }], "the resumed child is scoped exactly like the first");
+  assert.deepEqual(w.calls.create[1].permission, askable(headlessInput().permission), "the resumed child is scoped exactly like the first");
   w.say(child2, "finished on attempt two");
   w.finish(child2, "succeeded", T0 + 9);
   await createDelegateEngine(w.deps).observeRaw(raw("session.execution.succeeded", child2));
@@ -1751,7 +1756,7 @@ function liveWorld(opts) {
   return w;
 }
 
-test("liveness: a launched job is born with the ceiling, extension and progress fields; its child can never ask a question", async () => {
+test("liveness: a launched job is born with the ceiling, extension and progress fields; its child may ask a question (it is captured)", async () => {
   const w = liveWorld();
   const id = await start(w);
   const j = w.job(id);
@@ -1762,9 +1767,9 @@ test("liveness: a launched job is born with the ceiling, extension and progress 
   assert.equal(j.endedBlocked, false);
   assert.equal(j.jobProgress.planRevision, 0);
   assert.deepEqual(j.jobProgress.usage, { tokens: 0, costUsd: null, costPartial: false });
-  assert.deepEqual(w.calls.create[0].permission.at(-1), { permission: "question", pattern: "*", action: "deny" });
+  assert.equal(w.calls.create[0].permission.some((r) => r.permission === "question" && r.action === "deny"), false, "a job may ask: its question is captured, never left pending (FR-7)");
   assert.match(j.launch.text, /Time: this job is stopped after 4 hours of work \(and earlier if it makes no\nprogress for 15 minutes\)\. Commit your work as you go so nothing is lost if it\nis stopped\./);
-  assert.ok(j.launch.text.includes('call progress_report with state "blocked" and a label saying what you need, then\nend your turn with the question.'));
+  assert.ok(j.launch.text.includes("use the question tool. It returns at once"));
   assert.ok(w.deps.liveness.ownsSession(j.childSessionID), "the backstop knows the job's session from the start");
 });
 
@@ -2332,6 +2337,15 @@ test("reconstruction leaves a background slash-command job's pending asks alone 
   await sweepDelegateJobs(w.deps);
   assert.ok(w.deps.liveness.get("cmd00001").reconstructedAt != null, "the command job was reconstructed");
   assert.deepEqual(rejected, [child], "only the delegate job's ask is rejected");
+});
+
+test("normalizeJobRuleset with allowQuestion (every job, FR-7): under a leading catch-all deny the question tool is granted right below it, once; no question deny remains; a list with no catch-all is left alone", () => {
+  const grants = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }];
+  const once = normalizeJobRuleset([...grants, { permission: "question", pattern: "*", action: "deny" }], { allowQuestion: true });
+  assert.deepEqual(once, [grants[0], { permission: "question", pattern: "*", action: "allow" }, grants[1]]);
+  assert.deepEqual(normalizeJobRuleset(once, { allowQuestion: true }), once, "idempotent");
+  assert.deepEqual(normalizeJobRuleset([grants[1]], { allowQuestion: true }), [grants[1]]);
+  assert.deepEqual(normalizeJobRuleset(null, { allowQuestion: true }), []);
 });
 
 test("normalizeJobRuleset: a trailing question deny, idempotent, grants untouched; buildJobPrompt carries the budget text for a worktree-less job too", () => {
@@ -3348,7 +3362,6 @@ test("research tools: the Architect's ruleset also allows the library tools, and
 // the question is captured as the decision and the task ends "needs a decision"; every other job still cannot ask
 // ---------------------------------------------------------------------------
 const lastRule = (rules) => rules.at(-1);
-const QUESTION_ALLOW = { permission: "question", pattern: "*", action: "allow" };
 const hasQuestionDeny = (rules) => rules.some((r) => r.permission === "question" && r.action === "deny");
 
 test("question tool: normalizeJobRuleset keeps the trailing deny for every job and drops it (any earlier deny too) only for a specialist's task", () => {
@@ -3371,7 +3384,7 @@ test("question tool: every specialist ruleset allows it under the catch-all deny
 });
 const RESEARCH_TOOLS_AND = ["research_fetch", "research_library_find", "question"];
 
-test("question tool: a launched specialist task (read-only, worktree, Architect, edited grants) can ask — no question deny; a plain delegate job still cannot", async () => {
+test("question tool: every launched Manta-owned job can ask — specialist (read-only, worktree, Architect, edited grants), plain delegate job, agent job — no question deny (spec 2026-12-15 FR-7)", async () => {
   for (const extra of [{ isolation: "none" }, {}, { permission: [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }] }]) {
     const w = specialistWorld();
     const id = await start(w, autonomyInput(w, extra));
@@ -3386,14 +3399,14 @@ test("question tool: a launched specialist task (read-only, worktree, Architect,
   assert.ok(ruleAt(a.calls.create[0].permission, "question", "*", "allow") > 0);
   const plain = liveWorld();
   await start(plain);
-  assert.deepEqual(lastRule(plain.calls.create[0].permission), { permission: "question", pattern: "*", action: "deny" });
+  assert.equal(hasQuestionDeny(plain.calls.create[0].permission), false, "a plain delegate job may ask (AC-4)");
   const agent = world();
   await start(agent, { agent: "agent-dev", isolation: "worktree", agentName: "Dev" }); // an agent job that is not a specialist's task
-  assert.deepEqual(lastRule(agent.calls.create[0].permission), { permission: "question", pattern: "*", action: "deny" });
+  assert.equal(hasQuestionDeny(agent.calls.create[0].permission), false);
   assert.ok(aid);
 });
 
-test("question tool: a specialist task's opening prompt says the question tool ends it and the recommendation goes in it; a plain job's prompt is unchanged", async () => {
+test("question tool: every job's opening prompt says the question returns at once and the answer comes later (FR-7); no job is told it cannot ask", async () => {
   const w = specialistWorld();
   const id = await start(w, autonomyInput(w));
   const text = w.job(id).launch.text;
@@ -3402,7 +3415,10 @@ test("question tool: a specialist task's opening prompt says the question tool e
   assert.doesNotMatch(text, /You cannot ask the user questions from here/);
   const plain = liveWorld();
   const pid = await start(plain);
-  assert.ok(plain.job(pid).launch.text.includes('call progress_report with state "blocked" and a label saying what you need, then\nend your turn with the question.'));
+  const ptext = plain.job(pid).launch.text;
+  assert.match(ptext, /question tool\. It returns at once/);
+  assert.doesNotMatch(ptext, /You cannot ask the user questions from here/);
+  assert.doesNotMatch(ptext, /state "blocked"/);
 });
 
 const FORM = (sid, over = {}) => ({
@@ -3535,15 +3551,15 @@ test("question: not captured — a subagent's question, a plain delegate job's, 
   assert.deepEqual(empty.r, { captured: false });
   assert.equal(empty.rejected.length, 1);
   assert.equal(w.job(id).decision, undefined);
-  // a plain delegate job
+  // a plain delegate job whose question can't be captured (no store here) takes the old path: the question is its decision and it ends "needs a decision"
   const plain = withQuestionDeps(liveWorld());
   const pid = await start(plain);
   const pc = plain.job(pid).childSessionID;
   const pr = await plain.engine.handleQuestion(FORM(pc));
-  assert.deepEqual(pr, { captured: false });
+  assert.deepEqual(pr, { captured: true });
   assert.deepEqual(plain.calls.rejected, [{ requestId: "frm_1", sessionId: pc }]);
-  assert.equal(plain.job(pid).decision, undefined);
-  assert.deepEqual(plain.calls.abort, []);
+  assert.ok(plain.job(pid).decision);
+  assert.deepEqual(plain.calls.abort, [pc]);
 });
 
 test("question: a failed rejection is queued for the sweep's retry (as for any job); a captured question is still stored", async () => {
@@ -3660,14 +3676,15 @@ test("wire: ending, continueAfter and gateFailed never leave the box", async () 
 });
 
 // ---- the question tool's footer ----
-test("footer: a specialist's task is told the question returns at once, the answer arrives later as a message, and to mark the recommended option; a plain job's prompt is unchanged", () => {
+test("footer: every job is told the question returns at once, the answer arrives later as a message, and to mark the recommended option", () => {
   const spec = buildJobPrompt({ prompt: "do it", worktree: "/wt", branch: "job/x", ceilingMs: 60_000, specialist: true });
   const flat = spec.replace(/\s+/g, " ");
   assert.ok(flat.includes("If you need the user to decide, use the question tool. It returns at once with a note that the question is waiting; keep working on what doesn't depend on the answer. The answer arrives later as a message from the user. Put what you found and what you recommend in the question itself (mark the option you recommend \"(Recommended)\")."), flat);
   assert.doesNotMatch(flat, /It ends your task/);
   assert.doesNotMatch(flat, /You cannot wait for an answer/);
-  const plain = buildJobPrompt({ prompt: "do it", worktree: "/wt", branch: "job/x", ceilingMs: 60_000 });
-  assert.ok(plain.includes('call progress_report with state "blocked" and a label saying what you need, then\nend your turn with the question.'));
+  const plain = buildJobPrompt({ prompt: "do it", worktree: "/wt", branch: "job/x", ceilingMs: 60_000 }).replace(/\s+/g, " ");
+  assert.ok(plain.includes("If you need the user to decide, use the question tool. It returns at once with a note"), plain);
+  assert.doesNotMatch(plain, /You cannot ask the user questions/);
 });
 
 // ---------------------------------------------------------------------------
@@ -3836,7 +3853,7 @@ test("question (non-blocking): the question is captured and answered with the pl
   await closeTq(w);
 });
 
-test("question (non-blocking): every case the new path can't take falls back to today's — no free-text field, a failed reply, a 4th open question — a subagent's or a plain job's question is untouched", async () => {
+test("question (non-blocking): every case the new path can't take falls back to today's — no free-text field, a failed reply, a 4th open question", async () => {
   const { w, id, child } = await tqTask();
   // no free text
   assert.deepEqual(await w.engine.handleQuestion(FORM(child, { fields: [{ ...FORM(child).fields[0], custom: false }] })), { captured: true });
@@ -3854,17 +3871,13 @@ test("question (non-blocking): every case the new path can't take falls back to 
   assert.equal(b.calls.rejected.length, 1);
   // a 4th open question
   const { w: c, id: cid } = await tqTask();
-  for (let i = 0; i < 3; i++) await c.engine.handleQuestion(FORM(c.job(cid).childSessionID, { id: `frm_${i}` }));
+  const asked = (id, n) => FORM(c.job(cid).childSessionID, { id, fields: [{ ...FORM("x").fields[0], description: `Distinct question ${n}?` }] });
+  for (let i = 0; i < 3; i++) await c.engine.handleQuestion(asked(`frm_${i}`, i));
   assert.equal(c.calls.abort.length, 0);
-  await c.engine.handleQuestion(FORM(c.job(cid).childSessionID, { id: "frm_4" }));
+  await c.engine.handleQuestion(asked("frm_4", 4));
   assert.ok(c.job(cid).decision, "the 4th takes the old path");
   assert.equal(c.calls.abort.length, 1);
-  // a plain job's and a subagent's question: rejected as before
-  const plain = await tqWorld();
-  const pid = await start(plain);
-  assert.deepEqual(await plain.engine.handleQuestion(FORM(plain.job(pid).childSessionID)), { captured: false });
-  assert.deepEqual(plain.calls.replied, []);
-  for (const t of [w, b, c, plain]) await closeTq(t);
+  for (const t of [w, b, c]) await closeTq(t);
 });
 
 test("question (non-blocking): a task that ends with its question still open ends `done` (not `needs a decision`) and its result says it is waiting for the answer", async () => {
@@ -3885,6 +3898,83 @@ test("question (non-blocking): a task that ends with its question still open end
   assert.ok(!body.text.includes("Question for the user"), "no decision block");
   assert.equal(body.metadata.manta.endedBlocked, undefined);
   await closeTq(w);
+});
+
+test("AC-4 question (plain job): a plain background job's question is captured — the job keeps running, no `needs a decision` — and its 4th open question ends it `needs a decision` as before", async () => {
+  const plain = await tqWorld();
+  const pid = await start(plain); // a plain delegate job: not a specialist's task
+  const pc = plain.job(pid).childSessionID;
+  assert.equal(plain.job(pid).specialist, undefined);
+  assert.deepEqual(await plain.engine.handleQuestion(FORM(pc)), { captured: true });
+  const j = plain.job(pid);
+  assert.equal(j.status, "running");
+  assert.equal(j.decision, undefined);
+  assert.notEqual(j.jobProgress.modelState, "blocked");
+  assert.deepEqual(plain.calls.abort, []);
+  assert.deepEqual(plain.calls.rejected, []);
+  assert.deepEqual(plain.calls.replied, [{ requestId: "frm_1", sessionId: pc, answers: [[PLACEHOLDER_ANSWER]] }]);
+  assert.equal(plain.tq.hasOpen(pid), true);
+  for (const n of [2, 3]) await plain.engine.handleQuestion(FORM(pc, { id: `frm_${n}`, fields: [{ ...FORM(pc).fields[0], description: `Another question ${n}?` }] }));
+  assert.equal(plain.calls.abort.length, 0, "three open questions are all captured");
+  await plain.engine.handleQuestion(FORM(pc, { id: "frm_4", fields: [{ ...FORM(pc).fields[0], description: "A fourth question?" }] }));
+  assert.ok(plain.job(pid).decision, "the 4th ends the job `needs a decision`");
+  assert.deepEqual(plain.calls.abort, [pc]);
+  await closeTq(plain);
+});
+
+test("AC-5 question (plain job): a job that ends its own turn after asking is done (not blocked) with a result naming the open question — and the user's answer starts a continuation round", async () => {
+  const plain = await tqWorld();
+  const pid = await start(plain);
+  const pc = plain.job(pid).childSessionID;
+  plain.say(pc, "Did what I could; the rest needs your answer.");
+  await plain.engine.handleQuestion(FORM(pc));
+  plain.finish(pc, "succeeded", T0 + 9);
+  await plain.engine.observeRaw(raw("session.execution.succeeded", pc));
+  const j = plain.job(pid);
+  assert.equal(j.status, "done", "its slot is free: nothing holds it while it waits");
+  assert.equal(j.endedBlocked, false);
+  const question = j.waiting[0].question;
+  assert.ok(plain.calls.synth[0].body.text.includes(waitingLine([{ question }])), plain.calls.synth[0].body.text);
+  const [open] = await plain.tq.listOpen({});
+  const sent = await plain.tq.answer(open.id, [["Create @pricing-copy"]]);
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  assert.equal(sent.question.delivery, "continue", "a finished job's answer is a new round of it");
+  assert.equal(plain.jobs.filter((x) => x.continues === pid).length, 1);
+  await closeTq(plain);
+});
+
+test("AC-7 question (routine run): a routine run's job (#1931) captures its question like any job's — the run keeps going, nothing ends `needs a decision`, and the answer continues it through the same delivery", async () => {
+  const w = await tqWorld();
+  const id = await start(w, { routine: { routineId: "routine-1", runId: "run-1" } });
+  const child = w.job(id).childSessionID;
+  assert.deepEqual(w.job(id).routine, { routineId: "routine-1", runId: "run-1" });
+  assert.deepEqual(await w.engine.handleQuestion(FORM(child)), { captured: true });
+  assert.equal(w.job(id).status, "running");
+  assert.equal(w.job(id).decision, undefined);
+  assert.deepEqual(w.calls.abort, []);
+  assert.deepEqual(w.calls.replied, [{ requestId: "frm_1", sessionId: child, answers: [[PLACEHOLDER_ANSWER]] }]);
+  const [q] = await w.tq.listOpen({});
+  assert.deepEqual([q.owner.kind, q.jobId, q.rootJobId], ["job", id, id]);
+  w.active.add(child);
+  const sent = await w.tq.answer(q.id, [["Create @pricing-copy"]]);
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  assert.equal(sent.question.delivery, "steer", "a running run is steered, exactly as a task is");
+  await closeTq(w);
+});
+
+test("AC-6 question (subagent of a job): a subagent's question is captured as the subagent's — owner subagent with its title and parent — not rejected", async () => {
+  const w = await tqTask();
+  const kid = "ses_kid";
+  w.w.sessions.set(kid, { id: kid, parentID: w.child, title: "Check the roster", time: {} });
+  w.w.engine.observeActivity({ type: "child", parentSessionId: w.child, childSessionId: kid, at: T0 });
+  assert.deepEqual(await w.w.engine.handleQuestion(FORM(kid, { id: "frm_sub" })), { captured: true });
+  const [q] = await w.w.tq.listOpen({});
+  assert.equal(q.owner.kind, "subagent");
+  assert.equal(q.owner.title, "Check the roster");
+  assert.equal(q.sessionID, kid);
+  assert.deepEqual(w.w.calls.rejected, []);
+  assert.equal(w.w.job(w.id).decision, undefined, "the job itself is not blocked by its subagent's question");
+  await closeTq(w.w);
 });
 
 test("buildCompletionText: the waiting line only for a finished task with waiting questions; a failed task carries none", () => {

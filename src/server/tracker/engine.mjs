@@ -8,7 +8,8 @@ import { randomUUID } from "node:crypto";
 import { RequestError } from "../requests/errors.mjs";
 import { can, canOnOwnItem, WHY_NOT } from "./rights.mjs";
 import { EMPTY_SETUP } from "./setup.mjs";
-import { ASK_REASONS, BATCH_MAX, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
+import { LEVEL_WORDS, checkQuestions } from "./settle.mjs";
+import { ACT_KINDS, ASK_REASONS, BATCH_MAX, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
 
 export const HOUR = 3_600_000;
 export const ACTIVE_MS = 24 * HOUR;
@@ -83,14 +84,21 @@ const isClosed = (i) => i.state_category === "done" || i.state_category === "dro
  * follow the format (2 to 4 different answers of 1 to 80 characters; a recommendation that is one of them).
  */
 function askExtra(ask) {
-  if (ask?.options === undefined && ask?.recommended === undefined) return {};
+  // what going with the recommendation DOES (spec 2026-12-15 §6): the settle check reads it
+  let more = {};
+  if (ask?.act !== undefined) {
+    const a = ask.act;
+    if (!a || typeof a !== "object" || !ACT_KINDS.includes(a.kind) || (a.regression !== undefined && typeof a.regression !== "boolean")) fail("INVALID", `act is {kind, regression?}; kind is one of ${ACT_KINDS.join(", ")}`);
+    more = { act: { kind: a.kind, ...(a.regression ? { regression: true } : {}) } };
+  }
+  if (ask?.options === undefined && ask?.recommended === undefined) return more;
   if (ask.options === undefined) fail("INVALID", "recommended must be one of options");
   const options = Array.isArray(ask.options) ? ask.options.map((o) => (typeof o === "string" ? oneLine(o, 81) : "")) : null;
   if (!options || options.length < 2 || options.length > 4 || options.some((o) => !o || o.length > 80) || new Set(options).size !== options.length) fail("INVALID", "options are 2 to 4 different answers of 1 to 80 characters each");
-  if (ask.recommended === undefined) return { options };
+  if (ask.recommended === undefined) return { options, ...more };
   const recommended = typeof ask.recommended === "string" ? oneLine(ask.recommended, 81) : "";
   if (!options.includes(recommended)) fail("INVALID", "recommended must be one of options");
-  return { options, recommended };
+  return { options, recommended, ...more };
 }
 
 const noopLog = { warn: () => {} };
@@ -106,6 +114,8 @@ export function createTrackerEngine({
   postToManta = null, // ({ project, messageId, text, createChat? }) → { ok } | { ok:false, code:"NO_CHAT" }: asks Manta, in the project's own open chat, to act on a label only it handles (`createChat`: with none open, makes one)
   folderOf = null, // (project) → the project's folder; throws a sentence when it has none (an inline answer to a Manta-only step needs one to post in)
   projectChoices = async () => [], // () → [{ slug, name }] the projects an unplaced item can be placed in (the choices of a "which project?" question)
+  settleChecks = false, // true: a question about to reach the user is first looked at by the settle check (spec 2026-12-15 §5; the box turns it on, a test world opts in)
+  rulesFor = async () => "", // (project) → the project's written rules for agents (the first 4 KB are read by the settle check; "" only when it verifiably has none, a throw when they can't be read)
   chargeBackground = async () => {}, // (job) → books a finished agent-only task's real usage on the background budget
   hasSeat = async () => true, // (project, slug) → does this agent hold a seat in that project
   ensureTrackerSession = async () => { throw new Error("no tracker conversation maker is wired"); },
@@ -188,10 +198,14 @@ export function createTrackerEngine({
     const current = before?.held ? parse(before.held) : null;
     const toSorter = MANTA_HOLD_REASONS.includes(reason) && before?.project_slug != null;
     // A bookkeeping hold never takes a question away from the user: a hold that is already theirs (a real ask, or one sent back) stays as it is.
-    if (toSorter && current && holdIsForUser(current)) return event(itemId, "held-kept", { kind: "system", id: "tracker" }, { reason, text: held.text }, cause);
+    if (toSorter && current && (holdIsForUser(current) || current.settle?.pending)) return event(itemId, "held-kept", { kind: "system", id: "tracker" }, { reason, text: held.text }, cause);
     const returned = toSorter && settledBySorterWithoutWork(itemId);
     // replacing the sorter's own unsent hold keeps its older start, so repeats can't push back the day it has
     if (toSorter) held.manta = returned ? { since: now(), escalatedAt: now() } : { since: heldForManta(current) ? current.manta.since : now() };
+    // A question about to reach the user (a model's or an agent's ask; a bookkeeping hold sent back at once) is first looked at by the settle check (spec 2026-12-15 §5.4):
+    // it is not the user's until that has decided, within SETTLE_WINDOW_MS at the latest. A hold the box itself makes about a step is the box's, never settled.
+    const modelAsk = MODEL_ASK_REASONS.includes(reason) && extra?.labelId == null && actor?.kind !== "system" && before?.project_slug != null;
+    if (settleChecks && !held.settle && (modelAsk || (toSorter && returned))) held.settle = { pending: true, at: now() };
     run("UPDATE item SET held=? WHERE id=?", json(held), itemId);
     if (toSorter && !returned) run("UPDATE item SET sort_due_at=COALESCE(sort_due_at,?) WHERE id=?", now(), itemId);
     else if (heldForManta(current)) run("UPDATE item SET sort_due_at=NULL WHERE id=?", itemId); // the sorter's hold became the user's: nothing is due for it
@@ -849,7 +863,12 @@ export function createTrackerEngine({
     if (input.mergeInto !== undefined) wants.push("merge");
     if (input.project !== undefined) wants.push("set-project");
     if (input.ask === null) wants.push("ask-clear"); else if (input.ask !== undefined) wants.push("ask");
-    if (!wants.length) fail("INVALID", "Nothing to set: give a priority, owner, state, mergeInto, project or ask");
+    if (input.undoSettle === true) {
+      if (wants.length) fail("INVALID", "Undoing a settled question is a call of its own");
+      if (!can(caller.kind, "undo-settle")) deny(caller, "undo-settle");
+      return undoSettleTx(caller, find(caller, input.item, { input }));
+    }
+    if (!wants.length) fail("INVALID", "Nothing to set: give a priority, owner, state, mergeInto, project, ask or undoSettle");
     // what the caller's kind may not do at all is refused now; what a filer or a handler may do on its own item or hold is decided once the item is read
     const ownOnly = wants.filter((w) => !can(caller.kind, w));
     for (const w of ownOnly) if (!canOnOwnItem(caller.kind, w) || (w === "set-state" && input.state === "open")) deny(caller, w);
@@ -1770,7 +1789,7 @@ export function createTrackerEngine({
         run("UPDATE item SET held=?, sort_due_at=COALESCE(sort_due_at,?) WHERE id=?", json({ ...held, manta: { since: t } }), t, i.id);
       }
       for (const { i, held } of overdue) {
-        run("UPDATE item SET held=?, sort_due_at=NULL WHERE id=?", json({ ...held, manta: { ...held.manta, escalatedAt: t } }), i.id);
+        run("UPDATE item SET held=?, sort_due_at=NULL WHERE id=?", json({ ...held, manta: { ...held.manta, escalatedAt: t }, ...(settleChecks ? { settle: { pending: true, at: t } } : {}) }), i.id);
         event(i.id, "held-escalated", { kind: "system", id: "tracker" }, { reason: held.reason, why: "the sorter had a day and didn't settle it" });
       }
     });
@@ -1816,6 +1835,9 @@ export function createTrackerEngine({
 
   /** Why the question the user is answering is no longer the item's open question, as a sentence; null when it still is (the hold is the user's and is the one `holdSeq` names). */
   function staleReason(row, holdSeq) {
+    // Manta settled it under the user's settings after the question was listed (and it wasn't undone since): say so first, closed item or not
+    const settled = get("SELECT seq, data FROM item_event WHERE item_id=? AND kind='answered' AND seq>? AND json_extract(data,'$.by')='manta' ORDER BY seq DESC LIMIT 1", row.id, holdSeq);
+    if (settled && !get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='settle-undone' AND seq>?", row.id, settled.seq)) { const why = parse(settled.data).why; return `Manta already settled it${why ? `: ${oneLine(why, 120)}` : ""}`; }
     if (isClosed(row)) return "The item was closed";
     const held = row.held ? parse(row.held) : null;
     if (held) {
@@ -1828,6 +1850,7 @@ export function createTrackerEngine({
     if (data.by === "facts") return `It lapsed: ${oneLine(data.why, 120)}`;
     if (data.by === "recheck") return `It expired: ${oneLine(data.why, 120)}`;
     if (data.by === "sorter") return "Manta settled it";
+    if (data.by === "manta") return `Manta already settled it${data.why ? `: ${oneLine(data.why, 120)}` : ""}`;
     return "It is no longer open";
   }
 
@@ -2039,6 +2062,163 @@ export function createTrackerEngine({
     return ran;
   }
 
+  // ---------------------------------------------------------------------------------------------------------------------------
+  // the settle check (spec 2026-12-15 §5): a question the user's own settings already answer is settled by Manta, recorded, said once, and undone by a sentence
+  // ---------------------------------------------------------------------------------------------------------------------------
+  /** How long a question may wait for the settle check before it is the user's anyway (a crash between the mark and the pass): it fails closed. */
+  const SETTLE_WINDOW_MS = 15 * 60_000;
+  const recentEventsOf = (itemId) => all("SELECT kind, at, data FROM item_event WHERE item_id=? AND kind NOT IN ('held','refreshed','chased','answered','held-escalated','held-kept') ORDER BY seq DESC LIMIT 6", itemId).reverse().map((e) => {
+    const d = parse(e.data);
+    return { on: day(e.at), what: e.kind, ...(d.note ?? d.text ? { note: oneLine(d.note ?? d.text, 200) } : {}) };
+  });
+  /** One pending hold as the settle check reads it. */
+  const settleQuestion = (i, held) => ({
+    reason: held.reason, text: held.text, ...(held.options ? { options: held.options } : {}), ...(held.recommended ? { recommended: held.recommended } : {}), ...(held.act ? { act: held.act } : {}),
+    project: i.project_slug ?? "", answeredBefore: askedAgain(i.id, { reason: held.reason, text: held.text }), // the user answered this very question in the last 7 days: it is theirs
+    item: { title: i.title, why: i.why, events: recentEventsOf(i.id) },
+  });
+
+  /** The question is the user's (the check had its look): only the marker changes. `seq`: only while the hold is still the one that was checked. */
+  function handToUser(itemId, seq, why) {
+    transact(() => {
+      const row = itemRow(itemId);
+      if (!row?.held || latestHeld(itemId)?.seq !== seq) return;
+      const held = parse(row.held);
+      if (!held.settle?.pending) return;
+      run("UPDATE item SET held=? WHERE id=?", json({ ...held, settle: { checked: true, ...(why ? { why: oneLine(why, 200) } : {}) } }), itemId);
+    });
+  }
+
+  /** What Manta says, once, in its next reply of the project's chat: the line of a settled question. */
+  function settledSentence(i, d, why) {
+    const n = `#${i.number}`;
+    const since = why ? `, since ${oneLine(why, 160).replace(/[.!]+$/, "")}` : "";
+    const what = d.kind === "close-item" ? `closed it${since}`
+      : d.kind === "wait" ? `it will wait, and I'll look at it again in a day${since}`
+      : `${oneLine(d.option, 120)}${since}`;
+    return `I settled ${n} myself (${LEVEL_WORDS[d.level] ?? d.level}): ${what}. Say “undo ${n}” to reopen it and have me ask you.`;
+  }
+
+  /**
+   * One question settled by Manta (a decision of `checkQuestions`): an action outside the tracker is Manta's to do, so Manta is told first, in the project's most
+   * recently active chat; then, in ONE transaction, the hold is cleared and the answer recorded with what the box does itself (close, wait).
+   * The hold is checked to be the very one that was looked at (still pending, not replaced during the model call, the item still open) BEFORE anything is sent to Manta,
+   * and again in the transaction that records it: a question that moved on is never acted on and never recorded.
+   * `false` (the question stays pending, so the caller hands it to the user): nothing was done.
+   */
+  async function applySettle(i, held, seq, d) {
+    const current = () => {
+      const row = itemRow(i.id);
+      return !!row?.held && !isClosed(row) && latestHeld(i.id)?.seq === seq && parse(row.held).settle?.pending === true;
+    };
+    if (d.outside) {
+      if (typeof postToManta !== "function") return false;
+      if (!current()) return false; // it moved on while the model decided: nothing is sent
+      let out = null;
+      try {
+        out = await postToManta({ project: i.project_slug, messageId: mint("msg"), text: `Settled under your settings (${LEVEL_WORDS[d.level] ?? d.level}): “${oneLine(held.text, 300)}” → “${oneLine(d.option, 200)}”. Do it, then report in one line.`, itemId: i.id });
+      } catch (e) {
+        log.warn?.(`[tracker] couldn't tell Manta about the settled question on #${i.number}: ${e?.message ?? e}`);
+      }
+      if (!out?.ok) return false; // no chat to act in: the user is asked as before
+    }
+    const actor = { kind: "system", id: "manta" };
+    const recorded = transact(() => {
+      const row = itemRow(i.id);
+      if (!current()) return false; // it moved on while this was decided
+      clearHeld(row);
+      const answerSeq = event(i.id, "answered", actor, {
+        by: "manta", via: "settle", reason: held.reason, question: held.text, ...(held.options ? { options: held.options } : {}), ...(held.recommended ? { recommended: held.recommended } : {}),
+        ...(held.manta ? { fromBookkeeping: true } : {}), choice: d.option, kind: d.kind, level: d.level, ...(d.why ? { why: oneLine(d.why, 200) } : {}),
+      });
+      if (d.kind === "close-item") {
+        run("UPDATE item SET state_category='done', drop_reason=NULL, sort_due_at=NULL WHERE id=?", i.id);
+        closeWaiting(i.id);
+        event(i.id, "state-set", actor, { state: "done", reason: "settled by Manta under your settings" });
+      } else if (d.kind === "wait") {
+        run("UPDATE item SET not_before=? WHERE id=?", now() + DAY_MS, i.id); // looked at again in a day
+      } else {
+        run("UPDATE item SET sort_due_at=? WHERE id=?", now(), i.id); // an action outside the tracker, which Manta was told to do: the sorter sees the item again
+      }
+      queueNote(i.project_slug, `settled:${i.id}:${answerSeq}`, "settled", settledSentence(i, d, d.why), { itemId: i.id });
+      return true;
+    });
+    if (!recorded && d.outside) log.warn?.(`[tracker] Manta was told to act on the settled question on #${i.number}, but the question changed in that moment: it is not recorded as settled`);
+    return recorded;
+  }
+
+  /**
+   * Every pass: the questions about to reach the user are looked at once (`held.settle.pending`). The table decides what it can (no model call for an answer the
+   * asker described as tracker bookkeeping); one tool-less call per project covers the rest (the sorter's runner and budget class). Whatever is not settled, for
+   * any reason — a refusal (the budget saying wait too), a failure, an unreadable answer, no setting — is the user's, at once. A mark older than SETTLE_WINDOW_MS
+   * (a crash left it) is handed to the user as it is.
+   */
+  async function settlePass() {
+    const t = now();
+    let n = 0;
+    const pending = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL AND project_slug IS NOT NULL").map((i) => ({ i, held: parse(i.held), seq: latestHeld(i.id)?.seq ?? 0 })).filter((r) => r.held.settle?.pending);
+    for (const r of pending) if (t - r.held.settle.at >= SETTLE_WINDOW_MS) { handToUser(r.i.id, r.seq, "it wasn't settled in time"); n += 1; }
+    const live = pending.filter((r) => t - r.held.settle.at < SETTLE_WINDOW_MS);
+    if (!live.length) return n;
+    let policy = null;
+    try { policy = await autonomyPolicy(); } catch (e) { log.warn?.(`[tracker] couldn't read the autonomy settings for the settle check: ${e?.message ?? e}`); }
+    const byProject = new Map();
+    for (const r of live) byProject.set(r.i.project_slug, [...(byProject.get(r.i.project_slug) ?? []), r]);
+    for (const [project, group] of byProject) {
+      let rules = null; // known only once read ("" = the project verifiably has none): a failed read leaves an action outside the tracker with the user
+      try { const read = await rulesFor(project); rules = typeof read === "string" ? read : null; } catch (e) { log.warn?.(`[tracker] couldn't read the written rules of ${project}: ${e?.message ?? e}`); }
+      const askModel = async (prompt) => {
+        if (budgetPaused()) return { ok: false, code: "budget" }; // (the check never pauses the sorter's or chaser's calls itself: a refusal here is just "the user's")
+        return ask(prompt, { kind: "settle" });
+      };
+      let decisions;
+      try {
+        decisions = await checkQuestions({ questions: group.map(({ i, held }) => settleQuestion(i, held)), policy, askModel, rules: rules === null ? {} : { [project]: rules } });
+      } catch (e) {
+        log.warn?.(`[tracker] the settle check for ${project} failed: ${e?.message ?? e}`);
+        decisions = group.map(() => ({ settle: false, why: "the check failed" }));
+      }
+      for (let k = 0; k < group.length; k++) {
+        const { i, held, seq } = group[k];
+        const d = decisions[k];
+        if (d.settle && (await applySettle(i, held, seq, d))) n += 1;
+        else handToUser(i.id, seq, d.settle ? "Manta couldn't act on it" : d.why);
+      }
+    }
+    return n;
+  }
+
+  /**
+   * "Undo #N" (the user's words, through the chat: the caller is `you`): what the box did for the settled question is reopened (a closed item, a wait), and the
+   * original question is the user's again, with an event that says so. An action that went outside the tracker (a merge, a deploy) is Manta's to revert, as ordinary
+   * work; the answer says so.
+   */
+  function undoSettleTx(caller, target) {
+    return transact(() => {
+      const row = itemRow(target.id);
+      const settled = get("SELECT seq, data FROM item_event WHERE item_id=? AND kind='answered' AND json_extract(data,'$.by')='manta' AND json_extract(data,'$.via')='settle' ORDER BY seq DESC LIMIT 1", row.id);
+      if (!settled) fail("INVALID", "Manta hasn't settled a question on this item");
+      if (get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='settle-undone' AND seq>?", row.id, settled.seq)) fail("INVALID", "That was already undone");
+      const d = parse(settled.data);
+      const actor = actorOf(caller);
+      if (d.kind === "close-item" && isClosed(row)) {
+        run("UPDATE item SET state_category=?, drop_reason=NULL WHERE id=?", openLabels(row.id).length ? "active" : "open", row.id);
+        event(row.id, "state-set", actor, { state: "open", reason: "the settled answer was undone" });
+      }
+      if (d.kind === "wait") run("UPDATE item SET not_before=NULL WHERE id=?", row.id);
+      event(row.id, "settle-undone", actor, { by: "you", question: d.question, kind: d.kind });
+      // the original question is the user's again: written as it was asked, marked as already looked at (never settled twice), never blocked by the re-ask guard
+      const held = {
+        reason: d.reason, text: d.question, since: now(), ...(d.options ? { options: d.options } : {}), ...(d.recommended ? { recommended: d.recommended } : {}),
+        ...(MANTA_HOLD_REASONS.includes(d.reason) ? { manta: { since: now(), escalatedAt: now() } } : {}), settle: { checked: true, undone: true },
+      };
+      run("UPDATE item SET held=?, sort_due_at=NULL WHERE id=?", json(held), row.id);
+      event(row.id, "held", actor, held);
+      return { ok: true, undone: true, outside: !TRACKER_ONLY.includes(d.kind), kind: d.kind, item: view(itemRow(row.id)) };
+    });
+  }
+  const TRACKER_ONLY = Object.freeze(["close-item", "wait"]);
+
   /** `agents:tracker-item`: one item as the View item dialog reads it. Agents are slugs here (the agents' side words them as names). Throws NOT_FOUND. */
   function itemDetail(itemId) {
     const i = typeof itemId === "string" && itemId ? itemRow(itemId) : null;
@@ -2114,6 +2294,7 @@ export function createTrackerEngine({
       const mantas = labels.filter(isManta);
       const held = i.held ? parse(i.held) : null;
       if (held && holdIsForUser(held)) w.you += 1;
+      else if (held?.settle?.pending) { /* the settle check is deciding whether it is the user's: nothing is said about it yet */ }
       else if (held) { w.noNext += 1; w.noNextSorting += 1; if (w.noNextItems.length < NO_NEXT_LISTED) w.noNextItems.push(i.number); } // the sorter will pick its next step
       else if (taskRunning.has(i.id) || handedOver.has(i.id)) w.running += 1;
       else if (mantas.length > 0) { const m = (mantaBy[i.p] ??= new Map()); m.set(mantas[0].name, (m.get(mantas[0].name) ?? 0) + 1); }
@@ -2222,6 +2403,7 @@ export function createTrackerEngine({
       routeMantaHolds();
       lapseHolds(); // before the handler ends are settled: a question the work overtook must not hide the bookkeeping hold that work's end writes next
       refreshBoxHolds(); // after the lapse: what is still open a day on is kept on the list, by the facts alone
+      await settlePass(); // a question about to reach the user is first looked at by the settle check
       await reconcileDuties();
       await recover();
       await settleHandlerEnds();
@@ -2231,6 +2413,7 @@ export function createTrackerEngine({
       await runSortBatches();
       await runChaseBatches();
       await recheckModelHolds();
+      await settlePass(); // the questions the sorter and chaser just asked (and a recheck's) are looked at in the same pass
       await shippedSweep();
       wrote({ kick: false });
     })().finally(() => { ticking = null; });

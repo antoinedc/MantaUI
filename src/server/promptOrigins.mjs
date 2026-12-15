@@ -24,7 +24,8 @@ try {
   defaultSqlite = null;
 }
 
-export const PROMPT_ORIGINS = Object.freeze(["user", "schedule", "webhook", "peer", "job", "routine", "plugin", "tracker", "unknown"]);
+export const PROMPT_ORIGINS = Object.freeze(["user", "schedule", "webhook", "peer", "job", "routine", "plugin", "tracker", "settled", "unknown"]);
+// ("settled": what Manta tells a session in place of the user's answer to a question it settled under the user's settings: never evidence of the user's words)
 const SOURCE_REF_MAX = 200;
 export const PROMPT_ORIGIN_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;

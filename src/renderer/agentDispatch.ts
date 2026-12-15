@@ -149,9 +149,9 @@ export function taskBriefOf(job: { prompt?: string | null; request?: string | nu
   return head || (job.request ?? "").trim();
 }
 
-/** The prefix of a task question's id (`tq_<16 hex>`): how the chat tells it from OpenCode's own `que_…` questions. */
-export const TASK_QUESTION_PREFIX = "tq_";
-export const isTaskQuestionId = (id: string | null | undefined): boolean => typeof id === "string" && id.startsWith(TASK_QUESTION_PREFIX);
+/** The prefix of a captured question's id (`sq_<16 hex>`; `tq_…` before 15 Dec 2026): how the chat tells it from OpenCode's own `que_…` questions. */
+export const TASK_QUESTION_PREFIXES = ["sq_", "tq_"] as const;
+export const isTaskQuestionId = (id: string | null | undefined): boolean => typeof id === "string" && TASK_QUESTION_PREFIXES.some((p) => id.startsWith(p));
 
 /** A task's question as the unchanged question card takes it; the header names who is asking. */
 export function taskQuestionRequest(tq: TaskQuestion): QuestionRequest {

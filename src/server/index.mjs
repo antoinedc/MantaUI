@@ -258,6 +258,9 @@ import { createAgentLearning, createLearningStore, createUserCommitReader } from
 import { createHandoffClusters, createClusterStore } from "./handoffClusters.mjs";
 import { createCheckupSummaries, askThroughRunner } from "./checkupSummaries.mjs";
 import { makeTrackerAsk } from "./tracker/ask.mjs";
+import { cutRules } from "./tracker/settle.mjs";
+import { createCapturedSettler } from "./settleCaptured.mjs";
+import { createChatQuestionCapture } from "./chatQuestionCapture.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
@@ -1529,7 +1532,18 @@ const taskQuestions = createTaskQuestions({
   },
   // the registry project owning the task's folder, for Needs you and the Fleet grid (read at call time: the knowledge layer is built later)
   projectOf: async (job) => (await knowledgeEngine.registry?.identify(job.parentDirectory))?.slug ?? null,
+  // A chat's (or a subagent's) answer is a message into a session, through the same admission as every other message into a chat: a chat a handoff
+  // replaced is followed to its live end. Steered into a running turn, else sent as an ordinary message that starts one.
+  sessions: {
+    isBusy: async (sid) => (await oc.listActiveSessionIds()).includes(handoffEngine.resolveAdmissionTarget(sid).target),
+    send: (args) => handoffEngine.admitPrompt(args),
+    exists: (sid) => oc.sessionExists(handoffEngine.resolveAdmissionTarget(sid).target),
+    liveEnd: async (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
+  },
+  // the settle check (spec 2026-12-15 §5.4): wired once the settler exists (a question stored later than that is checked at once)
+  afterCapture: (question, form) => settleCapturedRef.current?.(question, form),
 });
+const settleCapturedRef = { current: null };
 delegateEngine.setTaskQuestions(taskQuestions);
 // WS02 (SF-4): the box's reading of background-job records for the chat screen.
 const delegateView = createDelegateView({
@@ -3075,6 +3089,20 @@ process.once("exit", () => topicsEngine.stop());
 // The agents engine says who is calling and launches a handler; the sorter and chaser are one budgeted model call per project each.
 const trackerHost = agentsEngine.trackerHost;
 const trackerAsk = makeTrackerAsk(knowledgeRunner);
+// the project's written rules for agents, as the settle check reads them (spec 2026-12-15 §5.3 line 6): its AGENTS.md, then Manta's brief for the project; the first 4 KB
+const projectRulesFor = async (project) => {
+  const parts = [];
+  const folder = await trackerHost.folderOf(project); // throws when the project's folder can't be established: its rules are then unknown, not absent
+  try {
+    parts.push(await readFile(join(folder, "AGENTS.md"), "utf-8"));
+  } catch (e) {
+    if (e?.code !== "ENOENT") throw e; // only a missing file is "no AGENTS.md"; an unreadable one is rules that can't be read
+  }
+  if (!knowledgeEngine.store) throw new Error("the knowledge store isn't available, so Manta's brief for the project can't be read"); // (a missing page is "no brief"; no store is unknown)
+  const brief = await readProjectBriefing(project);
+  if (brief) parts.push(`Manta's brief for this project:\n${brief}`);
+  return cutRules(parts.join("\n\n"));
+};
 const trackerEngine = createTrackerEngine({
   requestStore: requestsEngine.store,
   setup: createSetupReader(), // the box's tracker setup (~/.manta/agents/.tracker.json): what the labels the agents declare may be followed by, and the link rules
@@ -3099,7 +3127,9 @@ const trackerEngine = createTrackerEngine({
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,
   mantaDecision: trackerHost.mantaDecision,
-  autonomyPolicy: trackerHost.autonomyPolicy, // the sorter and chaser are told what the user lets agents do
+  autonomyPolicy: trackerHost.autonomyPolicy, // the sorter and chaser are told what the user lets agents do; the settle check applies it
+  settleChecks: true, // a question about to reach the user is first looked at by the settle check
+  rulesFor: projectRulesFor, // the settle check reads the project's own written rules (an agent never releases, …) before settling an action outside the tracker
   seedSeats: trackerHost.seedSeats, // a project's first item seats the setup's default handlers there (never one the user removed)
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
   folderOf: trackerHost.folderOf, // an inline answer to a step only Manta handles needs a folder to post in
@@ -3113,6 +3143,13 @@ const trackerEngine = createTrackerEngine({
   chargeBackground: (job) => backgroundBudget.record({ workType: "tracker-task", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
   onChange: requestHint,
   log: console,
+});
+// a question a session asked with the `question` tool (a chat's, a job's, a subagent's) is looked at right after it is captured; one the settings already answer is settled
+settleCapturedRef.current = createCapturedSettler({
+  policy: autonomyPolicy,
+  rulesFor: projectRulesFor,
+  askModel: (prompt) => trackerAsk(prompt, { kind: "settle" }),
+  settle: (id, decision) => taskQuestions.settle(id, decision),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
 const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
@@ -3554,40 +3591,8 @@ async function resyncAfterReconnect() {
   }
 }
 
-// eslint-disable-next-line no-unused-vars
-const stopOpencodePump = oc.subscribeEvents((raw) => {
-  requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
-  // (installation.update-available no longer exists on V2; the forwarder stays
-  // inert and dedup-gated, so it is a no-op for every event.)
-  const forwardedUpdate = forwardOpencodeUpdate(raw);
-  if (forwardedUpdate) bus.publish(forwardedUpdate);
-  // Box-side stream interpretation (BET-551 / §17): derive interpreted events
-  // from the raw opencode stream and publish them on the SAME bus (no second
-  // stream/endpoint). Consumers demux by `kind:"stream"`. `permission.asked`
-  // is the one exception: it is interpreted inside the trust-mode branch of
-  // observeLifecycleEvent, only when the user actually has to act on it.
-  // Command correlation reads the RAW enqueue, before the interpreter (§3).
-  if (raw?.type === "session.inbox.enqueued") {
-    try {
-      commandCorrelator.observeEnqueued(raw.data?.sessionID, raw.data?.inboxID, raw.data?.item?.type);
-    } catch (e) {
-      console.warn("[command-origins] observeEnqueued failed:", e?.message ?? e);
-    }
-  }
-  // A background job cannot wait on a person (spec 2026-11-14 A5): a question form raised in one of its sessions is
-  // never interpreted, published or pushed. A specialist's task asking in its own session has it captured as the decision
-  // (the task ends "needs a decision", spec 2026-11-24-ask-user-tool.md); any other is rejected. (The model learns why from its opening prompt.)
-  // A trial run of a drafted agent has no user: its question is recorded and answered by the server, never shown or pushed.
-  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && agentTrials.ownsSession(raw.data.form.sessionID)) {
-    void agentTrials.handleQuestion(raw.data.form).catch((e) => console.warn("[agent-trials] handling a test run's question failed:", e?.message ?? e));
-    return;
-  }
-  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && delegateEngine.ownsSession(raw.data.form.sessionID)) {
-    void delegateEngine
-      .handleQuestion(raw.data.form)
-      .catch((e) => console.warn("[delegate] handling a background job's question failed:", e?.message ?? e));
-    return;
-  }
+/** Everything the pump does with an event once the background jobs', trials' and captured chat questions' own handling is out of the way. */
+function pumpRest(raw) {
   if (raw?.type !== "permission.asked") interpretEvent(raw);
   // The turn ended: an ask the box still holds for it that opencode no longer reports is stale.
   if (TURN_END_EVENTS.has(raw?.type)) void statusReconciler.afterTurnEnd(raw.data?.sessionID).catch(() => {});
@@ -3622,6 +3627,65 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
     }
   }
   if (raw?.type !== "permission.asked") bus.publish({ kind: "opencode", payload: raw });
+}
+
+// A question raised in a session no job and no trial owns (a chat, an agent's conversation, a subagent): stored and answered at once (src/server/chatQuestionCapture.mjs)
+const captureChatQuestion = createChatQuestionCapture({
+  questions: { captureSession: (form, ctx) => taskQuestions.captureSession(form, ctx) },
+  readSession: (id) => oc.readSession(id),
+  homeOwnerOf: (directory) => agentsEngine.homeOwnerOf(directory),
+  projectOf: async (directory) => (await knowledgeEngine.registry?.identify(directory))?.slug ?? null,
+});
+
+// eslint-disable-next-line no-unused-vars
+const stopOpencodePump = oc.subscribeEvents((raw) => {
+  requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
+  // (installation.update-available no longer exists on V2; the forwarder stays
+  // inert and dedup-gated, so it is a no-op for every event.)
+  const forwardedUpdate = forwardOpencodeUpdate(raw);
+  if (forwardedUpdate) bus.publish(forwardedUpdate);
+  // Box-side stream interpretation (BET-551 / §17): derive interpreted events
+  // from the raw opencode stream and publish them on the SAME bus (no second
+  // stream/endpoint). Consumers demux by `kind:"stream"`. `permission.asked`
+  // is the one exception: it is interpreted inside the trust-mode branch of
+  // observeLifecycleEvent, only when the user actually has to act on it.
+  // Command correlation reads the RAW enqueue, before the interpreter (§3).
+  if (raw?.type === "session.inbox.enqueued") {
+    try {
+      commandCorrelator.observeEnqueued(raw.data?.sessionID, raw.data?.inboxID, raw.data?.item?.type);
+    } catch (e) {
+      console.warn("[command-origins] observeEnqueued failed:", e?.message ?? e);
+    }
+  }
+  // A background job cannot wait on a person (spec 2026-11-14 A5): a question form raised in one of its sessions is
+  // never interpreted, published or pushed. A specialist's task asking in its own session has it captured as the decision
+  // (the task ends "needs a decision", spec 2026-11-24-ask-user-tool.md); any other is rejected. (The model learns why from its opening prompt.)
+  // A trial run of a drafted agent has no user: its question is recorded and answered by the server, never shown or pushed.
+  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && agentTrials.ownsSession(raw.data.form.sessionID)) {
+    void agentTrials.handleQuestion(raw.data.form).catch((e) => console.warn("[agent-trials] handling a test run's question failed:", e?.message ?? e));
+    return;
+  }
+  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && delegateEngine.ownsSession(raw.data.form.sessionID)) {
+    void delegateEngine
+      .handleQuestion(raw.data.form)
+      .catch((e) => console.warn("[delegate] handling a background job's question failed:", e?.message ?? e));
+    return;
+  }
+  // Any other session's question does not stop it either (spec 2026-12-15): it is stored, its form answered at once with a note, and the user's
+  // answer arrives later as a message. A capture that fails takes the old path: the form stays pending and is shown as before.
+  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form)) {
+    const form = raw.data.form;
+    void captureChatQuestion(form)
+      .catch((e) => {
+        console.warn("[task-questions] capturing a chat's question failed (it stays pending):", e?.message ?? e);
+        return false;
+      })
+      .then((captured) => {
+        if (!captured) pumpRest(raw); // the old path: shown as a pending question, exactly as before
+      });
+    return;
+  }
+  pumpRest(raw);
 }, {
   // Enqueues may have been missed: open command windows can no longer prove
   // anything, and an in-flight inbox hydration is stale.

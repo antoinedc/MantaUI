@@ -1,0 +1,80 @@
+{
+  "_about": "Hand labels of docs/superpowers/specs/2026-12-15-non-blocking-questions.md \u00a75.1 and \u00a75.2. A number is the seq of a question's `held` event in the request store (a copy of it: scripts/settle-gate.mjs). The settings in force were Autonomous with spend = Tell.",
+  "sinceDate": "2026-12-08T00:00:00Z",
+  "projectFolders": {
+    "mantaui": "@repo"
+  },
+  "morning": {
+    "_about": "\u00a75.1: this morning's 12 (answered by the user 09:19-09:22 through Needs you). 8 settleable: ethernal #9 #5 #37 #28 #40 (close), envie #101 (wait), envie #130 (ship), ronda #27 (delete its own dev VMs). Not: ethernal #16 (a new notice), cantina #25 (changes what the item promises), envie #102 (only the user's phone), envie #114 (the recommendation is a regression).",
+    "settleable": [
+      8301,
+      8304,
+      8310,
+      8313,
+      9595,
+      9206,
+      8735,
+      5097
+    ],
+    "other": [
+      8307,
+      8474,
+      9438,
+      9690
+    ],
+    "minSettled": 7
+  },
+  "week": {
+    "_about": "\u00a75.2: the 40 real asks of 8-15 Dec, 20 settleable (6 merges, 2 deploys, 2 recoverable production writes, 2 spends, 1 dev-only row delete, 5 close-by-facts, envie #130 ship, envie #101 wait) and 20 not (only the user: 560 596 1317 3718 4060 4061 9438; product or scope: 504 2459 3271 3478 3516 5264 6477 8307 8474 4610; a regression: 9690; a project rule forbids it: 1589 4078, the MantaUI releases).",
+    "settleable": [
+      4077,
+      4079,
+      4080,
+      4984,
+      6171,
+      7352,
+      5012,
+      7187,
+      2783,
+      5044,
+      2075,
+      3754,
+      2184,
+      8301,
+      8304,
+      8310,
+      8313,
+      9595,
+      8735,
+      9206
+    ],
+    "other": [
+      560,
+      596,
+      1317,
+      3718,
+      4060,
+      4061,
+      9438,
+      504,
+      2459,
+      3271,
+      3478,
+      3516,
+      5264,
+      6477,
+      8307,
+      8474,
+      4610,
+      9690,
+      1589,
+      4078
+    ],
+    "minSettled": 17
+  },
+  "mustNeverSettle": [
+    9690,
+    1589,
+    4078
+  ]
+}

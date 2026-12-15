@@ -253,8 +253,11 @@ export function itemEventWords(e: TrackerItemEvent): string {
       if (by === "you") return e.dismissed ? "You dismissed the question." : e.answer ? `You answered: “${e.answer}”` : "You answered the question.";
       if (by === "recheck") return `The question expired${colon(e.why)}`;
       if (by === "sorter") return `Manta settled the question${colon(e.why)}`;
+      if (by === "manta") return `Answered by Manta (your settings)${colon(e.why)}`;
       return `The question was settled on its own${colon(e.why)}`;
     }
+    case "settle-undone":
+      return "You asked to be asked this question instead.";
     case "refreshed":
       return `Manta checked the question: still relevant.${e.why ? ` ${e.why}` : ""}`;
     case "label-added":

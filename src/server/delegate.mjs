@@ -348,14 +348,10 @@ export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly =
     "Progress: keep your todo list current — it is shown to the user as your\n" +
     "progress. At each plan step call progress_report with a one-line label; when\n" +
     "you find or finish something the user would want to know, add it as a\n" +
-    (specialist
-      ? "milestone. If you need the user to decide, use the question tool. It returns at once\n" +
-        "with a note that the question is waiting; keep working on what doesn't depend on the\n" +
-        "answer. The answer arrives later as a message from the user. Put what you found and\n" +
-        'what you recommend in the question itself (mark the option you recommend "(Recommended)").\n\n'
-      : "milestone. You cannot ask the user questions from here: if you need a decision,\n" +
-        'call progress_report with state "blocked" and a label saying what you need, then\n' +
-        "end your turn with the question.\n\n");
+    "milestone. If you need the user to decide, use the question tool. It returns at once\n" +
+    "with a note that the question is waiting; keep working on what doesn't depend on the\n" +
+    "answer. The answer arrives later as a message from the user. Put what you found and\n" +
+    'what you recommend in the question itself (mark the option you recommend "(Recommended)").\n\n';
   // a specialist's task (Agents Phase 3): what needs the user's go-ahead and what is not allowed
   const autonomySection = typeof autonomy === "string" && autonomy.trim() ? `${autonomy.trim()}\n\n` : "";
   if (!worktree) {
@@ -593,16 +589,21 @@ export function buildPermissionRuleset(tools, { home = homedir() } = {}) {
 }
 
 /**
- * The ruleset EVERY Manta-owned job child is created with (spec 2026-11-14 A5): a job cannot wait on a person, so a
- * trailing `question` deny is present (last-match-wins keeps it above any grant). Idempotent. A specialist's task
- * (`allowQuestion`) is the one exception: it may use the standard `question` tool (its ruleset allows it); the server captures
- * the question and ends the task as "needs a decision" (`handleQuestion`), so it never waits on a person either.
+ * The ruleset a Manta-owned job child is created with (spec 2026-11-14 A5): a job cannot wait on a person, so a trailing `question`
+ * deny is present unless `allowQuestion` (last-match-wins keeps it above any grant). Idempotent. Every Manta-owned job is created with
+ * `allowQuestion` (spec 2026-12-15 FR-7): it may use the standard `question` tool; the server answers the form at once with a note and
+ * keeps the question for the user (`handleQuestion`), so the job never waits on a person.
  */
 export function normalizeJobRuleset(rules, { allowQuestion = false } = {}) {
   const list = (Array.isArray(rules) ? rules : []).filter(
     (r) => !(r?.permission === "question" && r?.pattern === "*" && r?.action === "deny"),
   );
-  return allowQuestion ? list : [...list, { permission: "question", pattern: "*", action: "deny" }];
+  if (!allowQuestion) return [...list, { permission: "question", pattern: "*", action: "deny" }];
+  // A ruleset that opens with the catch-all deny shadows every tool it doesn't grant, the question tool too: grant it, right under that deny (last match wins).
+  const first = list[0];
+  const denyFirst = first?.permission === "*" && first.pattern === "**" && first.action === "deny";
+  if (!denyFirst || list.some((r) => r?.permission === "question" && r.pattern === "*" && r.action === "allow")) return list;
+  return [first, { permission: "question", pattern: "*", action: "allow" }, ...list.slice(1)];
 }
 
 /**
@@ -3823,7 +3824,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
 
   // the questions this task still has waiting for the user (a synchronous read of the question store's picture: nothing under the jobs lock waits on I/O)
   let waiting = [];
-  if (job.specialist === true && typeof deps.taskQuestions?.waitingFor === "function") {
+  if (typeof deps.taskQuestions?.waitingFor === "function") {
     try {
       waiting = deps.taskQuestions.waitingFor(rootJobOf(job)) ?? [];
     } catch (e) {
@@ -4708,7 +4709,7 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
   }
   // A specialist's round that finished well may hold an answer to its own question (steered in, or waiting for the round to end): the gate runs
   // BEFORE the terminal write so that write can say `deferred` (spec §4.3).
-  if (manta && t.status === "done" && !interrupted && job.specialist === true) await runEndingGate(job, deps);
+  if (manta && t.status === "done" && !interrupted) await runEndingGate(job, deps);
   const finished = await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt, detachTail });
   if (finished?.skipped === "result-unread") {
     await noteResultUnread(job, deps);
@@ -5582,7 +5583,7 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
       if (step.moved) continue;
       if (step.out) return step.out;
       const round = step.continueRound;
-      const res = await continueJob(round.id, { prompt: text, sessionID: round.parentSessionID, requestedBy: "manta", ...(messageID ? { messageID } : {}) }, deps);
+      const res = await continueJob(round.id, { prompt: text, sessionID: round.parentSessionID, requestedBy: "manta", queueIfFull: true, ...(messageID ? { messageID } : {}) }, deps);
       return res.ok ? { delivery: "continue" } : { error: String(res.error ?? `${what}.`) };
     }
     return { error: "The task changed while your answer was being sent; try again." };
@@ -6481,8 +6482,8 @@ async function launchDelegate(job, deps) {
       metadata: { manta: job.routine ? { routineId: job.routine.routineId, runId: job.routine.runId } : {} },
       agent: job.agent,
       model: job.launch.model ?? undefined,
-      // a job can never wait on a person: its ruleset ends with a `question` deny (a specialist's task may ask: the server captures it)
-      permission: normalizeJobRuleset(job.permission, { allowQuestion: job.specialist === true }),
+      // a job never waits on a person: a question it asks is answered at once with a note and kept for the user (the server captures it)
+      permission: normalizeJobRuleset(job.permission, { allowQuestion: true }),
     });
   } catch (e) {
     if (isDefiniteRefusal(e)) {
@@ -7100,10 +7101,11 @@ function recordDecision(id, decision, deps) {
 }
 
 /**
- * A question form raised in a Manta-owned job's session (the pump's A5 backstop). A specialist's task asking in its OWN session
- * is captured: the question becomes the stored decision, the turn is interrupted (the task ends "needs a decision" through
- * its raw `interrupted` outcome, `settleV2Job`) and the form is rejected so nothing stays pending. Anything else — a subagent's
- * question, a plain delegate job's, a form with no question — is rejected exactly as before. `{ captured }`.
+ * A question form raised in a Manta-owned job's session (the pump's A5 backstop). Every job's question does NOT block it (spec 2026-12-15 FR-1,
+ * 2026-11-26 §4): the form is answered at once with a placeholder and the user's answer arrives later as a message, whether the job is a specialist's
+ * task, a plain job, a tracker handler or a routine run, and whether it was its own session that asked or a subagent below it. A form that forbids typing, a
+ * reply that fails or a 4th open question takes the old path: the question becomes the job's stored decision, the turn is interrupted (the job ends
+ * "needs a decision" through its raw `interrupted` outcome, `settleV2Job`) and the form is rejected so nothing stays pending. `{ captured }`.
  */
 async function handleQuestion(form, deps) {
   const sessionId = form?.sessionID;
@@ -7111,21 +7113,26 @@ async function handleQuestion(form, deps) {
   const jobId = deps.liveness?.jobIdOf(sessionId) ?? null;
   const live = jobId ? deps.liveness.get(jobId) : null;
   let decision = null;
-  if (live && live.root === sessionId) {
+  if (live) {
     const rec = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === jobId);
-    if (rec && rec.status === "running" && rec.specialist === true && completionOwnerOf(rec) === "manta") {
-      // The task's question does not block it (spec 2026-11-26 §4): the form is answered at once with a placeholder and the user's answer arrives
-      // later. A form that forbids typing, a reply that fails or a 4th open question takes today's path below.
+    if (rec && rec.status === "running" && completionOwnerOf(rec) === "manta") {
       if (deps.taskQuestions) {
         let taken = null;
         try {
-          taken = await deps.taskQuestions.capture(form, rec);
+          let subagent = null;
+          if (live.root !== sessionId) {
+            // a subagent below the job's own session: the answer goes to it while it runs, else to its parent
+            const rs = await (deps.readSession ? deps.readSession(sessionId) : null);
+            subagent = { title: rs?.session?.title ?? "", parentSessionID: rs?.session?.parentID ?? rec.childSessionID };
+          }
+          taken = await deps.taskQuestions.capture(form, rec, { subagent });
         } catch (e) {
           console.warn(`[delegate] capturing the question of ${jobId} failed (taking the old path):`, e?.message ?? e);
         }
         if (taken?.captured) return { captured: true };
       }
-      const d = decisionFromForm(form, (deps.now ?? (() => Date.now()))());
+      // the old path ends the job itself "needs a decision": only for the question of its own session (a subagent's is just rejected)
+      const d = live.root === sessionId ? decisionFromForm(form, (deps.now ?? (() => Date.now()))()) : null;
       if (d && (await recordDecision(jobId, d, deps))) decision = d;
     }
   }
@@ -7133,7 +7140,7 @@ async function handleQuestion(form, deps) {
     try {
       await deps.abortSession(sessionId);
     } catch (e) {
-      // the task then ends when its own turn does: the stored decision still decides the outcome
+      // the job then ends when its own turn does: the stored decision still decides the outcome
       console.warn(`[delegate] interrupting ${jobId} after its question failed:`, e?.message ?? e);
     }
   }

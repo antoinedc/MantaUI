@@ -1036,6 +1036,7 @@ const MECHANICS = [
   "- When a result arrives, check it against \"done when\" (for code: tests run, commit present), give a 2–4 line summary and the next step. A result that \"needs a decision\" goes to the user.",
   "- When a handoff is refused or fails for a reason that has since been fixed, fix the cause and send it again; stop and ask the user only when the same failure repeats with no fix in sight. Use the generic `delegate` tool only when no teammate fits or the handoff stays blocked for a reason only the user can remove, and say so.",
   "- A busy box queues the task and starts it by itself: never create a retry schedule for a refused or queued handoff.",
+  "- A question you put to the user with the `question` tool does not stop you: it returns at once with a note, the user sees it in Needs you, and the answer arrives later as a new message. Keep working on what doesn't depend on it (results and steps for other work keep coming in); when nothing is left to do without the answer, end your turn.",
   "- Tasks you handed off are yours to manage, whatever part of this conversation started them (before a handoff or a clear too): `delegate_list` shows them, `delegate_stop` ends one (a queued one is simply taken away), and `delegate_send` sends a message to a running task to change what it does. Do it when the user asks; never tell them to use the sidebar for it.",
   "- When the user says a tracker item of this project is finished, superseded or cancelled, close or drop it yourself with `tracker_set` (state `done` or `dropped`, with a one-line reason); `tracker_label` with `remove` and a note closes one of its steps. Don't ask the sorter to do it with `tracker_suggest`. Priority, owner and merging stay with the sorter.",
   "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project. A task runs in the project of this chat unless you name another with `project` (an id from `agent_projects`; in your own conversation you must name one). The task gets that project's folder and notes (in a git repository, its own branch), and its result comes back here.",
@@ -7614,6 +7615,24 @@ export function createAgentsEngine({
         }),
       );
       for (const found of perAgent) out.push(...found);
+      // Forms pending in any OTHER session — a chat Manta leads, the user's own — are the ones the box couldn't capture (a 4th open question, a form that forbids
+      // typing, a reply that failed): captured ones are not pending any more and are listed as questions. A job's or a trial's session never keeps one.
+      const covered = new Set(out.map((q) => q.id));
+      try {
+        const everyone = (scanned ?? (await scan())).entries.filter((e) => !e.info.error);
+        const lead = everyone.find((e) => e.info.role === "lead");
+        // the agents' own conversations were read above (the Architect's is never listed): the box-wide read below is for every other session
+        const agentChats = new Set((await Promise.all(everyone.map(async (e) => (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId))).filter((x) => typeof x === "string" && x));
+        for (const q of (await oc.listQuestions?.()) ?? []) {
+          const first = Array.isArray(q?.questions) ? q.questions[0] : null;
+          const text = String(first?.question || first?.header || "").trim();
+          if (!q?.id || !text || covered.has(String(q.id)) || agentChats.has(q.sessionID) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
+          const options = (Array.isArray(first?.options) ? first.options : []).map((o) => String(o?.label ?? "").trim()).filter(Boolean);
+          out.push({ id: String(q.id), slug: lead?.slug ?? "manta", agentName: lead?.info.name ?? "Manta", sessionId: q.sessionID, question: text, options, askedAt: now() });
+        }
+      } catch (err) {
+        log.warn?.(`[agents] couldn't read the open questions of the chats: ${err?.message ?? err}`);
+      }
     } catch (err) {
       log.warn?.(`[agents] couldn't read the agents' conversations: ${err?.message ?? err}`);
     }
@@ -8669,7 +8688,7 @@ export function createAgentsEngine({
     const agents = await Promise.all(entries.map(async (entry) => ({ entry, slug: entry.slug, homes: await homeSpellings(entry) })));
     const slug = agentOfDirectory(directory, agents);
     const hit = slug ? entries.find((e) => e.slug === slug) : null;
-    return hit ? { slug: hit.slug, architect: isArchitect(hit), lead: hit.info.role === "lead" } : null;
+    return hit ? { slug: hit.slug, name: hit.info.name, architect: isArchitect(hit), lead: hit.info.role === "lead" } : null;
   }
 
   /**
