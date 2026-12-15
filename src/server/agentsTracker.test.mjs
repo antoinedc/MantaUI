@@ -753,6 +753,77 @@ test("Open conversation for a question Manta holds: the most recently ACTIVE cha
   await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
 }));
 
+/** A tmux whose new windows register themselves as chats of the fixture world (after `delayMs`, the moment a second lookup must not race). */
+function chatMakingTmux(holder, delayMs = 0) {
+  return {
+    listProjects: async () => holder.f.world.tmuxProjects.map((p) => ({ ...p })),
+    newWindow: async (a) => {
+      const w = holder.f.world;
+      w.newWindows.push(a);
+      if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
+      const sid = `ses_made${w.newWindows.length}`;
+      w.sessions[sid] = { id: sid, directory: a.cwd, time: { created: 1, updated: 9_000 + w.newWindows.length } };
+      w.tmuxProjects.push({ tmuxSession: a.sessionName, defaultCwd: a.cwd, windows: [{ index: 1, opencodeSessionId: sid, paneCurrentPath: a.cwd }] });
+      return { sessionId: sid, windowIndex: 1 };
+    },
+    newSession: async () => ({ windowIndex: 0 }),
+    restampSessionId: async () => {},
+  };
+}
+
+test("routines' chat: a project's chat is the topics chat while it exists, else the newest chat Manta leads there, else ONE new chat that every later run and send reuses; a folder in no project gets a chat in that folder", async () => {
+  const holder = { f: null };
+  const tmux = chatMakingTmux(holder);
+  let live = null;
+  const f = await fixture({ extra: { tmux, topicsLead: { projectChatOf: async () => null, liveChatOf: async () => live, topicInChat: () => ({ ok: false }) } } });
+  holder.f = f;
+  try {
+    const folder = f.folders[RONDA];
+    const project = await f.engine.routineProjectOf(folder);
+    assert.deepEqual(project, { slug: RONDA, name: "Ronda" });
+    assert.equal(await f.engine.routineProjectOf("/nowhere/x"), null, "a folder in no project");
+    // (1) no chat anywhere: one is made in the project's folder, and the next ask is that same chat
+    const first = await f.engine.routineChat({ directory: folder, project });
+    assert.deepEqual(first, { sessionId: "ses_made1", chatName: "Ronda" });
+    assert.equal(f.world.newWindows.length, 1);
+    assert.equal(f.world.newWindows[0].cwd, folder);
+    assert.deepEqual(await f.engine.routineChat({ directory: folder, project }), first, "reused");
+    assert.equal(f.world.newWindows.length, 1, "never a second chat");
+    // (2) the topics project chat wins while its session exists; a gone one is skipped
+    live = "ses_lead";
+    assert.equal((await f.engine.routineChat({ directory: folder, project })).sessionId, "ses_lead");
+    live = "ses_gone";
+    assert.equal((await f.engine.routineChat({ directory: folder, project })).sessionId, "ses_made1");
+    // (3) a folder in no project: a chat in that folder, then reused
+    const loose = await f.engine.routineChat({ directory: "/nowhere/x", project: null });
+    assert.equal(loose.sessionId, "ses_made2");
+    assert.equal(f.world.newWindows.at(-1).cwd, "/nowhere/x");
+    assert.equal((await f.engine.routineChat({ directory: "/nowhere/x", project: null })).sessionId, "ses_made2");
+    assert.equal(f.world.newWindows.length, 2);
+  } finally { await f.cleanup(); }
+});
+
+test("routines' chat: two runs of a project that has no chat yet, started together, make ONE chat and both get it as their parent", async () => {
+  const holder = { f: null };
+  const tmux = chatMakingTmux(holder, 25); // the window takes a moment: a second lookup in that moment must wait, not make its own
+  const f = await fixture({ extra: { tmux } });
+  holder.f = f;
+  try {
+    const project = await f.engine.routineProjectOf(f.folders[RONDA]);
+    const [a, b, c] = await Promise.all([
+      f.engine.routineChat({ directory: f.folders[RONDA], project }),
+      f.engine.routineChat({ directory: join(f.folders[RONDA], "sub"), project }),
+      f.engine.routineChat({ directory: f.folders[RONDA], project }),
+    ]);
+    assert.equal(f.world.newWindows.length, 1, "exactly one chat was created");
+    assert.deepEqual([a.sessionId, b.sessionId, c.sessionId], ["ses_made1", "ses_made1", "ses_made1"], "every run's parent is that chat");
+    // a folder in no project has its own chat, made once too, without waiting behind the project's
+    const [x, y] = await Promise.all([f.engine.routineChat({ directory: "/nowhere/x", project: null }), f.engine.routineChat({ directory: "/nowhere/x", project: null })]);
+    assert.equal(x.sessionId, y.sessionId);
+    assert.equal(f.world.newWindows.length, 2);
+  } finally { await f.cleanup(); }
+});
+
 // ---------------------------------------------------------------------------
 // Needs you: answer inline, dismiss, View item (spec 2026-12-14-needs-you-answer-inline §5)
 // ---------------------------------------------------------------------------

@@ -4,8 +4,9 @@ Read this on demand: routines.mjs, routine_* tools. Moved out of the root AGENTS
 
 ## Routines — MantaUI-native AI tool (`src/server/routines.mjs`)
 
-Scheduled work whose every run starts a FRESH, headless opencode session (no tmux
-window, no sidebar row); results land on a Routines page as a structured report.
+Scheduled work whose every run starts a FRESH opencode session (never a tmux window or a sidebar row); results land on a Routines page as a
+structured report. **A routine whose folder belongs to a project runs as a background job of that project's chat** (see "Runs as jobs" below);
+one in no project still runs headless.
 Spec: `docs/superpowers/specs/2026-10-30-routines-design.md` (behaviour/wire),
 `docs/screens/routines/contract.md` (UI). Distinct from "follow-ups" (`schedule.mjs`,
 a prompt injected into an existing chat), which keep working unchanged and convert
@@ -56,6 +57,26 @@ to/from routines. Key facts:
   fields (`abortReason`, `erroredWith`, `phaseSince`, `submittedAt`, …) are stripped on
   the wire (`runWire`). Notifications go through `push.fireNotify` with `routineRunId`,
   no `sessionID`, tag `routine-<id>`.
+- **Runs as jobs of the project chat** (spec `docs/superpowers/specs/2026-12-14-routine-runs-as-project-chat-jobs.md`). `startRun` asks
+  `chats.projectOf(directory)` (agents engine `routineProjectOf`); a project → `startJobRun`: the chat is picked now (`routineChat`: the topics live
+  chat, else the newest chat Manta leads there, else ONE new Manta chat, reused), ids are minted and written down first (`jobId`, the run's
+  `sessionID` IS the job's child via `premint`, so `routine_report` finds the run at once, even while the task waits in the job queue), then
+  `jobs.start` (= `startJob`, `queueIfFull`, `routine:{routineId,runId}`, 30 min ceiling, worktree for `edit`). The run stores `via:"job"`; its session's
+  events never drive it (`rebuildIndex` skips it); the job's end does (`afterJobEnded` → `settleFromJob` → `settleJobRun`; `reconcileJobRun` is the
+  safety net). The routine lane is still `routinesConcurrency` (the run holds it while its task may wait for a box slot). A run's worktree, session and
+  branch belong to the job record (`disposeRun` leaves them). No project → the old headless path, unchanged.
+- **The findings card** (`decideCard`, inside the run's finishing transaction; `routineResult` is what the job engine asks in `deliverJobResult`):
+  needs-action = a filed or synthesized `findings` report (or a task that ended "needs a decision") with at least one NEW item → one card
+  (`Routine <name> found: <first> (+N more)`, `resume:true` so Manta's turn starts); otherwise the job ends `completionDelivery:"withheld"` and
+  clients drop its card. A failed / stopped / timed-out run posts nothing. **Dedupe**: `routine_report` takes `items` (`{key,title,detail?,status}`);
+  the routine keeps `openItems` (server-only): a key not open is new, an open one is "still open" (the report shows the tag; the run's `alreadyOpen`
+  makes the line "Already sent · still open"), an open key resolved or unlisted closes, an all-clear closes everything, a report with no `items`
+  leaves the list alone and always posts. A card does not mark the report read; roll-up is untouched.
+- **Run → chat sends and the "what happened next" line**: `routines:send-to-chat` (`sendToChat`; the rpc layer hands it the box's own `opencode:prompt`
+  path, so the message is stamped as the person's, `delivery:"queue"`) posts `buildReportMessage` and records a `sent` entry (`via:"composer"`); the
+  card's entry is `via:"auto"` (`afterRoutineCard` records delivered / abandoned). `refreshSent` reads what followed the message (`answerSpanOf` over the
+  chat's newest timeline page and the tasks `jobsOf` the chat) on `runGet` and, debounced, when a task starts or ends in that chat (`onJobEvent`).
+  Keep-in-sidebar and Follow up are gone (the engine function, the rpc channel and the UI); the `keptInSidebar` field only protects old runs.
 - **Moved into a chat** (`routines:move-to-chat`): the routine becomes a `schedule.mjs`
   job carrying optional `routineId` + a one-shot `preamble` (its memory); moving back
   deletes the job. An orphaned moved routine (follow-up gone/disabled) is disabled by

@@ -157,6 +157,9 @@ export function InputArea({
   agentChat = false,
   webhookCount = 0,
   metaHint,
+  lite = false,
+  sendLabel,
+  placeholder,
   voice,
   models,
   modelOverride,
@@ -242,8 +245,16 @@ export function InputArea({
   agentChat?: boolean;
   /** How many inbound webhooks wake this session (an agent's conversation shows 🪝 only while there is one). */
   webhookCount?: number;
-  // A routine run replaces the dial + ⏰/🔑/🪝 toolbar (they act on a chat window a run does not have) with one hint line.
+  // A routine report's composer replaces the dial + ⏰/🔑/🪝 toolbar (they act on a chat window it does not have) with one hint line.
   metaHint?: string;
+  // The lightened composer under a routine report (it sends to the project chat, not to the session it sits in): no model picker, plan chip,
+  // trust row, slash highlight / background box, handoff mode or history keys, since all of those act on the current session. The text box,
+  // voice, attachments and Send stay. The props only the full composer reads are inert here.
+  lite?: boolean;
+  /** Lite only: what Send is called (its label and tooltip), and that it is offered with an empty box (the report goes alone). */
+  sendLabel?: string;
+  /** The text box's placeholder (the full composer's own when absent). */
+  placeholder?: string;
   // The whole voice hook result (BET-836): the recording session state
   // (phase/elapsedMs/nearLimit/liveWindowRef), the actions (start/pause/
   // resume/send/discard), the discard-arm state, and the a11y announcements.
@@ -511,7 +522,7 @@ export function InputArea({
             // focus, so overriding reverse tab-traversal here is safe — this is
             // composer-scoped, not a window binding. Gated on availability so a
             // box with no `plan` agent can't be toggled into a frozen state.
-            if (e.key === "Tab" && e.shiftKey && plan.available && !agentChat) {
+            if (e.key === "Tab" && e.shiftKey && plan.available && !agentChat && !lite) {
               e.preventDefault();
               onTogglePlan();
               return;
@@ -550,7 +561,8 @@ export function InputArea({
             }
             if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
               e.preventDefault();
-              submit();
+              // (the lightened composer sends a bare report only from its Send button, never from a stray Enter)
+              if (!lite || input.trim()) submit();
               return;
             }
             // ⌥Enter: preventDefault so macOS Option+Enter can't insert a
@@ -562,7 +574,7 @@ export function InputArea({
               onSubmitAfterTurn();
               return;
             }
-            if (e.key === "ArrowUp" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            if (!lite && e.key === "ArrowUp" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
               const el = e.currentTarget;
               const row = caretRowInfo(el);
               if (row == null || arrowUpNavigatesHistory(row)) {
@@ -575,7 +587,7 @@ export function InputArea({
               }
               return;
             }
-            if (e.key === "ArrowDown" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            if (!lite && e.key === "ArrowDown" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
               const el = e.currentTarget;
               const row = caretRowInfo(el);
               if (row == null || arrowDownNavigatesHistory(row)) {
@@ -590,7 +602,7 @@ export function InputArea({
             }
           }}
           onPaste={onPaste}
-          placeholder={running ? BUSY_PLACEHOLDER : "Reply, or describe the next task…"}
+          placeholder={running ? BUSY_PLACEHOLDER : (placeholder ?? "Reply, or describe the next task…")}
           rows={1}
           spellCheck={false}
           className="block w-full resize-none bg-transparent text-text text-prose focus:outline-none placeholder:text-text-faint font-sans min-w-0"
@@ -615,7 +627,7 @@ export function InputArea({
             framer tokens so reduced-motion is inherited via App's
             MotionConfig. */}
         <AnimatePresence initial={false}>
-          {(input.trim() || sendHeld) && (
+          {(input.trim() || sendHeld || (lite && sendLabel)) && (
             <motion.button
               key="send"
               type="button"
@@ -628,7 +640,7 @@ export function InputArea({
                     ? "Run in background"
                     : running && !onSubmitAfterTurn
                       ? "Queue message while running"
-                      : "Send message"
+                      : (lite && sendLabel) || "Send message"
               }
               title={
                 sendHeld
@@ -639,7 +651,9 @@ export function InputArea({
                       ? onSubmitAfterTurn
                         ? "Send now (Enter)"
                         : "Queue (Enter)"
-                      : "Send (Enter)"
+                      : lite && sendLabel
+                        ? sendLabel
+                        : "Send (Enter)"
               }
               initial={{ opacity: 0, x: 8 }}
               animate={{ opacity: 1, x: 0 }}
@@ -711,6 +725,7 @@ export function InputArea({
           live on the TrustRow below so they never re-wrap this row. */}
       <div className="py-1 flex items-center justify-between gap-3 flex-wrap">
         <span className="flex items-center gap-3 min-w-0 flex-wrap">
+          {!lite && (
           <ModelPicker
             modelLabel={modelLabel}
             models={models}
@@ -730,9 +745,10 @@ export function InputArea({
             presetLabel={presetLabel}
             labelOverride={shortLabel}
           />
+          )}
           {/* Plan mode chip (BET-949) — shared PlanChip, also used by the
               new-session composer, so the two controls never drift. */}
-          {!agentChat && <PlanChip plan={plan} onToggle={onTogglePlan} />}
+          {!agentChat && !lite && <PlanChip plan={plan} onToggle={onTogglePlan} />}
           {/* Input-mode affordances (🎤 / 📎) sit HERE, beside the model
               group, rather than inside the input box. They choose HOW you
               compose — the same category as which model you compose for —
@@ -788,11 +804,11 @@ export function InputArea({
           not shown. Two contradictory permission claims stacked together is
           how users stop believing either. */}
       <TrustRow
-        hideTrust={agentChat}
+        hideTrust={agentChat || lite}
         planOn={plan.on}
         chatAutoAllow={chatAutoAllow}
         setChatAutoAllow={setChatAutoAllow}
-        trailing={showHandoffMode && activeSessionId ? <HandoffModeToggle sessionId={activeSessionId} /> : undefined}
+        trailing={showHandoffMode && !lite && activeSessionId ? <HandoffModeToggle sessionId={activeSessionId} /> : undefined}
         status={
           <>
           {voiceActive && (

@@ -2,7 +2,7 @@
 //
 // A routine run is an ordinary ChatPanel; these are the only additions:
 //   - `RoutineHeaderChrome`: the header's crumb, read-only/branch tag and the
-//     "Keep in sidebar" button (SessionHeader's `routineChrome` slot)
+//     Close button (SessionHeader's `routineChrome` slot)
 //   - `RoutineRunBar`: the strip under the header (trigger · start · duration ·
 //     tokens, prev / next run)
 //   - `RoutinePromptBlock`: the routine's instructions as the first user turn
@@ -13,7 +13,7 @@
 // through the transcript's memo chain.
 
 import { useContext, useEffect, useState } from "react";
-import { Bell, CalendarClock, Clock, Eye, GitBranch, PanelLeftOpen, Play, X } from "lucide-react";
+import { Bell, CalendarClock, Clock, Eye, GitBranch, Play, X } from "lucide-react";
 import { Button } from "./Button";
 import { Eyebrow } from "./Eyebrow";
 import { IconButton } from "./IconButton";
@@ -42,10 +42,11 @@ import {
 import { formatTokenCount } from "../shared/formatTokens.mjs";
 import { nowMs } from "./clock";
 import { nextCronRun } from "./chatUtils";
-import type { Routine, RoutineRun } from "../shared/routines";
+import type { Routine, RoutineReport, RoutineRun } from "../shared/routines";
+import { sentLine } from "./routineSentLine";
 
 
-/** The SessionHeader slots of a routine run: crumb, tag, the Keep-in-sidebar button and Close (back to the routine's page). */
+/** The SessionHeader slots of a routine run: crumb, tag and Close (back to the routine's page). */
 export function routineHeaderChrome(b: RoutineRunBinding) {
   const when = runCrumbLabel(b.run.startedAt ?? b.run.queuedAt);
   return {
@@ -69,13 +70,7 @@ export function routineHeaderChrome(b: RoutineRunBinding) {
         </Tag>
       ),
     lead: (
-      <span className="flex items-center gap-2">
-        <Button tone="default" onClick={b.onKeep}>
-          <PanelLeftOpen size={14} aria-hidden />
-          Keep in sidebar
-        </Button>
-        <IconButton label="Close run" title="Close and go back to the routine" size="xl" icon={<X />} onClick={b.onOpenRoutine} />
-      </span>
+      <IconButton label="Close run" title="Close and go back to the routine" size="xl" icon={<X />} onClick={b.onOpenRoutine} />
     ),
   };
 }
@@ -243,13 +238,14 @@ function KindLabel({ run }: { run: RoutineRun }) {
 export function ReportCard({
   run,
   routine,
-  onFollowUp,
+  onOpenChat,
   chrome = true,
   footer = true,
 }: {
   run: RoutineRun;
   routine: Routine;
-  onFollowUp?: () => void;
+  /** Opens the chat the run wrote in (the status line in the footer). */
+  onOpenChat?: (sessionId: string, messageId: string) => void;
   chrome?: boolean;
   footer?: boolean;
 }) {
@@ -273,6 +269,7 @@ export function ReportCard({
             <MarkdownBody text={body} />
           </div>
         )}
+        <ReportItems items={report?.items} />
       </div>
     </div>
   );
@@ -283,16 +280,50 @@ export function ReportCard({
       {footer && (
         <div className="flex items-center gap-2 border-t border-border-subtle bg-bg-elev px-4 py-2 text-meta text-text-faint">
           <NotifiedLine run={run} />
-          {onFollowUp && (
-            <span className="ml-auto">
-              <Button tone="default" onClick={onFollowUp}>
-                Follow up
-              </Button>
-            </span>
-          )}
+          <span className="ml-auto min-w-0">
+            <SentLine run={run} onOpenChat={onOpenChat} />
+          </span>
         </div>
       )}
     </div>
+  );
+}
+
+/** The problems the run listed, each with what the box knows of it: "still open" when the chat was already told in an earlier run. */
+function ReportItems({ items }: { items: RoutineReport["items"] }) {
+  if (!items || items.length === 0) return null;
+  return (
+    <ul className="manta-routines-items mt-3 flex flex-col gap-1 text-body text-text-muted" aria-label="Problems found">
+      {items.map((i) => (
+        <li key={i.key} className="flex flex-wrap items-baseline gap-x-2">
+          <span className={i.status === "resolved" ? "text-text-faint line-through" : "text-text"}>{i.title}</span>
+          {i.status === "still-open" && <Tag size="sm">still open</Tag>}
+          {i.status === "resolved" && <Tag size="sm">resolved</Tag>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * What became of the report in the project chat: "Sent to the Envie chat · Manta handed it to @dev". A live region, so a change (Manta
+ * answered, a task started) is read out; clicking opens that chat at the message. Nothing sent and nothing known: nothing drawn.
+ */
+export function SentLine({ run, onOpenChat }: { run: RoutineRun; onOpenChat?: (sessionId: string, messageId: string) => void }) {
+  const view = sentLine(run);
+  if (!view) return null;
+  const { target } = view;
+  const cls = `manta-routines-sentline block truncate text-meta ${view.failed ? "text-danger" : "text-text-faint"}`;
+  return (
+    <span role="status" className="block min-w-0">
+      {target && onOpenChat ? (
+        <button type="button" className={`${cls} max-w-full text-left hover:text-text`} onClick={() => onOpenChat(target.sessionId, target.messageId)} title="Open that chat at the message">
+          {view.text}
+        </button>
+      ) : (
+        <span className={cls}>{view.text}</span>
+      )}
+    </span>
   );
 }
 
@@ -313,13 +344,13 @@ export function NotifiedLine({ run }: { run: RoutineRun }) {
 export function RoutineReportCard() {
   const ctx = useContext(RoutineRunContext);
   if (!ctx) return null;
-  const { run, routine, onFollowUp } = ctx;
+  const { run, routine, onOpenChat } = ctx;
   if (!hasReportView(run)) return null;
   const added = run.memoryDiff?.added ?? [];
   return (
     <div className="flex flex-col" style={{ gap: "var(--block-gap)" }}>
       {added.length > 0 && <MemoryUpdatedLine added={added} />}
-      <ReportCard run={run} routine={routine} onFollowUp={onFollowUp} />
+      <ReportCard run={run} routine={routine} onOpenChat={onOpenChat} />
     </div>
   );
 }

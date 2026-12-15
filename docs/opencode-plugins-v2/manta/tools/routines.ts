@@ -4,7 +4,7 @@
 // execute() returns promptly. `routine_report` is only meaningful inside a routine run.
 
 import { call } from "../lib/server.ts";
-import { bool, input, noInput, oneOf, str } from "../lib/schema.ts";
+import { arr, bool, input, noInput, obj, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
 const ICONS = ["calendar-clock", "chart", "bug", "alert", "package", "book", "tag", "shield"];
@@ -145,7 +145,9 @@ export const tools: ToolDef[] = [
       "outcome 'findings' when something deserves the user's attention, otherwise 'nothing'. " +
       "`memory` is the COMPLETE updated notes for the next run (baselines, what you are watching, " +
       "what to ignore; under 60 lines; not a list of open issues: file each actionable finding with tracker_file, and this report links the items you filed); omit it to keep the notes unchanged. " +
-      "If your prompt lists reports the user hasn't read, your report replaces them: cover what is new, still open and resolved.",
+      "If your prompt lists reports the user hasn't read, your report replaces them: cover what is new, still open and resolved. " +
+      "`items` lists the separate problems you found (at most 20): a short stable key per problem (reuse the key your prompt lists for the same problem), a title, an optional detail and a status " +
+      "'new', 'still-open' or 'resolved'. Only problems the project chat has not been told about are sent to it.",
     input: input(
       {
         outcome: oneOf(["findings", "nothing"], "findings if anything deserves the user's attention, otherwise nothing."),
@@ -153,8 +155,20 @@ export const tools: ToolDef[] = [
         summary: str("One or two sentences, at most 400 characters."),
         body: str("Optional markdown bullets with the details."),
         memory: str("The complete updated notes for the next run. Omit to keep them unchanged."),
+        items: arr(
+          obj(
+            {
+              key: str("A short, stable key for this problem, at most 80 characters."),
+              title: str("One line, at most 160 characters."),
+              detail: str("Optional, at most 400 characters."),
+              status: oneOf(["new", "still-open", "resolved"], "Whether the problem is new, still open from an earlier run, or gone."),
+            },
+            ["key", "title", "status"],
+          ),
+          "The separate problems found, at most 20.",
+        ),
       },
-      ["body", "memory"],
+      ["body", "memory", "items"],
     ),
     async execute(args, context) {
       await call("POST", "/api/routines/report", {
@@ -164,6 +178,7 @@ export const tools: ToolDef[] = [
         summary: args.summary,
         ...(args.body ? { body: args.body } : {}),
         ...(typeof args.memory === "string" ? { memory: args.memory } : {}),
+        ...(Array.isArray(args.items) ? { items: args.items } : {}),
       });
       return "Report filed.";
     },

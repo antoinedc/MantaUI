@@ -19,7 +19,7 @@ export const ROUTINES_ENTRY: ChangelogEntry = {
     "",
     "- **Scheduled work in its own fresh session.** A routine runs on a schedule.",
     "- **A routine's page is a run inbox.**",
-    "- **Follow up** on any run turns it into an ordinary session.",
+    "- **Findings reach the project chat.** A routine in a project runs as a task of its chat; send any report there from the composer under it.",
     "- **Cheaper handoffs** when the cache has gone cold.",
     "- **Summary model setting** for handoffs and titles.",
     "- **Catching up on return.** A hidden session shows Catching up…",

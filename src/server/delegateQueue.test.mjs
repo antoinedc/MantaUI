@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
-import { startJob, startQueued, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
+import { startJob, startQueued, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
@@ -787,4 +787,144 @@ test("stopping a queued request-bound handoff gives its reservation back without
   assert.equal(store.resolvePending(reply.operationId).status, "never_started");
   assert.deepEqual(delivery.settledNeverStarted(PARENT, 0), [], "a stop is not a launch the box lost");
   assert.equal(w.calls.synth.length, 0);
+});
+
+// ---- a routine run's own task (routines as background jobs of the project chat) ----
+// The routines engine launches a run as a job of the project's chat: its ids are its own (the run's session is the job's child), it may wait in the
+// queue with them, it is marked with the run it belongs to, and its end posts the findings card the routines engine decides on — or nothing.
+const ids = (n = 1) => ({ jobId: `job_${"a".repeat(30)}${n}`, childSessionId: `ses_${"b".repeat(30)}${n}`, launchMessageId: `msg_${"c".repeat(30)}${n}`, completionMessageId: `msg_${"d".repeat(30)}${n}` });
+const routineInput = (extra = {}) => ({
+  prompt: "Run the digest",
+  name: "routine Digest",
+  title: "Digest",
+  parentSessionID: PARENT,
+  parentDirectory: REPO,
+  isolation: "none",
+  permission: [{ permission: "*", pattern: "**", action: "allow" }],
+  maxDurationMinutes: 30,
+  queueIfFull: true,
+  routine: { routineId: "r1", runId: "run1" },
+  premint: ids(),
+  ...extra,
+});
+async function endRoutineTask(w, sid, text = "Done.") {
+  const engine = createDelegateEngine(w.deps);
+  w.say(sid, text);
+  w.finish(sid, "succeeded", T0 + 10);
+  await engine.observeRaw(raw("session.execution.succeeded", sid));
+}
+
+test("a routine run's task keeps its own ids, is marked with its run, its child carries the run, and it may run commands", async () => {
+  const w = world();
+  const res = await startJob(routineInput(), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const rec = w.job(ids().jobId);
+  assert.deepEqual(rec.routine, { routineId: "r1", runId: "run1" });
+  assert.equal(rec.childSessionID, ids().childSessionId);
+  assert.equal(rec.parentSessionID, PARENT, "a background task of the project chat");
+  assert.equal(w.calls.create[0].id, ids().childSessionId);
+  assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1" } });
+  assert.match(w.calls.send[0].text, /You can read, search and run commands, but you cannot edit files\./);
+  assert.equal(w.calls.addWorktree.length, 0, "a read run makes no worktree");
+});
+
+test("an edit run's task gets its own worktree and branch", async () => {
+  const w = world();
+  const res = await startJob(routineInput({ isolation: "worktree" }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.calls.addWorktree.length, 1);
+  assert.match(w.job(ids().jobId).branch, /^job\//);
+});
+
+test("a routine run's task that finds the box full waits in the queue with the ids it was given, then starts under them", async () => {
+  const w = world({ running: MAX_RUNNING_JOBS });
+  const res = await startJob(routineInput(), w.deps);
+  assert.equal(res.queued, true);
+  const waiting = w.job(ids().jobId);
+  assert.equal(waiting.status, "queued");
+  assert.equal(waiting.childSessionID, ids().childSessionId, "the run's session is known while it waits");
+  assert.equal(waiting.completionMessageId, ids().completionMessageId);
+  assert.equal(waiting.launch.messageId, ids().launchMessageId);
+  assert.deepEqual(waiting.routine, { routineId: "r1", runId: "run1" });
+  noLaunch(w);
+  await stopJob(w.jobs[0].id, w.deps);
+  await until(() => w.calls.send.length === 1);
+  assert.equal(w.calls.create[0].id, ids().childSessionId);
+  assert.equal(w.job(ids().jobId).status, "running");
+  assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1" } });
+});
+
+test("a run's task whose findings are all known ends withheld: nothing is posted to the chat", async () => {
+  const asked = [];
+  const w = world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+  await startJob(routineInput(), w.deps);
+  await endRoutineTask(w, ids().childSessionId, "All clear.");
+  assert.equal(w.job(ids().jobId).status, "done");
+  assert.equal(w.job(ids().jobId).completionDelivery, "withheld");
+  assert.equal(w.calls.synth.length, 0);
+  assert.deepEqual(asked, [ids().jobId]);
+});
+
+test("a run's task with news posts the routine's card: its title, its text and the run it is about; the run is told it arrived", async () => {
+  const told = [];
+  const card = { post: true, text: "- Signups fell — two campaigns\n\nReport: Digest · run #1", description: "Routine Digest found: Signups fell", itemKeys: ["signups"] };
+  const w = world({ extra: { routineResult: async () => card, afterRoutineCard: async (job, state) => void told.push([job.id, state]) } });
+  await startJob(routineInput(), w.deps);
+  await endRoutineTask(w, ids().childSessionId, "I found a problem.");
+  assert.equal(w.calls.synth.length, 1);
+  const [{ sid, body }] = w.calls.synth;
+  assert.equal(sid, PARENT);
+  assert.equal(body.id, ids().completionMessageId);
+  assert.equal(body.text, card.text, "the card replaces the task's own result text");
+  assert.equal(body.description, card.description);
+  assert.deepEqual(body.metadata.manta.routine, { routineId: "r1", runId: "run1", itemKeys: ["signups"] });
+  assert.equal(body.delivery, "queue");
+  assert.equal(body.resume, true, "a lead turn starts");
+  assert.equal(w.job(ids().jobId).completionDelivery, "delivered");
+  assert.deepEqual(told, [[ids().jobId, "delivered"]]);
+});
+
+test("a card whose chat is gone is abandoned, and the run is told", async () => {
+  const told = [];
+  const w = world({ extra: { routineResult: async () => ({ post: true, text: "- x", description: "d", itemKeys: [] }), afterRoutineCard: async (job, state) => void told.push(state) } });
+  w.deps.postSynthetic = async () => {
+    throw Object.assign(new Error("gone"), { status: 404 });
+  };
+  await startJob(routineInput(), w.deps);
+  await endRoutineTask(w, ids().childSessionId);
+  assert.equal(w.job(ids().jobId).completionDelivery, "abandoned");
+  assert.deepEqual(told, ["abandoned"]);
+});
+
+test("when the routines engine can't decide, the result stays pending (and is never posted as the task's own text); the retry decides", async () => {
+  let ready = false;
+  const w = world({ extra: { routineResult: async () => (ready ? { post: false } : Promise.reject(new Error("the store can't be read"))) } });
+  await startJob(routineInput(), w.deps);
+  await endRoutineTask(w, ids().childSessionId);
+  assert.equal(w.job(ids().jobId).completionDelivery, "pending");
+  assert.equal(w.calls.synth.length, 0);
+  ready = true;
+  await retryPendingDeliveries(w.deps);
+  assert.equal(w.job(ids().jobId).completionDelivery, "withheld");
+  assert.equal(w.calls.synth.length, 0);
+});
+
+test("a task that is not a routine run's is never asked about, and posts its own result as before", async () => {
+  const asked = [];
+  const w = world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+  const res = await startJob(chatInput(), w.deps);
+  await endRoutineTask(w, res.job.childSessionID, "I fixed it.");
+  assert.deepEqual(asked, []);
+  assert.equal(w.calls.synth.length, 1);
+  assert.match(w.calls.synth[0].body.text, /I fixed it/);
+});
+
+test("a round Manta adds to a run's finished task is an ordinary task's: it posts its own result", async () => {
+  const asked = [];
+  const w = world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+  await startJob(routineInput(), w.deps);
+  await endRoutineTask(w, ids().childSessionId, "First.");
+  const next = await continueJob(ids().jobId, { prompt: "Also check the logs", sessionID: PARENT }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.equal(w.job(next.job.id).routine, undefined, "the run's own end was the card; a later round has none");
 });

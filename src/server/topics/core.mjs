@@ -18,7 +18,7 @@ const firstLine = (s) => clip(String(s ?? "").split("\n").find((l) => l.trim() !
 const noDefaultTest = (job) => isOpenDecision(job, new Set());
 const CREATED_BY = new Set(["manta", "handoff", "promotion", "user", "migration"]);
 const WORKING_JOB = new Set(["running", "paused", "queued", "pending"]);
-const UNDELIVERED = new Set(["pending", "deferred", "not-needed"]);
+const UNDELIVERED = new Set(["pending", "deferred", "not-needed", "withheld"]);
 export const MAX_WORK = 20;
 
 /** A short phrase for what a topic waits on, when nothing more specific was recorded. */

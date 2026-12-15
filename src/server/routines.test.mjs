@@ -44,6 +44,9 @@ import {
   defaultStoreDeps,
   FULL_TEXT_MS,
   REPORT_GRACE_MS,
+  cleanItems,
+  dedupeFindings,
+  answerSpanOf,
 } from "./routines.mjs";
 
 const MIN = 60_000;
@@ -52,7 +55,7 @@ const DAY = 24 * HOUR;
 const at = (h, m = 0, s = 0, day = 30) => new Date(2026, 9, day, h, m, s).getTime();
 
 // (reads go through a frozen shared parse by default, so any reader that changes what it was given fails the whole suite)
-function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) {
+function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode = false } = {}) {
   const w = {
     t: at(8, 0),
     sharedLoads: 0,
@@ -94,6 +97,17 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) 
     getJobFails: false,
     changesDb: new Map(),
     outcomeDb: new Map(),
+    // routine runs as background jobs of the project chat (only in a `jobMode` world): what the job engine was asked to start and stop,
+    // which folders are projects, the chat they get, the chats' timelines
+    startedJobs: [],
+    stoppedJobs: [],
+    jobStartFail: null,
+    jobQueued: false,
+    projectOf: { "/proj": { slug: "ronda", name: "Ronda" }, "/proj/sub": { slug: "ronda", name: "Ronda" } },
+    chatOpens: [],
+    chatId: "ses_chat1",
+    tails: new Map(),
+    posted: [],
   };
   const oc = {
     createSession: async (input) => {
@@ -252,6 +266,39 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) 
       if (w.getJobFails) throw new Error("the job store couldn't be read");
       return w.jobsDb.get(id) ?? null;
     },
+    ...(jobMode
+      ? {
+          jobs: {
+            start: async (input) => {
+              if (w.jobStartFail) return { ok: false, error: w.jobStartFail };
+              w.startedJobs.push(input);
+              const job = {
+                id: input.premint.jobId,
+                status: w.jobQueued ? "queued" : "running",
+                parentSessionID: input.parentSessionID,
+                childSessionID: input.premint.childSessionId,
+                completionMessageId: input.premint.completionMessageId,
+                routine: input.routine,
+                title: input.title,
+                createdAt: w.t,
+              };
+              w.jobsDb.set(job.id, job);
+              return { ok: true, job, ...(w.jobQueued ? { queued: true } : {}) };
+            },
+            stop: async (id) => void w.stoppedJobs.push(id),
+          },
+          chats: {
+            projectOf: async (dir) => w.projectOf[dir] ?? null,
+            open: async (input) => {
+              w.chatOpens.push(input);
+              if (w.chatFail) throw new Error(w.chatFail);
+              return { sessionId: w.chatId, chatName: input.project?.name ?? "Manta" };
+            },
+          },
+          jobsOf: async (sid) => [...w.jobsDb.values()].filter((j) => j.parentSessionID === sid),
+          chatTail: async (sid) => w.tails.get(sid) ?? [],
+        }
+      : {}),
     log: (...a) => w.logs.push(a.join(" ")),
     resolveSession: (sid) => w.replacedBy?.[sid] ?? sid,
     home: "/home/dev",
@@ -273,6 +320,14 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) 
     w.active.delete(sid);
     await w.engine.observeRaw({ type: `session.execution.${outcome}`, data: { sessionID: sid, ...(error ? { error: { message: error } } : {}) } });
     await w.engine.drain();
+  };
+  /** The run's task ends (a job-mode world): the record changes and the engine hears of it, as the job engine's end hook tells it. */
+  w.endJob = async (runId, patch = {}) => {
+    const job = w.jobsDb.get(w.run(runId).jobId);
+    Object.assign(job, { status: "done", result: "I looked.", ...patch });
+    await w.engine.settleFromJob({ ...job });
+    await w.engine.drain();
+    return job;
   };
   w.report = (sid, extra = {}) =>
     w.engine.report({ sessionID: sid, outcome: "findings", title: "Signups up 18%", summary: "Two campaigns.", body: "- a\n- b", ...extra });
@@ -376,6 +431,7 @@ test("buildRunPrompt is exactly the spec's text", () => {
       "- title: one line, at most 160 characters",
       "- summary: one or two sentences",
       "- body: optional markdown bullets with the details",
+      "- items: optional list of the separate problems you found, each { key, title, detail?, status } with status \"new\", \"still-open\" or \"resolved\". The key is short and stable (at most 80 characters): reuse the key of a problem listed above when it is the same problem, and mark a problem from that list that is gone \"resolved\". Only new problems are sent to the project chat.",
       "- memory: the COMPLETE updated notes for the next run (baselines, what you are watching, what to ignore; under 60 lines). Omit it to keep the notes unchanged.",
       "Ask the user a question only if you cannot continue without an answer.",
     ].join("\n"),
@@ -1534,56 +1590,6 @@ test("runWire / routineWire strip server-only fields", () => {
 test("missedSlots / nextOccurrence use box-local time", () => {
   assert.equal(nextOccurrence("0 9 * * *", at(9, 0, 0)), at(9, 0, 0, 31), "strictly after");
   assert.deepEqual(missedSlots("0 * * * *", at(9, 0), at(11, 30)), { count: 3, latest: at(11, 0) });
-});
-
-// ---------------------------------------------------------------------------
-// keep in sidebar
-// ---------------------------------------------------------------------------
-
-test("keep-in-sidebar: project resolution order and the existingSessionId window", async () => {
-  const w = makeWorld();
-  const r = await w.make({ createdFrom: { sessionID: "ses_origin" } });
-  const run = await finishedRun(w, r);
-  // (1) a window whose cwd owns the folder
-  w.projects = [{ tmuxSession: "better-ui", windows: [{ paneCurrentPath: "/proj", opencodeSessionId: "ses_x", index: 1, name: "x" }] }];
-  const first = await w.engine.keepInSidebar(run.id);
-  assert.deepEqual(first, { tmuxSession: "better-ui", windowIndex: 4, sessionID: run.sessionID });
-  assert.deepEqual(w.windows.at(-1), { sessionName: "better-ui", windowName: "Digest", cwd: "/proj", chatMode: true, existingSessionId: run.sessionID, oc: w.windows.at(-1).oc });
-  assert.equal(w.run(run.id).keptInSidebar, true);
-
-  // (2) the origin chat's project
-  const run2 = await finishedRun(w, r);
-  w.projects = [{ tmuxSession: "other-proj", windows: [{ paneCurrentPath: "/elsewhere", opencodeSessionId: "ses_origin", index: 2, name: "origin" }] }];
-  assert.equal((await w.engine.keepInSidebar(run2.id)).tmuxSession, "other-proj");
-
-  // (3) a brand-new project named after the folder
-  const run3 = await finishedRun(w, r);
-  w.projects = [{ tmuxSession: "proj", windows: [{ paneCurrentPath: "/zzz", opencodeSessionId: "ses_z", index: 0, name: "z" }] }];
-  const third = await w.engine.keepInSidebar(run3.id);
-  assert.equal(third.tmuxSession, "proj-2");
-  assert.equal(w.newSessions.at(-1).name, "proj-2");
-  assert.equal(w.newSessions.at(-1).existingSessionId, run3.sessionID);
-
-  // already has a window → idempotent, nothing new is created
-  w.projects = [{ tmuxSession: "better-ui", windows: [{ paneCurrentPath: "/proj", opencodeSessionId: run.sessionID, index: 9, name: "Digest" }] }];
-  const windowsBefore = w.windows.length;
-  assert.deepEqual(await w.engine.keepInSidebar(run.id), { tmuxSession: "better-ui", windowIndex: 9, sessionID: run.sessionID });
-  assert.equal(w.windows.length, windowsBefore);
-  await assert.rejects(w.engine.keepInSidebar("nope"), /no longer exists/);
-});
-
-test("keep-in-sidebar: a tmux failure leaves the run un-kept and says so", async () => {
-  const w = makeWorld();
-  const r = await w.make();
-  const run = await finishedRun(w, r);
-  w.projects = [{ tmuxSession: "p", windows: [{ paneCurrentPath: "/proj", opencodeSessionId: "s", index: 1, name: "x" }] }];
-  const original = w.windows.push.bind(w.windows);
-  w.windows.push = () => {
-    throw new Error("tmux: no server");
-  };
-  await assert.rejects(w.engine.keepInSidebar(run.id), /Couldn't open the run in the sidebar/);
-  w.windows.push = original;
-  assert.equal(w.run(run.id).keptInSidebar, false);
 });
 
 // ---------------------------------------------------------------------------
@@ -2892,4 +2898,462 @@ test("recentRuns: the runs of ordinary routines since a time with their routine'
   assert.ok(ended.endedAt >= ended.startedAt);
   assert.doesNotMatch(JSON.stringify(ended), /Bearer|SECRET/);
   assert.deepEqual(await w.engine.recentRuns(ended.endedAt + 1), [], "since: only newer runs");
+});
+
+// ---------------------------------------------------------------------------
+// routine runs as background jobs of the project chat
+// (docs/superpowers/specs/2026-12-14-routine-runs-as-project-chat-jobs.md)
+// ---------------------------------------------------------------------------
+
+const item = (key, over = {}) => ({ key, title: `Problem ${key}`, detail: `Detail of ${key}`, status: "new", ...over });
+
+/** A routine in a project, its first run started as a job (a `jobMode` world). */
+async function jobRun(extra = {}, opts = {}) {
+  const w = makeWorld({ jobMode: true, ...opts });
+  const r = await w.make(extra);
+  await w.tickAt(at(9, 0, 10));
+  return { w, r, run: w.runs(r.id)[0] };
+}
+/** Another run of the routine, started now. */
+async function nextJobRun(w, r) {
+  const run = await w.engine.runNow(r.id).then((x) => x.run);
+  await w.engine.drain();
+  return w.run(run.id);
+}
+/** The run files a report with `items` and its task ends. Returns what the job engine would be told about the card. */
+async function endWithItems(w, run, items, { outcome = "findings", summary = "Two campaigns." } = {}) {
+  await w.report(run.sessionID, { outcome, summary, ...(items ? { items } : {}) });
+  const job = await w.endJob(run.id);
+  return { job, verdict: await w.engine.routineResult({ ...job }) };
+}
+
+test("AC-1: a routine in a project starts as a background job of the project chat, marked with its run; no headless session is made", async () => {
+  const { w, r, run } = await jobRun();
+  assert.equal(w.created.length, 0, "no headless session");
+  assert.equal(w.prompts.length, 0);
+  assert.deepEqual(w.chatOpens.map((c) => [c.directory, c.project]), [["/proj", { slug: "ronda", name: "Ronda" }]]);
+  const [input] = w.startedJobs;
+  assert.equal(input.parentSessionID, "ses_chat1", "the project chat");
+  assert.equal(input.parentDirectory, "/proj");
+  assert.deepEqual(input.routine, { routineId: r.id, runId: run.id });
+  assert.equal(input.title, "Digest");
+  assert.equal(input.isolation, "none");
+  assert.deepEqual(input.permission, buildRoutineRuleset("read"));
+  assert.equal(input.maxDurationMinutes, 30);
+  assert.equal(input.queueIfFull, true);
+  assert.equal(input.premint.childSessionId, run.sessionID, "the run's session is the job's child, so routine_report finds the run");
+  assert.match(input.prompt, /Summarize analytics/);
+  assert.match(input.prompt, /routine_report/);
+  assert.equal(w.run(run.id).via, "job");
+  assert.equal(w.run(run.id).jobId, input.premint.jobId);
+  assert.equal(w.run(run.id).status, "running");
+  assert.equal(runWire(w.run(run.id)).chat, undefined, "the chosen chat stays on the box");
+});
+
+test("AC-1: the run's own session events never settle it: its job does", async () => {
+  const { w, run } = await jobRun();
+  // (the report is filed, so a headless run would be finished by this very event)
+  await w.report(run.sessionID, { outcome: "nothing" });
+  w.active.delete(run.sessionID);
+  await w.engine.observeRaw({ type: "session.execution.succeeded", data: { sessionID: run.sessionID } });
+  await w.engine.drain();
+  assert.equal(w.run(run.id).status, "running", "an event of the child session is not the run's end");
+  await w.endJob(run.id);
+  assert.equal(w.run(run.id).status, "done");
+});
+
+test("AC-10: an edit routine's task asks for its own worktree; the run shows the job's branch, and the box's own worktree step is not used", async () => {
+  const { w, run } = await jobRun({ access: "edit", model: { providerID: "anthropic", modelID: "opus" } });
+  const [input] = w.startedJobs;
+  assert.equal(input.isolation, "worktree");
+  assert.deepEqual(input.permission, buildRoutineRuleset("edit"));
+  assert.deepEqual(input.model, { providerID: "anthropic", modelID: "opus" });
+  assert.equal(w.git.adds.length, 0, "the routines engine makes no worktree: the job engine does");
+  await w.report(run.sessionID, { outcome: "findings" });
+  await w.endJob(run.id, { worktree: "/wt/routine-digest", branch: "job/routine-digest", baseSha: "abc", filesChanged: 2 });
+  const done = w.run(run.id);
+  assert.deepEqual(done.worktree, { path: "/wt/routine-digest", branch: "job/routine-digest", baseSha: "abc" });
+  assert.ok(done.notes.includes("Changes are on branch job/routine-digest"));
+  assert.equal(w.git.removes.length, 0, "the job engine owns the worktree");
+});
+
+test("AC-2: a run with 3 new problems posts exactly one card, titled with the first and '(+2 more)', and the run stays unread (AC-6)", async () => {
+  const { w, r, run } = await jobRun();
+  const { job, verdict } = await endWithItems(w, run, [item("a"), item("b"), item("c")]);
+  assert.equal(verdict.post, true);
+  assert.equal(verdict.description, "Routine Digest found: Problem a (+2 more)");
+  assert.equal(verdict.text, "- Problem a — Detail of a\n- Problem b — Detail of b\n- Problem c — Detail of c\n\nTwo campaigns.\n\nReport: Digest · run #1");
+  assert.deepEqual(verdict.itemKeys, ["a", "b", "c"]);
+  assert.deepEqual(w.routine(r.id).openItems.map((o) => o.key), ["a", "b", "c"]);
+  const sent = w.run(run.id).sent;
+  assert.equal(sent.length, 1);
+  assert.deepEqual([sent[0].via, sent[0].sessionId, sent[0].chatName, sent[0].messageId, sent[0].delivery], ["auto", "ses_chat1", "Ronda", job.completionMessageId, "pending"]);
+  assert.equal(w.run(run.id).readAt, null, "AC-6: a card in the chat does not mark the report read");
+  assert.equal(w.run(run.id).status, "done");
+});
+
+test("AC-6: the next run's roll-up treats an unread run that already posted a card exactly as before", async () => {
+  const { w, r, run } = await jobRun({ rollUp: true });
+  await endWithItems(w, run, [item("a")]);
+  const second = await nextJobRun(w, r);
+  assert.deepEqual(second.unreadAtStart.map((e) => e.id), [run.id]);
+  assert.match(w.startedJobs.at(-1).prompt, /Signups up 18%|reports you haven't read|unread/i);
+});
+
+test("AC-3: an all-clear run posts nothing; the run is read quietly as before", async () => {
+  const { w, run } = await jobRun();
+  const { verdict } = await endWithItems(w, run, undefined, { outcome: "nothing" });
+  assert.deepEqual(verdict, { post: false });
+  assert.deepEqual(w.run(run.id).sent, []);
+  assert.notEqual(w.run(run.id).readAt, null);
+});
+
+test("AC-4: a problem already sent and still open is not sent again; the report shows it 'still open' and the run says nothing was sent", async () => {
+  const { w, r, run } = await jobRun();
+  await endWithItems(w, run, [item("k")]);
+  const second = await nextJobRun(w, r);
+  const { verdict } = await endWithItems(w, second, [item("k", { status: "new" })]);
+  assert.deepEqual(verdict, { post: false }, "no card");
+  const again = w.run(second.id);
+  assert.equal(again.report.items[0].status, "still-open", "the box's own word, whatever the run said");
+  assert.deepEqual(again.sent, []);
+  assert.equal(runWire(again).alreadyOpen, 1, "the line reads 'Already sent · still open'");
+  assert.equal(w.run(second.id).readAt, null, "still a finding the user reads");
+  assert.deepEqual(w.routine(r.id).openItems.map((o) => o.key), ["k"]);
+});
+
+test("AC-4: a card carries what is new and counts what is still open", async () => {
+  const { w, r, run } = await jobRun();
+  await endWithItems(w, run, [item("k")]);
+  const second = await nextJobRun(w, r);
+  const { verdict } = await endWithItems(w, second, [item("k", { status: "still-open" }), item("n")]);
+  assert.equal(verdict.post, true);
+  assert.deepEqual(verdict.itemKeys, ["n"]);
+  assert.match(verdict.text, /^- Problem n — Detail of n\n\nStill open from earlier: 1\n\nTwo campaigns\.\n\nReport: Digest · run #2$/);
+  assert.equal(verdict.description, "Routine Digest found: Problem n");
+});
+
+test("AC-5: a problem a run resolves (or does not list) is new again when it comes back", async () => {
+  const { w, r, run } = await jobRun();
+  await endWithItems(w, run, [item("k"), item("j")]);
+  const third = await nextJobRun(w, r);
+  await endWithItems(w, third, [item("k", { status: "resolved" })], { outcome: "findings" }); // k resolved; j not listed
+  assert.deepEqual(w.routine(r.id).openItems, [], "both are closed");
+  const fourth = await nextJobRun(w, r);
+  const { verdict } = await endWithItems(w, fourth, [item("k")]);
+  assert.equal(verdict.post, true, "run 4 posts a card with k");
+  assert.deepEqual(verdict.itemKeys, ["k"]);
+});
+
+test("AC-5: an all-clear closes every open problem", async () => {
+  const { w, r, run } = await jobRun();
+  await endWithItems(w, run, [item("k")]);
+  const second = await nextJobRun(w, r);
+  await endWithItems(w, second, undefined, { outcome: "nothing" });
+  assert.deepEqual(w.routine(r.id).openItems, []);
+});
+
+test("a report with no items (older style) posts a card for every needs-action run and leaves the open list alone", async () => {
+  const { w, r, run } = await jobRun();
+  await endWithItems(w, run, [item("k")]);
+  const second = await nextJobRun(w, r);
+  const { verdict } = await endWithItems(w, second, undefined);
+  assert.equal(verdict.post, true);
+  assert.equal(verdict.description, "Routine Digest found: Signups up 18%");
+  assert.match(verdict.text, /^- Signups up 18% — Two campaigns\./);
+  assert.deepEqual(verdict.itemKeys, []);
+  assert.deepEqual(w.routine(r.id).openItems.map((o) => o.key), ["k"]);
+});
+
+test("a run whose task ends without a report is reported from its last message as news, and posts its card", async () => {
+  const { w, run } = await jobRun();
+  const job = await w.endJob(run.id, { result: "Two disks are nearly full.\nThe backup volume is at 96%." });
+  const done = w.run(run.id);
+  assert.equal(done.status, "done");
+  assert.equal(done.report.outcome, "findings");
+  assert.equal(done.report.title, "Two disks are nearly full.");
+  assert.ok(done.notes.includes("The run didn't file a report; this is its last message."));
+  assert.equal((await w.engine.routineResult({ ...job })).post, true);
+});
+
+test("a task that ends needing a decision is needs-action even when its report says all clear", async () => {
+  const { w, run } = await jobRun();
+  await w.report(run.sessionID, { outcome: "nothing", title: "Blocked" });
+  const job = await w.endJob(run.id, { endedBlocked: true });
+  assert.equal((await w.engine.routineResult({ ...job })).post, true);
+});
+
+test("a failed, timed-out or stopped task ends its run that way and posts no card", async () => {
+  const { w, r, run } = await jobRun({}, { concurrency: 5 });
+  await w.endJob(run.id, { status: "failed", error: "the model refused: no credit\nstack", endReason: "stalled" });
+  assert.deepEqual([w.run(run.id).status, w.run(run.id).error], ["failed", "the model refused: no credit"]);
+  const two = await nextJobRun(w, r);
+  const timed = await w.endJob(two.id, { status: "failed", endReason: "time-limit", error: "ceiling" });
+  assert.deepEqual([w.run(two.id).status, w.run(two.id).error], ["timed_out", "timed out after 30 minutes"]);
+  const three = await nextJobRun(w, r);
+  const stopped = await w.endJob(three.id, { status: "stopped", error: "stopped by user" });
+  assert.equal(w.run(three.id).status, "cancelled");
+  for (const j of [timed, stopped]) assert.deepEqual(await w.engine.routineResult({ ...j }), { post: false });
+  assert.equal(w.notes.length >= 1, true, "the failure policy's push is as before");
+});
+
+test("routineResult: a task that is not a run's is none of its business, a deleted run posts nothing, and an unsettled run is settled first", async () => {
+  const { w, run } = await jobRun();
+  assert.equal(await w.engine.routineResult({ id: "job_x", status: "done" }), null);
+  assert.deepEqual(await w.engine.routineResult({ id: "job_x", status: "done", routine: { routineId: "gone", runId: "gone" } }), { post: false });
+  await w.report(run.sessionID, { outcome: "findings", items: [item("a")] });
+  const job = w.jobsDb.get(w.run(run.id).jobId);
+  Object.assign(job, { status: "done", result: "x" });
+  // the end hook was never told (a restart): the card question settles the run itself
+  assert.equal(w.run(run.id).status, "running");
+  assert.equal((await w.engine.routineResult({ ...job })).post, true);
+  assert.equal(w.run(run.id).status, "done");
+});
+
+test("the reconcile sweep follows the run's task: an ended one settles the run, a vanished one fails or cancels it, and a store it can't read changes nothing", async () => {
+  const { w, r, run } = await jobRun({}, { concurrency: 5 });
+  w.getJobFails = true;
+  await w.engine.onReconnect();
+  assert.equal(w.run(run.id).status, "running");
+  w.getJobFails = false;
+  await w.report(run.sessionID, { outcome: "nothing" });
+  Object.assign(w.jobsDb.get(w.run(run.id).jobId), { status: "done", result: "ok" });
+  await w.engine.onReconnect();
+  assert.equal(w.run(run.id).status, "done");
+  // a started task that is gone from the list (a stopped one that was still waiting for a slot)
+  const two = await nextJobRun(w, r);
+  w.jobsDb.delete(two.jobId);
+  await w.engine.onReconnect();
+  assert.equal(w.run(two.id).status, "cancelled");
+  // a task that never got on the list within the grace
+  const three = await nextJobRun(w, r);
+  w.jobsDb.delete(three.jobId);
+  w.store.runs.find((x) => x.id === three.id).submittedAt = null;
+  w.t += 3 * MIN;
+  await w.engine.onReconnect();
+  assert.deepEqual([w.run(three.id).status, w.run(three.id).error], ["failed", "the box restarted before the run could start"]);
+});
+
+test("a task that can't be started fails the run with the reason: no headless fallback; a chat that can't be opened says so", async () => {
+  const w = makeWorld({ jobMode: true });
+  const r = await w.make();
+  w.jobStartFail = "too many background jobs running (10).";
+  await w.tickAt(at(9, 0, 10));
+  assert.deepEqual([w.runs(r.id)[0].status, w.runs(r.id)[0].error], ["failed", "too many background jobs running (10)."]);
+  assert.equal(w.created.length, 0, "no headless session");
+  w.jobStartFail = null;
+  w.chatFail = "tmux: no server";
+  const two = await nextJobRun(w, r);
+  assert.deepEqual([two.status, two.error], ["failed", "Couldn't open the Ronda chat: tmux: no server"]);
+});
+
+test("AC-11: at most routinesConcurrency runs are going; a due run waits behind them, and a task the full box queues is a run that waits for a slot", async () => {
+  const w = makeWorld({ jobMode: true, concurrency: 2 });
+  const rs = [];
+  for (let i = 0; i < 5; i++) rs.push(await w.make({ name: `R${i}` }));
+  await w.tickAt(at(9, 0, 10));
+  assert.equal(w.startedJobs.length, 2, "two started");
+  assert.equal(w.runs().filter((x) => x.status === "queued").length, 3);
+  // the box is full: the task is queued by the job engine, holding no slot of its own
+  w.jobQueued = true;
+  const w2 = makeWorld({ jobMode: true, concurrency: 1 });
+  w2.jobQueued = true;
+  const r = await w2.make();
+  await w2.tickAt(at(9, 0, 10));
+  const run = w2.runs(r.id)[0];
+  assert.equal(run.status, "running");
+  assert.ok(run.notes.includes("Waiting in the background queue for a free slot"));
+  assert.equal((await w2.engine.runGet(run.id)).run.waitingForSlot, true);
+  w2.jobsDb.get(run.jobId).status = "running";
+  assert.equal((await w2.engine.runGet(run.id)).run.waitingForSlot, undefined);
+});
+
+/** A routine in a folder that belongs to no project, its first run started (a `jobMode` world, so a job would be possible). */
+async function noProjectRun() {
+  const w = makeWorld({ jobMode: true });
+  w.dirs.add("/other");
+  const r = await w.make({ directory: "/other" });
+  await w.tickAt(at(9, 0, 10));
+  return { w, run: w.runs(r.id)[0] };
+}
+
+test("AC-13: a routine in no project runs as it always did: headless, no job, no automatic card", async () => {
+  const { w, run } = await noProjectRun();
+  assert.equal(w.startedJobs.length, 0);
+  assert.equal(w.created.length, 1);
+  assert.equal(w.created[0].id, run.sessionID);
+  assert.equal(run.via, undefined);
+  await w.report(run.sessionID, { outcome: "findings", items: [item("a")] });
+  await w.settle(run.sessionID);
+  assert.equal(w.run(run.id).status, "done");
+  assert.deepEqual(w.run(run.id).sent, []);
+});
+
+test("a project run's report with a wrong `items` is refused with a sentence; a good one is kept as given", async () => {
+  const { w, run } = await jobRun();
+  const bad = (items) => w.report(run.sessionID, { items });
+  await assert.rejects(bad("x"), /items must be a list/);
+  await assert.rejects(bad(Array.from({ length: 21 }, (_, i) => item(`k${i}`))), /20 problems at most/);
+  await assert.rejects(bad([item("a"), item("a")]), /used twice/);
+  await assert.rejects(bad([item("")]), /key is required/);
+  await assert.rejects(bad([item("k".repeat(81))]), /key is required/);
+  await assert.rejects(bad([item("a", { title: "t".repeat(161) })]), /title is required/);
+  await assert.rejects(bad([item("a", { detail: "d".repeat(401) })]), /detail is too long/);
+  await assert.rejects(bad([item("a", { status: "open" })]), /status must be/);
+  await bad([item("a", { detail: undefined })]);
+  assert.deepEqual(w.run(run.id).report.items, [{ key: "a", title: "Problem a", status: "new" }]);
+});
+
+test("the run prompt lists the problems already open with their keys, and asks for items", async () => {
+  const { w, r, run } = await jobRun();
+  await endWithItems(w, run, [item("disk-full", { title: "Backup disk at 96%" })]);
+  const second = await nextJobRun(w, r);
+  const prompt = w.startedJobs.at(-1).prompt;
+  assert.match(prompt, /## Problems already sent to the project chat/);
+  assert.match(prompt, /- disk-full — Backup disk at 96%/);
+  assert.match(prompt, /- items: optional list of the separate problems/);
+  assert.equal(second.openingText, prompt);
+});
+
+test("deleting a routine stops the task of its live run, and keeps the job's session and worktree for the job engine", async () => {
+  const { w, r, run } = await jobRun();
+  await w.engine.remove(r.id);
+  assert.deepEqual(w.stoppedJobs, [run.jobId]);
+  assert.deepEqual(w.aborted, [], "the session is not interrupted by the routine: the job engine stops it");
+  assert.deepEqual(w.deleted, [], "the job's child session is the job record's");
+});
+
+// ---- the composer: any report into the project chat ----
+
+const posting = (w) => async (p) => void w.posted.push(p);
+
+test("AC-8: the composer posts the person's words and the report into the project chat as a queued message, and the run records it", async () => {
+  const { w, run } = await jobRun();
+  await endWithItems(w, run, [item("a")]);
+  w.t += 1000;
+  const out = await w.engine.sendToChat({ runId: run.id, text: " fix this ", files: [{ remotePath: "/up/a.png", mime: "image/png", filename: "a.png" }] }, posting(w));
+  assert.deepEqual([out.ok, out.sessionId, out.chatName], [true, "ses_chat1", "Ronda"]);
+  assert.match(out.messageId, /^msg_/);
+  const [p] = w.posted;
+  assert.equal(p.sessionId, "ses_chat1");
+  assert.equal(p.delivery, "queue");
+  assert.equal(p.messageID, out.messageId);
+  assert.deepEqual(p.attachments, [{ remotePath: "/up/a.png", mime: "image/png", filename: "a.png" }]);
+  assert.match(p.text, /^fix this\n\n---\nRoutine report · Digest · run #1 · /);
+  assert.match(p.text, /\*\*Signups up 18%\*\*\nTwo campaigns\.\n- a\n- b$/);
+  const sent = w.run(run.id).sent.at(-1);
+  assert.deepEqual([sent.via, sent.messageId, sent.delivery, sent.sessionId], ["composer", out.messageId, "delivered", "ses_chat1"]);
+  assert.equal(w.run(run.id).sent.length, 2, "the automatic card's entry is still there");
+});
+
+test("AC-8: with no words the report goes alone; a run with no report can't be sent; a missing run is a 404; a chat that can't be reached is a 502 and records nothing", async () => {
+  const { w, run } = await jobRun();
+  await w.report(run.sessionID, { outcome: "nothing" });
+  await w.endJob(run.id);
+  await w.engine.sendToChat({ runId: run.id, text: "" }, posting(w));
+  assert.match(w.posted[0].text, /^Routine report · Digest · run #1 · /);
+  assert.doesNotMatch(w.posted[0].text, /---/);
+  const none = await w.make({ name: "Other" });
+  const queued = await w.engine.runNow(none.id).then((x) => x.run);
+  await assert.rejects(w.engine.sendToChat({ runId: queued.id, text: "x" }, posting(w)), (e) => e.status === 409 && /no report yet/.test(e.message));
+  await assert.rejects(w.engine.sendToChat({ runId: "nope", text: "x" }, posting(w)), (e) => e.status === 404 && /no longer exists/.test(e.message));
+  const before = w.run(run.id).sent.length;
+  await assert.rejects(w.engine.sendToChat({ runId: run.id, text: "x" }, async () => { throw new Error("session not found"); }), (e) => e.status === 502 && /^Couldn't reach the chat: session not found/.test(e.message));
+  w.chatFail = "tmux: no server";
+  await assert.rejects(w.engine.sendToChat({ runId: run.id, text: "x" }, posting(w)), (e) => e.status === 502 && /Couldn't reach the chat: tmux: no server/.test(e.message));
+  assert.equal(w.run(run.id).sent.length, before);
+});
+
+test("AC-13: a routine in no project sends to a chat in its own folder", async () => {
+  const { w, run } = await noProjectRun();
+  await w.report(run.sessionID, { outcome: "findings" });
+  await w.settle(run.sessionID);
+  await w.engine.sendToChat({ runId: run.id, text: "look" }, posting(w));
+  assert.deepEqual(w.chatOpens.at(-1), { directory: "/other", project: null });
+  assert.equal(w.run(run.id).sent.at(-1).via, "composer");
+});
+
+/** A run that posted its card; `cardId` is the card's message and `at0` when it was posted (the chat's timeline and tasks are the test's to set). */
+async function cardedRun() {
+  const { w, run } = await jobRun();
+  await endWithItems(w, run, [item("a")]);
+  const sent = w.run(run.id).sent[0];
+  return { w, run, cardId: sent.messageId, at0: sent.at };
+}
+/** The task Manta handed the card to, started shortly after it. */
+const devTask = (at0) => ({ id: "job_dev", parentSessionID: "ses_chat1", agent: "agent-dev", title: "Fix the disk", status: "running", createdAt: at0 + 1000 });
+
+test("AC-9: the line learns what Manta did: tasks it started after the message and before the person's next one, and whether it replied", async () => {
+  const { w, run, cardId, at0 } = await cardedRun();
+  // Manta handed it to @dev (and a routine's own task and a task after the person spoke again are not counted)
+  w.tails.set("ses_chat1", [{ id: cardId, type: "synthetic" }, { id: "m2", type: "assistant" }, { id: "m3", type: "user", time: { created: at0 + 5000 } }]);
+  w.jobsDb.set("job_dev", devTask(at0));
+  w.jobsDb.set("job_late", { id: "job_late", parentSessionID: "ses_chat1", agent: "agent-reviewer", title: "Later", status: "running", createdAt: at0 + 9000 });
+  w.jobsDb.set("job_other", { id: "job_other", parentSessionID: "ses_other", agent: "agent-dev", title: "Elsewhere", status: "running", createdAt: at0 + 1000 });
+  const got = (await w.engine.runGet(run.id)).run.sent[0];
+  assert.deepEqual(got.next, [{ jobId: "job_dev", agent: "dev", title: "Fix the disk", status: "running" }]);
+  assert.equal(got.replied, true);
+  // only a reply
+  w.jobsDb.delete("job_dev");
+  const replied = (await w.engine.runGet(run.id)).run.sent[0];
+  assert.deepEqual([replied.next, replied.replied], [[], true]);
+  // nothing yet
+  w.jobsDb.delete("job_late");
+  w.tails.set("ses_chat1", [{ id: cardId, type: "synthetic" }]);
+  const waiting = (await w.engine.runGet(run.id)).run.sent[0];
+  assert.deepEqual([waiting.next, waiting.replied], [[], false]);
+});
+
+test("AC-9: a report whose message has aged out of the newest records keeps what was credited to it and is credited nothing new", async () => {
+  const { w, run, cardId, at0 } = await cardedRun();
+  w.tails.set("ses_chat1", [{ id: cardId, type: "synthetic" }, { id: "m2", type: "assistant" }]);
+  w.jobsDb.set("job_dev", devTask(at0));
+  const before = (await w.engine.runGet(run.id)).run.sent[0];
+  assert.deepEqual([before.next.map((n) => n.jobId), before.replied], [["job_dev"], true]);
+  // days later: 200 newer records push the message out of the window, and unrelated work has started in the chat
+  w.tails.set("ses_chat1", Array.from({ length: 200 }, (_, i) => ({ id: `new${i}`, type: i % 2 ? "assistant" : "user", time: { created: at0 + 9e6 + i } })));
+  w.jobsDb.set("job_unrelated", { id: "job_unrelated", parentSessionID: "ses_chat1", agent: "agent-reviewer", title: "Something else", status: "running", createdAt: at0 + 9e6 });
+  w.jobsDb.get("job_dev").status = "done";
+  const after = (await w.engine.runGet(run.id)).run.sent[0];
+  assert.deepEqual(after.next, before.next, "what was established stays (not even a status change is read without the span)");
+  assert.equal(after.replied, true);
+  // a report that never had anything credited does not collect unrelated work either
+  const { w: w2, run: run2 } = await jobRun();
+  await endWithItems(w2, run2, [item("b")]);
+  w2.tails.set("ses_chat1", [{ id: "other", type: "user", time: { created: 1 } }]);
+  w2.jobsDb.set("job_late", { id: "job_late", parentSessionID: "ses_chat1", agent: "agent-dev", title: "Later", status: "running", createdAt: w2.run(run2.id).sent[0].at + 5 });
+  const none = (await w2.engine.runGet(run2.id)).run.sent[0];
+  assert.deepEqual([none.next, none.replied], [[], false]);
+});
+
+test("the line's data is told when the card arrives or can never arrive, and a task event in the chat has the run re-read it", async () => {
+  const { w, run } = await jobRun();
+  const { job } = await endWithItems(w, run, [item("a")]);
+  await w.engine.afterRoutineCard(job, "delivered");
+  assert.equal(w.run(run.id).sent[0].delivery, "delivered");
+  await w.engine.afterRoutineCard(job, "abandoned");
+  assert.equal(w.run(run.id).sent[0].delivery, "abandoned");
+  // a task started in the chat: the run reads again shortly (one timer per chat)
+  const at0 = w.run(run.id).sent[0].at;
+  w.jobsDb.set("job_dev", { id: "job_dev", parentSessionID: "ses_chat1", agent: "agent-dev", title: "Fix", status: "running", createdAt: at0 + 1 });
+  await w.engine.onJobEvent("job_dev");
+  await w.engine.onJobEvent("job_dev");
+  assert.equal(w.timers.filter((t) => t.ms === 4000).length, 1);
+  await w.engine.onJobEvent("job_gone");
+});
+
+test("units: items are cleaned, deduplicated and turned into a card", () => {
+  assert.equal(cleanItems(undefined), undefined);
+  assert.equal(cleanItems(null), undefined);
+  const open = [{ key: "k", title: "K", sentAt: 1, runId: "r1" }, { key: "gone", title: "G", sentAt: 1, runId: "r1" }];
+  const d = dedupeFindings({ outcome: "findings", items: [item("k"), item("n"), item("x", { status: "resolved" })] }, open, { at: 9, runId: "r2" });
+  assert.deepEqual(d.items.map((i) => [i.key, i.status]), [["k", "still-open"], ["n", "new"], ["x", "resolved"]]);
+  assert.deepEqual(d.newItems.map((i) => i.key), ["n"]);
+  assert.equal(d.stillOpen, 1);
+  assert.deepEqual(d.open.map((o) => o.key), ["k", "n"], "'gone' was not listed: closed");
+  assert.deepEqual(d.open[1], { key: "n", title: "Problem n", sentAt: 9, runId: "r2" });
+  assert.deepEqual(dedupeFindings({ outcome: "nothing" }, open, { at: 9, runId: "r" }).open, []);
+  assert.deepEqual(dedupeFindings({ outcome: "findings" }, open, { at: 9, runId: "r" }).open, open);
+  assert.deepEqual(answerSpanOf([{ id: "a", type: "synthetic" }, { id: "b", type: "assistant" }], "zzz"), { found: false, replied: false, endAt: null }, "not in the records read: unknown, not empty");
+  assert.deepEqual(answerSpanOf([{ id: "a", type: "user" }, { id: "b", type: "user", time: { created: 7 } }], "a"), { found: true, replied: false, endAt: 7 });
 });

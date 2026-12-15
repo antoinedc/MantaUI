@@ -2652,7 +2652,6 @@ test("routines:* channels hand their args straight to the engine, with the pinne
     ["routines:run-get", ["0123456789"], "runGet", ["0123456789"]],
     ["routines:mark-read", ["all"], "markRead", ["all"]],
     ["routines:memory-set", ["ab12cd34", "text"], "memorySet", ["ab12cd34", "text"]],
-    ["routines:keep-in-sidebar", ["0123456789"], "keepInSidebar", ["0123456789"]],
     ["routines:convert-preview", ["job00001"], "convertPreview", ["job00001"]],
     ["routines:convert-commit", ["job00001", { name: "n" }], "convertCommit", ["job00001", { name: "n" }]],
     ["routines:move-to-chat", ["ab12cd34", { type: "origin" }], "moveToChat", ["ab12cd34", { type: "origin" }]],
@@ -2663,6 +2662,30 @@ test("routines:* channels hand their args straight to the engine, with the pinne
     assert.deepEqual(await dispatch(handlers, channel, args), { ok: method }, channel);
     assert.deepEqual(calls, [[method, ...expected]], channel);
   }
+});
+
+test("routines:send-to-chat hands the engine the input and the box's own user-prompt path: the message is stamped as a person's and queued", async () => {
+  const { deps } = viewSendDeps();
+  const sent = [];
+  deps.handoff = { ...deps.handoff, admitPrompt: async (p) => { sent.push(p); return {}; } };
+  const seen = [];
+  const handlers = buildHandlers({
+    ...deps,
+    routines: {
+      sendToChat: async (input, post) => {
+        seen.push(input);
+        await post({ sessionId: "ses_a", text: "fix this\n\n---\nRoutine report", messageID: "msg_1", delivery: "queue", origin: "forged" });
+        return { ok: true, sessionId: "ses_a", messageId: "msg_1", chatName: "Ronda" };
+      },
+    },
+  });
+  const out = await dispatch(handlers, "routines:send-to-chat", [{ runId: "0123456789", text: "fix this" }]);
+  assert.deepEqual(out, { ok: true, sessionId: "ses_a", messageId: "msg_1", chatName: "Ronda" });
+  assert.deepEqual(seen, [{ runId: "0123456789", text: "fix this" }]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].origin, "user", "stamped as the person's, whatever the caller put there");
+  assert.equal(sent[0].delivery, "queue");
+  assert.equal(sent[0].messageID, "msg_1");
 });
 
 test("routines:* without an engine answers a sentence with a 503, and an engine refusal keeps its own status and message", async () => {

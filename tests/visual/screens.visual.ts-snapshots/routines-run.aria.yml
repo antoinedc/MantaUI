@@ -2,7 +2,6 @@
 - text: /
 - button "Daily analytics digest"
 - text: /\/ Thu \d+ Oct · 9:\d+ read-only/
-- button "Keep in sidebar"
 - button "Close run"
 - text: /Scheduled run · started 9:\d+ · [\d,.]+[bkmBKM]+ \d+[hmsp]+ · [\d,.]+[bkmBKM]+ tokens/
 - button "‹ Previous"
@@ -24,13 +23,16 @@
   - listitem:
     - strong: Activation
     - text: /back to \d+% after Monday's dip — no action needed/
+- list "Problems found":
+  - listitem: /Signups up \d+% week over week/
+  - listitem: /Checkout errors doubled on Safari \d+/
+  - listitem: Activation dip resolved
 - text: /Notified you at 9:\d+/
-- button "Follow up"
+- status:
+  - button "Sent to the ronda chat · Manta handed it to @dev"
 - status
-- textbox "Reply, or describe the next task…"
-- button "Opus 4.7"
-- button "High"
-- button "Fast mode" [disabled]
+- status
+- textbox "Say what to do about it, or just send the report…"
+- button "Send the report to the chat"
 - button "Attach files"
-- text: Replies stay with this run · “Keep in sidebar” makes it a normal session
-- button "Permissions on — click to bypass"
+- text: Sends this report to the ronda chat

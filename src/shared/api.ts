@@ -11,6 +11,8 @@ import type {
   RoutineRun,
   RoutinesSummary,
   RoutinesUpdatedPayload,
+  SendToChatInput,
+  SendToChatResult,
 } from "./routines.js";
 import type {
   AccountsRowStates,
@@ -1311,7 +1313,7 @@ export interface Api {
   routinesRunGet(runId: string): Promise<{ run: RoutineRun; routine: Routine; prevRunId: string | null; nextRunId: string | null }>;
   routinesMarkRead(runIds: string[] | "all"): Promise<{ updated: number }>;
   routinesMemorySet(id: string, text: string): Promise<{ ok: true }>;
-  routinesKeepInSidebar(runId: string): Promise<{ tmuxSession: string; windowIndex: number; sessionID: string }>;
+  routinesSendToChat(input: SendToChatInput): Promise<SendToChatResult>;
   routinesConvertPreview(followupId: string): Promise<{ instructions: string; memory: string; rewritten: boolean }>;
   routinesConvertCommit(followupId: string, input: RoutineInput & { memory: string }): Promise<Routine>;
   routinesMoveToChat(id: string, target: RoutineMoveTarget): Promise<{ routine: Routine; followup: FollowupRow }>;

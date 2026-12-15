@@ -2901,7 +2901,8 @@ export function buildHandlers({
     "routines:run-get": (runId) => needRoutines().runGet(runId),
     "routines:mark-read": (runIds) => needRoutines().markRead(runIds),
     "routines:memory-set": (id, text) => needRoutines().memorySet(id, text),
-    "routines:keep-in-sidebar": (runId) => needRoutines().keepInSidebar(runId),
+    // the composer under a report: the report and the person's words into the run's project chat, through the same path a typed message takes
+    "routines:send-to-chat": (input) => needRoutines().sendToChat(input ?? {}, (prompt) => handlers["opencode:prompt"](prompt)),
     "routines:convert-preview": (followupId) => needRoutines().convertPreview(followupId),
     "routines:convert-commit": (followupId, input) => needRoutines().convertCommit(followupId, input),
     "routines:move-to-chat": (id, target) => needRoutines().moveToChat(id, target),

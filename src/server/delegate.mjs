@@ -335,7 +335,7 @@ function genId() {
  * omitted entirely when `worktree` is null (parent cwd was not a repo). Do not
  * add anything else and do not make it configurable.
  */
-export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly = false, allowPr = true, autonomy = "", specialist = false }) {
+export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly = false, canRun = false, allowPr = true, autonomy = "", specialist = false }) {
   const head = String(prompt ?? "").trim();
   const limit = formatDuration(Number.isFinite(ceilingMs) && ceilingMs > 0 ? ceilingMs : DEFAULT_CEILING_MS);
   // Only a job in its own worktree is told to commit: a read-only job changes nothing, and a job in a folder with no worktree
@@ -364,7 +364,8 @@ export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly =
       "\n\n---\n" +
       "You are running as a background job. The user is not watching this session and\n" +
       "cannot see your intermediate output — only your final message is reported back.\n\n" +
-      (readOnly ? "You can read and search, but you cannot edit files or run commands.\n\n" : "") +
+      // (`canRun`: a routine's read-only run still runs commands — only its edit tools are denied)
+      (readOnly ? (canRun ? "You can read, search and run commands, but you cannot edit files.\n\n" : "You can read and search, but you cannot edit files or run commands.\n\n") : "") +
       autonomySection +
       budget +
       (readOnly
@@ -793,6 +794,11 @@ const topicStampOf = (input) => ({
   ...(typeof input?.topicId === "string" && input.topicId ? { topicId: input.topicId } : {}),
   ...(typeof input?.turnMessageId === "string" && input.turnMessageId ? { turnMessageId: input.turnMessageId } : {}),
 });
+/** The routine run a launch is the work of (`{routineId, runId}`), or null. Stamped on the record, the child session's metadata and the wire. */
+function routineRefOf(input) {
+  const r = input?.routine;
+  return r && typeof r === "object" && typeof r.routineId === "string" && r.routineId && typeof r.runId === "string" && r.runId ? { routineId: r.routineId, runId: r.runId } : null;
+}
 function trackerRefOf(input) {
   const t = input?.tracker;
   if (!t || typeof t !== "object") return null;
@@ -4112,12 +4118,16 @@ const loggedDeliveryFailures = new Set();
 
 const STATE_FOR_STATUS = { done: "completed", failed: "failed", stopped: "cancelled" };
 
-/** The N7 body for a finished job — a pure function of the record, so a retry posts the same thing. */
-export function buildResultSynthetic(job) {
+/**
+ * The N7 body for a finished job — a pure function of the record, so a retry posts the same thing. A routine run's own task is posted as
+ * the routine's findings card (`card`: `{ text, description, itemKeys }` from `deps.routineResult`): its text and title replace the
+ * task's, and the result says which routine run it belongs to.
+ */
+export function buildResultSynthetic(job, card = null) {
   return {
     id: job.completionMessageId,
-    text: buildCompletionText(job),
-    description: displayTitle(job),
+    text: card?.text ?? buildCompletionText(job),
+    description: card?.description ?? displayTitle(job),
     metadata: {
       source: "subagent",
       childID: job.childSessionID,
@@ -4126,6 +4136,7 @@ export function buildResultSynthetic(job) {
       manta: {
         jobId: job.id,
         ...(job.requestTracking ? { requestTracking: job.requestTracking } : {}),
+        ...(card && job.routine ? { routine: { routineId: job.routine.routineId, runId: job.routine.runId, itemKeys: Array.isArray(card.itemKeys) ? card.itemKeys : [] } } : {}),
         name: displayTitle(job),
         // the model the task ran on: the transcript keeps it after the job record is pruned
         ...(jobModelOf(job) ? { model: jobModelOf(job) } : {}),
@@ -4169,8 +4180,29 @@ export async function deliverJobResult(id, deps = {}) {
       patchJob(id, { completionDelivery }, deps, { onlyIf: (j) => j.completionDelivery === "pending" });
 
     if (typeof postSynthetic !== "function") return { ok: false, error: "no synthetic poster" };
+    // A routine run's task posts nothing but its findings card: the routines engine decides (once, from the run's report and what it
+    // already sent) whether this run has anything the chat does not know. No card → the job ends `withheld`, which every client reads as
+    // "no result coming", so its card simply goes away. A refusal to decide (the store can't be read) is a failure to retry, never a post.
+    let card = null;
+    if (job.routine && typeof deps.routineResult === "function") {
+      let verdict;
+      try {
+        verdict = await deps.routineResult(job);
+      } catch (e) {
+        if (!loggedDeliveryFailures.has(id)) {
+          loggedDeliveryFailures.add(id);
+          console.warn(`[delegate] deciding the findings card of ${id} failed (will retry):`, e?.message ?? e);
+        }
+        return { ok: false, error: String(e?.message ?? e) };
+      }
+      if (verdict && verdict.post !== true) {
+        await markIfPending("withheld");
+        return { ok: true, withheld: true };
+      }
+      card = verdict;
+    }
     try {
-      await postSynthetic(job.parentSessionID, buildResultSynthetic(job));
+      await postSynthetic(job.parentSessionID, buildResultSynthetic(job, card));
     } catch (e) {
       if (e?.status === 404) {
         if (!loggedDeliveryFailures.has(id)) {
@@ -4178,6 +4210,7 @@ export async function deliverJobResult(id, deps = {}) {
           console.warn(`[delegate] parent session of ${id} is gone — result abandoned`);
         }
         await markIfPending("abandoned");
+        await tellCardDelivery(job, "abandoned", deps);
         return { ok: true, abandoned: true };
       }
       if (!loggedDeliveryFailures.has(id)) {
@@ -4188,9 +4221,20 @@ export async function deliverJobResult(id, deps = {}) {
     }
     loggedDeliveryFailures.delete(id);
     await markIfPending("delivered");
+    await tellCardDelivery(job, "delivered", deps);
     return { ok: true, delivered: true };
   } finally {
     deliveringIds.delete(id);
+  }
+}
+
+/** A routine run's card reached its chat (or never can): the run's "what happened next" line says so. Never throws into the delivery. */
+async function tellCardDelivery(job, state, deps) {
+  if (!job.routine || typeof deps.afterRoutineCard !== "function") return;
+  try {
+    await deps.afterRoutineCard(job, state);
+  } catch (e) {
+    console.warn(`[delegate] telling the routine run of ${job.id} its card was ${state} failed:`, e?.message ?? e);
   }
 }
 
@@ -5321,7 +5365,8 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
       // (a successor starts with no told / blocked / exceeded actions or self-report of its own: the previous round's stay on
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
-      const { topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, ...inherited } = old;
+      // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
+      const { routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
       // the model this round is sent on: the named one, else the one the task last ran on (nothing pinned when it named none)
       const roundModel = namedModel ?? toDeliverModel(old.launch?.model) ?? parseModelString(old.requestedModel ?? old.model);
@@ -5916,12 +5961,14 @@ function queuedInputOf(input) {
 // data of its input. No child session, worktree, window, ruleset or opening prompt exists yet. A request-bound launch keeps its
 // reservation (`launchState:"request-reserved"`, the request's operation stays `launching`); its code version's checkout is already prepared.
 function queuedRecordOf({ input, prompt, name, tracked, requestedModel, now: t }) {
-  const jobId = tracked?.operation.jobId ?? genId();
+  // a launch that names its ids (the tracker's, a routine run's) keeps them while it waits: whoever minted them already holds the session id
+  const pre = premintOf(input);
+  const jobId = tracked?.operation.jobId ?? pre?.jobId ?? genId();
   return {
     ...askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }),
     parentSessionID: input.parentSessionID,
     parentDirectory: input.parentDirectory,
-    childSessionID: tracked?.operation.childSessionId ?? mintSessionId(),
+    childSessionID: tracked?.operation.childSessionId ?? pre?.childSessionId ?? mintSessionId(),
     origin: "delegate",
     link: input?.link ?? null,
     actor: input?.actor ?? "user",
@@ -5940,9 +5987,9 @@ function queuedRecordOf({ input, prompt, name, tracked, requestedModel, now: t }
     finishedAt: null,
     result: null,
     error: null,
-    completionMessageId: tracked?.operation.resultMessageId ?? mintMessageId(),
+    completionMessageId: tracked?.operation.resultMessageId ?? pre?.completionMessageId ?? mintMessageId(),
     completionDelivery: null,
-    launch: { messageId: tracked?.operation.launchMessageId ?? mintMessageId() },
+    launch: { messageId: tracked?.operation.launchMessageId ?? pre?.launchMessageId ?? mintMessageId() },
     queued: { input: queuedInputOf(input) },
   };
 }
@@ -5978,6 +6025,8 @@ function askerFieldsOf(input) {
     ...(typeof input?.agentName === "string" && input.agentName ? { agentName: input.agentName } : {}),
     ...(typeof input?.request === "string" && input.request ? { request: input.request } : {}),
     ...topicStampOf(input),
+    // a routine run's own task (routines as background jobs of the project chat): the run whose report it files
+    ...(routineRefOf(input) ? { routine: routineRefOf(input) } : {}),
     ...(typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {}),
     ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
     ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
@@ -6194,6 +6243,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       branch,
       ceilingMs,
       readOnly,
+      canRun: !!routineRefOf(input),
       allowPr: input?.allowPr !== false,
       autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : "",
       specialist,
@@ -6404,7 +6454,7 @@ async function launchDelegate(job, deps) {
       // OpenCode copies the parent's metadata onto a child created without its own, so a task started under a hidden parent (the tracker's
       // conversation, stamped `manta.internal`) would itself read as internal: the knowledge pin refuses such a session, and a launch
       // that must be pinned to its project is then undone. A job's child is its own session, whoever its parent is.
-      metadata: { manta: {} },
+      metadata: { manta: job.routine ? { routineId: job.routine.routineId, runId: job.routine.runId } : {} },
       agent: job.agent,
       model: job.launch.model ?? undefined,
       // a job can never wait on a person: its ruleset ends with a `question` deny (a specialist's task may ask: the server captures it)
