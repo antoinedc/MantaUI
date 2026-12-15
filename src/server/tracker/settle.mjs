@@ -29,6 +29,11 @@ const user = (why) => ({ settle: false, why });
 /** The words of a level in a message to the user (a note, an event). */
 export const LEVEL_WORDS = Object.freeze({ auto: "done without asking", tell: "done, and you're told afterwards", tracker: "tracker bookkeeping, always allowed" });
 
+// What the words of a recommendation say on their own (decided from data, no model): a recommendation that is only to wait is a wait; one that accepts a failure,
+// a known-red test or a defect is a regression, whatever else is said of it (line 5 and the "wait" case of line 7).
+const WAITS = /^\s*(wait|keep waiting|hold off|hold on)\b/i;
+const ACCEPTS_FAILURE = /\baccept(s|ing)?\b[^.;]*\b(fail\w*|red|broken|regress\w*|defects?|bugs?)\b/i;
+
 /** The option a question's `act` goes with: its recommendation; for a wait, the option that says so; else none (no clear answer). */
 function optionOf(q) {
   if (typeof q.recommended === "string" && q.recommended) return q.recommended;
@@ -46,7 +51,7 @@ export function judge({ act, option, policy }) {
   if (!ACT_KINDS.includes(kind)) return user("it isn't clear what the answer would do");
   if (kind === "product") return user("it adds or changes something users see, or what the item promises");
   if (kind === "user-only") return user("only you can do or know it");
-  if (act.regression === true) return user("going with it would make something that works today stop working");
+  if (act.regression === true || (option && ACCEPTS_FAILURE.test(option))) return user("going with it would make something that works today stop working"); // (the answer's own words veto it too)
   if (!option) return user("there is no single clear answer");
   if (TRACKER_KINDS.includes(kind)) return { settle: true, kind, level: "tracker", option, outside: false };
   if (!policy) return user("your autonomy settings couldn't be read");
@@ -63,6 +68,7 @@ export function judge({ act, option, policy }) {
 export function screen(q, { policy = null, answeredBefore = false } = {}) {
   if (!q || ROUTING.includes(q.reason)) return { outcome: "user", why: "a routing choice stays yours" };
   if (answeredBefore) return { outcome: "user", why: "you answered this question in the last 7 days" };
+  if (!q.act && typeof q.recommended === "string" && WAITS.test(q.recommended) && !ACCEPTS_FAILURE.test(q.recommended)) q = { ...q, act: { kind: "wait" } }; // the asker's own words say it
   if (!q.act) return { outcome: "model" };
   const j = judge({ act: q.act, option: optionOf(q), policy });
   return j.settle ? { outcome: "settle", ...j } : { outcome: "user", why: j.why };
