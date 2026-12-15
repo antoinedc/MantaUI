@@ -28,7 +28,13 @@ export const DELIVERY_ERRORS = {
 export function deliveryRefuse(code, status = 409) {
   refuse(code, DELIVERY_ERRORS[code], status);
 }
-function fileRefusal(reason) {
+function fileRefusal(reason, sourcePath) {
+  // Only echo the caller's source, never a private snapshot path.
+  if (sourcePath !== undefined) {
+    if (reason === "missing") refuse("missing", `File not found: ${sourcePath}`, 404);
+    if (reason === "invalid_input") refuse(reason, "Use an absolute path", 400);
+    if (reason === "not-file") refuse(reason, "Use a regular file, not a folder or special file", 400);
+  }
   if (reason === "permission") deliveryRefuse("permission", 403);
   if (reason === "changed") deliveryRefuse("changed");
   if (reason === "unavailable") refuse("unavailable", "Couldn't read this version. Try again", 503);
@@ -102,7 +108,7 @@ export function createDeliverables({ root = statePath("requests", "deliverables"
         }
       }
       const opened = await files.openPath(filePath);
-      if (!opened.ok) fileRefusal(opened.reason);
+      if (!opened.ok) fileRefusal(opened.reason, filePath);
       try {
         if (r && r.fingerprint !== fingerprint(opened.stat)) deliveryRefuse("changed");
         if (!r) {

@@ -148,6 +148,25 @@ test("send_file is still refused when the filePath next to path names a differen
   assert.equal(sent.status, 403);
 });
 
+for (const [kind, status, message] of [
+  ["missing", 404, "File not found: "],
+  ["folder", 400, "Use a regular file, not a folder or special file"],
+  ["relative", 400, "Use an absolute path"],
+]) {
+  test(`delivery explains a ${kind} source path`, async (t) => {
+    const w = await world(t);
+    await w.deliver("h1", "Share the preview");
+    const filePath = kind === "relative" ? "preview.html" : kind === "folder" ? w.root : join(w.root, "gone.html");
+    const page = kind === "missing";
+    const input = page ? { filePath, subdomain: "preview" } : { path: filePath };
+    const context = w.start("a1", page ? "serve_page" : "send_file", input);
+    const body = JSON.stringify({ ...(page ? input : { filePath, notify: false }), ...context });
+    const response = await w.owner(page ? "/api/serve-page" : "/api/outbox/push", { method: "POST", body });
+    assert.equal((await response.json()).error, kind === "missing" ? message + filePath : message);
+    assert.equal(response.status, status);
+  });
+}
+
 async function captured(w, { id = "a1", source = "h1", page = false, ttlHours = 24, text = HTML1 } = {}) {
   const path = join(w.root, "table.html"); await writeFile(path, text);
   const input = page ? { subdomain: "http-receipt", filePath: path, ttlHours } : { path, ttlHours };
