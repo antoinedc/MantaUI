@@ -184,3 +184,30 @@ test("an ask may carry act (the sorter's and chaser's reply format), and it must
   const bad = { item: 1, ask: { ...good.ask, act: { kind: "explode" } } };
   assert.equal(parseBatchReply("chase", JSON.stringify([bad])).choices.length, 0);
 });
+
+test("a recommendation that is only to wait is a wait, with no model call; one that waits but accepts a failure is not", async () => {
+  const wait = Q({ text: "The Mac has been unreachable for days; wait for it, ship unverified, or drop?", options: ["Wait for the Mac", "Ship now, note unverified", "Drop it"], recommended: "Wait for the Mac" });
+  const [d] = await checkQuestions({ questions: [wait], policy: null, askModel: never });
+  assert.deepEqual([d.settle, d.kind, d.level, d.option], [true, "wait", "tracker", "Wait for the Mac"]);
+  assert.equal(screen({ ...wait, recommended: "Wait, and accept the failing test" }).outcome, "model");
+});
+
+test("the words of an answer veto it: accepting a failure, a known-red test or a defect is a regression whatever the model read or the asker said", async () => {
+  const q = Q({ options: ["Ship the fix and accept the Michi test failing", "Keep holding"], recommended: "Ship the fix and accept the Michi test failing", act: { kind: "deploy" } });
+  assert.equal((await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: never }))[0].settle, false);
+  const noAct = { ...q, act: undefined };
+  const out = await checkQuestions({ questions: [noAct], policy: AUTONOMOUS, askModel: reply(entry({ option: noAct.recommended, kind: "deploy", regression: false })) });
+  assert.equal(out[0].settle, false);
+  assert.match(out[0].why, /stop working/);
+});
+
+test("a bookkeeping hold (stuck, a step that came back, no next step) is never settled by a tracker kind a model read into it; a concrete outside action the item names still can be", async () => {
+  const stuck = { reason: "stuck", text: "#27 has been stuck since 2026-12-11", project: "p", item: { title: "VMs left running", why: "9 dev VMs", events: [] } };
+  for (const kind of ["wait", "close-item", "split"]) {
+    const [d] = await checkQuestions({ questions: [stuck], policy: AUTONOMOUS, askModel: reply(entry({ option: "Wait", kind })) });
+    assert.equal(d.settle, false, kind);
+    assert.match(d.why, /no answer of its own/);
+  }
+  const [del] = await checkQuestions({ questions: [stuck], policy: TELL_SPEND, askModel: reply(entry({ option: "Remove them", kind: "delete_data" })) });
+  assert.equal(del.settle, true);
+});

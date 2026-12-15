@@ -3943,6 +3943,25 @@ test("AC-5 question (plain job): a job that ends its own turn after asking is do
   await closeTq(plain);
 });
 
+test("AC-7 question (routine run): a routine run's job (#1931) captures its question like any job's — the run keeps going, nothing ends `needs a decision`, and the answer continues it through the same delivery", async () => {
+  const w = await tqWorld();
+  const id = await start(w, { routine: { routineId: "routine-1", runId: "run-1" } });
+  const child = w.job(id).childSessionID;
+  assert.deepEqual(w.job(id).routine, { routineId: "routine-1", runId: "run-1" });
+  assert.deepEqual(await w.engine.handleQuestion(FORM(child)), { captured: true });
+  assert.equal(w.job(id).status, "running");
+  assert.equal(w.job(id).decision, undefined);
+  assert.deepEqual(w.calls.abort, []);
+  assert.deepEqual(w.calls.replied, [{ requestId: "frm_1", sessionId: child, answers: [[PLACEHOLDER_ANSWER]] }]);
+  const [q] = await w.tq.listOpen({});
+  assert.deepEqual([q.owner.kind, q.jobId, q.rootJobId], ["job", id, id]);
+  w.active.add(child);
+  const sent = await w.tq.answer(q.id, [["Create @pricing-copy"]]);
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  assert.equal(sent.question.delivery, "steer", "a running run is steered, exactly as a task is");
+  await closeTq(w);
+});
+
 test("AC-6 question (subagent of a job): a subagent's question is captured as the subagent's — owner subagent with its title and parent — not rejected", async () => {
   const w = await tqTask();
   const kid = "ses_kid";
