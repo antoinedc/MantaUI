@@ -211,3 +211,12 @@ test("a bookkeeping hold (stuck, a step that came back, no next step) is never s
   const [del] = await checkQuestions({ questions: [stuck], policy: TELL_SPEND, askModel: reply(entry({ option: "Remove them", kind: "delete_data" })) });
   assert.equal(del.settle, true);
 });
+
+test("AC-10: a question with no act whose action the project's rules forbid (the model says so) is the user's, even when the settings allow the action", async () => {
+  const q = Q({ act: undefined, text: "The fix is merged on main. Cut a release now?", options: ["Cut it", "Wait"], recommended: "Cut it" });
+  const [forbidden] = await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: reply(entry({ option: "Cut it", kind: "deploy", projectForbids: true })), rules: { p: "An agent never releases." } });
+  assert.equal(forbidden.settle, false);
+  assert.match(forbidden.why, /project's own rules/);
+  const [allowed] = await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: reply(entry({ option: "Cut it", kind: "deploy", projectForbids: false })), rules: { p: "Agents may release." } });
+  assert.deepEqual([allowed.settle, allowed.kind, allowed.level], [true, "deploy", "tell"]);
+});
