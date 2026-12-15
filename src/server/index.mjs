@@ -257,6 +257,8 @@ import { createAgentLearning, createLearningStore, createUserCommitReader } from
 import { createHandoffClusters, createClusterStore } from "./handoffClusters.mjs";
 import { createCheckupSummaries, askThroughRunner } from "./checkupSummaries.mjs";
 import { makeTrackerAsk } from "./tracker/ask.mjs";
+import { cutRules } from "./tracker/settle.mjs";
+import { createCapturedSettler } from "./settleCaptured.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
@@ -3084,6 +3086,22 @@ process.once("exit", () => topicsEngine.stop());
 // The agents engine says who is calling and launches a handler; the sorter and chaser are one budgeted model call per project each.
 const trackerHost = agentsEngine.trackerHost;
 const trackerAsk = makeTrackerAsk(knowledgeRunner);
+// the project's written rules for agents, as the settle check reads them (spec 2026-12-15 §5.3 line 6): its AGENTS.md, then Manta's brief for the project; the first 4 KB
+const projectRulesFor = async (project) => {
+  const parts = [];
+  try {
+    parts.push(await readFile(join(await trackerHost.folderOf(project), "AGENTS.md"), "utf-8"));
+  } catch {
+    /* no AGENTS.md (or no folder): the brief is all there is */
+  }
+  try {
+    const brief = await readProjectBriefing(project);
+    if (brief) parts.push(`Manta's brief for this project:\n${brief}`);
+  } catch {
+    /* no brief */
+  }
+  return cutRules(parts.join("\n\n"));
+};
 const trackerEngine = createTrackerEngine({
   requestStore: requestsEngine.store,
   setup: createSetupReader(), // the box's tracker setup (~/.manta/agents/.tracker.json): what the labels the agents declare may be followed by, and the link rules
@@ -3108,7 +3126,8 @@ const trackerEngine = createTrackerEngine({
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,
   mantaDecision: trackerHost.mantaDecision,
-  autonomyPolicy: trackerHost.autonomyPolicy, // the sorter and chaser are told what the user lets agents do
+  autonomyPolicy: trackerHost.autonomyPolicy, // the sorter and chaser are told what the user lets agents do; the settle check applies it
+  rulesFor: projectRulesFor, // the settle check reads the project's own written rules (an agent never releases, …) before settling an action outside the tracker
   seedSeats: trackerHost.seedSeats, // a project's first item seats the setup's default handlers there (never one the user removed)
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
   folderOf: trackerHost.folderOf, // an inline answer to a step only Manta handles needs a folder to post in
@@ -3122,6 +3141,13 @@ const trackerEngine = createTrackerEngine({
   chargeBackground: (job) => backgroundBudget.record({ workType: "tracker-task", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
   onChange: requestHint,
   log: console,
+});
+// a question a session asked with the `question` tool (a chat's, a job's, a subagent's) is looked at right after it is captured; one the settings already answer is settled
+settleCapturedRef.current = createCapturedSettler({
+  policy: autonomyPolicy,
+  rulesFor: projectRulesFor,
+  askModel: (prompt) => trackerAsk(prompt, { kind: "settle" }),
+  settle: (id, decision) => taskQuestions.settle(id, decision),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
 const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });

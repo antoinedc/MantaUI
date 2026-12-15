@@ -1,0 +1,57 @@
+// The settle check for a question a session asked with the `question` tool (spec 2026-12-15 §5.4, "captured chat or job questions"): right after the
+// question is stored and its form answered, so the asking session is already working and the check adds no wait. It runs the same table and the same one
+// model call as the tracker's holds (src/server/tracker/settle.mjs); a settled question is not shown to the user, the asking session gets the pinned
+// "settled" message in place of an answer (`taskQuestions.settle`). Everything not settled stays open for the user, whatever the reason: no setting, a
+// refused or failed model call, an unreadable answer.
+import { checkQuestions } from "./tracker/settle.mjs";
+
+const RECOMMENDED = /\(\s*recommended\s*\)\s*$/i;
+
+/**
+ * @param {object} deps
+ * @param {() => Promise<object>} deps.policy  the user's CURRENT autonomy policy `{kind: level}`, read strictly (throws when it can't be read)
+ * @param {(project: string) => Promise<string>} [deps.rulesFor]  the project's written rules for agents ("" when it has none)
+ * @param {(prompt: string) => Promise<{ok: boolean, text?: string, code?: string}>} deps.askModel
+ * @param {(id: string, decision: {option: string, kind: string, level: string, why: string}) => Promise<{ok: boolean, error?: string}>} deps.settle
+ * @param {{ warn?: Function }} [deps.log]
+ * @returns {(question: object) => Promise<{settled: boolean, why?: string}>}
+ */
+export function createCapturedSettler({ policy, rulesFor = async () => "", askModel, settle, log = console }) {
+  return async function settleCaptured(question) {
+    try {
+      // a card with several questions has no single answer to give: it is the user's
+      if (!question || question.state !== "open" || !Array.isArray(question.questions) || question.questions.length !== 1) return { settled: false, why: "not a single question" };
+      const only = question.questions[0];
+      if (only.multiple === true) return { settled: false, why: "several answers may be chosen" };
+      let pol = null;
+      try {
+        pol = await policy();
+      } catch (e) {
+        log.warn?.(`[settle] couldn't read the autonomy settings: ${e?.message ?? e}`);
+      }
+      const project = question.project ?? "";
+      let rules = "";
+      if (project) {
+        try {
+          rules = (await rulesFor(project)) ?? "";
+        } catch (e) {
+          log.warn?.(`[settle] couldn't read the written rules of ${project}: ${e?.message ?? e}`);
+        }
+      }
+      const options = (only.options ?? []).map((o) => o.label).filter(Boolean);
+      const recommended = options.find((o) => RECOMMENDED.test(o));
+      const [d] = await checkQuestions({
+        questions: [{ text: only.question, ...(options.length ? { options } : {}), ...(recommended ? { recommended } : {}), project, item: { title: question.taskName ?? "", why: "", events: [] } }],
+        policy: pol,
+        askModel,
+        rules: project ? { [project]: rules } : {},
+      });
+      if (!d?.settle) return { settled: false, why: d?.why };
+      const res = await settle(question.id, { option: d.option, kind: d.kind, level: d.level, why: d.why ?? "" });
+      return res?.ok ? { settled: true } : { settled: false, why: res?.error };
+    } catch (e) {
+      log.warn?.(`[settle] the check of a captured question failed (it stays open for the user): ${e?.message ?? e}`);
+      return { settled: false, why: "the check failed" };
+    }
+  };
+}

@@ -2058,7 +2058,7 @@ export function createTrackerEngine({
   // ---------------------------------------------------------------------------------------------------------------------------
   // the settle check (spec 2026-12-15 §5): a question the user's own settings already answer is settled by Manta, recorded, said once, and undone by a sentence
   // ---------------------------------------------------------------------------------------------------------------------------
-  /** How long a question may wait for the settle check before it is the user's anyway (a budget that says wait, a crash): it fails closed. */
+  /** How long a question may wait for the settle check before it is the user's anyway (a crash between the mark and the pass): it fails closed. */
   const SETTLE_WINDOW_MS = 15 * 60_000;
   const recentEventsOf = (itemId) => all("SELECT kind, at, data FROM item_event WHERE item_id=? AND kind NOT IN ('held','refreshed','chased','answered','held-escalated','held-kept') ORDER BY seq DESC LIMIT 6", itemId).reverse().map((e) => {
     const d = parse(e.data);
@@ -2135,7 +2135,8 @@ export function createTrackerEngine({
   /**
    * Every pass: the questions about to reach the user are looked at once (`held.settle.pending`). The table decides what it can (no model call for an answer the
    * asker described as tracker bookkeeping); one tool-less call per project covers the rest (the sorter's runner and budget class). Whatever is not settled, for
-   * any reason — a refusal, a failure, an unreadable answer, no setting — is the user's. A mark older than SETTLE_WINDOW_MS is handed to the user as it is.
+   * any reason — a refusal (the budget saying wait too), a failure, an unreadable answer, no setting — is the user's, at once. A mark older than SETTLE_WINDOW_MS
+   * (a crash left it) is handed to the user as it is.
    */
   async function settlePass() {
     const t = now();
@@ -2152,10 +2153,8 @@ export function createTrackerEngine({
       let rules = "";
       try { rules = (await rulesFor(project)) ?? ""; } catch (e) { log.warn?.(`[tracker] couldn't read the written rules of ${project}: ${e?.message ?? e}`); }
       const askModel = async (prompt) => {
-        if (budgetPaused()) return { ok: false, code: "budget" };
-        const answer = await ask(prompt, { kind: "settle" });
-        if (!answer?.ok && answer?.code === "budget") budgetSaidWait("settle check", project, answer);
-        return answer;
+        if (budgetPaused()) return { ok: false, code: "budget" }; // (the check never pauses the sorter's or chaser's calls itself: a refusal here is just "the user's")
+        return ask(prompt, { kind: "settle" });
       };
       let decisions;
       try {
@@ -2167,7 +2166,6 @@ export function createTrackerEngine({
       for (let k = 0; k < group.length; k++) {
         const { i, held, seq } = group[k];
         const d = decisions[k];
-        if (d.budget) continue; // stays pending: the next pass asks again; the window bounds the wait
         if (d.settle && (await applySettle(i, held, seq, d))) n += 1;
         else handToUser(i.id, seq, d.settle ? "Manta couldn't act on it" : d.why);
       }
@@ -2400,6 +2398,7 @@ export function createTrackerEngine({
       await runSortBatches();
       await runChaseBatches();
       await recheckModelHolds();
+      await settlePass(); // the questions the sorter and chaser just asked (and a recheck's) are looked at in the same pass
       await shippedSweep();
       wrote({ kick: false });
     })().finally(() => { ticking = null; });

@@ -343,7 +343,12 @@ export function createTaskQuestions({
     }
     if (rec.rootJobId) await milestone(rec.rootJobId, `Asked you: ${cut(oneLine(decision.questions[0].question), MILESTONE_MAX)}`);
     hint(rec);
-    afterCapture?.(structuredClone(wire(rec)), form);
+    // the settle check runs beside the session's own work: nothing waits for it, and nothing it does can undo the capture
+    try {
+      void Promise.resolve(afterCapture?.(structuredClone(wire(rec)), form)).catch((e) => log.warn?.(`[task-questions] the check of ${rec.id} failed: ${errorText(e)}`));
+    } catch (e) {
+      log.warn?.(`[task-questions] the check of ${rec.id} failed: ${errorText(e)}`);
+    }
     return { captured: true, id: rec.id };
   }
 
