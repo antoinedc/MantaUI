@@ -143,7 +143,7 @@ export const tools: ToolDef[] = [
       "A task runs in the project of this chat unless you name another with `project`; in your own conversation you must name one. Call agent_projects for the ids.",
       "Returns immediately; the result arrives later as a separate message — do not guess it.",
       "When all background slots are busy the box queues the task and starts it by itself; never create a retry schedule for a refused or queued handoff.",
-      "To see which tasks you handed off and whether they still run, call `delegate_list`; to end one that is no longer wanted (it also frees its background slot), call `delegate_stop` with its job id.",
+      "To see which tasks you handed off and whether they still run, call `delegate_list`; to end one that is no longer wanted (it also frees its background slot), call `delegate_stop` with its job id; to change what a running one does, send it a message with `delegate_send`. Do these yourself: they work for every task this conversation started, in this part of it or an earlier one.",
       "Leave `model` empty to use the agent's own model; set it (an approved \"provider/model\") only when the user asks, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hit a usage limit.",
     ].join(" "),
     input: input(

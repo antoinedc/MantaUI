@@ -61,7 +61,7 @@ export const tools: ToolDef[] = [
   },
   {
     name: "tracker_label",
-    description: "Change an item's labels. A label means the item is waiting on something and starts the handler named for it. If you were started to handle a label, call this when you are done: give the item, a note saying what you did and found (the next person reads it), and next: the label that comes next, chosen from the allowed ones listed in your brief (or leave next out when nothing follows). Your own label is closed for you. Other callers may add and remove labels only where the project's rules allow it. Closing a label is not closing the item: you can close items you filed and clear questions you asked with tracker_set; when the work is done, superseded or answered, do it yourself, nothing else will.",
+    description: "Change an item's labels. A label means the item is waiting on something and starts the handler named for it. If you were started to handle a label, call this when you are done: give the item, a note saying what you did and found (the next person reads it), and next: the label that comes next, chosen from the allowed ones listed in your brief (or leave next out when nothing follows). Your own label is closed for you. Other callers may add and remove labels only where the project's rules allow it; Manta, leading a project's chat, may close (remove) any step of that project's items with a note saying why. Closing a label is not closing the item: you can close items you filed and clear questions you asked with tracker_set; when the work is done, superseded or answered, do it yourself, nothing else will.",
     input: input({
       item: str("The item's id (itm_…) or #number."),
       note: str("What you did and found, or why the labels change."),
@@ -73,13 +73,13 @@ export const tools: ToolDef[] = [
   },
   {
     name: "tracker_set",
-    description: "Close items you filed and clear questions you asked. On an item you filed: state \"done\" when the work is done, state \"dropped\" (with a one-line reason) when it is superseded, or ask null to clear a question held on it. On an item you did not file: ask null clears only a question you asked yourself. When the work is done, superseded or answered, close or clear it yourself: nothing else will, and the user keeps seeing it until you do. Everything else (priority, owner, merging, placing an item in a project, reopening) is for the sorter and the user through Manta; suggest it with tracker_suggest instead. Holding an item with a question for the user (ask) is for them and for a task started for a label. When the user says to undo a question Manta settled for them (\"undo #9\"), call it with undoSettle true.",
+    description: "Close items you filed and clear questions you asked. On an item you filed: state \"done\" when the work is done, state \"dropped\" (with a one-line reason) when it is superseded, or ask null to clear a question held on it. On an item you did not file: ask null clears only a question you asked yourself. When the work is done, superseded or answered, close or clear it yourself: nothing else will, and the user keeps seeing it until you do. Manta, leading a project's chat, may also set ANY item of that project to done, dropped or open (a one-line reason is required), on a turn the user typed or not: do it yourself when the user says the work is finished or cancelled, never ask the sorter. Everything else (priority, owner, merging, placing an item in a project) is for the sorter and the user through Manta; suggest it with tracker_suggest instead. Holding an item with a question for the user (ask) is for them and for a task started for a label. When the user says to undo a question Manta settled for them (\"undo #9\"), call it with undoSettle true.",
     input: input({
       item: str("The item's id (itm_…) or #number."),
       priority: oneOf(PRIORITIES, "The priority."),
       owner: { type: ["string", "null"], description: "The owner's name, or null for none." },
-      state: oneOf(["open", "done", "dropped"], "The state. You can set done or dropped on an item you filed; open is not yours to set."),
-      reason: str("Required when dropping: one line."),
+      state: oneOf(["open", "done", "dropped"], "The state. You can set done or dropped on an item you filed; open is not yours to set. Manta leading the project's chat can set any of the three on that project's items."),
+      reason: str("Required when dropping, and for Manta leading the project's chat on any state change: one line."),
       mergeInto: str("The older item this is the same work as (id or #number)."),
       project: str("The project to place an unplaced item in."),
       undoSettle: { type: "boolean", description: "Only on the user's words (\"undo #9\"): undo a question Manta settled for them: the item is reopened and the original question is theirs again. Reverting a merge or deploy that went out is yours to do, then say so." },

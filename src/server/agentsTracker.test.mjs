@@ -135,19 +135,19 @@ test("any other task, a routine run and an agent's own conversation call as file
   assert.deepEqual(routine.caller, { kind: "filer", project: RONDA, filerKind: "routine", filerId: "rt_1", runId: "run_1", capKey: "run_1" });
 }));
 
-test("a lead's chat turn answering a message a person typed is the user's own call; any other turn is a filer", () => run(async (f) => {
+test("a lead's chat turn answering a message a person typed is the user's own call; any other turn of the lead is the project's lead, not a filer", () => run(async (f) => {
   const asked = await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "high" }, { agent: "build", parentID: "msg_user_7" }));
   assert.deepEqual(asked.caller, { kind: "you", project: RONDA, id: "user", sourceMessageId: "msg_user_7", principal: "build" }, "the verified source message and assistant are kept");
   f.world.human = false; // a scheduled prompt, a peer's message: nobody typed this
   const scheduled = await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "high" }, { agent: "build" }));
-  assert.deepEqual(scheduled.caller, { kind: "filer", project: RONDA, filerKind: "agent", filerId: "manta" });
+  assert.deepEqual(scheduled.caller, { kind: "lead", project: RONDA, id: "manta", filerKind: "agent", filerId: "manta", sourceMessageId: "msg_user", principal: "build" });
 }));
 
-test("the user's words reach tracker_duty as the user's own call; any other turn is a filer", () => run(async (f) => {
+test("the user's words reach tracker_duty as the user's own call; any other turn is the lead's, which has no say over duties", () => run(async (f) => {
   const asked = await f.host.caller("duty", call(f, "duty", "ses_lead", { duty: "chase", agent: "dev" }, { agent: "build", parentID: "msg_user_9" }));
   assert.deepEqual(asked.caller, { kind: "you", project: RONDA, id: "user", sourceMessageId: "msg_user_9", principal: "build" });
   f.world.human = false;
-  assert.equal((await f.host.caller("duty", call(f, "duty", "ses_lead", { duty: "chase", agent: "dev" }, { agent: "build" }))).caller.kind, "filer");
+  assert.equal((await f.host.caller("duty", call(f, "duty", "ses_lead", { duty: "chase", agent: "dev" }, { agent: "build" }))).caller.kind, "lead");
 }));
 
 test("a call that is not the live running tool call with the same arguments is refused, and so is a session the tracker doesn't know", () => run(async (f) => {
@@ -199,13 +199,12 @@ test("\"You\" needs the verified human turn AND the lead's own assistant: anothe
     const { caller } = await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "low" }, { agent }));
     assert.deepEqual([caller.kind, caller.filerKind, caller.filerId], ["filer", "agent", id], `"${agent}" is not the lead`);
   }
-  // the lead's own assistant on a turn nobody typed (a scheduled prompt) is still Manta
+  // the lead's own assistant on a turn nobody typed (a scheduled prompt, a task's result) is still Manta, as the project's lead (never "you")
   f.world.human = false;
-  assert.equal((await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "low" }, { agent: "build" }))).caller.filerId, "manta");
-  f.world.human = true;
-  // automation: a turn nobody typed (human origin false) is a filer even from the lead's own assistant
-  f.world.human = false;
-  assert.equal((await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "low" }, { agent: "build" }))).caller.kind, "filer");
+  const auto = (await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "low" }, { agent: "build" }))).caller;
+  assert.deepEqual([auto.kind, auto.filerId, auto.project], ["lead", "manta", RONDA]);
+  // …and another assistant in that chat on such a turn is still only a filer
+  assert.equal((await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "low" }, { agent: "agent-dev" }))).caller.kind, "filer");
   // a task's or a routine run's session never gets it, whatever assistant answers there
   f.world.human = true;
   for (const sid of ["ses_job", "ses_run"]) assert.equal((await f.host.caller("set", call(f, "set", sid, { item: "#1", priority: "low" }, { agent: "build" }))).caller.kind, "filer", sid);

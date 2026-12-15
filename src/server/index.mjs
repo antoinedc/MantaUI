@@ -50,7 +50,8 @@ import { conversationKindOf, explicitCacheTtl } from "../shared/cacheTtlPolicy.m
 import { createPeekHandler, createDownloadHandler } from "./peek.mjs";
 import { createFilePath } from "./filePath.mjs";
 import { createProjectsHandler } from "./projectsRoute.mjs";
-import { delegateListResponse, delegateStopResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
+import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
+import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
 import { HOOK_SAFE_500_MESSAGE, respondSafe500 } from "./safeApiError.mjs";
@@ -1490,7 +1491,8 @@ const delegateEngine = createDelegateEngine({
   // A stopped / paused job is never moved onto a handoff successor.
   cancelPendingHandoff: (sid) => handoffEngine.cancelPendingSends(sid),
   isHandoffSuccessor: (sid) => handoffEngine.isSuccessor(sid),
-  replacementChain: (sid) => handoffEngine.chainOf(sid),
+  // who may stop / steer / extend / list a job: the chat that started it, every part of its handoff chain and its project chat's lineage (a cleared lead chat)
+  replacementChain: (sid) => chatChainOf(sid, { handoff: handoffEngine, topics: topicsEngineRef.current }),
   // A background result opencode posted to a RETIRED session is re-admitted at the live end (handoff engine).
   successorOf: (sid) => handoffEngine.successorOf(sid),
   relayBackgroundResult: (a) => handoffEngine.relayBackgroundResult(a),
@@ -4815,7 +4817,8 @@ const handleRequest = async (req, res) => {
   //                               :id is 8 hex characters or job_<uuid> (a request-tracked job)
   // POST   /api/delegate/:id/extend body {minutes, reason, sessionID} → 200 {ok, job:{id,name,ceilingMs,startedAt}}
   //                               (4xx {ok:false, error}: not yours / not running / minutes or reason out of range / over 12 h)
-  // POST   /api/delegate/:id/send  body {prompt, sessionID} → 200 {ok, job: <the NEW record>}
+  // POST   /api/delegate/:id/send  body {prompt, sessionID} → 200 {ok, job: <the NEW record>} for a finished job; 200 {ok, steered:true} for a running one
+  //                               (the message goes into its turn; the calling tool call is verified)
   //                               (404 gone / 400 no prompt / 403 not yours /
   //                                409 not continuable now / 500 couldn't send — {error} is the
   //                                text for the model)
@@ -4878,6 +4881,12 @@ const handleRequest = async (req, res) => {
             return;
           }
           const body = await readJsonBody(req);
+          // a job that is still running is steered, not given another round
+          const steered = await delegateSteerResponse(delegateEngine, id, body, { listMessages: (sid, opts) => oc.listMessages(sid, opts) });
+          if (steered) {
+            respondJson(res, steered.status, steered.body);
+            return;
+          }
           const result = await requestDeliveryRegistration.dispatch("delegate_send", { ...body, id });
           if (!result.ok) {
             respondJson(res, result.status ?? 500, { error: result.error });

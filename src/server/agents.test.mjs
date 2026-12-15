@@ -1262,6 +1262,24 @@ test("handoff continueJob: a full box queues the round (the same task, session a
   }
 });
 
+test("handoff continueJob: a task started by an earlier part of the same conversation (before a handoff or a clear) is continued from the live chat; another conversation's still isn't", async () => {
+  // the engine's ownership rule (delegate `ownsJob`): the starting session or any part of its conversation
+  const parts = new Set(["ses_chat_before", "ses_chat"]);
+  const f = await leadFixture({ delegateOver: { ownsJob: (job, sid) => parts.has(job.parentSessionID) && parts.has(sid), continueJob: async (id, i) => (f0.calls.cont.push({ id, ...i }), { ok: true, job: { id: "round2" } }) } });
+  const f0 = f;
+  try {
+    const rec = (over = {}) => ({ id: "abcd1234", parentSessionID: "ses_chat_before", agent: "agent-dev", requestedBy: "manta", status: "done", isolation: "worktree", ...over });
+    f.w.records = [rec()];
+    const r = await ok(f, call({ continueJob: "abcd1234", title: "Round two" }));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(f.calls.cont[0].sessionID, "ses_chat");
+    f.w.records = [rec({ parentSessionID: "ses_somebody_else" })];
+    assert.deepEqual(await ok(f, call({ callID: "c2", messageID: "m2", continueJob: "abcd1234", title: "Round two" })), { ok: false, error: "That task can't be continued from here" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("handoff continueJob: validated first — same parent, same agent, the lead's own, finished; then its stored isolation drives plan gate and admission", async () => {
   const f = await leadFixture();
   try {
@@ -1279,7 +1297,9 @@ test("handoff continueJob: validated first — same parent, same agent, the lead
     f.w.records = [rec({ agent: "agent-seo" })];
     assert.deepEqual(await go(), cant, "another agent");
     f.w.records = [rec({ status: "running" })];
-    assert.deepEqual(await go(), cant, "still running");
+    assert.deepEqual(await go(), { ok: false, error: "That task is still running. Send it a message with delegate_send, or stop it with delegate_stop" }, "still running: says what to do instead");
+    f.w.records = [rec({ status: "running", parentSessionID: "ses_other" })];
+    assert.deepEqual(await go(), cant, "another chat's running job is no business of this chat");
     f.w.recordsThrow = true;
     assert.deepEqual(await go(), { ok: false, error: "Couldn't read the task list; try again" });
     f.w.recordsThrow = false;

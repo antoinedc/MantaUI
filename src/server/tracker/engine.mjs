@@ -771,6 +771,8 @@ export function createTrackerEngine({
     const note = input.note == null ? null : oneLine(input.note, 1000);
     if (adds.length) need(caller, "label-add");
     if (removes.length) need(caller, "label-remove");
+    // a lead settles on the user's behalf: what it closes it explains
+    if (caller.kind === "lead" && removes.length && !note) fail("INVALID", "Write a note saying why the step is closed");
     let target = find(caller, input.item, { input });
     const handlerOfOwn = caller.kind === "duty";
     if (handlerOfOwn) {
@@ -875,6 +877,7 @@ export function createTrackerEngine({
     if (input.priority != null && !PRIORITY_SET.has(input.priority)) fail("INVALID", `priority is one of ${PRIORITIES.join(", ")}`);
     if (input.state != null && !["open", "done", "dropped"].includes(input.state)) fail("INVALID", "state is open, done or dropped");
     if (input.state === "dropped" && !oneLine(input.reason, 200)) fail("INVALID", "Dropping an item needs a one-line reason");
+    if (caller.kind === "lead" && input.state !== undefined && !oneLine(input.reason, 200)) fail("INVALID", "A lead changing an item's state gives a one-line reason");
     let askMore = {};
     if (input.ask) {
       if (!ASK_REASONS.includes(input.ask.reason) || !oneLine(input.ask.text, 300)) fail("INVALID", `ask is {reason, text}; reason is one of ${MODEL_ASK_REASONS.join(", ")}`);

@@ -191,6 +191,50 @@ test("a session closes the items it filed: done, or dropped with a reason; the e
   assert.equal(w.engine.item(mine).state, "open", "a refused call changed nothing");
 });
 
+const lead = { kind: "lead", project: P, id: "manta", filerKind: "agent", filerId: "manta", principal: "build" };
+
+test("a project's lead chat settles the items of its own project on a turn nobody typed: done, dropped, reopened, a step closed; each with a reason and its own actor", async (t) => {
+  const w = world(t);
+  const userItem = await idOf(w, "The user's item", you);
+  const dropMe = await idOf(w, "Not wanted any more", you);
+  assert.equal((await w.engine.set(lead, { item: userItem, state: "done", reason: "merged and deployed" })).item.state, "done");
+  assert.deepEqual(actorOfLast(w, userItem, "state-set"), { kind: "lead", id: "manta", principal: "build" });
+  assert.equal(events(w, userItem, "state-set").at(-1).data, JSON.stringify({ state: "done", reason: "merged and deployed" }));
+  const r = await w.engine.set(lead, { item: dropMe, state: "dropped", reason: "the user cancelled this work" });
+  assert.deepEqual({ state: r.item.state, reason: r.item.dropReason }, { state: "dropped", reason: "the user cancelled this work" });
+  assert.equal(actorOfLast(w, dropMe, "state-set").kind, "lead");
+  assert.equal((await w.engine.set(lead, { item: userItem, state: "open", reason: "it came back" })).item.state, "open");
+  // closing a step of the item (a label), with the note that says why
+  await w.engine.label(you, { item: userItem, add: ["L5"], note: "ready" });
+  const res = await w.engine.label(lead, { item: userItem, remove: ["L5"], note: "merged into main" });
+  assert.deepEqual(res.result, ["closed L5"]);
+  assert.deepEqual(actorOfLast(w, userItem, "label-removed"), { kind: "lead", id: "manta", principal: "build" });
+});
+
+test("a lead's settling always carries a reason, and stays inside its own project and its own rights", async (t) => {
+  const w = world(t);
+  const mine = await idOf(w, "The user's item", you);
+  const other = await idOf(w, "Another item", you);
+  await rejects(w.engine.set(lead, { item: mine, state: "done" }), "INVALID", /reason/);
+  await rejects(w.engine.set(lead, { item: mine, state: "dropped" }), "INVALID", /reason/);
+  await w.engine.label(you, { item: mine, add: ["L5"], note: "ready" });
+  await rejects(w.engine.label(lead, { item: mine, remove: ["L5"] }), "INVALID", /note|reason/);
+  assert.equal(w.engine.item(mine).state, "open", "a refused call changed nothing");
+  // another project's items are not found, by id or by number
+  await rejects(w.engine.set({ ...lead, project: "elsewhere" }, { item: mine, state: "done", reason: "r" }), "NOT_FOUND");
+  await rejects(w.engine.label({ ...lead, project: "elsewhere" }, { item: mine, remove: ["L5"], note: "n" }), "NOT_FOUND");
+  // a lead with no project of its own can't settle anything
+  await rejects(w.engine.set({ ...lead, project: null }, { item: mine, state: "done", reason: "r" }), "NOT_FOUND");
+  // what stays with the user and the sorter
+  await rejects(w.engine.set(lead, { item: mine, priority: "high" }), "NOT_ALLOWED", /^Priority, owner and state/);
+  await rejects(w.engine.set(lead, { item: mine, owner: "me" }), "NOT_ALLOWED");
+  await rejects(w.engine.set(lead, { item: mine, mergeInto: other }), "NOT_ALLOWED", /^Only the sorter or the user can merge items$/);
+  await rejects(w.engine.set(lead, { item: mine, ask: askOf() }), "NOT_ALLOWED", /^This caller can't ask the user$/);
+  await rejects(w.engine.label(lead, { item: mine, add: ["L1"], note: "n" }), "NOT_ALLOWED");
+  await rejects(w.engine.duty(lead, { duty: "chase", project: P, agent: "manta" }), "NOT_ALLOWED");
+  assert.deepEqual([w.engine.item(mine).state, w.engine.item(other).state], ["open", "open"]);
+});
+
 test("a session can't close or clear an item it didn't file: another agent's item, a different agent, a routine run, an unplaced item", async (t) => {
   const w = world(t);
   const item = await idOf(w, "Author's item", filer("author"));

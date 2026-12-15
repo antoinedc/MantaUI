@@ -1037,6 +1037,8 @@ const MECHANICS = [
   "- When a handoff is refused or fails for a reason that has since been fixed, fix the cause and send it again; stop and ask the user only when the same failure repeats with no fix in sight. Use the generic `delegate` tool only when no teammate fits or the handoff stays blocked for a reason only the user can remove, and say so.",
   "- A busy box queues the task and starts it by itself: never create a retry schedule for a refused or queued handoff.",
   "- A question you put to the user with the `question` tool does not stop you: it returns at once with a note, the user sees it in Needs you, and the answer arrives later as a new message. Keep working on what doesn't depend on it (results and steps for other work keep coming in); when nothing is left to do without the answer, end your turn.",
+  "- Tasks you handed off are yours to manage, whatever part of this conversation started them (before a handoff or a clear too): `delegate_list` shows them, `delegate_stop` ends one (a queued one is simply taken away), and `delegate_send` sends a message to a running task to change what it does. Do it when the user asks; never tell them to use the sidebar for it.",
+  "- When the user says a tracker item of this project is finished, superseded or cancelled, close or drop it yourself with `tracker_set` (state `done` or `dropped`, with a one-line reason); `tracker_label` with `remove` and a note closes one of its steps. Don't ask the sorter to do it with `tracker_suggest`. Priority, owner and merging stay with the sorter.",
   "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project. A task runs in the project of this chat unless you name another with `project` (an id from `agent_projects`; in your own conversation you must name one). The task gets that project's folder and notes (in a git repository, its own branch), and its result comes back here.",
   "- Leave `model` empty on `agent_handoff` so the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hits a usage limit. A fix round keeps the model the task last ran on unless you set a new one.",
   `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in one question call (all questions of that turn at once, recommended option first, using the block's options; state its "Concern:" plainly). Don't answer on the user's behalf or pick an option because you agree. Once the user answers, send the answer back to the same task with \`agent_handoff\` and \`continueJob: <jobId>\`. A teammate's own question appears to the user as a card in this chat; don't ask it again or answer it, since the server sends the answer to the task.`,
@@ -2826,7 +2828,12 @@ export function createAgentsEngine({
       return { error: "Couldn't read the task list; try again" };
     }
     const stored = records.find((j) => j.id === id) ?? null;
-    if (!stored || stored.status === "running" || stored.status === "paused" || stored.status === "queued" || stored.parentSessionID !== sessionID || stored.agent !== agentKey(slug)) {
+    // the chat that started the task, or any part of the same conversation (a handoff successor, a cleared lead chat): the engine's ownership rule
+    const owns = stored && (typeof delegate.ownsJob === "function" ? delegate.ownsJob(stored, sessionID) : stored.parentSessionID === sessionID);
+    if (stored && owns && stored.agent === agentKey(slug) && stored.status === "running") {
+      return { error: "That task is still running. Send it a message with delegate_send, or stop it with delegate_stop" };
+    }
+    if (!stored || stored.status === "paused" || stored.status === "queued" || !owns || stored.agent !== agentKey(slug)) {
       return { error: "That task can't be continued from here" };
     }
     return { stored };
@@ -9006,8 +9013,8 @@ export function createAgentsEngine({
 
   /**
    * The caller of a tracker tool, from facts the box verified (first match wins): a task the dispatcher started (rights for its one item), the
-   * user's words through a chat Manta leads (the turn answers a message a person typed), then a filer: any other task, a routine run, an agent's
-   * own conversation or a lead's chat turn. `{ caller }` or `{ refused }` (a sentence). `op` names the tool (`tracker_<op>`).
+   * user's words through a chat Manta leads (the turn answers a message a person typed), the lead's own other turns in that chat (its project's
+   * items only), then a filer: any other task, a routine run or an agent's own conversation. `{ caller }` or `{ refused }` (a sentence). `op` names the tool (`tracker_<op>`).
    */
   async function trackerCaller(op, input) {
     const b = input && typeof input === "object" ? input : {};
@@ -9074,10 +9081,11 @@ export function createAgentsEngine({
     }
     const leadPrincipal = LEAD_PRINCIPALS.has(verified.callerAgent);
     if (human && leadPrincipal) return { caller: { kind: "you", project, id: "user", sourceMessageId: verified.turnId, principal: verified.callerAgent } };
-    // Only the lead's own assistant files as Manta (it may close what Manta filed and clear what Manta held). Any other assistant in the chat is
-    // the agent the box verified for the call: a team agent files as that agent; one the box can't name as a team agent (OpenCode's own,
+    // The lead's own assistant on a turn nobody typed (a task's result, a scheduled prompt) is the lead of this project's chat: it settles that
+    // project's items for the user (rights.mjs `lead`), as itself, and files as Manta (it may clear what Manta held). Any other assistant in the
+    // chat is the agent the box verified for the call: a team agent files as that agent; one the box can't name as a team agent (OpenCode's own,
     // no name) files with no identity of its own and so owns nothing.
-    if (leadPrincipal) return { caller: { kind: "filer", project, filerKind: "agent", filerId: "manta" } };
+    if (leadPrincipal) return { caller: { kind: "lead", project, id: "manta", filerKind: "agent", filerId: "manta", ...(verified.turnId ? { sourceMessageId: verified.turnId } : {}), principal: verified.callerAgent } };
     const teamAgent = verified.callerAgent.startsWith(AGENT_PACKAGE_PREFIX) ? verified.callerAgent.slice(AGENT_PACKAGE_PREFIX.length) : "";
     return { caller: { kind: "filer", project, filerKind: "agent", ...(teamAgent ? { filerId: teamAgent } : {}) } };
   }
