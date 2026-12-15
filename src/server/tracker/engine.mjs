@@ -1832,6 +1832,9 @@ export function createTrackerEngine({
 
   /** Why the question the user is answering is no longer the item's open question, as a sentence; null when it still is (the hold is the user's and is the one `holdSeq` names). */
   function staleReason(row, holdSeq) {
+    // Manta settled it under the user's settings after the question was listed (and it wasn't undone since): say so first, closed item or not
+    const settled = get("SELECT seq, data FROM item_event WHERE item_id=? AND kind='answered' AND seq>? AND json_extract(data,'$.by')='manta' ORDER BY seq DESC LIMIT 1", row.id, holdSeq);
+    if (settled && !get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='settle-undone' AND seq>?", row.id, settled.seq)) { const why = parse(settled.data).why; return `Manta already settled it${why ? `: ${oneLine(why, 120)}` : ""}`; }
     if (isClosed(row)) return "The item was closed";
     const held = row.held ? parse(row.held) : null;
     if (held) {

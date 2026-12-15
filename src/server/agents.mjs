@@ -7612,11 +7612,14 @@ export function createAgentsEngine({
       // typing, a reply that failed): captured ones are not pending any more and are listed as questions. A job's or a trial's session never keeps one.
       const covered = new Set(out.map((q) => q.id));
       try {
-        const lead = (scanned ?? (await scan())).entries.find((e) => !e.info.error && e.info.role === "lead");
+        const everyone = (scanned ?? (await scan())).entries.filter((e) => !e.info.error);
+        const lead = everyone.find((e) => e.info.role === "lead");
+        // the agents' own conversations were read above (the Architect's is never listed): the box-wide read below is for every other session
+        const agentChats = new Set((await Promise.all(everyone.map(async (e) => (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId))).filter((x) => typeof x === "string" && x));
         for (const q of (await oc.listQuestions?.()) ?? []) {
           const first = Array.isArray(q?.questions) ? q.questions[0] : null;
           const text = String(first?.question || first?.header || "").trim();
-          if (!q?.id || !text || covered.has(String(q.id)) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
+          if (!q?.id || !text || covered.has(String(q.id)) || agentChats.has(q.sessionID) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
           const options = (Array.isArray(first?.options) ? first.options : []).map((o) => String(o?.label ?? "").trim()).filter(Boolean);
           out.push({ id: String(q.id), slug: lead?.slug ?? "manta", agentName: lead?.info.name ?? "Manta", sessionId: q.sessionID, question: text, options, askedAt: now() });
         }
