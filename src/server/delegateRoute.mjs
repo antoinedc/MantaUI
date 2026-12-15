@@ -50,7 +50,7 @@ export async function delegateStopResponse(engine, id, body, { listMessages }) {
 }
 
 /**
- * `POST /api/delegate/:id/send` for a job that is RUNNING: the message steers it (`engine.steerOwnedJob`). `null` when the job isn't running: the
+ * `POST /api/delegate/:id/send` for a job that is RUNNING: the message steers it (`engine.steerOwnedJob`). `null` when the job isn't running when the request arrives: the
  * caller goes on to the follow-up round of a finished job, which answers every other state. Like a stop, a steer changes what a task does, so the
  * calling chat is established from its own running `delegate_send` call (same input as the tool was given), not from the body's say-so.
  * `{ status, body }`; every refusal's `error` is the text the AI tool hands back to the model.
@@ -62,7 +62,8 @@ export async function delegateSteerResponse(engine, id, body, { listMessages }) 
   const refused = await refuseUnverifiedCall(listMessages, "delegate_send", { ...body, sessionID, id }, { doing: "sending to this job", undone: "sent" });
   if (refused) return refused;
   const result = await engine.steerOwnedJob(id, { sessionID, prompt: body?.prompt });
-  if (result.notRunning) return null; // it ended while the call was verified: the follow-up round's own answer
+  // it ended while the call was verified: this is a steer, never a follow-up round, so the chat is told and nothing is started
+  if (result.notRunning) return { status: 409, body: { ok: false, error: "that job just finished, so it can't take a message — its result is coming back, or send it another round once it has" } };
   if (!result.ok) return { status: result.status ?? 409, body: { ok: false, error: result.error } };
   return { status: 200, body: { ok: true, steered: true } };
 }

@@ -211,6 +211,26 @@ test("a task that is between steps can't take a message: the chat is told, nothi
   assert.deepEqual(w.prompts, []);
 });
 
+test("a task that finishes while the steer is being verified is told as a 409, never turned into a new round", async (t) => {
+  const w = await world(t);
+  const handed = await w.agents.handoff(w.call("agent_handoff", "lead", { agent: "dev", title: "Make the table sortable", brief: "Sort the table.", source: w.source }));
+  w.busy(handed.jobId);
+  w.prompts.length = 0;
+  const call = w.call("delegate_send", "lead", { id: handed.jobId, prompt: "hello" });
+  // the job ends after the request was identified as a steer (it was running) and before the engine takes the message
+  const listMessages = async (sid, opts) => {
+    const out = await w.listMessages(sid, opts);
+    await w.delegate.stopOwnedJob(handed.jobId, { sessionID: "lead" });
+    return out;
+  };
+  const answer = await delegateSteerResponse(w.delegate, handed.jobId, call, { listMessages });
+  assert.equal(answer?.status, 409, "an answer, not null (null falls through to another round)");
+  assert.equal(answer.body.ok, false);
+  assert.match(answer.body.error, /just finished/);
+  assert.equal(w.jobs().length, 1, "no new round");
+  assert.deepEqual(w.prompts, []);
+});
+
 test("every session of the chat that started a task can stop and steer it: a handoff successor, and a lead chat that was cleared; a chat outside it still can't", async (t) => {
   const w = await world(t);
   const handed = await w.agents.handoff(w.call("agent_handoff", "lead", { agent: "dev", title: "Make the table sortable", brief: "Sort the table.", source: w.source }));
