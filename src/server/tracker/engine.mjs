@@ -115,7 +115,7 @@ export function createTrackerEngine({
   folderOf = null, // (project) → the project's folder; throws a sentence when it has none (an inline answer to a Manta-only step needs one to post in)
   projectChoices = async () => [], // () → [{ slug, name }] the projects an unplaced item can be placed in (the choices of a "which project?" question)
   settleChecks = false, // true: a question about to reach the user is first looked at by the settle check (spec 2026-12-15 §5; the box turns it on, a test world opts in)
-  rulesFor = async () => "", // (project) → the project's written rules for agents (the first 4 KB are read by the settle check; "" when it has none)
+  rulesFor = async () => "", // (project) → the project's written rules for agents (the first 4 KB are read by the settle check; "" only when it verifiably has none, a throw when they can't be read)
   chargeBackground = async () => {}, // (job) → books a finished agent-only task's real usage on the background budget
   hasSeat = async () => true, // (project, slug) → does this agent hold a seat in that project
   ensureTrackerSession = async () => { throw new Error("no tracker conversation maker is wired"); },
@@ -2095,19 +2095,25 @@ export function createTrackerEngine({
     const since = why ? `, since ${oneLine(why, 160).replace(/[.!]+$/, "")}` : "";
     const what = d.kind === "close-item" ? `closed it${since}`
       : d.kind === "wait" ? `it will wait, and I'll look at it again in a day${since}`
-      : d.kind === "split" ? `I'm having it split into smaller items${since}`
       : `${oneLine(d.option, 120)}${since}`;
     return `I settled ${n} myself (${LEVEL_WORDS[d.level] ?? d.level}): ${what}. Say “undo ${n}” to reopen it and have me ask you.`;
   }
 
   /**
    * One question settled by Manta (a decision of `checkQuestions`): an action outside the tracker is Manta's to do, so Manta is told first, in the project's most
-   * recently active chat; then, in ONE transaction, the hold is cleared and the answer recorded with what the box does itself (close, wait, send to the sorter).
+   * recently active chat; then, in ONE transaction, the hold is cleared and the answer recorded with what the box does itself (close, wait).
+   * The hold is checked to be the very one that was looked at (still pending, not replaced during the model call, the item still open) BEFORE anything is sent to Manta,
+   * and again in the transaction that records it: a question that moved on is never acted on and never recorded.
    * `false` (the question stays pending, so the caller hands it to the user): nothing was done.
    */
   async function applySettle(i, held, seq, d) {
+    const current = () => {
+      const row = itemRow(i.id);
+      return !!row?.held && !isClosed(row) && latestHeld(i.id)?.seq === seq && parse(row.held).settle?.pending === true;
+    };
     if (d.outside) {
       if (typeof postToManta !== "function") return false;
+      if (!current()) return false; // it moved on while the model decided: nothing is sent
       let out = null;
       try {
         out = await postToManta({ project: i.project_slug, messageId: mint("msg"), text: `Settled under your settings (${LEVEL_WORDS[d.level] ?? d.level}): “${oneLine(held.text, 300)}” → “${oneLine(d.option, 200)}”. Do it, then report in one line.`, itemId: i.id });
@@ -2117,9 +2123,9 @@ export function createTrackerEngine({
       if (!out?.ok) return false; // no chat to act in: the user is asked as before
     }
     const actor = { kind: "system", id: "manta" };
-    return transact(() => {
+    const recorded = transact(() => {
       const row = itemRow(i.id);
-      if (!row?.held || isClosed(row) || latestHeld(i.id)?.seq !== seq || !parse(row.held).settle?.pending) return false; // it moved on while this was decided
+      if (!current()) return false; // it moved on while this was decided
       clearHeld(row);
       const answerSeq = event(i.id, "answered", actor, {
         by: "manta", via: "settle", reason: held.reason, question: held.text, ...(held.options ? { options: held.options } : {}), ...(held.recommended ? { recommended: held.recommended } : {}),
@@ -2132,11 +2138,13 @@ export function createTrackerEngine({
       } else if (d.kind === "wait") {
         run("UPDATE item SET not_before=? WHERE id=?", now() + DAY_MS, i.id); // looked at again in a day
       } else {
-        run("UPDATE item SET sort_due_at=? WHERE id=?", now(), i.id); // a split, or what Manta was told to do: the sorter sees the item again
+        run("UPDATE item SET sort_due_at=? WHERE id=?", now(), i.id); // an action outside the tracker, which Manta was told to do: the sorter sees the item again
       }
       queueNote(i.project_slug, `settled:${i.id}:${answerSeq}`, "settled", settledSentence(i, d, d.why), { itemId: i.id });
       return true;
     });
+    if (!recorded && d.outside) log.warn?.(`[tracker] Manta was told to act on the settled question on #${i.number}, but the question changed in that moment: it is not recorded as settled`);
+    return recorded;
   }
 
   /**
@@ -2157,15 +2165,15 @@ export function createTrackerEngine({
     const byProject = new Map();
     for (const r of live) byProject.set(r.i.project_slug, [...(byProject.get(r.i.project_slug) ?? []), r]);
     for (const [project, group] of byProject) {
-      let rules = "";
-      try { rules = (await rulesFor(project)) ?? ""; } catch (e) { log.warn?.(`[tracker] couldn't read the written rules of ${project}: ${e?.message ?? e}`); }
+      let rules = null; // known only once read ("" = the project verifiably has none): a failed read leaves an action outside the tracker with the user
+      try { const read = await rulesFor(project); rules = typeof read === "string" ? read : null; } catch (e) { log.warn?.(`[tracker] couldn't read the written rules of ${project}: ${e?.message ?? e}`); }
       const askModel = async (prompt) => {
         if (budgetPaused()) return { ok: false, code: "budget" }; // (the check never pauses the sorter's or chaser's calls itself: a refusal here is just "the user's")
         return ask(prompt, { kind: "settle" });
       };
       let decisions;
       try {
-        decisions = await checkQuestions({ questions: group.map(({ i, held }) => settleQuestion(i, held)), policy, askModel, rules: { [project]: rules } });
+        decisions = await checkQuestions({ questions: group.map(({ i, held }) => settleQuestion(i, held)), policy, askModel, rules: rules === null ? {} : { [project]: rules } });
       } catch (e) {
         log.warn?.(`[tracker] the settle check for ${project} failed: ${e?.message ?? e}`);
         decisions = group.map(() => ({ settle: false, why: "the check failed" }));
@@ -2209,7 +2217,7 @@ export function createTrackerEngine({
       return { ok: true, undone: true, outside: !TRACKER_ONLY.includes(d.kind), kind: d.kind, item: view(itemRow(row.id)) };
     });
   }
-  const TRACKER_ONLY = Object.freeze(["close-item", "wait", "split"]);
+  const TRACKER_ONLY = Object.freeze(["close-item", "wait"]);
 
   /** `agents:tracker-item`: one item as the View item dialog reads it. Agents are slugs here (the agents' side words them as names). Throws NOT_FOUND. */
   function itemDetail(itemId) {

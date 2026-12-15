@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { effectivePolicy } from "../autonomy.mjs";
 import { parseBatchReply } from "./batch.mjs";
-import { buildSettlePrompt, checkQuestions, cutRules, judge, judgeModelAnswer, screen, RULES_MAX } from "./settle.mjs";
+import { buildSettlePrompt, checkQuestions, cutRules, isPureWait, judge, judgeModelAnswer, screen, RULES_MAX } from "./settle.mjs";
 
 const AUTONOMOUS = effectivePolicy({ mode: "autonomous" }); // merge auto; deploy, publish, send, delete tell; spend ask
 const TELL_SPEND = effectivePolicy({ mode: "autonomous", overrides: { spend: "tell" } }); // the user's own settings (15 Dec 2026)
@@ -22,13 +22,21 @@ test("AC-8: an ask whose act is tracker bookkeeping (close-item) settles from th
   }
 });
 
-test("a wait needs no recommended option: the option that says so, or the word itself; a split settles like a close", async () => {
+test("a wait needs no recommended option: the option that says so, or the word itself", async () => {
   const [a] = await checkQuestions({ questions: [Q({ options: ["Wait for the Mac", "Ship now", "Drop it"], recommended: undefined, act: { kind: "wait" } })], policy: null, askModel: never });
   assert.deepEqual([a.settle, a.option], [true, "Wait for the Mac"]);
   const [b] = await checkQuestions({ questions: [Q({ options: undefined, recommended: undefined, act: { kind: "wait" } })], policy: null, askModel: never });
   assert.equal(b.option, "Wait");
-  const [c] = await checkQuestions({ questions: [Q({ act: { kind: "split" } })], policy: null, askModel: never });
-  assert.equal(c.settle, true);
+});
+
+test("a split is never settled (the box can't split yet): whoever calls it one — the asker, or the model — the question stays the user's, with that reason", async () => {
+  const [a] = await checkQuestions({ questions: [Q({ act: { kind: "split" } })], policy: AUTONOMOUS, askModel: never, rules: { p: "" } });
+  assert.equal(a.settle, false);
+  assert.match(a.why, /split/);
+  const q = Q({ act: undefined, text: "Split #3 into one item per screen?", options: ["Split it", "Keep it whole"], recommended: "Split it" });
+  const [m] = await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: reply(entry({ option: "Split it", kind: "split" })), rules: { p: "" } });
+  assert.equal(m.settle, false);
+  assert.match(m.why, /split/);
 });
 
 test("AC-9: an outside action (merge) under Autonomous settles after the model's project check — one call, which only line 6 comes from", async () => {
@@ -53,7 +61,7 @@ test("AC-9: the same merge under Balanced (merge = ask) goes to the user with no
 
 test("AC-9: spend follows the user's own level: Tell settles, Ask goes to the user", async () => {
   const q = Q({ act: { kind: "spend" }, text: "OK to spend about $0.02?", options: ["Yes", "No"], recommended: "Yes" });
-  const ok = await checkQuestions({ questions: [q], policy: TELL_SPEND, askModel: reply(entry({ option: "Yes", kind: "spend" })) });
+  const ok = await checkQuestions({ questions: [q], policy: TELL_SPEND, askModel: reply(entry({ option: "Yes", kind: "spend" })), rules: { p: "" } });
   assert.equal(ok[0].settle, true);
   assert.equal(ok[0].level, "tell");
   const no = await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: never });
@@ -118,7 +126,7 @@ test("AC-10: the model step failing in any way — a throw, a refusal, a budget 
 
 test("AC-11: a box-worded question with no act: the model reads what the action is, and the table decides from its fields", async () => {
   const q = { reason: "stuck", text: "#27 has been stuck since 2026-12-11", project: "ronda", item: { title: "Clean up dev VMs", why: "9 dev VMs left running", events: [{ on: "2026-12-11", what: "commented", note: "9 dev- VMs are still running; remove them" }] } };
-  const [d] = await checkQuestions({ questions: [q], policy: TELL_SPEND, askModel: reply(entry({ option: "Remove them", kind: "delete_data", why: "the project's own dev VMs" })), rules: {} });
+  const [d] = await checkQuestions({ questions: [q], policy: TELL_SPEND, askModel: reply(entry({ option: "Remove them", kind: "delete_data", why: "the project's own dev VMs" })), rules: { ronda: "" } });
   assert.deepEqual([d.settle, d.kind, d.level, d.option], [true, "delete_data", "tell", "Remove them"]);
   // under Cautious the same words are an ask-first action: the user's
   const [c] = await checkQuestions({ questions: [q], policy: effectivePolicy({ mode: "cautious" }), askModel: reply(entry({ option: "Remove them", kind: "delete_data" })) });
@@ -192,6 +200,40 @@ test("a recommendation that is only to wait is a wait, with no model call; one t
   assert.equal(screen({ ...wait, recommended: "Wait, and accept the failing test" }).outcome, "model");
 });
 
+test("only a pure wait is a wait from its words: a recommendation that starts as a wait and does more goes to the full check, and no one can call it a wait", async () => {
+  for (const w of ["Wait", "Wait.", "Wait for the Mac", "Wait for v1.2 to land", "Hold off for now", "Keep waiting", "Hold on until CI is green"]) assert.equal(isPureWait(w), true, w);
+  for (const w of ["Wait, then deploy", "Wait for CI and then merge", "Hold off and ship tomorrow", "Wait until it is green, then publish", "Wait. Then deploy it.", "Wait; merge after", "Wait for review, close it afterwards", "Wait (and deploy)", "Deploy now", ""]) assert.equal(isPureWait(w), false, w);
+  const base = Q({ options: ["Wait, then deploy to production", "Keep it open"], act: undefined });
+  const compound = { ...base, recommended: "Wait, then deploy to production" };
+  assert.equal(screen(compound).outcome, "model", "no wait is read into it: the model reads the whole answer");
+  // the model, reading it, names the deploy: the settings and the project's rules decide (Balanced: deploy = ask)
+  const [asked] = await checkQuestions({ questions: [compound], policy: BALANCED, askModel: reply(entry({ option: compound.recommended, kind: "deploy" })), rules: { p: "" } });
+  assert.equal(asked.settle, false);
+  // an asker or a model that calls the compound answer a wait is refused
+  assert.equal((await checkQuestions({ questions: [{ ...compound, act: { kind: "wait" } }], policy: null, askModel: never }))[0].settle, false);
+  const [m] = await checkQuestions({ questions: [compound], policy: AUTONOMOUS, askModel: reply(entry({ option: compound.recommended, kind: "wait" })), rules: { p: "" } });
+  assert.equal(m.settle, false);
+  assert.match(m.why, /more than wait/);
+  // a pure wait is still settled with no model call
+  assert.equal((await checkQuestions({ questions: [{ ...base, recommended: "Wait for the Mac" }], policy: null, askModel: never }))[0].settle, true);
+});
+
+test("project rules that weren't read are not 'no rules': an action outside the tracker stays the user's when the read failed or the project is unknown; a verified absence and tracker bookkeeping are unaffected", async () => {
+  const merge = Q({ options: ["Merge it", "Hold"], recommended: "Merge it", act: { kind: "merge" } });
+  const model = reply(entry({ option: "Merge it", kind: "merge" }));
+  for (const [name, rules, q] of [["failed read (no entry)", {}, merge], ["rules not a string", { p: null }, merge], ["no project", { "": "" }, { ...merge, project: "" }], ["project missing", {}, { ...merge, project: undefined }]]) {
+    const [d] = await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: model, rules });
+    assert.equal(d.settle, false, name);
+    assert.match(d.why, /written rules couldn't be established/, name);
+  }
+  const noRules = Q({ act: undefined, options: ["Merge it", "Hold"], recommended: "Merge it", text: "Merge it now?" });
+  const [unknown] = await checkQuestions({ questions: [noRules], policy: AUTONOMOUS, askModel: model, rules: {} });
+  assert.equal(unknown.settle, false, "the model's reading of an unasked-about action too");
+  const [none] = await checkQuestions({ questions: [merge], policy: AUTONOMOUS, askModel: model, rules: { p: "" } });
+  assert.equal(none.settle, true, "a project verified to have no written rules");
+  assert.equal((await checkQuestions({ questions: [{ ...Q({ act: { kind: "close-item" } }), project: "" }], policy: AUTONOMOUS, askModel: never, rules: {} }))[0].settle, true, "bookkeeping needs no rules");
+});
+
 test("the words of an answer veto it: accepting a failure, a known-red test or a defect is a regression whatever the model read or the asker said", async () => {
   const q = Q({ options: ["Ship the fix and accept the Michi test failing", "Keep holding"], recommended: "Ship the fix and accept the Michi test failing", act: { kind: "deploy" } });
   assert.equal((await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: never }))[0].settle, false);
@@ -203,12 +245,12 @@ test("the words of an answer veto it: accepting a failure, a known-red test or a
 
 test("a bookkeeping hold (stuck, a step that came back, no next step) is never settled by a tracker kind a model read into it; a concrete outside action the item names still can be", async () => {
   const stuck = { reason: "stuck", text: "#27 has been stuck since 2026-12-11", project: "p", item: { title: "VMs left running", why: "9 dev VMs", events: [] } };
-  for (const kind of ["wait", "close-item", "split"]) {
+  for (const kind of ["wait", "close-item"]) {
     const [d] = await checkQuestions({ questions: [stuck], policy: AUTONOMOUS, askModel: reply(entry({ option: "Wait", kind })) });
     assert.equal(d.settle, false, kind);
     assert.match(d.why, /no answer of its own/);
   }
-  const [del] = await checkQuestions({ questions: [stuck], policy: TELL_SPEND, askModel: reply(entry({ option: "Remove them", kind: "delete_data" })) });
+  const [del] = await checkQuestions({ questions: [stuck], policy: TELL_SPEND, askModel: reply(entry({ option: "Remove them", kind: "delete_data" })), rules: { p: "" } });
   assert.equal(del.settle, true);
 });
 

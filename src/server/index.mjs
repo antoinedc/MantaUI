@@ -3092,17 +3092,15 @@ const trackerAsk = makeTrackerAsk(knowledgeRunner);
 // the project's written rules for agents, as the settle check reads them (spec 2026-12-15 §5.3 line 6): its AGENTS.md, then Manta's brief for the project; the first 4 KB
 const projectRulesFor = async (project) => {
   const parts = [];
+  const folder = await trackerHost.folderOf(project); // throws when the project's folder can't be established: its rules are then unknown, not absent
   try {
-    parts.push(await readFile(join(await trackerHost.folderOf(project), "AGENTS.md"), "utf-8"));
-  } catch {
-    /* no AGENTS.md (or no folder): the brief is all there is */
+    parts.push(await readFile(join(folder, "AGENTS.md"), "utf-8"));
+  } catch (e) {
+    if (e?.code !== "ENOENT") throw e; // only a missing file is "no AGENTS.md"; an unreadable one is rules that can't be read
   }
-  try {
-    const brief = await readProjectBriefing(project);
-    if (brief) parts.push(`Manta's brief for this project:\n${brief}`);
-  } catch {
-    /* no brief */
-  }
+  if (!knowledgeEngine.store) throw new Error("the knowledge store isn't available, so Manta's brief for the project can't be read"); // (a missing page is "no brief"; no store is unknown)
+  const brief = await readProjectBriefing(project);
+  if (brief) parts.push(`Manta's brief for this project:\n${brief}`);
   return cutRules(parts.join("\n\n"));
 };
 const trackerEngine = createTrackerEngine({

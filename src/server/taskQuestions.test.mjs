@@ -1058,6 +1058,7 @@ test("settle: the asker gets the pinned `settled` message instead of an answer; 
   const res = await r.tq.settle(id, { option: "Yes, close all three", kind: "close-item", level: "tracker", why: "the work shipped" });
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(r.sess.sent.length, 1);
+  assert.equal(r.sess.sent[0].origin, "settled", "Manta's words, never recorded as the user's own (a lead turn answering it has the lead's tracker rights)");
   assert.equal(r.sess.sent[0].text, "Your settings let you do this without asking (close-item: tracker bookkeeping, always allowed). Go with “Yes, close all three”, then tell the user in one line.");
   const [q] = await r.stored();
   assert.equal(q.state, "settled");

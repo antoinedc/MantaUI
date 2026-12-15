@@ -10,8 +10,8 @@
 
 import { PROMPT_ORIGINS } from "./promptOrigins.mjs";
 
-/** The kinds that can appear in `info.origin.kind`: every recorded origin except a person's own and "unknown". */
-export const WIRE_ORIGIN_KINDS = Object.freeze(PROMPT_ORIGINS.filter((k) => k !== "user" && k !== "unknown"));
+/** The kinds that can appear in `info.origin.kind`: every recorded origin except a person's own, "unknown" and "settled" (drawn as before). */
+export const WIRE_ORIGIN_KINDS = Object.freeze(PROMPT_ORIGINS.filter((k) => k !== "user" && k !== "unknown" && k !== "settled"));
 
 /**
  * Stamp `info.origin` onto the user messages (`{info, parts}[]`) with a recorded background sender. Returns the same array when nothing matches;

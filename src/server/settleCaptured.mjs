@@ -10,7 +10,7 @@ const RECOMMENDED = /\(\s*recommended\s*\)\s*$/i;
 /**
  * @param {object} deps
  * @param {() => Promise<object>} deps.policy  the user's CURRENT autonomy policy `{kind: level}`, read strictly (throws when it can't be read)
- * @param {(project: string) => Promise<string>} [deps.rulesFor]  the project's written rules for agents ("" when it has none)
+ * @param {(project: string) => Promise<string>} [deps.rulesFor]  the project's written rules for agents: "" only when it verifiably has none; throws when they can't be read
  * @param {(prompt: string) => Promise<{ok: boolean, text?: string, code?: string}>} deps.askModel
  * @param {(id: string, decision: {option: string, kind: string, level: string, why: string}) => Promise<{ok: boolean, error?: string}>} deps.settle
  * @param {{ warn?: Function }} [deps.log]
@@ -30,10 +30,13 @@ export function createCapturedSettler({ policy, rulesFor = async () => "", askMo
         log.warn?.(`[settle] couldn't read the autonomy settings: ${e?.message ?? e}`);
       }
       const project = question.project ?? "";
-      let rules = "";
+      // The rules are KNOWN only when they were read (a string, "" for a project that has none). A project that isn't resolved, or a read that failed,
+      // leaves them unknown: an action outside the tracker is then the user's (tracker bookkeeping needs no rules).
+      let rules = null;
       if (project) {
         try {
-          rules = (await rulesFor(project)) ?? "";
+          const read = await rulesFor(project);
+          rules = typeof read === "string" ? read : null;
         } catch (e) {
           log.warn?.(`[settle] couldn't read the written rules of ${project}: ${e?.message ?? e}`);
         }
@@ -44,7 +47,7 @@ export function createCapturedSettler({ policy, rulesFor = async () => "", askMo
         questions: [{ text: only.question, ...(options.length ? { options } : {}), ...(recommended ? { recommended } : {}), project, item: { title: question.taskName ?? "", why: "", events: [] } }],
         policy: pol,
         askModel,
-        rules: project ? { [project]: rules } : {},
+        rules: project && rules !== null ? { [project]: rules } : {},
       });
       if (!d?.settle) return { settled: false, why: d?.why };
       const res = await settle(question.id, { option: d.option, kind: d.kind, level: d.level, why: d.why ?? "" });

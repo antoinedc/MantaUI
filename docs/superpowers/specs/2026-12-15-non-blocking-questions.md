@@ -155,7 +155,7 @@ Settings in force: Autonomous, spend = Tell.
 A question is settled only when **every** line holds. Anything unclear goes to the user.
 
 1. **The settings allow the action.** The action going with the answer has a kind, and its level is "Done without asking" or "Done, and told", read strictly from the current settings. An unreadable setting means ask.
-   - Tracker-only actions have no setting and are always allowed: close or reopen an item, wait or re-check later, split into new items.
+   - Tracker-only actions have no setting and are always allowed: close or reopen an item, wait or re-check later. (Splitting into new items is not settleable: see the decision of 15 Dec, fix round.)
    - "Ask first" and "Never done" are never settled.
 2. **It is reversible within the settings.** The action is reversible, or the settings already say "Done" for its irreversible kind. "Delete or overwrite data that cannot be recovered" follows its own level, never the model's view.
 3. **Not user-only.** It is not something only the user can do or know: a secret, a key, their device, their accounts or mail, a business fact.
@@ -169,14 +169,14 @@ A question is settled only when **every** line holds. Anything unclear goes to t
 ### 5.4 How it is decided: deterministic first
 
 **Step 1. The ask says what it would do.** The ask schema (sorter, chaser, the `tracker_set` tool, and the captured question record) gains an optional `act`. The asking model fills it:
-- `kind`: an action kind, or `close-item` / `wait` / `split` / `product` / `user-only`;
+- `kind`: an action kind, or `close-item` / `wait` / `split` / `product` / `user-only` (`split` stays in the vocabulary, but is always the user's: the box can't split yet);
 - `regression`.
 
 The prompts' existing ASK_RULE gains one sentence: "say what going with the recommendation does (`act`)".
 
 **Step 2. Deterministic check (no model).** When `act` is present, lines 1, 2, 4 (kind `product`), 3 (kind `user-only`), 5, 7, 8 and 9 are decided from data:
 - **Fails** → the question goes to the user.
-- **Passes, and the kind is tracker-only** (`close-item` / `wait` / `split`) → settled. Line 6 doesn't apply: no project rule covers tracker bookkeeping.
+- **Passes, and the kind is tracker-only** (`close-item` / `wait`) → settled. Line 6 doesn't apply: no project rule covers tracker bookkeeping.
 - **Passes, and the action reaches outside** (merge, deploy, publish, send, delete, spend, settings, agent change) → step 3, for line 6 only.
 
 **Step 3. Model, only where it must be.**
@@ -202,7 +202,7 @@ The prompts' existing ASK_RULE gains one sentence: "say what going with the reco
 
 | Kind | Who acts | How |
 |---|---|---|
-| `close-item`, `split`, `wait` | The box itself, in one transaction | Close (`done`), new items filed by the system, or a dated follow-up (`notBefore`). A `wait` on a checkable condition gets a 24 h re-check. |
+| `close-item`, `wait` | The box itself, in one transaction | Close (`done`) or a dated follow-up (`notBefore`). A `wait` on a checkable condition gets a 24 h re-check. |
 | Outside actions on a tracker hold | Manta | #1926's `manta-step` route: a self-contained post to the project's most recently active led chat, "Settled under your settings ({level}): “{question}” → “{option}”. Do it, then report in one line." |
 | Outside actions on a captured chat or job question | The session that asked | A message to that session, in place of the user's answer: "Your settings let you do this without asking ({kind}: {level}). Go with “{option}” and tell the user afterwards." |
 
@@ -218,7 +218,7 @@ The prompts' existing ASK_RULE gains one sentence: "say what going with the reco
 
 **Undoing** (no new control):
 - The user tells Manta in the chat ("undo #9", "ask me about #130 instead"). That turn answers a person, so the caller is `you`. Manta then:
-  1. reopens or clears what the box did (state `open`, removes the dated follow-up; split-off items are dropped "undone by the user");
+  1. reopens or clears what the box did (state `open`, removes the dated follow-up);
   2. re-holds the original question for the user, with the event `settle-undone`.
 - For outside actions (a merge, a deploy), undo is ordinary work Manta does on the user's word (revert, redeploy the previous version). It reports the same way.
 
@@ -368,7 +368,7 @@ settled?: { by: "manta"; choice: string | null; kind: string; level: "auto" | "t
    - Recommendation: **no**. The user asked that questions never stop the transcript. The answer arrives as a steer seconds later anyway.
 2. **Should "Done, and told" settles post a chat line at once (a model turn), or in Manta's next reply (`tracker_note`)?** Not blocking.
    - Recommendation: **`tracker_note`** (no extra turn). Outside actions produce their own chat turn anyway.
-3. **Tracker-only bookkeeping (close, wait, split) is settleable even under Cautious.** Not blocking.
+3. **Tracker-only bookkeeping (close, wait) is settleable even under Cautious.** Not blocking.
    - Recommendation: **yes**. It changes nothing outside the tracker and is reversible, and no setting covers it today. Say so in the chat line.
 4. **Should the chaser get the right to close an item whose recorded work has shipped, instead of going through the settle check?** Not blocking.
    - Recommendation: **no new right**. The settle check covers it with one record (`by:"manta"`) and one undo path.
@@ -402,4 +402,12 @@ settled?: { by: "manta"; choice: string | null; kind: string; level: "auto" | "t
 
 ## Decisions (user, 15 Dec 2026)
 
-Approved as written. All four open questions take the recommendation: one rule everywhere; the settled line goes in the next reply; close/wait/split are settleable even under Cautious; the chaser gets no new close rights. Irreversible deletes follow the user's setting ("tell me").
+Approved as written. All four open questions take the recommendation: one rule everywhere; the settled line goes in the next reply; close/wait are settleable even under Cautious; the chaser gets no new close rights. Irreversible deletes follow the user's setting ("tell me").
+
+### Fix round (review of PR #1934, 15 Dec 2026)
+
+- **Split is not settled.** The box has no way to split an item, so recording "settled: split" would claim work that never happens. A question whose answer is a split stays the user's until splitting is supported (`split` remains in the `act` vocabulary and is refused by the table, with that reason).
+- **A wait is only a pure wait.** Without the asker's `act`, a recommendation counts as a wait from its words only when it is one short clause that says nothing but to wait (and for what). "Wait, then deploy" or "Hold off and ship tomorrow" go to the full check; a model or an asker calling such an answer a wait is refused too.
+- **Rules not read are not "no rules".** The project's written rules are known only when they were read ("" is a verified absence: no AGENTS.md and no brief). A failed read, or a question with no resolved project, leaves any action outside the tracker with the user; tracker bookkeeping needs no rules.
+- **Manta's words are not the user's.** A settled-question message into a chat is recorded with the origin `settled`, never `user`, so the lead's turn answering it has the lead's tracker rights (no `undo-settle`).
+- **The hold is checked before Manta is told.** An action outside the tracker is sent to Manta only after the hold is confirmed to be the one that was checked (not replaced during the model call); it is confirmed again in the transaction that records the settlement.

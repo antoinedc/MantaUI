@@ -3668,6 +3668,42 @@ test("AC-9: an action outside the tracker is not settled when Manta can't be tol
   assert.deepEqual(waitsOf(w).map((x) => x.itemId), [id]);
 });
 
+test("AC-9: the project's written rules that can't be read are not 'no rules': a merge is the user's, Manta is told nothing; a close needs no rules and is still settled", async (t) => {
+  const posts = [];
+  const w = settleWorld(t, { postToManta: async (p) => { posts.push(p); return { ok: true }; }, rulesFor: async () => { throw new Error("disk error"); } });
+  w.settleResult = () => settleReply({ option: "Merge it", kind: "merge" });
+  const id = await idOf(w);
+  await w.engine.set(sorterCall, { item: id, ask: { reason: "user-visible", text: "Merge it now?", options: ["Merge it", "Hold it"], recommended: "Merge it", act: { kind: "merge" } } });
+  await w.engine.tick();
+  assert.deepEqual(posts, []);
+  assert.equal(events(w, id, "answered").length, 0);
+  assert.deepEqual(waitsOf(w).map((x) => x.itemId), [id]);
+  const c = settleWorld(t, { rulesFor: async () => { throw new Error("disk error"); } });
+  const cid = await idOf(c);
+  await c.engine.set(chaserCall, { item: cid, ask: CLOSE_ASK });
+  await c.engine.tick();
+  assert.equal(c.engine.item(cid).state, "done");
+});
+
+test("AC-9: a question replaced while the model was deciding is neither acted on nor recorded: Manta is told nothing and no answer is written for the old question", async (t) => {
+  const posts = [];
+  const w = settleWorld(t, { postToManta: async (p) => { posts.push(p); return { ok: true }; } });
+  const id = await idOf(w);
+  await w.engine.set(sorterCall, { item: id, ask: { reason: "user-visible", text: "Merge it now?", options: ["Merge it", "Hold it"], recommended: "Merge it", act: { kind: "merge" } } });
+  const NEXT = { reason: "scope", text: "Which of the two screens comes first?", options: ["The list", "The detail"] };
+  let replaced = false;
+  w.settleResult = async () => {
+    if (!replaced) { replaced = true; await w.engine.set(sorterCall, { item: id, ask: NEXT }); } // another ask takes the hold's place during the model call
+    return settleReply({ option: "Merge it", kind: "merge" });
+  };
+  await w.engine.tick();
+  assert.equal(replaced, true);
+  assert.deepEqual(posts, [], "nothing is sent to Manta for a question that is no longer the hold");
+  assert.equal(events(w, id, "answered").length, 0, "nothing is recorded");
+  assert.doesNotMatch(notesOf(w) ?? "", /I settled/, "and nothing is said");
+  assert.equal(w.engine.item(id).held.text, NEXT.text, "the new question is the hold");
+});
+
 test("AC-10: a regression, a product call, a user-only thing, no clear answer, and a project that forbids it each reach the user — and the model's refusal, failure or unreadable reply too", async (t) => {
   const cases = [
     ["regression", { reason: "scope", text: "Ship and accept the failing test?", options: ["Ship it", "Hold"], recommended: "Ship it", act: { kind: "deploy", regression: true } }, null],

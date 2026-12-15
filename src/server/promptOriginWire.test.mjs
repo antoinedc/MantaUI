@@ -5,7 +5,7 @@ import { WIRE_ORIGIN_KINDS, stampPromptOrigins } from "./promptOriginWire.mjs";
 const user = (id) => ({ info: { id, role: "user" }, parts: [{ type: "text", text: id }] });
 const asst = (id) => ({ info: { id, role: "assistant" }, parts: [] });
 
-test("the wire kinds are every recorded origin except a person's own and unknown", () => {
+test("the wire kinds are every recorded origin except a person's own, unknown and settled (a message Manta sent in the user's place is drawn as before)", () => {
   assert.deepEqual([...WIRE_ORIGIN_KINDS], ["schedule", "webhook", "peer", "job", "routine", "plugin", "tracker"]);
 });
 

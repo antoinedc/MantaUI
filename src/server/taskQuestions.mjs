@@ -225,13 +225,16 @@ export function createTaskQuestions({
 
   const ownerKind = (q) => q?.owner?.kind ?? "job";
 
-  /** An ordinary message from the user into a session: steered into a running turn, else an ordinary send that starts one. `steerOnly`: nothing when idle. */
-  async function sendIntoSession(sessionID, text, messageID, { steerOnly = false } = {}) {
+  /**
+   * A message into a session: steered into a running turn, else an ordinary send that starts one. `steerOnly`: nothing when idle. `origin`: "user" for the
+   * user's own answer or dismissal; "settled" for what Manta says in the user's place (never the user's words: a lead turn answering it has the lead's rights).
+   */
+  async function sendIntoSession(sessionID, text, messageID, { steerOnly = false, origin = "user" } = {}) {
     if (!sessions) return { failed: true, error: "Answers to chats aren't available on this box yet" };
     try {
       const busy = await sessions.isBusy(sessionID);
       if (!busy && steerOnly) return { failed: false, delivery: "none" };
-      await sessions.send({ sessionId: sessionID, text, messageID, origin: "user", ...(busy ? { delivery: "steer" } : {}) });
+      await sessions.send({ sessionId: sessionID, text, messageID, origin, ...(busy ? { delivery: "steer" } : {}) });
       return { failed: false, delivery: busy ? "steer" : "send" };
     } catch (e) {
       return { failed: true, error: `Couldn't send your answer: ${errorText(e)}` };
@@ -242,7 +245,7 @@ export function createTaskQuestions({
    * Deliver the user's word (`text`; `parentText` for a subagent that has already ended) to where the question was asked, no lock held.
    * `{ failed:false, delivery }` | `{ failed:true, error }`.
    */
-  async function deliver(q, { text, parentText, messageID, steerOnly = false }) {
+  async function deliver(q, { text, parentText, messageID, steerOnly = false, origin = "user" }) {
     const kind = ownerKind(q);
     if (kind === "job") {
       return steerOnly ? sendToTaskSteerOnly(q.rootJobId, text, messageID) : sendToTask(q.rootJobId, text, messageID);
@@ -254,12 +257,12 @@ export function createTaskQuestions({
       } catch (e) {
         return { failed: true, error: `Couldn't send your answer: couldn't check whether the subagent is still running (${errorText(e)})` };
       }
-      if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly });
+      if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
       // it ended: its parent hears of it ONCE. A job's session is reached through the job (steer / continuation); any other parent is messaged
       if (q.rootJobId) return steerOnly ? sendToTaskSteerOnly(q.rootJobId, parentText, messageID) : sendToTask(q.rootJobId, parentText, messageID);
-      return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false });
+      return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false, origin });
     }
-    return sendIntoSession(q.sessionID, text, messageID, { steerOnly });
+    return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
   }
   async function sendToTaskSteerOnly(rootJobId, text, messageID) {
     const res = await delegate.deliverToTask(rootJobId, text, { messageID, steerOnly: true });
@@ -544,7 +547,7 @@ export function createTaskQuestions({
     }
     if (claim.refusal) return { ok: false, error: claim.refusal };
     const text = settledText({ kind, level, option });
-    const sent = await deliver(claim.target, { text, parentText: `Your subagent “${oneLine(claim.target.owner?.title)}” asked a question. ${text}`, messageID: claim.messageID });
+    const sent = await deliver(claim.target, { text, parentText: `Your subagent “${oneLine(claim.target.owner?.title)}” asked a question. ${text}`, messageID: claim.messageID, origin: "settled" });
     let recorded;
     try {
       recorded = await mutate((list) => {

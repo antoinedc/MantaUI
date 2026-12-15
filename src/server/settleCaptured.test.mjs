@@ -63,3 +63,18 @@ test("an outside action on a captured question reads the project's rules first (
   assert.equal((await ok.run(q)).settled, true);
   assert.equal(ok.settled[0][1].level, "tell");
 });
+
+test("an outside action on a captured question stays open when the project's rules couldn't be read or its project isn't resolved; a project verified to have no rules is settled; closing needs no rules", async () => {
+  const merge = (over = {}) => QUESTION({ questions: [{ question: "Merge the approved PR now?", options: [{ label: "Merge it (Recommended)", description: "" }, { label: "Hold", description: "" }], multiple: false }], ...over });
+  const mergeReply = reply({ option: "Merge it (Recommended)", kind: "merge" });
+  const failed = rig({ policy: async () => effectivePolicy({ mode: "autonomous" }), askModel: mergeReply, rulesFor: async () => { throw new Error("disk error"); } });
+  assert.equal((await failed.run(merge())).settled, false, "a failed read of the rules");
+  assert.match(failed.warned[0], /couldn't read the written rules/);
+  const unresolved = rig({ policy: async () => effectivePolicy({ mode: "autonomous" }), askModel: mergeReply, rulesFor: async () => "" });
+  assert.equal((await unresolved.run(merge({ project: "" }))).settled, false, "no project");
+  assert.deepEqual(unresolved.settled, []);
+  const none = rig({ policy: async () => effectivePolicy({ mode: "autonomous" }), askModel: mergeReply, rulesFor: async () => "" });
+  assert.equal((await none.run(merge())).settled, true, "verified: the project has no rules");
+  const close = rig({ rulesFor: async () => { throw new Error("disk error"); } });
+  assert.equal((await close.run(QUESTION({ project: "" }))).settled, true, "closing is tracker bookkeeping: no rules needed");
+});

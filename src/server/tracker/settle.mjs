@@ -3,7 +3,7 @@
 // model call: no storage here, no tracker vocabulary beyond the action kinds, and nothing in it knows a project, an agent or a label by name.
 //
 // The nine lines of §5.3, and where each is decided:
-//   1 settings allow it     table: the kind's level is "auto" or "tell" (read strictly; unreadable → ask). Tracker-only kinds have no setting.
+//   1 settings allow it     table: the kind's level is "auto" or "tell" (read strictly; unreadable → ask). Tracker-only kinds (close, wait) have no setting.
 //   2 reversible / its own  table: "Delete or overwrite data that cannot be recovered" follows its own level, never the model's view.
 //   3 not user-only         table (`kind: "user-only"`)           4 not a product or scope call   table (`kind: "product"`)
 //   5 no regression         table (`act.regression`)             6 the project allows it          the model reads the project's written rules (outside actions only)
@@ -15,7 +15,9 @@ import { ACTION_KINDS, SERVER_KINDS, decide } from "../autonomy.mjs";
 import { ACT_KINDS, MANTA_HOLD_REASONS, parseBatchReply, renderLimits } from "./batch.mjs";
 
 /** Tracker bookkeeping: no setting covers it, it changes nothing outside the tracker and can be undone, so it is allowed at every level. */
-export const TRACKER_KINDS = Object.freeze(["close-item", "wait", "split"]);
+export const TRACKER_KINDS = Object.freeze(["close-item", "wait"]);
+/** Splitting an item into new ones isn't built (the box can't perform it), so a question whose answer is a split is never settled: it stays the user's until splitting is supported. */
+const SPLIT_UNSUPPORTED = "splitting an item isn't something Manta can do for you yet";
 /** The kinds the settings govern (everything an agent can be asked about but `learn_preference`, which the server decides itself). */
 export const SETTING_KINDS = Object.freeze(ACTION_KINDS.filter((k) => !SERVER_KINDS.includes(k)));
 /** Routing choices: already one-press answers on their own screen (#1926), never settled. */
@@ -32,6 +34,14 @@ export const LEVEL_WORDS = Object.freeze({ auto: "done without asking", tell: "d
 // What the words of a recommendation say on their own (decided from data, no model): a recommendation that is only to wait is a wait; one that accepts a failure,
 // a known-red test or a defect is a regression, whatever else is said of it (line 5 and the "wait" case of line 7).
 const WAITS = /^\s*(wait|keep waiting|hold off|hold on)\b/i;
+// A pure wait is ONE short clause that only says to wait (and for what): no second clause, no "then", no "and", no action of any kind. "Wait, then deploy", "Wait for CI and merge",
+// "Hold off and ship tomorrow" start like a wait and do more, so they are never taken for one from their words.
+const NOT_A_PURE_WAIT = /[,;:()\n\u2014\u2013&+]|\.\s+\S|\b(then|and|but|so|or|if|otherwise|else|once|after|afterwards|before|while|when|until then|merge|deploy|publish|release|ship|send|delete|remove|spend|pay|close|drop|push|tag|build|implement|change|add|revert|roll\s?back|split|approve|go ahead|proceed)\b/i;
+/** Is this recommendation only to wait, in its own words (the one case a wait is recognised without the asker or a model saying so)? */
+export const isPureWait = (text) => {
+  const t = String(text ?? "").trim().replace(/[.!]+$/, "");
+  return t.length > 0 && t.length <= 80 && WAITS.test(t) && !NOT_A_PURE_WAIT.test(t);
+};
 const ACCEPTS_FAILURE = /\baccept(s|ing)?\b[^.;]*\b(fail\w*|red|broken|regress\w*|defects?|bugs?)\b/i;
 
 /** The option a question's `act` goes with: its recommendation; for a wait, the option that says so; else none (no clear answer). */
@@ -51,6 +61,8 @@ export function judge({ act, option, policy }) {
   if (!ACT_KINDS.includes(kind)) return user("it isn't clear what the answer would do");
   if (kind === "product") return user("it adds or changes something users see, or what the item promises");
   if (kind === "user-only") return user("only you can do or know it");
+  if (kind === "split") return user(SPLIT_UNSUPPORTED);
+  if (kind === "wait" && option && WAITS.test(option) && !isPureWait(option)) return user("it starts as a wait but does more than wait"); // (whoever called it a wait)
   if (act.regression === true || (option && ACCEPTS_FAILURE.test(option))) return user("going with it would make something that works today stop working"); // (the answer's own words veto it too)
   if (!option) return user("there is no single clear answer");
   if (TRACKER_KINDS.includes(kind)) return { settle: true, kind, level: "tracker", option, outside: false };
@@ -68,7 +80,7 @@ export function judge({ act, option, policy }) {
 export function screen(q, { policy = null, answeredBefore = false } = {}) {
   if (!q || ROUTING.includes(q.reason)) return { outcome: "user", why: "a routing choice stays yours" };
   if (answeredBefore) return { outcome: "user", why: "you answered this question in the last 7 days" };
-  if (!q.act && typeof q.recommended === "string" && WAITS.test(q.recommended) && !ACCEPTS_FAILURE.test(q.recommended)) q = { ...q, act: { kind: "wait" } }; // the asker's own words say it
+  if (!q.act && isPureWait(q.recommended) && !ACCEPTS_FAILURE.test(q.recommended)) q = { ...q, act: { kind: "wait" } }; // the asker's own words say it, and say nothing more
   if (!q.act) return { outcome: "model" };
   const j = judge({ act: q.act, option: optionOf(q), policy });
   return j.settle ? { outcome: "settle", ...j } : { outcome: "user", why: j.why };
@@ -120,7 +132,7 @@ export function buildSettlePrompt({ questions, policy, rules = {} }) {
     '   - merge, deploy, publish, send_external, delete_data, spend, settings, agent_change, edit_code, handoff: the settings\' actions. settings is only a switch in the user\'s own Manta settings. A go-ahead to ship, release or deploy something that is already built is deploy; to merge a pull request is merge; to spend or pay is spend; to write, update or delete data (a database row, a VM) is delete_data; to send or post something outside is send_external. Approving such an action is NOT user-only: the user\'s settings above already decide it, and so does the box.',
     '   - close-item: the answer only closes the item because its work is finished, shipped or no longer needed (not "ship it": that is deploy).',
     '   - wait: the answer is to wait, or to keep things as they are. Waiting is never product, user-only or a regression.',
-    '   - split: it splits the item into new items.',
+    '   - split: it splits the item into new items (the user always decides this: Manta can\'t split yet).',
     '   - product: it adds or changes something users see (a control, notice, screen or flow), changes what the item promises (its scope, or its bar for done: accepting known failures, dropping or splitting off requirements), or approves building or changing the product itself (a new capability or server change, how its agents are set up or which models they use, a design or routing decision), or is a business or product call. A question that mixes an approval to build or change the product with anything else is product.',
     '   - user-only: only the user can do or know it: a secret, a key or token to create, their own device, their accounts or mail, a fact about their business or customers, a personal preference.',
     '2. "regression": true when going with the answer makes something that works today stop working, or accepts a failing test, a test that no longer passes, or a known defect in what ships ("accept that X fails or stops being stored" is a regression). Otherwise false.',
@@ -151,6 +163,8 @@ export function buildSettlePrompt({ questions, policy, rules = {} }) {
 /**
  * The check, for a list of questions: the table first, then (only for what needs it) ONE model call per `SETTLE_BATCH_MAX` questions. Never throws;
  * a refused, failed or unreadable model step leaves its questions with the user.
+ * `rules` has an entry (a string, "" when the project has none) ONLY for a project whose written rules were read; a failed read or an unknown project has none, and an
+ * action outside the tracker is then the user's: no rules read is not "no rule forbids it".
  * @param {{questions: Array<object>, policy: object|null, askModel: (prompt: string) => Promise<{ok: boolean, text?: string, code?: string}>, rules?: Record<string, string>}} a
  * @returns {Promise<Array<{settle: true, kind: string, level: string, option: string, outside: boolean, why: string} | {settle: false, why: string, budget?: boolean}>>} one per question, in order
  */
@@ -169,7 +183,10 @@ export async function checkQuestions({ questions, policy, askModel, rules = {} }
     const byId = new Map(parsed.ok ? parsed.choices.map((c) => [c.id, c]) : []);
     idxs.forEach((i, k) => decided.set(i, { out: byId.get(k + 1) ?? null }));
   }
-  return questions.map((q, i) => {
+  const rulesKnown = (q) => typeof q.project === "string" && q.project !== "" && typeof rules[q.project] === "string";
+  const withRules = (q, r) => (r.settle && r.outside && !rulesKnown(q) ? user("the project's written rules couldn't be established, so an action outside the tracker stays yours") : r);
+  return questions.map((q, i) => withRules(q, resultOf(q, i)));
+  function resultOf(q, i) {
     const s = out[i];
     if (s.outcome === "user") return user(s.why);
     const d = decided.get(i);
@@ -183,5 +200,5 @@ export async function checkQuestions({ questions, policy, askModel, rules = {} }
     }
     const j = judgeModelAnswer(q, m, { policy });
     return j.settle ? { ...j, why: oneLine(m?.why, 200) } : j;
-  });
+  }
 }
