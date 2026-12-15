@@ -33,6 +33,9 @@ const FORM = (over = {}) => ({
   ...over,
 });
 
+// a question of its own: the same session asking the same words again while one is open is not a second question (spec 2026-12-15 §7)
+const FORMN = (n, over = {}) => FORM({ id: `frm_${n}`, fields: [{ ...FORM().fields[0], description: `Question number ${n}: create @pricing-copy?` }], ...over });
+
 const JOB = (over = {}) => ({
   id: "job1",
   name: "pricing copy",
@@ -201,7 +204,7 @@ test("capture: stores an open question, replies to the form with the placeholder
   const r = await rig();
   const res = await r.capture();
   assert.deepEqual(res, { captured: true, id: res.id });
-  assert.match(res.id, /^tq_[0-9a-f]{16}$/);
+  assert.match(res.id, /^sq_[0-9a-f]{16}$/);
   assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHILD, answers: [[PLACEHOLDER_ANSWER]] }]);
   const [q] = await r.stored();
   assert.equal(q.state, "open");
@@ -266,8 +269,8 @@ test("capture: a failed reply deletes the stored question (never left open) and 
 
 test(`capture: the ${QUESTIONS_OPEN_MAX + 1}th open question of one task falls back; another task is unaffected`, async () => {
   const r = await rig({ jobs: [JOB(), JOB({ id: "job2", childSessionID: "ses_other" })] });
-  for (let i = 0; i < QUESTIONS_OPEN_MAX; i++) assert.equal((await r.capture(FORM({ id: `frm_${i}` }))).captured, true);
-  assert.deepEqual(await r.capture(FORM({ id: "frm_x" })), { captured: false, reason: "limit" });
+  for (let i = 0; i < QUESTIONS_OPEN_MAX; i++) assert.equal((await r.capture(FORMN(i))).captured, true);
+  assert.deepEqual(await r.capture(FORMN("x")), { captured: false, reason: "limit" });
   assert.equal(r.calls.reply.length, QUESTIONS_OPEN_MAX, "the extra one was never replied to");
   assert.equal((await r.capture(FORM({ id: "frm_y", sessionID: "ses_other" }), r.records[1])).captured, true);
   await r.cleanup();
@@ -284,8 +287,8 @@ test("capture: an unreadable store falls back and is never saved over", async ()
 
 test("capture: continuations share one task — a round of the same root counts toward the same limit", async () => {
   const r = await rig({ jobs: [JOB({ rootJobId: "job1" }), JOB({ id: "job2", rootJobId: "job1", attempt: 2 })] });
-  await r.capture(FORM({ id: "f1" }), r.records[0]);
-  const second = await r.capture(FORM({ id: "f2" }), r.records[1]);
+  await r.capture(FORMN("f1"), r.records[0]);
+  const second = await r.capture(FORMN("f2"), r.records[1]);
   assert.equal(second.captured, true);
   const qs = await r.stored();
   assert.deepEqual(qs.map((q) => [q.rootJobId, q.jobId]), [["job1", "job1"], ["job1", "job2"]]);

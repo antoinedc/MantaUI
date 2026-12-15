@@ -1751,7 +1751,7 @@ function liveWorld(opts) {
   return w;
 }
 
-test("liveness: a launched job is born with the ceiling, extension and progress fields; its child can never ask a question", async () => {
+test("liveness: a launched job is born with the ceiling, extension and progress fields; its child may ask a question (it is captured)", async () => {
   const w = liveWorld();
   const id = await start(w);
   const j = w.job(id);
@@ -1762,9 +1762,9 @@ test("liveness: a launched job is born with the ceiling, extension and progress 
   assert.equal(j.endedBlocked, false);
   assert.equal(j.jobProgress.planRevision, 0);
   assert.deepEqual(j.jobProgress.usage, { tokens: 0, costUsd: null, costPartial: false });
-  assert.deepEqual(w.calls.create[0].permission.at(-1), { permission: "question", pattern: "*", action: "deny" });
+  assert.equal(w.calls.create[0].permission.some((r) => r.permission === "question" && r.action === "deny"), false, "a job may ask: its question is captured, never left pending (FR-7)");
   assert.match(j.launch.text, /Time: this job is stopped after 4 hours of work \(and earlier if it makes no\nprogress for 15 minutes\)\. Commit your work as you go so nothing is lost if it\nis stopped\./);
-  assert.ok(j.launch.text.includes('call progress_report with state "blocked" and a label saying what you need, then\nend your turn with the question.'));
+  assert.ok(j.launch.text.includes("use the question tool. It returns at once"));
   assert.ok(w.deps.liveness.ownsSession(j.childSessionID), "the backstop knows the job's session from the start");
 });
 
@@ -3663,14 +3663,15 @@ test("wire: ending, continueAfter and gateFailed never leave the box", async () 
 });
 
 // ---- the question tool's footer ----
-test("footer: a specialist's task is told the question returns at once, the answer arrives later as a message, and to mark the recommended option; a plain job's prompt is unchanged", () => {
+test("footer: every job is told the question returns at once, the answer arrives later as a message, and to mark the recommended option", () => {
   const spec = buildJobPrompt({ prompt: "do it", worktree: "/wt", branch: "job/x", ceilingMs: 60_000, specialist: true });
   const flat = spec.replace(/\s+/g, " ");
   assert.ok(flat.includes("If you need the user to decide, use the question tool. It returns at once with a note that the question is waiting; keep working on what doesn't depend on the answer. The answer arrives later as a message from the user. Put what you found and what you recommend in the question itself (mark the option you recommend \"(Recommended)\")."), flat);
   assert.doesNotMatch(flat, /It ends your task/);
   assert.doesNotMatch(flat, /You cannot wait for an answer/);
-  const plain = buildJobPrompt({ prompt: "do it", worktree: "/wt", branch: "job/x", ceilingMs: 60_000 });
-  assert.ok(plain.includes('call progress_report with state "blocked" and a label saying what you need, then\nend your turn with the question.'));
+  const plain = buildJobPrompt({ prompt: "do it", worktree: "/wt", branch: "job/x", ceilingMs: 60_000 }).replace(/\s+/g, " ");
+  assert.ok(plain.includes("If you need the user to decide, use the question tool. It returns at once with a note"), plain);
+  assert.doesNotMatch(plain, /You cannot ask the user questions/);
 });
 
 // ---------------------------------------------------------------------------
@@ -3857,9 +3858,10 @@ test("question (non-blocking): every case the new path can't take falls back to 
   assert.equal(b.calls.rejected.length, 1);
   // a 4th open question
   const { w: c, id: cid } = await tqTask();
-  for (let i = 0; i < 3; i++) await c.engine.handleQuestion(FORM(c.job(cid).childSessionID, { id: `frm_${i}` }));
+  const asked = (id, n) => FORM(c.job(cid).childSessionID, { id, fields: [{ ...FORM("x").fields[0], description: `Distinct question ${n}?` }] });
+  for (let i = 0; i < 3; i++) await c.engine.handleQuestion(asked(`frm_${i}`, i));
   assert.equal(c.calls.abort.length, 0);
-  await c.engine.handleQuestion(FORM(c.job(cid).childSessionID, { id: "frm_4" }));
+  await c.engine.handleQuestion(asked("frm_4", 4));
   assert.ok(c.job(cid).decision, "the 4th takes the old path");
   assert.equal(c.calls.abort.length, 1);
   for (const t of [w, b, c]) await closeTq(t);
