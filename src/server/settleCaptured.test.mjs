@@ -24,12 +24,14 @@ test("AC-12: the Ronda question \"Close #28, #35 and #39 as already done?\" with
   assert.deepEqual(r.settled, [["sq_aaaaaaaaaaaaaaaa", { option: "Yes, close all three (Recommended)", kind: "close-item", level: "tracker", why: "all three shipped" }]]);
 });
 
-test("a card with several questions, or one that allows several answers, is the user's (no model call)", async () => {
-  const r = rig({ askModel: async () => { throw new Error("no model call was expected"); } });
+test("a card with several questions, or one that allows several answers, is the user's: the model would say yes, and is never asked", async () => {
+  let asked = 0;
+  const r = rig({ askModel: async (p) => { asked++; return reply()(p); } });
   const two = QUESTION({ questions: [QUESTION().questions[0], QUESTION().questions[0]] });
   assert.equal((await r.run(two)).settled, false);
   assert.equal((await r.run(QUESTION({ questions: [{ ...QUESTION().questions[0], multiple: true }] }))).settled, false);
   assert.deepEqual(r.settled, []);
+  assert.equal(asked, 0);
 });
 
 test("everything that isn't a clean yes leaves the question open: unreadable settings, a refused model, a regression, a user-only answer, a settle that is refused", async () => {
