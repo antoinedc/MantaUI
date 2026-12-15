@@ -79,7 +79,7 @@ function CreateView({ change }: { change: AgentChange }) {
         </div>
       )}
       <div className="text-text-muted" data-testid="agent-change-facts">
-        {view.editsCode ? "Edits code (own branch)" : "Read-only"} · Model: {view.model ?? "Auto"}
+        {view.editsCode ? "Edits files" : "Read-only"} · Model: {view.model ?? "Auto"}
       </div>
       <details data-testid="agent-change-instructions">
         <summary className="cursor-pointer text-text-muted">Instructions</summary>

@@ -22,7 +22,8 @@ import type { ScheduledJob } from "../shared/types";
 import { useStore } from "./store";
 import { resetPackageAgentsForTest } from "./packageAgents";
 import { pinDemoClock } from "./clock";
-import type { RoutinesSummary } from "../shared/routines";
+import type { RoutinesSummary, SendToChatInput } from "../shared/routines";
+import { ROUTINES_HIDE_DISABLED_KEY } from "./routinesView";
 
 async function click(h: Harness, el: Element | null) {
   expect(el).toBeTruthy();
@@ -43,6 +44,7 @@ describe("Routines", () => {
   const store = createRoutinesStore();
   beforeEach(async () => {
     resetStore();
+    localStorage.clear();
     pinDemoClock(ROUTINES_T0);
     summary = await store.summary();
   });
@@ -67,7 +69,7 @@ describe("Routines", () => {
     return props;
   }
 
-  it("draws the four sections from the summary, eight routines in the table, no follow-ups section", () => {
+  it("draws the four sections from the summary, seven enabled routines in the table (the paused one is hidden by default), no follow-ups section", () => {
     mountPane();
     const text = h!.text();
     for (const t of ["Needs you", "Unread", "Running now", "Your routines"]) {
@@ -75,7 +77,7 @@ describe("Routines", () => {
     }
     expect(text.toLowerCase()).not.toContain("follow-ups in a chat");
     expect(h!.container.querySelector(".manta-routines-followups")).toBeNull();
-    expect(h!.container.querySelectorAll(".manta-routines-table [role=button]").length).toBe(8);
+    expect(h!.container.querySelectorAll(".manta-routines-table [role=button]").length).toBe(7);
     expect(text).not.toMatch(/findings/i);
     expect(text).toContain("14 bug reports are older than 90 days");
     expect(text).toContain("Tomorrow 9:00");
@@ -159,6 +161,97 @@ describe("Routines", () => {
     const sw = h!.container.querySelector('[aria-label="Enable Daily analytics digest"]') as HTMLElement;
     await click(h!, sw);
     expect(routinesUpdate).toHaveBeenCalledWith("a1b2c3d4", { enabled: false });
+  });
+
+  // Search, project chips and Hide disabled, on the demo fixture: ronda ×2, better-ui ×4 (Release notes draft is paused),
+  // ethernal ×1, marketing ×1.
+  describe("the list filters", () => {
+    const rows = () =>
+      [...h!.container.querySelectorAll(".manta-routines-table [role=button]")].map((r) => r.querySelector(".font-semibold")?.textContent ?? "");
+    const chipEls = () => [...h!.container.querySelectorAll('[aria-label="Filter by project"] button')] as HTMLElement[];
+    const chips = () => chipEls().map((b) => b.textContent ?? "");
+    const chip = (label: string) => chipEls().find((b) => b.textContent === label) as HTMLElement;
+    const search = () => h!.container.querySelector('input[type="search"]') as HTMLInputElement;
+    const hideSwitch = () => h!.container.querySelector('[role="switch"][aria-label="Hide disabled routines"]') as HTMLElement;
+    async function typeSearch(value: string) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search(), value);
+        search().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+
+    it("hides disabled routines by default: the switch is on, the paused routine is neither listed nor counted", async () => {
+      mountPane();
+      await h!.flush();
+      expect(hideSwitch().getAttribute("aria-checked")).toBe("true");
+      expect(rows()).not.toContain("Release notes draft");
+      expect(rows()).toHaveLength(7);
+      expect(chips()).toEqual(["better-ui (3)", "ethernal (1)", "marketing (1)", "ronda (2)"]);
+    });
+
+    it("turning the switch off shows the disabled routine and counts it, and the choice is remembered", async () => {
+      mountPane();
+      await click(h!, hideSwitch());
+      expect(hideSwitch().getAttribute("aria-checked")).toBe("false");
+      expect(rows()).toContain("Release notes draft");
+      expect(rows()).toHaveLength(8);
+      expect(chips()).toContain("better-ui (4)");
+      expect(localStorage.getItem(ROUTINES_HIDE_DISABLED_KEY)).toBe("0");
+
+      h!.unmount();
+      mountPane();
+      expect(hideSwitch().getAttribute("aria-checked")).toBe("false");
+      expect(rows()).toHaveLength(8);
+    });
+
+    it("searches by routine name, case-insensitively, as a substring", async () => {
+      mountPane();
+      await typeSearch("DIGEST");
+      expect(rows()).toEqual(["Daily analytics digest"]);
+    });
+
+    it("searches by project name", async () => {
+      mountPane();
+      await typeSearch("ethern");
+      expect(rows()).toEqual(["Dependency audit"]);
+    });
+
+    it("chips and their counts follow the search and the switch", async () => {
+      mountPane();
+      await typeSearch("check");
+      // Docs drift check (better-ui), Error budget check (ronda).
+      expect(chips()).toEqual(["better-ui (1)", "ronda (1)"]);
+      await typeSearch("");
+      await click(h!, hideSwitch());
+      await typeSearch("release");
+      expect(chips()).toEqual(["better-ui (1)"]);
+      await click(h!, hideSwitch());
+      expect(chips()).toEqual([]);
+    });
+
+    it("clicking a chip filters the list to that project; clicking it again clears the filter", async () => {
+      mountPane();
+      await click(h!, chip("ronda (2)"));
+      expect(rows().sort()).toEqual(["Daily analytics digest", "Error budget check"]);
+      expect(chip("ronda (2)").getAttribute("aria-pressed")).toBe("true");
+      expect(chip("better-ui (3)").getAttribute("aria-pressed")).toBe("false");
+      // One project filter at a time: the next chip switches it.
+      await click(h!, chip("ethernal (1)"));
+      expect(rows()).toEqual(["Dependency audit"]);
+      await click(h!, chip("ethernal (1)"));
+      expect(rows()).toHaveLength(7);
+      expect(chip("ethernal (1)").getAttribute("aria-pressed")).toBe("false");
+    });
+
+    it("says so in one line when nothing matches, and the list comes back when the search is cleared", async () => {
+      mountPane();
+      await typeSearch("zzz");
+      expect(rows()).toEqual([]);
+      expect(h!.container.querySelector(".manta-routines-nomatch")?.textContent).toBe("No routines match these filters.");
+      await typeSearch("");
+      expect(h!.container.querySelector(".manta-routines-nomatch")).toBeNull();
+      expect(rows()).toHaveLength(7);
+    });
   });
 
   describe("the editor", () => {
@@ -382,8 +475,8 @@ describe("Routines", () => {
       installMockApi();
       const run = (await store.runGet("run_dg_23")).run;
       const routine = (await store.get("a1b2c3d4")).routine;
-      const onFollowUp = vi.fn();
-      const ctx: RoutineRunContextValue = { run, routine, prevRunId: null, nextRunId: null, onNavigate: vi.fn(), onKeep: vi.fn(), onBack: vi.fn(), onOpenRoutine: vi.fn(), onFollowUp, firstUserMessageId: null };
+      const onOpenChat = vi.fn();
+      const ctx: RoutineRunContextValue = { run, routine, prevRunId: null, nextRunId: null, onNavigate: vi.fn(), onBack: vi.fn(), onOpenRoutine: vi.fn(), onOpenChat, firstUserMessageId: null };
       h = mount(
         <RoutineRunContext.Provider value={ctx}>
           <RoutineToolCard part={part("routine_report", { outcome: "findings" })} />
@@ -400,8 +493,9 @@ describe("Routines", () => {
       expect(h.text()).not.toMatch(/findings/i);
       expect(h.text()).toContain("Signups up 18% week over week");
       expect(h.text()).toContain("Notified you at 9:04");
-      await click(h, buttonByText(h, "Follow up"));
-      expect(onFollowUp).toHaveBeenCalled();
+      expect(h.text()).not.toContain("Follow up");
+      await click(h, buttonByText(h, "Sent to the ronda chat · Manta handed it to @dev"));
+      expect(onOpenChat).toHaveBeenCalledWith("ses_routines_analytics", "msg_demo_card_23");
     });
 
     it("a routine tool that has not completed is left to the generic tool card", () => {
@@ -492,10 +586,9 @@ describe("a run's header", () => {
       prevRunId: null,
       nextRunId: null,
       onNavigate: vi.fn(),
-      onKeep: vi.fn(),
       onBack,
       onOpenRoutine,
-      onFollowUp: vi.fn(),
+      onOpenChat: vi.fn(),
     });
     const h = mount(<>{chrome.lead}</>);
     await click(h, h.container.querySelector('[aria-label="Close run"]'));
@@ -580,14 +673,14 @@ describe("the routine page — the run inbox", () => {
     const store = over.store ?? createRoutinesStore();
     const routinesGet = vi.fn((id: string, opts?: { beforeSeq?: number; findingsOnly?: boolean }) => store.get(id, opts));
     const routinesMarkRead = vi.fn((ids: string[] | "all") => store.markRead(ids));
-    const routinesKeepInSidebar = vi.fn(() => Promise.resolve({ tmuxSession: "ronda", windowIndex: 3, sessionID: "ses_run" }));
+    const routinesSendToChat = vi.fn((input: SendToChatInput) => store.sendToChat(input));
     const tmuxSelectWindow = vi.fn(() => Promise.resolve());
     const routinesRunNow = vi.fn((id: string) => store.runNow(id));
-    installMockApi({ routinesGet, routinesRunGet: store.runGet, routinesMarkRead, routinesKeepInSidebar, tmuxSelectWindow, routinesRunNow, ...over.api });
+    installMockApi({ routinesGet, routinesRunGet: store.runGet, routinesMarkRead, routinesSendToChat, tmuxSelectWindow, routinesRunNow, ...over.api });
     const page = await mountDetailPage(over.routineId ?? DIGEST, await store.summary(), over.runId);
     h = page.h;
     const props = page.props;
-    return { props, store, routinesGet, routinesMarkRead, routinesKeepInSidebar, tmuxSelectWindow, routinesRunNow };
+    return { props, store, routinesGet, routinesMarkRead, routinesSendToChat, tmuxSelectWindow, routinesRunNow };
   }
   const reading = () => h!.container.querySelector(".manta-routines-reading") as HTMLElement;
   const list = () => h!.container.querySelector(".manta-routines-runlist") as HTMLElement;
@@ -640,23 +733,69 @@ describe("the routine page — the run inbox", () => {
     expect(reading().textContent).toContain("Filed quietly");
   });
 
-  it("See transcript opens the run's transcript; Follow up keeps it in the sidebar and opens it", async () => {
+  it("AC-7: See transcript opens the transcript; there is no Follow up; the status line opens the project chat and closes the pane", async () => {
     const m = await mountDetail();
     await click(h!, readingButton("See transcript") ?? null);
     expect(m.props.onOpenTranscript).toHaveBeenCalledWith("run_dg_23");
-    await click(h!, readingButton("Follow up") ?? null);
-    await h!.flush();
-    expect(m.routinesKeepInSidebar).toHaveBeenCalledWith("run_dg_23");
+    expect(readingButton("Follow up")).toBeUndefined();
+    expect(h!.text()).not.toContain("Keep in sidebar");
+    useStore.setState({ projects: [{ tmuxSession: "ronda", defaultCwd: "/p", windows: [{ index: 3, name: "Manta", opencodeSessionId: "ses_routines_analytics", paneCurrentPath: "/p" }] }] } as never);
+    await click(h!, readingButton("Sent to the ronda chat · Manta handed it to @dev") ?? null);
     expect(m.props.onClosePane).toHaveBeenCalled();
-    expect(m.tmuxSelectWindow).toHaveBeenCalledWith({ sessionName: "ronda", windowIndex: 3 });
+    expect(useStore.getState().jumpTarget).toEqual({ sid: "ses_routines_analytics", messageId: "msg_demo_card_23" });
   });
 
-  it("a failed run shows its error with the danger label and the same two actions", async () => {
+  it("the status line of a chat that is no longer open says so and changes nothing", async () => {
+    const m = await mountDetail();
+    useStore.setState({ projects: [] } as never);
+    await click(h!, readingButton("Sent to the ronda chat · Manta handed it to @dev") ?? null);
+    expect(m.props.onClosePane).not.toHaveBeenCalled();
+    expect(useStore.getState().appToasts?.at(-1)?.message ?? "").toContain("isn't open in the sidebar");
+  });
+
+  it("AC-7: the composer is pinned under the report: the report scrolls in its own region and the composer is outside it", async () => {
+    await mountDetail();
+    const composer = reading().querySelector('[data-testid="routine-composer"]') as HTMLElement;
+    expect(composer).toBeTruthy();
+    const scroller = reading().querySelector(".manta-routines-reading-scroll") as HTMLElement;
+    expect(scroller.className).toContain("overflow-y-auto");
+    expect(scroller.contains(composer)).toBe(false);
+    expect(composer.parentElement).toBe(reading());
+    expect(composer.className).toContain("shrink-0");
+    expect(scroller.className).toContain("flex-1");
+    for (const gone of ["schedules", "secrets", "webhooks"]) expect(composer.querySelector(`[aria-label="${gone}"]`), gone).toBeNull();
+    expect(composer.querySelector(".manta-model-picker-btn, .manta-effort-picker-btn")).toBeNull();
+    expect(composer.textContent).toContain("Sends this report to the ronda chat");
+  });
+
+  it("AC-8: sending posts the run id and the words, says it went, and the status line gains the composer's entry", async () => {
+    const m = await mountDetail();
+    const box = reading().querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "fix this");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(h!, reading().querySelector('[aria-label="Send the report to the chat"]'));
+    expect(m.routinesSendToChat).toHaveBeenCalledWith({ runId: "run_dg_23", text: "fix this" });
+    expect(reading().textContent).toContain("Sent to the ronda chat.");
+    expect(m.props.onChanged).toHaveBeenCalled();
+  });
+
+  it("AC-4: the report marks a problem the chat already knows 'still open', and the run says nothing new was sent", async () => {
+    await mountDetail({ runId: "run_dg_21" });
+    expect(reading().querySelector(".manta-routines-items")?.textContent).toContain("Activation dip");
+    expect(reading().querySelector(".manta-routines-items")?.textContent).toContain("still open");
+    expect(reading().querySelector(".manta-routines-sentline")?.textContent).toBe("Already sent · still open");
+    expect(readingButton("Already sent · still open")).toBeUndefined();
+  });
+
+  it("a failed run shows its error with the danger label, can be opened, and has no report to send: no composer", async () => {
     await mountDetail({ runId: "run_dg_18" });
     expect(reading().textContent).toContain("PostHog returned 401");
     expect(reading().textContent).toContain("Failed");
     expect(readingButton("See transcript")).toBeTruthy();
-    expect(readingButton("Follow up")).toBeTruthy();
+    expect(readingButton("Follow up")).toBeUndefined();
+    expect(reading().querySelector('[data-testid="routine-composer"]')).toBeNull();
     expect(option("PostHog returned 401")?.textContent).toContain("Failed");
   });
 
@@ -822,7 +961,7 @@ describe("rolling updates on the routine page", () => {
     installMockApi();
     const store = createRoutinesStore();
     const { run, routine } = await store.runGet("run_da_30");
-    const ctx: RoutineRunContextValue = { run, routine, prevRunId: null, nextRunId: null, onNavigate: vi.fn(), onKeep: vi.fn(), onBack: vi.fn(), onOpenRoutine: vi.fn(), onFollowUp: vi.fn(), firstUserMessageId: null };
+    const ctx: RoutineRunContextValue = { run, routine, prevRunId: null, nextRunId: null, onNavigate: vi.fn(), onBack: vi.fn(), onOpenRoutine: vi.fn(), onOpenChat: vi.fn(), firstUserMessageId: null };
     h = mount(
       <RoutineRunContext.Provider value={ctx}>
         <RoutinePromptBlock />

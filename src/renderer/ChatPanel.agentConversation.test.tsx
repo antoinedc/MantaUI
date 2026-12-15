@@ -3,8 +3,9 @@
 // An agent's conversation inside the real <ChatPanel>: it is the ordinary chat with what doesn't apply taken away — no branch chip,
 // Explorer, fork, delete, plan mode, trust toggle or secrets button; ⏰ schedules and 🪝 webhooks only while this conversation has one
 // (so it can be cancelled) — and the MODEL PICKER kept, starting on the agent's own model and free to be changed for this conversation.
-// Whose conversation a window is comes from where it runs (the agent's home folder). New conversation starts a new session for the
-// agent through its own channel (the generic /clear would drop the agent), asks nothing and refuses nothing.
+// Whose conversation a window is comes from where it runs (the agent's home folder). A SPECIALIST's conversation has no New conversation
+// button and no /clear (consolidated work, phase 1: existing conversations stay readable, none can be started from here); the LEAD's keeps
+// both and starts a new session for the agent through its own channel (the generic /clear would drop the agent), asking nothing and refusing nothing.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
@@ -19,7 +20,9 @@ const MODELS = [
   { id: "claude-sonnet-5-5", providerID: "anthropic", name: "Claude Sonnet 5.5", limit: { context: 200000, output: 8000 } },
 ];
 
+const MANTA = { ...DEV, slug: "manta", name: "Manta", description: "Leads the chat.", isolation: "none", model: null, role: "lead" };
 const HOME = "/m/.manta/agents/dev/home"; // where every conversation with Dev runs
+const MANTA_HOME = "/m/.manta/agents/manta/home"; // where Manta's own conversations run
 
 describe("ChatPanel — an agent's conversation", () => {
   beforeAll(installDialogPolyfill);
@@ -40,7 +43,7 @@ describe("ChatPanel — an agent's conversation", () => {
     const session = opts.session ?? "ses_dev";
     const cwd = opts.cwd ?? HOME;
     ({ api } = installMockApi({
-      agentsList: () => Promise.resolve([DEV]),
+      agentsList: () => Promise.resolve([DEV, MANTA]),
       opencodeModels: () => Promise.resolve(MODELS),
       opencodeMessages: () => Promise.resolve([]),
       agentsClearChat: () => Promise.resolve({ sessionId: "ses_new", windowIndex: 0 }),
@@ -69,6 +72,62 @@ describe("ChatPanel — an agent's conversation", () => {
     await act(async () => byText("Profile")!.click());
     window.removeEventListener("manta-open-agent-profile", on);
     expect(events).toEqual([{ slug: "dev" }]);
+  });
+
+  const textarea = () => h!.container.querySelector("textarea") as HTMLTextAreaElement;
+  async function type(value: string) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(textarea(), value);
+      textarea().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await h!.flush();
+  }
+  async function enter() {
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    await h!.flush();
+    await h!.flush();
+  }
+  const CLEAR_ROW = /Start a fresh chat in this window/;
+
+  it("a specialist's conversation does not offer /clear, and a typed /clear says why and starts nothing", async () => {
+    await open();
+    await type("/");
+    expect(document.body.textContent).toMatch(/Copy this session's history into a new window/); // the other built-ins are there
+    expect(document.body.textContent).not.toMatch(CLEAR_ROW);
+    await type("/clear");
+    await enter();
+    expect(h!.container.textContent).toContain("Dev has no new conversations: ask Manta in a project chat");
+    expect(api.calls.agentsClearChat).toBeUndefined();
+    expect(api.calls.opencodeClearSession).toBeUndefined();
+  });
+
+  it("the lead's conversation keeps /clear in the slash list, and it starts a new session for the lead through its own channel, from THIS conversation, with no dialog", async () => {
+    await open({ session: "ses_manta", cwd: MANTA_HOME });
+    await type("/");
+    expect(document.body.textContent).toMatch(CLEAR_ROW);
+    await type("/clear");
+    await enter();
+    expect(api.calls.agentsClearChat).toEqual([[{ slug: "manta", fromSessionId: "ses_manta" }]]);
+    expect(api.calls.opencodeClearSession).toBeUndefined();
+    expect(document.body.querySelector("dialog[open]")).toBeNull();
+  });
+
+  it("the lead's header keeps its New conversation button (same channel, no dialog); a failure says why in the panel; a specialist's header has none", async () => {
+    await open({ session: "ses_manta", cwd: MANTA_HOME });
+    await act(async () => byText("New conversation")!.click());
+    await h!.flush();
+    expect(api.calls.agentsClearChat).toEqual([[{ slug: "manta", fromSessionId: "ses_manta" }]]);
+    h!.unmount();
+    await open({ session: "ses_manta", cwd: MANTA_HOME, over: { agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) } });
+    await act(async () => byText("New conversation")!.click());
+    await h!.flush();
+    expect(h!.container.textContent).toContain("OpenCode didn't start a chat for this agent");
+    h!.unmount();
+    await open();
+    expect(byText("New conversation")).toBeUndefined();
   });
 
   it("hides what doesn't apply: Explorer, plan chip, trust toggle, secrets; and schedules / webhooks while there are none", async () => {
@@ -133,24 +192,6 @@ describe("ChatPanel — an agent's conversation", () => {
     await open({ session: "ses_an_older_one" });
     expect(byText("Profile")).toBeTruthy();
     expect(h!.container.querySelector(".manta-plan-toggle")).toBeNull();
-  });
-
-  it("New conversation (the header button) starts a new session for the agent through its own channel, from THIS conversation, with no dialog; never the generic /clear", async () => {
-    await open();
-    await act(async () => byText("New conversation")!.click());
-    await h!.flush();
-    expect(api.calls.agentsClearChat).toEqual([[{ slug: "dev", fromSessionId: "ses_dev" }]]);
-    expect(api.calls.opencodeClearSession).toBeUndefined();
-    expect(document.body.querySelector("dialog[open]")).toBeNull();
-  });
-
-  it("New conversation is not refused while the agent is working or has tasks running", async () => {
-    await open({ over: { agentsClearChat: () => Promise.resolve({ sessionId: "ses_new", windowIndex: 0 }) } });
-    useStore.setState({ jobs: { ses_jc: { id: "jc", name: "fix-it", title: "Fix it", parentSessionID: "ses_dev", status: "running", startedFrom: "agent-chat", createdAt: 1 } } as never });
-    await act(async () => byText("New conversation")!.click());
-    await h!.flush();
-    expect(api.calls.agentsClearChat).toHaveLength(1);
-    expect(document.body.textContent).not.toMatch(/running from this conversation/);
   });
 
   const confirmDelete = async () => {
@@ -255,13 +296,6 @@ describe("ChatPanel — an agent's conversation", () => {
     await confirmDelete();
     expect(api.calls.sessionsClose).toEqual([[{ project: "proj", windowIndex: 0, deleteConversation: true, expect: { opencodeSessionId: "ses_plain", worktreePath: null } }]]);
     expect(api.calls.agentsDeleteConversation).toBeUndefined();
-  });
-
-  it("a failed New conversation says why in the panel", async () => {
-    await open({ over: { agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) } });
-    await act(async () => byText("New conversation")!.click());
-    await h!.flush();
-    expect(h!.container.textContent).toContain("OpenCode didn't start a chat for this agent");
   });
 
   it("the profile button's event opens the agent's profile page in App", async () => {

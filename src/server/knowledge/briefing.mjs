@@ -12,7 +12,7 @@
 // `assistantMessages`; sessions that predate the upgrade therefore start receiving
 // it at their next compaction.
 //
-// Empty for internal sessions, the CTO conversation, routine runs, curator
+// Empty for internal sessions, routine runs, curator
 // sessions, and when `enabled` is off or `observeOnly` is on. A request never
 // errors: any failure answers `{text:"", token:null}`.
 //
@@ -70,12 +70,12 @@ export function composeBriefing({ rules = [], held = [], section = "", entries =
 }
 
 /**
- * deps: state, store, registry, sessionMap, settings, estimateTokens, getSession(id), isCtoSession(id),
+ * deps: state, store, registry, sessionMap, settings, estimateTokens, getSession(id),
  * isActive() (engine enabled && !observeOnly; may be async), projectRules(slug, {repoRules}) → string[]
  * (default: bullets of projects/<slug>/rules.md when repoRules is box-only), heldRules(slug) → string[] (rules added outside
  * Manta: shown as unconfirmed reference notes, never as standing rules), dir, now.
  */
-export function createBriefings({ state, store, registry, sessionMap, settings, estimateTokens, getSession, isCtoSession, isActive = () => true, projectRules, heldRules, onApplied, dir = statePath("knowledge", ".briefings"), now = Date.now } = {}) {
+export function createBriefings({ state, store, registry, sessionMap, settings, estimateTokens, getSession, isActive = () => true, projectRules, heldRules, onApplied, dir = statePath("knowledge", ".briefings"), now = Date.now } = {}) {
   const db = state.db;
   // Sessions Manta itself pins to a project's briefing although they are excluded kinds (an agent trial's copy of a project): a
   // trial must receive what a real task of that agent in that project receives. In memory only — a trial lasts minutes.
@@ -157,13 +157,7 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
       } catch {
         return NONE();
       }
-      let cto = false;
-      try {
-        cto = (await isCtoSession?.(sessionID)) === true;
-      } catch {
-        return NONE();
-      }
-      if (!pinnedSlug && sessionExclusion(session, { isCto: cto })) return NONE();
+      if (!pinnedSlug && sessionExclusion(session)) return NONE();
 
       const row = getRow(sessionID);
       if (row && row.state === "acked" && !row.permit) return { text: await readSessionText(sessionID), token: row.token };

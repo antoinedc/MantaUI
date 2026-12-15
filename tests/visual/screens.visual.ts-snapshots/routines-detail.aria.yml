@@ -17,7 +17,6 @@
   - button "Show older"
 - text: /Scheduled run · started 9:\d+ · [\d,.]+[bkmBKM]+ \d+[hmsp]+ · [\d,.]+[bkmBKM]+ tokens · Notified you at 9:\d+/
 - button "See transcript"
-- button "Follow up"
 - text: /Signups up \d+% week over week; checkout errors doubled since Tuesday \d+ signups \(vs \d+\)\. Checkout error rate 2\.1% → 4\.3%, all on Safari \d+ — started with Tuesday's deploy\./
 - list:
   - listitem:
@@ -30,4 +29,16 @@
   - listitem:
     - strong: Activation
     - text: /back to \d+% after Monday's dip — no action needed/
+- list "Problems found":
+  - listitem: /Signups up \d+% week over week/
+  - listitem: /Checkout errors doubled on Safari \d+/
+  - listitem: Activation dip resolved
+- status:
+  - button "Sent to the ronda chat · Manta handed it to @dev"
 - button "Memory updated · +2 lines ▸"
+- status
+- status
+- textbox "Say what to do about it, or just send the report…"
+- button "Send the report to the chat"
+- button "Attach files"
+- text: Sends this report to the ronda chat

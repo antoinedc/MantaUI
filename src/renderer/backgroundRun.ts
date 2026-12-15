@@ -94,7 +94,7 @@ export type BackgroundJob = {
   supersededBy?: string | null;
   completionOwner?: "manta" | "opencode";
   launchState?: "creating" | "submitting" | "running" | "uncertain";
-  completionDelivery?: "pending" | "delivered" | "abandoned" | "deferred" | "not-needed" | null;
+  completionDelivery?: "pending" | "delivered" | "abandoned" | "deferred" | "not-needed" | "withheld" | null;
   /** Set when the job is a task for a named agent (Agents Phase 1): its display name and the user's request. */
   agentName?: string;
   request?: string;
@@ -301,7 +301,15 @@ export function deriveBackgroundCards(
 }
 
 /** An "@agent" request the user just sent, shown at once while the box starts the task (Agents Phase 1). */
-export type PendingAgentTask = { key: string; agentName: string; request: string; createdAt: number; jobId?: string };
+export type PendingAgentTask = {
+  key: string;
+  agentName: string;
+  request: string;
+  createdAt: number;
+  jobId?: string;
+  /** The topic selected when the request was sent (null = none): its job stays in focus there before the box has linked it. */
+  topicId?: string | null;
+};
 
 /**
  * The live cards plus a "starting" card for each pending "@agent" request whose

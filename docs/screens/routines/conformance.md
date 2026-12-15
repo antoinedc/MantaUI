@@ -4,7 +4,7 @@ Compared with `npm run visual:compare -- <id>` (app left, `mockup.html` right) a
 1440×900 against `docs/screens/routines/mockup.html`. Baselines recorded for the
 eight `routines-*` rows only. Differences left on purpose or open:
 
-Last reviewed: 2026-10-30 (1d7bed40)
+Last reviewed: 2026-12-15 (0bf1882a)
 
 ## Deliberate
 
@@ -37,8 +37,9 @@ Last reviewed: 2026-10-30 (1d7bed40)
 - **No "Follow-ups in a chat" section** on the Routines page (owner request,
   2026-10-30: too cluttered). "Make it a routine" moved to the chat's ⏰ card, so the
   `routines-convert` row opens the modal from there.
-- **Run header has a Close (×)** beside "Keep in sidebar" that returns to the list;
-  the mockup relies on the crumb only.
+- **Run header has a Close (×)** that returns to the routine; the mockup relies on the crumb
+  only. **No "Keep in sidebar"** (removed 2026-12-15, user decision: one sidebar entry per
+  project; a run is a background task of the project's chat). The mockup still draws it.
 - **Instructions and memory are clamped** (5 / 6 lines) with Show more / Show less
   on the routine page and in a run.
 - **The routine page is a split view** (owner pick "B", 2026-10-30): run list left
@@ -51,8 +52,17 @@ Last reviewed: 2026-10-30 (1d7bed40)
   "nothing" report is only a muted title. Pills are for Running / Queued / Needs you /
   Failed / Timed out / Stopped / Skipped / In a chat. The page's section is "Unread",
   the filter "Hide quiet runs". The wire value `findings` is unchanged.
-- **"Follow up"** replaces "Fix it in a new session" and does exactly what Keep in
-  sidebar does (the run's own session becomes an ordinary session and opens).
+- **No "Follow up" (removed 2026-12-15).** The report's footer / reading pane ends with a
+  status line instead, "Sent to the ronda chat · Manta handed it to @dev" (also "Manta
+  replied", "waiting for Manta", "Couldn't reach the … chat", "Already sent · still open";
+  a button that opens that chat), and a report that listed problems shows them with `still
+  open` / `resolved` tags. **The composer is pinned under the report** (the routine page's
+  reading pane and a run's transcript): the chat's composer without ⏰/🔑/🪝, model picker,
+  plan chip, trust row, slash commands or handoff mode, with the hint "Sends this report to
+  the <project> chat". Where the mockup draws the normal composer with "Replies stay with this
+  run", this one sends the report to the project chat; a run with no report has none.
+- **The routines list has a filter bar** (search, project chips, "Hide disabled"; #1927)
+  between "Running now" and "Your routines", which the mockup does not draw.
 - **Create editor** is typed into with real gestures by the registry row (the mockup
   is pre-filled); Folder shows the first project's folder, Model "Default".
 

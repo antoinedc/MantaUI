@@ -19,6 +19,7 @@
 
 import { newestRecordFor } from "./delegate.mjs";
 import { displayTitle } from "./jobTitle.mjs";
+import { waitingWords } from "../shared/jobQueue.mjs";
 
 export const READ_ONLY_JOB_MESSAGE = "This is a background job — it can't take messages";
 export const APPROVAL_RULES_MESSAGE = "A job needs at least one rule with a permission and a pattern.";
@@ -35,9 +36,9 @@ export class ReadOnlyJobError extends Error {
 
 const MODELS_TTL_MS = 5 * 60 * 1000;
 
-/** A background job's session is read-only EXCEPT a CTO work worker (correlation.kind "work"). */
+/** A background job's session is read-only. */
 export function isReadOnlyJob(job) {
-  return !!job && job.correlation?.kind !== "work";
+  return !!job;
 }
 
 /** "providerID/modelID" split on the FIRST "/" (model ids contain slashes, provider ids do not). */
@@ -50,6 +51,7 @@ export function parseModelRef(ref) {
 
 /** The status word; "unknown" when empty. */
 export function jobStatusLabel(job) {
+  if (job?.status === "queued") return waitingWords({ position: job.queuePosition, waitReason: job.waitReason });
   const s = typeof job?.status === "string" ? job.status.trim() : "";
   return s || "unknown";
 }
@@ -72,6 +74,7 @@ export function jobHeadline(modelName) {
 /** Running / paused → the live activity; terminal → summary (+ the reason for failed / stopped). */
 export function jobStatusLine(job) {
   const status = jobStatusLabel(job);
+  if (job?.status === "queued") return status;
   if (status === "running" || status === "paused") {
     const activity = typeof job?.activity === "string" ? job.activity.trim() : "";
     return activity || "running…";

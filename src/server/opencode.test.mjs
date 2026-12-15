@@ -14,6 +14,7 @@ import {
   sendPrompt,
   setPromptOrigins,
   setRequestObserver,
+  setTopicSendHook,
   getAndClearSessionRefusal,
   getSessionAgent,
   getSessionDirectory,
@@ -36,6 +37,7 @@ import {
   listSessionStatuses,
   listActiveSessionIds,
   readShellOutput,
+  listRunningShells,
   knownSessionDirectories,
   cachedSessionDirectory,
   listSessions,
@@ -66,6 +68,7 @@ import {
   moveSession,
   listAgents,
   _pooledOcRequest,
+  _reuseResetStats,
   discardBody,
   getProviders,
   invalidateProvidersCache,
@@ -103,6 +106,7 @@ import { createScopeResolver } from "./requests/scope.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
 import { buildHandlers } from "./rpc.mjs";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
+import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 
 // ---------------------------------------------------------------------------
 // A tiny V2 router: `routes` maps "METHOD /path" (exact pathname) to a handler
@@ -110,31 +114,7 @@ import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 // an unexpected request fails the test loudly. Every request is recorded.
 // ---------------------------------------------------------------------------
 
-const json = (body, status = 200, headers = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
-
-async function withV2(routes, fn) {
-  const calls = [];
-  _setOcTransport(async (url, init = {}) => {
-    const u = new URL(String(url));
-    const method = init.method ?? "GET";
-    const body = init.body ? JSON.parse(init.body) : undefined;
-    const call = { method, path: u.pathname, query: Object.fromEntries(u.searchParams), body, headers: init.headers ?? {}, signal: init.signal };
-    calls.push(call);
-    const h = routes[`${method} ${u.pathname}`];
-    if (h === undefined) return new Response(`unexpected ${method} ${u.pathname}`, { status: 599 });
-    const out = typeof h === "function" ? await h(call) : h;
-    if (out instanceof Response) return out;
-    return out === undefined || out === null ? new Response(null, { status: 204 }) : json(out);
-  });
-  try {
-    await fn(calls);
-  } finally {
-    _setOcTransport(null);
-    _resetSessionDirectoryCache();
-  }
-  return calls;
-}
+const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
 const withMockFetch = (handler, fn) => {
   _setOcTransport(handler);
   return fn().finally(() => _setOcTransport(null));
@@ -347,12 +327,12 @@ test("createSession leaves an already-absolute directory untouched", async () =>
 });
 
 test("createSession forwards the metadata marker and rejects a non-object one", async () => {
-  const calls = await withV2({ "POST /api/session": { data: SESSION({ metadata: { role: "cto" } }) } }, async () => {
-    const s = await createSession({ directory: "/w", metadata: { role: "cto" } });
-    assert.deepEqual(s.metadata, { role: "cto" });
+  const calls = await withV2({ "POST /api/session": { data: SESSION({ metadata: { role: "probe" } }) } }, async () => {
+    const s = await createSession({ directory: "/w", metadata: { role: "probe" } });
+    assert.deepEqual(s.metadata, { role: "probe" });
     await assert.rejects(createSession({ directory: "/w", metadata: [1] }), /plain object/);
   });
-  assert.deepEqual(calls[0].body.metadata, { role: "cto" });
+  assert.deepEqual(calls[0].body.metadata, { role: "probe" });
 });
 
 test("createSession translates the Manta permission ruleset to V2 rules (catch-all deny FIRST, bash→shell)", async () => {
@@ -660,6 +640,29 @@ test("sendPrompt registers its id as ours BEFORE the POST; a definitive 4xx drop
   assert.equal(c.isOurPromptId("ses_a", "msg_5xx"), true, "a 5xx might have been accepted");
 });
 
+test("sendPrompt: a retry after a connection reset that DID reach opencode re-posts the same id, so opencode keeps ONE message", async () => {
+  // opencode answers a repeated prompt id with the original message (docs/opencode-v2/spikes/round1-b.md B2).
+  const stored = new Map();
+  let posts = 0;
+  await withV2(
+    {
+      "GET /api/session/ses_a": { data: SESSION() },
+      "POST /api/session/ses_a/prompt": (call) => {
+        posts += 1;
+        if (!stored.has(call.body.id)) stored.set(call.body.id, call.body.text);
+        if (posts === 1) throw new Error("read ECONNRESET"); // accepted, but the answer never came back
+        return { data: {} };
+      },
+    },
+    async () => {
+      await assert.rejects(sendPrompt({ sessionId: "ses_a", text: "hello", messageID: "msg_client" }), /ECONNRESET/);
+      await sendPrompt({ sessionId: "ses_a", text: "hello", messageID: "msg_client" });
+    },
+  );
+  assert.equal(posts, 2);
+  assert.deepEqual([...stored], [["msg_client", "hello"]]);
+});
+
 test("sendPrompt: attachments → files, mentions → agents, messageID → id, delivery passed through", async () => {
   const calls = await withV2(
     { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
@@ -803,6 +806,48 @@ test("listMessages / getMessage stamp info.command on user messages with a recor
   }
 });
 
+test("listMessages / getMessage stamp info.origin on user messages whose sender the box recorded (background kinds only)", async () => {
+  const asked = [];
+  setPromptOrigins({
+    record: () => true,
+    getRecords: (ids) => (asked.push(ids), new Map([["msg_sched", { origin: "schedule", sourceRef: "job_1" }], ["msg_me", { origin: "user", sourceRef: null }]])),
+  });
+  try {
+    const sched = { id: "msg_sched", type: "user", text: "check the review", time: { created: 1 } };
+    const me = { id: "msg_me", type: "user", text: "hello", time: { created: 2 } };
+    const old = { id: "msg_old", type: "user", text: "from before recording", time: { created: 0 } };
+    const timeline = {
+      "GET /api/session/ses_a": { data: SESSION() },
+      "GET /api/session/ses_a/message": { data: [old, sched, me] },
+      "GET /api/session/ses_a/message/msg_sched": { data: sched },
+    };
+    await withV2(timeline, async () => {
+      const list = await listMessages("ses_a");
+      assert.deepEqual(list.map((m) => m.info.origin), [undefined, { kind: "schedule", ref: "job_1" }, undefined], "a person's message and an unrecorded one carry none");
+      const one = await getMessage("ses_a", "msg_sched");
+      assert.deepEqual(one.info.origin, { kind: "schedule", ref: "job_1" });
+    });
+    assert.ok(asked.length >= 2 && asked.every((ids) => ids.every((i) => i.startsWith("msg_"))));
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("listMessages without an origin store (or an older store with no getRecords) sends no info.origin", async () => {
+  const record = { id: "msg_sched", type: "user", text: "x", time: { created: 1 } };
+  const timeline = { "GET /api/session/ses_a": { data: SESSION() }, "GET /api/session/ses_a/message": { data: [record] } };
+  for (const store of [null, { record: () => true }]) {
+    setPromptOrigins(store);
+    try {
+      await withV2(timeline, async () => {
+        assert.equal((await listMessages("ses_a"))[0].info.origin, undefined);
+      });
+    } finally {
+      setPromptOrigins(null);
+    }
+  }
+});
+
 test("runCommand non-2xx carries err.status (admission: definitive 4xx vs unknown)", async () => {
   await withV2(
     { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/command": () => new Response("bad", { status: 400 }) },
@@ -848,7 +893,7 @@ test("ordinary chat RPC through the real V2 sender and canonical timeline tracks
   const engine = createRequestsEngine({ store, origins, oc: { listMessagesSince, getMessage }, resolveScope: async () => ({ tracked: true, projectSlug: "pilot-0123456789" }), classifySession: async () => "led", resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), now: () => 1000,
     generate: async ({ instruction }) => {
       const p = JSON.parse(instruction.split("PACKET=")[1]);
-      return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, requestId: null, title: "Category finding", reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] } : { v: 1, answers: [{ request: p.requests[0].request, requestRevision: 1, findings: [{ partId: p.source.parts[0].partId, start: 0, end: finding.length, quote: finding }], receiptIds: [], coverage: "answer" }], unassignedReceiptIds: [] });
+      return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, requestId: null, title: "Category finding", reason: "Synthetic expected attribution", resolvesIntakeId: null }] } : { v: 1, answers: [{ request: p.requests[0].request, requestRevision: 1, findings: [{ partId: p.source.parts[0].partId, start: 0, end: finding.length, quote: finding }], receiptIds: [], coverage: "answer" }], unassignedReceiptIds: [] });
     },
   });
   setPromptOrigins(origins); setRequestObserver(engine);
@@ -888,7 +933,7 @@ test("ordinary chat RPC through the real V2 sender and canonical timeline tracks
   } finally { await engine.idle(); engine.stop(); setRequestObserver(null); setPromptOrigins(null); store.close(); origins.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ---- automatic request tracking through the real ingress: rpc `opencode:prompt` / the CTO admission's send → the real V2 sender → the
+// ---- automatic request tracking through the real ingress: rpc `opencode:prompt` → the real V2 sender → the
 // real prompt-origin store → the real timeline reader → the real `requests:*` handlers. Only opencode's HTTP wire is scripted. ----
 
 const SLUGS = { "/work/proj": "proj-0123456789", "/agents/dev/home": "box-0123456789" };
@@ -910,7 +955,7 @@ function trackingIngress(sessions) {
       resolveScope: createScopeResolver({ conversationKind: async (sid) => w.kinds[sid] ?? "machine", readSession: async (sid) => ({ state: "found", session: { directory: w.directories[sid] } }),
         identify: async (d) => { if (w.identifyFails) throw new Error("registry unavailable /private/path"); return SLUGS[d] ? { slug: SLUGS[d] } : null; }, warn: () => {} }),
       classifySession: async (sid) => (w.kinds[sid] === "human" ? "led" : "not-led"), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
-      generate: async ({ instruction }) => { w.calls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] } : { v: 1, answers: [], unassignedReceiptIds: [] }); } });
+      generate: async ({ instruction }) => { w.calls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null }] } : { v: 1, answers: [], unassignedReceiptIds: [] }); } });
     setRequestObserver(w.engine);
     w.handlers = buildHandlers(stubRpcDeps({ oc: { sendPrompt }, requests: w.engine }));
   };
@@ -921,33 +966,29 @@ function trackingIngress(sessions) {
   return w;
 }
 
-test("real ingress: a person's ask is tracked in an agent's own conversation, the CTO conversation and a lead chat, each in its own scope; machine events and delegated work are not requests", async () => {
-  const w = trackingIngress({ ses_lead: ["human", "/work/proj"], ses_dev: ["human", "/agents/dev/home"], ses_cto: ["human", "/work/proj"], ses_job: ["machine", "/work/proj"] });
+test("real ingress: a person's ask is tracked in an agent's own conversation and a lead chat, each in its own scope; machine events and delegated work are not requests", async () => {
+  const w = trackingIngress({ ses_lead: ["human", "/work/proj"], ses_dev: ["human", "/agents/dev/home"], ses_job: ["machine", "/work/proj"] });
   try {
-    const asks = { ses_lead: "Add dark mode to the settings page", ses_dev: "Dev, please review the pricing copy", ses_cto: "CTO, what should we build next", ses_job: "Typed into a live background task" };
+    const asks = { ses_lead: "Add dark mode to the settings page", ses_dev: "Dev, please review the pricing copy", ses_job: "Typed into a live background task" };
     for (const sid of Object.keys(asks)) w.expect(sid, `msg_${sid}`);
-    w.expect("ses_dev", "msg_machine"); w.expect("ses_cto", "msg_background");
+    w.expect("ses_dev", "msg_machine");
     await withV2(w.routes, async (calls) => {
       // The desktop's send (the one `opencode:prompt` stamps `user`) into a lead chat, an agent's own conversation and a live job's session.
       for (const sid of ["ses_lead", "ses_dev", "ses_job"]) await w.handlers["opencode:prompt"]({ sessionId: sid, text: asks[sid], messageID: `msg_${sid}`, delivery: "steer" });
-      // The CTO conversation sends through its admission queue, which stamps a human send `user` and a background one nothing.
-      await sendPrompt({ sessionId: "ses_cto", text: asks.ses_cto, messageID: "msg_ses_cto", origin: "user", delivery: "steer" });
-      // Machine-generated: a delegated task's result landing in the agent's conversation, and a CTO background delivery.
+      // Machine-generated: a delegated task's result landing in the agent's conversation.
       await sendPrompt({ sessionId: "ses_dev", text: "Task finished: the review is done", messageID: "msg_machine", delivery: "steer" });
-      await sendPrompt({ sessionId: "ses_cto", text: "Background: weekly check-up ran", messageID: "msg_background", delivery: "steer" });
       for (const sid of Object.keys(asks)) await w.engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: sid, inboxID: `msg_${sid}` } });
       await w.engine.reconnect(); await w.engine.idle();
-      assert.equal(calls.filter((c) => c.method === "POST").length, 6, "every message was sent; tracking never held or changed a send");
+      assert.equal(calls.filter((c) => c.method === "POST").length, 4, "every message was sent; tracking never held or changed a send");
     });
     const slug = async (sid) => (await w.read(sid)).requests.map((r) => [r.request.projectSlug, r.source.span.quote]);
     assert.deepEqual(await slug("ses_lead"), [[SLUGS["/work/proj"], asks.ses_lead]]);
     assert.deepEqual(await slug("ses_dev"), [[SLUGS["/agents/dev/home"], asks.ses_dev]], "the specialist's conversation is personal scope, and only the person's ask is a request");
-    assert.deepEqual(await slug("ses_cto"), [[SLUGS["/work/proj"], asks.ses_cto]], "the CTO conversation's human ask, not its background delivery");
     assert.equal(w.store.enrollment("ses_job"), null, "a live background task's session is never tracked");
     assert.deepEqual(w.store.pendingScopes(), [], "nothing is left waiting: a machine session is settled as not tracked");
-    assert.equal(w.calls, 3, "one attribution per human ask; none for machine messages");
-    assert.equal((await w.handlers["requests:list"]({ projectSlug: null })).requests.length, 3);
-    assert.equal((await w.handlers["requests:list"]({ projectSlug: SLUGS["/work/proj"] })).requests.length, 2);
+    assert.equal(w.calls, 2, "one attribution per human ask; none for machine messages");
+    assert.equal((await w.handlers["requests:list"]({ projectSlug: null })).requests.length, 2);
+    assert.equal((await w.handlers["requests:list"]({ projectSlug: SLUGS["/work/proj"] })).requests.length, 1);
   } finally { await w.close(); }
 });
 
@@ -1032,6 +1073,37 @@ test("the live V2 prompt chokepoint reserves request proof before POST and disti
   } finally { setRequestObserver(null); setPromptOrigins(null); }
 });
 
+test("topics: the topic hook records a person's message BEFORE the post, and a failing record for a named topic means nothing is posted", async () => {
+  const order = [];
+  setTopicSendHook(async (f) => { order.push(["record", f]); });
+  try {
+    await withV2({
+      "GET /api/session/ses_a": { data: SESSION() },
+      "POST /api/session/ses_a/prompt": () => { order.push(["post"]); return new Response("{}", { status: 200 }); },
+    }, async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "into a topic", messageID: "msg_t1", origin: "user", delivery: "steer", topicId: "top_1" });
+      await sendPrompt({ sessionId: "ses_a", text: "plain", messageID: "msg_t2", origin: "user", delivery: "steer" });
+      await sendPrompt({ sessionId: "ses_a", text: "background", messageID: "msg_t3", origin: "unknown", delivery: "steer", topicId: "top_1" });
+    });
+    assert.deepEqual(order.map((o) => o[0]), ["record", "post", "record", "post", "post"], "recorded first; a background message is not recorded");
+    assert.deepEqual(order[0][1], { sessionId: "ses_a", messageId: "msg_t1", topicId: "top_1", origin: "user" });
+    assert.equal(order[2][1].topicId, null);
+
+    order.length = 0;
+    setTopicSendHook(async () => { throw new Error("That topic isn't in this chat any more"); });
+    const calls = await withV2({
+      "GET /api/session/ses_a": { data: SESSION() },
+      "POST /api/session/ses_a/prompt": () => { order.push(["post"]); return new Response("{}", { status: 200 }); },
+    }, async () => {
+      await assert.rejects(sendPrompt({ sessionId: "ses_a", text: "x", messageID: "msg_t4", origin: "user", delivery: "steer", topicId: "top_bad" }), /isn't in this chat/);
+      // without a topic the same failure is only bookkeeping: the message still goes
+      await sendPrompt({ sessionId: "ses_a", text: "y", messageID: "msg_t5", origin: "user", delivery: "steer" });
+    });
+    assert.deepEqual(order, [["post"]], "only the message with no topic was posted");
+    assert.equal(only(calls, "POST", "/api/session/ses_a/prompt").length, 1);
+  } finally { setTopicSendHook(null); }
+});
+
 test("sendPrompt records the origin only AFTER opencode accepted the message; the default is unknown", async () => {
   const store = originRecorder();
   setPromptOrigins(store);
@@ -1058,6 +1130,137 @@ test("sendPrompt records the origin only AFTER opencode accepted the message; th
     assert.equal(store.rows[1].origin, "unknown");
     assert.equal(only(calls, "GET", "/api/session/ses_a/message/msg_mine").length, 1, "a caller-chosen id is checked before the send");
     assert.equal(calls.filter((c) => c.method === "GET" && c.path.includes("/message/")).length, 1, "a minted id is not looked up");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("FR-004 a user prompt records whether its session was running when it was sent: a steer / queue delivery is busy, an idle send takes the store's own read made BEFORE the request, other origins carry nothing", async () => {
+  const store = originRecorder();
+  const running = new Map();
+  store.isBusy = (sid) => running.get(sid) ?? null;
+  setPromptOrigins(store);
+  try {
+    await withV2(
+      {
+        "GET /api/session/ses_a": { data: SESSION() },
+        "POST /api/session/ses_a/prompt": () => {
+          running.set("ses_a", true); // the send itself makes the session run: it must not be what is read
+          return { data: {} };
+        },
+      },
+      async () => {
+        await sendPrompt({ sessionId: "ses_a", text: "steer", origin: "user", delivery: "steer" });
+        await sendPrompt({ sessionId: "ses_a", text: "later", origin: "user", delivery: "queue" });
+        running.delete("ses_a");
+        await sendPrompt({ sessionId: "ses_a", text: "unknown state", origin: "user" });
+        await sendPrompt({ sessionId: "ses_a", text: "bg", origin: "schedule" });
+      },
+    );
+    const busyOf = (i) => store.rows[i].busy;
+    assert.equal(store.rows.length, 4, JSON.stringify(store.rows));
+    assert.equal(busyOf(0), true, "delivery steer → the session was running");
+    assert.equal(busyOf(1), true, "delivery queue → the session was running");
+    assert.equal(busyOf(2), null, "no state known → unknown");
+    assert.equal("busy" in store.rows[3], false, "a schedule prompt carries no busy");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("a user prompt is recorded as the one that began a chat only when this box created the chat and nothing was sent into it before (positive evidence, never inferred)", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    await withV2(
+      {
+        "POST /api/session": () => ({ data: SESSION({ id: "ses_new" }) }),
+        "GET /api/session/ses_new": { data: SESSION({ id: "ses_new" }) },
+        "GET /api/session/ses_old": { data: SESSION({ id: "ses_old" }) },
+        "POST /api/session/ses_new/prompt": { data: {} },
+        "POST /api/session/ses_old/prompt": { data: {} },
+      },
+      async () => {
+        await createSession({ directory: "/work/proj" });
+        await sendPrompt({ sessionId: "ses_new", text: "start", origin: "user" });
+        await sendPrompt({ sessionId: "ses_new", text: "second", origin: "user" });
+        // a chat the box did not create (it predates this process, or was resumed after its history was pruned)
+        await sendPrompt({ sessionId: "ses_old", text: "resumed", origin: "user" });
+      },
+    );
+    assert.equal(store.rows.length, 3);
+    assert.equal(store.rows[0].fresh, true, "the first message into a chat this box created");
+    assert.equal("fresh" in store.rows[1], false, "the second message into it");
+    assert.equal("fresh" in store.rows[2], false, "a chat nobody saw created");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("anything sent into a fresh chat first — an automation's prompt, a slash command — uses up the evidence, so the owner's later message is not 'a new chat'", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    await withV2(
+      {
+        "POST /api/session": () => ({ data: SESSION({ id: "ses_sch" }) }),
+        "GET /api/session/ses_sch": { data: SESSION({ id: "ses_sch" }) },
+        "POST /api/session/ses_sch/prompt": { data: {} },
+        "POST /api/session/ses_sch/command": null,
+      },
+      async () => {
+        await createSession({ directory: "/work/proj" });
+        await sendPrompt({ sessionId: "ses_sch", text: "scheduled", origin: "schedule" });
+        await sendPrompt({ sessionId: "ses_sch", text: "owner", origin: "user" });
+        await createSession({ directory: "/work/proj" }); // the same fake answers again: the chat is fresh once more, then a command goes in first
+        await runCommand({ sessionId: "ses_sch", command: "init", arguments: "" });
+        await sendPrompt({ sessionId: "ses_sch", text: "after the command", origin: "user" });
+      },
+    );
+    assert.deepEqual(store.rows.map((r) => [r.origin, "fresh" in r]), [["schedule", false], ["user", false], ["user", false]]);
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("a refused (4xx) first prompt leaves the chat fresh for the next one; an answer that may have been accepted does not (never claim a start without evidence)", async () => {
+  const store = originRecorder();
+  setPromptOrigins(store);
+  try {
+    let status = 400;
+    await withV2(
+      {
+        "POST /api/session": () => ({ data: SESSION({ id: "ses_r" }) }),
+        "GET /api/session/ses_r": { data: SESSION({ id: "ses_r" }) },
+        "POST /api/session/ses_r/prompt": () => new Response("no", { status }),
+      },
+      async () => {
+        await createSession({ directory: "/work/proj" });
+        await sendPrompt({ sessionId: "ses_r", text: "refused", origin: "user" }).catch(() => {}); // 400: definitely not accepted
+        status = 200;
+        await sendPrompt({ sessionId: "ses_r", text: "again", origin: "user" });
+        status = 503; // fresh again after a new chat; this one may or may not have been accepted
+        await createSession({ directory: "/work/proj" });
+        await sendPrompt({ sessionId: "ses_r", text: "maybe", origin: "user" }).catch(() => {});
+        status = 200;
+        await sendPrompt({ sessionId: "ses_r", text: "later", origin: "user" });
+      },
+    );
+    assert.deepEqual(store.rows.map((r) => [r.fresh === true]), [[true], [false]], "the refused one is not recorded; the next one began the chat; after the uncertain one nothing claims a start");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("FR-004 an idle user send records busy=false from the state read before the request", async () => {
+  const store = originRecorder();
+  store.isBusy = () => false;
+  setPromptOrigins(store);
+  try {
+    await withV2({ "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } }, async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "hi", origin: "user" });
+    });
+    assert.equal(store.rows[0].busy, false);
   } finally {
     setPromptOrigins(null);
   }
@@ -1236,6 +1439,28 @@ test("readShellOutput reads from a cursor; null once the shell is gone", async (
     },
   );
   assert.equal(calls[0].query.cursor, "0");
+});
+
+test("listRunningShells lists a folder's running commands with the session that started each; a failure or a non-list answer throws", async () => {
+  const entry = (over) => ({ status: "running", cwd: "/w", shell: "/usr/bin/bash", file: "/o/x.out", metadata: {}, time: { started: 1 }, ...over });
+  const calls = await withV2(
+    {
+      "GET /api/shell": ({ query }) =>
+        query["location[directory]"] === "/w"
+          ? { location: { directory: "/w" }, data: [entry({ id: "sh_1", command: "sleep 360", metadata: { sessionID: "ses_a" }, time: { started: 1234 } }), entry({ id: "sh_2", command: "orphan" })] }
+          : query["location[directory]"] === "/broken" ? new Response("no", { status: 500 }) : { location: { directory: "/odd" }, data: "not a list" },
+    },
+    async () => {
+      assert.deepEqual(await listRunningShells({ directory: "/w" }), [
+        { id: "sh_1", status: "running", command: "sleep 360", sessionID: "ses_a", startedAt: 1234 },
+        { id: "sh_2", status: "running", command: "orphan", sessionID: null, startedAt: 1 },
+      ]);
+      await assert.rejects(listRunningShells({ directory: "/broken" }), /listRunningShells 500/);
+      await assert.rejects(listRunningShells({ directory: "/odd" }), Error);
+      await assert.rejects(listRunningShells({ directory: "" }), /directory required/);
+    },
+  );
+  assert.equal(calls[0].query["location[directory]"], "/w");
 });
 
 // ---------------------------------------------------------------------------
@@ -2180,18 +2405,18 @@ test("lastUsedModel: the newest assistant message that names a model, else null"
 });
 
 // ---------------------------------------------------------------------------
-// the throwaway SESSION primitive (still a real session: CTO ephemerals, health probes)
+// the throwaway SESSION primitive (still a real session: background runs, health probes)
 // ---------------------------------------------------------------------------
 
 test("headless primitive records provenance before prompt and returns safe structured errors", async () => {
   const { runSynchronousSession } = await import("./opencode.mjs");
-  const { resolvePipelineSession } = await import("./internalSessions.mjs");
+  const { isInternalSession } = await import("./internalSessions.mjs");
   let deleted = false;
   await withMockFetch(async (url, opts) => {
     const u = String(url);
     if (opts?.method === "DELETE") { deleted = true; return new Response(null, { status: 204 }); }
     if (u.endsWith("/prompt")) {
-      assert.equal((await resolvePipelineSession("internal-error", async () => [])).owner, "cto");
+      assert.equal(await isInternalSession("internal-error"), true);
       return new Response("SECRET provider response", { status: 503 });
     }
     if (opts?.method === "POST" && u.endsWith("/api/session")) return json({ data: { id: "internal-error" } });
@@ -2203,7 +2428,7 @@ test("headless primitive records provenance before prompt and returns safe struc
     assert.ok(!JSON.stringify(result).includes("SECRET"));
   });
   assert.equal(deleted, true);
-  assert.equal((await resolvePipelineSession("internal-error", async () => [])).owner, "cto");
+  assert.equal(await isInternalSession("internal-error"), true);
 });
 
 test("headless primitive: denyTools creates the session with every tool denied; without it the create body carries no ruleset", async () => {
@@ -2620,6 +2845,97 @@ test("pooled ocFetch reuses one socket across sequential calls", async () => {
       `expected sequential calls to reuse ~1 socket, saw ${remotePorts.size}`,
     );
   } finally {
+    server.close();
+  }
+});
+
+
+// A server that answers a connection's first request and drops every later request on that same (now reused) connection
+// without a reply — what a pooled socket opencode has already closed looks like to the client.
+async function startDroppingServer({ dropFirst = false, onDrop } = {}) {
+  const { createServer } = await import("node:http");
+  const served = new WeakSet();
+  const hits = [];
+  const server = createServer((req, res) => {
+    hits.push(req.method);
+    const reused = served.has(req.socket);
+    if (dropFirst || reused) {
+      onDrop?.();
+      req.socket.destroy();
+      return;
+    }
+    served.add(req.socket);
+    res.end("ok");
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { server, hits, base: `http://127.0.0.1:${server.address().port}` };
+}
+
+test("pooled transport: a GET reset on a reused connection is retried once and succeeds", async () => {
+  const { server, hits, base } = await startDroppingServer();
+  const before = _reuseResetStats();
+  try {
+    await (await _pooledOcRequest(base + "/a")).text(); // opens the connection, now pooled
+    const res = await _pooledOcRequest(base + "/b"); // reused socket → dropped → retried on a new one
+    assert.equal(await res.text(), "ok");
+    assert.deepEqual(hits, ["GET", "GET", "GET"]);
+    assert.equal(_reuseResetStats().retried - before.retried, 1);
+    assert.equal(_reuseResetStats().failed - before.failed, 0);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: a POST reset on a reused connection is NOT retried", async () => {
+  const { server, hits, base } = await startDroppingServer();
+  try {
+    await (await _pooledOcRequest(base + "/a", { method: "POST", body: "{}" })).text();
+    await assert.rejects(_pooledOcRequest(base + "/b", { method: "POST", body: "{}" }), /socket hang up|ECONNRESET/);
+    assert.deepEqual(hits, ["POST", "POST"]);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: a reset on a fresh connection is NOT retried", async () => {
+  const { server, hits, base } = await startDroppingServer({ dropFirst: true });
+  try {
+    await assert.rejects(_pooledOcRequest(base + "/a"), /socket hang up|ECONNRESET/);
+    assert.deepEqual(hits, ["GET"]);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: a second reset after the retry surfaces, once, and is counted", async () => {
+  const { server, hits, base } = await startDroppingServer();
+  const before = _reuseResetStats();
+  try {
+    await (await _pooledOcRequest(base + "/a")).text();
+    // From now on every request is dropped, so the retry (on a fresh socket) is dropped too.
+    server.removeAllListeners("request");
+    server.on("request", (req) => { hits.push(req.method); req.socket.destroy(); });
+    await assert.rejects(_pooledOcRequest(base + "/b"), /socket hang up|ECONNRESET/);
+    assert.deepEqual(hits, ["GET", "GET", "GET"]); // first + one try + one retry, never a loop
+    assert.equal(_reuseResetStats().failed - before.failed, 1);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: an aborted request is not retried", async () => {
+  const ac = new AbortController();
+  const { server, hits, base } = await startDroppingServer({ onDrop: () => ac.abort() });
+  try {
+    await (await _pooledOcRequest(base + "/a")).text();
+    await assert.rejects(_pooledOcRequest(base + "/b", { signal: ac.signal }));
+    assert.deepEqual(hits, ["GET", "GET"]);
+  } finally {
+    server.closeAllConnections?.();
     server.close();
   }
 });

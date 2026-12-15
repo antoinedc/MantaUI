@@ -123,7 +123,6 @@ async function fixture(extra = {}) {
     home,
     templatesDir,
     fs: recordingFs,
-    isGitRepo: async () => true,
     oc: {
       ...baseDeps.oc,
       createSession: async (i) => {
@@ -133,6 +132,7 @@ async function fixture(extra = {}) {
         return { id };
       },
       listQuestions: async (sid) => {
+        if (sid === undefined) return Object.values(world.questions).flat(); // every pending form on the box
         if (world.questionsFail.has(sid)) throw new Error("opencode down");
         return world.questions[sid] ?? [];
       },
@@ -146,7 +146,6 @@ async function fixture(extra = {}) {
     },
     registry: projectRegistry(world, calls),
     jobSessionState: async () => "none",
-    isCtoSessionStrict: async () => false,
     configGet: async () => world.cfg,
     autonomyPolicy: async () => world.policy,
     listApprovedModels: async () => world.approvedModels,
@@ -205,7 +204,7 @@ const until = async (cond) => {
 // US-7: the tools work only in the agent's own conversation
 // ---------------------------------------------------------------------------
 
-test("AC-7.1 any other session — a project chat, Manta's chat, the CTO conversation, a routine run — gets the refusal and nothing is created", async () => {
+test("AC-7.1 any other session — a project chat, Manta's chat, a routine run — gets the refusal and nothing is created", async () => {
   const f = await fixture();
   try {
     f.world.sessions.ses_project = { id: "ses_project", directory: f.folders[RONDA] };
@@ -282,13 +281,11 @@ test("AC-7.4 a body that is not a live, running call of that tool with the same 
   }
 });
 
-test("AC-7.5 after New conversation both the old and the new conversation are the agent's own: either can start a task (a conversation is any session in the agent's home)", async () => {
+test("AC-7.5 a specialist can't start a new conversation (the box refuses), and the one it has still starts tasks", async () => {
   const f = await fixture();
   try {
-    const { sessionId } = await f.engine.clearChat({ slug: "dev" });
-    assert.equal((await f.engine.chatStart(startCall(f))).ok, true, "the old conversation still works");
-    const b = startCall(f, { sessionID: sessionId });
-    assert.equal((await f.engine.chatStart(b)).ok, true);
+    await assert.rejects(f.engine.clearChat({ slug: "dev" }), /Dev has no new conversations/);
+    assert.equal((await f.engine.chatStart(startCall(f))).ok, true, "the existing conversation still works");
   } finally {
     await f.cleanup();
   }
@@ -859,37 +856,6 @@ test("AC-7.8 after the opening prompt was accepted but before the seat was writt
 });
 
 // ---------------------------------------------------------------------------
-// New conversation never waits for, or refuses on account of, a task
-// ---------------------------------------------------------------------------
-
-test("a start waiting on the approval card does not stop a New conversation; the launch completes on approval and belongs to the conversation it came from", async () => {
-  const f = await fixture();
-  try {
-    const { pending, open } = await startWaitingForApproval(f);
-    const made = await f.engine.clearChat({ slug: "dev" });
-    assert.equal(made.sessionId, "ses_new1", "not refused");
-    open();
-    const r = await pending;
-    assert.equal(r.ok, true);
-    assert.equal(f.world.records[0].parentSessionID, SES, "the result still comes back to the conversation it was started from");
-  } finally {
-    await f.cleanup();
-  }
-});
-
-test("New conversation is allowed while tasks started from the conversation run or are paused", async () => {
-  const f = await fixture();
-  try {
-    f.world.records.push({ id: "a", status: "running", launchState: "running", parentSessionID: SES, startedFrom: "agent-chat" }, { id: "b", status: "paused", launchState: "running", parentSessionID: SES, startedFrom: "agent-chat" });
-    assert.equal((await f.engine.clearChat({ slug: "dev" })).sessionId, "ses_new1");
-    f.world.recordsFail = true;
-    assert.equal((await f.engine.clearChat({ slug: "dev" })).sessionId, "ses_new2", "an unreadable task store doesn't matter either");
-  } finally {
-    await f.cleanup();
-  }
-});
-
-// ---------------------------------------------------------------------------
 // US-9: continuing a finished task
 // ---------------------------------------------------------------------------
 
@@ -899,8 +865,8 @@ test("AC-9.1/9.2 continueJob: only a finished task of THIS conversation, this ag
     const first = await f.engine.chatStart(startCall(f));
     const job = f.world.records.find((j) => j.id === first.jobId);
     const cant = "That task can't be continued from here";
-    // still running
-    refused(await f.engine.chatStart(startCall(f, { continueJob: job.id })), cant);
+    // still running: the sentence says what to do instead
+    refused(await f.engine.chatStart(startCall(f, { continueJob: job.id })), "That task is still running. Send it a message with delegate_send, or stop it with delegate_stop");
     job.status = "done";
     // wrong project
     refused(await f.engine.chatStart(startCall(f, { continueJob: job.id, project: MANTAUI })), "That task is in Ronda; continue it there or start a new task");
@@ -918,6 +884,8 @@ test("AC-9.1/9.2 continueJob: only a finished task of THIS conversation, this ag
     assert.equal(f.calls.continueJob[0].input.prompt, "Fix round: also cover retries.");
     assert.equal(f.calls.continueJob[0].input.sessionID, SES);
     assert.equal(f.calls.continueJob[0].input.allowPr, false);
+    assert.equal(f.calls.continueJob[0].input.queueIfFull, true, "a full box queues the round instead of refusing it");
+    assert.deepEqual(f.calls.continueJob[0].input.chatOwner, { sessionID: SES, slug: "dev" }, "what the box needs to check the conversation again when the round starts");
     assert.equal(f.world.records.length, before + 1);
     assert.deepEqual([r.project, r.seatAdded], [{ id: RONDA, name: "Ronda" }, false]);
     assert.equal(f.calls.startJob.length + f.calls.startApproval.length, 1, "a continuation starts no new job and reads no memory");
@@ -1042,6 +1010,24 @@ test("conversation questions come from every Team conversation (Manta's too), ne
   }
 });
 
+test("AC-3 needsYou lists a form still pending in a chat Manta leads (one the box couldn't capture) in chatQuestions and counts it — once, never twice with the agent conversations — and never one of a job's or a trial's session", async () => {
+  const f = await fixture({ trials: { ownsSession: (sid) => sid === "ses_job" } }); // (a delegate job's session is refused the same way)
+  try {
+    f.world.questions.ses_led_chat = [{ id: "form_led", sessionID: "ses_led_chat", questions: [{ question: "Close #28, #35 and #39 as already done?", options: [{ label: "Yes (Recommended)" }, { label: "No" }] }] }];
+    f.world.questions[SES] = [{ id: "form_1", sessionID: SES, questions: [{ question: "Which project?" }] }];
+    f.world.questions.ses_job = [{ id: "form_job", sessionID: "ses_job", questions: [{ question: "A background job's" }] }];
+    const n = await f.engine.needsYou();
+    const led = n.chatQuestions.find((q) => q.id === "form_led");
+    assert.ok(led, "the led chat's pending form is listed");
+    assert.deepEqual([led.slug, led.agentName, led.sessionId, led.question, led.options], ["manta", "Manta", "ses_led_chat", "Close #28, #35 and #39 as already done?", ["Yes (Recommended)", "No"]]);
+    assert.equal(n.chatQuestions.filter((q) => q.id === "form_1").length, 1, "an agent conversation's form is listed once");
+    assert.equal(n.chatQuestions.some((q) => q.id === "form_job"), false, "a job never keeps a question pending");
+    assert.equal(n.count, n.questions.length + n.changes.length + n.reviews.length + n.chatQuestions.length, "the count includes it");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("SEAT added_by 'chat' reads back as 'chat' (the Seats tab shows it like 'mention')", async () => {
   const f = await fixture();
   try {
@@ -1101,17 +1087,17 @@ test("registeredFoldersOf: the registry's folders of the project that exist (new
   }
 });
 
-test("a task Dev starts from its own conversation is told to the suggestion counter (counted, but never the lead's offer)", async () => {
+test("a task Dev starts from its own conversation is told to the repeated-work counter", async () => {
   const noted = [];
-  const f = await fixture({ suggestions: { noteHandoff: (i) => (noted.push(i), { pending: Promise.resolve() }) } });
+  const f = await fixture({ handoffClusters: { noteHandoff: (i) => (noted.push(i), { pending: Promise.resolve() }) } });
   try {
     const b = startCall(f, { project: RONDA, title: "Fix Ronda", brief: "Make it pass." });
     const r = await f.engine.chatStart(b);
     assert.equal(r.ok, true);
     assert.equal(noted.length, 1);
     assert.deepEqual(
-      { jobId: noted[0].jobId, title: noted[0].title, brief: noted[0].brief, project: noted[0].project, chat: noted[0].chat, lead: noted[0].lead },
-      { jobId: r.jobId, title: "Fix Ronda", brief: "Make it pass.", project: RONDA, chat: SES, lead: false },
+      { jobId: noted[0].jobId, title: noted[0].title, brief: noted[0].brief, project: noted[0].project, chat: noted[0].chat, agent: noted[0].agent },
+      { jobId: r.jobId, title: "Fix Ronda", brief: "Make it pass.", project: RONDA, chat: SES, agent: "dev" },
     );
   } finally {
     await f.cleanup();

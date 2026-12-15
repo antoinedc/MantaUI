@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { createAgentsEngine, HANDOFF_NEEDS_PROJECT, OWN_CHAT_ONLY } from "./agents.mjs";
 import { createDelegateEngine } from "./delegate.mjs";
 import { validateEntry, projectPatterns } from "./projectActions.mjs";
+import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
+import { execGitRunner } from "./knowledge/testHelpers.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { renderLearned } from "./agentLearning.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS } from "./fixtures/agentProjectFixture.mjs";
@@ -18,7 +20,7 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, check
 const LEAD_SES = "ses_lead"; // Manta's own conversation (its folder is ~/.manta/agents/manta/home)
 const PROJ_SES = "ses_mantaui"; // an ordinary chat in the MantaUI project
 
-async function fixture({ makeDelegate, isGitRepo, requestDelivery } = {}) {
+async function fixture({ makeDelegate, requestDelivery, registry, topicsLead } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-handoff-project-"));
   const home = join(base, "home");
   const root = join(home, ".manta", "agents"); // where the box keeps them: inside Manta's own folders
@@ -70,20 +72,19 @@ async function fixture({ makeDelegate, isGitRepo, requestDelivery } = {}) {
   const engine = createAgentsEngine({
     ...baseDeps,
     requestDelivery,
+    ...(topicsLead ? { topicsLead } : {}),
     root,
     home,
     templatesDir,
     fs: recordingFs,
-    isGitRepo: isGitRepo ?? (async () => true),
     oc: {
       ...baseDeps.oc,
       listQuestions: async () => [],
     },
     delegate,
     tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
-    registry: projectRegistry(world),
+    registry: registry ?? projectRegistry(world),
     jobSessionState: async (sid, o) => (typeof delegate.jobSessionState === "function" ? delegate.jobSessionState(sid, o) : "none"), // the real delegate answers for a job's session
-    isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
     autonomyPolicy: async () => MODES.balanced,
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
@@ -98,9 +99,9 @@ let seq = 0;
 function hCall(f, over = {}, sessionID = LEAD_SES) {
   const n = ++seq;
   const body = { sessionID, messageID: `msg_${n}`, callID: `call_${n}`, agent: "dev", title: "Brand board mockups", brief: "Make three brand directions.", ...over };
-  const input = Object.fromEntries(["agent", "title", "brief", "project", "continueJob"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+  const input = Object.fromEntries(["agent", "title", "brief", "project", "continueJob", "topic", "item"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
   (f.world.messages[sessionID] ??= []).push({
-    info: { id: body.messageID, role: "assistant", agent: "build" },
+    info: { id: body.messageID, role: "assistant", agent: "build", ...(body.parentID ? { parentID: body.parentID } : {}) },
     parts: [{ type: "tool", tool: "agent_handoff", callID: body.callID, state: { status: "running", input } }],
   });
   return body;
@@ -278,6 +279,62 @@ test("a project chat handing off to ANOTHER project: it runs there with that pro
   }
 });
 
+// A handoff that continues a topic's work names it: the topic is checked against the calling chat before anything starts, then travels on the job record
+// (with the user message the turn answers) for the topics' floor.
+const topicsOf = (mine) => ({
+  projectChatOf: async () => ({ slug: "x", liveSessionId: PROJ_SES }),
+  topicInChat: (sessionId, topicId) => (sessionId === PROJ_SES && mine.includes(topicId) ? { ok: true, topicId } : { ok: false, error: "That topic isn't in this chat." }),
+});
+
+test("a handoff naming a topic of its chat carries it, and the message its turn answers, on the job; a topic of another chat is refused and nothing starts", async () => {
+  const f = await fixture({ topicsLead: topicsOf(["t_logo"]) });
+  try {
+    const r = await f.engine.handoff(hCall(f, { topic: "t_logo", parentID: "msg_user_dot" }, PROJ_SES));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(started(f)[0].topicId, "t_logo");
+    assert.equal(started(f)[0].turnMessageId, "msg_user_dot");
+    const before = started(f).length;
+    refused(await f.engine.handoff(hCall(f, { topic: "t_theirs" }, PROJ_SES)), "That topic isn't in this chat.");
+    assert.equal(started(f).length, before, "a refused topic starts nothing");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a handoff that names no topic carries none (only the turn's message); a box with no topics refuses a named one", async () => {
+  const f = await fixture({ topicsLead: topicsOf(["t_logo"]) });
+  try {
+    assert.equal((await f.engine.handoff(hCall(f, { parentID: "msg_user_1" }, PROJ_SES))).ok, true);
+    assert.equal("topicId" in started(f)[0], false);
+    assert.equal(started(f)[0].turnMessageId, "msg_user_1");
+  } finally {
+    await f.cleanup();
+  }
+  const bare = await fixture();
+  try {
+    refused(await bare.engine.handoff(hCall(bare, { topic: "t_logo" }, PROJ_SES)), "Topics exist only in a project's chat with Manta.");
+    nothingStarted(bare);
+  } finally {
+    await bare.cleanup();
+  }
+});
+
+test("a fix round (continueJob) can name the topic too; a handoff naming a tracker item stamps it for the floor", async () => {
+  const f = await fixture({ topicsLead: topicsOf(["t_logo"]) });
+  try {
+    const first = await f.engine.handoff(hCall(f, { item: "#12" }, PROJ_SES));
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.deepEqual(started(f)[0].itemRef, { item: "#12", project: MANTAUI });
+    f.world.records[0].status = "done";
+    const again = await f.engine.handoff(hCall(f, { continueJob: first.jobId, topic: "t_logo", brief: "Round 2.", parentID: "msg_user_2" }, PROJ_SES));
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(f.calls.continueJob[0].input.topicId, "t_logo");
+    assert.equal(f.calls.continueJob[0].input.turnMessageId, "msg_user_2");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("continueJob from the lead's own conversation keeps the stored project; a project that disagrees is refused", async () => {
   const f = await fixture();
   try {
@@ -339,6 +396,33 @@ test("agent_projects answers for the lead, from its own conversation and from a 
     }
   } finally {
     await f.cleanup();
+  }
+});
+
+test("folders outside any repository are projects of their own: agent_projects lists each with its folder, agent_handoff starts a task in one, and neither is the other", async () => {
+  const plains = await mkdtemp(join(tmpdir(), "agents-plain-projects-"));
+  let doc = emptyRegistry();
+  const registry = createProjectRegistry({ resolver: createIdentityResolver({ git: execGitRunner(), cacheMs: 0, home: join(plains, "nobody-home") }), load: async () => doc, save: async (d) => void (doc = JSON.parse(JSON.stringify(d))) });
+  const handbook = await realpath(await mkdir(join(plains, "handbook"), { recursive: true }).then(() => join(plains, "handbook")));
+  const recipes = await realpath(await mkdir(join(plains, "recipes"), { recursive: true }).then(() => join(plains, "recipes")));
+  const [a, b] = [await registry.identify(handbook), await registry.identify(recipes)];
+  assert.notEqual(a.slug, b.slug);
+  const f = await fixture({ registry });
+  try {
+    const listed = await f.engine.chatProjects(pCall(f, LEAD_SES));
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    assert.deepEqual(listed.projects.map((p) => [p.id, p.folder]).sort(), [[a.slug, handbook], [b.slug, recipes]].sort());
+    for (const [project, folder] of [[a.slug, handbook], [b.slug, recipes]]) {
+      const r = await f.engine.handoff(hCall(f, { project }));
+      assert.equal(r.ok, true, JSON.stringify(r));
+      const started = [...f.calls.startJob, ...f.calls.startApproval].at(-1);
+      assert.equal(started.parentDirectory, folder, "the task runs in that project's own folder");
+      assert.equal(started.project.slug, project);
+      assert.equal(started.isolation, "worktree", "an editing agent, not read-only");
+    }
+  } finally {
+    await f.cleanup();
+    await rm(plains, { recursive: true, force: true });
   }
 });
 
@@ -415,7 +499,11 @@ function realDelegate({ home, folders, world }, opts) {
       return { path: `/wt/${name}`, branch: `job/${name}` };
     },
     gitRemoveWorktree: async (i) => (rec.rmWorktree.push(i), { removed: true }),
-    gitRun: async (args) => ({ stdout: args.includes("rev-parse") ? "abc123\n" : "" }),
+    gitRun: async (args) => {
+      // `rev-parse --verify` is the question "does this folder have a commit?": a folder that is not a repository says so
+      if (args.includes("--verify") && !opts.git.has(args[args.indexOf("-C") + 1])) throw new Error("git exited 128: fatal: not a git repository (or any of the parent directories): .git");
+      return { stdout: args.includes("rev-parse") ? "abc123\n" : "" };
+    },
     readSession: async (sid) => (sessions.has(sid) ? { state: "found", session: structuredClone(sessions.get(sid)) } : { state: "missing" }),
     listActiveIds: async () => [],
     listChildSessions: async () => [],
@@ -433,8 +521,6 @@ function realDelegate({ home, folders, world }, opts) {
     sendChildPrompt: async (i) => void rec.send.push(i),
     deleteSession: async (sid) => (rec.del.push(sid), sessions.delete(sid)),
     postSynthetic: async () => {},
-    deliver: async () => undefined,
-    isCtoConversationSession: async () => false,
     listMessages: async () => [],
     clearProgress: async () => {},
     openCommandWindows: () => [],
@@ -462,10 +548,8 @@ async function realFixture(opts) {
   const f = await fixture({
     makeDelegate: (ctx) => {
       const o = opts(ctx);
-      holder.git = o.git; // the agents engine and the delegate agree on which folders are repositories
       return (holder.d = realDelegate(ctx, o));
     },
-    isGitRepo: async (dir) => holder.git?.has(dir) ?? true,
   });
   return Object.assign(f, { d: holder.d });
 }
@@ -522,7 +606,7 @@ test("through the real delegate: a knowledge-pin refusal removes the record, chi
   }
 });
 
-test("through the real delegate: a target folder that is not a git repository runs read-only in that folder (no worktree, isolation none), as any non-git folder does", async () => {
+test("through the real delegate: a target folder that is not a git repository is edited in place — no worktree, still an editing task with the same grants, never read-only", async () => {
   const f = await realFixture((ctx) => ({ git: new Set([ctx.folders[MANTAUI]]), pin: async () => ({ slug: RONDA }) })); // Ronda is NOT a repository
   try {
     f.d._rec.asked.length = 0;
@@ -530,20 +614,71 @@ test("through the real delegate: a target folder that is not a git repository ru
     assert.equal(r.ok, true, JSON.stringify(r));
     const rec = f.d._rec;
     const job = f.d._jobs[0];
-    assert.equal(job.isolation, "none");
+    assert.equal(job.isolation, "worktree");
     assert.equal(job.worktree, null);
     assert.equal(job.branch, null);
     assert.equal(rec.addWorktree.length, 0, "no worktree is attempted for a folder that is not a repository");
+    assert.ok(job.permission.some((r) => r.permission === "edit" && r.action === "allow") && job.permission.some((r) => r.permission === "bash" && r.action === "allow"), "it can edit and run commands");
     assert.equal(job.parentDirectory, f.folders[RONDA]);
     assert.deepEqual(rec.asked, [f.folders[RONDA]], "still the target's own page");
     assert.deepEqual([job.project, job.knowledgeProject], [{ slug: RONDA, name: "Ronda" }, RONDA]);
     // the same folder reached from the lead's own conversation behaves the same
-    const again = await f.engine.handoff(hCall(f, { project: RONDA }));
+    const again = await f.engine.handoff(hCall(f, { project: RONDA, title: "Brand board mockups, second look", brief: "A different piece of work in the same folder." })); // (the same work again would be refused as already running)
     assert.equal(again.ok, true, JSON.stringify(again));
-    assert.equal(f.d._jobs.at(-1).isolation, "none");
+    assert.equal(f.d._jobs.at(-1).isolation, "worktree");
   } finally {
     await f.cleanup();
   }
+});
+
+// ---- the same work is never started twice: the real handoff path, the real delegate ----
+
+const asChatTurn = (f, sessionID, text) => (f.world.messages[sessionID] ??= []).push({ info: { id: `u${++seq}`, role: "user" }, parts: [{ type: "text", text }] });
+const pinned = { slug: MANTAUI }; // what the knowledge pin answers: the project the launch is for
+const dedupeFixture = () => realFixture((ctx) => ({ git: new Set([ctx.folders[RONDA], ctx.folders[MANTAUI]]), pin: async () => ({ slug: pinned.slug }) }));
+
+test("the real handoff path: the same work 62 s later — another title, a changed chat excerpt — is refused as already running, with the code and the running job", async () => {
+  const f = await dedupeFixture();
+  try {
+    asChatTurn(f, PROJ_SES, "first thing the user said");
+    const first = await f.engine.handoff(hCall(f, { title: "Closed restaurants: send status + stamp", brief: "Send the status and stamp it." }, PROJ_SES));
+    assert.equal(first.ok, true, JSON.stringify(first));
+    asChatTurn(f, PROJ_SES, "something new said a minute later, so the dispatch prompt's chat excerpt is different now");
+    const again = await f.engine.handoff(hCall(f, { title: "Send closed status (retry)", brief: "Send the status and stamp it." }, PROJ_SES));
+    assert.deepEqual([again.ok, again.code, again.jobId], [false, "ALREADY_RUNNING", first.jobId], JSON.stringify(again));
+    assert.match(again.error, new RegExp(`already running: Dev's "Closed restaurants: send status \\+ stamp" \\(${first.jobId}\\)`));
+    assert.equal(f.d._jobs.length, 1, "no second job");
+    assert.equal(f.d._rec.create.length, 1, "no second session");
+  } finally { await f.cleanup(); }
+});
+
+test("the real handoff path: a chat in a sibling folder of the same project is refused too — the project is the resolved one, not the folder", async () => {
+  const f = await dedupeFixture();
+  try {
+    const sibling = join(f.base, "projects", "mantaui-sibling-worktree");
+    f.world.dirSlug.set(sibling, MANTAUI);
+    f.world.sessions.ses_sibling = { id: "ses_sibling", directory: sibling };
+    const first = await f.engine.handoff(hCall(f, { title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES));
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const again = await f.engine.handoff(hCall(f, { title: "Fix the palette", brief: "Make the palette darker." }, "ses_sibling"));
+    assert.deepEqual([again.ok, again.code, again.jobId], [false, "ALREADY_RUNNING", first.jobId], JSON.stringify(again));
+  } finally { await f.cleanup(); }
+});
+
+test("the real handoff path: distinct work is started; the same TITLE with a different brief is refused (the stated rule), and the refusal says how to start it anyway", async () => {
+  const f = await dedupeFixture();
+  try {
+    const first = await f.engine.handoff(hCall(f, { title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES));
+    assert.equal(first.ok, true);
+    assert.equal((await f.engine.handoff(hCall(f, { title: "Rework the logo", brief: "Redraw the logo." }, PROJ_SES))).ok, true, "different title and brief");
+    assert.equal((await f.engine.handoff(hCall(f, { agent: "architect", title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES))).ok, true, "another agent");
+    const sameTitle = await f.engine.handoff(hCall(f, { title: "Fix the palette", brief: "A completely different brief about fonts." }, PROJ_SES));
+    assert.equal(sameTitle.code, "ALREADY_RUNNING");
+    assert.match(sameTitle.error, /give it a different title and brief/);
+    // the same work in ANOTHER project is not a duplicate
+    pinned.slug = RONDA;
+    assert.equal((await f.engine.handoff(hCall(f, { project: RONDA, title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES))).ok, true);
+  } finally { pinned.slug = MANTAUI; await f.cleanup(); }
 });
 
 // ---- the lead leads a job's session once the job has ended (through the real delegate: its own nesting rule is in the way) ----

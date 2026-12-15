@@ -357,7 +357,15 @@ export function isRenderableRow(
  *  - `rowId`: id of the visible row that actually DRAWS the message, i.e. the
  *    element carrying `data-message-id` to flash.
  */
-export type RowLocation = { index: number; rowId: string };
+export type RowLocation = {
+  index: number;
+  rowId: string;
+  /**
+   * Set when the message is drawn inside a folded background block: opens what hides it and returns the id of the element that draws the
+   * message itself (the reply, not the block's first row). Call it only to jump TO the message (search, artifacts), never to restore a position.
+   */
+  reveal?: () => string;
+};
 
 /**
  * Resolve a message id to the visible row that draws it.

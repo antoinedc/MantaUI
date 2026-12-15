@@ -24,9 +24,13 @@
 // Reads (a session's parent / title / directory, the inline-`task` classification) happen in background passes
 // that call `recompute()`; `annotateProjects` itself stays synchronous.
 
-import { completionOwnerOf } from "./delegate.mjs";
+import { completionOwnerOf, ownerByDirectory as delegateOwnerByDirectory } from "./delegate.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { displayTitle } from "./jobTitle.mjs";
+import { isAgentHomeDir, sessionRole } from "../shared/sessionRail.mjs";
+import { MANTA_WORKSPACE, decideWorkspaceConversation } from "./workspaceConversation.mjs";
+
+export { sessionRole };
 
 /** A windowless session that just ended its turn stays a row this long (spec §2). */
 export const LINGER_MS = 30_000;
@@ -208,7 +212,14 @@ const nestingSignature = (projects) =>
     .join("|");
 
 /** What a client renders: the old nesting AND the tree (structure, titles, job status). A change re-reads the list. */
-const treeSignature = (projects) => `${nestingSignature(projects)}§${JSON.stringify((projects ?? []).map((p) => p.tree ?? null))}`;
+// `live` on a chat or terminal row flips with every turn and is read by nobody (the client counts live work BENEATH a chat), so it
+// is left out: a turn starting must not re-send the whole session list.
+function treeReplacer(key, value) {
+  return key === "live" && (this.role === "chat" || this.role === "terminal") ? undefined : value;
+}
+// The workspace's one conversation is part of what a client renders (its dot flips with every turn, by design: the row's dot is the box's).
+const treeSignature = (projects) =>
+  `${nestingSignature(projects)}§${JSON.stringify((projects ?? []).map((p) => p.tree ?? null), treeReplacer)}§${JSON.stringify((projects ?? []).map((p) => p.conversation ?? null))}`;
 
 const jobsSignature = (list) =>
   (list ?? [])
@@ -216,29 +227,13 @@ const jobsSignature = (list) =>
     .sort()
     .join("|");
 
-const trimSlashes = (p) => (typeof p === "string" && p.length > 1 ? p.replace(/\/+$/, "") : p);
-
 /**
- * The tmux project that owns a directory: an exact match on a project's cwd or a window's path wins; otherwise the most
- * specific project path that contains the directory; last, a window inside it. "/" owns nothing. (The same direction
- * delegate.mjs's `ownerByDirectory` matches; kept here so the tree needs nothing from delegate's internals.)
+ * The tmux project that owns a directory (delegate.mjs's `ownerByDirectory`: an exact match on a project's cwd or a window's
+ * path wins; otherwise the most specific project path that contains the directory; last, a window inside it. "/" owns nothing),
+ * as its session name.
  */
 export function ownerByDirectory(projects, directory) {
-  const dir = trimSlashes(directory);
-  if (typeof dir !== "string" || !dir.startsWith("/")) return null;
-  let best = null;
-  for (const p of Array.isArray(projects) ? projects : []) {
-    const paths = [p.defaultCwd, ...(p.windows || []).map((w) => w?.paneCurrentPath)].map(trimSlashes);
-    for (const pp of paths) {
-      if (typeof pp !== "string" || !pp.startsWith("/") || pp === "/") continue;
-      let score = 0;
-      if (pp === dir) score = 1_000_000 + pp.length;
-      else if (dir.startsWith(pp + "/")) score = pp.length;
-      else if (pp.startsWith(dir + "/")) score = 1;
-      if (score > 0 && (!best || score > best.score)) best = { score, tmuxSession: p.tmuxSession };
-    }
-  }
-  return best ? best.tmuxSession : null;
+  return delegateOwnerByDirectory(projects, directory)?.tmuxSession ?? null;
 }
 
 /**
@@ -275,7 +270,20 @@ const CYCLE = Symbol("cycle");
 
 const isTerminalStatus = (j) => j?.status === "done" || j?.status === "failed" || j?.status === "stopped";
 /** A job whose child still has a place in the tree: running/paused, or finished with its result not yet delivered. */
-const isLiveJob = (j) => !isTerminalStatus(j) || j?.completionDelivery === "pending" || j?.launchState === "uncertain";
+// (a queued task has no session yet: nothing of it belongs in the tree)
+const isLiveJob = (j) => j?.status !== "queued" && (!isTerminalStatus(j) || j?.completionDelivery === "pending" || j?.launchState === "uncertain");
+
+const ROLE_FACTS_TTL_MS = 60_000; // how long the routine-run / agent-home lists are trusted before a background re-read
+const EMPTY_RECHECK_MS = 60_000; // an "empty" answer is re-read after this (a first message may have arrived); "not empty" is final
+const EMPTY_FAIL_BACKOFF_MS = 30_000;
+const PERSON_RECHECK_MS = 60_000; // "the person has typed nothing in this routine run" is re-read after this; "has typed" is final
+const PERSON_FAIL_BACKOFF_MS = 30_000;
+const PERSON_BATCH = 50;
+const EMPTY_BATCH = 100;
+const LED_CHAT_TTL_MS = 60_000; // a project's led chat is re-read at most this often
+const FOLDER_FAIL_BACKOFF_MS = 30_000;
+const FOLDER_PROJECT_TTL_MS = 60_000; // a workspace folder's registry project is looked up at most this often (a stale answer stands meanwhile)
+
 const boundMap = (m, cap) => {
   while (m.size > cap) m.delete(m.keys().next().value);
 };
@@ -304,11 +312,28 @@ const boundMap = (m, cap) => {
  * @param {(fn: () => void, ms: number) => unknown} [d.setTimer]  hydration retry timer
  * @param {(sid: string) => string[]} [d.chainOf]  handoff replacement chain of a session (all members; default: just itself)
  * @param {(sid: string) => string|null} [d.successorOf]  the session that replaced `sid`, one step
- * @param {(sid: string) => Promise<boolean>} [d.isCtoConversationSession]  the CTO conversation is never a row
- * @param {(sid: string) => Promise<boolean>} [d.isInternalSession]  neither is a Manta-internal session
+ * @param {(sid: string) => Promise<boolean>} [d.isInternalSession]  a Manta-internal session is never a row
  * @param {(a: {project: string, windowIndex: number, sessionId: string}) => Promise<{closed: boolean}>} [d.closeViewWindow]
  *   closes one viewer window (`@manta-owner=view`) whose session has been finished for LINGER_MS; it re-checks the window and
  *   the session under the session's resource lock. Absent → viewer windows are never closed by the box.
+ * @param {() => Promise<Iterable<string>>} [d.loadRoutineRunSessions]  the session ids routine runs name (a session's role)
+ * @param {() => Promise<{topicSources: Set<string>, projectChats: Set<string>, threads?: Array<{project: string, liveSessionId: string, lineage: string[], waiting: boolean|null, inProgress: boolean|null}>}|null>} [d.loadTopicRoles]
+ *   phase 3a: sessions that became the history of a project's topics (role `topicSource`, not a root) and the live sessions of the project chats
+ *   (`projectChat: true`); `threads` = each project chat with every session of its lineage and what its topics are doing (the workspace's one conversation). `null` = not ready yet
+ * @param {() => Promise<{roots: string[], leads: string[]}|null>} [d.loadAgentHomes]  the folders that hold agents' homes (`<root>/<slug>/home`:
+ *   the agents folder and the retired ones) and the lead's slug(s): a session in a non-lead home is an agent conversation, never a chat row.
+ *   `null` = not ready yet (asked again on the next pass)
+ * @param {(projects: string[]) => Promise<Record<string, string>|null>} [d.loadLedChats]  for these registry projects (slugs), the chat Manta
+ *   leads that the tracker posts its questions into (its most recently active one): `{ [slug]: sessionId }`, a project with none left out. Work
+ *   started by a hidden session (the tracker's) hangs under that chat. Read in the background, never per pass; `null` = not ready yet
+ * @param {() => Promise<{sessionId: string|null, lineage: string[]}|null>} [d.loadMantaConversation]  the lead's one conversation: its live session (follows its
+ *   handoff chain) and every session of that chain; `sessionId: null` = it has none yet. Read in the background with the other role facts; `null` = not ready yet
+ * @param {(folder: string) => Promise<string|null>} [d.projectOfFolder]  the registry project (slug) a workspace's folder belongs to, by a READ-ONLY lookup that
+ *   never registers anything; `null` = none (a container folder included). Read in the background, once a minute per folder; a throw = not known yet
+ * @param {(ids: string[]) => Promise<Record<string, {empty: boolean, createdAt: number|null}>>} [d.sessionEmptiness]  which of these
+ *   sessions hold no message at all, read in the db worker (never on the main thread)
+ * @param {(ids: string[]) => Promise<Iterable<string>|null>} [d.routineRunPerson]  which of these routine-run sessions hold a message the person
+ *   typed (the box's founder test), read in the db worker. Such a run is a regular `chat`, not a `routineRun`. `null` = not ready yet
  * @param {() => number} [d.now]
  */
 export function createSessionStatus(d) {
@@ -324,7 +349,7 @@ export function createSessionStatus(d) {
   let placement = new Map(); // `${project}\0${sid}` -> last confidently projected parentWindowIndex
   // ---- the tree's own state (all keyed by session id or conversation key; bounded) ----
   const info = new Map(); // sid -> { title, directory, internal } from the one session read per candidate
-  const special = new Map(); // sid -> boolean: the CTO conversation or a provenance-internal session (decided once)
+  const special = new Map(); // sid -> boolean: a provenance-internal session (decided once)
   const inlineState = new Map(); // sid -> { state: "inline"|"no"|"unsure", reads }: is it an inline foreground `task` child?
   const gateAt = new Map(); // sid -> when its last background gate evaluation started
   const gateAttempts = new Map(); // sid -> consecutive evaluations that could not conclude
@@ -347,6 +372,33 @@ export function createSessionStatus(d) {
   let background = Promise.resolve();
   let jobs = [];
   let stopped = new Set();
+  // ---- the facts a session's role is decided from, besides the job records (loaded in the background) ----
+  let routineSessions = new Set();
+  let agentHomes = { roots: [], leads: [] };
+  // consolidated work, phase 3a: chats the applied migration turned into the history of a project's topics, and the project chats' live sessions
+  let topicRoles = { sources: new Set(), chats: new Set() };
+  let roleFactsAt = -Infinity;
+  let roleFactsLoading = false;
+  // the workspace's one conversation (contract C1): facts read in the background, never per pass; `null` / `undefined` = not loaded yet
+  let topicThreads = null; // every project chat: [{ project, key, liveSessionId, lineage, waiting, inProgress }]
+  let mantaConversation; // the lead's one conversation: { sessionId, lineage }
+  let homesLoaded = !d.loadAgentHomes;
+  let routinesLoaded = !d.loadRoutineRunSessions;
+  const folderProjects = new Map(); // workspace folder -> { slug: string|null, at }
+  let folderLoading = false;
+  let folderFailedAt = -Infinity;
+  const updatedAt = new Map(); // sid -> when opencode says the session last changed (read with the session; never re-read for this)
+  const ledChats = new Map(); // registry project slug -> the led chat's session id (the tracker's posting rule), or null for none
+  const ledAt = new Map(); // slug -> when it was last read
+  let ledLoading = false;
+  const emptyInfo = new Map(); // sid -> { empty, createdAt, at }
+  const personRuns = new Set(); // routine-run sessions in which the person has typed a message: final once true
+  const personChecked = new Map(); // routine-run session -> when "no message of the person's" was last read (re-read after a minute)
+  let needPerson = new Set(); // the routine-run sessions the last tree pass could not decide
+  let personLoading = false;
+  let personFailedAt = -Infinity;
+  let emptyLoading = false;
+  let emptyFailedAt = -Infinity;
   const lastEmitted = new Map(); // sid -> JSON of the last payload sent
   let tickScheduled = false;
   let attempt = 0;
@@ -410,7 +462,11 @@ export function createSessionStatus(d) {
    * `subagents` = running descendants at any depth plus those waiting on a question / permission.
    */
   function allPayloads() {
-    const { statusGraph: graph, layout } = computeAnnotated(lastProjects ?? syntheticProjects());
+    return computeAnnotated(lastProjects ?? syntheticProjects(), { conversations: false }).payloads();
+  }
+
+  /** The payloads of one computed pass (`computeAnnotated`'s graph and layout). */
+  function payloadsOf(graph, layout) {
     const targets = new Map(layout.statusNodes);
     for (const sid of d.windowedSessionIds()) {
       const n = graph.canon(sid);
@@ -506,7 +562,9 @@ export function createSessionStatus(d) {
     const liveChildren = new Set();
     const recordChildren = new Set(); // every non-superseded record's child: a delegate record proves a background (not inline) child
     const jobByChild = new Map(); // child -> the record shown on its row (last non-superseded one, as annotateJobs does)
+    const allChildren = new Set(); // every record's child, superseded ones included (a session's role)
     for (const j of jobs) {
+      if (j?.childSessionID) allChildren.add(j.childSessionID);
       if (!j?.childSessionID || j.supersededBy) continue;
       annotated.add(j.childSessionID);
       recordChildren.add(j.childSessionID);
@@ -514,7 +572,7 @@ export function createSessionStatus(d) {
       if (isLiveJob(j)) liveChildren.add(j.childSessionID);
       if (completionOwnerOf(j) !== "opencode" && j.parentSessionID && j.parentSessionID !== j.childSessionID) ruleOne.set(j.childSessionID, j.parentSessionID);
     }
-    return { annotated, ruleOne, liveChildren, recordChildren, jobByChild };
+    return { annotated, ruleOne, liveChildren, recordChildren, jobByChild, allChildren };
   }
 
   /** The explicit link entry of a session, defended against a throwing store. */
@@ -696,8 +754,8 @@ export function createSessionStatus(d) {
   }
 
   /**
-   * Is a WINDOWLESS node eligible to be a row? "ok" | "excluded" | "unknown". Exclusions (spec §2): marked internal, the CTO
-   * conversation, a provenance-internal session, an uncommitted handoff successor, an inline foreground `task` child. A
+   * Is a WINDOWLESS node eligible to be a row? "ok" | "excluded" | "unknown". Exclusions (spec §2): marked internal,
+   * a provenance-internal session, an uncommitted handoff successor, an inline foreground `task` child. A
    * child of a live job record is exempt (the record is the row). `need` collects the sessions a background read would resolve.
    */
   function gateOf(node, graph, need) {
@@ -717,7 +775,7 @@ export function createSessionStatus(d) {
       return liveJob ? "ok" : "unknown";
     }
     if (inf.internal) return "excluded";
-    if (d.isCtoConversationSession || d.isInternalSession) {
+    if (d.isInternalSession) {
       const s = special.get(node);
       if (s === undefined) {
         need.add(node);
@@ -845,7 +903,8 @@ export function createSessionStatus(d) {
     const shown = new Map(nodes);
     const lingering = [];
     for (const [sid, until] of lingerUntil) if (until > t) lingering.push(sid);
-    const candidates = [...running, ...pendingAskIds(), ...lingering, ...graph.rec.liveChildren];
+    // a project chat (consolidated work, stage 3a) is always a row, window or not: it is where the project's topics live
+    const candidates = [...running, ...pendingAskIds(), ...lingering, ...graph.rec.liveChildren, ...topicRoles.chats];
     for (const sid of candidates) {
       const n = graph.canon(sid);
       if (shown.has(n) || gone(n)) continue;
@@ -869,6 +928,14 @@ export function createSessionStatus(d) {
     let placed = new Map();
     const unknown = new Set();
     const parentKeys = new Map();
+    const needLed = new Set(); // registry projects with work a hidden session started: their led chat is read in the background
+    const orphanNested = new Set(); // sessions nested under a led chat for that reason (they need no workspace of their own to nest)
+    /** The registry project a job's record names (`{slug, name}` or the slug itself), or null. */
+    const projectSlugOf = (N) => {
+      const pr = recordFor(N)?.project;
+      const slug = typeof pr === "string" ? pr : pr?.slug;
+      return typeof slug === "string" && slug ? slug : null;
+    };
     const authProjects = (N) => {
       const s = new Set();
       for (const w of N.windows) if (projectByName.has(w.project)) s.add(w.project);
@@ -917,6 +984,20 @@ export function createSessionStatus(d) {
             }
           }
         }
+        // Work a hidden session started (the tracker's own conversation) has no chat of its own above it: it hangs under the chat Manta leads in
+        // its project, the one the tracker posts into. With no such chat row it stays a root and the client folds it into one "Agent work" line.
+        if (!parent && walk.end !== "cycle" && d.loadLedChats && walk.path.length > 0) {
+          const slug = projectSlugOf(N);
+          if (slug && gateOf(walk.path[0], graph, need) === "excluded") {
+            needLed.add(slug);
+            const led = ledChats.get(slug);
+            const ln = led ? graph.canon(led) : null;
+            if (ln && ln !== sid && shown.has(ln) && !dropped.has(ln) && !graph.walkUp(ln).path.includes(sid)) {
+              parent = ln;
+              orphanNested.add(sid);
+            }
+          }
+        }
         let certain = true;
         if (!parent && walk.end === "unknown") {
           certain = false;
@@ -957,7 +1038,7 @@ export function createSessionStatus(d) {
           const r = resolve(P);
           if (r) {
             const a = authProjects(N);
-            if (a.size === 0 || a.has(r.project)) res = { root: r.root, project: r.project, parent: P };
+            if (a.size === 0 || a.has(r.project) || orphanNested.has(sid)) res = { root: r.root, project: r.project, parent: P };
           }
         }
         if (!res) {
@@ -1036,17 +1117,358 @@ export function createSessionStatus(d) {
       list.sort((a, b) => a.group - b.group || a.order - b.order);
       trees.set(p.tmuxSession, list.map((x) => x.node));
     }
-    return { trees, statusNodes, placeIdx, need, parentKeys, unknown };
+    return { trees, statusNodes, placeIdx, need, parentKeys, unknown, needLed };
   }
 
-  /** The session list with each job window's `parentWindowIndex` taken from the graph (today's output until hydrated), and `tree`. */
-  function computeAnnotated(projects) {
+  // ---- session roles (consolidated work, phase 1) ----------------------------------------------------------------
+  //
+  // Every row the box sends carries `role` (what the session is, `sessionRole`), `live` (work is running / paused /
+  // waiting on an answer / a job's result not yet delivered) and, for a chat root with no message at all, `empty` + `createdAt`.
+  // The sidebar decides what to draw from these; nothing client-side guesses. Nothing here does I/O: the facts that are not
+  // already held (routine runs, agent homes, which sessions are empty) are read in the background and the tree recomputed.
+
+  /** Decorate every row of every tree, in place (the rows are built fresh on every pass). Returns the chat roots whose emptiness is unknown or stale. */
+  function decorateTrees(trees, graph) {
+    const t = now();
+    const asks = pendingAskIds();
+    const needEmpty = new Set();
+    needPerson = new Set();
+    const visit = (n, isRoot) => {
+      const sid = n.sessionId;
+      const members = sid ? graph.chainInfo(sid).members : [];
+      let parentID = null;
+      let routineRun = false;
+      let personTyped = false;
+      let directory = null;
+      const routineMembers = [];
+      for (const m of members) {
+        parentID ??= parentOf.get(m) ?? null;
+        const inf = info.get(m);
+        if (routineSessions.has(m) || inf?.routineId) {
+          routineRun = true;
+          routineMembers.push(m);
+          if (personRuns.has(m)) personTyped = true;
+        }
+        directory ??= inf?.directory ?? null;
+      }
+      // A routine run in which the person sent a message of their own is a conversation now: a regular chat. The routine's record and the
+      // session's metadata are untouched (the Routines page still links the run to it); only the row's role changes.
+      if (routineRun && personTyped) routineRun = false;
+      else if (routineRun && d.routineRunPerson) {
+        for (const m of routineMembers) {
+          const c = personChecked.get(m);
+          if (!c || t - c >= PERSON_RECHECK_MS) needPerson.add(m);
+        }
+      }
+      n.role = sessionRole({
+        sessionId: sid,
+        jobRecord: members.some((m) => graph.rec.allChildren.has(m)),
+        parentID,
+        routineRun,
+        agentHome: isAgentHomeDir(directory, agentHomes),
+        topicSource: members.some((m) => topicRoles.sources.has(m)),
+      });
+      if (members.some((m) => topicRoles.chats.has(m))) n.projectChat = true;
+      n.live =
+        members.some((m) => running.has(m) || asks.has(m)) ||
+        members.some((m) => {
+          const j = graph.rec.jobByChild.get(m);
+          return j ? isLiveJob(j) : false;
+        });
+      if (isRoot && n.role === "chat" && sid && d.sessionEmptiness) {
+        const e = emptyInfo.get(sid);
+        if (e) {
+          if (e.createdAt != null) n.createdAt = e.createdAt;
+          if (e.empty) n.empty = true;
+        }
+        if (!e || ((e.empty || e.absent) && t - e.at >= EMPTY_RECHECK_MS)) needEmpty.add(sid);
+      }
+      for (const c of n.children) visit(c, false);
+    };
+    for (const roots of trees.values()) for (const r of roots) visit(r, true);
+    return needEmpty;
+  }
+
+  /** Re-read the routine-run sessions, agent homes, topic roles and Manta's conversation in the background when they are older than a minute. */
+  function touchRoleFacts() {
+    if (roleFactsLoading || (!d.loadRoutineRunSessions && !d.loadAgentHomes && !d.loadTopicRoles && !d.loadMantaConversation) || now() - roleFactsAt < ROLE_FACTS_TTL_MS) return;
+    roleFactsLoading = true;
+    roleFactsAt = now(); // a failed read is not retried in a loop: the last facts stand until the next minute
+    void queueBackground(async () => {
+      let changed = false;
+      try {
+        let topicsFailed = false;
+        let mantaFailed = false;
+        const [runs, homes, roles, manta] = await Promise.all([
+          d.loadRoutineRunSessions ? d.loadRoutineRunSessions() : null,
+          d.loadAgentHomes ? d.loadAgentHomes() : null,
+          d.loadTopicRoles
+            ? d.loadTopicRoles().catch((e) => {
+                // without these a topic's old conversation just stays a row: more rows, never fewer
+                topicsFailed = true;
+                console.warn("[sessions] could not read which chats became topics' history:", e?.message ?? e);
+                return null;
+              })
+            : null,
+          d.loadMantaConversation
+            ? d.loadMantaConversation().catch((e) => {
+                // without it the agents' workspace is drawn as it always was
+                mantaFailed = true;
+                console.warn("[sessions] could not read Manta's conversation for its sidebar row:", e?.message ?? e);
+                return null;
+              })
+            : null,
+        ]);
+        if (roles?.topicSources && roles?.projectChats) {
+          const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+          if (!same(roles.topicSources, topicRoles.sources) || !same(roles.projectChats, topicRoles.chats)) changed = true;
+          topicRoles = { sources: new Set(roles.topicSources), chats: new Set(roles.projectChats) };
+          if (Array.isArray(roles.threads)) {
+            if (JSON.stringify(roles.threads) !== JSON.stringify(topicThreads)) changed = true;
+            topicThreads = roles.threads;
+          }
+        } else if (d.loadTopicRoles && !topicsFailed) {
+          roleFactsAt = -Infinity; // the topics engine is not up yet: ask again on the next pass
+        }
+        if (manta && typeof manta === "object" && "sessionId" in manta) {
+          if (JSON.stringify(manta) !== JSON.stringify(mantaConversation)) changed = true;
+          mantaConversation = { sessionId: typeof manta.sessionId === "string" && manta.sessionId ? manta.sessionId : null, lineage: Array.isArray(manta.lineage) ? manta.lineage : [] };
+        } else if (d.loadMantaConversation && !mantaFailed) {
+          roleFactsAt = -Infinity; // the agents engine is not up yet: ask again on the next pass
+        }
+        if (runs) {
+          const next = new Set(runs);
+          if (next.size !== routineSessions.size || [...next].some((x) => !routineSessions.has(x))) changed = true;
+          routineSessions = next;
+          if (!routinesLoaded) changed = true;
+          routinesLoaded = true;
+        }
+        if (homes && Array.isArray(homes.roots)) {
+          if (JSON.stringify(homes) !== JSON.stringify(agentHomes)) changed = true;
+          agentHomes = { roots: homes.roots, leads: Array.isArray(homes.leads) ? homes.leads : [] };
+          if (!homesLoaded) changed = true;
+          homesLoaded = true;
+        } else if (d.loadAgentHomes) {
+          roleFactsAt = -Infinity; // the agents engine is not up yet: ask again on the next pass
+        }
+      } catch (e) {
+        // Without these facts a routine run or an agent conversation reads as a chat: more rows, never fewer.
+        console.warn("[sessions] could not read the routine runs / agent homes for the session roles:", e?.message ?? e);
+      } finally {
+        roleFactsLoading = false;
+      }
+      if (changed) recompute();
+    });
+  }
+
+  /**
+   * The registry project of each workspace folder the conversation decision still needs (read-only lookups, in the background, at most once a minute per
+   * folder). `undefined` from the reader = the registry is not open yet; a throw = it could not be asked. Either way nothing is cached, the workspace keeps
+   * its old row, and the next try waits 30 s.
+   */
+  function loadFoldersFor(folders) {
+    if (!d.projectOfFolder || folderLoading || !folders || folders.size === 0 || now() - folderFailedAt < FOLDER_FAIL_BACKOFF_MS) return;
+    folderLoading = true;
+    const batch = [...folders];
+    void queueBackground(async () => {
+      let changed = false;
+      try {
+        for (const folder of batch) {
+          try {
+            const found = await d.projectOfFolder(folder);
+            if (found === undefined) {
+              folderFailedAt = now();
+              continue;
+            }
+            const slug = typeof found === "string" && found ? found : null;
+            if (folderProjects.get(folder)?.slug !== slug) changed = true;
+            folderProjects.delete(folder);
+            folderProjects.set(folder, { slug, at: now() });
+          } catch (e) {
+            folderFailedAt = now();
+            console.warn(`[sessions] could not look up the project of ${folder}:`, e?.message ?? e);
+          }
+        }
+        boundMap(folderProjects, MAX_TREE_STATE);
+      } finally {
+        folderLoading = false;
+      }
+      if (changed) recompute();
+    });
+  }
+
+  /** The led chat of each registry project that has work a hidden session started: read in the background, at most once a minute per project. */
+  function loadLedChatsFor(slugs) {
+    if (!d.loadLedChats || ledLoading || !slugs || slugs.size === 0) return;
+    const t = now();
+    const due = [...slugs].filter((slug) => t - (ledAt.get(slug) ?? -Infinity) >= LED_CHAT_TTL_MS);
+    if (due.length === 0) return;
+    ledLoading = true;
+    for (const slug of due) ledAt.set(slug, t); // a failed read is not retried in a loop: the last answer stands until the next minute
+    void queueBackground(async () => {
+      let changed = false;
+      try {
+        const found = await d.loadLedChats(due);
+        if (found && typeof found === "object") {
+          for (const slug of due) {
+            const sid = typeof found[slug] === "string" && found[slug] ? found[slug] : null;
+            if ((ledChats.get(slug) ?? null) !== sid) changed = true;
+            ledChats.set(slug, sid);
+          }
+          boundMap(ledChats, MAX_TREE_STATE);
+          boundMap(ledAt, MAX_TREE_STATE);
+        } else {
+          for (const slug of due) ledAt.delete(slug); // the agents engine is not up yet: ask again on the next pass
+        }
+      } catch (e) {
+        // Without it that work stays a root and the client folds it into one "Agent work" line: still shown, never lost.
+        console.warn("[sessions] could not read the chats Manta leads for the work its tracker started:", e?.message ?? e);
+      } finally {
+        ledLoading = false;
+      }
+      if (changed) recompute();
+    });
+  }
+
+  /** Which chat roots hold no message at all: one db-worker read per pass, throttled after a failure. */
+  function loadEmptiness(ids) {
+    if (!d.sessionEmptiness || emptyLoading || !ids || ids.size === 0 || now() - emptyFailedAt < EMPTY_FAIL_BACKOFF_MS) return;
+    emptyLoading = true;
+    const batch = [...ids].slice(0, EMPTY_BATCH);
+    void queueBackground(async () => {
+      let changed = false;
+      try {
+        const res = (await d.sessionEmptiness(batch)) ?? {};
+        for (const sid of batch) {
+          const v = res[sid];
+          // A session the store does not know yet is not empty (it keeps its row) and is asked about again in a minute.
+          const next = v ? { empty: v.empty === true, createdAt: Number.isFinite(v.createdAt) ? v.createdAt : null, at: now() } : { empty: false, createdAt: null, absent: true, at: now() };
+          const was = emptyInfo.get(sid);
+          if (!was || was.empty !== next.empty || was.createdAt !== next.createdAt) changed = true;
+          emptyInfo.set(sid, next);
+        }
+        boundMap(emptyInfo, MAX_TREE_STATE);
+      } catch (e) {
+        // Unknown never reads as empty: the chat keeps its row.
+        emptyFailedAt = now();
+        console.warn("[sessions] could not read which conversations are empty:", e?.message ?? e);
+      } finally {
+        emptyLoading = false;
+      }
+      if (changed) recompute();
+    });
+  }
+
+  /**
+   * Which routine-run sessions hold a message the person typed (the box's own founder test, read in the db worker): one batched read per pass,
+   * throttled after a failure. Unknown never reads as "typed": the run keeps its role. `null` = the reader is not up yet (asked again on the next pass).
+   */
+  function loadPersons() {
+    if (!d.routineRunPerson || personLoading || needPerson.size === 0 || now() - personFailedAt < PERSON_FAIL_BACKOFF_MS) return;
+    personLoading = true;
+    const batch = [...needPerson].slice(0, PERSON_BATCH);
+    void queueBackground(async () => {
+      let changed = false;
+      try {
+        const typed = await d.routineRunPerson(batch);
+        if (typed) {
+          const found = new Set(typed);
+          for (const sid of batch) {
+            if (found.has(sid)) {
+              if (!personRuns.has(sid)) changed = true;
+              personRuns.add(sid);
+              personChecked.delete(sid);
+            } else {
+              personChecked.set(sid, now());
+            }
+          }
+          boundMap(personRuns, MAX_TREE_STATE);
+          boundMap(personChecked, MAX_TREE_STATE);
+        }
+      } catch (e) {
+        personFailedAt = now();
+        console.warn("[sessions] could not read which routine runs the person has written in:", e?.message ?? e);
+      } finally {
+        personLoading = false;
+      }
+      if (changed) recompute();
+    });
+  }
+
+  /**
+   * The workspace folder the registry project of a workspace is looked up from: the directory the workspace started in (tmux's session path, which
+   * a `cd` in a terminal window cannot change); when none is recorded, the first window's live folder. `null` = it has none.
+   */
+  const workspaceFolder = (p) => {
+    for (const f of [p.startPath, p.defaultCwd]) if (typeof f === "string" && f && f !== "~") return f;
+    return null;
+  };
+
+  /**
+   * The workspace's one conversation (contract C1) for every workspace the facts allow, in place of nothing: a workspace whose facts are not loaded
+   * yet gets no `conversation` (the client draws it as it always did). Pure over held state: it reads nothing; folders it still needs a registry
+   * lookup for are returned in `folderNeed`.
+   */
+  function withConversations(list, layout, graph, payloads) {
+    const folderNeed = new Set();
+    const t = now();
+    const dotOfPayload = (pl) => (pl.attention ?? pl.attentionBelow ?? null) != null ? "waiting" : pl.running || pl.busy ? "running" : "idle";
+    const rowDot = (sid) => {
+      const m = payloads();
+      const pl = m.get(sid) ?? m.get(graph.canon(sid));
+      if (pl) return dotOfPayload(pl);
+      // a session with no row of its own in this pass (cold pass, no window): its own turn / ask
+      const members = graph.chainInfo(sid).members;
+      const asks = pendingAskIds();
+      return members.some((x) => asks.has(x)) ? "waiting" : members.some((x) => running.has(x)) ? "running" : "idle";
+    };
+    const activityOf = (sid) => Math.max(0, ...graph.chainInfo(sid).members.map((x) => updatedAt.get(x) ?? 0));
+    const out = list.map((p) => {
+      const tree = layout.trees.get(p.tmuxSession) ?? [];
+      const isManta = p.tmuxSession === MANTA_WORKSPACE;
+      let folderProject;
+      if (!isManta) {
+        const folder = workspaceFolder(p);
+        if (!d.projectOfFolder) folderProject = undefined;
+        else if (!folder) folderProject = null;
+        else {
+          const e = folderProjects.get(folder);
+          if (!e || t - e.at >= FOLDER_PROJECT_TTL_MS) folderNeed.add(folder);
+          folderProject = e ? e.slug : undefined;
+        }
+      }
+      const conversation = decideWorkspaceConversation({
+        isManta,
+        manta: mantaConversation,
+        windows: (p.windows ?? []).map((w) => ({ index: w.index, sessionId: w.opencodeSessionId ?? null })),
+        threads: topicThreads,
+        folderProject,
+        chatsReady: homesLoaded && routinesLoaded,
+        chats: tree
+          .filter((n) => n.role === "chat" && n.sessionId)
+          .map((n) => ({ sessionId: n.sessionId, windowIndex: n.windowIndex, live: n.live === true, empty: n.empty === true, activity: activityOf(n.sessionId) })),
+        rowDot,
+      });
+      return conversation ? { ...p, tree, conversation } : { ...p, tree };
+    });
+    return { out, folderNeed };
+  }
+
+  /** The session list with each job window's `parentWindowIndex` taken from the graph (today's output until hydrated), `tree`, and `conversation`. */
+  function computeAnnotated(projects, { conversations = true } = {}) {
     const base = annotateJobs(projects, jobs);
     const graph = buildGraph(projects);
-    const attach = (list, layout) => list.map((p) => ({ ...p, tree: layout.trees.get(p.tmuxSession) ?? [] }));
+    let payloadMemo = null;
+    // the status payloads of this pass, computed once and only when something asks (the dot of a conversation, or the status frames)
+    const finish = (list, layout, rest) => {
+      const payloads = () => (payloadMemo ??= payloadsOf(graph, layout));
+      const { out, folderNeed } = conversations ? withConversations(list, layout, graph, payloads) : { out: list.map((p) => ({ ...p, tree: layout.trees.get(p.tmuxSession) ?? [] })), folderNeed: new Set() };
+      return { out, ...rest, statusGraph: graph, layout, folderNeed, payloads };
+    };
     if (!hydratedOnce) {
       const layout = coldLayout(base, graph);
-      return { out: attach(base, layout), placement: placement, unknown: new Set(), graph: null, statusGraph: graph, layout };
+      const emptyNeed = decorateTrees(layout.trees, graph);
+      return finish(base, layout, { placement: placement, unknown: new Set(), graph: null, emptyNeed, ledNeed: null });
     }
     const nextPlacement = new Map();
     const unknown = new Set();
@@ -1072,7 +1494,8 @@ export function createSessionStatus(d) {
     }));
     const layout = layoutTree(projects, graph);
     for (const sid of layout.unknown) unknown.add(sid);
-    return { out: attach(annotated, layout), placement: nextPlacement, unknown, graph, statusGraph: graph, layout };
+    const emptyNeed = decorateTrees(layout.trees, graph);
+    return finish(annotated, layout, { placement: nextPlacement, unknown, graph, emptyNeed, ledNeed: layout.needLed });
   }
 
   /** Re-derive the projection and, only when it differs from the list last served, refresh the session list. */
@@ -1089,6 +1512,11 @@ export function createSessionStatus(d) {
           resolveUnknown(res.unknown);
           evaluateViewWindows(lastProjects, res.graph);
         }
+        touchRoleFacts();
+        loadFoldersFor(res.folderNeed);
+        loadEmptiness(res.emptyNeed);
+        loadPersons();
+        loadLedChatsFor(res.ledNeed);
         return d.onJobsChanged && treeSignature(res.out) !== nestingSig ? d.onJobsChanged() : undefined;
       })
       .catch(() => {
@@ -1211,6 +1639,10 @@ export function createSessionStatus(d) {
     const was = running.has(sid);
     if (on) running.add(sid);
     else running.delete(sid);
+    if (on) {
+      const e = emptyInfo.get(sid);
+      if (e?.empty) emptyInfo.set(sid, { ...e, empty: false }); // a turn is running: a message exists now
+    }
     if (was && !on) startLinger(sid);
   }
 
@@ -1345,8 +1777,15 @@ export function createSessionStatus(d) {
       title: typeof s.title === "string" ? s.title : "",
       directory: typeof s.directory === "string" && s.directory ? s.directory : null,
       internal: isMarkedInternal(s),
+      routineId: typeof s.metadata?.manta?.routineId === "string" && s.metadata.manta.routineId ? s.metadata.manta.routineId : null,
     });
     boundMap(info, MAX_TREE_STATE);
+    const changedAt = Number(s.time?.updated ?? s.time?.created);
+    if (Number.isFinite(changedAt) && changedAt > 0) {
+      updatedAt.delete(id);
+      updatedAt.set(id, changedAt);
+      boundMap(updatedAt, MAX_TREE_STATE);
+    }
     return { status: "ok", parentID: typeof s.parentID === "string" && s.parentID ? s.parentID : null };
   }
 
@@ -1410,9 +1849,9 @@ export function createSessionStatus(d) {
       }
       if (!info.has(sid)) return false; // no session reader wired: a windowless session can never be proven eligible
     }
-    if ((d.isCtoConversationSession || d.isInternalSession) && !special.has(sid)) {
+    if (d.isInternalSession && !special.has(sid)) {
       try {
-        const v = (await d.isCtoConversationSession?.(sid)) || (await d.isInternalSession?.(sid));
+        const v = await d.isInternalSession(sid);
         special.set(sid, !!v);
         boundMap(special, MAX_TREE_STATE);
       } catch {
@@ -1651,6 +2090,11 @@ export function createSessionStatus(d) {
         triggerGates(res.layout.need);
         evaluateViewWindows(projects, res.graph);
       }
+      touchRoleFacts();
+      loadFoldersFor(res.folderNeed);
+      loadEmptiness(res.emptyNeed);
+      loadPersons();
+      loadLedChatsFor(res.ledNeed);
       return res.out;
     },
     /**
@@ -1699,6 +2143,13 @@ export function createSessionStatus(d) {
     ancestorsOf(sid) {
       const graph = buildGraph(lastProjects);
       return graph.walkUp(graph.canon(sid)).path;
+    },
+    /** Re-read the role facts (routine runs, agent homes, topic roles, Manta's conversation) now, not when the minute is up; resolves once they are in. */
+    async refreshRoleFacts() {
+      await background; // a read already in flight started before the change that called us
+      roleFactsAt = -Infinity;
+      touchRoleFacts();
+      await background;
     },
     /** Seam for the link store: a link was written / removed — re-derive the tree and re-send the statuses. */
     linksChanged() {

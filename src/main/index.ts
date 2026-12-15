@@ -41,11 +41,9 @@ import { titleBarOptions, titleBarOverlayUpdate } from "./windowChrome.js";
 import {
   shouldAllowNavigation,
   externalUrlOrNull,
+  openExternalChecked,
 } from "./windowSecurity.js";
 import { downloadFileToDownloads } from "./download.js";
-import { downloadRequestFile, type RequestDownload } from "./requestDownload.js";
-import { installRequestViewerGuard, isRequestTicket } from "./requestViewerPolicy.js";
-import { createCallWindowController } from "./callWindow.js";
 import { registerInstallerHandlers } from "./installer/handlers.js";
 import {
   resolveChannel,
@@ -100,23 +98,17 @@ function createWindow(): void {
 
   // BET-1324: deny any top-level navigation that leaves the app's own page
   // (a foreign URL replacing the whole window), and only hand http:/https:
-  // URLs to the OS via openExternal. Shared with the call window — see
-  // windowSecurity.ts.
+  // URLs to the OS via openExternal. See windowSecurity.ts.
   mainWindow.webContents.on("will-navigate", (event, url) => {
     if (!shouldAllowNavigation(mainWindow!.webContents.getURL(), url)) {
       event.preventDefault();
     }
   });
-  mainWindow.webContents.setWindowOpenHandler(({ url, referrer }) => {
-    if (isRequestTicket(referrer.url, config.serverUrl ?? "")) return { action: "deny" };
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     const external = externalUrlOrNull(url);
     if (external) shell.openExternal(external.href);
     return { action: "deny" };
   });
-
-  // The ticket document has no preload or navigation authority. Its response
-  // CSP/sandbox blocks network subresources; the host also blocks self-navigation.
-  installRequestViewerGuard(mainWindow.webContents, () => config.serverUrl ?? "");
 
   if (process.env.ELECTRON_RENDERER_URL) {
     mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
@@ -295,16 +287,6 @@ app.on("before-quit", () => {
 });
 
 function registerHandlers(): void {
-  // On-call CTO floating window (BET-1166). The controller reads connection
-  // config + persisted bounds lazily from the live `config`.
-  const callWindow = createCallWindowController({
-    getBounds: () => config.callWindowBounds,
-    saveBounds: (b) => commit({ callWindowBounds: { x: b.x, y: b.y, width: b.width, height: b.height } }),
-  });
-  ipcMain.handle(IPC.callWindowShow, () => callWindow.show());
-  ipcMain.handle(IPC.callWindowPark, () => callWindow.park());
-  ipcMain.handle(IPC.callWindowHangup, () => callWindow.hangup());
-  ipcMain.handle(IPC.callGetConfig, () => ({ serverUrl: config.serverUrl ?? "", boxToken: config.boxToken ?? "" }));
 
   // Read ONLY by main.tsx's boot sequence (`chooseDesktopTransport`), before
   // httpApi is installed as `window.api` — used to seed httpApi's
@@ -388,7 +370,9 @@ function registerHandlers(): void {
     BrowserWindow.fromWebContents(e.sender)?.setTitleBarOverlay(overlay);
   });
 
-  ipcMain.handle(IPC.openExternal, (_e, url: string) => shell.openExternal(url));
+  ipcMain.handle(IPC.openExternal, (_e, url: string) =>
+    openExternalChecked(url, (href) => shell.openExternal(href)),
+  );
 
   // BET-1156: the ONE desktop download-to-downloads path. Pulls
   // /api/download?path=<remotePath> with the live box token (read from config
@@ -407,10 +391,6 @@ function registerHandlers(): void {
       filename,
     }),
   );
-  ipcMain.handle("requests:download", async (_e, input: RequestDownload) => downloadRequestFile({
-    serverUrl: config.serverUrl ?? "", boxToken: config.boxToken ?? "", downloadsDir: config.downloadsDir,
-    defaultDir: app.getPath("downloads"),
-  }, input));
 
   // BET-387: native file picker for the custom-host SSH installer panel's
   // "Identity file" field. Only main can spawn an OS dialog. Defaults the

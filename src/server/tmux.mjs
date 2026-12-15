@@ -235,8 +235,23 @@ async function reconcileOwnedSessions(liveSessions) {
 // the `_setOcTransport` pattern in src/server/opencode.mjs.
 let runImpl = spawnRun;
 
+// tmux subcommands that only read. Any other tmux command may change what `listProjects` would return, so it drops
+// the short listing cache below (a window created or killed here is seen by the very next listing).
+const TMUX_READ_ONLY = new Set(["list-sessions", "list-windows", "list-panes", "list-clients", "display-message", "capture-pane", "show-options", "show-window-options", "has-session"]);
+
 export function run(cmd, args) {
-  return runImpl(cmd, args);
+  if (cmd !== "tmux" || TMUX_READ_ONLY.has(args?.[0])) return runImpl(cmd, args);
+  // Dropped when the command starts AND when it settles, success or failure: a listing made while it ran can hold the state from before it
+  // (and the listing a caller takes right after, `kill-window` then `listProjects()`, must not reuse that one).
+  dropProjectListCache();
+  let pending;
+  try {
+    pending = Promise.resolve(runImpl(cmd, args));
+  } catch (e) {
+    dropProjectListCache();
+    throw e;
+  }
+  return pending.finally(dropProjectListCache);
 }
 
 // The server's OWN install home — derived from this module's location, never
@@ -250,16 +265,20 @@ export const INSTALL_HOME = join(dirname(fileURLToPath(import.meta.url)), "..", 
 /** Test-only: override the tmux command transport. Pass null to restore. */
 export function _setRun(fn) {
   runImpl = fn ?? spawnRun;
+  dropProjectListCache();
 }
 
 export function parseSessions(sessStdout, winStdout, owned = new Set()) {
   // Phase 1: build ordered session map from list-sessions output.
   const sessions = new Map();
   for (const line of sessStdout.split("\n").filter(Boolean)) {
-    const [name, att] = line.split(FS);
+    const [name, att, startPath] = line.split(FS);
     sessions.set(name, {
       tmuxSession: name,
       attached: att === "1",
+      // the directory the session was started in (`#{session_path}`): it never follows a `cd` in a terminal, unlike a window's live
+      // directory (`defaultCwd` below). Absent when tmux gave none.
+      ...(startPath ? { startPath } : {}),
       windows: [],
       // BET-348: stamp Manta-ownership on each session as we go. The
       // `owned` set is what was loaded from `~/.manta/tmux-sessions.json`
@@ -282,11 +301,11 @@ export function parseSessions(sessStdout, winStdout, owned = new Set()) {
       // absolute path is stamped on `@manta-worktree-path`. Empty/null = not
       // a worktree window — clean-on-close must skip it.
       worktreePath: wtRaw ? wtRaw : null,
-      // @manta-owner — who owns this window: "user", "cto", "job" or "view" (a
+      // @manta-owner — who owns this window: "user", "job" or "view" (a
       // window opened only to look at a session; the box closes it once the
       // session finishes, until the user types into it). Absent (nothing stamped
       // it) or unrecognized ⇒ "user"; never backfilled. Only delegate.mjs stamps
-      // "job" and only sessions:materialize stamps "view"; nothing stamps "cto" yet.
+      // "job" and only sessions:materialize stamps "view".
       owner: resolveOwner(ownerRaw),
       // @manta-view-armed — a viewer window (owner "view") has been seen with work in its session; only an armed
       // window is ever closed by the box. Survives a restart because it lives on the window.
@@ -301,12 +320,12 @@ export function parseSessions(sessStdout, winStdout, owned = new Set()) {
 
 // Resolve a window's `@manta-owner` stamp to a canonical owner value. The
 // option is absent until something explicitly stamps it (delegate.mjs stamps
-// "job"; nothing stamps "cto" yet), so empty / unrecognized values fall back
+// "job"), so empty / unrecognized values fall back
 // to "user" rather than erroring or backfilling the option. Pure + exported
 // for tests.
 export function resolveOwner(raw) {
   const v = typeof raw === "string" ? raw.trim() : "";
-  return v === "cto" || v === "job" || v === "view" ? v : "user";
+  return v === "job" || v === "view" ? v : "user";
 }
 
 // True iff a tmux invocation failed because there is genuinely no tmux server
@@ -393,8 +412,40 @@ export class DuplicateSessionNameError extends Error {
   }
 }
 
+// listProjects is asked for by many readers at once (the sidebar sync, session status, routines, the topics engine,
+// Fleet), and every call spawns two tmux processes from this large process — on a busy box that spawning was the
+// largest single cost on the server's main thread. Callers within PROJECT_LIST_TTL_MS share one listing (and a call
+// made while one is in flight waits for it). Any tmux command that changes something drops the cache (see `run`).
+// Each caller gets its own copy, so a caller that annotates the result can't change another's.
+export const PROJECT_LIST_TTL_MS = 1_000;
+let projectListCache = null; // { gen, installHome, at, promise }
+let projectListGen = 0;
+
+function dropProjectListCache() {
+  projectListGen++;
+  projectListCache = null;
+}
+
+/** Test-only: forget the cached listing. */
+export function _resetProjectListCache() {
+  dropProjectListCache();
+}
+
 export async function listProjects(installHome = INSTALL_HOME) {
-  const sessFmt = `#{session_name}${FS}#{?session_attached,1,0}`;
+  const now = Date.now();
+  const c = projectListCache;
+  if (!c || c.gen !== projectListGen || c.installHome !== installHome || now - c.at >= PROJECT_LIST_TTL_MS) {
+    const gen = projectListGen;
+    const entry = { gen, installHome, at: now, promise: listProjectsUncached(installHome) };
+    projectListCache = entry;
+    // a failed listing is never reused
+    entry.promise.catch(() => { if (projectListCache === entry) projectListCache = null; });
+  }
+  return structuredClone(await projectListCache.promise);
+}
+
+async function listProjectsUncached(installHome) {
+  const sessFmt = `#{session_name}${FS}#{?session_attached,1,0}${FS}#{session_path}`;
   const winFmt = `#{session_name}${FS}#{window_index}${FS}#{window_name}${FS}#{?window_active,1,0}${FS}#{pane_current_path}${FS}#{@manta-session-id}${FS}#{@manta-worktree-path}${FS}#{@manta-owner}${FS}#{@manta-view-armed}`;
   const sess = await tmuxListOutput(["list-sessions", "-F", sessFmt]);
   const wins = await tmuxListOutput(["list-windows", "-a", "-F", winFmt]);
@@ -510,6 +561,16 @@ async function newSessionGetIndex(name, cwd, windowName, chatMode) {
   return Number.isFinite(idx) ? idx : 0;
 }
 
+// Target for "a new window at the next free index of THIS session". A bare
+// `-t <name>` is parsed as a WINDOW target first, so a window whose name starts
+// with the session's name (`envie-ios-build-map-design-c` in session `envie`)
+// wins and tmux fails "create window failed: index N in use" (it tries that
+// window's index). `=` makes the session match exact, and the trailing `:` with
+// no index means "no window named": tmux allocates the next free index itself.
+function exactSessionTarget(sessionName) {
+  return `=${sessionName}:`;
+}
+
 // Create the tmux window with an explicit index-returning form. For chat-mode
 // we launch the holder pane (`sleep infinity`) instead of the default shell so
 // the pane is inert under manta's overlaid ChatPanel; for non-chat we launch the
@@ -527,7 +588,7 @@ export async function newWindowGetIndex(sessionName, windowName, cwd, chatMode =
   const dir = resolveCwdOrThrow(cwd);
   const { stdout } = await run("tmux", [
     "new-window",
-    "-t", sessionName,
+    "-t", exactSessionTarget(sessionName),
     "-n", windowName,
     "-P", "-F", "#{window_index}",
     "-c", dir,
@@ -722,7 +783,7 @@ export async function renameSession({ oldName, newName }) {
 export async function createStampedChatWindow({ sessionName, tempName, cwd, sessionId }) {
   const dir = resolveCwdOrThrow(cwd);
   const { stdout } = await run("tmux", [
-    "new-window", "-t", sessionName, "-n", tempName, "-P", "-F", "#{window_index}", "-c", dir,
+    "new-window", "-t", exactSessionTarget(sessionName), "-n", tempName, "-P", "-F", "#{window_index}", "-c", dir,
     "sh", "-c", CHAT_HOLDER_CMD,
     ";",
     "set-window-option", "-t", `${sessionName}:=${tempName}`, "@manta-session-id", sessionId,
@@ -849,15 +910,14 @@ export async function stampWorktreePath(sessionName, windowIndex, path) {
 
 /**
  * Stamp (or update) the @manta-owner user-option on a tmux window — which
- * actor owns the window: "user", "cto", "job" or "view". Mirrors the
+ * actor owns the window: "user", "job" or "view". Mirrors the
  * restampSessionId pattern with its own option name so the stamps never
  * collide. Absent option ⇒ "user" (see resolveOwner); nothing backfills it.
- * delegate.mjs stamps "job" on the windows it creates; nothing stamps "cto"
- * yet, so "cto" is reserved for future use.
+ * delegate.mjs stamps "job" on the windows it creates.
  *
  * @param {string} sessionName
  * @param {number} windowIndex
- * @param {"user"|"cto"|"job"|"view"} owner
+ * @param {"user"|"job"|"view"} owner
  */
 export async function stampOwner(sessionName, windowIndex, owner) {
   await setWindowOption(sessionName, windowIndex, "@manta-owner", owner);

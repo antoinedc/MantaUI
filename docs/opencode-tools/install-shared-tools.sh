@@ -7,5 +7,5 @@ config=${1:?usage: install-shared-tools.sh OPENCODE_CONFIG_DIR}
 shared=opencode-plugins-v2/manta
 mkdir -p "$config/tools" "$config/$shared/tools" "$config/$shared/lib"
 cp "$here/../$shared/lib/"{requestFields,schema,server,types}.ts "$config/$shared/lib/"
-cp "$here/../$shared/tools/"{delegate,send-file,serve-page}.ts "$config/$shared/tools/"
-cp "$here/"{delegate,send-file,serve-page,request-fields}.ts "$config/tools/"
+cp "$here/../$shared/tools/"{box-read,delegate,send-file,serve-page}.ts "$config/$shared/tools/"
+cp "$here/"{box-read,delegate,send-file,serve-page,request-fields}.ts "$config/tools/"

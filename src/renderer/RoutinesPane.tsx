@@ -16,6 +16,7 @@ import { Eyebrow } from "./Eyebrow";
 import { Pill } from "./Pill";
 import { StatusDot } from "./StatusDot";
 import { Toggle } from "./Toggle";
+import { RoutinesFilters } from "./RoutinesFilters";
 import { usePackageAgents } from "./packageAgents";
 import {
   Box,
@@ -34,13 +35,17 @@ import {
   agoText,
   cadenceText,
   clockHM,
+  filterRoutines,
   inboxTimeLabel,
+  isPausedRoutine,
   lastRunDetail,
   nextLabel,
   outcomeView,
   projectLabel,
+  readHideDisabled,
   routineIcon,
   runElapsed,
+  saveHideDisabled,
 } from "./routinesView";
 
 const TABLE_GRID =
@@ -146,6 +151,10 @@ function PaneSections({
   onNewRoutine: () => void;
 }) {
   const needsCount = summary.needs.length + summary.orphaned.length;
+  const [query, setQuery] = useState("");
+  const [hideDisabled, setHideDisabled] = useState(readHideDisabled);
+  const [chosenProject, setChosenProject] = useState<string | null>(null);
+  const { visible, chips, project } = filterRoutines(summary.routines, { query, hideDisabled, project: chosenProject });
   const findings = showAllFindings ? summary.findings : summary.findings.slice(0, FINDINGS_COLLAPSED);
 
   const markAllRead = async () => {
@@ -265,7 +274,7 @@ function PaneSections({
       )}
 
       <div className="manta-routines-table mt-8">
-        <SectionHead title="Your routines" count={summary.routines.length} />
+        <SectionHead title="Your routines" count={visible.length} />
         {summary.routines.length === 0 ? (
           <Card
             header={
@@ -285,26 +294,46 @@ function PaneSections({
             </div>
           </Card>
         ) : (
-          <Box>
-            <div className={`${TABLE_GRID} py-2`}>
-              <Eyebrow>Routine</Eyebrow>
-              <Eyebrow>When</Eyebrow>
-              <Eyebrow>Last run</Eyebrow>
-              <Eyebrow>Next</Eyebrow>
-              <span />
-            </div>
-            {summary.routines.map((r) => (
-              <RoutineRow
-                key={r.id}
-                routine={r}
-                lastRun={summary.lastRuns[r.id] ?? null}
-                waitingPos={summary.waiting.findIndex((w) => w.routineId === r.id) + 1 || null}
-                now={now}
-                onOpen={() => onOpenRoutine(r.id)}
-                reload={reload}
-              />
-            ))}
-          </Box>
+          <>
+            <RoutinesFilters
+              query={query}
+              onQuery={setQuery}
+              hideDisabled={hideDisabled}
+              onHideDisabled={(on) => {
+                setHideDisabled(on);
+                saveHideDisabled(on);
+              }}
+              chips={chips}
+              project={project}
+              onProject={setChosenProject}
+            />
+            <Box>
+              {visible.length === 0 ? (
+                <div className="manta-routines-nomatch px-4 py-4 text-body text-text-faint">No routines match these filters.</div>
+              ) : (
+                <>
+                  <div className={`${TABLE_GRID} py-2`}>
+                    <Eyebrow>Routine</Eyebrow>
+                    <Eyebrow>When</Eyebrow>
+                    <Eyebrow>Last run</Eyebrow>
+                    <Eyebrow>Next</Eyebrow>
+                    <span />
+                  </div>
+                  {visible.map((r) => (
+                    <RoutineRow
+                      key={r.id}
+                      routine={r}
+                      lastRun={summary.lastRuns[r.id] ?? null}
+                      waitingPos={summary.waiting.findIndex((w) => w.routineId === r.id) + 1 || null}
+                      now={now}
+                      onOpen={() => onOpenRoutine(r.id)}
+                      reload={reload}
+                    />
+                  ))}
+                </>
+              )}
+            </Box>
+          </>
         )}
       </div>
 
@@ -458,7 +487,7 @@ function RoutineRow({
   reload: () => Promise<void>;
 }) {
   const inChat = routine.destination.type === "session";
-  const paused = !routine.enabled && !inChat;
+  const paused = isPausedRoutine(routine);
   const dim = paused || inChat ? "text-text-quiet" : "";
   const { agents: packageAgents } = usePackageAgents();
   const agentName = routine.agent

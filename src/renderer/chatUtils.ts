@@ -627,6 +627,14 @@ export const MANTA_BUILTIN_COMMANDS: BuiltinCommand[] = [
 export const MANTA_BUILTIN_NAMES = new Set(MANTA_BUILTIN_COMMANDS.map((c) => c.name));
 
 /**
+ * The built-ins a conversation OFFERS (the slash list and /help). A specialist agent's conversation has no /clear: the box gives a specialist no
+ * new conversation, so offering it would offer something that can only refuse. (Typing it anyway is refused in the panel, with the reason.)
+ */
+export function offeredBuiltinCommands(canStartNew: boolean): BuiltinCommand[] {
+  return canStartNew ? [...MANTA_BUILTIN_COMMANDS] : MANTA_BUILTIN_COMMANDS.filter((c) => c.name !== "clear");
+}
+
+/**
  * The four todo states the ActiveTodos card renders, normalized.
  *
  * `status` arrives as a free-form string on both paths (the `todo.updated`
@@ -1878,6 +1886,7 @@ export function resolvePin(
 export function projectForNavKey(key: string | null): string | null {
   if (!key) return null;
   if (key.startsWith("group:")) return key.slice("group:".length);
+  if (key.startsWith("conv:")) return key.slice("conv:".length); // a workspace's row in the Projects list (live feedback, phase 3)
   if (key.startsWith("win:") || key.startsWith("job:")) {
     const rest = key.slice(4);
     const colon = rest.lastIndexOf(":");
@@ -4255,25 +4264,6 @@ export function releaseUserScrollIntent(intent: UserScrollIntent, now: number): 
   intent.pointerDown = false;
   intent.pointerScrolled = false;
 }
-
-// ===== On-call CTO voice UI build flag (BET-1191) =====
-//
-// The voice-call feature is being rebuilt on a different stack; until then its
-// UI is hidden unless explicitly enabled at build/dev time. `voiceUiEnabled` is
-// the PURE predicate (off unless the flag is exactly "1"), so it can be
-// unit-tested by passing the env value in; `voiceUi` is THE single call site
-// that reads `import.meta.env` — every consumer consults `voiceUi`, never the
-// flag directly.
-
-/** BET-1191 — hide the on-call CTO voice UI unless `VITE_MANTA_VOICE === "1"`.
- *  Pure: pass the build-time env value in, don't mock the build environment. */
-export function voiceUiEnabled(voiceFlag: string | undefined): boolean {
-  return voiceFlag === "1";
-}
-
-/** The one read of the build-time flag. Off by default; a developer turns the
- *  voice UI on with `VITE_MANTA_VOICE=1 npm run dev`. */
-export const voiceUi: boolean = voiceUiEnabled(import.meta.env.VITE_MANTA_VOICE);
 
 /** The distinct provider ids behind the verdict's excluded endpoint keys —
  *  the providers the banner's inline reset covers. */

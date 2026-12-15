@@ -134,6 +134,7 @@ test("syncOnce: a batch that indexed something is followed soon, a quiet one slo
     busy: sync({ indexed: 3, removed: 0 }),
     removed: sync({ indexed: 0, removed: 1 }),
     quiet: sync({ indexed: 0, removed: 0 }),
+    upgrading: () => ({ status: "ok", scanned: { parts: { indexed: 0, removed: 0 } }, backfill: { done: false, mapped: 50000 } }),
     unsupported: sync({}, "unsupported"),
     broken: sync({}, "index_busy"),
     thrown: () => { throw new Error("x"); },
@@ -142,7 +143,7 @@ test("syncOnce: a batch that indexed something is followed soon, a quiet one slo
     gaps[name] = (await index.syncOnce()).gapMs;
     await index.stop();
   }
-  assert.deepEqual(gaps, { busy: 10, removed: 10, quiet: 20, unsupported: 40, broken: 30, thrown: 30 });
+  assert.deepEqual(gaps, { busy: 10, removed: 10, quiet: 20, upgrading: 10, unsupported: 40, broken: 30, thrown: 30 });
 });
 
 test("the sync poller runs on the writer, skips while disabled, and stop() terminates both threads", async () => {

@@ -15,7 +15,7 @@ import { rm } from "node:fs/promises";
 import { savePages } from "./servePage.mjs";
 import { snapshotFrom, saveTopology, planRestore, TOPOLOGY_PATH } from "./topology.mjs";
 import { statePath } from "../shared/paths.mjs";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -160,6 +160,9 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     questions: rec("questions", []),
     questionAnswer: rec("questionAnswer", { id: "tq_1" }),
     questionDismiss: rec("questionDismiss", { id: "tq_1" }),
+    itemWaitAnswer: rec("itemWaitAnswer", { ok: true, route: "sorter" }),
+    itemWaitDismiss: rec("itemWaitDismiss", { ok: true, route: "sorter" }),
+    trackerItem: rec("trackerItem", { ok: true, item: { id: "itm_1" } }),
     needsYou: rec("needsYou", { count: 0 }),
     fleetTasks: rec("fleetTasks", { running: [], ended: [] }),
     reviewDone: rec("reviewDone"),
@@ -175,6 +178,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     taskResearch: rec("taskResearch", []),
     projects: rec("projects", []),
     refreshProjectSummary: rec("refreshProjectSummary", { ok: true }),
+    reportProjectSummarySeen: rec("reportProjectSummarySeen", { ok: true, recorded: 1, ignored: 0 }),
     trial: rec("trial", { id: "tr_1", cases: [] }),
     trialTranscript: rec("trialTranscript", { text: "t", nextOffset: null }),
     changeFile: rec("changeFile", { before: null, after: "x" }),
@@ -184,6 +188,9 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
   assert.deepEqual(await handlers["agents:questions"]({ sessionID: "s" }), []);
   assert.deepEqual(await handlers["agents:question-answer"]({ id: "tq_1", answers: [["a"]] }), { id: "tq_1" });
   await handlers["agents:question-dismiss"]({ id: "tq_1" });
+  assert.deepEqual(await handlers["agents:item-wait-answer"]({ waitId: "itm_1", holdSeq: 3, answer: "x" }), { ok: true, route: "sorter" });
+  assert.deepEqual(await handlers["agents:item-wait-dismiss"]({ waitId: "itm_1", holdSeq: 3 }), { ok: true, route: "sorter" });
+  assert.deepEqual(await handlers["agents:tracker-item"]({ itemId: "itm_1" }), { ok: true, item: { id: "itm_1" } });
   assert.deepEqual(await handlers["agents:needs-you"](), { count: 0 });
   assert.deepEqual(await handlers["agents:tasks"](), { running: [], ended: [] });
   await handlers["agents:review-done"]({ jobId: "job_1" });
@@ -199,6 +206,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
   await handlers["agents:task-research"]({ jobId: "job_1" });
   await handlers["agents:projects"]();
   assert.deepEqual(await handlers["agents:project-summary-refresh"]({ slug: "ronda-d1ab1bd8bd" }), { ok: true });
+  assert.deepEqual(await handlers["agents:project-summary-seen"]({ seen: [{ slug: "ronda-d1ab1bd8bd", writtenAt: 5, via: "view" }] }), { ok: true, recorded: 1, ignored: 0 });
   assert.deepEqual(await handlers["agents:trial"]({ id: "tr_1" }), { id: "tr_1", cases: [] });
   assert.deepEqual(await handlers["agents:trial-transcript"]({ id: "tr_1", case: "main", offset: 20000 }), { text: "t", nextOffset: null });
   assert.deepEqual(await handlers["agents:change-file"]({ id: "ach_1", path: "skills/a/run.sh" }), { before: null, after: "x" });
@@ -207,6 +215,9 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     ["questions", { sessionID: "s" }],
     ["questionAnswer", { id: "tq_1", answers: [["a"]] }],
     ["questionDismiss", { id: "tq_1" }],
+    ["itemWaitAnswer", { waitId: "itm_1", holdSeq: 3, answer: "x" }],
+    ["itemWaitDismiss", { waitId: "itm_1", holdSeq: 3 }],
+    ["trackerItem", { itemId: "itm_1" }],
     ["needsYou"],
     ["fleetTasks"],
     ["reviewDone", "job_1"],
@@ -222,6 +233,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     ["taskResearch", { jobId: "job_1" }],
     ["projects"],
     ["refreshProjectSummary", { slug: "ronda-d1ab1bd8bd" }],
+    ["reportProjectSummarySeen", { seen: [{ slug: "ronda-d1ab1bd8bd", writtenAt: 5, via: "view" }] }],
     ["trial", { id: "tr_1" }],
     ["trialTranscript", { id: "tr_1", case: "main", offset: 20000 }],
     ["changeFile", { id: "ach_1", path: "skills/a/run.sh" }],
@@ -2188,60 +2200,6 @@ test("tmux:restore-topology stays ok:true past a per-window failure and reports 
   assert.equal(calls.refreshNow, 1);
 });
 
-// ---------------------------------------------------------------------------
-// Deferred CTO doctrine restart (review fix): a doctrine edit must never
-// restart opencode as an invisible side effect (it kills every in-flight turn
-// box-wide). The wired manager defers while busy; the RPC response carries
-// the pending flag so the client can tell the user.
-// ---------------------------------------------------------------------------
-
-test("config:update defers the doctrine restart while the box is busy and reports pending on the response", async () => {
-  const refreshes = [];
-  const doctrineRestart = {
-    refresh: async (args) => {
-      refreshes.push(args);
-      return { ok: true, fellBack: false, path: "/p", restarted: false, pending: true };
-    },
-    isPending: () => true,
-  };
-  const applyConfigCalls = [];
-  const handlers = buildHandlers({
-    local: {
-      configGet: async () => ({ cto: { enabled: true }, ctoStyle: "executive", ctoHouseRules: "" }),
-      configUpdate: async (patch) => ({ cto: { enabled: true }, ...patch }),
-    },
-    syncState: { applyConfig: (c) => applyConfigCalls.push(c) },
-    doctrineRestart,
-  });
-  const next = await handlers["config:update"]({ ctoHouseRules: "be terse" });
-  assert.deepEqual(refreshes, [{ style: "executive", houseRules: "be terse" }],
-    "the manager (not a direct restart) owns the doctrine refresh");
-  assert.equal(next.ctoDoctrineRestartPending, true,
-    "the response tells the client the restart is pending (visible state)");
-  assert.equal(applyConfigCalls[0]?.ctoDoctrineRestartPending, undefined,
-    "the transient flag never rides the synced config delta");
-});
-
-test("config:get reports the pending doctrine restart so a reload shows the truth", async () => {
-  const doctrineRestart = { refresh: async () => ({}), isPending: () => true };
-  const handlers = buildHandlers({
-    local: { configGet: async () => ({ cacheTtl: "1h" }) },
-    doctrineRestart,
-  });
-  const cfg = await handlers["config:get"]();
-  assert.equal(cfg.ctoDoctrineRestartPending, true);
-});
-
-test("config:get with nothing pending does not add the flag as true", async () => {
-  const doctrineRestart = { refresh: async () => ({}), isPending: () => false };
-  const handlers = buildHandlers({
-    local: { configGet: async () => ({ cacheTtl: "1h" }) },
-    doctrineRestart,
-  });
-  const cfg = await handlers["config:get"]();
-  assert.equal(cfg.ctoDoctrineRestartPending, false);
-});
-
 // ---- BET-1537 (S5): accounts:health's two-map shape + the endpoint probe ----
 
 test("accounts:health returns the provider facade AND the per-endpoint detail from the ONE engine", async () => {
@@ -2373,14 +2331,14 @@ test("secrets:session-info dispatches through oc.readSession (three states; a th
   const reads = [];
   deps.oc.readSession = async (id) => {
     reads.push(id);
-    if (id === "ses_found") return { state: "found", session: { title: "CTO" } };
+    if (id === "ses_found") return { state: "found", session: { title: "A chat" } };
     if (id === "ses_gone") return { state: "missing" };
     throw new Error("opencode down");
   };
   const handlers = buildHandlers(deps);
   const out = await dispatch(handlers, "secrets:session-info", [["ses_found", "ses_gone", "ses_err", "ses_found", ""]]);
   assert.deepEqual(out, {
-    ses_found: { state: "found", title: "CTO" },
+    ses_found: { state: "found", title: "A chat" },
     ses_gone: { state: "missing", title: null },
     ses_err: { state: "unknown", title: null },
   });
@@ -2398,9 +2356,9 @@ test("secrets:session-info with an oc that has no readSession answers unknown, n
 // Stage B: background command runs (N2), the command list (P1), open-session (P6)
 // ---------------------------------------------------------------------------
 
-function bgDeps({ commands, background = [], cto = false } = {}) {
+function bgDeps({ commands, background = [] } = {}) {
   const { deps } = makeDeps([]);
-  const calls = { run: [], start: [], admit: [], open: [], list: [] };
+  const calls = { run: [], start: [], open: [], list: [] };
   const list = commands ?? [
     { name: "review", description: "r" },
     { name: "bgcmd", description: "always background" },
@@ -2421,10 +2379,6 @@ function bgDeps({ commands, background = [], cto = false } = {}) {
     startCommandJob: async (i) => { calls.start.push(i); return { ok: true, job: { id: "job00001" } }; },
     openSession: async (id) => { calls.open.push(id); return { ok: true, tmuxSession: "proj", windowIndex: 3 }; },
   };
-  deps.ctoConversation = {
-    isConversationSession: async (sid) => cto && sid === "ses_cto",
-    admitCommand: async (i) => { calls.admit.push(i); },
-  };
   return { handlers: buildHandlers(deps), calls, deps };
 }
 
@@ -2435,18 +2389,6 @@ test("opencode:commands passes the session directory through and marks N3's back
   assert.deepEqual(out.map((c) => [c.name, c.background ?? null]), [["review", null], ["bgcmd", true], ["impeccable", null]]);
   await handlers["opencode:commands"]();
   assert.equal(calls.list[1].directory, undefined, "an old no-arg call keeps working");
-});
-
-test("run-command background:true is refused for the CTO conversation — nothing admitted, nothing run", async () => {
-  const { handlers, calls } = bgDeps({ cto: true });
-  await assert.rejects(
-    handlers["opencode:run-command"]({ sessionId: "ses_cto", command: "review", arguments: "", background: true }),
-    /Background runs aren't available for the CTO conversation/,
-  );
-  assert.equal(calls.admit.length + calls.run.length + calls.start.length, 0);
-  // a plain command in the CTO conversation still goes through admission, without the flag
-  await handlers["opencode:run-command"]({ sessionId: "ses_cto", command: "review", arguments: "", delivery: "steer", background: false });
-  assert.deepEqual(calls.admit, [{ sessionId: "ses_cto", command: "review", arguments: "" }]);
 });
 
 test("run-command background:true for a name that is not a command or skill is refused with a clear message", async () => {
@@ -2705,10 +2647,11 @@ test("routines:* channels hand their args straight to the engine, with the pinne
     ["routines:update", ["ab12cd34", { name: "m" }], "update", ["ab12cd34", { name: "m" }]],
     ["routines:delete", ["ab12cd34"], "remove", ["ab12cd34"]],
     ["routines:run-now", ["ab12cd34"], "runNow", ["ab12cd34"]],
+    ["routines:run-now", ["ab12cd34", { windowDays: 28 }], "runNow", ["ab12cd34", { windowDays: 28 }]],
+    ["routines:run-now", ["ab12cd34", { windowDays: 28, trigger: "ai", other: 1 }], "runNow", ["ab12cd34", { windowDays: 28 }]],
     ["routines:run-get", ["0123456789"], "runGet", ["0123456789"]],
     ["routines:mark-read", ["all"], "markRead", ["all"]],
     ["routines:memory-set", ["ab12cd34", "text"], "memorySet", ["ab12cd34", "text"]],
-    ["routines:keep-in-sidebar", ["0123456789"], "keepInSidebar", ["0123456789"]],
     ["routines:convert-preview", ["job00001"], "convertPreview", ["job00001"]],
     ["routines:convert-commit", ["job00001", { name: "n" }], "convertCommit", ["job00001", { name: "n" }]],
     ["routines:move-to-chat", ["ab12cd34", { type: "origin" }], "moveToChat", ["ab12cd34", { type: "origin" }]],
@@ -2719,6 +2662,30 @@ test("routines:* channels hand their args straight to the engine, with the pinne
     assert.deepEqual(await dispatch(handlers, channel, args), { ok: method }, channel);
     assert.deepEqual(calls, [[method, ...expected]], channel);
   }
+});
+
+test("routines:send-to-chat hands the engine the input and the box's own user-prompt path: the message is stamped as a person's and queued", async () => {
+  const { deps } = viewSendDeps();
+  const sent = [];
+  deps.handoff = { ...deps.handoff, admitPrompt: async (p) => { sent.push(p); return {}; } };
+  const seen = [];
+  const handlers = buildHandlers({
+    ...deps,
+    routines: {
+      sendToChat: async (input, post) => {
+        seen.push(input);
+        await post({ sessionId: "ses_a", text: "fix this\n\n---\nRoutine report", messageID: "msg_1", delivery: "queue", origin: "forged" });
+        return { ok: true, sessionId: "ses_a", messageId: "msg_1", chatName: "Ronda" };
+      },
+    },
+  });
+  const out = await dispatch(handlers, "routines:send-to-chat", [{ runId: "0123456789", text: "fix this" }]);
+  assert.deepEqual(out, { ok: true, sessionId: "ses_a", messageId: "msg_1", chatName: "Ronda" });
+  assert.deepEqual(seen, [{ runId: "0123456789", text: "fix this" }]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].origin, "user", "stamped as the person's, whatever the caller put there");
+  assert.equal(sent[0].delivery, "queue");
+  assert.equal(sent[0].messageID, "msg_1");
 });
 
 test("routines:* without an engine answers a sentence with a 503, and an engine refusal keeps its own status and message", async () => {

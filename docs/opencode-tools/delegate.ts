@@ -80,6 +80,10 @@ export const delegate = tool({
           "of work; the job is also stopped after 15 minutes with no progress. You can add " +
           "time to a running job later with `delegate_extend`.",
       ),
+    topic: z
+      .string()
+      .optional()
+      .describe("Optional: the id of a topic of this chat (from the topic note's list) whose work this job continues. The job then joins that topic instead of opening another."),
     ...requestFields(),
   },
   execute: (args, context) => {
@@ -99,12 +103,12 @@ export const delegate_send = tool({
   args: {
     id: z
       .string()
-      .describe("The id of the finished background job to continue, from `delegate_list`."),
+      .describe("The id of the background job to send to, from `delegate_list`: a running one is steered, a finished one gets another round."),
     prompt: z
       .string()
       .describe(
-        "What the job should do in this round. The job keeps its earlier context, " +
-          "but state the new task, paths and constraints explicitly.",
+        "The message. For a running job: what to change or answer, in a few plain sentences. For a finished one: what the job should do in " +
+          "this round; it keeps its earlier context, but state the new task, paths and constraints explicitly.",
       ),
     ...requestFields(),
   },
@@ -138,7 +142,7 @@ export const delegate_stop = tool({
   args: {
     id: z
       .string()
-      .describe("The background job id (8-char hex) to stop, from `delegate_list`."),
+      .describe("The background job id, from `delegate_list` (8-char hex, or `job_` followed by a uuid for a handed-off task)."),
   },
   execute: definitions.delegate_stop.execute,
 });

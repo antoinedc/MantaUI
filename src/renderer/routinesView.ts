@@ -173,7 +173,67 @@ export function projectLabel(r: { projectName: string | null; directory?: string
   return r.projectName ?? (r.directory ? basename(r.directory) : "");
 }
 
-/** "~/projects/ronda" for an absolute path under `home`; otherwise the path unchanged. */
+// ---- the routines list filters: search, project chips, hide disabled ----
+
+/** A routine that is switched off. One that runs inside a chat has no switch of its own, so it is never "disabled". */
+export function isPausedRoutine(r: Pick<Routine, "enabled" | "destination">): boolean {
+  return !r.enabled && r.destination.type !== "session";
+}
+
+/** The chip a routine with no project name and no folder falls under. */
+export const NO_PROJECT_LABEL = "No project";
+
+export const ROUTINES_HIDE_DISABLED_KEY = "manta:routines:hideDisabled";
+
+/** The remembered "Hide disabled" switch (per device); ON until the user turns it off. */
+export function readHideDisabled(): boolean {
+  try {
+    return localStorage.getItem(ROUTINES_HIDE_DISABLED_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function saveHideDisabled(on: boolean): void {
+  try {
+    localStorage.setItem(ROUTINES_HIDE_DISABLED_KEY, on ? "1" : "0");
+  } catch {
+    /* a device that cannot remember still shows the choice it just made */
+  }
+}
+
+export type ProjectChip = { project: string; count: number };
+
+/**
+ * What the Routines list shows for the current filters. `chips` count the routines that pass the search and the
+ * Hide-disabled switch (not the chip itself, so the other projects stay one click away); `project` is the chip filter
+ * actually applied: a chosen project whose routines are all filtered out by the search or the switch has no chip, so it
+ * applies nothing rather than leave an empty list with nothing selected.
+ */
+export function filterRoutines(
+  routines: Routine[],
+  f: { query: string; hideDisabled: boolean; project: string | null },
+): { visible: Routine[]; chips: ProjectChip[]; project: string | null } {
+  const q = f.query.trim().toLowerCase();
+  const labelOf = (r: Routine) => projectLabel(r) || NO_PROJECT_LABEL;
+  const passing = routines.filter(
+    (r) =>
+      !(f.hideDisabled && isPausedRoutine(r)) &&
+      (!q || r.name.toLowerCase().includes(q) || projectLabel(r).toLowerCase().includes(q)),
+  );
+  const counts = new Map<string, number>();
+  for (const r of passing) counts.set(labelOf(r), (counts.get(labelOf(r)) ?? 0) + 1);
+  const chips = [...counts]
+    .map(([project, count]) => ({ project, count }))
+    .sort((a, b) => {
+      if (a.project === NO_PROJECT_LABEL || b.project === NO_PROJECT_LABEL) return a.project === NO_PROJECT_LABEL ? 1 : -1;
+      return a.project.localeCompare(b.project, undefined, { sensitivity: "base" });
+    });
+  const project = f.project != null && counts.has(f.project) ? f.project : null;
+  return { visible: project == null ? passing : passing.filter((r) => labelOf(r) === project), chips, project };
+}
+
+/** "~/projects/webapp" for an absolute path under `home`; otherwise the path unchanged. */
 export function tildePath(path: string): string {
   return path.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "~");
 }

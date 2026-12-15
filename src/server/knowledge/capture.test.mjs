@@ -44,7 +44,6 @@ async function rig({ messages = [], session = { title: "fix the build" }, userAu
     readSince: async ({ after }) => store.messages.filter((m) => !after || m.at > after.at || (m.at === after.at && m.id > after.id)),
     isUserAuthored: (id) => userAuthored.includes(id),
     getSession: async () => session,
-    isCtoSession: async (id) => id === "ses_cto",
     ...over,
   });
   return { cap, state, queue, marked, runs, costs, store, mapped, seenPrompts, advance: (ms) => (t += ms), setBudget: (v) => (budgetOk = v) };
@@ -124,19 +123,15 @@ test("compaction start captures at once with ≥ 1 new user message", async () =
   assert.equal((await r.queue.list(SLUG)).length >= 1, true);
 });
 
-test("exclusions: unmapped, CTO conversation, internal marker, routine, curator and knowledge:-titled sessions are never captured", async () => {
+test("exclusions: unmapped, internal marker, routine and curator sessions are never captured", async () => {
   const cases = [
     ["ses_unmapped", { title: "x" }],
-    ["ses_cto", { title: "x" }],
     ["ses_1", { title: "x", metadata: { manta: { internal: true } } }],
     ["ses_1", { title: "x", metadata: { manta: { routineId: "r1" } } }],
     ["ses_1", { title: "x", metadata: { manta: { knowledgeTrial: "t1" } } }],
-    ["ses_1", { title: "knowledge:curator-notes" }],
-    ["ses_1", { title: "cto:digest-compose" }],
   ];
   for (const [id, session] of cases) {
     const r = await rig({ messages: four(), answer: ANSWER, session });
-    r.mapped.ses_cto = { slug: SLUG };
     r.mapped.ses_unmapped = undefined;
     r.cap.observeRaw(ev("session.execution.started", id));
     r.advance(11 * MIN);
@@ -144,6 +139,13 @@ test("exclusions: unmapped, CTO conversation, internal marker, routine, curator 
     assert.equal(r.runs.length, 0, JSON.stringify([id, session]));
     assert.equal((await r.queue.list(SLUG)).length, 0);
   }
+});
+
+test("a chat the user titled \"knowledge: …\" is captured like any other: only Manta's own stamp keeps a session out", async () => {
+  const r = await rig({ messages: four(), answer: ANSWER, session: { title: "knowledge: onboarding notes" } });
+  r.cap.observeRaw(ev("session.execution.started"));
+  r.advance(11 * MIN);
+  assert.equal((await r.cap.tick()).captured, 1);
 });
 
 test("off when the master switch is off; still runs in observeOnly; stops at the daily cap", async () => {
@@ -365,12 +367,6 @@ test("R3-S2: a failing session lookup skips this tick (fail closed) and keeps th
   assert.ok(r.cap._tracked("ses_1"));
   broken = false;
   assert.equal((await r.cap.tick()).captured, 1);
-  // isCtoSession failing is the same
-  const r2 = await rig({ messages: four(), answer: ANSWER, over: { isCtoSession: async () => { throw new Error("x"); } } });
-  r2.cap.observeRaw(ev("session.execution.started"));
-  r2.advance(11 * MIN);
-  assert.equal((await r2.cap.captureSession("ses_1")).skipped, "lookup-failed");
-  assert.equal(r2.runs.length, 0);
 });
 
 // ---- catching up on a long span (spec 2026-11-17-background-budget-followups §5) ----------------------------
@@ -978,28 +974,37 @@ test("a catch-up session whose conversation was deleted (confirmed missing) is f
 });
 
 test("a failed read of a session that is not confirmed missing (lookup says found, unknown, or throws) is retried later and keeps its row", async () => {
-  for (const sessionState of [async () => "found", async () => "unknown", async () => { throw new Error("ECONNRESET"); }]) {
+  for (const [sessionState, readError] of [
+    [async () => "found", NOT_FOUND_READ],
+    [async () => "unknown", () => new Error("ECONNRESET")],
+    [async () => { throw new Error("ECONNRESET"); }, () => new Error("opencode listMessages 503: busy")],
+  ]) {
     const reads = { n: 0 };
-    const r = await rig({ messages: [], answer: ANSWER, over: { readSince: rejecting(reads, () => new Error("opencode listMessages 503: busy")), sessionState } });
+    const r = await rig({ messages: [], answer: ANSWER, over: { readSince: rejecting(reads, readError), sessionState } });
     r.state.db.prepare("INSERT INTO capture_session (session_id, last_event_at, dirty, cursor_at, cursor_id, backlog_since) VALUES ('ses_1', 1, 0, 5, 'msg_5', 1)").run();
     assert.equal((await r.cap.captureSession("ses_1", { backlogStep: true })).skipped, "read-failed");
     assert.ok(cursorOf(r), "row kept");
+    assert.equal((await r.cap.captureSession("ses_1", { backlogStep: true })).skipped, "backoff");
+    assert.equal(reads.n, 1, "no read during backoff");
     r.advance(RETRY_MS + MIN);
     await r.cap.captureSession("ses_1", { backlogStep: true });
     assert.equal(reads.n, 2, "tried again after the backoff");
   }
 });
 
-test("an idle session whose read fails with a confirmed-missing conversation is forgotten too", async () => {
-  const reads = { n: 0 };
-  const r = await rig({ messages: [], answer: ANSWER, over: { readSince: rejecting(reads, NOT_FOUND_READ), sessionState: async () => "missing" } });
-  r.cap.observeRaw(ev("session.execution.started"));
-  r.cap.observeRaw(ev("session.execution.succeeded"));
-  r.advance(11 * MIN);
-  await r.cap.tick();
-  assert.equal(r.cap._tracked("ses_1"), null);
-  assert.equal(cursorOf(r), undefined);
-  r.advance(RETRY_MS + MIN);
-  await r.cap.tick();
-  assert.equal(reads.n, 1);
-});
+for (const budgetOk of [true, false]) {
+  test(`an idle session confirmed missing is forgotten even if the capture budget is ${budgetOk ? "available" : "exhausted"}`, async () => {
+    const reads = { n: 0 };
+    const r = await rig({ messages: [], answer: ANSWER, over: { readSince: rejecting(reads, NOT_FOUND_READ), sessionState: async () => "missing" } });
+    r.setBudget(budgetOk);
+    r.cap.observeRaw(ev("session.execution.started"));
+    r.cap.observeRaw(ev("session.execution.succeeded"));
+    r.advance(11 * MIN);
+    await r.cap.tick();
+    assert.equal(r.cap._tracked("ses_1"), null);
+    assert.equal(cursorOf(r), undefined);
+    r.advance(RETRY_MS + MIN);
+    await r.cap.tick();
+    assert.equal(reads.n, 1);
+  });
+}

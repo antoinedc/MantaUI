@@ -9,16 +9,23 @@
 // Tools (Architect only, each bound to the live Architect job by the agents engine, like `agent_propose`):
 //   agent_trial       { action, agent?, baseHash?, draft, cases[1..3] } → { trialId, draftHash } at once; the cases run in the background
 //   agent_trial_wait  { trialId } → { state, cases } when every case ended, or after at most WAIT_MS
-//   agent_trial_read  { trialId, case, offset? } → { text, nextOffset } — 20 000 characters of the redacted transcript
+//   agent_trial_read  { trialId, case, offset? } → { text, nextOffset, grading } — 20 000 characters of the redacted transcript
+//
+// An UPDATE is also compared with the agent as it is: the live agent runs the same cases (same runs, project, brief and rules a real task gets),
+// every finished run of either arm is graded blind by an independent model against the case's "what to check" lines (agentTrialGrader.mjs), and
+// the server counts. A case that ran earlier in the same Architect task can't be edited or dropped, and every run of the same draft counts, so
+// a lucky run can't be picked out by re-running (the proposal's check lives in `agents.mjs` `checkTrial`, over `compare` below).
 //
 // Containment (spec §3.3 and §7), what is enforced: a case runs in a private copy of the project (a standalone clone made with
-// `git clone --local --no-hardlinks`, no remote, in a 0700 folder made with mkdtemp OUTSIDE ~/.manta — or an empty scratch repo
-// there), with NO shell at all, no secrets, file tools confined to that copy (plus a read-only look at the draft's own folder),
+// `git clone --local --no-hardlinks`, no remote, in a 0700 folder made with mkdtemp OUTSIDE ~/.manta — or, for a project folder with no
+// commit to clone, a plain copy of its files; with no project at all, an empty scratch repo there), with NO shell at all, no secrets, file tools confined to that copy (plus a read-only look at the draft's own folder),
 // no publishing or sending (the kinds deploy / publish / send / delete / spend are "never"), Manta's own side-effect tools
 // denied, no user questions (answered by the server), a 15-minute ceiling, and cleanup — also when the Architect's round ends.
 // What it does NOT do: run commands (an agent that needs them gets a partial test until a VM sandbox exists).
 
+import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
@@ -28,6 +35,9 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { jobRules, DENIAL_TEXT_RE, isInsideMantaFolders, taskPromptSection } from "./autonomy.mjs";
 import { buildJobPrompt, buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset, normalizeJobRuleset, withResearchToolAllows } from "./delegate.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart } from "./contextReport.mjs";
+import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
+import { countGrades } from "./agentTrialGrader.mjs";
+import { jobModelOf } from "./jobModel.mjs";
 
 /**
  * The hash of a draft's complete resulting file set: `{ "agent.md": <text>, "skills/<name>/<path>": <text>, … }`. ONE function,
@@ -266,6 +276,8 @@ export async function projectCheckoutCandidates(slug, { registered, pinned }) {
  *   knowledge       { assign({sessionID, slug}), forget({sessionID}) } — pins a case's session to its PROJECT's shared-knowledge briefing (a trial is an
  *                   internal session, which gets none otherwise), like the briefing a real task of that agent in that project receives
  *   contextFiles(dir) → the AGENTS.md files opencode loads for a folder, with sizes (the case's context report)
+ *   grade({ case, transcript, excludeModels }) → { ok, model, grades, usage? } | { ok: false, reason } — the independent grader of one run (default: `gradeRun` with the
+ *                   injected `gradeDeps`: run, resolveModel, directory); null → no run can be graded
  */
 export function createAgentTrials({
   root,
@@ -286,6 +298,7 @@ export function createAgentTrials({
   runsPerCase = RUNS_PER_CASE,
   knowledge = null,
   contextFiles = (dir) => instructionFiles({ directory: dir, home }),
+  grade = null,
   fs = fsPromises,
   // free bytes for an unprivileged user on the filesystem holding `dir`
   diskFree = async (dir) => {
@@ -300,6 +313,16 @@ export function createAgentTrials({
     const kib = (key) => Number(out.match(new RegExp(`^${key}: (\\d+)$`, "m"))?.[1] ?? 0);
     return (kib("size") + kib("size-pack") + kib("size-garbage")) * 1024;
   },
+  // bytes of a folder that is not a git checkout (what a plain copy writes): `du`, one process and no walk of our own. A failure throws;
+  // the caller treats an unknown size as 0 (the 2 GiB floor still applies).
+  folderBytes = (dir) =>
+    new Promise((resolveBytes, reject) => {
+      execFile("du", ["-sk", dir], { timeout: 60_000 }, (err, out) => {
+        const kib = Number(String(out ?? "").split(/\s/)[0]);
+        if (err || !Number.isFinite(kib)) reject(err ?? new Error("du gave no size"));
+        else resolveBytes(kib * 1024);
+      });
+    }),
   mint = () => `tr_${randomBytes(6).toString("hex")}`,
   mintSession = () => `ses_${randomUUID().replaceAll("-", "")}`,
   now = Date.now,
@@ -318,15 +341,22 @@ export function createAgentTrials({
   const queue = []; // { trial, idx }
   let running = 0;
 
+  // `id` of an ARM: the trial's own id for the draft, a second id of the same shape for the live agent compared with it (so the block's key
+  // keeps the shape the box recognises as a trial's temporary block)
   const keyOf = (id) => `agent-trial-${id}`;
   const dirOf = (id) => join(trialsRoot, id);
   // the draft's own files: a folder of their own, so the state and the result sit BESIDE it, where no rule lets a case look
   const agentDirOf = (id) => join(dirOf(id), "agent");
+  const liveAgentDirOf = (id) => join(dirOf(id), "live-agent");
+  /** The arm a case belongs to: where its agent's files are, its block and its plan's fields. */
+  const armOf = (t, c) => (c.arm === "live" && t.arms?.live ? t.arms.live : t.arms?.draft ?? { id: t.id, key: keyOf(t.id), dir: agentDirOf(t.id), meta: t.plan.meta });
   const baseDir = resolve(scratchRoot);
   const insideBase = (p) => typeof p === "string" && p !== "" && (resolve(p) + sep).startsWith(baseDir + sep) && resolve(p) !== baseDir;
 
   // ---- views ----
 
+  // what the Architect may see of a run's grading: the grades and why there are none; never the grader's model
+  const gradingOf = (c) => ({ blank: c.blank === true, grades: Array.isArray(c.grades) ? c.grades : null, gradeError: c.gradeError ?? null });
   const caseView = (c) => ({
     name: c.name,
     case: c.case ?? c.name,
@@ -341,11 +371,16 @@ export function createAgentTrials({
     durationMs: c.durationMs ?? null,
     error: c.error ?? null,
   });
+  // what `agent_trial_wait` tells the Architect about a run: the case view, which arm it is, and how it was graded
+  const runView = (c) => ({ ...caseView(c), arm: c.arm === "live" ? "live" : "draft", ...gradingOf(c) });
   const view = (id) => {
     const t = trials.get(id);
-    return t ? { id: t.id, rootJobId: t.rootJobId, agentSlug: t.agentSlug ?? null, draftHash: t.draftHash, createdAt: t.createdAt, cases: t.cases.map(caseView) } : null;
+    // the box's own screens show the draft's runs; the live agent's runs are the comparison, read through `compare` and `agent_trial_read`
+    return t ? { id: t.id, rootJobId: t.rootJobId, agentSlug: t.agentSlug ?? null, draftHash: t.draftHash, createdAt: t.createdAt, cases: t.cases.filter((c) => c.arm !== "live").map(caseView) } : null;
   };
   const allEnded = (t) => t.cases.every((c) => ENDED.has(c.state));
+  // what a run keeps on disk beyond its view: who graded it (never shown to the Architect), the case as it was given (to keep it unchanged later), and the live agent's hash it ran against
+  const persistedOf = (c) => ({ graderModel: c.graderModel ?? null, def: c.def ?? null, liveHash: c.liveHash ?? null, reusedFrom: c.reusedFrom ?? null });
 
   // ---- the case runner ----
 
@@ -400,22 +435,8 @@ export function createAgentTrials({
     }
   }
 
-  /**
-   * A copy of one checkout in a fresh folder of the private base: a standalone clone (default branch, no hardlinks, no remote, no
-   * hooks). `{ dir }`, or `{ error, sourceGone }` — a failed copy leaves nothing behind.
-   */
-  async function copyCheckout(t, c, idx, base, checkout) {
-    // a copy that can't fit is refused before anything is written (a full disk breaks the whole box, not just this case)
-    let free = null;
-    try {
-      free = await diskFree(base);
-    } catch (e) {
-      log.warn?.(`[agent-trials] free space of ${base}: ${e?.message ?? e}`);
-    }
-    if (free !== null && Number.isFinite(free)) {
-      const need = requiredFreeBytes(await gitBytes(checkout).catch(() => 0));
-      if (free < need) return { error: lowSpaceMessage(free, base) };
-    }
+  /** A fresh folder of the private base for one case, recorded on the case and in the state file before anything is written into it. `{ dir }` or `{ error }`. */
+  async function caseFolder(t, c, idx, base) {
     let dir;
     try {
       dir = await fs.mkdtemp(join(base, `${t.id}-${idx}-`));
@@ -425,19 +446,110 @@ export function createAgentTrials({
     }
     c.dir = dir;
     await writeState(t);
+    return { dir };
+  }
+
+  /** Does a link anywhere under `top` resolve outside `root`? A link that can't be resolved counts as outside: nothing proves it stays. */
+  async function holdsLinkOutside(top, root) {
+    const stack = [top];
+    while (stack.length) {
+      const d = stack.pop();
+      for (const e of await fs.readdir(d, { withFileTypes: true })) {
+        const full = join(d, e.name);
+        if (e.isSymbolicLink()) {
+          const target = await fs.realpath(full).catch(() => null);
+          if (target === null || !(target === root || target.startsWith(root + sep))) return true;
+        } else if (e.isDirectory()) stack.push(full);
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Is the git data of a plain copy inside it? No `.git` is fine; a `.git` folder is checked for links that leave it; a `.git` file
+   * (a `gitdir:` pointer) or link must resolve inside the copy. `{ ok:true }` or `{ ok:false, reason }`.
+   */
+  async function privateGitMetadata(dir) {
+    const unsafe = { ok: false, reason: "The project's git data lives outside its folder; it can't be copied safely" };
     try {
-      const branch = await branchToClone(checkout);
-      await gitRun([...GIT_SAFE, "clone", "--local", "--no-hardlinks", ...(branch ? [`--branch=${branch}`] : []), checkout, dir], { timeoutMs: Math.min(CLONE_TIMEOUT_MS, caseTimeoutMs) });
-      await gitRun([...GIT_SAFE, "-C", dir, "remote", "remove", "origin"]);
+      const root = await fs.realpath(dir);
+      const inside = (p) => p === root || p.startsWith(root + sep);
+      const gitPath = join(root, ".git");
+      let st;
+      try {
+        st = await fs.lstat(gitPath);
+      } catch (e) {
+        if (e?.code === "ENOENT") return { ok: true };
+        throw e;
+      }
+      if (st.isDirectory()) {
+        return (await holdsLinkOutside(gitPath, root)) ? unsafe : { ok: true };
+      }
+      if (!st.isFile()) return unsafe;
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(gitPath, "utf8"));
+      if (!m) return unsafe;
+      let target = resolve(root, m[1]);
+      try {
+        target = await fs.realpath(target);
+      } catch {
+        /* a pointer to nothing can't be written through; the path as written decides */
+      }
+      return inside(target) ? { ok: true } : unsafe;
+    } catch (e) {
+      return { ok: false, reason: `The copy of the project couldn't be checked for its git data (${String(e?.message ?? e).slice(0, 80)})` };
+    }
+  }
+
+  /**
+   * A copy of one checkout in a fresh folder of the private base: a standalone clone (default branch, no hardlinks, no remote, no
+   * hooks) — or, for a folder with no commit to clone (no repository, or none yet), a plain copy of its files, links kept as they are.
+   * `{ dir, plain }`, or `{ error, sourceGone }` — a failed copy leaves nothing behind.
+   */
+  async function copyCheckout(t, c, idx, base, checkout) {
+    let plain;
+    try {
+      plain = hasNothingToBranchFrom(await checkoutState((args) => gitRun([...GIT_SAFE, "-C", checkout, ...args])));
+    } catch (e) {
+      return { error: `The copy of the project couldn't be made: ${String(e?.message ?? e).slice(0, 160)}`, sourceGone: !(await sourceExists(checkout).catch(() => true)) };
+    }
+    // a copy that can't fit is refused before anything is written (a full disk breaks the whole box, not just this case)
+    let free = null;
+    try {
+      free = await diskFree(base);
+    } catch (e) {
+      log.warn?.(`[agent-trials] free space of ${base}: ${e?.message ?? e}`);
+    }
+    if (free !== null && Number.isFinite(free)) {
+      const need = requiredFreeBytes(await (plain ? folderBytes : gitBytes)(checkout).catch(() => 0));
+      if (free < need) return { error: lowSpaceMessage(free, base) };
+    }
+    const folder = await caseFolder(t, c, idx, base);
+    if (folder.error) return folder;
+    const { dir } = folder;
+    try {
+      if (plain) {
+        // links are copied as links (never followed, never made absolute): one that leaves the folder is refused by the check below
+        await fs.cp(checkout, dir, { recursive: true, dereference: false, verbatimSymlinks: true });
+      } else {
+        const branch = await branchToClone(checkout);
+        await gitRun([...GIT_SAFE, "clone", "--local", "--no-hardlinks", ...(branch ? [`--branch=${branch}`] : []), checkout, dir], { timeoutMs: Math.min(CLONE_TIMEOUT_MS, caseTimeoutMs) });
+        await gitRun([...GIT_SAFE, "-C", dir, "remote", "remove", "origin"]);
+      }
     } catch (e) {
       // a partial copy can be gigabytes: it goes now, not only when the case is cleaned up
       await removeDir(dir);
       c.dir = null;
       return { error: `The copy of the project couldn't be made: ${String(e?.message ?? e).slice(0, 160)}`, sourceGone: !(await sourceExists(checkout).catch(() => true)) };
     }
+    if (plain) {
+      // the link scan skips `.git` (in a worktree it is a pointer by design), so a plain copy proves its own git data is inside it:
+      // a `.git` pointer to a git dir elsewhere would make the "private" copy's git commands write the original's index
+      const meta = await privateGitMetadata(dir);
+      if (!meta.ok) return { dir, error: meta.reason };
+    }
     const links = scanSymlinks(dir);
     if (!links.ok) return { dir, error: links.outside ? `The project holds a link that leaves it (${links.outside}); it can't be copied safely` : `The copy of the project couldn't be checked for links (${links.reason ?? "unknown"})` };
-    return { dir };
+    return { dir, plain };
   }
 
   /**
@@ -458,20 +570,14 @@ export function createAgentTrials({
       let last = null;
       for (const checkout of checkouts.slice(0, 2)) {
         last = await copyCheckout(t, c, idx, base, checkout);
-        if (!last.error) return { dir: last.dir, checkout };
+        if (!last.error) return { dir: last.dir, checkout, plain: last.plain };
         if (!last.sourceGone) break;
       }
       return { error: last.error };
     }
-    let dir;
-    try {
-      dir = await fs.mkdtemp(join(base, `${t.id}-${idx}-`));
-    } catch (e) {
-      log.warn?.(`[agent-trials] private folder: ${e?.message ?? e}`);
-      return { error: "The test run's private folder couldn't be set up safely" };
-    }
-    c.dir = dir;
-    await writeState(t);
+    const folder = await caseFolder(t, c, idx, base);
+    if (folder.error) return folder;
+    const { dir } = folder;
     try {
       await gitRun([...GIT_SAFE, "-C", dir, "init", "-q"]);
       await gitRun([...GIT_SAFE, "-C", dir, "-c", "user.name=Manta trial", "-c", "user.email=trial@manta.invalid", "commit", "--allow-empty", "-q", "-m", "start"]);
@@ -514,9 +620,11 @@ export function createAgentTrials({
    * research rules around the task, composed by the agents engine), wrapped as a task is (limits, progress, final report). Also the case's
    * context report. The wrapper's project-specific command list is not repeated here. A failure to compose falls back to the bare task.
    */
-  async function caseOpening(t, c, { slug, dir, policy: pol }) {
-    // a case that runs in the project the draft's brief is for is given that brief IN PLACE of the saved seat (what a task would get once the change is applied)
-    const draftSeat = t.brief && slug && t.brief.project === slug ? t.brief.text : "";
+  async function caseOpening(t, c, { slug, dir, plain = false, policy: pol }) {
+    const arm = armOf(t, c);
+    // a case of the DRAFT that runs in the project the draft's brief is for is given that brief IN PLACE of the saved seat (what a task would get once the change is applied);
+    // the live agent keeps the seat it has
+    const draftSeat = c.arm !== "live" && t.brief && slug && t.brief.project === slug ? t.brief.text : "";
     let composed = null;
     try {
       composed = (await agents().trialDispatch?.({ agentSlug: t.agentSlug ?? null, project: slug ?? null, task: c.task, ...(draftSeat ? { seat: draftSeat } : {}) })) ?? null;
@@ -524,8 +632,8 @@ export function createAgentTrials({
       log.warn?.(`[agent-trials] couldn't compose a case's prompt: ${e?.message ?? e}`);
     }
     const prompt = typeof composed?.prompt === "string" && composed.prompt ? composed.prompt : draftSeat ? agents().dispatchPrompt({ text: c.task, seat: draftSeat }) : c.task;
-    const readOnly = t.plan.meta?.isolation !== "worktree";
-    const text = buildJobPrompt({ prompt, worktree: readOnly ? null : dir, branch: readOnly ? null : "trial", ceilingMs: caseTimeoutMs, readOnly, allowPr: false, autonomy: taskPromptSection(pol), specialist: true });
+    const readOnly = arm.meta?.isolation !== "worktree";
+    const text = buildJobPrompt({ prompt, worktree: readOnly || plain ? null : dir, branch: readOnly || plain ? null : "trial", ceilingMs: caseTimeoutMs, readOnly, allowPr: false, autonomy: taskPromptSection(pol), specialist: true });
     let files = [];
     try {
       files = await contextFiles(dir);
@@ -536,7 +644,7 @@ export function createAgentTrials({
     const inPrompt = given.reduce((n, p) => n + p.bytes, 0);
     let instructions = 0;
     try {
-      instructions = (await fs.stat(join(agentDirOf(t.id), ".compiled.md"))).size; // the draft's own compiled instructions
+      instructions = (await fs.stat(join(arm.dir, ".compiled.md"))).size; // the arm's own compiled instructions
     } catch {
       instructions = 0;
     }
@@ -562,6 +670,40 @@ export function createAgentTrials({
     return true;
   }
 
+  /**
+   * The independent grading of one finished run: `{ grades, graderModel }`, or `{ gradeError }` (a plain sentence). The grader is given the SCANNED,
+   * agent-only transcript as the Architect reads it (so a quote that holds there holds in both), excluding the Architect round's model and the run's own.
+   * What it cost is booked like the run's own; nothing is ever refused.
+   */
+  async function gradeCase(t, c, read, runModel) {
+    if (typeof grade !== "function") return { gradeError: "no approved model is available" };
+    let transcript;
+    try {
+      const r = await redact(read.agentTranscript);
+      if (r.unavailable) return { gradeError: "the secret scanner couldn't run" };
+      transcript = String(r.text ?? "");
+    } catch {
+      return { gradeError: "the secret scanner couldn't run" };
+    }
+    if (transcript.length > TRANSCRIPT_MAX) transcript = transcript.slice(0, TRANSCRIPT_MAX);
+    const ref = (m) => (m?.providerID && (m.modelID ?? m.id) ? `${m.providerID}/${m.modelID ?? m.id}` : null);
+    const excludeModels = [...new Set([t.architectModel ?? null, ref(read.usage?.model) ?? ref(runModel)].filter(Boolean))];
+    let r;
+    try {
+      r = await grade({ case: { task: c.task, expect: c.expect, checks: c.checks }, transcript, excludeModels });
+    } catch (e) {
+      log.warn?.(`[agent-trials] a run couldn't be graded: ${e?.message ?? e}`);
+      return { gradeError: "couldn't grade: the grader couldn't run" };
+    }
+    if (!r?.ok) return { gradeError: `couldn't grade: ${r?.reason ?? "no answer"}` };
+    if (r.usage) {
+      const u = r.usage;
+      const tokens = { input: u.input ?? 0, output: u.output ?? 0, cache: { read: u.cacheRead ?? 0, write: u.cacheWrite ?? 0 } };
+      await safelyAsync(() => budget.book?.({ workType: WORK_TYPE, model: parseModel(r.model), usage: tokens, ...(typeof u.usd === "number" ? { usd: u.usd } : {}), inLedger: false }));
+    }
+    return { grades: r.grades, graderModel: r.model };
+  }
+
   async function runCase(t, idx) {
     const c = t.cases[idx];
     const started = now();
@@ -574,7 +716,8 @@ export function createAgentTrials({
     };
     try {
       if (t.aborted) return await finish("aborted", { durationMs: null });
-      const model = parseModel(t.plan.meta?.model);
+      const arm = armOf(t, c);
+      const model = parseModel(arm.meta?.model);
       // No budget gate: a trial is part of a task the user asked for, not optional background work, so the background budget's level
       // never refuses it. What it spends is still counted (`budget.book`, below); the hard limits (15-minute ceiling, cases and
       // trials per task) are the ones that bound it.
@@ -608,18 +751,18 @@ export function createAgentTrials({
       if (t.jobId) await safelyAsync(() => progress(t.jobId, trialProgressLabel(idx, t.cases.length)));
       // the project's shared-knowledge briefing, as a real task of this project gets it (pinned to the PROJECT, never to the throwaway copy)
       if (slug) await safelyAsync(() => knowledge?.assign?.({ sessionID: sessionId, slug }));
-      const given = await caseOpening(t, c, { slug, dir: ws.dir, policy: policyNow });
+      const given = await caseOpening(t, c, { slug, dir: ws.dir, plain: ws.plain, policy: policyNow });
       try {
         await oc.createSession({
           id: sessionId,
           directory: ws.dir,
           title: `agent:trial · ${t.agentSlug ?? "agent"} · ${c.name}`,
-          agent: keyOf(t.id),
+          agent: arm.key,
           ...(model ? { model } : {}),
-          permission: buildTrialRuleset({ isolation: t.plan.meta?.isolation === "worktree" ? "worktree" : "none", dir: agentDirOf(t.id), home, policy: policyNow, sessionID: sessionId, projectPatterns: patterns }),
+          permission: buildTrialRuleset({ isolation: arm.meta?.isolation === "worktree" ? "worktree" : "none", dir: arm.dir, home, policy: policyNow, sessionID: sessionId, projectPatterns: patterns }),
           metadata: withInternalMarker({ manta: { agentTrial: t.id, agentTrialCase: c.name } }),
         });
-        await oc.sendPrompt({ sessionId, text: given.text, agent: keyOf(t.id), ...(model ? { model } : {}) });
+        await oc.sendPrompt({ sessionId, text: given.text, agent: arm.key, ...(model ? { model } : {}) });
       } catch (e) {
         return await finish("failed", { error: `The test run couldn't start: ${String(e?.message ?? e).slice(0, 160)}` });
       }
@@ -652,7 +795,11 @@ export function createAgentTrials({
         await safelyAsync(() => budget.book?.({ workType: WORK_TYPE, model: read.usage.model ?? model, usage: read.usage.tokens, ...(typeof read.usage.usd === "number" ? { usd: read.usage.usd } : {}), inLedger: false }));
       }
       const state = t.aborted || end.outcome === "abort" ? "aborted" : end.outcome === "timeout" ? "timed-out" : end.outcome === "succeeded" ? "done" : "failed";
-      await finish(state, { finalAnswer: read.finalAnswer, tools: read.tools, filesChanged, refused: read.refused, wouldAsk: read.wouldAsk, transcript: read.transcript, agentTranscript: read.agentTranscript });
+      // a run that ended (on its own or at its ceiling) is graded before the case counts as ended; a run that did nothing at all is blank and counts for neither arm
+      let graded = {};
+      // (a run that failed AFTER producing an answer or a tool call is graded too: what it did before it failed counts against its arm)
+      if (state === "done" || state === "timed-out" || state === "failed") graded = read.tools.length === 0 && !read.finalAnswer ? { blank: true } : await gradeCase(t, c, read, model);
+      await finish(state, { finalAnswer: read.finalAnswer, tools: read.tools, filesChanged, refused: read.refused, wouldAsk: read.wouldAsk, transcript: read.transcript, agentTranscript: read.agentTranscript, ...graded });
     } catch (e) {
       log.warn?.(`[agent-trials] a test run failed: ${e?.message ?? e}`);
       await finish("failed", { error: "The test run failed unexpectedly" }).catch(() => {});
@@ -680,7 +827,7 @@ export function createAgentTrials({
     if (t.settled || !allEnded(t)) return;
     t.settled = true;
     try {
-      const doc = { id: t.id, rootJobId: t.rootJobId, jobId: t.jobId, agentSlug: t.agentSlug, kind: t.kind, draftHash: t.draftHash, files: t.files, createdAt: t.createdAt, finishedAt: now(), cases: t.cases.map((c) => ({ ...caseView(c), task: c.task, checks: c.checks, project: c.project ?? null, started: c.started === true, contextReport: c.contextReport ?? null, transcript: c.transcript ?? "", agentTranscript: c.agentTranscript ?? "" })) };
+      const doc = { id: t.id, rootJobId: t.rootJobId, jobId: t.jobId, agentSlug: t.agentSlug, kind: t.kind, draftHash: t.draftHash, files: t.files, createdAt: t.createdAt, finishedAt: now(), architectModel: t.architectModel ?? null, cases: t.cases.map((c) => ({ ...runView(c), ...persistedOf(c), task: c.task, checks: c.checks, project: c.project ?? null, started: c.started === true, contextReport: c.contextReport ?? null, transcript: c.transcript ?? "", agentTranscript: c.agentTranscript ?? "" })) };
       await fs.writeFile(join(dirOf(t.id), RESULT_FILE), `${JSON.stringify(doc)}\n`, { mode: 0o600 });
     } catch (e) {
       log.warn?.(`[agent-trials] couldn't write the result of ${t.id}: ${e?.message ?? e}`);
@@ -698,12 +845,13 @@ export function createAgentTrials({
   }
 
   async function dropBlock(t) {
-    const key = keyOf(t.id);
-    live.delete(key);
-    try {
-      await editConfig((cfg) => (cfg?.agent?.[key] === undefined ? [] : [{ path: ["agent", key], value: undefined }]));
-    } catch (e) {
-      log.warn?.(`[agent-trials] couldn't drop ${key}: ${e?.message ?? e}`);
+    for (const key of [keyOf(t.id), ...(t.arms?.live ? [t.arms.live.key] : [])]) {
+      live.delete(key);
+      try {
+        await editConfig((cfg) => (cfg?.agent?.[key] === undefined ? [] : [{ path: ["agent", key], value: undefined }]));
+      } catch (e) {
+        log.warn?.(`[agent-trials] couldn't drop ${key}: ${e?.message ?? e}`);
+      }
     }
   }
 
@@ -725,7 +873,8 @@ export function createAgentTrials({
   function sessionInfo(sid) {
     const hit = typeof sid === "string" ? bySession.get(sid) : null;
     if (!hit) return null;
-    return { trialId: hit.trial.id, project: hit.trial.cases[hit.idx].project ?? null };
+    const c = hit.trial.cases[hit.idx];
+    return { trialId: armOf(hit.trial, c).id, project: c.project ?? null };
   }
 
   /** A question form raised in a trial session: recorded as "would ask" and answered at once. `true` when it was ours. */
@@ -779,6 +928,20 @@ export function createAgentTrials({
     return createChecked(input, bound);
   }
 
+  /** The cases of this task's earlier trials of this agent, by case name (the first run's entry of each): what each was given. */
+  function earlierCases(rootJobId, agentSlug) {
+    const out = new Map();
+    for (const x of trials.values()) {
+      if (x.rootJobId !== rootJobId || x.agentSlug !== agentSlug) continue;
+      for (const c of x.cases) {
+        const name = c.case ?? c.name;
+        if (!out.has(name) && c.arm !== "live") out.set(name, c.def ?? { name, task: c.task, expect: c.expect, checks: c.checks, project: undefined });
+      }
+    }
+    return out;
+  }
+  const sameDef = (a, b) => a.task === b.task && a.expect === b.expect && isDeepStrictEqual(a.checks, b.checks) && (a.project === undefined || a.project === b.project);
+
   async function createChecked(input, bound) {
     const rootJobId = bound.stamp.rootJobId;
     const checked = checkCases(input?.cases);
@@ -789,6 +952,18 @@ export function createAgentTrials({
     const id = mint();
     const plan = await agents().trialPlan({ action: input?.action, agent: input?.agent, baseHash: input?.baseHash, draft: input?.draft }, { dir: agentDirOf(id), bound });
     if (plan.error) return refuse(plan.error);
+    // a case that ran earlier in this task stays as it ran (it can't be edited or dropped; new cases can be added): re-running until a trial passes can't pick the cases that pass
+    for (const [name, was] of earlierCases(rootJobId, plan.slug)) {
+      const now = checked.cases.find((c) => c.name === name);
+      if (!now || !sameDef(was, now)) return refuse(`Case ${name} ran earlier in this task; keep it unchanged (you can add cases)`);
+    }
+    // an update is compared with the agent as it is: the live agent's own files, planned like a draft that changes nothing
+    const liveId = plan.kind === "update" ? mint() : null;
+    let livePlan = null;
+    if (liveId) {
+      livePlan = await agents().trialPlan({ action: "update", agent: input?.agent, baseHash: input?.baseHash, live: true }, { dir: liveAgentDirOf(id), bound });
+      if (livePlan.error) return refuse(`The agent as it is couldn't be prepared for the comparison: ${livePlan.error}`);
+    }
     // a case runs in a copy of one of the agent's projects, or of the project the Architect's own task is in; nothing else
     const seats = Array.isArray(plan.seats) ? plan.seats : [];
     // the project the Architect's own task is in: the one its record names (a handoff placed it), else the one owning its folder
@@ -808,28 +983,51 @@ export function createAgentTrials({
     const dir = dirOf(id);
     const agentDir = agentDirOf(id);
     const key = keyOf(id);
+    const liveKey = liveId ? keyOf(liveId) : null;
+    const liveDir = liveAgentDirOf(id);
     live.add(key); // before the block exists: a sync that runs in between must keep it
+    if (liveKey) live.add(liveKey);
+    const dropKeys = () => safelyAsync(() => editConfig((cfg) => [key, liveKey].filter((k) => k && cfg?.agent?.[k] !== undefined).map((k) => ({ path: ["agent", k], value: undefined }))));
     try {
       await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-      for (const [rel, content] of Object.entries(plan.bundle)) {
-        await fs.mkdir(join(agentDir, rel, ".."), { recursive: true });
-        await fs.writeFile(join(agentDir, rel), content, "utf-8");
-      }
-      await fs.writeFile(join(agentDir, ".compiled.md"), plan.compiled, "utf-8");
       // The temporary block grants nothing of its own (the trial session's ruleset, applied last, grants what it needs) and is not an
       // agent anybody can pick: primary mode, a fixed description.
-      const block = { ...plan.block, mode: "primary", description: TRIAL_BLOCK_DESCRIPTION, permission: { "*": "deny" } };
-      const r = await editConfig((cfg) => (JSON.stringify(cfg?.agent?.[key]) === JSON.stringify(block) ? [] : [{ path: ["agent", key], value: block }]));
-      if (!r?.ok) throw new Error(r?.error ?? "the config couldn't be written");
+      for (const [p, where, blockKey] of [[plan, agentDir, key], ...(livePlan ? [[livePlan, liveDir, liveKey]] : [])]) {
+        for (const [rel, content] of Object.entries(p.bundle)) {
+          await fs.mkdir(join(where, rel, ".."), { recursive: true });
+          await fs.writeFile(join(where, rel), content, "utf-8");
+        }
+        await fs.writeFile(join(where, ".compiled.md"), p.compiled, "utf-8");
+        const block = { ...p.block, mode: "primary", description: TRIAL_BLOCK_DESCRIPTION, permission: { "*": "deny" } };
+        const r = await editConfig((cfg) => (JSON.stringify(cfg?.agent?.[blockKey]) === JSON.stringify(block) ? [] : [{ path: ["agent", blockKey], value: block }]));
+        if (!r?.ok) throw new Error(r?.error ?? "the config couldn't be written");
+      }
     } catch (e) {
       live.delete(key);
+      if (liveKey) live.delete(liveKey);
       await safelyAsync(() => fs.rm(dir, { recursive: true, force: true }));
-      await safelyAsync(() => editConfig((cfg) => (cfg?.agent?.[key] === undefined ? [] : [{ path: ["agent", key], value: undefined }])));
+      await dropKeys();
       log.warn?.(`[agent-trials] couldn't set a trial up: ${e?.message ?? e}`);
       return refuse("The trial couldn't be set up; try again");
     }
     let finish;
     const done = new Promise((resolve) => (finish = resolve));
+    const liveHash = livePlan ? draftHash(livePlan.bundle) : null;
+    const effectiveProject = (c) => c.project ?? taskProject ?? (seats.length > 0 ? seats[0] : null);
+    // every case is run `runsPerCase` times, each run on its own (own session, own private copy, own 15 minutes): the runs are the entries of `cases`
+    const label = (i, arm) => (arm === "live" ? (runsPerCase > 1 ? ` (live agent, run ${i + 1})` : " (live agent)") : runsPerCase > 1 ? ` (run ${i + 1})` : "");
+    const entry = (c, i, arm) => ({ ...c, def: { name: c.name, task: c.task, expect: c.expect, checks: c.checks, project: c.project }, case: c.name, arm, run: i + 1, name: `${c.name}${label(i, arm)}`, ...(arm === "live" ? { liveHash } : {}), state: "queued", finalAnswer: null, tools: [], filesChanged: 0, refused: [], wouldAsk: [], durationMs: null, error: null });
+    const draftEntries = checked.cases.flatMap((c) => Array.from({ length: runsPerCase }, (_, i) => entry(c, i, "draft")));
+    const liveEntries = [];
+    if (livePlan) {
+      for (const c of checked.cases) {
+        for (let i = 0; i < runsPerCase; i++) {
+          const fresh = entry(c, i, "live");
+          const reused = await reusableLiveRun({ rootJobId, agentSlug: plan.slug, liveHash, def: fresh.def, project: effectiveProject(c), run: i + 1 });
+          liveEntries.push(reused ? { ...fresh, ...reused, name: fresh.name, case: fresh.case, run: fresh.run, def: fresh.def, liveHash } : fresh);
+        }
+      }
+    }
     const trial = {
       id,
       rootJobId,
@@ -840,6 +1038,8 @@ export function createAgentTrials({
       files: plan.files,
       createdAt: now(),
       plan: { meta: plan.meta },
+      arms: { draft: { id, key, dir: agentDir, meta: plan.meta }, ...(livePlan ? { live: { id: liveId, key: liveKey, dir: liveDir, meta: livePlan.meta } } : {}) },
+      architectModel: jobModelOf(bound.job) ?? null, // the grader avoids it (and the run's own model) when another one is approved
       seat: seats.length > 0 ? seats[0] : null,
       taskProject,
       brief: plan.brief ? { project: plan.brief.project, text: plan.brief.text } : null, // the project brief the draft carries (checked again when it is proposed)
@@ -847,16 +1047,40 @@ export function createAgentTrials({
       settled: false,
       done,
       finish,
-      // every case is run `runsPerCase` times, each run on its own (own session, own private copy, own 15 minutes): the runs are the entries of `cases`
-      cases: checked.cases.flatMap((c) =>
-        Array.from({ length: runsPerCase }, (_, i) => ({ ...c, case: c.name, run: i + 1, name: runsPerCase > 1 ? `${c.name} (run ${i + 1})` : c.name, state: "queued", finalAnswer: null, tools: [], filesChanged: 0, refused: [], wouldAsk: [], durationMs: null, error: null })),
-      ),
+      cases: [...draftEntries, ...liveEntries],
     };
     trials.set(id, trial);
     await writeState(trial);
-    trial.cases.forEach((_, idx) => queue.push({ trial, idx }));
+    trial.cases.forEach((c, idx) => {
+      if (!ENDED.has(c.state)) queue.push({ trial, idx });
+    });
     pump();
-    return { ok: true, trialId: id, draftHash: trial.draftHash, cases: trial.cases.map((c) => c.name) };
+    return { ok: true, trialId: id, draftHash: trial.draftHash, cases: draftEntries.map((c) => c.name), ...(liveEntries.length > 0 ? { comparisonRuns: liveEntries.map((c) => c.name), reusedRuns: liveEntries.filter((c) => c.reusedFrom).map((c) => c.name) } : {}) };
+  }
+
+  /**
+   * A finished run of the live agent from an earlier trial of this task that stands for this one: the same live agent (its files' hash), the
+   * same case as given and the same project, the same run number. Its result, grades and transcripts are copied (the trial's own result file
+   * keeps them), so only a case that is new, or an agent that changed, costs runs. `null` when there is none.
+   */
+  async function reusableLiveRun({ rootJobId, agentSlug, liveHash, def, project, run }) {
+    for (const x of [...trials.values()].reverse()) {
+      if (x.rootJobId !== rootJobId || x.agentSlug !== agentSlug) continue;
+      const prev = x.cases.find((c) => c.arm === "live" && c.liveHash === liveHash && c.state === "done" && c.run === run && c.case === def.name && c.def && sameDef(c.def, def) && (c.project ?? null) === (project ?? null));
+      if (!prev) continue;
+      let full = null;
+      let agentOnly = null;
+      try {
+        full = await transcript(x.id, prev.name);
+        agentOnly = await transcript(x.id, prev.name, { agentOnly: true });
+      } catch {
+        continue;
+      }
+      if (typeof full !== "string" || typeof agentOnly !== "string") continue;
+      const { name: _n, ...rest } = prev;
+      return { ...rest, transcript: full, agentTranscript: agentOnly, reusedFrom: x.id, picked: true };
+    }
+    return null;
   }
 
   async function bindTrial(input, tool, keys) {
@@ -881,7 +1105,7 @@ export function createAgentTrials({
       ]);
       clearTimeoutFn(timer);
     }
-    return { ok: true, state: allEnded(t) ? "done" : "running", cases: t.cases.map(caseView) };
+    return { ok: true, state: allEnded(t) ? "done" : "running", cases: t.cases.map(runView) };
   }
 
   async function read(input) {
@@ -894,7 +1118,15 @@ export function createAgentTrials({
     const full = await transcript(got.trial.id, name);
     if (full === null) return refuse("That case's transcript isn't available yet; wait for the trial with agent_trial_wait");
     const slice = full.slice(offset, offset + READ_WINDOW);
-    return { ok: true, text: wrapData(slice), nextOffset: offset + READ_WINDOW < full.length ? offset + READ_WINDOW : null };
+    const out = { ok: true, text: wrapData(slice), nextOffset: offset + READ_WINDOW < full.length ? offset + READ_WINDOW : null };
+    // the first page also shows how every run of this case was graded, both arms side by side (never who graded)
+    if (offset === 0) out.grading = gradingOfCase(got.trial, got.trial.cases.find((c) => c.name === name).case ?? name);
+    return out;
+  }
+
+  /** Per run of one case: its arm, whether it was blank, and its graded checks (a quote each) or why it has none. */
+  function gradingOfCase(t, caseName) {
+    return t.cases.filter((c) => (c.case ?? c.name) === caseName).map((c) => ({ run: c.name, arm: c.arm === "live" ? "live agent" : "draft", ...gradingOf(c) }));
   }
 
   // a transcript is what the test run said and did: data, whatever it claims (it can't close the boundary early either)
@@ -930,6 +1162,20 @@ export function createAgentTrials({
     const doc = await readResult(id);
     const stored = doc?.cases?.find((x) => x.name === name)?.[field];
     return typeof stored === "string" ? stored : null;
+  }
+
+  /**
+   * The counts a proposal of this trial is judged on (spec FR-A04): every counted run of the exact same draft in this task (all its trials, only the
+   * cases this trial has) against this trial's runs of the live agent. `live` is null for a create (nothing to compare with). Rates are met ÷ (met + not met).
+   */
+  function compare(id) {
+    const t = trials.get(id);
+    if (!t) return null;
+    const names = new Set(t.cases.map((c) => c.case ?? c.name));
+    const same = [...trials.values()].filter((x) => x.rootJobId === t.rootJobId && x.agentSlug === t.agentSlug && x.draftHash === t.draftHash);
+    const draftRuns = same.flatMap((x) => x.cases.filter((c) => c.arm !== "live" && names.has(c.case ?? c.name)));
+    const liveRuns = t.cases.filter((c) => c.arm === "live");
+    return { kind: t.kind, trials: same.length, draft: countGrades(draftRuns), live: t.kind === "update" ? countGrades(liveRuns) : null };
   }
 
   const list = (slug) =>
@@ -991,7 +1237,8 @@ export function createAgentTrials({
           finishedAt: doc.finishedAt,
           settled: true,
           aborted: false,
-          cases: doc.cases.map((c) => ({ ...caseView(c), task: c.task, checks: c.checks, project: c.project ?? null, started: c.started === true })),
+          architectModel: doc.architectModel ?? null,
+          cases: doc.cases.map((c) => ({ ...runView(c), ...persistedOf(c), task: c.task, checks: c.checks, project: c.project ?? null, started: c.started === true })),
         });
         continue;
       }
@@ -1029,6 +1276,7 @@ export function createAgentTrials({
     wait,
     read,
     get: (id) => trials.get(id) ?? null,
+    compare,
     view,
     noteContextPart,
     list,

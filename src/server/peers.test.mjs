@@ -293,6 +293,22 @@ test("sendPeerMessage injects a wrapped message into the target chat peer", asyn
   assert.ok(sent[0].text.includes("rebase before continuing"));
 });
 
+test("sendPeerMessage records a peer origin with the sender's session as source reference", async () => {
+  const { sent, deps } = harness();
+  deps.listProjects = async () => [
+    {
+      tmuxSession: "alpha",
+      windows: [
+        { index: 0, name: "main", opencodeSessionId: "ses_a0", paneCurrentPath: "/work/alpha" },
+        { index: 1, name: "helper", opencodeSessionId: "ses_a1", paneCurrentPath: "/work/alpha" },
+      ],
+    },
+  ];
+  await sendPeerMessage({ sessionID: "ses_a0", target: "helper", message: "hi" }, deps);
+  assert.equal(sent[0].origin, "peer");
+  assert.equal(sent[0].sourceRef, "ses_a0");
+});
+
 test("sendPeerMessage rejects a TUI (non-chat) peer", async () => {
   const { sent, deps } = harness();
   const r = await sendPeerMessage(

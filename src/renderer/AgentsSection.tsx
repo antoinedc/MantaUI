@@ -1,15 +1,14 @@
-// The sidebar's Agents section (agent screens spec §1.1 and docs/screens/agents/conversations-combined-v2.html): the Needs you, Fleet
-// and Conversations rows, one row per agent on the box, and a New agent button.
+// The sidebar's Agents section (agent screens spec §1.1): the Needs you and Fleet rows, a New agent button and one row per agent
+// on the box.
 //
-//  - Needs you, Fleet and Conversations open their own pages. Needs you carries ONE red number — the decisions waiting on the user —
-//    or, when only optional questions are open, a small blue dot; Fleet carries the number of tasks in progress (a plain number, not
-//    an alert); the Conversations row carries no number (Fleet and Needs you already count).
-//  - An agent with conversations (everyone but the Architect) is a disclosure: its row opens its NEWEST conversation, the chevron
-//    lists the three newest (newest first, each with the project of the tasks it started as a muted label), then "All N conversations"
-//    (its profile's Conversations tab) and "New conversation". Closed, the row carries ONE roll-up dot — the most urgent of its
-//    conversations'. The conversations are the agents' windows in the hidden "manta-agents" tmux session, listed here because the
-//    rail hides that session.
-//  - An agent without conversation data (the Architect, an invalid agent, a box that can't list them) opens its PROFILE.
+//  - Needs you and Fleet open their own pages. Needs you carries ONE red number — the decisions waiting on the user — or, when only
+//    optional questions are open, a small blue dot; Fleet carries the number of tasks in progress (a plain number, not an alert).
+//  - Manta (the lead) is a disclosure: its row opens its NEWEST conversation, the chevron lists the three newest (newest first, each with
+//    the project of the tasks it started as a muted label), then "All N conversations" (lists every one inline; the row then reads
+//    "Show less") and "New conversation". Closed, the row carries ONE roll-up dot — the most urgent of its conversations'. Manta's chats
+//    outside any project live only here: the rail hides the agents' "manta-agents" tmux session.
+//  - Every OTHER agent row opens that agent's PROFILE; its existing conversations are read from the profile's Conversations tab. A
+//    specialist has no conversation list, "Conversations" row or "New conversation" here (consolidated work, phase 1).
 //  - New agent opens a new-chat draft with Manta, "Create an agent that " typed, in the active project. Nothing is created
 //    until the user sends it; the old name-and-description dialog is gone.
 //
@@ -17,7 +16,7 @@
 // what is wrong) and carries its error as the tooltip.
 
 import { useEffect, useId, useState } from "react";
-import { ChevronRight, Inbox, LayoutGrid, MessageSquare, Plus } from "lucide-react";
+import { ChevronRight, Inbox, LayoutGrid, Plus } from "lucide-react";
 import type { AgentConversation, AgentInfo } from "../shared/types";
 import { Button } from "./Button";
 import { agentInitial, leadAgent } from "./agentDispatch";
@@ -32,10 +31,22 @@ import { ROW_SELECTED, SessionDot, SessionRow, type SessionStatus } from "./Sess
 import type { WindowStatusUI } from "./store";
 import { Tag } from "./Tag";
 
-const ROW_CLASS =
+export const ROW_CLASS =
   "group relative z-[1] flex w-full items-center gap-2 rounded-md min-h-[var(--row-h)] px-[var(--row-px)] py-[var(--row-py)] text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1";
 
-function AgentRow({ agent, selected, onOpen }: { agent: AgentInfo; selected: boolean; onOpen: () => void }) {
+/** Manta's one conversation (live feedback, phase 3), carried on the agents' workspace entry: the lead's row opens it, wears its dot, and lists no conversations. */
+export type MantaConversationRow = {
+  /** The conversation's own dot (the box decides it). */
+  dot: { variant: SessionStatus; title: string };
+  /** The conversation's window is the one on screen. */
+  selected: boolean;
+  /** The box is making its window: the row ignores presses until it answers. */
+  opening: boolean;
+  /** Open the conversation. Reports its own failure. */
+  onOpen: () => void;
+};
+
+function AgentRow({ agent, selected, onOpen, conversation }: { agent: AgentInfo; selected: boolean; onOpen: () => void; conversation?: MantaConversationRow }) {
   const invalid = !!agent.error;
   const isLead = agent.role === "lead" && !invalid;
   const isArchitect = agent.role === "architect" && !invalid;
@@ -43,7 +54,9 @@ function AgentRow({ agent, selected, onOpen }: { agent: AgentInfo; selected: boo
   const showNotice = !!agent.notice;
   const title = invalid
     ? `${agent.name || agent.slug}: ${agent.error}`
-    : isArchitect
+    : conversation
+      ? `${agent.description || agent.name} · opens the conversation`
+      : isArchitect
       ? `${agent.description || agent.name} Ask Manta to build or improve an agent; the Architect does it as a task.`
       : agent.description || agent.name;
   return (
@@ -54,6 +67,7 @@ function AgentRow({ agent, selected, onOpen }: { agent: AgentInfo; selected: boo
         data-testid="agent-row"
         data-slug={agent.slug}
         onClick={onOpen}
+        disabled={conversation?.opening}
         aria-current={selected ? "page" : undefined}
         aria-describedby={showNotice ? noticeId : undefined}
         title={title}
@@ -78,6 +92,7 @@ function AgentRow({ agent, selected, onOpen }: { agent: AgentInfo; selected: boo
           </Tag>
         )}
         {invalid && <span className="shrink-0 text-micro text-danger">invalid</span>}
+        {conversation && <SessionDot status={conversation.dot.variant} title={conversation.dot.title} />}
       </button>
       {showNotice && (
         <p id={noticeId} data-testid="agent-notice" className="m-0 px-[var(--row-px)] pb-1 text-micro text-text-faint">
@@ -157,10 +172,10 @@ function ConversationRow({ c, agentName, state, status, selected, last, onOpen }
   );
 }
 
-/** A quiet text row under an agent ("All N conversations", "New conversation"): same indent as a conversation, no dot. */
-function KidAction({ label, icon, testId, title, onClick }: { label: string; icon?: React.ReactNode; testId: string; title?: string; onClick: () => void }) {
+/** A quiet text row under an agent ("All N conversations" / "Show less", "New conversation"): same indent as a conversation, no dot. */
+function KidAction({ label, icon, testId, title, expanded, controls, onClick }: { label: string; icon?: React.ReactNode; testId: string; title?: string; expanded?: boolean; controls?: string; onClick: () => void }) {
   return (
-    <button type="button" data-rail-row="" data-testid={testId} title={title} onClick={onClick} className={KID_BASE}>
+    <button type="button" data-rail-row="" data-testid={testId} title={title} aria-expanded={expanded} aria-controls={controls} onClick={onClick} className={KID_BASE}>
       <span className="flex w-[7px] shrink-0 items-center justify-center text-text-faint group-hover:text-text">{icon}</span>
       <span className="min-w-0 flex-1 truncate text-label font-medium text-text-faint group-hover:text-text">{label}</span>
     </button>
@@ -168,7 +183,8 @@ function KidAction({ label, icon, testId, title, onClick }: { label: string; ico
 }
 
 /**
- * An agent that has conversations: the row (chevron · badge · name · roll-up dot) and, when open, its three newest conversations. The
+ * An agent that has conversations: the row (chevron · badge · name · roll-up dot) and, when open, its three newest conversations (all of
+ * them after "All N conversations", back to three after "Show less"; kept while the chevron is closed and reopened, gone on reload). The
  * row opens the newest conversation (or starts the first); the chevron only discloses the list.
  */
 function AgentWithConversations({
@@ -177,17 +193,16 @@ function AgentWithConversations({
   open,
   onToggle,
   profileSelected,
-  onOpenProfile,
 }: {
   agent: AgentInfo;
   conversations: SidebarConversations;
   open: boolean;
   onToggle: () => void;
   profileSelected: boolean;
-  onOpenProfile: (tab?: "conversations") => void;
 }) {
+  const [showAll, setShowAll] = useState(false);
   const list = conversationsOf(conversations.list, agent.slug);
-  const { shown, more } = sidebarConversations(list);
+  const { shown, more } = sidebarConversations(list, showAll);
   const states = list.map((c) => conversationState(conversations.statusOf(c.id)));
   const roll = rollUp(states);
   const selectedHere = list.some((c) => c.id === conversations.selectedId);
@@ -251,7 +266,15 @@ function AgentWithConversations({
               onOpen={() => conversations.onOpen(agent.slug, c.id)}
             />
           ))}
-          {more > 0 && <KidAction testId="agent-all-conversations" label={`All ${list.length} conversations`} onClick={() => onOpenProfile("conversations")} />}
+          {more > 0 && (
+            <KidAction
+              testId="agent-conversations-toggle"
+              label={showAll ? "Show less" : `All ${list.length} conversations`}
+              expanded={showAll}
+              controls={listId}
+              onClick={() => setShowAll((v) => !v)}
+            />
+          )}
           <KidAction testId="agent-new-conversation" label="New conversation" icon={<Plus size={11} aria-hidden="true" />} title={`Starts a fresh conversation with ${label}; the others stay listed`} onClick={() => conversations.onNew(agent.slug)} />
         </div>
       )}
@@ -269,7 +292,7 @@ function NavRow({
   count,
   onClick,
 }: {
-  name: "needs" | "fleet" | "conversations";
+  name: "needs" | "fleet";
   label: string;
   icon: React.ReactNode;
   selected: boolean;
@@ -318,6 +341,7 @@ export function AgentsSection({
   fleetCount,
   onOpenView,
   conversations,
+  mantaConversation,
 }: {
   /** The agent page showing now (selected-row state). */
   view: AgentsView;
@@ -326,8 +350,10 @@ export function AgentsSection({
   /** Tasks in progress, box-wide (the Fleet row's number). */
   fleetCount: number;
   onOpenView: (v: AgentsView) => void;
-  /** The agents' conversations (see SidebarConversations); absent → every agent row opens its profile, as before. */
+  /** The lead's conversations (see SidebarConversations); absent (an older box that can't list them) → the lead's row opens its profile. */
   conversations?: SidebarConversations;
+  /** Manta's one conversation, when the box sent it: the lead's row opens it and no conversation list, "All N conversations" or "New conversation" is drawn for it. */
+  mantaConversation?: MantaConversationRow;
 }) {
   const { agents } = usePackageAgents();
   // Which agents' lists are open. The agent whose conversation is showing opens by itself (and stays open until the user closes it).
@@ -351,7 +377,6 @@ export function AgentsSection({
   const ordered = lead ? [lead, ...agents.filter((a) => a !== lead)] : agents;
   const onNeeds = view?.page === "needs";
   const onFleet = view?.page === "fleet";
-  const onConversations = view?.page === "conversations";
 
   return (
     <div className="px-1 pb-2" data-testid="agents-section">
@@ -366,7 +391,6 @@ export function AgentsSection({
           onClick={() => onOpenView({ page: "needs" })}
         />
         <NavRow name="fleet" label="Fleet" icon={<LayoutGrid size={14} />} selected={onFleet} count={fleetCount} onClick={() => onOpenView({ page: "fleet" })} />
-        {conversations && <NavRow name="conversations" label="Conversations" icon={<MessageSquare size={14} />} selected={onConversations} onClick={() => onOpenView({ page: "conversations" })} />}
       </div>
       <div className="flex items-center justify-between px-1 pb-1 pt-3">
         <h3 className="m-0 text-micro font-semibold uppercase tracking-wider text-text-quiet">Agents</h3>
@@ -380,7 +404,15 @@ export function AgentsSection({
       </div>
       <div className="space-y-px">
         {ordered.map((a) =>
-          conversations && !a.error && a.role !== "architect" ? (
+          mantaConversation && a === lead ? (
+            <AgentRow
+              key={a.slug}
+              agent={a}
+              selected={mantaConversation.selected || (view?.page === "profile" && view.slug === a.slug)}
+              onOpen={mantaConversation.onOpen}
+              conversation={mantaConversation}
+            />
+          ) : conversations && a === lead ? (
             <AgentWithConversations
               key={a.slug}
               agent={a}
@@ -388,7 +420,6 @@ export function AgentsSection({
               open={openSlugs.has(a.slug)}
               onToggle={() => toggle(a.slug)}
               profileSelected={view?.page === "profile" && view.slug === a.slug}
-              onOpenProfile={(tab) => onOpenView({ page: "profile", slug: a.slug, ...(tab ? { tab } : {}) })}
             />
           ) : (
             <AgentRow key={a.slug} agent={a} selected={view?.page === "profile" && view.slug === a.slug} onOpen={() => onOpenView({ page: "profile", slug: a.slug })} />

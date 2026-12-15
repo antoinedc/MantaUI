@@ -1,0 +1,332 @@
+// floor.mjs — the handoff floor (consolidated work, spec §4): work that starts in a project chat always belongs to a topic. A delegate job (a handoff, an
+// agent's own task, a plain background job) made from a turn of the project chat joins the topic its launch named (`topicId`, checked by the lead guard), else
+// the topic of earlier work, else the topic of the message that turn answers; a message with no topic gets one (created_by "handoff"), a message already in
+// one just gains the work. A recurring schedule never makes a topic: it is linked to the topic its message already has, else it stays with the chat.
+// Deterministic: no model.
+//
+// The floor is driven by facts the box already keeps, not by a hook inside the delegate engine: the sweep (and a debounced nudge on `delegate.updated`
+// / `schedule.updated`) lists jobs and schedules made in the last day, and a durable link row (`topic_job`, `topic_schedule`) says which ones are done.
+import { newTopicId } from "./liveStore.mjs";
+import { displayTitle } from "../jobTitle.mjs";
+import { sha } from "./unitPlan.mjs";
+import { isPlaceholderTitle } from "./titles.mjs";
+
+const DAY_MS = 24 * 3600_000;
+const PER_SWEEP = 10;
+const RETITLE_RETRY_MS = 3600_000;
+const NO_TOPIC_RETRY_MS = 10 * 60_000;
+const FALLBACK_TITLE = "New topic";
+/** What `messageForLaunch` answers when the launching turn is a program's (a scheduled prompt, a peer, a webhook): no message of the founder's started this work. */
+export const BACKGROUND_TURN = Symbol("background-turn");
+const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+const looksLikeSlug = (s) => /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(String(s ?? "").trim());
+/** The first sentence of a text, as a topic title (≤ 80 characters, never a slug). */
+export function titleFromText(text, fallback = "New topic") {
+  const first = clip(String(text ?? "").split(/(?<=[.!?])\s|\n/)[0], 80);
+  return first && !looksLikeSlug(first) ? first : fallback;
+}
+
+/** A title that says nothing about the work: OpenCode's / Manta's placeholders ("Untitled task"), a slug, or this file's own last-resort name. */
+const isPlaceholder = (t) => isPlaceholderTitle(t) || String(t ?? "").trim().toLowerCase() === FALLBACK_TITLE.toLowerCase();
+
+export function createFloor({ core, d }) {
+  const { live } = core;
+  /** Jobs and schedules the floor looked at and could not place (not in a project chat): not asked again until the box restarts. */
+  const skipped = new Set();
+  /** Placeholder topics whose launching message gave no title: when it was last tried (in memory; a restart tries again). */
+  const noTitleAt = new Map();
+  /** Recurring schedules whose message had no topic: when each was last tried (in memory; a restart tries again). */
+  const noTopicAt = new Map();
+  let busy = null;
+  let nudge = null;
+
+  /**
+   * The contract's `engine.ensureTopicForWork` (§7).
+   * @returns {{ topicId: string|null }}
+   */
+  function ensureTopicForWork({ sessionId, messageId = null, kind = "delegate", title, jobId = null, scheduleJobId = null, namedTopicId = null, at = core.now() }) {
+    const where = core.threadOfSession(sessionId);
+    if (!where) return { topicId: null };
+    const { thread } = where;
+    const ofMessage = messageId ? core.topicOfMessage(sessionId, messageId) : null;
+    let topicId = namedTopicId ?? ofMessage;
+    // the work was named to a topic: the message it answers joins that topic too, unless it already has one
+    if (namedTopicId && messageId && !ofMessage) live.setRow({ sessionId, messageId, topicId: namedTopicId, reason: "handoff", at });
+    if (!topicId && where.role === "source") topicId = where.topicId;
+    if (!topicId) {
+      topicId = messageId ? `top_${sha("floor", thread.key, sessionId, messageId).slice(0, 24)}` : newTopicId();
+      const first = titleFromText(title, "");
+      const clean = first && !isPlaceholder(first) ? first : FALLBACK_TITLE;
+      if (!live.topic(topicId)) live.createTopic({ id: topicId, project: thread.project, threadKey: thread.key, title: clean, createdBy: "handoff", at });
+      if (messageId) live.setRow({ sessionId, messageId, topicId, reason: "handoff", at });
+    }
+    if (jobId) live.linkJob(jobId, topicId, at);
+    if (scheduleJobId) live.linkSchedule(scheduleJobId, topicId);
+    return { topicId };
+  }
+
+  /**
+   * The message the launching turn answers (the parent of the assistant message that made the call): its id when a person typed it, `BACKGROUND_TURN` when it is a
+   * message of this session that a program sent, else null (not a user message of that session, or unreadable).
+   */
+  async function turnMessage({ sessionId, turnMessageId, at }) {
+    try {
+      const text = (await d.history?.({ op: "texts", sessionId, ids: [turnMessageId], maxChars: 600 }))?.texts?.[turnMessageId];
+      if (typeof text !== "string") return null; // not a user message of that session
+      const why = (await core.personTest())([{ id: turnMessageId, at, text }]);
+      return why.get(turnMessageId) ? BACKGROUND_TURN : turnMessageId;
+    } catch (e) {
+      core.warnOnce("floor:turn", "[topics] the message a handoff's turn answers couldn't be read:", e?.message ?? e);
+      return null;
+    }
+  }
+
+  /**
+   * The human message a launch came from: the request the work ran for names it; else the message the launching turn answers; else the newest message a person typed
+   * before the launch. A launch made in a turn a PROGRAM started (`BACKGROUND_TURN`) has no such message: no founder message started it, and the request record's
+   * source and the newest human message are only guesses (the tracker falls back to the newest human message when the turn is not one), so neither is used.
+   */
+  async function messageForLaunch({ sessionId, childSessionId, turnMessageId = null, at }) {
+    const turn = turnMessageId ? await turnMessage({ sessionId, turnMessageId, at }) : null;
+    if (turn === BACKGROUND_TURN) return BACKGROUND_TURN;
+    try {
+      const fromRequest = childSessionId ? await d.sourceMessageOfChild?.(childSessionId) : null;
+      if (fromRequest) return fromRequest;
+    } catch (e) {
+      core.warnOnce("floor:request", "[topics] the request record of a launch couldn't be read:", e?.message ?? e);
+    }
+    if (turn) return turn;
+    try {
+      const r = await d.history?.({ op: "humansBefore", sessionId, at, limit: 8, maxChars: 600 });
+      const rows = r?.rows ?? [];
+      const why = (await core.personTest())([...rows].reverse());
+      return rows.find((m) => !why.get(m.id))?.id ?? null;
+    } catch (e) {
+      core.warnOnce("floor:history", "[topics] the message a launch came from couldn't be read:", e?.message ?? e);
+      return null;
+    }
+  }
+
+  /**
+   * The title a handoff's topic is given, in this order: the request the work ran for (found through the job's child session), the job's own real title (never
+   * "Untitled task" or a slug), the request whose source message is the one that launched the work (matched on the message id alone), then the first sentence of
+   * that message. Null when none of them says anything yet (the topic then waits for the job's title: `renamePlaceholders`).
+   */
+  async function realTitle(j, { sessionId = null, messageId = null } = {}) {
+    const pick = (candidate) => {
+      const t = titleFromText(candidate, "");
+      return t && !isPlaceholder(t) ? t : null;
+    };
+    let fromRequest = null;
+    try {
+      fromRequest = j.childSessionID ? await d.requestTitleOfChild?.(j.childSessionID) : null;
+    } catch (e) {
+      core.warnOnce("floor:request-title", "[topics] the title of a request couldn't be read:", e?.message ?? e);
+    }
+    const first = pick(fromRequest) ?? pick(displayTitle(j));
+    if (first) return first;
+    if (messageId) {
+      try {
+        const byMessage = pick(await d.requestTitleOfMessage?.(messageId));
+        if (byMessage) return byMessage;
+      } catch (e) {
+        core.warnOnce("floor:message-request-title", "[topics] the title of the request a launching message started couldn't be read:", e?.message ?? e);
+      }
+    }
+    if (sessionId && messageId) {
+      try {
+        const r = await d.history?.({ op: "texts", sessionId, ids: [messageId], maxChars: 300 });
+        const t = pick(r?.texts?.[messageId]);
+        if (t) return t;
+      } catch (e) {
+        core.warnOnce("floor:message-title", "[topics] the message a launch came from couldn't be read for a title:", e?.message ?? e);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Earlier work of the same thread that this job belongs with, in this order: the job it continues (a follow-up round), a job on the same branch, a job on
+   * the same tracker item.
+   * (The third rule, the same request record, is the message lookup: a request has one source message and a message has one topic.)
+   * @returns {string|null} a topic id
+   */
+  async function topicOfEarlierWork(j, thread, idx) {
+    const inThread = (topicId) => {
+      const t = topicId ? live.topic(topicId) : null;
+      return t && t.threadKey === thread.key ? t.id : null;
+    };
+    const seen = new Set();
+    for (let id = j.continues; id && !seen.has(id) && seen.size < 20; id = idx.byId.get(id)?.continues ?? null) {
+      seen.add(id);
+      const t = inThread(live.jobTopic(id));
+      if (t) return t;
+    }
+    if (typeof j.branch === "string" && j.branch) {
+      let best = null;
+      for (const l of live.jobLinksOfThread(thread.key)) {
+        if (idx.byId.get(l.job_id)?.branch !== j.branch) continue;
+        if (!best || (l.at ?? 0) > (best.at ?? 0)) best = l;
+      }
+      if (best) return best.topic_id;
+    }
+    // the item the launch named (stamped on the job at launch: the tracker's own link to it is written a moment after the job starts)
+    if (j.itemRef?.item) {
+      try {
+        for (const id of (await d.jobsOnItem?.(j.itemRef)) ?? []) {
+          if (id === j.id) continue;
+          const t = inThread(live.jobTopic(id));
+          if (t) return t;
+        }
+      } catch (e) {
+        core.warnOnce("floor:item", "[topics] the tasks on a tracker item couldn't be read:", e?.message ?? e);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Topics a handoff made before its job had a real title: give them one as soon as a job of theirs has it. When no job of theirs has one (the box deletes a
+   * finished job's record after a while, so its title can never come), the request title and then the first sentence of the message that launched the work
+   * name it: the same chain a new handoff topic is titled by. A title a person set is never touched. At most PER_SWEEP a pass.
+   */
+  async function renamePlaceholders() {
+    let renamed = 0;
+    const idx = await core.jobIndex();
+    for (const thread of live.threads()) {
+      for (const topic of live.topicsOfThread(thread.key)) {
+        if (renamed >= PER_SWEEP) return renamed;
+        if (topic.createdBy !== "handoff" || topic.titleSource !== "handoff" || !isPlaceholder(topic.title)) continue;
+        const launch = live.membersOfTopic(topic.id).find((m) => m.reason === "handoff");
+        const via = launch ? { sessionId: launch.session_id, messageId: launch.message_id } : {};
+        let title = null;
+        for (const { job_id } of live.jobsOfTopic(topic.id)) {
+          const j = idx.resolve(job_id);
+          title = j ? await realTitle(j, via) : null;
+          if (title) break;
+        }
+        // nothing a job can say: the launching message (retried only now and then, so a topic with nothing to go on costs one history read an hour)
+        if (!title && launch && (core.now() - (noTitleAt.get(topic.id) ?? -Infinity) >= RETITLE_RETRY_MS)) {
+          title = await realTitle({}, via);
+          if (!title) noTitleAt.set(topic.id, core.now());
+        }
+        if (!title) continue;
+        live.setTitle(topic.id, title, "handoff");
+        noTitleAt.delete(topic.id);
+        renamed++;
+      }
+    }
+    return renamed;
+  }
+
+  const kindOfJob = (j) => (j.startedFrom === "agent-chat" ? "task" : j.agentName || j.specialist === true ? "handoff" : "delegate");
+
+  async function floorJobs() {
+    const idx = await core.jobIndex();
+    const cutoff = core.now() - DAY_MS;
+    const fresh = idx.list.filter((j) => !j.supersededBy && j.parentSessionID && (j.createdAt ?? 0) >= cutoff && !skipped.has(j.id));
+    if (!fresh.length) return 0;
+    const known = live.knownJobs(fresh.map((j) => j.id));
+    let done = 0;
+    for (const j of fresh) {
+      if (known.has(j.id)) continue;
+      if (done >= PER_SWEEP) break;
+      const where = core.threadOfSession(j.parentSessionID);
+      if (!where) {
+        skipped.add(j.id);
+        continue;
+      }
+      const at = j.createdAt ?? core.now();
+      // the topic the launch named (the lead guard checked it was this chat's when the call was made) comes before every other rule
+      const named = typeof j.topicId === "string" ? live.follow(j.topicId) : null;
+      const namedTopicId = named && live.topic(named)?.threadKey === where.thread.key ? named : null;
+      const earlier = where.role === "source" || namedTopicId ? null : await topicOfEarlierWork(j, where.thread, idx);
+      if (earlier) {
+        live.linkJob(j.id, earlier, at);
+        done++;
+        continue;
+      }
+      let messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, turnMessageId: j.turnMessageId, at });
+      if (messageId === BACKGROUND_TURN) {
+        // a program's turn started this work (a retry schedule, a peer, a webhook): with no topic named and none continued it belongs to no topic, as a schedule's work does
+        if (!namedTopicId) {
+          skipped.add(j.id);
+          continue;
+        }
+        messageId = null;
+      }
+      const title = namedTopicId ? null : await realTitle(j, { sessionId: j.parentSessionID, messageId });
+      ensureTopicForWork({ sessionId: j.parentSessionID, messageId, kind: kindOfJob(j), title, jobId: j.id, namedTopicId, at });
+      done++;
+    }
+    return done;
+  }
+
+  async function floorSchedules() {
+    let jobs = [];
+    try {
+      jobs = (await d.loadScheduleJobs?.()) ?? [];
+    } catch (e) {
+      core.warnOnce("floor:schedules", "[topics] the scheduled prompts couldn't be read:", e?.message ?? e);
+      return 0;
+    }
+    const cutoff = core.now() - DAY_MS;
+    let done = 0;
+    for (const j of jobs) {
+      if (!j?.recurring || j.kind === "notify" || typeof j.sessionID !== "string" || (j.createdAt ?? 0) < cutoff || skipped.has(`sch:${j.id}`)) continue;
+      if (live.scheduleTopic(j.id)) continue;
+      if (done >= PER_SWEEP) break;
+      const where = core.threadOfSession(j.sessionID);
+      if (!where) {
+        skipped.add(`sch:${j.id}`);
+        continue;
+      }
+      // a schedule never makes a topic: it joins the one its message already has, else it stays with the chat (looked at again after a few minutes, in case the lead names one meanwhile)
+      if (core.now() - (noTopicAt.get(j.id) ?? -Infinity) < NO_TOPIC_RETRY_MS) continue;
+      const messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.sessionID, childSessionId: null, at: j.createdAt });
+      const topicId = where.role === "source" ? where.topicId : messageId ? core.topicOfMessage(j.sessionID, messageId) : null;
+      if (!topicId) {
+        noTopicAt.set(j.id, core.now());
+        continue;
+      }
+      live.linkSchedule(j.id, topicId);
+      done++;
+    }
+    return done;
+  }
+
+  /** One pass over the last day's jobs and schedules. Never throws; never overlaps itself. */
+  function sweep() {
+    if (busy) return busy;
+    busy = (async () => {
+      await null; // the guard is set before this body can finish
+      try {
+        if (!live.threads().length) return 0;
+        const placed = (await floorJobs()) + (await floorSchedules());
+        await renamePlaceholders();
+        return placed;
+      } catch (e) {
+        core.warnOnce(`floor:${e?.message}`, "[topics] work couldn't be placed in topics:", e?.message ?? e);
+        return 0;
+      } finally {
+        busy = null;
+      }
+    })();
+    return busy;
+  }
+  /** A job or schedule event: look again in a moment (one pass however many events arrive). */
+  function soon(ms = 1500) {
+    if (nudge) return;
+    nudge = setTimeout(() => {
+      nudge = null;
+      void sweep();
+    }, ms);
+    nudge.unref?.();
+  }
+  const stop = () => {
+    if (nudge) clearTimeout(nudge);
+    nudge = null;
+  };
+
+  return { ensureTopicForWork, sweep, soon, stop, messageForLaunch };
+}

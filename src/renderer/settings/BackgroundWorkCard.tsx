@@ -1,7 +1,7 @@
 // ===== BackgroundWorkCard (background work budget spec §10, §17.20/§17.21; follow-ups spec §3, §4) =====
 //
-// Settings → Background work: the ONE budget for everything Manta does in the background (shared knowledge and
-// the background CTO). Controls — "Background work on plans" (Off / Light / Normal, the existing Segmented),
+// Settings → Background work: the ONE budget for everything Manta does in the background (shared knowledge).
+// Controls — "Background work on plans" (Off / Light / Normal, the existing Segmented),
 // "Keep running when my plan is busy" (a checkbox, hidden while the level is Off) and "API keys: daily cap"
 // (dollars) — each shown only when it applies, plus a status row per plan with the reason and the local time
 // when background work resumes.
@@ -211,7 +211,7 @@ export function BackgroundWorkCard() {
   return wrap(
     <div className="space-y-5">
       <p className="text-meta text-text-faint max-w-[62ch]">
-        Shared knowledge and the background CTO use models on their own. This is the one budget for all of it; it never touches
+        Shared knowledge uses models on its own. This is the one budget for it; it never touches
         what you run yourself.
       </p>
 

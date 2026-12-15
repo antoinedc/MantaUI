@@ -10,7 +10,7 @@ import { execGitRunner, memState, seededBareRemote, tmpDir } from "./testHelpers
 const SLUG = "widgets-0123456789";
 const ID = ["-c", "user.name=t", "-c", "user.email=t@t"];
 
-async function rig({ mode = "direct", files = { "README.md": "# Widgets\n" }, allowed = true, access = { ok: true, canPush: true, isFork: false, defaultBranch: "main" }, scanFlag = null, getPullRequest = null, notifyFails = 0, createFails = false } = {}) {
+async function rig({ mode = "direct", files = { "README.md": "# Widgets\n" }, allowed = true, access = { ok: true, canPush: true, isFork: false, defaultBranch: "main" }, outwardDefault = "main", scanFlag = null, getPullRequest = null, notifyFails = 0, createFails = false } = {}) {
   const root = await tmpDir("repowriter-");
   const { remote, g } = await seededBareRemote(root, files);
 
@@ -67,7 +67,7 @@ async function rig({ mode = "direct", files = { "README.md": "# Widgets\n" }, al
     registry: { get: async (slug) => (slug === SLUG ? { slug, canonicalId: "github.com/acme/widgets", displayName: "widgets" } : null) },
     settings: {
       effectiveRepoRules: async () => (cfg.allowed || cfg.mode === "box-only" ? { repoRules: cfg.mode, reason: null } : { repoRules: "box-only", reason: "You can't push to this repository." }),
-      outward: async () => (cfg.allowed ? { allowed: true, defaultBranch: "main" } : { allowed: false, reason: "You can't push to this repository." }),
+      outward: async () => (cfg.allowed ? { allowed: true, ...(outwardDefault ? { defaultBranch: outwardDefault } : {}) } : { allowed: false, reason: "You can't push to this repository." }),
     },
     state,
     scanner: { scan: async (t) => (scanFlag && String(t).includes(scanFlag) ? { clean: false, unavailable: false, hits: [{}] } : { clean: true, unavailable: false, hits: [] }) },
@@ -133,6 +133,17 @@ test("direct: writes the managed block, appends to an existing AGENTS.md, leaves
   const dotGit = await stat(join(t.dir, ".repos", SLUG, ".git"));
   assert.ok(dotGit.isDirectory());
   assert.equal((await t.g.run(["-C", join(t.dir, ".repos", SLUG), "worktree", "list"])).trim().split("\n").length, 1);
+});
+
+test("direct: when neither the forge nor git tells the default branch, nothing is written and no name is guessed", async () => {
+  // the remote's HEAD points at a branch that doesn't exist, so a clone has no origin/HEAD; the forge gave no default either
+  const t = await rig({ access: { ok: true, canPush: true, isFork: false }, outwardDefault: null });
+  await t.g.run(["--git-dir", t.remote, "symbolic-ref", "HEAD", "refs/heads/not-a-branch"]);
+  const before = await t.remoteLog();
+  const r = await t.writer.applyRules(SLUG, rules("Use pnpm"));
+  assert.equal(r.ok, false);
+  assert.match(r.error, /Couldn't tell the repository's default branch/);
+  assert.deepEqual(await t.remoteLog(), before, "the repository was not touched");
 });
 
 test("direct: creates AGENTS.md when missing; identical rules are a no-op; a changed rule set edits the block in place", async () => {

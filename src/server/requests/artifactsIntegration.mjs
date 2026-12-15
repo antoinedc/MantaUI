@@ -1,5 +1,5 @@
 // Narrow composition of the independently owned request and byte stores.
-// No classification/consent, dispatch, fixture or desktop policy lives here.
+// No classification, dispatch or desktop policy lives here.
 import { isDeepStrictEqual } from "node:util";
 import { registerDeliverables } from "./deliverableCapture.mjs";
 import { createDeliverables } from "./deliverables.mjs";
@@ -15,8 +15,14 @@ const immutable = (r) => ({ id: r.id, producer: r.producer, kind: r.kind, label:
 const same = (a, b) => a?.projectSlug === b?.projectSlug && a?.requestId === b?.requestId;
 function normalized(tool, raw) {
   const allowed = tool === "send_file" ? ["path", "ttlHours", "notify"] : ["subdomain", "filePath", "ttlHours"];
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw).some((k) => !allowed.includes(k))) refuse("NOT_BOUND", "Couldn't verify this file/page call. Try again", 403);
-  return clean(tool === "send_file" ? { ...raw, notify: raw.notify === undefined ? false : raw.notify } : raw);
+  const notBound = () => refuse("NOT_BOUND", "Couldn't verify this file/page call. Try again", 403);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) notBound();
+  // oc.getMessage maps tool input through normalizeToolInput, which adds the V1 `filePath` alias next to `path`
+  // (src/shared/opencodeV2.mjs). That alias is the box's own, not a model argument: drop it only when it equals `path`.
+  let input = raw;
+  if (tool === "send_file" && raw.filePath !== undefined && raw.filePath === raw.path) { input = { ...raw }; delete input.filePath; }
+  if (Object.keys(input).some((k) => !allowed.includes(k))) notBound();
+  return clean(tool === "send_file" ? { ...input, notify: input.notify === undefined ? false : input.notify } : input);
 }
 
 export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, getProject,
@@ -91,16 +97,6 @@ export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, 
     },
   });
   const adapter = { handle: registration.handle, onEnrollment,
-    targetView(input, { readTarget }, principal) {
-      return registration.targetView(input, principal, { readTarget, authorizeTarget: async (query) => {
-        const project = await getProject(query.request.projectSlug);
-        if (project?.slug !== query.request.projectSlug) refuse("not_found", "Test target not found", 404);
-        const detail = service.store.readDetail(query.request).request;
-        const e = service.store.enrollment(detail.source.sessionId);
-        if (!e || e.id !== detail.enrollment.id || !e.enabled || detail.requestRevision !== query.requestRevision) refuse("not_found", "Test target not found", 404);
-        return { enabled: true, scopeEpoch: onEnrollment(e) };
-      } });
-    },
     viewerCapabilities() {
       const base = getBaseUrl();
       if (!URL.canParse(base) || new URL(base).protocol !== "https:") return { supported: false, reason: "Private interactive viewing requires this box's HTTPS connection" };
@@ -118,9 +114,9 @@ export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, 
       return false;
     },
     async proxyRpc(req, res, channel, handlers) {
-      if (!["requests:viewer-status", "requests:target-view"].includes(channel)) return false;
+      if (channel !== "requests:viewer-status") return false;
       const principal = authenticate(req);
-      const scoped = buildRequestHandlers({ adapter: () => ({ viewerStatus: (input) => registration.viewerStatus(input, principal), targetView: (input) => service.adapter("delivery").targetView(input, principal) }) });
+      const scoped = buildRequestHandlers({ adapter: () => ({ viewerStatus: (input) => registration.viewerStatus(input, principal) }) });
       // The core validator/serializer still owns the RPC envelope. Only this
       // request's viewer callbacks capture its verified device identity.
       await handleRpcRequest({ ...handlers, [channel]: scoped[channel] }, channel, req, res);

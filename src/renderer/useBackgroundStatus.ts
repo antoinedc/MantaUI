@@ -1,6 +1,6 @@
 // The background work budget status (`background:status`): one read on mount, then every 30 s while the
-// window is visible. Shared by the Settings card, the Knowledge card's and the CTO pane's one-line status
-// and the CTO thrifty banner, plus the "open Settings at the budget card" bridge those surfaces use.
+// window is visible. Shared by the Settings card and the Knowledge card's one-line status,
+// plus the "open Settings at the budget card" bridge those surfaces use.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BudgetStatus } from "../shared/api";
@@ -68,7 +68,7 @@ export function useBackgroundStatus(enabled = true): {
 
 // ---- "open Settings → Background work at the budget card" bridge --------------------------------
 //
-// The Knowledge card and the CTO pane ask App (which owns the Settings modal) to open on the Background work
+// The Knowledge card asks App (which owns the Settings modal) to open on the Background work
 // section via the `manta-open-settings` window event; the card scrolls itself into view and focuses its heading. The Settings modal may not be
 // mounted yet when the event fires, so the request is also parked in a module flag the card consumes on
 // mount (the same shape as accountsData's openAccountsSettings).

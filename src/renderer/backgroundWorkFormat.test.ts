@@ -23,10 +23,7 @@ import {
   showLevelControl,
   statusRows,
   summaryLine,
-  thriftyReasonText,
-  thriftyBannerText,
   KNOWLEDGE_WORK_TYPES,
-  CTO_WORK_TYPES,
   AGENT_WORK_TYPES,
   waitingBatchText,
   workTypeLabel,
@@ -183,9 +180,9 @@ describe("pausedCopy — every reason, with a subject", () => {
     );
   });
   it("projected-high that ends below 100% says where it ends", () => {
-    const c = ctx(plan({ windows: [busyWeek({ projectedPct: 86 })] }), "The CTO");
+    const c = ctx(plan({ windows: [busyWeek({ projectedPct: 86 })] }), "Curator");
     expect(pausedCopy(paused({ reason: "projected-high", windowKey: "claude:weekly", value: 86, resumesAt: at(19, 10, 40) }), c)).toBe(
-      "The CTO is waiting so it doesn't use up your Claude week: you've used 47% in 2½ days, on pace to end at 86%. " +
+      "Curator is waiting so it doesn't use up your Claude week: you've used 47% in 2½ days, on pace to end at 86%. " +
         "It resumes Thu 10:40 if your usage slows, or Sat 08:00 when the week resets.",
     );
   });
@@ -219,8 +216,8 @@ describe("pausedCopy — every reason, with a subject", () => {
   });
   it("window-busy without a figure still reads, and the plan is named for the user", () => {
     const codex = plan({ adapter: "codex", windows: [week({ key: "codex:weekly" })] });
-    expect(pausedCopy(paused({ reason: "window-busy", windowKey: "codex:weekly", value: undefined }), { plan: codex, dailyCapUsd: 5, now: NOW, fmt: FMT, subject: "The CTO" })).toBe(
-      "The CTO is waiting while you're using ChatGPT heavily: your ChatGPT week is 40% used.",
+    expect(pausedCopy(paused({ reason: "window-busy", windowKey: "codex:weekly", value: undefined }), { plan: codex, dailyCapUsd: 5, now: NOW, fmt: FMT, subject: "Curator" })).toBe(
+      "Curator is waiting while you're using ChatGPT heavily: your ChatGPT week is 40% used.",
     );
   });
   it("level-cap, weekly and short", () => {
@@ -240,8 +237,8 @@ describe("pausedCopy — every reason, with a subject", () => {
     expect(pausedCopy(paused({ reason: "exhausted", windowKey: "claude:weekly", resumesAt: at(21, 8) }), ctx(undefined, "Knowledge"))).toBe(
       "Your Claude week is used up. Knowledge resumes Sat 08:00.",
     );
-    expect(pausedCopy(paused({ reason: "exhausted", windowKey: "claude:session", resumesAt: at(17, 14) }), ctx(undefined, "The CTO"))).toBe(
-      "Your 5-hour window is used up. The CTO resumes at 14:00.",
+    expect(pausedCopy(paused({ reason: "exhausted", windowKey: "claude:session", resumesAt: at(17, 14) }), ctx(undefined, "Curator"))).toBe(
+      "Your 5-hour window is used up. Curator resumes at 14:00.",
     );
     expect(pausedCopy(paused({ reason: "exhausted", windowKey: "claude:weekly" }), ctx(undefined, "Knowledge"))).toBe(
       "Your Claude week is used up. Knowledge resumes when it resets.",
@@ -266,7 +263,7 @@ describe("pausedCopy — every reason, with a subject", () => {
       "Larger jobs are waiting: the budget couldn't be read. They will retry.",
     );
   });
-  it.each(["Knowledge", "The CTO", "Background work"])("every reason names %s (or says it is off for all plans)", (subject) => {
+  it.each(["Knowledge", "Curator", "Background work"])("every reason names %s (or says it is off for all plans)", (subject) => {
     const reasons = ["level-cap", "window-busy", "projected-high", "exhausted", "usd-cap", "unavailable"] as const;
     for (const reason of reasons) {
       const text = pausedCopy(paused({ reason, windowKey: "claude:weekly", value: 50, resumesAt: at(21, 8) }), ctx(plan({ windows: [busyWeek()] }), subject));
@@ -304,7 +301,7 @@ describe("fallback, waiting batch jobs and batch refusals", () => {
   });
   it("waiting batch job", () => {
     expect(waitingBatchText("knowledge-tidy")).toBe("Weekly tidy waiting for a quiet moment");
-    expect(waitingBatchText("cto-overnight")).toBe("Overnight work waiting for a quiet moment");
+    expect(waitingBatchText("agent-learning")).toBe("Learning from corrections waiting for a quiet moment");
     expect(waitingBatchText("something-new")).toBe("Something new waiting for a quiet moment");
     expect(workTypeLabel("knowledge-actions")).toBe("Project action pages");
     expect(waitingBatchText("knowledge-actions")).toBe("Project action pages waiting for a quiet moment");
@@ -391,7 +388,7 @@ describe("summaryLine", () => {
   it("speaks for the subject that asks", () => {
     const s = status({ plans: [plan({ paused: paused({ reason: "unavailable" }) })] });
     expect(summaryLine(s, "Knowledge", NOW, FMT)?.text).toBe("Knowledge is waiting: the budget couldn't be read. It will retry.");
-    expect(summaryLine(s, "The CTO", NOW, FMT)?.text).toBe("The CTO is waiting: the budget couldn't be read. It will retry.");
+    expect(summaryLine(s, "Curator", NOW, FMT)?.text).toBe("Curator is waiting: the budget couldn't be read. It will retry.");
     expect(summaryLine(s, undefined, NOW, FMT)?.text).toBe("Background work is waiting: the budget couldn't be read. It will retry.");
   });
   it("API-key refusal when no plan refuses", () => {
@@ -414,53 +411,14 @@ describe("summaryLine", () => {
   });
 });
 
-describe("thriftyReasonText", () => {
-  it("names the cap refusal in words", () => {
-    const s = status({
-      payg: { providers: ["x"], usdToday: 5, usdMonth: 5, paused: paused({ reason: "usd-cap", resumesAt: at(18, 0) }) },
-    });
-    expect(thriftyReasonText(s, "The CTO", NOW, FMT)).toBe("The CTO reached today's $5.00 API-key limit. It resumes at midnight.");
-  });
-  it("prefers a cap refusal over another one", () => {
-    const s = status({
-      plans: [
-        plan({ paused: paused({ reason: "window-busy", windowKey: "claude:session", value: 80, resumesAt: at(17, 14) }) }),
-        plan({ adapter: "codex", windows: [week({ key: "codex:weekly" })], paused: paused({ reason: "level-cap", windowKey: "codex:weekly", value: 5, resumesAt: at(19, 9) }) }),
-      ],
-    });
-    expect(thriftyReasonText(s, "The CTO", NOW, FMT)).toBe("The CTO has used its share of your ChatGPT week (5%). It resumes Thu 09:00 when the week resets.");
-  });
-  it("null when nothing refuses or there is no status", () => {
-    expect(thriftyReasonText(status(), "The CTO", NOW, FMT)).toBeNull();
-    expect(thriftyReasonText(null)).toBeNull();
-  });
-});
-
-describe("thriftyBannerText", () => {
-  const refusing = () => status({ payg: { providers: ["openrouter"], usdToday: 5, usdMonth: 5, paused: { reason: "usd-cap", resumesAt: new Date(2026, 10, 18, 0, 0, 0).getTime() } } });
-  const GENERIC = "The CTO is limiting background work to stay inside its budget.";
-  it("quotes the budget only for a cap-hit thrifty whose refusal still stands", () => {
-    expect(thriftyBannerText("cap_hit", refusing(), "The CTO", NOW, FMT)).toBe(thriftyReasonText(refusing(), "The CTO", NOW, FMT));
-    expect(thriftyBannerText("cap_hit", refusing(), "The CTO", NOW, FMT)).toContain("The CTO reached today's $5.00 API-key limit.");
-    expect(thriftyBannerText("cap_hit", status(), "The CTO", NOW, FMT)).toBe(GENERIC);
-    expect(thriftyBannerText("cap_hit", null, "The CTO", NOW, FMT)).toBe(GENERIC);
-  });
-  it("is generic for the watchdog, for no reason and for an older box", () => {
-    expect(thriftyBannerText("watchdog", refusing(), "The CTO", NOW, FMT)).toBe(GENERIC);
-    expect(thriftyBannerText(null, refusing(), "The CTO", NOW, FMT)).toBe(GENERIC);
-    expect(thriftyBannerText(undefined, refusing(), "The CTO", NOW, FMT)).toBe(GENERIC);
-  });
-});
-
 describe("work type lists", () => {
   it("cover exactly the server's work types, each in one subsystem (the list drifts when a type is added there)", () => {
     const src = readFileSync(new URL("../server/backgroundBudget.mjs", import.meta.url), "utf8");
     const block = src.slice(src.indexOf("export const WORK_CLASS"), src.indexOf("export const WORK_TYPES"));
     const serverTypes = [...block.matchAll(/"([a-z-]+)":\s*CLASS\./g)].map((m) => m[1]).sort();
     expect(serverTypes.length).toBeGreaterThan(5);
-    expect([...KNOWLEDGE_WORK_TYPES, ...CTO_WORK_TYPES, ...AGENT_WORK_TYPES].sort()).toEqual(serverTypes);
-    expect(KNOWLEDGE_WORK_TYPES.filter((t) => CTO_WORK_TYPES.includes(t) || AGENT_WORK_TYPES.includes(t))).toEqual([]);
-    expect(CTO_WORK_TYPES.filter((t) => AGENT_WORK_TYPES.includes(t))).toEqual([]);
+    expect([...KNOWLEDGE_WORK_TYPES, ...AGENT_WORK_TYPES].sort()).toEqual(serverTypes);
+    expect(KNOWLEDGE_WORK_TYPES.filter((t) => AGENT_WORK_TYPES.includes(t))).toEqual([]);
   });
 });
 
@@ -469,12 +427,12 @@ describe("shareLine", () => {
     byWork: [
       { workType: "knowledge-capture", calls: 10, usd: 0.1, tokens: 120_000 },
       { workType: "knowledge-tidy", calls: 1, usd: 0.2, tokens: 80_000 },
-      { workType: "cto-ambient", calls: 99, usd: 1, tokens: 9_000_000 },
+      { workType: "agent-trial", calls: 99, usd: 1, tokens: 9_000_000 },
     ],
   });
   it("sums one subsystem's work types", () => {
     expect(shareLine(s, KNOWLEDGE_WORK_TYPES, "Knowledge work")).toBe("Knowledge work today: 11 calls · 200k tokens");
-    expect(shareLine(s, CTO_WORK_TYPES, "CTO work")).toBe("CTO work today: 99 calls · 9000k tokens");
+    expect(shareLine(s, AGENT_WORK_TYPES, "Agent work")).toBe("Agent work today: 99 calls · 9000k tokens");
   });
   it("counts the curator and skills work types, which do not carry the knowledge- prefix", () => {
     const k = status({
@@ -486,11 +444,11 @@ describe("shareLine", () => {
       ],
     });
     expect(shareLine(k, KNOWLEDGE_WORK_TYPES, "Knowledge work")).toBe("Knowledge work today: 10 calls · 10k tokens");
-    expect(shareLine(k, CTO_WORK_TYPES, "CTO work")).toBeNull();
+    expect(shareLine(k, AGENT_WORK_TYPES, "Agent work")).toBeNull();
   });
   it("singular call, and nothing when the subsystem did nothing", () => {
-    expect(shareLine(status({ byWork: [{ workType: "cto-ambient", calls: 1, usd: 0, tokens: 500 }] }), CTO_WORK_TYPES, "CTO work")).toBe("CTO work today: 1 call · 500 tokens");
-    expect(shareLine(status(), CTO_WORK_TYPES, "CTO work")).toBeNull();
+    expect(shareLine(status({ byWork: [{ workType: "agent-trial", calls: 1, usd: 0, tokens: 500 }] }), AGENT_WORK_TYPES, "Agent work")).toBe("Agent work today: 1 call · 500 tokens");
+    expect(shareLine(status(), AGENT_WORK_TYPES, "Agent work")).toBeNull();
   });
 });
 

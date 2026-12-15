@@ -420,7 +420,9 @@ Only Architect proposals (create, update, refresh, check-up). The lead's `agent_
   stalled; ended "needs a decision"; median duration; changes undone; learned rules added / undone; trials failed;
   research basis entries stale or thin; copied skills with upstream updates; instruction size; `@slug` and absolute-path
   references in its files that no longer resolve; sentences repeated across 3+ agents (normalised); idle (no task in 30
-  days); **finished tasks whose branch has unmerged commits for more than 24 h** (Manta should have merged or
+  days); **kinds of work handed to Dev again and again** (`team.repeatedWork`, added 2026-12-06: label, count in 7 and 30 days, which agent,
+  2–3 short brief excerpts; from the background labelling of Dev handoffs, `docs/superpowers/specs/2026-11-28-research-layer.md` US4 — facts only, the Architect
+  decides, often "no change: already owned by @dev"; the in-chat "want an agent?" offer no longer exists); **finished tasks whose branch has unmerged commits for more than 24 h** (Manta should have merged or
   reported them — listed for the lead, never sent to the user as review items).
 - **Architect round** with the fact sheet as its brief: "Check the team: propose only changes the facts and your
   research support (max 3)". All Stage 1–2 bars apply. Retiring an agent is a recommendation in the report.

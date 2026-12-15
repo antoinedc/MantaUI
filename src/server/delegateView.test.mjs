@@ -63,10 +63,8 @@ function view(jobs, over = {}) {
 
 // ---- pure rules -----------------------------------------------------------
 
-test("isReadOnlyJob: delegate and subagent records are read-only, a CTO work worker is not", () => {
+test("isReadOnlyJob: delegate and subagent records are read-only, nothing is not", () => {
   assert.equal(isReadOnlyJob(job()), true);
-  assert.equal(isReadOnlyJob(job({ correlation: { kind: "delegate" } })), true);
-  assert.equal(isReadOnlyJob(job({ correlation: { kind: "work" } })), false);
   assert.equal(isReadOnlyJob(null), false);
 });
 
@@ -93,6 +91,14 @@ test("jobSummary: files with and without a worktree branch", () => {
 test("jobHeadline with and without a catalog name", () => {
   assert.equal(jobHeadline("Claude Sonnet 5.5"), "Read-only — this is a background job running Claude Sonnet 5.5.");
   assert.equal(jobHeadline(null), "Read-only — this is a background job.");
+});
+
+test("a queued job's label and line are the words for its place in line (never the bare status word or '0 files changed')", () => {
+  const q = job({ status: "queued", queuePosition: 3 });
+  assert.equal(jobStatusLabel(q), "Waiting for a slot · 3rd in line");
+  assert.equal(jobStatusLine(q), "Waiting for a slot · 3rd in line");
+  assert.equal(jobStatusLabel(job({ status: "queued", waitReason: "budget" })), "Waiting for the background budget");
+  assert.equal(jobStatusLabel(job({ status: "queued" })), "Waiting for a slot");
 });
 
 test("jobStatusLine: running shows activity, with a fallback", () => {
@@ -126,11 +132,6 @@ test("jobForSession: a non-job session is writable", async () => {
   assert.deepEqual(await v.jobForSession("ses_unrelated"), { readOnly: false });
   assert.deepEqual(await v.jobForSession(""), { readOnly: false });
   assert.deepEqual(await v.jobForSession(undefined), { readOnly: false });
-});
-
-test("jobForSession: a CTO work worker opens writable", async () => {
-  const { v } = view([job({ correlation: { kind: "work" } })]);
-  assert.deepEqual(await v.jobForSession("ses_child"), { readOnly: false });
 });
 
 test("jobForSession: a delegate job gets the full view with the catalog model name and parent window", async () => {
@@ -231,9 +232,8 @@ test("assertWritable throws the 409 error for a read-only job session", async ()
   );
 });
 
-test("assertWritable lets a work job, an ordinary session and a missing id through", async () => {
-  const { v } = view([job({ correlation: { kind: "work" } })]);
-  await v.assertWritable("ses_child");
+test("assertWritable lets an ordinary session and a missing id through", async () => {
+  const { v } = view([job()]);
   await v.assertWritable("ses_ordinary");
   await v.assertWritable(undefined);
 });

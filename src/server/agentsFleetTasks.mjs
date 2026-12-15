@@ -5,7 +5,9 @@
 import { ARCHITECT_SLUG, LEAD_SLUG } from "../shared/agentsShared.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { displayTitle } from "./jobTitle.mjs";
-import { jobModelOf } from "./jobModel.mjs";
+import { jobModelOf, workedInPlace } from "./jobModel.mjs";
+import { stillRunningText } from "../shared/jobEndFacts.mjs";
+import { waitingWords } from "../shared/jobQueue.mjs";
 
 /** Ended today holds at most this many rows (newest first). */
 export const FLEET_ENDED_MAX = 50;
@@ -47,7 +49,7 @@ function factsOf(job, verdict) {
     else if (job.endReason === "stalled") parts.push("Stalled: no progress for 15 minutes");
     else parts.push(`Failed: ${firstLine(job.error).slice(0, 160) || "no reason recorded"}`);
   } else if (job.endedBlocked === true) parts.push("Ended on a decision for you");
-  const files = Number(job.filesChanged) > 0 ? `${plural(Number(job.filesChanged), "file")} changed` : job.status === "done" ? "No files changed" : null;
+  const files = Number(job.filesChanged) > 0 ? `${plural(Number(job.filesChanged), "file")} changed` : job.status === "done" && !workedInPlace(job) ? "No files changed" : null;
   if (files) parts.push(files);
   if (typeof job.branch === "string" && job.branch) parts.push(`branch ${job.branch}${verdict === "landed" ? " (in the project)" : verdict === "unmerged" ? " (not in the project yet)" : ""}`);
   return parts.join(" · ") || "No details recorded";
@@ -57,11 +59,17 @@ function factsOf(job, verdict) {
  * The badge and the one sentence of an ended task, from what the box recorded only.
  * @param {object} ctx `verdict`: "landed" | "unmerged" | "unknown" | null for its branch; `proposalWaiting`: a change it proposed waits for a click;
  *   `stillNeedsYou`: it is still an item in Needs you.
- * @returns {{ outcome: "done"|"didnt-finish"|"interrupted"|"stopped", sentence: string, facts: string }}
+ * @returns {{ outcome: "done"|"didnt-finish"|"interrupted"|"stopped", sentence: string, facts: string, stillRunning?: string }}
  */
 export function endedOutcome(job, { verdict = null, proposalWaiting = false, stillNeedsYou = false } = {}) {
   const facts = factsOf(job, verdict);
-  const out = (outcome, sentence) => ({ outcome, sentence, facts });
+  // what the box saw still running when it ended (a fact, shown under the sentence wherever the sentence is)
+  const stillRunning = stillRunningText(job.commandsAtEnd, job.finishedAt);
+  const out = (outcome, sentence) => ({ outcome, sentence, facts, ...(stillRunning ? { stillRunning } : {}) });
+  // an ordinary end is described in the agent's own words (its last report's label, else the first line of its final message); the box's
+  // sentence is only what is left when there are none
+  const own = typeof job.endLine === "string" && job.endLine ? job.endLine : null;
+  const ended = (boxSentence) => out("done", own ?? boxSentence);
   if (job.status === "stopped") {
     if (job.error === "stopped by user") return out("stopped", "You stopped it. What it had done so far is kept.");
     return out("interrupted", "It was paused for over 7 days, so Manta stopped it.");
@@ -75,12 +83,12 @@ export function endedOutcome(job, { verdict = null, proposalWaiting = false, sti
   if (job.endedBlocked === true) return out("didnt-finish", stillNeedsYou ? "It stopped to ask for your decision. It's in Needs you." : "It stopped to ask for a decision.");
   if (proposalWaiting) return out("done", "It suggests a change that needs your approval.");
   if (hasBranchWork(job)) {
-    if (verdict === "landed") return out("done", "Its changes are in the project.");
-    if (verdict === "unmerged") return out("done", "Its changes are on a branch, not in the project yet.");
-    return out("done", `It finished and changed ${plural(Number(job.filesChanged), "file")}.`);
+    if (verdict === "landed") return ended("Its changes are in the project.");
+    if (verdict === "unmerged") return ended("Its changes are on a branch, not in the project yet.");
+    return ended(`It finished and changed ${plural(Number(job.filesChanged), "file")}.`);
   }
-  if (job.deliverResult === false) return out("done", "It finished its scheduled work.");
-  return out("done", "Its report is in the chat that asked.");
+  if (job.deliverResult === false) return ended("It finished its scheduled work.");
+  return ended("Its report is in the chat that asked.");
 }
 
 const startedOf = (job) => job.startedAt ?? job.createdAt ?? 0;
@@ -119,12 +127,13 @@ function rootDirectory(project, root, job) {
  * @param {(job) => boolean} a.stillNeedsYou
  * @param {number} a.boxRunning running jobs box-wide, of every kind (what the cap counts)
  * @param {number} a.cap
+ * @param {string[]} [a.queueOrder] the ids of every queued task on the box, oldest first: a queued task is a row of its own whose one-liner says its place in line
  * @param {(target: {sessionId: string|null, jobProgress: object|null, job: object|null}) => string} [a.lineOf] the one-liner of a row
  * @param {object|null} [a.sessions] the session tree (spec §5b): rows are working top-level sessions, jobs beneath one are its `subs`.
  *   `{ projects, statusOf(sid) → {running, busy, startedAt}, agentOfSession(sid) → slug|null, projectOfDir(dir) → {slug, name}|null, lineOf? }`
  *   `projects` is the annotated session list (each with its `tree`). Absent (an older tree, not hydrated): every job is a row.
  */
-export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, proposalWaiting, stillNeedsYou, boxRunning, cap, lineOf: lineOfDep, sessions = null }) {
+export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, proposalWaiting, stillNeedsYou, boxRunning, cap, lineOf: lineOfDep, sessions = null, queueOrder = [] }) {
   const lineOf = sessions?.lineOf ?? lineOfDep ?? (() => "");
   rounds = rounds.filter((j) => j?.specialist === true);
   const jobById = new Map(rounds.map((j) => [j.id, j]));
@@ -211,7 +220,8 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
 
   // ---- every running or paused agent task is a row: its own tree root, else a row of its own (never folded under the session that started it) ----
   const orphans = [];
-  const live = rounds.filter((j) => j.status === "running" || j.status === "paused");
+  // (a queued task has no session yet: it is a row of its own, working in the sense that it is in line)
+  const live = rounds.filter((j) => j.status === "running" || j.status === "paused" || j.status === "queued");
   for (const j of live) {
     if (ownRootJobIds.has(j.id)) continue;
     orphans.push(j);
@@ -265,9 +275,9 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
       ...jobBase(j),
       key: j.id,
       kind: "task",
-      sessionId: j.childSessionID ?? null,
+      sessionId: j.status === "queued" ? null : (j.childSessionID ?? null),
       window: null,
-      oneLiner: lineOf({ sessionId: j.childSessionID ?? null, jobProgress: j.jobProgress ?? null, job: j }) || "",
+      oneLiner: j.status === "queued" ? waitingWords({ position: queueOrder.indexOf(j.id) + 1 || null, waitReason: j.waitReason }) : lineOf({ sessionId: j.childSessionID ?? null, jobProgress: j.jobProgress ?? null, job: j }) || "",
       status: j.status === "paused" ? "paused-by-you" : "in-progress",
       pausedAt: j.status === "paused" ? (j.pausedAt ?? null) : null,
       subs: jobNodes.has(j.id) ? descendantsOf(jobNodes.get(j.id), isLiftedNode).map(subOfNode) : [],
@@ -314,6 +324,41 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
   return { asOf: now, running, ended, cap, full: boxRunning >= cap };
 }
 
+/**
+ * The task events of every project for the summary writer's timeline (relevance spec 2026-11-30 §5.1): for each agent task a "started" event and,
+ * once it is over, an "ended" one, newest first inside each project, only what falls inside the window. `by` is who started it, from what the record
+ * itself says and nothing else: `manta-handoff` (a handoff the record says Manta requested), `agent-chat` (an agent from its own conversation) or
+ * `routine`; a task with no such record has NO `by` — it is never presented as the owner's (what the owner wrote is on the timeline as the owner's
+ * own recorded messages). An ended event carries its outcome word only; its "in the project" word is asked of git by the writer for the tasks it reads
+ * (`recentEndedOf`), never here. Titles and times only — no error text, result or branch.
+ * @param {object} a
+ * @param {object[]} a.rounds the newest round of every task
+ * @param {number} a.since
+ * @param {(job) => string|null} a.slugOfJob
+ * @param {(job) => {slug: string}|null} a.projectOf
+ * @returns {Record<string, object[]>} by project slug
+ */
+export function jobEventsOf({ rounds, since, slugOfJob, projectOf }) {
+  const out = {};
+  for (const job of rounds ?? []) {
+    if (job?.specialist !== true) continue;
+    const slug = projectOf(job)?.slug;
+    if (!slug) continue;
+    const asked = askedByOf(job).by;
+    const by = asked === "routine" || asked === "agent-chat" ? asked : asked === "manta" ? "manta-handoff" : null;
+    const title = displayTitle(job);
+    const list = (out[slug] ??= []);
+    const startedAt = startedOf(job);
+    if (startedAt > 0 && startedAt >= since) list.push({ kind: "task-started", at: startedAt, ...(by ? { by } : {}), title, agentSlug: slugOfJob(job) ?? "", jobId: job.id });
+    if (isEnded(job) && Number.isFinite(job.finishedAt) && job.finishedAt >= since) list.push({ kind: "task-ended", at: job.finishedAt, title, outcome: endedOutcome(job).outcome, inProject: "unknown", jobId: job.id });
+  }
+  for (const [slug, list] of Object.entries(out)) {
+    if (list.length === 0) delete out[slug];
+    else list.sort((a, b) => b.at - a.at);
+  }
+  return out;
+}
+
 const PROJECT_RECENT_MS = 7 * 86_400_000;
 
 /**
@@ -329,7 +374,7 @@ const PROJECT_RECENT_MS = 7 * 86_400_000;
  *   flagged `scheduled`, so the page can show it under Quiet and the writer can write it
  * @param {(slug: string) => object|null} a.summaryOf
  */
-export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf, proposalWaiting, stillNeedsYou, decisionProjects, scheduledProjects, summaryOf }) {
+export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf, proposalWaiting, stillNeedsYou, decisionProjects, scheduledProjects, itemProjects, summaryOf }) {
   const since = now - PROJECT_RECENT_MS;
   const found = new Map(); // slug → { name, activeWithin7d, scheduled, last: job|null }
   const entry = (slug, name) => {
@@ -341,6 +386,7 @@ export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf,
   for (const row of running ?? []) if (row.project) entry(row.project, row.projectName ?? row.project);
   for (const [slug, name] of decisionProjects ?? []) entry(slug, name);
   for (const [slug, name] of scheduledProjects ?? []) entry(slug, name).scheduled = true;
+  for (const [slug, name] of itemProjects ?? []) entry(slug, name); // a project with work in the tracker is listed whatever else is going on
   for (const job of (rounds ?? []).filter((j) => j?.specialist === true)) {
     const project = projectOf(job);
     if (!project?.slug) continue;

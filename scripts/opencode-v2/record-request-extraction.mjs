@@ -37,12 +37,6 @@ for (let pass = 0; pass < 2; pass++) {
         row = { ...row, raw: reply.raw, packetHash: reply.packetHash, promptSha256: reply.promptSha256 };
         const value = parseExtraction(example.kind, reply.raw, reply.packet);
         assertSemanticResult(example, value);
-        if (example.kind === "intent" && value.intents.some((i) => i.notify)) {
-          const consent = await ask("consent", { v: 1, packet: reply.packet, intents: value.intents, priorPolicies: [] });
-          row.consent = { raw: consent.raw, packetHash: consent.packetHash, promptSha256: consent.promptSha256 };
-          const assessment = parseExtraction("consent", consent.raw, consent.packet);
-          if (assessment.decisions.some((d) => !d.confirmed)) throw new Error("Explicit worked-example consent wasn't independently confirmed");
-        }
         row.qualified = true;
       } catch (e) {
         row.qualified = false;

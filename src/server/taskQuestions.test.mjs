@@ -33,6 +33,9 @@ const FORM = (over = {}) => ({
   ...over,
 });
 
+// a question of its own: the same session asking the same words again while one is open is not a second question (spec 2026-12-15 §7)
+const FORMN = (n, over = {}) => FORM({ id: `frm_${n}`, fields: [{ ...FORM().fields[0], description: `Question number ${n}: create @pricing-copy?` }], ...over });
+
 const JOB = (over = {}) => ({
   id: "job1",
   name: "pricing copy",
@@ -51,7 +54,7 @@ async function rig({ jobs = [JOB()] } = {}) {
   const root = await mkdtemp(join(tmpdir(), "task-questions-"));
   const state = { now: T0, inMutex: 0, violations: [] };
   const calls = { reply: [], deliver: [], milestone: [], publish: [], readMessage: [] };
-  const fail = { reply: null, deliver: null, readMessage: null };
+  const fail = { reply: null, deliver: null, readMessage: null, strict: null };
   const mutex = createMutex();
   const guarded = {
     runExclusive: (fn) =>
@@ -91,6 +94,12 @@ async function rig({ jobs = [JOB()] } = {}) {
       noMutex("loadRecords");
       return records.map((r) => structuredClone(r));
     },
+    loadRecordsStrict: async () => {
+      noMutex("loadRecordsStrict");
+      if (fail.strict) throw fail.strict;
+      await out.onStrictRead?.();
+      return records.map((r) => structuredClone(r));
+    },
     deliverToTask: async (root, text, opts) => {
       noMutex("deliverToTask");
       calls.deliver.push({ root, text, ...opts });
@@ -101,6 +110,22 @@ async function rig({ jobs = [JOB()] } = {}) {
       calls.milestone.push({ id, text });
     },
   };
+  // sessions a chat's / a subagent's answer goes to: which are running, what was sent, which no longer exist
+  const sess = { busy: new Set(), sent: [], gone: new Set(), failSend: null, liveEnd: new Map() };
+  const sessions = {
+    isBusy: async (sid) => {
+      noMutex("isBusy");
+      return sess.busy.has(sid);
+    },
+    send: async (a) => {
+      noMutex("send");
+      if (sess.failSend) throw sess.failSend;
+      sess.sent.push(a);
+      messages.add(`${a.sessionId}/${a.messageID}`);
+    },
+    exists: async (sid) => !sess.gone.has(sid),
+    liveEnd: async (sid) => sess.liveEnd.get(sid) ?? sid,
+  };
   const tq = createTaskQuestions({
     root,
     now: () => state.now,
@@ -109,10 +134,12 @@ async function rig({ jobs = [JOB()] } = {}) {
     oc,
     mutex: guarded,
     projectOf: () => "manta",
+    sessions,
   });
   const file = join(root, QUESTIONS_FILE);
   return {
     tq,
+    sess,
     state,
     calls,
     fail,
@@ -177,7 +204,7 @@ test("capture: stores an open question, replies to the form with the placeholder
   const r = await rig();
   const res = await r.capture();
   assert.deepEqual(res, { captured: true, id: res.id });
-  assert.match(res.id, /^tq_[0-9a-f]{16}$/);
+  assert.match(res.id, /^sq_[0-9a-f]{16}$/);
   assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHILD, answers: [[PLACEHOLDER_ANSWER]] }]);
   const [q] = await r.stored();
   assert.equal(q.state, "open");
@@ -242,8 +269,8 @@ test("capture: a failed reply deletes the stored question (never left open) and 
 
 test(`capture: the ${QUESTIONS_OPEN_MAX + 1}th open question of one task falls back; another task is unaffected`, async () => {
   const r = await rig({ jobs: [JOB(), JOB({ id: "job2", childSessionID: "ses_other" })] });
-  for (let i = 0; i < QUESTIONS_OPEN_MAX; i++) assert.equal((await r.capture(FORM({ id: `frm_${i}` }))).captured, true);
-  assert.deepEqual(await r.capture(FORM({ id: "frm_x" })), { captured: false, reason: "limit" });
+  for (let i = 0; i < QUESTIONS_OPEN_MAX; i++) assert.equal((await r.capture(FORMN(i))).captured, true);
+  assert.deepEqual(await r.capture(FORMN("x")), { captured: false, reason: "limit" });
   assert.equal(r.calls.reply.length, QUESTIONS_OPEN_MAX, "the extra one was never replied to");
   assert.equal((await r.capture(FORM({ id: "frm_y", sessionID: "ses_other" }), r.records[1])).captured, true);
   await r.cleanup();
@@ -260,8 +287,8 @@ test("capture: an unreadable store falls back and is never saved over", async ()
 
 test("capture: continuations share one task — a round of the same root counts toward the same limit", async () => {
   const r = await rig({ jobs: [JOB({ rootJobId: "job1" }), JOB({ id: "job2", rootJobId: "job1", attempt: 2 })] });
-  await r.capture(FORM({ id: "f1" }), r.records[0]);
-  const second = await r.capture(FORM({ id: "f2" }), r.records[1]);
+  await r.capture(FORMN("f1"), r.records[0]);
+  const second = await r.capture(FORMN("f2"), r.records[1]);
   assert.equal(second.captured, true);
   const qs = await r.stored();
   assert.deepEqual(qs.map((q) => [q.rootJobId, q.jobId]), [["job1", "job1"], ["job1", "job2"]]);
@@ -695,6 +722,113 @@ test("sweep: a continue-pending answer on a deferred round is the engine's to se
 });
 
 // ---------------------------------------------------------------------------
+// sweep: a question nothing can answer any more is retired (Needs you must not keep it forever)
+// ---------------------------------------------------------------------------
+
+test("sweep: an open question whose task no longer exists lapses — gone from the open list, one hint, and answering it refuses with the reason", async () => {
+  const r = await rig({ jobs: [] });
+  await r.write([stored()]);
+  assert.equal((await r.tq.listOpen({})).length, 1, "open before the sweep");
+  r.state.now = T0 + 5 * MIN;
+  await r.tq.sweep();
+  const [q] = await r.stored();
+  assert.deepEqual([q.state, q.lapsedAt, q.error], ["lapsed", T0 + 5 * MIN, "Its task no longer exists"]);
+  assert.deepEqual(await r.tq.listOpen({}), []);
+  assert.equal(r.tq.hasOpen("job1"), false);
+  assert.equal(r.calls.publish.filter((p) => p.state === "lapsed").length, 1);
+  const res = await r.tq.answer(q.id, [["a"]]);
+  assert.deepEqual([res.ok, res.error], [false, "Its task no longer exists"]);
+  const dis = await r.tq.dismiss(q.id);
+  assert.deepEqual([dis.ok, dis.error], [false, "Its task no longer exists"]);
+  assert.equal(r.calls.deliver.length, 0, "nothing was sent to a task that is gone");
+  assert.deepEqual(r.state.violations, []);
+  await r.cleanup();
+});
+
+test("sweep: a question whose task still exists — running or finished — stays open, and answering it still continues the task", async () => {
+  const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "delivered" }), JOB({ id: "r2", rootJobId: "r2", childSessionID: "ses_2" }), JOB({ id: "r3b", rootJobId: "r3", attempt: 2 })] });
+  await r.write([
+    stored({ id: "tq_1111111111111111" }),
+    stored({ id: "tq_2222222222222222", rootJobId: "r2", jobId: "r2" }),
+    stored({ id: "tq_3333333333333333", rootJobId: "r3", jobId: "r3" }), // the asking round was pruned; a later round of the task remains
+  ]);
+  r.state.now = T0 + 5 * MIN;
+  await r.tq.sweep();
+  assert.deepEqual((await r.stored()).map((q) => q.state), ["open", "open", "open"]);
+  r.out.deliverResult = { delivery: "continue" };
+  const res = await r.tq.answer("tq_1111111111111111", [["a"]]);
+  assert.equal(res.ok, true);
+  assert.equal(r.calls.deliver[0].root, "job1");
+  assert.equal((await r.stored())[0].state, "answered");
+  await r.cleanup();
+});
+
+test("sweep: nothing lapses for a task being gone when the jobs store can't be read (unknown proves nothing)", async () => {
+  const r = await rig({ jobs: [] });
+  await r.write([stored()]);
+  r.fail.strict = new Error("the jobs store is unreadable");
+  r.state.now = T0 + 5 * MIN;
+  await r.tq.sweep();
+  assert.equal((await r.stored())[0].state, "open");
+  await r.cleanup();
+});
+
+test("sweep: an open question older than 7 days lapses even though its task exists; one just inside the limit stays", async () => {
+  const r = await rig();
+  await r.write([
+    stored({ id: "tq_1111111111111111", askedAt: T0 }),
+    stored({ id: "tq_2222222222222222", askedAt: T0 + 2 * DAY }),
+  ]);
+  r.state.now = T0 + 7 * DAY + MIN;
+  await r.tq.sweep();
+  const [old, young] = await r.stored();
+  assert.deepEqual([old.state, old.error], ["lapsed", "It was left unanswered for 7 days"]);
+  assert.equal(young.state, "open");
+  await r.cleanup();
+});
+
+test("sweep: a question being answered (delivering) or answered and waiting to be sent is never retired, even with its task gone or very old", async () => {
+  const r = await rig({ jobs: [] });
+  await r.write([
+    stored({ id: "tq_1111111111111111", delivering: { messageID: "msg_a", at: T0 + 7 * DAY }, answer: [["a"]], sent: { messageID: "msg_a", text: "A" } }),
+    stored({ id: "tq_2222222222222222", state: "answered", answeredAt: T0, answer: [["a"]], delivery: "continue-pending" }),
+    stored({ id: "tq_3333333333333333", state: "answered", answeredAt: T0, delivery: "steer" }),
+  ]);
+  r.state.now = T0 + 7 * DAY + MIN;
+  await r.tq.sweep();
+  assert.deepEqual((await r.stored()).map((q) => q.state), ["open", "answered", "answered"]);
+  await r.cleanup();
+});
+
+test("sweep: a question stored while the sweep was reading the jobs is left for the next pass (its task may be newer than that read)", async () => {
+  const r = await rig({ jobs: [] });
+  await r.write([stored({ id: "tq_1111111111111111" })]);
+  r.out.onStrictRead = async () => {
+    r.out.onStrictRead = null; // once
+    const list = await r.stored();
+    await r.write([...list, stored({ id: "tq_2222222222222222", rootJobId: "newer", jobId: "newer" })]);
+  };
+  await r.tq.sweep();
+  assert.deepEqual((await r.stored()).map((q) => q.state), ["lapsed", "open"]);
+  await r.tq.sweep();
+  assert.deepEqual((await r.stored()).map((q) => q.state), ["lapsed", "lapsed"], "the next pass judges it");
+  await r.cleanup();
+});
+
+test("store: a lapsed question is kept 7 days from when it lapsed, then dropped", async () => {
+  const r = await rig();
+  await r.write([
+    stored({ id: "tq_1111111111111111", state: "lapsed", askedAt: T0 - 20 * DAY, lapsedAt: T0 - DAY, error: "Its task no longer exists" }),
+    stored({ id: "tq_2222222222222222", state: "lapsed", askedAt: T0 - 20 * DAY, lapsedAt: T0 - 8 * DAY, error: "Its task no longer exists" }),
+  ]);
+  await r.capture(FORM({ id: "frm_n" })); // any write prunes
+  const ids = (await r.stored()).map((q) => q.id);
+  assert.ok(ids.includes("tq_1111111111111111"));
+  assert.ok(!ids.includes("tq_2222222222222222"));
+  await r.cleanup();
+});
+
+// ---------------------------------------------------------------------------
 // the store
 // ---------------------------------------------------------------------------
 
@@ -736,5 +870,222 @@ test("store: every mutation reads strictly — an unreadable store is a sentence
   assert.equal(r.calls.deliver.length, 0, "nothing was sent");
   // display reads degrade to empty
   assert.deepEqual(await r.tq.listOpen({}), []);
+  await r.cleanup();
+});
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Non-blocking questions for EVERY session (spec 2026-12-15): chats, agent conversations, subagents
+// ---------------------------------------------------------------------------------------------------------------------
+const CHAT = "ses_chat";
+const CHATFORM = (over = {}) => FORM({ sessionID: CHAT, ...over });
+const chatCtx = (over = {}) => ({ kind: "chat", parentSessionID: CHAT, title: "Ronda chat", agentName: "Manta", project: "ronda", ...over });
+
+test("AC-1 chat: a question in a chat is stored `open` and its form answered with the placeholder at once — nothing waits on the user", async () => {
+  const r = await rig({ jobs: [] });
+  const res = await r.tq.captureSession(CHATFORM(), chatCtx());
+  assert.equal(res.captured, true);
+  assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHAT, answers: [[PLACEHOLDER_ANSWER]] }]);
+  const [q] = await r.stored();
+  assert.equal(q.state, "open");
+  assert.match(q.id, /^sq_[0-9a-f]{16}$/);
+  assert.deepEqual(q.owner, { kind: "chat" });
+  assert.equal(q.sessionID, CHAT);
+  assert.equal(q.rootJobId, "");
+  assert.equal(q.project, "ronda");
+  assert.deepEqual(r.state.violations, []);
+  await r.cleanup();
+});
+
+test("AC-1 chat: the same session asking the same question again while it is open stores nothing new; the model hears the placeholder again", async () => {
+  const r = await rig({ jobs: [] });
+  await r.tq.captureSession(CHATFORM(), chatCtx());
+  const again = await r.tq.captureSession(CHATFORM({ id: "frm_2" }), chatCtx());
+  assert.equal(again.captured, true);
+  assert.equal((await r.stored()).length, 1);
+  assert.deepEqual(r.calls.reply.map((x) => x.requestId), ["frm_1", "frm_2"]);
+  await r.cleanup();
+});
+
+test("a chat form the user answered while the box was capturing it: the reply is refused, nothing stays stored", async () => {
+  const r = await rig({ jobs: [] });
+  r.fail.reply = new Error("opencode: no pending question frm_1");
+  const res = await r.tq.captureSession(CHATFORM(), chatCtx());
+  assert.deepEqual(res, { captured: false, reason: "reply-failed" });
+  assert.equal((await r.stored()).length, 0);
+  await r.cleanup();
+});
+
+test("FR-5: at most 3 open questions per chat; the 4th is not captured (its form stays pending and Needs you lists it)", async () => {
+  const r = await rig({ jobs: [] });
+  for (let i = 0; i < QUESTIONS_OPEN_MAX; i++) {
+    const f = CHATFORM({ id: `frm_${i}`, fields: [{ ...CHATFORM().fields[0], description: `Question number ${i}?` }] });
+    assert.equal((await r.tq.captureSession(f, chatCtx())).captured, true);
+  }
+  const fourth = await r.tq.captureSession(CHATFORM({ id: "frm_9", fields: [{ ...CHATFORM().fields[0], description: "One more?" }] }), chatCtx());
+  assert.deepEqual(fourth, { captured: false, reason: "limit" });
+  assert.equal(r.calls.reply.length, 3);
+  await r.cleanup();
+});
+
+test("AC-2 chat: answered while the chat is idle → ONE user message with the answer text that starts a turn (not a steer); retrying the same answer sends nothing twice", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  const [open] = await r.tq.listOpen({ sessionID: CHAT });
+  assert.equal(open.id, id);
+  const res = await r.tq.answer(id, [["Create @pricing-copy"]]);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(r.sess.sent.length, 1);
+  const msg = r.sess.sent[0];
+  assert.equal(msg.sessionId, CHAT);
+  assert.equal(msg.delivery, undefined, "an idle chat gets an ordinary send, which starts a turn");
+  assert.equal(msg.origin, "user");
+  assert.match(msg.text, /^Answer from the user to your question "Create @pricing-copy as its own agent\?[^"]*": Create @pricing-copy$/);
+  assert.equal(res.question.delivery, "send");
+  const retried = await r.tq.answer(id, [["Create @pricing-copy"]]);
+  assert.equal(retried.ok, true);
+  assert.equal(r.sess.sent.length, 1, "nothing is sent twice");
+  assert.deepEqual(r.calls.deliver, [], "a chat's answer never goes through a task");
+  await r.cleanup();
+});
+
+test("AC-2 chat: answered while the chat's turn is running → the message is a steer into that turn", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  r.sess.busy.add(CHAT);
+  const res = await r.tq.answer(id, [["Add to @conversion-cro"]]);
+  assert.equal(res.ok, true);
+  assert.equal(r.sess.sent[0].delivery, "steer");
+  assert.equal(res.question.delivery, "steer");
+  await r.cleanup();
+});
+
+test("AC-2 chat: a send that is refused leaves the question open with the reason, and the user can answer again", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  r.sess.failSend = new Error("opencode down");
+  const bad = await r.tq.answer(id, [["Create @pricing-copy"]]);
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /opencode down/);
+  assert.equal((await r.stored())[0].state, "open");
+  r.sess.failSend = null;
+  assert.equal((await r.tq.answer(id, [["Create @pricing-copy"]])).ok, true);
+  assert.equal(r.sess.sent.length, 1);
+  await r.cleanup();
+});
+
+test("FR-3: a handed-off chat's question shows in its live successor, and the card is listed for either", async () => {
+  const r = await rig({ jobs: [] });
+  await r.tq.captureSession(CHATFORM(), chatCtx());
+  r.sess.liveEnd.set(CHAT, "ses_successor");
+  assert.equal((await r.tq.listOpen({ sessionID: "ses_successor" })).length, 1);
+  assert.equal((await r.tq.listOpen({ sessionID: CHAT })).length, 0);
+  assert.equal((await r.tq.listOpen({})).length, 1);
+  await r.cleanup();
+});
+
+test("a dismissal reaches a chat as a message (a running turn: steered; idle: an ordinary message)", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  const res = await r.tq.dismiss(id);
+  assert.equal(res.ok, true);
+  assert.equal(r.sess.sent.length, 1);
+  assert.match(r.sess.sent[0].text, /The user dismissed your question/);
+  await r.cleanup();
+});
+
+test("a chat's question lapses when its conversation is gone, and after 7 days; one that still exists is kept", async () => {
+  const r = await rig({ jobs: [] });
+  const a = (await r.tq.captureSession(CHATFORM(), chatCtx())).id;
+  const b = (await r.tq.captureSession(FORM({ id: "frm_b", sessionID: "ses_other" }), chatCtx({ parentSessionID: "ses_other" }))).id;
+  r.sess.gone.add("ses_other");
+  r.state.now += 2 * MIN;
+  await r.tq.sweep();
+  const byId = Object.fromEntries((await r.stored()).map((q) => [q.id, q]));
+  assert.equal(byId[a].state, "open");
+  assert.equal(byId[b].state, "lapsed");
+  assert.match(byId[b].error, /conversation no longer exists/);
+  r.state.now += 8 * DAY;
+  await r.tq.sweep();
+  assert.equal((await r.stored()).find((q) => q.id === a).state, "lapsed");
+  await r.cleanup();
+});
+
+test("AC-6 subagent: it is running → the answer is steered into the CHILD", async () => {
+  const r = await rig({ jobs: [] });
+  const ctx = chatCtx({ kind: "subagent", subagent: { title: "Check the roster", parentSessionID: CHAT } });
+  const { id } = await r.tq.captureSession(FORM({ sessionID: "ses_kid" }), ctx);
+  r.sess.busy.add("ses_kid");
+  assert.equal((await r.tq.answer(id, [["Create @pricing-copy"]])).ok, true);
+  assert.equal(r.sess.sent.length, 1);
+  assert.equal(r.sess.sent[0].sessionId, "ses_kid");
+  assert.equal(r.sess.sent[0].delivery, "steer");
+  await r.cleanup();
+});
+
+test("AC-6 subagent: it ended before the answer → its PARENT gets exactly one message in the pinned wording", async () => {
+  const r = await rig({ jobs: [] });
+  const ctx = chatCtx({ kind: "subagent", subagent: { title: "Check the roster", parentSessionID: CHAT } });
+  const { id } = await r.tq.captureSession(FORM({ sessionID: "ses_kid" }), ctx);
+  const res = await r.tq.answer(id, [["Create @pricing-copy"]]);
+  assert.equal(res.ok, true);
+  assert.equal(r.sess.sent.length, 1);
+  assert.equal(r.sess.sent[0].sessionId, CHAT);
+  assert.equal(r.sess.sent[0].text, "Your subagent “Check the roster” asked: “Create @pricing-copy as its own agent? I recommend adding it to @conversion-cro.”. The user answered: “Create @pricing-copy”.");
+  await r.tq.answer(id, [["Create @pricing-copy"]]);
+  assert.equal(r.sess.sent.length, 1, "exactly one");
+  await r.cleanup();
+});
+
+test("a job's own questions keep their delivery through the task and carry owner job; tq_ ids written before stay answerable", async () => {
+  const r = await rig();
+  const { id } = await r.capture();
+  const [q] = await r.stored();
+  assert.deepEqual(q.owner, { kind: "job", jobId: "job1" });
+  assert.match(id, /^sq_/);
+  const old = { ...q, id: "tq_0123456789abcdef" };
+  delete old.owner;
+  await r.write([old]);
+  assert.equal((await r.tq.answer(old.id, [["Create @pricing-copy"]])).ok, true);
+  assert.equal(r.calls.deliver.length, 1, "no owner = a task's question");
+  await r.cleanup();
+});
+
+// ---- settled by Manta (spec 2026-12-15 §5.5) ----
+test("settle: the asker gets the pinned `settled` message instead of an answer; the question is `settled`, listed nowhere, and answering it says Manta already settled it", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  const res = await r.tq.settle(id, { option: "Yes, close all three", kind: "close-item", level: "tracker", why: "the work shipped" });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(r.sess.sent.length, 1);
+  assert.equal(r.sess.sent[0].origin, "settled", "Manta's words, never recorded as the user's own (a lead turn answering it has the lead's tracker rights)");
+  assert.equal(r.sess.sent[0].text, "Your settings let you do this without asking (close-item: tracker bookkeeping, always allowed). Go with “Yes, close all three”, then tell the user in one line.");
+  const [q] = await r.stored();
+  assert.equal(q.state, "settled");
+  assert.deepEqual({ ...q.settled, at: 0 }, { by: "manta", choice: "Yes, close all three", kind: "close-item", level: "tracker", why: "the work shipped", at: 0 });
+  assert.equal((await r.tq.listOpen({})).length, 0);
+  const late = await r.tq.answer(id, [["x"]]);
+  assert.equal(late.ok, false);
+  assert.equal(late.error, "Manta already settled it: the work shipped");
+  await r.cleanup();
+});
+
+test("settle: a refused delivery leaves the question open for the user", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  r.sess.failSend = new Error("down");
+  assert.equal((await r.tq.settle(id, { option: "Yes", kind: "merge", level: "auto", why: "x" })).ok, false);
+  assert.equal((await r.stored())[0].state, "open");
+  assert.equal((await r.tq.listOpen({})).length, 1);
+  await r.cleanup();
+});
+
+test("afterCapture runs once, after the reply, with the stored question (the settle check hangs here)", async () => {
+  const r = await rig({ jobs: [] });
+  const seen = [];
+  const { createTaskQuestions: make } = await import("./taskQuestions.mjs");
+  const tq = make({ root: r.root, now: () => r.state.now, delegate: { rootJobOf: (j) => j.id, loadRecords: async () => [] }, oc: { replyQuestion: async (a) => seen.push(["reply", a.requestId]) }, sessions: null, afterCapture: (q) => seen.push(["after", q.id, q.state]) });
+  const { id } = await tq.captureSession(CHATFORM(), chatCtx());
+  assert.deepEqual(seen, [["reply", "frm_1"], ["after", id, "open"]]);
   await r.cleanup();
 });

@@ -14,7 +14,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Ban, Check, MessageSquare } from "lucide-react";
-import type { AgentChange, AgentProfile as Profile } from "../../shared/types";
+import type { AgentChange, AgentProfile as Profile, AgentTrackerLine } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
 import { PageColumn } from "../RoutinesParts";
@@ -33,6 +33,7 @@ import { useAgentConversations } from "./useAgentConversations";
 import { useAgentsRead, type AgentsRead } from "./useAgentsRead";
 import { newConversation } from "./conversationActions";
 import { openChatWindow } from "./useOpenTask";
+import { trackerLineText } from "./trackerView";
 
 const TAB_CLASS =
   "relative flex-none whitespace-nowrap py-2 text-text-faint hover:text-text aria-selected:text-text aria-selected:font-medium " +
@@ -70,15 +71,23 @@ function UseLine({ label, icon, text, empty }: { label: string; icon: ReactNode;
   );
 }
 
+/** "In the tracker: sorts new items and chases stuck ones in Ronda." under the description (docs/screens/tracker/design.md §4); nothing when the agent does nothing there. */
+function TrackerLine({ line }: { line: AgentTrackerLine | undefined }) {
+  const said = trackerLineText(line);
+  if (!said) return null;
+  return (
+    <p data-testid="profile-tracker" title={said.full ?? undefined} className="m-0 mt-2 max-w-[68ch] text-label leading-[1.45] text-text-muted">
+      {said.text}
+    </p>
+  );
+}
+
 export function AgentProfile({
   slug,
-  tab: openOn,
   onBack,
   onOpenWindow = openChatWindow,
 }: {
   slug: string;
-  /** The tab to open on (the sidebar's "All N conversations" opens Conversations); Overview when absent. */
-  tab?: ProfileTab;
   /** Back to the Fleet page. */
   onBack: () => void;
   /** Select an agent's chat window (the box made or found it). */
@@ -90,18 +99,18 @@ export function AgentProfile({
   const projects = useAgentsRead(() => window.api.agentsProjects(), 0);
   // the tab's count only (no last lines: the tab reads those itself when it is shown)
   const conversations = useAgentConversations();
-  const [tab, setTab] = useState<ProfileTab>(openOn ?? "overview");
+  const [tab, setTab] = useState<ProfileTab>("overview");
   const [startingNew, setStartingNew] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [openingChat, setOpeningChat] = useState(false);
   const base = useId();
   const tabRefs = useRef<Partial<Record<ProfileTab, HTMLButtonElement | null>>>({});
 
-  // Another agent (or the same one asked for another tab): start from the tab asked for, else its Overview.
+  // Another agent: start from its Overview.
   useEffect(() => {
-    setTab(openOn ?? "overview");
+    setTab("overview");
     setActionError(null);
-  }, [slug, openOn]);
+  }, [slug]);
   useEffect(() => {
     tabRefs.current[tab]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab]);
@@ -166,6 +175,11 @@ export function AgentProfile({
     }
   };
 
+  // Only Manta (the lead) can start a conversation here. A specialist's Chat opens the latest one it already has, so it shows only when it
+  // has one (the box refuses to make a first one, and its existing conversations stay readable on the Conversations tab).
+  const isLead = info.role === "lead";
+  const hasConversation = conversationsOf(conversations.data, slug).length > 0;
+
   const startNew = async () => {
     if (startingNew) return;
     setStartingNew(true);
@@ -193,6 +207,7 @@ export function AgentProfile({
             </div>
           )}
           <p className="m-0 mt-3 max-w-[68ch] text-prose text-text">{info.description}</p>
+          {!info.error && <TrackerLine line={p.tracker} />}
         </div>
         {!info.error && (
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
@@ -200,13 +215,17 @@ export function AgentProfile({
               <span className="max-w-[12.5rem] pt-1 text-right text-meta leading-snug text-text-faint">Works through Manta: ask in any chat.</span>
             ) : (
               <>
-                <Button tone="default" loading={startingNew} onClick={() => void startNew()} title={`Starts a fresh conversation with ${info.name || slug}; the others stay listed`}>
-                  New conversation
-                </Button>
-                <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={`Opens your conversation with ${info.name || slug}`}>
-                  <MessageSquare size={14} aria-hidden="true" />
-                  Chat
-                </Button>
+                {isLead && (
+                  <Button tone="default" loading={startingNew} onClick={() => void startNew()} title={`Starts a fresh conversation with ${info.name || slug}; the others stay listed`}>
+                    New conversation
+                  </Button>
+                )}
+                {(isLead || hasConversation) && (
+                  <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={isLead ? `Opens your conversation with ${info.name || slug}` : `Opens your latest conversation with ${info.name || slug}`}>
+                    <MessageSquare size={14} aria-hidden="true" />
+                    Chat
+                  </Button>
+                )}
               </>
             )}
           </div>

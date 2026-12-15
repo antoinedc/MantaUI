@@ -147,7 +147,7 @@ export function shouldClearDraft(submittedDraft: string | null, currentText: str
 
 // ===== Pending card =====
 
-/** The composer placeholder while the agent runs (session surface; the CTO passes its own). */
+/** The composer placeholder while the agent runs. */
 export const BUSY_PLACEHOLDER = "Message the agent…";
 
 /** "Pending · 1 message" / "Pending · 3 messages". */

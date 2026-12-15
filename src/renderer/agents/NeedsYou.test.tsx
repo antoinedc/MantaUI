@@ -6,9 +6,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
-import type { AgentChange, AgentInfo, FleetTasks, NeedsYou, NeedsYouReview, TaskQuestion } from "../../shared/types";
+import type { AgentChange, AgentInfo, FleetTasks, ItemWaitResult, NeedsYou, NeedsYouItemWait, NeedsYouReview, TaskQuestion, TrackerItemView } from "../../shared/types";
 import { resetPackageAgentsForTest } from "../packageAgents";
-import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
+import { installDialogPolyfill, installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import type { AgentsRead } from "./useAgentsRead";
 import { NeedsYouPage } from "./NeedsYou";
 
@@ -293,6 +293,12 @@ describe("NeedsYouPage", () => {
     expect(q('[data-testid="needs-you-open-error"]')?.textContent).toContain("That task has no window any more");
   });
 
+  it("a question asked in a chat has no task to open: the answer card shows, and no Open session button is drawn (a dead button is never rendered)", async () => {
+    await open(data({ questions: [tq({ id: "sq_chat", rootJobId: "", jobId: "", owner: { kind: "chat" }, taskName: "Ronda chat", agentName: "Manta", agentSlug: null })] }));
+    expect(h!.container.textContent ?? "").toContain("Should Dev rebuild search-as-you-type?");
+    expect(h!.container.querySelector('[aria-label^="Open session"]')).toBeNull();
+  });
+
   it("box unreachable: a banner with the last update, and every control in the cards is disabled with the reason", async () => {
     resetStore({ connectionState: { state: "stalled", since: new Date(NOW) } } as never);
     const at = new Date(2026, 10, 28, 14, 2).getTime();
@@ -387,5 +393,424 @@ describe("NeedsYouPage", () => {
   it("the header counts it as a decision", async () => {
     await open(data({ chatQuestions: [cq(), cq({ id: "form_2", slug: "pd", agentName: "Product Designer" })], count: 2 }));
     expect(q('[data-testid="needs-header-counts"]')!.textContent).toBe("2 decisions");
+  });
+
+  // ---- the work tracker's questions (docs/screens/tracker/design.md §3) ----
+  const wait = (over: Partial<NeedsYouItemWait> = {}): NeedsYouItemWait => ({ itemId: "itm_17", number: 17, project: "mantaui", title: "New headline for the pricing page", reason: "user-visible", text: "It replaces “Simple pricing”.", since: NOW - 2 * 3_600_000, ...over });
+  const withWaits = (waits: NeedsYouItemWait[], more: Partial<NeedsYou> = {}) => data({ itemWaits: waits, count: waits.length, ...more });
+
+  it("an item waiting on the user is a red 'Waiting on you' decision under its project: the item as the title, Manta as who, the reason's sentence, one Open conversation button", async () => {
+    await open(withWaits([wait()]));
+    const it0 = items()[0];
+    expect(it0.dataset.kind).toBe("item-wait");
+    expect(it0.dataset.reason).toBe("user-visible");
+    expect(it0.dataset.urgency).toBe("decision");
+    expect(it0.className).toContain("border-l-danger");
+    expect(it0.querySelector('[data-testid="needs-you-label"]')!.textContent).toContain("Waiting on you");
+    expect(it0.querySelector("h3")!.textContent).toBe("#17New headline for the pricing page");
+    expect(it0.querySelector("h3 span")!.textContent).toBe("#17");
+    expect(it0.textContent).toContain("Manta");
+    expect(it0.textContent).toContain("needs your OK");
+    expect(it0.textContent).toContain("This changes what people see, so Manta wants your OK before it goes ahead. It replaces “Simple pricing”.");
+    expect(it0.textContent).toContain("2h ago");
+    expect(qa('[data-testid="needs-you-project"] h2').map((h2) => h2.textContent)).toEqual(["MantaUI"]);
+    expect([...it0.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim())).toEqual(["Open conversation"]);
+    expect(btn(it0, "Open conversation")!.getAttribute("aria-describedby")).toBe(it0.querySelector("h3")!.id);
+  });
+
+  it("a question Manta couldn't settle says so first; one that never went to Manta is worded as before", async () => {
+    await open(withWaits([
+      wait({ itemId: "a", reason: "stuck", afterManta: true, text: "" }),
+      wait({ itemId: "b", number: 18, reason: "scope", text: "Which part?" }),
+    ]));
+    const byId = Object.fromEntries(items().map((i) => [i.dataset.reason, i]));
+    expect(byId.stuck.textContent).toContain("Manta couldn’t settle this on its own. Nothing has moved since");
+    expect(byId.scope.textContent).not.toContain("couldn’t settle");
+    expect(byId.stuck.textContent).toContain("found it stuck");
+    expect([...byId.stuck.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim())).toEqual(["Open conversation"]);
+  });
+
+  it("each reason is worded as the design says, and an item with no project is under 'No project' with no number", async () => {
+    await open(withWaits([
+      wait({ itemId: "a", reason: "label-repeat", subject: "needs build", text: "" }),
+      wait({ itemId: "b", number: null, project: null, title: "Check the help center", reason: "no-project", text: "Filed by the weekly SEO check." }),
+      wait({ itemId: null, number: null, title: "Who should sort new items in MantaUI?", reason: "duty-conflict", duty: "sort", agentNames: ["Delivery lead", "Product manager"], text: "" }),
+    ]));
+    const byReason = Object.fromEntries(items().map((i) => [i.dataset.reason, i]));
+    expect(byReason["label-repeat"].textContent).toContain("stopped it after three rounds");
+    expect(byReason["label-repeat"].textContent).toContain("This has gone back to “needs build” three times");
+    expect(byReason["no-project"].textContent).toContain("doesn’t know which project this is for");
+    expect(byReason["no-project"].textContent).toContain("Filed by the weekly SEO check. Tell Manta where it goes.");
+    expect(byReason["no-project"].querySelector("h3")!.textContent).toBe("Check the help center");
+    expect(byReason["duty-conflict"].querySelector("h3")!.textContent).toBe("Who should sort new items in MantaUI?");
+    expect(byReason["duty-conflict"].textContent).toContain("Delivery lead and Product manager can both sort this project’s new items. Manta sorts them until you choose.");
+    expect(qa('[data-testid="needs-you-project"] h2').map((h2) => h2.textContent).sort()).toEqual(["MantaUI", "No project"]);
+    expect(h!.container.textContent).not.toMatch(/\b(label|duty|workflow|category|config)\b/i);
+  });
+
+  it("they are counted: the header says decisions, the Fleet header too", async () => {
+    await open(withWaits([wait(), wait({ itemId: "b", number: 18 })], { chatQuestions: [cq()], count: 3 }));
+    expect(q('[data-testid="needs-header-counts"]')!.textContent).toBe("3 decisions");
+  });
+
+  it("Open conversation opens the project's chat with Manta and selects its window", async () => {
+    const activate = vi.fn(() => Promise.resolve());
+    resetStore({ jobs: {}, jobSkew: {}, connectionState: { state: "connected" }, refresh: () => Promise.resolve(), activateWindow: activate, projects: [{ tmuxSession: "ws", windows: [{ index: 2 }] }] } as never);
+    await open(withWaits([wait()]), {}, { agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "ws", windowIndex: 2 }) });
+    await click(btn(items()[0], "Open conversation"));
+    expect(api.calls.agentsOpenProjectChat).toEqual([[{ project: "mantaui" }]]);
+    expect(activate).toHaveBeenCalledWith("ws", 2);
+    expect(q('[data-testid="needs-you-item-open-error"]')).toBeNull();
+  });
+
+  it("with no project the chat is asked for with none; and a failure says so in a role=alert line — never silence", async () => {
+    await open(withWaits([wait({ project: null, number: null })]), {}, { agentsOpenProjectChat: () => Promise.reject(new Error("No chat with Manta is open")) });
+    await click(btn(items()[0], "Open conversation"));
+    expect(api.calls.agentsOpenProjectChat).toEqual([[{ project: null }]]);
+    const alert = q('[data-testid="needs-you-item-open-error"]')!;
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toBe("Couldn’t open a conversation with Manta; try again");
+  });
+
+  it("an older box (no itemWaits) shows nothing new", async () => {
+    await open(data({ chatQuestions: [cq()], count: 1 }));
+    expect(items().map((i) => i.dataset.kind)).toEqual(["chat-question"]);
+  });
+
+  it("re-reading keeps an entry's place (its key is its item), so the list doesn't jump under the pointer", async () => {
+    await open(withWaits([wait({ itemId: "a", since: NOW - 3 * 3_600_000 }), wait({ itemId: "b", number: 18, since: NOW - 3_600_000 })]));
+    const first = items().map((i) => i.querySelector("h3")!.textContent);
+    expect(first).toEqual(["#17New headline for the pricing page", "#18New headline for the pricing page"]);
+    expect(items().map((i) => i.querySelector("h3")!.id)).toEqual(["todo-item:a", "todo-item:b"]);
+  });
+
+  // ---- answering a tracker question inline (docs/superpowers/specs/2026-12-14-needs-you-answer-inline*.md) ----
+  const Q12 = "Should the export cover only the reports page, or every table in the app?";
+  /** A hold from a box that sends what the card needs: the model's ask with two options, one recommended, route resume. */
+  const iw = (over: Partial<NeedsYouItemWait> = {}): NeedsYouItemWait =>
+    wait({ itemId: "itm_12", number: 12, title: "Export reports as CSV", reason: "scope", text: Q12, since: NOW - 2 * 24 * 3_600_000, waitId: "itm_12", holdSeq: 40, question: Q12, options: ["Only the reports page", "Every table in the app"], recommended: "Only the reports page", next: { kind: "resume", agentName: "Dev" }, surfacedAt: NOW - 2 * 24 * 3_600_000, refreshes: 0, ...over });
+  const ok = (route = "resume"): ItemWaitResult => ({ ok: true, route: route as never });
+  const refuse = (code: string, error: string): ItemWaitResult => ({ ok: false, code, error });
+  const card = () => items()[0];
+  const primary = (el: HTMLElement = card()) => el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const optionLabel = (el: HTMLElement, text: string) => [...el.querySelectorAll<HTMLLabelElement>("label")].find((l) => (l.textContent ?? "").includes(text))!;
+  async function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  const field = () => card().querySelector<HTMLTextAreaElement | HTMLInputElement>("textarea, input[type='text']")!;
+
+  describe("answer inline", () => {
+    beforeEach(() => installDialogPolyfill());
+
+    it("AC-11: the card shows the question, the age, Answer, Dismiss, View item and what happens next; no Open conversation", async () => {
+      await open(withWaits([iw()]));
+      const c = card();
+      expect(c.querySelector("h3")!.textContent).toBe("#12Export reports as CSV");
+      expect(c.textContent).toContain(Q12);
+      expect(c.textContent).toContain("Asked 2 days ago");
+      expect(c.querySelector('[data-testid="needs-you-next"]')!.textContent).toBe("If you answer: Dev picks this up again with your answer.If you dismiss: Dev’s step continues without this question.");
+      expect(primary().textContent).toContain("Go with “Only the reports page”");
+      expect([...c.querySelectorAll("button")].map((b) => (b.textContent ?? "").replace("⏎", "").trim())).toEqual(["Go with “Only the reports page”", "Dismiss", "View item"]);
+      expect(btn(c, "Open conversation")).toBeUndefined();
+      expect(primary().getAttribute("aria-describedby")).toBe(c.querySelector('[data-testid="needs-you-next"]')!.id);
+      expect(btn(c, "Dismiss")!.getAttribute("aria-describedby")).toBe(c.querySelector('[data-testid="needs-you-next"]')!.id);
+      expect(btn(c, "View item")!.getAttribute("aria-label")).toBe("View item #12: Export reports as CSV");
+      // the model's sentence is the question, so the lead doesn't say it twice
+      expect(c.querySelector("p.break-words")!.textContent).toBe("Manta wants your OK on what this should cover.");
+    });
+
+    it("AC-6: Go with sends the recommended option as `choice`, awaited; the row left says what happens and the list is re-read", async () => {
+      await open(withWaits([iw()]), {}, { agentsItemWaitAnswer: () => Promise.resolve(ok()) });
+      await click(primary());
+      expect(api.calls.agentsItemWaitAnswer).toEqual([[{ waitId: "itm_12", holdSeq: 40, choice: "Only the reports page" }]]);
+      expect(reload).toHaveBeenCalled();
+      const done = q('[data-testid="needs-you-done"]')!;
+      expect(done.getAttribute("role")).toBe("status");
+      expect(done.textContent).toContain("Answer sent: “Only the reports page”. Dev picks this up again with your answer.");
+    });
+
+    it("the primary says Submit once another option is chosen or text is typed, and sends that; a question with no recommendation never says Go with", async () => {
+      await open(withWaits([iw()]), {}, { agentsItemWaitAnswer: () => Promise.resolve(ok()) });
+      await click(optionLabel(card(), "Every table").querySelector("input"));
+      expect(primary().textContent).toContain("Submit");
+      expect(primary().textContent).not.toContain("Go with");
+      await click(optionLabel(card(), "Only the reports page").querySelector("input"));
+      expect(primary().textContent).toContain("Go with “Only the reports page”");
+      await type(field() as HTMLInputElement, "but keep the headers");
+      expect(primary().textContent).not.toContain("Go with");
+      await click(primary());
+      // an option chosen and text typed is one free-text answer: the RPC takes exactly one of answer / choice
+      expect(api.calls.agentsItemWaitAnswer).toEqual([[{ waitId: "itm_12", holdSeq: 40, answer: "Only the reports page — but keep the headers" }]]);
+    });
+
+    it("options without a recommendation: nothing is chosen, Submit, and it sends the chosen option", async () => {
+      await open(withWaits([iw({ recommended: undefined })]), {}, { agentsItemWaitAnswer: () => Promise.resolve(ok()) });
+      expect(card().querySelector("[class*='Recommended']")).toBeNull();
+      expect(card().textContent).not.toContain("Recommended");
+      expect(primary().textContent).toContain("Submit");
+      await click(optionLabel(card(), "Every table").querySelector("input"));
+      await click(primary());
+      expect(api.calls.agentsItemWaitAnswer).toEqual([[{ waitId: "itm_12", holdSeq: 40, choice: "Every table in the app" }]]);
+    });
+
+    it("a free-text question is one growing textarea; an empty Submit sends nothing, says what is missing, marks the field and focuses it; typing clears it", async () => {
+      await open(withWaits([iw({ options: undefined, recommended: undefined, reason: "stuck", question: "Hand it to someone else, change it, or drop it?", next: { kind: "sorter" } })]), {}, { agentsItemWaitAnswer: () => Promise.resolve(ok("sorter")) });
+      const ta = field() as HTMLTextAreaElement;
+      expect(ta.tagName).toBe("TEXTAREA");
+      expect(ta.required).toBe(true);
+      expect(ta.maxLength).toBe(1000);
+      expect(ta.getAttribute("aria-label")).toBe("Your answer");
+      expect(ta.getAttribute("aria-invalid")).toBe("false");
+      expect(ta.getAttribute("aria-describedby")).toBeNull();
+      expect(primary().disabled).toBe(false); // Submit stays enabled
+      await click(primary());
+      expect(api.calls.agentsItemWaitAnswer).toBeUndefined();
+      expect(card().textContent).toContain("Type an answer, or dismiss the question.");
+      expect(ta.getAttribute("aria-invalid")).toBe("true");
+      expect(ta.getAttribute("aria-describedby")).toBe(card().querySelector("[role='img']")!.parentElement!.id);
+      expect(document.activeElement).toBe(ta);
+      await type(ta, "Give it to Tech Lead");
+      expect(card().textContent).not.toContain("Type an answer");
+      expect(ta.getAttribute("aria-invalid")).toBe("false");
+      await click(primary());
+      expect(api.calls.agentsItemWaitAnswer).toEqual([[{ waitId: "itm_12", holdSeq: 40, answer: "Give it to Tech Lead" }]]);
+      expect(q('[data-testid="needs-you-done"]')!.textContent).toBe("✓Answer sent: “Give it to Tech Lead”. Manta picks the next step with your answer.");
+    });
+
+    it("the counter shows from 900 characters, and its room is kept before that", async () => {
+      await open(withWaits([iw({ options: undefined, recommended: undefined })]));
+      const counter = () => card().querySelector<HTMLElement>("div.text-right")!;
+      expect(counter().className).toContain("invisible");
+      await type(field(), "x".repeat(900));
+      expect(counter().className).not.toContain("invisible");
+      expect(counter().textContent).toBe("900 / 1000");
+    });
+
+    it("Enter sends; Shift+Enter does not; the Enter that confirms an IME composition does not", async () => {
+      await open(withWaits([iw({ options: undefined, recommended: undefined })]), {}, { agentsItemWaitAnswer: () => Promise.resolve(ok()) });
+      await type(field(), "Both");
+      const press = async (init: KeyboardEventInit & { keyCode?: number }) => {
+        await act(async () => {
+          field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }));
+        });
+      };
+      await press({ shiftKey: true });
+      await press({ isComposing: true });
+      await press({ keyCode: 229 });
+      expect(api.calls.agentsItemWaitAnswer).toBeUndefined();
+      await press({});
+      expect(api.calls.agentsItemWaitAnswer).toEqual([[{ waitId: "itm_12", holdSeq: 40, answer: "Both" }]]);
+    });
+
+    it("choice-only (which project): the options with no typed answer; an empty Submit says to pick one; the project's slug is what is sent, its name what is said", async () => {
+      const w = iw({ itemId: "itm_7", number: 7, project: null, title: "Write the January changelog", reason: "no-project", text: "", waitId: "itm_7", question: "", options: ["Website", "Box server"], optionValues: ["website-1a", "box-2b"], recommended: undefined, choiceOnly: true, next: { kind: "apply" } });
+      await open(withWaits([w]), {}, { agentsItemWaitAnswer: () => Promise.resolve(ok("apply")) });
+      expect(card().querySelector("textarea, input[type='text']")).toBeNull();
+      expect(card().textContent).toContain("Which project is this for?");
+      expect(card().querySelector('[data-testid="needs-you-next"]')!.textContent).toBe("If you answer: The item moves to the project you choose, right away.If you dismiss: The item is dropped.");
+      await click(primary());
+      expect(api.calls.agentsItemWaitAnswer).toBeUndefined();
+      expect(card().textContent).toContain("Pick one, or dismiss the question.");
+      expect(card().querySelector("[role='radiogroup']")!.getAttribute("aria-invalid")).toBe("true");
+      await click(optionLabel(card(), "Box server").querySelector("input"));
+      await click(primary());
+      expect(api.calls.agentsItemWaitAnswer).toEqual([[{ waitId: "itm_7", holdSeq: 40, choice: "box-2b" }]]);
+      expect(q('[data-testid="needs-you-done"]')!.textContent).toContain("Answer sent: “Box server”. The item is now in Box server.");
+    });
+
+    it("a reason the screen words itself asks its own question, and its lead no longer tells the user what to say to Manta", async () => {
+      await open(withWaits([iw({ reason: "label-repeat", subject: "needs build", text: "Last note: the form submits twice.", question: "", options: undefined, recommended: undefined, next: { kind: "sorter" } })]));
+      expect(card().textContent).toContain("Try once more, change the plan, or drop it?");
+      expect(card().textContent).toContain("Last note: the form submits twice.");
+      expect(card().textContent).not.toContain("Tell Manta");
+    });
+
+    it("AC-7: Dismiss is one press; the row left says what happens", async () => {
+      await open(withWaits([iw({ next: { kind: "sorter" } })]), {}, { agentsItemWaitDismiss: () => Promise.resolve(ok("sorter")) });
+      expect(btn(card(), "Dismiss")!.title).toBe("Stop asking this question");
+      await click(btn(card(), "Dismiss"));
+      expect(api.calls.agentsItemWaitDismiss).toEqual([[{ waitId: "itm_12", holdSeq: 40 }]]);
+      expect(reload).toHaveBeenCalled();
+      expect(q('[data-testid="needs-you-done"]')!.textContent).toContain("Dismissed. Manta picks the next step without asking this again.");
+    });
+
+    it("every press shows busy while the call is out: the card is disabled and the pressed button says what is happening", async () => {
+      let release!: (r: ItemWaitResult) => void;
+      await open(withWaits([iw()]), {}, { agentsItemWaitAnswer: () => new Promise<ItemWaitResult>((r) => (release = r)), agentsItemWaitDismiss: () => new Promise<ItemWaitResult>(() => {}) });
+      await click(primary());
+      expect(primary().textContent).toContain("Sending…");
+      expect(card().querySelector("fieldset")!.disabled).toBe(true);
+      await act(async () => release(ok()));
+      await h!.flush();
+      expect(q('[data-testid="needs-you-done"]')).toBeTruthy();
+    });
+
+    it("Dismiss says Dismissing… while its call is out", async () => {
+      await open(withWaits([iw()]), {}, { agentsItemWaitDismiss: () => new Promise<ItemWaitResult>(() => {}) });
+      await click(btn(card(), "Dismiss"));
+      expect(btn(card(), "Dismissing…")).toBeTruthy();
+      expect(card().querySelector("fieldset")!.disabled).toBe(true);
+    });
+
+    it("AC-13: a refusal is a role=alert line with the box's sentence, the typed answer stays and the button says Submit again", async () => {
+      await open(withWaits([iw({ options: undefined, recommended: undefined })]), {}, { agentsItemWaitAnswer: () => Promise.resolve(refuse("UNAVAILABLE", "Couldn’t save your answer: the tracker can’t be read right now.")) });
+      await type(field(), "Only the API");
+      await click(primary());
+      expect(card().querySelector('[role="alert"]')!.textContent).toBe("Couldn’t save your answer: the tracker can’t be read right now.");
+      expect((field() as HTMLTextAreaElement).value).toBe("Only the API");
+      expect(primary().textContent).toContain("Submit again");
+      expect(primary().disabled).toBe(false);
+      expect(q('[data-testid="needs-you-done"]')).toBeNull();
+    });
+
+    it("a failure to reach the box is shown the same way, and Dismiss's refusals too", async () => {
+      await open(withWaits([iw()]), {}, { agentsItemWaitAnswer: () => Promise.reject(new Error("connection lost")), agentsItemWaitDismiss: () => Promise.resolve(refuse("INVALID", "That question can’t be dismissed.")) });
+      await click(primary());
+      expect(card().querySelector('[role="alert"]')!.textContent).toBe("connection lost");
+      await click(btn(card(), "Dismiss"));
+      expect(card().querySelector('[role="alert"]')!.textContent).toBe("That question can’t be dismissed.");
+      expect(q('[data-testid="needs-you-done"]')).toBeNull();
+    });
+
+    it("AC-8: STALE turns the card into a settled row that keeps the box's reason, and asks for a fresh read", async () => {
+      await open(withWaits([iw()]), {}, { agentsItemWaitAnswer: () => Promise.resolve(refuse("STALE", "it was answered on your phone")) });
+      await click(primary());
+      expect(q('[data-testid="needs-you-done"]')!.textContent).toContain("Already settled: it was answered on your phone.");
+      expect(items()).toHaveLength(0);
+      expect(reload).toHaveBeenCalled();
+      // the read that follows no longer lists it: the row stays
+      h!.rerender(<NeedsYouPage needs={read(data())} tasks={read(tasks())} onOpenFleet={onOpenFleet} />);
+      expect(q('[data-testid="needs-you-done"]')!.textContent).toContain("Already settled");
+    });
+
+    it("a question asked again about the same item is a new card, not hidden under the row of the one just settled", async () => {
+      await open(withWaits([iw()]), {}, { agentsItemWaitAnswer: () => Promise.resolve(ok()) });
+      await click(primary());
+      h!.rerender(<NeedsYouPage needs={read(withWaits([iw({ holdSeq: 47, question: "And the CSV delimiter?", options: undefined, recommended: undefined })]))} tasks={read(tasks())} onOpenFleet={onOpenFleet} />);
+      expect(qa('[data-testid="needs-you-done"]')).toHaveLength(1);
+      expect(items().map((i) => i.dataset.kind)).toEqual(["item-wait"]);
+      expect(card().textContent).toContain("And the CSV delimiter?");
+    });
+
+    it("the age says when the box re-checked, and when it stopped", async () => {
+      await open(withWaits([
+        iw({ itemId: "a", waitId: "a", refreshes: 1, surfacedAt: NOW - 2 * 3_600_000, since: NOW - 24 * 3_600_000 }),
+        iw({ itemId: "b", waitId: "b", number: 13, refreshes: 2, surfacedAt: NOW - 30 * 3_600_000, since: NOW - 3 * 24 * 3_600_000 }),
+      ]));
+      const ages = items().map((i) => i.querySelector('[data-testid="needs-you-label"]')!.nextElementSibling!.textContent);
+      expect(ages.sort()).toEqual(["Asked 1 day ago · still relevant, checked 2 hours ago", "Asked 3 days ago · still open"]);
+    });
+
+    it("a question the box just re-checked goes first in its project; the rest keep their order", async () => {
+      await open(withWaits([
+        iw({ itemId: "a", waitId: "a", number: 1, since: NOW - 5 * 24 * 3_600_000 }),
+        iw({ itemId: "b", waitId: "b", number: 2, since: NOW - 4 * 24 * 3_600_000 }),
+        iw({ itemId: "c", waitId: "c", number: 3, since: NOW - 3 * 24 * 3_600_000, refreshes: 1, surfacedAt: NOW - 3_600_000 }),
+      ]));
+      expect(items().map((i) => i.querySelector("h3 span")!.textContent)).toEqual(["#3", "#1", "#2"]);
+    });
+
+    it("offline: the card is disabled with the unreachable tooltip, View item too", async () => {
+      resetStore({ jobs: {}, jobSkew: {}, connectionState: { state: "disconnected" } } as never);
+      await open(withWaits([iw()]));
+      expect(card().querySelector("fieldset")!.disabled).toBe(true);
+      expect(btn(card(), "View item")!.disabled).toBe(true);
+    });
+
+    it("an older box (the fields aren't sent) keeps today's one button: Open conversation", async () => {
+      await open(withWaits([wait()]));
+      expect([...card().querySelectorAll("button")].map((b) => (b.textContent ?? "").trim())).toEqual(["Open conversation"]);
+    });
+
+    const item = (over: Partial<TrackerItemView> = {}): TrackerItemView => ({
+      id: "itm_12",
+      number: 12,
+      project: "mantaui",
+      projectName: "MantaUI",
+      title: "Export reports as CSV",
+      why: "Two customers asked for a spreadsheet.",
+      state: "active",
+      steps: [{ name: "Build", round: 1, note: "Waiting for the scope answer." }],
+      question: Q12,
+      events: [
+        { seq: 1, at: Date.UTC(2026, 11, 11, 14, 5), kind: "label-added", who: "manta", step: "Build", agentName: "Dev" },
+        { seq: 2, at: Date.UTC(2026, 11, 12, 10, 16), kind: "held", who: "manta", note: Q12 },
+      ],
+      ...over,
+    });
+
+    it("AC-12: View item opens a modal dialog named by its heading, reads the item, and shows why, steps, the question and the history", async () => {
+      await open(withWaits([iw()]), {}, { agentsTrackerItem: () => Promise.resolve({ ok: true, item: item() }) });
+      await click(btn(card(), "View item"));
+      await h!.flush();
+      expect(api.calls.agentsTrackerItem).toEqual([[{ itemId: "itm_12" }]]);
+      const dlg = q("dialog")!;
+      expect(dlg.hasAttribute("open")).toBe(true);
+      expect((dlg as HTMLDialogElement).dataset.modal).toBe("true");
+      expect(dlg.getAttribute("aria-labelledby")).toBe(dlg.querySelector("h1")!.id);
+      expect(dlg.querySelector("h1")!.textContent).toBe("#12Export reports as CSV");
+      expect(dlg.querySelector('[data-testid="view-item-meta"]')!.textContent).toBe("MantaUI · In progress");
+      for (const t of ["Two customers asked for a spreadsheet.", "Build · round 1 — Waiting for the scope answer.", Q12, "Asked 2 days ago", "Manta added the step “Build” for Dev.", `Manta asked you: “${Q12}”`, "The last 20 events, oldest first."]) expect(dlg.textContent).toContain(t);
+      expect(dlg.querySelector("button")!.hasAttribute("autofocus")).toBe(true);
+      expect(dlg.hasAttribute("role")).toBe(false);
+    });
+
+    it("AC-12: a question the screen words itself (the box sends question: \"\") is still shown as the item's open question, not 'No open question'", async () => {
+      const w = iw({ reason: "label-repeat", subject: "needs build", text: "", question: "", options: undefined, recommended: undefined, next: { kind: "sorter" } });
+      await open(withWaits([w]), {}, { agentsTrackerItem: () => Promise.resolve({ ok: true, item: item({ question: "" }) }) });
+      await click(btn(card(), "View item"));
+      await h!.flush();
+      const body = q('[data-testid="view-item-body"]')!.textContent!;
+      expect(body).toContain("Try once more, change the plan, or drop it?");
+      expect(body).not.toContain("No open question.");
+    });
+
+    it("AC-12: Close closes it, and so does the browser's own Esc; either way nothing else changes", async () => {
+      await open(withWaits([iw()]), {}, { agentsTrackerItem: () => Promise.resolve({ ok: true, item: item() }) });
+      await click(btn(card(), "View item"));
+      await click(btn(q("dialog")!, "Close"));
+      expect(q("dialog")).toBeNull();
+      await click(btn(card(), "View item"));
+      await act(async () => q("dialog")!.dispatchEvent(new Event("close"))); // Esc: no value
+      expect(q("dialog")).toBeNull();
+      expect(items()).toHaveLength(1);
+    });
+
+    it("AC-12: NOT_FOUND is a role=alert line in the dialog; another refusal shows the box's sentence; so does a failure to reach it", async () => {
+      await open(withWaits([iw()]), {}, { agentsTrackerItem: () => Promise.resolve(refuse("NOT_FOUND", "x")) });
+      await click(btn(card(), "View item"));
+      await h!.flush();
+      const alert = q('[data-testid="view-item-error"]')!;
+      expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.textContent).toBe("This item no longer exists. It may have been merged into another item or removed.");
+    });
+
+    it("View item: another refusal and a network failure say their own sentence", async () => {
+      await open(withWaits([iw()]), {}, { agentsTrackerItem: () => Promise.resolve(refuse("UNAVAILABLE", "The tracker can’t be read right now.")) });
+      await click(btn(card(), "View item"));
+      await h!.flush();
+      expect(q('[data-testid="view-item-error"]')!.textContent).toBe("The tracker can’t be read right now.");
+      await click(btn(q("dialog")!, "Close"));
+      api.calls.agentsTrackerItem = [];
+    });
+
+    it("View item shows a loading line (aria-busy) until the read returns", async () => {
+      await open(withWaits([iw()]), {}, { agentsTrackerItem: () => new Promise(() => {}) });
+      await click(btn(card(), "View item"));
+      expect(q('[data-testid="view-item-body"]')!.getAttribute("aria-busy")).toBe("true");
+      expect(q("dialog")!.textContent).toContain("Loading item…");
+      expect(q("dialog h1")!.textContent).toBe("#12Export reports as CSV");
+    });
+
+    it("a choice of who sorts (no item) has no View item: there is nothing to look at", async () => {
+      await open(withWaits([iw({ itemId: null, number: null, waitId: "duty:mantaui:sort", title: "Who should sort new items in MantaUI?", reason: "duty-conflict", duty: "sort", agentNames: ["A", "B"], text: "", question: "", options: ["A", "B", "Manta"], optionValues: ["a", "b", "manta"], recommended: undefined, choiceOnly: true, next: { kind: "apply" } })]));
+      expect(btn(card(), "View item")).toBeUndefined();
+      expect(card().textContent).toContain("Who should sort this project’s new items?");
+      expect(card().querySelector('[data-testid="needs-you-next"]')!.textContent).toContain("The agent you choose sorts them from now on.");
+    });
   });
 });

@@ -16,6 +16,7 @@ import { createUpgradeRoutes } from "../upgradeV2.mjs";
 import { pushArtifact } from "../outbox.mjs";
 import { registerRequestArtifacts } from "./artifactsIntegration.mjs";
 import { createDeliverables } from "./deliverables.mjs";
+import { normalizeToolInput } from "../../shared/opencodeV2.mjs";
 
 const PROJECT = "pilot-0123456789";
 const TOKEN = "ab".repeat(16);
@@ -49,7 +50,7 @@ async function world(t) {
       const p = JSON.parse(instruction.split("PACKET=")[1]);
       if (p.source.userMessageId) {
         const revise = p.source.text === "Revise only the mockup";
-        return JSON.stringify({ v: 1, intents: [{ kind: revise ? "revise" : "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: revise ? p.candidates.find((r) => r.sourceSpans[0].userMessageId === "h1").request.requestId : null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] });
+        return JSON.stringify({ v: 1, intents: [{ kind: revise ? "revise" : "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: revise ? p.candidates.find((r) => r.sourceSpans[0].userMessageId === "h1").request.requestId : null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null }] });
       }
       const source = answerSources.get(p.source.messageId) ?? "h1";
       const selected = p.requests.find((r) => r.userSources[0].userMessageId === source);
@@ -122,6 +123,49 @@ test("registered HTTP file tool capture reaches core answer association and exac
   const bytes = await w.owner(result.contentPath + "&download=1");
   assert.equal(bytes.status, 200); assert.equal(await bytes.text(), HTML1);
 });
+
+// The box's own getMessage maps tool input through normalizeToolInput, which adds the V1 `filePath` alias next to `path`.
+// The delivery check must accept that alias (and only when it equals `path`).
+test("send_file is verified against the tool part as getMessage really returns it (with the filePath alias)", async (t) => {
+  const w = await world(t);
+  const path = join(w.root, "table.html"); await writeFile(path, HTML1);
+  await w.deliver("h1", "Make the private mockup");
+  const context = w.start("a1", "send_file", normalizeToolInput("send_file", { path, ttlHours: 24, notify: false }));
+  const sent = await w.owner("/api/outbox/push", { method: "POST", body: JSON.stringify({ filePath: path, ttlHours: 24, notify: false, ...context }) });
+  assert.equal(sent.status, 200, await sent.text());
+  await w.finish("a1", "The private mockup is ready");
+  const row = (await w.rpc("requests:conversation", { sessionId: "lead" })).requests[0];
+  assert.equal(row.currentAnswer.artifacts.length, 1);
+  assert.equal(row.currentAnswer.artifacts[0].sha256, HASH1);
+});
+
+test("send_file is still refused when the filePath next to path names a different file", async (t) => {
+  const w = await world(t);
+  const path = join(w.root, "table.html"); await writeFile(path, HTML1);
+  await w.deliver("h1", "Make the private mockup");
+  const context = w.start("a1", "send_file", { path, filePath: join(w.root, "other.html"), ttlHours: 24, notify: false });
+  const sent = await w.owner("/api/outbox/push", { method: "POST", body: JSON.stringify({ filePath: path, ttlHours: 24, notify: false, ...context }) });
+  assert.equal(sent.status, 403);
+});
+
+for (const [kind, status, message] of [
+  ["missing", 404, "File not found: "],
+  ["folder", 400, "Use a regular file, not a folder or special file"],
+  ["relative", 400, "Use an absolute path"],
+]) {
+  test(`delivery explains a ${kind} source path`, async (t) => {
+    const w = await world(t);
+    await w.deliver("h1", "Share the preview");
+    const filePath = kind === "relative" ? "preview.html" : kind === "folder" ? w.root : join(w.root, "gone.html");
+    const page = kind === "missing";
+    const input = page ? { filePath, subdomain: "preview" } : { path: filePath };
+    const context = w.start("a1", page ? "serve_page" : "send_file", input);
+    const body = JSON.stringify({ ...(page ? input : { filePath, notify: false }), ...context });
+    const response = await w.owner(page ? "/api/serve-page" : "/api/outbox/push", { method: "POST", body });
+    assert.equal((await response.json()).error, kind === "missing" ? message + filePath : message);
+    assert.equal(response.status, status);
+  });
+}
 
 async function captured(w, { id = "a1", source = "h1", page = false, ttlHours = 24, text = HTML1 } = {}) {
   const path = join(w.root, "table.html"); await writeFile(path, text);
@@ -334,7 +378,7 @@ test("registered bound-child journal receipts retain their own source and cannot
   const requests = (await w.rpc("requests:conversation", { sessionId: "lead" })).requests;
   const row = requests.find((r) => r.source.span.userMessageId === "h1");
   const sibling = requests.find((r) => r.source.span.userMessageId === "h2");
-  const operation = w.store.reserveOperation({ sessionId: "lead", messageId: "dispatch", callId: "dispatch-call", agent: "dev", stage: "develop", source: row.source.span, inputEvidenceIds: [] });
+  const operation = w.store.reserveOperation({ sessionId: "lead", messageId: "dispatch", callId: "dispatch-call", agent: "dev", source: row.source.span, inputEvidenceIds: [] });
   const path = join(w.root, "child.html"); await writeFile(path, HTML1);
   const context = { sessionID: operation.childSessionId, messageID: "child-output", callID: "child-call" };
   w.rows.push({ info: { id: context.messageID, sessionID: context.sessionID, role: "assistant", time: { created: Date.now() } },

@@ -67,6 +67,7 @@ describe("chip, title, reason, buttons", () => {
     expect(agentChangeReason({ needsClick: true, reason: "change-flagged", agentName: "Dev" })).toMatch(/flagged this scheduled change/);
     expect(agentChangeReason({ needsClick: true, reason: "change-unchecked", agentName: "Dev" })).toMatch(/couldn't run/);
     expect(agentChangeReason({ needsClick: true, reason: "routine-create", agentName: "Dev" })).toMatch(/new agent/);
+    expect(agentChangeReason({ needsClick: true, reason: "checkup", agentName: "Dev" })).toMatch(/weekly check-up only suggests/);
     expect(agentChangeReason({ needsClick: true, reason: "ask", agentName: "Dev" })).toBeNull();
     expect(agentChangeReason({ needsClick: false, reason: null, agentName: "Dev" })).toBeNull();
   });

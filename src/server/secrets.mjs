@@ -34,7 +34,6 @@ import { randomBytes } from "node:crypto";
 import { join, dirname } from "node:path";
 import { statePath, secretsRoot } from "../shared/paths.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
-import { toolUsageStore } from "./ctoStores.mjs";
 
 const STORE_PATH = statePath("secrets.json");
 // Where `secret_provide` writes the materialized value files. Shared secrets go
@@ -57,7 +56,7 @@ export function isValidScope(scope) {
   return scope === "shared" || scope === "session" || scope === "project";
 }
 
-// A project name = a manta workspace (tmux session) name, e.g. "Ronda". Used as a
+// A project name = a manta workspace (tmux session) name, e.g. "my-app". Used as a
 // path segment for materialized project secrets, so keep it filesystem-safe.
 export function isValidProject(name) {
   return typeof name === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(name);
@@ -351,7 +350,7 @@ export async function updateSecret(
 
 // Whether each opencode session a secret is scoped to still exists, so the
 // Settings page can tell a closed chat from a session that simply has no tmux
-// window (the On-call CTO conversation, background jobs). `readSession` is the
+// window (a background job). `readSession` is the
 // three-state opencode read — only a definitive "missing" proves absence; a
 // thrown or unrecognised lookup is "unknown". Ids are deduped, non-strings and
 // blanks dropped, and the batch capped. Returns { [id]: { state, title } }.
@@ -411,29 +410,6 @@ export function listSecrets({ sessionID, project, includeAll = false } = {}, { l
   return sortSecretMetas(visibleSecrets(secrets, sessionID, project));
 }
 
-// The KEY NAMES in the store, sorted — nothing else. This is the narrowest
-// possible reader and exists for ONE caller: the Adaptive CTO's access grant
-// (§7.4), where a key's presence is the authorization. The approved rule is
-// deliberate and scope-blind: EVERY key currently in the store grants the CTO
-// full use — shared, project-scoped and session-scoped alike, with no split
-// and no imported/session/project distinction. Scope still governs the
-// ORDINARY tools (secret_list / secret_provide are unchanged); only the CTO's
-// own materialization path may resolve a scoped entry, through
-// `provideSecretForCto` below — the one deliberately-authorized widening.
-// Because this returns an array of strings, no value, hint, scope or any
-// other field can travel down that path even by accident — the grant decision
-// is structurally incapable of touching a secret. A key name is not a secret;
-// a value never leaves this module except through a materialize call, which
-// writes it to a 0600 file and returns only the path.
-export function listSecretKeys({ load = loadSecrets } = {}) {
-  const keys = [];
-  for (const entry of load()) {
-    const key = typeof entry?.key === "string" ? entry.key : "";
-    if (key && !keys.includes(key)) keys.push(key);
-  }
-  return keys.sort((a, b) => a.localeCompare(b));
-}
-
 // ---------------------------------------------------------------------------
 // Materialize — write the resolved value to a 0600 file, return ONLY the path
 // ---------------------------------------------------------------------------
@@ -454,15 +430,9 @@ async function materializeEntry(entry, dir) {
 // ~/.manta-secrets/, and return { ok, path, key, hint }. The VALUE IS NEVER
 // RETURNED — only the path, so nothing secret reaches the transcript. The
 // caller (secret_provide tool) instructs the agent to use $(cat <path>).
-//
-// BET-1395 (Adaptive CTO §7.1 channel 1): every successful provide appends
-// `{channel:"secret", key, sessionID, project, ts}` to the CTO tool-usage
-// store (`~/.manta/cto/tool-usage.json`) — exact credential usage, zero
-// parsing, zero value exposure (the key NAME is not secret). Best-effort: a
-// ledger failure never blocks or breaks a provide.
 export async function provideSecret(
   { key, sessionID, project, dir = SECRETS_DIR },
-  { load = loadSecrets, recordUsage = recordSecretUsage } = {},
+  { load = loadSecrets } = {},
 ) {
   if (!isValidKey(key)) {
     return { ok: false, error: `Invalid key "${key}".` };
@@ -473,89 +443,6 @@ export async function provideSecret(
     return { ok: false, error: `No secret named "${key}" is available to this session.` };
   }
   const path = await materializeEntry(entry, dir);
-  if (typeof recordUsage === "function") {
-    await recordUsage({ key: entry.key, sessionID: sessionID ?? null, project: project ?? null }).catch(() => {});
-  }
   return { ok: true, path, key: entry.key, hint: entry.hint ?? "" };
 }
 
-// Which stored entry THE CTO's own materialization resolves for a key name —
-// the deterministic duplicate-name pick behind the approved all-store grant.
-// The ordinary resolver (`resolveSecret`) is context-shaped: without a
-// session/project it can only ever see the shared tier, so a scoped key would
-// grant a tool whose probes could never materialize it. This is the narrow,
-// deliberately-authorized widening for the CTO's own credential-use path (and
-// nothing else — ordinary secret_list/secret_provide keep their scope
-// behavior): among entries sharing the name it picks the DURABLE credential —
-// shared > project > session, then the same owner/id tiebreak
-// `sortSecretMetas` uses — the mirror image of per-session shadowing, where a
-// session's own copy wins FOR THAT SESSION. For the session-LESS box reader
-// a scratch copy some chat stored must never shadow the user's durable
-// credential: a deterministic pick that ignores who typed last. Pure.
-export function ctoSecretEntry(secrets, key) {
-  const list = Array.isArray(secrets) ? secrets : [];
-  if (!isValidKey(key)) return null;
-  const rank = (s) => (s?.scope === "shared" ? 0 : s?.scope === "project" ? 1 : 2);
-  const owner = (s) => s?.sessionID ?? s?.project ?? "";
-  return (
-    list
-      .filter((s) => s && s.key === key && typeof s.value === "string" && s.value.length > 0)
-      .sort(
-        (a, b) =>
-          rank(a) - rank(b) ||
-          owner(a).localeCompare(owner(b), "en") ||
-          String(a.id ?? "").localeCompare(String(b.id ?? ""), "en"),
-      )[0] ?? null
-  );
-}
-
-// The Adaptive CTO's privileged materialization: resolve through
-// `ctoSecretEntry` (every scope, deterministic duplicate pick), write the
-// value to a 0600 file, return ONLY the path — the value never crosses any
-// grant/list API and never reaches a transcript. Ordinary per-session
-// provides keep using `provideSecret`, whose scope visibility is unchanged.
-export async function provideSecretForCto(
-  { key, dir = SECRETS_DIR },
-  { load = loadSecrets, recordUsage = null } = {},
-) {
-  if (!isValidKey(key)) {
-    return { ok: false, error: `Invalid key "${key}".` };
-  }
-  const entry = ctoSecretEntry(load(), key);
-  if (!entry) {
-    return { ok: false, error: `No secret named "${key}" exists in the store.` };
-  }
-  const path = await materializeEntry(entry, dir);
-  if (typeof recordUsage === "function") {
-    await recordUsage({ key: entry.key, sessionID: null, project: null }).catch(() => {});
-  }
-  return { ok: true, path, key: entry.key, hint: entry.hint ?? "" };
-}
-
-// The §7.1 channel-1 writer: append one usage row to the A1 tool-usage store
-// (ctoStores' toolUsageStore — the same store the daily tool scan fuses from).
-// Injected as the default `recordUsage` dep so tests can swap it.
-export async function recordSecretUsage({ key, sessionID, project, ts = Date.now() } = {}) {
-  try {
-    const payload = (await toolUsageStore.load()) ?? {};
-    const rows = Array.isArray(payload.rows) ? payload.rows : [];
-    rows.push({
-      channel: "secret",
-      // The FACT only: which key was provided. Naming the tool is the
-      // registry's job — it resolves `secret:<KEY>` through the same matcher
-      // the §7.4 grant uses, so a provide of GITHUB_PAT is engagement with
-      // `github` rather than a parallel `github_pat` row the grant can never
-      // reach. Deciding it here as well would be a second, drift-prone copy
-      // of that rule.
-      identity: null,
-      source: "raw",
-      detail: `secret:${key}`,
-      ts,
-      sessionID: sessionID ?? null,
-      project: project ?? null,
-    });
-    await toolUsageStore.save({ ...payload, rows: rows.slice(-4000) });
-  } catch {
-    /* best-effort — usage bookkeeping never breaks a provide */
-  }
-}

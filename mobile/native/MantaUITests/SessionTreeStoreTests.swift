@@ -105,6 +105,25 @@ final class SessionTreeStoreTests: XCTestCase {
         XCTAssertEqual(store.visibleProjects.first?.windows.count, 0)
     }
 
+    // MARK: - The switcher opened from a chat
+
+    func testTheProjectSwitcherOffersAWindowlessSessionAndDistinguishesAMissingProject() throws {
+        let (store, _) = makeStore()
+        store.applyProjects([proj([win(0, sid: "ses_a")], tree: [windowNode(0, sid: "ses_a"), virtualNode("ses_v", title: "driver")])])
+
+        let scoped = try XCTUnwrap(store.switcherCandidates(inProject: "p"))
+        XCTAssertEqual(Set(scoped.compactMap(\.virtualSessionId)), ["ses_v"], "the window-less session is offered")
+        XCTAssertEqual(scoped.count, 2)
+        XCTAssertNil(store.switcherCandidates(inProject: "gone"), "a project the box does not list is not an empty one")
+    }
+
+    func testTheProjectSwitcherOfAProjectWithOnlyBackgroundJobsIsEmptyNotMissing() throws {
+        let (store, _) = makeStore()
+        store.applyProjects([proj([win(0, sid: "ses_j", owner: "job")])])
+
+        XCTAssertEqual(try XCTUnwrap(store.switcherCandidates(inProject: "p")), [])
+    }
+
     func testWithoutATreeTheListIsExactlyToday() {
         let (store, _) = makeStore()
         store.applyProjects([proj([win(0, sid: "ses_a"), win(1, sid: "ses_job", owner: "job")])])

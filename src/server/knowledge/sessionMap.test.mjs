@@ -4,7 +4,7 @@ import { classifyChildId, createSessionMap, normalizeSessionEvent, sessionExclus
 import { memState } from "./testHelpers.mjs";
 
 // A registry fake: directory → project by a lookup table.
-function fakes({ sessions = {}, dirs = {}, cto = new Set(), pages = [] } = {}) {
+function fakes({ sessions = {}, dirs = {}, pages = [] } = {}) {
   const identified = [];
   const registry = {
     async identify(dir) {
@@ -23,7 +23,6 @@ function fakes({ sessions = {}, dirs = {}, cto = new Set(), pages = [] } = {}) {
       state,
       registry,
       getSession: async (id) => sessions[id] ?? null,
-      isCtoSession: async (id) => cto.has(id),
       listSessionsPage: async ({ afterId, limit }) => pages.filter((p) => p.id > afterId).slice(0, limit),
       now: () => t,
       log: () => {},
@@ -103,7 +102,7 @@ test("a task subagent child inherits its parent's mapping on session.created{par
   assert.equal(m.get("ses_f26f6b37affeORgXJ6eZKkLUjL"), null);
 });
 
-test("sessions Manta created for itself are never mapped (internal, CTO conversation, routine, curator)", async () => {
+test("sessions Manta created for itself are never mapped (internal, routine, curator)", async () => {
   const state = await memState();
   const f = fakes({
     sessions: {
@@ -111,24 +110,22 @@ test("sessions Manta created for itself are never mapped (internal, CTO conversa
       t: { directory: "/repo/a", agent: "title" },
       r: { directory: "/repo/a", metadata: { manta: { routineId: "abcd1234" } } },
       k: { directory: "/repo/a", metadata: { manta: { knowledgeTrial: "x" } } },
-      c: { directory: "/repo/a" },
       ok: { directory: "/repo/a" },
     },
     dirs: { "/repo/a": A },
-    cto: new Set(["c"]),
   });
   const m = f.map(state);
-  for (const id of ["i", "t", "r", "k", "c", "ok"]) await m.observe({ type: "session.execution.started", data: { sessionID: id } });
-  for (const id of ["i", "t", "r", "k", "c"]) assert.equal(m.get(id), null, id);
+  for (const id of ["i", "t", "r", "k", "ok"]) await m.observe({ type: "session.execution.started", data: { sessionID: id } });
+  for (const id of ["i", "t", "r", "k"]) assert.equal(m.get(id), null, id);
   assert.equal(m.get("ok").slug, A.slug);
 });
 
 test("sessionExclusion reasons; normalizeSessionEvent shapes", () => {
   assert.equal(sessionExclusion({ metadata: { manta: { internal: true } } }), "internal");
-  assert.equal(sessionExclusion({}, { isCto: true }), "cto-conversation");
   assert.equal(sessionExclusion({ metadata: { manta: { routineId: "x" } } }), "routine");
   assert.equal(sessionExclusion({ metadata: { manta: { knowledgeCurator: true } } }), "curator");
   assert.equal(sessionExclusion({ directory: "/x" }), null);
+  assert.equal(sessionExclusion({ directory: "/x", title: "knowledge: onboarding notes" }), null, "a title never excludes");
   assert.deepEqual(normalizeSessionEvent({ type: "session.created", data: { sessionID: "s", parentID: "p" } }), { type: "session.created", sessionID: "s", parentID: "p", directory: null });
   assert.equal(normalizeSessionEvent({ type: "x" }), null);
 });
@@ -239,25 +236,25 @@ test("with the isManagedSession hook, Manta's job records decide (the id format 
 
 test("job lifecycle race: create → move execution with the OLD dir → dir change → first prompt <1 s → the worktree's project", async () => {
   const state = await memState();
-  const sessions = { ses_p: { directory: "/cto" }, [JOB_ID]: { directory: "/cto" } };
-  const f = fakes({ sessions, dirs: { "/cto": B, "/worktree/a": A } });
+  const sessions = { ses_p: { directory: "/proj-b" }, [JOB_ID]: { directory: "/proj-b" } };
+  const f = fakes({ sessions, dirs: { "/proj-b": B, "/worktree/a": A } });
   const m = f.map(state);
   await m.observe({ type: "session.execution.started", data: { sessionID: "ses_p" } });
   assert.equal(m.get("ses_p").slug, B.slug);
   await m.observe({ type: "session.created", data: { sessionID: JOB_ID, parentID: "ses_p" } });
   assert.equal(m.get(JOB_ID), null); // not inherited
   // the move's own execution reports the OLD directory
-  await m.observe({ type: "session.execution.started", data: { sessionID: JOB_ID, location: { directory: "/cto" } } });
+  await m.observe({ type: "session.execution.started", data: { sessionID: JOB_ID, location: { directory: "/proj-b" } } });
   assert.equal(m.get(JOB_ID).slug, B.slug);
   // < 1 s later (inside the 60 s throttle) the chokepoint pins with the worktree and force
   const got = await m.pin({ sessionID: JOB_ID, directory: "/worktree/a", force: true });
   assert.equal(got.slug, A.slug);
   assert.equal(got.source, "first-prompt");
   // a late event still carrying the old dir cannot undo it
-  await m.pin({ sessionID: JOB_ID, directory: "/cto", source: "prompt" });
+  await m.pin({ sessionID: JOB_ID, directory: "/proj-b", source: "prompt" });
   assert.equal(m.get(JOB_ID).slug, A.slug);
   // …but a forced pin with another directory still can, while nothing is captured
-  assert.equal((await m.pin({ sessionID: JOB_ID, directory: "/cto", force: true })).slug, B.slug);
+  assert.equal((await m.pin({ sessionID: JOB_ID, directory: "/proj-b", force: true })).slug, B.slug);
   m.markCaptured(JOB_ID);
   assert.equal((await m.pin({ sessionID: JOB_ID, directory: "/worktree/a", force: true })).slug, B.slug);
 });
@@ -284,7 +281,7 @@ test("a forced pin overrides a parent-inherited mapping; the throttle does not b
   assert.equal((await m4.pin({ sessionID: "s1", directory: "/repo/a" })).slug, A.slug);
 });
 
-test("backfill: skips sessions created at/after the first-start boundary, internal ids, and metadata/title exclusions", async () => {
+test("backfill: skips sessions created at/after the first-start boundary, internal ids, and metadata exclusions (a title never excludes)", async () => {
   const state = await memState();
   const pages = [
     { id: "s01", directory: "/repo/a", projectId: "P1", agent: "build", createdAt: 100, metadata: null },
@@ -297,10 +294,11 @@ test("backfill: skips sessions created at/after the first-start boundary, intern
   ];
   const f = fakes({ dirs: { "/repo/a": A }, pages });
   const seen = [];
-  const m = createSessionMap({ state, registry: f.registry, getSession: async () => null, isCtoSession: async () => false, listSessionsPage: async (a) => (seen.push(a.createdBefore), pages.filter((p) => p.id > a.afterId).slice(0, a.limit)), now: () => 1_000_000, log: () => {} });
+  const m = createSessionMap({ state, registry: f.registry, getSession: async () => null, listSessionsPage: async (a) => (seen.push(a.createdBefore), pages.filter((p) => p.id > a.afterId).slice(0, a.limit)), now: () => 1_000_000, log: () => {} });
   while (!m.backfillDone()) await m.backfillStep({ budgetMs: 50 });
   assert.equal(m.get("s01").slug, A.slug);
-  for (const id of ["s02", "s03", "s04", "s05", "s06", "s07"]) assert.equal(m.get(id), null, id);
+  for (const id of ["s02", "s03", "s04", "s06", "s07"]) assert.equal(m.get(id), null, id);
+  assert.equal(m.get("s05").slug, A.slug, "a title alone keeps no session out of the map");
   assert.equal(state.kvGet("backfill.boundary"), "1000000");
   assert.ok(seen.every((b) => b === 1_000_000));
 });

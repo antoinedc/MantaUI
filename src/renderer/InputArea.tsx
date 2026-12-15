@@ -157,6 +157,9 @@ export function InputArea({
   agentChat = false,
   webhookCount = 0,
   metaHint,
+  lite = false,
+  sendLabel,
+  placeholder,
   voice,
   models,
   modelOverride,
@@ -194,8 +197,6 @@ export function InputArea({
   onHistoryDown,
   onQueuePop,
   onPaste,
-  textareaAriaLabel,
-  placeholderOverride,
   sendBusy = false,
   sendHeld = false,
   onCancelHeldSend,
@@ -207,9 +208,9 @@ export function InputArea({
   submit: () => void;
   // ⌥Enter / Alt+Enter: "After this turn" (a busy send with delivery:"queue";
   // idle it is an ordinary send). Supplied only by a surface whose running
-  // sends go through the session's pending list — absent (the CTO conversation,
-  // whose queue is server-owned admission) the chord is not handled here, and
-  // the running hint, Send label and placeholder keep their historical copy.
+  // sends go through the session's pending list — absent, the chord is not
+  // handled here, and the running hint, Send label and placeholder keep their
+  // historical copy.
   onSubmitAfterTurn?: () => void;
   abort: () => void;
   running: boolean;
@@ -236,8 +237,7 @@ export function InputArea({
   chatAutoAllow: boolean;
   setChatAutoAllow: (v: boolean) => Promise<void>;
   // Auto-handoff: show the "Handoff: auto|suggest|off" control beside the trust
-  // toggle. Chat sessions only — the CTO conversation shares this composer and
-  // has nothing to hand off.
+  // toggle. Chat sessions only.
   showHandoffMode?: boolean;
   // An agent's conversation (profile v5): no plan chip, trust row or secrets button; ⏰ schedules and 🪝 webhooks only while the
   // conversation has one (`composerResources`). The model picker, voice, attachments, the usage dial, `@` / `/` and Send / Stop stay:
@@ -245,8 +245,16 @@ export function InputArea({
   agentChat?: boolean;
   /** How many inbound webhooks wake this session (an agent's conversation shows 🪝 only while there is one). */
   webhookCount?: number;
-  // A routine run replaces the dial + ⏰/🔑/🪝 toolbar (they act on a chat window a run does not have) with one hint line.
+  // A routine report's composer replaces the dial + ⏰/🔑/🪝 toolbar (they act on a chat window it does not have) with one hint line.
   metaHint?: string;
+  // The lightened composer under a routine report (it sends to the project chat, not to the session it sits in): no model picker, plan chip,
+  // trust row, slash highlight / background box, handoff mode or history keys, since all of those act on the current session. The text box,
+  // voice, attachments and Send stay. The props only the full composer reads are inert here.
+  lite?: boolean;
+  /** Lite only: what Send is called (its label and tooltip), and that it is offered with an empty box (the report goes alone). */
+  sendLabel?: string;
+  /** The text box's placeholder (the full composer's own when absent). */
+  placeholder?: string;
   // The whole voice hook result (BET-836): the recording session state
   // (phase/elapsedMs/nearLimit/liveWindowRef), the actions (start/pause/
   // resume/send/discard), the discard-arm state, and the a11y announcements.
@@ -309,19 +317,6 @@ export function InputArea({
   onHistoryDown: () => void;
   onQueuePop: () => void;
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
-  // Accessible name for the message textarea. Optional because a session
-  // composer leaves the field unnamed and relies on its placeholder — but a
-  // surface that must be locatable by a STABLE name regardless of the running
-  // placeholder (the CTO conversation, whose tests + a11y target the field by
-  // "Message the CTO") supplies one. Purely additive: unset preserves the
-  // historical session behaviour byte-for-byte.
-  textareaAriaLabel?: string;
-  // Override the resting/running placeholder text. The CTO surface's admission
-  // seam replaces the placeholder with hold/queue copy that has no equivalent
-  // on a session composer (there is no server-owned queue there), so it is
-  // computed by the host and passed in. Unset → the session's own two-state
-  // placeholder (compose / "Message the agent…" while running) is used.
-  placeholderOverride?: string;
   // True while a send into a running turn is in flight (the session composer's
   // steer path): the send button is disabled so a second click can't double up.
   sendBusy?: boolean;
@@ -333,8 +328,8 @@ export function InputArea({
   // Slash-command highlight + the "Run in background" box (v2-next Stage B).
   // Supplied only by a surface that runs slash commands itself (the session
   // composer): the host resolves the token against its command list and owns
-  // the checkbox state, because its send path reads it. Absent (the CTO
-  // conversation) → no highlight and no box, byte-for-byte as before.
+  // the checkbox state, because its send path reads it. Absent → no highlight
+  // and no box.
   slash?: {
     token: SlashToken | null;
     background: boolean;
@@ -527,7 +522,7 @@ export function InputArea({
             // focus, so overriding reverse tab-traversal here is safe — this is
             // composer-scoped, not a window binding. Gated on availability so a
             // box with no `plan` agent can't be toggled into a frozen state.
-            if (e.key === "Tab" && e.shiftKey && plan.available && !agentChat) {
+            if (e.key === "Tab" && e.shiftKey && plan.available && !agentChat && !lite) {
               e.preventDefault();
               onTogglePlan();
               return;
@@ -566,7 +561,8 @@ export function InputArea({
             }
             if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
               e.preventDefault();
-              submit();
+              // (the lightened composer sends a bare report only from its Send button, never from a stray Enter)
+              if (!lite || input.trim()) submit();
               return;
             }
             // ⌥Enter: preventDefault so macOS Option+Enter can't insert a
@@ -578,7 +574,7 @@ export function InputArea({
               onSubmitAfterTurn();
               return;
             }
-            if (e.key === "ArrowUp" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            if (!lite && e.key === "ArrowUp" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
               const el = e.currentTarget;
               const row = caretRowInfo(el);
               if (row == null || arrowUpNavigatesHistory(row)) {
@@ -591,7 +587,7 @@ export function InputArea({
               }
               return;
             }
-            if (e.key === "ArrowDown" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            if (!lite && e.key === "ArrowDown" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
               const el = e.currentTarget;
               const row = caretRowInfo(el);
               if (row == null || arrowDownNavigatesHistory(row)) {
@@ -606,11 +602,7 @@ export function InputArea({
             }
           }}
           onPaste={onPaste}
-          placeholder={
-            placeholderOverride ??
-            (running ? BUSY_PLACEHOLDER : "Reply, or describe the next task…")
-          }
-          aria-label={textareaAriaLabel}
+          placeholder={running ? BUSY_PLACEHOLDER : (placeholder ?? "Reply, or describe the next task…")}
           rows={1}
           spellCheck={false}
           className="block w-full resize-none bg-transparent text-text text-prose focus:outline-none placeholder:text-text-faint font-sans min-w-0"
@@ -635,7 +627,7 @@ export function InputArea({
             framer tokens so reduced-motion is inherited via App's
             MotionConfig. */}
         <AnimatePresence initial={false}>
-          {(input.trim() || sendHeld) && (
+          {(input.trim() || sendHeld || (lite && sendLabel)) && (
             <motion.button
               key="send"
               type="button"
@@ -648,7 +640,7 @@ export function InputArea({
                     ? "Run in background"
                     : running && !onSubmitAfterTurn
                       ? "Queue message while running"
-                      : "Send message"
+                      : (lite && sendLabel) || "Send message"
               }
               title={
                 sendHeld
@@ -659,7 +651,9 @@ export function InputArea({
                       ? onSubmitAfterTurn
                         ? "Send now (Enter)"
                         : "Queue (Enter)"
-                      : "Send (Enter)"
+                      : lite && sendLabel
+                        ? sendLabel
+                        : "Send (Enter)"
               }
               initial={{ opacity: 0, x: 8 }}
               animate={{ opacity: 1, x: 0 }}
@@ -731,6 +725,7 @@ export function InputArea({
           live on the TrustRow below so they never re-wrap this row. */}
       <div className="py-1 flex items-center justify-between gap-3 flex-wrap">
         <span className="flex items-center gap-3 min-w-0 flex-wrap">
+          {!lite && (
           <ModelPicker
             modelLabel={modelLabel}
             models={models}
@@ -750,9 +745,10 @@ export function InputArea({
             presetLabel={presetLabel}
             labelOverride={shortLabel}
           />
+          )}
           {/* Plan mode chip (BET-949) — shared PlanChip, also used by the
               new-session composer, so the two controls never drift. */}
-          {!agentChat && <PlanChip plan={plan} onToggle={onTogglePlan} />}
+          {!agentChat && !lite && <PlanChip plan={plan} onToggle={onTogglePlan} />}
           {/* Input-mode affordances (🎤 / 📎) sit HERE, beside the model
               group, rather than inside the input box. They choose HOW you
               compose — the same category as which model you compose for —
@@ -808,11 +804,11 @@ export function InputArea({
           not shown. Two contradictory permission claims stacked together is
           how users stop believing either. */}
       <TrustRow
-        hideTrust={agentChat}
+        hideTrust={agentChat || lite}
         planOn={plan.on}
         chatAutoAllow={chatAutoAllow}
         setChatAutoAllow={setChatAutoAllow}
-        trailing={showHandoffMode && activeSessionId ? <HandoffModeToggle sessionId={activeSessionId} /> : undefined}
+        trailing={showHandoffMode && !lite && activeSessionId ? <HandoffModeToggle sessionId={activeSessionId} /> : undefined}
         status={
           <>
           {voiceActive && (

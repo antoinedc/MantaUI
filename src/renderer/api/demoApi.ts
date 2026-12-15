@@ -58,7 +58,10 @@ import {
   explorerTranscript,
 } from "./demoExplorer.js";
 import { demoBackgroundJobs } from "./demoBackground.js";
+import { bgMessagesQuestion, bgMessagesSchedules, bgMessagesTranscript, pickBackgroundMessagesVariant } from "./demoBackgroundMessages.js";
+import { createDemoTopicsApi, pickTopicsVariant, topicsProjects, topicsSessionList, topicsStatus, topicsTranscript } from "./demoTopics.js";
 import { demoAgentsApi } from "./demoAgents.js";
+import { createDemoWorkspacesApi, pickWorkspacesVariant, workspacesProjects, workspacesStatus } from "./demoWorkspaces.js";
 import { createDemoResearchApi } from "./demoResearch.js";
 import {
   ROUTINES_ACTIVE_SESSION,
@@ -100,6 +103,19 @@ const IS_AGENTS = DEMO_STATE === "agents";
 
 // Settings → Research sources (docs/screens/research): its own in-memory box, `&variant=` picks the page's state.
 const IS_RESEARCH = DEMO_STATE === "research";
+
+// The project chat with topics (docs/screens/consolidated-work): the Envie workspace and an in-memory topics box, `&variant=` picks the moment.
+const IS_TOPICS = DEMO_STATE === "topics";
+const TOPICS_VARIANT = pickTopicsVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
+
+// Background messages in a chat (docs/screens/background-messages): the default conversation's session answered with a transcript whose user messages carry
+// `info.origin`; `&variant=` picks which. Only this state serves it, so no other baseline moves.
+const IS_BGMSG = DEMO_STATE === "background-messages";
+const BGMSG_VARIANT = pickBackgroundMessagesVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
+
+// The sidebar's Projects list (docs/screens/consolidated-work, live feedback phase 3): this box's workspaces, one row each; `&variant=` picks the moment.
+const IS_WORKSPACES = DEMO_STATE === "workspaces";
+const WORKSPACES_VARIANT = pickWorkspacesVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
 
 // "reconnecting" — the real transport (httpApi) reports the events-WebSocket
 // connection state into the store via `setConnectionState`; demo mode has no
@@ -381,7 +397,7 @@ const syncSnapshot = (): Promise<{
     gen: "demo",
     seq: 1,
     changed: {
-      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : demoState.projects,
+      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : IS_TOPICS ? topicsProjects : IS_WORKSPACES ? workspacesProjects(WORKSPACES_VARIANT) : demoState.projects,
       config: demoState.config,
       stale: false,
     },
@@ -394,7 +410,7 @@ const syncSnapshot = (): Promise<{
 const onStatusEvent = (
   cb: (batch: unknown[]) => void,
 ): (() => void) => {
-  const batch = Object.entries(IS_ROUTINES ? routinesStatus : IS_EXPLORER ? explorerStatus : demoState.status).flatMap(([session, byWindow]) =>
+  const batch = Object.entries(IS_ROUTINES ? routinesStatus : IS_EXPLORER ? explorerStatus : IS_TOPICS ? topicsStatus : IS_WORKSPACES ? workspacesStatus(WORKSPACES_VARIANT) : demoState.status).flatMap(([session, byWindow]) =>
     Object.entries(byWindow).map(([windowIndex, s]) => ({
       session,
       windowIndex: Number(windowIndex),
@@ -459,7 +475,11 @@ const routinesTranscript = (sessionId: string): OpencodeMessage[] => {
 };
 
 const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boolean }) =>
-  IS_ROUTINES
+  IS_BGMSG
+    ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(bgMessagesTranscript(BGMSG_VARIANT)))
+    : IS_TOPICS
+    ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []))
+    : IS_ROUTINES
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(routinesTranscript(sessionId)))
     : IS_EXPLORER
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(explorerTranscript(sessionId)))
@@ -480,7 +500,7 @@ const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boo
 // grow one phase at a time. Served marks the phase as applied so the harness
 // knows not to screenshot while the splice debounce is still pending.
 const opencodeMessage = (sessionId: string, messageId: string, opts?: { view?: boolean }) => {
-  const list = IS_ROUTINES ? routinesTranscript(sessionId) : IS_EXPLORER ? explorerTranscript(sessionId) : isStream ? revealedTranscript(streamStep) : demoState.messages;
+  const list = IS_BGMSG ? bgMessagesTranscript(BGMSG_VARIANT) : IS_TOPICS ? (sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []) : IS_ROUTINES ? routinesTranscript(sessionId) : IS_EXPLORER ? explorerTranscript(sessionId) : isStream ? revealedTranscript(streamStep) : demoState.messages;
   const hit = list.find((m) => m.info.id === messageId) ?? null;
   if (isStream && hit && !hit.info.time?.completed) {
     streamServed = true;
@@ -492,8 +512,8 @@ const opencodeMessage = (sessionId: string, messageId: string, opts?: { view?: b
 // The renderer fetches transcripts through `opencodeMessages` (with an
 // optional {limit} tail). There is no separate cached/reconcile channel.
 
-const opencodePermissions = (sessionId?: string) => forActiveSession(sessionId, [demoState.permission]);
-const opencodeQuestions = (sessionId?: string) => forActiveSession(sessionId, [demoState.question]);
+const opencodePermissions = (sessionId?: string) => forActiveSession(sessionId, IS_BGMSG ? [] : [demoState.permission]);
+const opencodeQuestions = (sessionId?: string) => forActiveSession(sessionId, IS_BGMSG ? [bgMessagesQuestion] : [demoState.question]);
 
 // Footer branch chip — single string for the active window's cwd.
 const opencodeVcsBranch = (_directory?: string): Promise<string | null> =>
@@ -503,7 +523,7 @@ const opencodeVcsBranch = (_directory?: string): Promise<string | null> =>
 // carries `time.updated` for each session; the renderer stamps that onto
 // the sidebar's age label so even idle windows show a sensible elapsed.
 const opencodeListSessions = (_directory?: string): Promise<typeof demoState.sessions> =>
-  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : demoState.sessions);
+  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : IS_TOPICS ? topicsSessionList : demoState.sessions);
 
 const opencodeModels = (): Promise<typeof demoState.models> =>
   Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : demoState.models);
@@ -594,14 +614,14 @@ const projectCreateScratch = (input: { root: string; name: string }): Promise<{ 
 //                       card. minClient stays 0.0.0 so it isn't ALSO a skew.
 // Every other state keeps the aligned default (same major, match, no skew).
 // The wire major is 1 (DEFAULT_COMPATIBILITY_MATRIX), so the 0.0.13 pair reads "incompatible" and
-// raises the blocking banner over the screen under review. The explorer rows are captured without it.
+// raises the blocking banner over the screen under review. The explorer and topics rows are captured without it.
 const EXPLORER_DEMO_VERSION = "1.0.0";
 const getClientVersion = (): Promise<{ version: string }> =>
-  Promise.resolve({ version: IS_EXPLORER ? EXPLORER_DEMO_VERSION : "0.0.13" });
+  Promise.resolve({ version: IS_EXPLORER || IS_TOPICS ? EXPLORER_DEMO_VERSION : "0.0.13" });
 
 const getServerVersion = (): Promise<{ version: string; minClient: string; opencodeVersion: string; capabilities?: string[] }> =>
   Promise.resolve({
-    version: IS_EXPLORER ? EXPLORER_DEMO_VERSION : DEMO_STATE === "incompatible" ? "1.0.0" : DEMO_STATE === "server-update" ? "0.0.10" : "0.0.13",
+    version: IS_EXPLORER || IS_TOPICS ? EXPLORER_DEMO_VERSION : DEMO_STATE === "incompatible" ? "1.0.0" : DEMO_STATE === "server-update" ? "0.0.10" : "0.0.13",
     minClient: DEMO_STATE === "version-skew" ? "0.1.0" : "0.0.0",
     opencodeVersion: "0.0.0",
     // The demo box groups tool calls into runs (viewed() above).
@@ -738,7 +758,7 @@ export const explicitMethods = {
   routinesRunGet: routinesStore.runGet,
   routinesMarkRead: routinesStore.markRead,
   routinesMemorySet: routinesStore.memorySet,
-  routinesKeepInSidebar: routinesStore.keepInSidebar,
+  routinesSendToChat: routinesStore.sendToChat,
   routinesConvertPreview: routinesStore.convertPreview,
   routinesConvertCommit: routinesStore.convertCommit,
   routinesMoveToChat: routinesStore.moveToChat,
@@ -746,8 +766,11 @@ export const explicitMethods = {
   onRoutinesUpdated: () => () => {},
   // Only the Routines states serve a chat's follow-ups; every other state keeps the Proxy fallback.
   ...(IS_ROUTINES ? { scheduleList: routinesStore.scheduleList } : {}),
+  ...(IS_BGMSG ? { scheduleList: () => Promise.resolve(bgMessagesSchedules) } : {}),
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
+  ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),
+  ...(IS_WORKSPACES ? createDemoWorkspacesApi() : {}),
   ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),
 } as const;
 
@@ -763,11 +786,6 @@ export const explicitMethods = {
 //     destructuring / `.catch(() => {})` stays quiet.
 // ===========================================================================
 type AnyMethod = (...args: unknown[]) => unknown;
-const routinesQuietReads: Record<string, AnyMethod> = {
-  ctoDigestGet: () => Promise.resolve({ digest: null, stale: false }),
-  ctoCardsGet: () => Promise.resolve({ cards: [], count: 0 }),
-  ctoFinishedGet: () => Promise.resolve({ items: [] }),
-};
 const subscriptionMethod = /^on[A-Z]/;
 const proxyTarget = explicitMethods as unknown as Record<string, AnyMethod>;
 const demoApiProxy = new Proxy(proxyTarget, {
@@ -775,10 +793,6 @@ const demoApiProxy = new Proxy(proxyTarget, {
     if (typeof prop === "symbol") return undefined;
     const explicit = target[prop];
     if (explicit) return explicit;
-    // The Routines, explorer and reconnecting states keep the always-mounted CTO pane quiet: its three overview
-    // reads would otherwise resolve to null and raise "Couldn't refresh …" toasts over the screen under review
-    // (racing the capture).
-    if ((IS_ROUTINES || IS_EXPLORER || IS_AGENTS || IS_RESEARCH || DEMO_STATE === "reconnecting") && prop in routinesQuietReads) return routinesQuietReads[prop];
     // Subscription methods: calling the returned function with a callback
     // hands back a no-op unsubscribe so the renderer's cleanup logic stays
     // happy. Non-subscription methods: call returns a Promise<null>.
