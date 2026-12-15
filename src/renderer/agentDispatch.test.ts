@@ -239,7 +239,8 @@ describe("task questions in the chat", () => {
     error: null,
   };
 
-  it("is told apart from the session's own questions by its tq_ prefix", () => {
+  it("is told apart from the session's own questions by its sq_ prefix (tq_ before 15 Dec 2026)", () => {
+    expect(isTaskQuestionId("sq_ab12")).toBe(true);
     expect(isTaskQuestionId("tq_ab12")).toBe(true);
     expect(isTaskQuestionId("que_1")).toBe(false);
     expect(isTaskQuestionId("call_9")).toBe(false);

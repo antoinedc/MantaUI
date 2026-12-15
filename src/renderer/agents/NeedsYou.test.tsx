@@ -293,6 +293,12 @@ describe("NeedsYouPage", () => {
     expect(q('[data-testid="needs-you-open-error"]')?.textContent).toContain("That task has no window any more");
   });
 
+  it("a question asked in a chat has no task to open: the answer card shows, and no Open session button is drawn (a dead button is never rendered)", async () => {
+    await open(data({ questions: [tq({ id: "sq_chat", rootJobId: "", jobId: "", owner: { kind: "chat" }, taskName: "Ronda chat", agentName: "Manta", agentSlug: null })] }));
+    expect(h!.container.textContent ?? "").toContain("Should Dev rebuild search-as-you-type?");
+    expect(h!.container.querySelector('[aria-label^="Open session"]')).toBeNull();
+  });
+
   it("box unreachable: a banner with the last update, and every control in the cards is disabled with the reason", async () => {
     resetStore({ connectionState: { state: "stalled", since: new Date(NOW) } } as never);
     const at = new Date(2026, 10, 28, 14, 2).getTime();
