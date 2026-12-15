@@ -3362,7 +3362,6 @@ test("research tools: the Architect's ruleset also allows the library tools, and
 // the question is captured as the decision and the task ends "needs a decision"; every other job still cannot ask
 // ---------------------------------------------------------------------------
 const lastRule = (rules) => rules.at(-1);
-const QUESTION_ALLOW = { permission: "question", pattern: "*", action: "allow" };
 const hasQuestionDeny = (rules) => rules.some((r) => r.permission === "question" && r.action === "deny");
 
 test("question tool: normalizeJobRuleset keeps the trailing deny for every job and drops it (any earlier deny too) only for a specialist's task", () => {
