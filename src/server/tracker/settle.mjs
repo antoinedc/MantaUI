@@ -1,0 +1,171 @@
+// The settle check (spec 2026-12-15-non-blocking-questions §5): before a question reaches the user, Manta settles it when the user's own settings
+// already allow the action that goes with the answer. A deterministic table first, a model only where the spec says. Pure apart from the injected
+// model call: no storage here, no tracker vocabulary beyond the action kinds, and nothing in it knows a project, an agent or a label by name.
+//
+// The nine lines of §5.3, and where each is decided:
+//   1 settings allow it     table: the kind's level is "auto" or "tell" (read strictly; unreadable → ask). Tracker-only kinds have no setting.
+//   2 reversible / its own  table: "Delete or overwrite data that cannot be recovered" follows its own level, never the model's view.
+//   3 not user-only         table (`kind: "user-only"`)           4 not a product or scope call   table (`kind: "product"`)
+//   5 no regression         table (`act.regression`)             6 the project allows it          the model reads the project's written rules (outside actions only)
+//   7 a clear answer exists table (recommended / unique / wait)  8 not a routing choice           table (`reason`)
+//   9 not answered recently the caller's check (the tracker's re-ask guard), passed in as `answeredBefore`
+// Anything unclear is the user's: every refusal, failure or invalid model answer returns `settle: false`.
+
+import { ACTION_KINDS, SERVER_KINDS, decide } from "../autonomy.mjs";
+import { ACT_KINDS, parseBatchReply, renderLimits } from "./batch.mjs";
+
+/** Tracker bookkeeping: no setting covers it, it changes nothing outside the tracker and can be undone, so it is allowed at every level. */
+export const TRACKER_KINDS = Object.freeze(["close-item", "wait", "split"]);
+/** The kinds the settings govern (everything an agent can be asked about but `learn_preference`, which the server decides itself). */
+export const SETTING_KINDS = Object.freeze(ACTION_KINDS.filter((k) => !SERVER_KINDS.includes(k)));
+/** Routing choices: already one-press answers on their own screen (#1926), never settled. */
+const ROUTING = Object.freeze(["no-project", "duty-conflict"]);
+export const SETTLE_BATCH_MAX = 8;
+export const RULES_MAX = 4096;
+
+const oneLine = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+const user = (why) => ({ settle: false, why });
+
+/** The words of a level in a message to the user (a note, an event). */
+export const LEVEL_WORDS = Object.freeze({ auto: "done without asking", tell: "done, and you're told afterwards", tracker: "tracker bookkeeping, always allowed" });
+
+/** The option a question's `act` goes with: its recommendation; for a wait, the option that says so; else none (no clear answer). */
+function optionOf(q) {
+  if (typeof q.recommended === "string" && q.recommended) return q.recommended;
+  if (q.act?.kind === "wait") return (q.options ?? []).find((o) => /\b(wait|hold|later|keep)\b/i.test(o)) ?? "Wait";
+  return null;
+}
+
+/**
+ * The table, applied to one reading of a question: `act` (`{kind, regression}`), the option it goes with, the settings. `outside`: the action reaches
+ * outside the tracker, so the project's own rules still have to allow it (line 6).
+ * @returns {{settle: true, kind: string, level: "auto"|"tell"|"tracker", option: string, outside: boolean} | {settle: false, why: string}}
+ */
+export function judge({ act, option, policy }) {
+  const kind = act?.kind;
+  if (!ACT_KINDS.includes(kind)) return user("it isn't clear what the answer would do");
+  if (kind === "product") return user("it adds or changes something users see, or what the item promises");
+  if (kind === "user-only") return user("only you can do or know it");
+  if (act.regression === true) return user("going with it would make something that works today stop working");
+  if (!option) return user("there is no single clear answer");
+  if (TRACKER_KINDS.includes(kind)) return { settle: true, kind, level: "tracker", option, outside: false };
+  if (!policy) return user("your autonomy settings couldn't be read");
+  const level = decide(kind, policy);
+  if (level !== "auto" && level !== "tell") return user(`your settings ask first for: ${kind}`);
+  return { settle: true, kind, level, option, outside: true };
+}
+
+/**
+ * Step 2, the part that needs no model: lines 8 and 9, then the table on the ask's own `act`. `{ outcome: "user", why }` (never settled),
+ * `{ outcome: "model" }` (no `act`: the model reads the question), `{ outcome: "settle", ...judged }`.
+ * @param {{reason?: string, options?: string[], recommended?: string, act?: object}} q
+ */
+export function screen(q, { policy = null, answeredBefore = false } = {}) {
+  if (!q || ROUTING.includes(q.reason)) return { outcome: "user", why: "a routing choice stays yours" };
+  if (answeredBefore) return { outcome: "user", why: "you answered this question in the last 7 days" };
+  if (!q.act) return { outcome: "model" };
+  const j = judge({ act: q.act, option: optionOf(q), policy });
+  return j.settle ? { outcome: "settle", ...j } : { outcome: "user", why: j.why };
+}
+
+/**
+ * The model's fields → the same table. The model never decides: `product`, `userOnly` and `regression` are vetoes, `option` must be one of the
+ * question's own options (and its recommendation when it has one), and an outside action the project's rules forbid stays the user's.
+ */
+export function judgeModelAnswer(q, out, { policy = null } = {}) {
+  if (!out) return user("the model step gave no usable answer");
+  const kind = out.userOnly ? "user-only" : out.product ? "product" : out.kind;
+  let option = typeof out.option === "string" && out.option.trim() ? out.option.trim() : null;
+  const options = Array.isArray(q.options) ? q.options : [];
+  if (option && options.length > 0) {
+    if (!options.includes(option)) return user("the model's answer is not one of the options");
+    if (q.recommended && option !== q.recommended) return user("the model's answer is not the recommended one");
+  }
+  if (!option && kind === "wait") option = optionOf({ ...q, act: { kind: "wait" } });
+  const j = judge({ act: { kind, regression: out.regression === true }, option, policy });
+  if (!j.settle) return j;
+  if (j.outside && out.projectForbids) return user("the project's own rules forbid agents from doing it");
+  return j;
+}
+
+/** The project's written rules for agents, as the model reads them: the first 4 KB. */
+export const cutRules = (text) => String(text ?? "").slice(0, RULES_MAX);
+
+const eventLine = (e) => `${e.on ? `${e.on} ` : ""}${e.what}${e.note ? `: ${oneLine(e.note, 200)}` : ""}`;
+
+/**
+ * The settle prompt: the questions the table couldn't place (and, for those the asker placed, only whether the project forbids the action),
+ * the user's settings as `renderLimits` prints them, and the project's written rules. Tool-less, one call, JSON out.
+ * @param {{questions: Array<{id: number, project?: string, reason?: string, text: string, options?: string[], recommended?: string, act?: object, item?: {title?: string, why?: string, events?: object[]}}>, policy: object|null, rules?: Record<string, string>}} a
+ */
+export function buildSettlePrompt({ questions, policy, rules = {} }) {
+  const projects = [...new Set(questions.map((q) => q.project ?? ""))];
+  return [
+    "You decide whether the user's OWN settings already let Manta answer a question that an agent put to the user, so the user is not asked. You answer from facts only: the question, the item it is about, the settings and the project's written rules below. When anything is unclear, say so (option null, userOnly true): a question you can't place goes to the user.",
+    "",
+    renderLimits(policy) || "(the user's settings couldn't be read)",
+    "",
+    ...projects.flatMap((p) => (rules[p] ? [`The written rules for agents of ${p || "this project"} (first ${RULES_MAX} characters):`, cutRules(rules[p]), ""] : [])),
+    "For each question answer:",
+    '- "kind": what going with the answer DOES. One of: merge, deploy, publish, send_external, delete_data, spend, settings, agent_change, edit_code, handoff (the settings\' actions); close-item (closes the item: the question says its work is done or shipped); wait (changes nothing: waiting for something); split (splits it into new items); product (adds or changes something users see: a control, notice or flow; or changes what the item promises, its scope or definition of done; or a business or product call); user-only (only the user can do or know it: a secret, a key, their device, their accounts or mail, a business fact).',
+    '- "option": the answer to give. When the question has options it MUST be one of them exactly, and the recommended one when there is a recommendation. Give null unless exactly one answer is consistent with the facts the question states. With no options, a short answer such as "Merge it" when the question is only asking for a go-ahead.',
+    '- "regression": true when going with the answer makes something that works today stop working, or accepts a failing test or a known defect.',
+    '- "userOnly": true when only the user can do or know it.  - "product": true when it adds or changes something users see, or what the item promises.',
+    '- "projectForbids": true when the project\'s written rules forbid agents from taking this action (for example: an agent never releases, deploys or pushes a tag).',
+    '- "why": one short line.',
+    'A question the asker already placed has an "askersReading": for it, still answer every field; the box uses "projectForbids" and your reading of the facts.',
+    "",
+    "Questions:",
+    JSON.stringify(
+      questions.map((q) => ({
+        id: q.id,
+        ...(q.project ? { project: q.project } : {}),
+        ...(q.reason ? { askedAs: q.reason } : {}),
+        question: oneLine(q.text, 600),
+        ...(q.options?.length ? { options: q.options } : {}),
+        ...(q.recommended ? { recommended: q.recommended } : {}),
+        ...(q.act ? { askersReading: q.act } : {}),
+        ...(q.item ? { item: { title: oneLine(q.item.title, 120), why: oneLine(q.item.why, 300), ...(q.item.events?.length ? { recently: q.item.events.slice(-6).map(eventLine) } : {}) } } : {}),
+      })),
+    ),
+    "",
+    'Reply with ONLY a JSON array, no other text, one entry per question: [{"id": 1, "option": "Close it", "kind": "close-item", "regression": false, "userOnly": false, "product": false, "projectForbids": false, "why": "one short line"}].',
+  ].join("\n");
+}
+
+/**
+ * The check, for a list of questions: the table first, then (only for what needs it) ONE model call per `SETTLE_BATCH_MAX` questions. Never throws;
+ * a refused, failed or unreadable model step leaves its questions with the user.
+ * @param {{questions: Array<object>, policy: object|null, askModel: (prompt: string) => Promise<{ok: boolean, text?: string, code?: string}>, rules?: Record<string, string>}} a
+ * @returns {Promise<Array<{settle: true, kind: string, level: string, option: string, outside: boolean, why: string} | {settle: false, why: string, budget?: boolean}>>} one per question, in order
+ */
+export async function checkQuestions({ questions, policy, askModel, rules = {} }) {
+  const out = questions.map((q) => screen(q, { policy, answeredBefore: q.answeredBefore === true }));
+  const needModel = [];
+  out.forEach((s, i) => { if (s.outcome === "model" || (s.outcome === "settle" && s.outside)) needModel.push(i); });
+  const decided = new Map();
+  for (let n = 0; n < needModel.length; n += SETTLE_BATCH_MAX) {
+    const idxs = needModel.slice(n, n + SETTLE_BATCH_MAX);
+    const asked = idxs.map((i, k) => ({ ...questions[i], id: k + 1 }));
+    let answer = null;
+    try { answer = await askModel(buildSettlePrompt({ questions: asked, policy, rules })); } catch { answer = null; }
+    if (!answer?.ok && answer?.code === "budget") { for (const i of idxs) decided.set(i, { settle: false, why: "the background budget said wait", budget: true }); continue; }
+    const parsed = typeof answer?.text === "string" && (answer.ok || answer.code === "schema-invalid") ? parseBatchReply("settle", answer.text) : { ok: false };
+    const byId = new Map(parsed.ok ? parsed.choices.map((c) => [c.id, c]) : []);
+    idxs.forEach((i, k) => decided.set(i, { out: byId.get(k + 1) ?? null }));
+  }
+  return questions.map((q, i) => {
+    const s = out[i];
+    if (s.outcome === "user") return user(s.why);
+    const d = decided.get(i);
+    if (d?.settle === false) return d;
+    const m = d?.out ?? null;
+    if (s.outcome === "settle") {
+      // the asker placed it: only the project's rules (line 6) come from the model
+      if (!m) return user("the model step gave no usable answer");
+      return m.projectForbids ? user("the project's own rules forbid agents from doing it") : { ...s, why: oneLine(m.why, 200) };
+    }
+    const j = judgeModelAnswer(q, m, { policy });
+    return j.settle ? { ...j, why: oneLine(m?.why, 200) } : j;
+  });
+}

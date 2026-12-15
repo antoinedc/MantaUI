@@ -13,8 +13,17 @@ export const BATCH_MAX = 10;
  * they go to the sorter first. Every other reason is a question only the user's authority can settle.
  */
 export const MANTA_HOLD_REASONS = Object.freeze(["label-repeat", "no-next-label", "stuck", "no-handler"]);
-/** Does this hold (the parsed `held` of an item) wait for the user: a real ask, or a bookkeeping hold the sorter had its day with. */
-export const holdIsForUser = (held) => !MANTA_HOLD_REASONS.includes(held?.reason) || !!held?.manta?.escalatedAt;
+/**
+ * Does this hold (the parsed `held` of an item) wait for the user: a real ask, or a bookkeeping hold the sorter had its day with. A question the
+ * settle check has not looked at yet (`settle.pending`, spec 2026-12-15 §5.4) is not yet the user's: Manta settles it or hands it over within minutes.
+ */
+export const holdIsForUser = (held) => (!MANTA_HOLD_REASONS.includes(held?.reason) || !!held?.manta?.escalatedAt) && !held?.settle?.pending;
+
+/**
+ * What going with a question's recommendation DOES (spec 2026-12-15 §6): the settings' action kinds, or `close-item` / `wait` / `split` (tracker
+ * bookkeeping, no setting), `product` (adds or changes something users see, or what an item promises) or `user-only` (only the user can do or know it).
+ */
+export const ACT_KINDS = Object.freeze(["edit_code", "handoff", "merge", "deploy", "publish", "send_external", "delete_data", "spend", "settings", "agent_change", "close-item", "wait", "split", "product", "user-only"]);
 
 // A model's question for the user: one plain question sentence; when the answer is a pick, 2 to 4 short options and (optionally) the one it recommends,
 // which must be one of them (a check the schema can't state: `askRefused`).
@@ -24,10 +33,20 @@ const ask = {
     reason: { enum: MODEL_ASK_REASONS }, text: { type: "string", minLength: 1, maxLength: 300 },
     options: { type: "array", minItems: 2, maxItems: 4, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 80 } },
     recommended: { type: "string", minLength: 1, maxLength: 80 },
+    act: { type: "object", additionalProperties: false, required: ["kind"], properties: { kind: { enum: ACT_KINDS }, regression: { type: "boolean" } } },
   },
 };
 /** The one rule of an ask the schema can't state: a recommendation is one of the options. A sentence, or null when the ask is fine. */
 export const askRefused = (a) => (a && a.recommended !== undefined && !(Array.isArray(a.options) && a.options.includes(a.recommended)) ? "recommended must be one of options" : null);
+// The settle check's one call (spec 2026-12-15 §5.4): per question, what the answer would do and whether it is the user's to give. The box's table decides from these fields.
+const settleEntry = {
+  type: "object", additionalProperties: false, required: ["id", "option", "kind", "regression", "userOnly", "product", "projectForbids", "why"],
+  properties: {
+    id: { type: "integer", minimum: 1 }, option: { type: ["string", "null"], maxLength: 200 }, kind: { enum: ACT_KINDS },
+    regression: { type: "boolean" }, userOnly: { type: "boolean" }, product: { type: "boolean" }, projectForbids: { type: "boolean" },
+    why: { type: "string", minLength: 1, maxLength: 200 },
+  },
+};
 // The re-check of a question that has waited: keep it on the list (still relevant) or let it expire (the work moved on), with one line why.
 const recheckEntry = {
   type: "object", additionalProperties: false, required: ["item", "decision", "why"],
@@ -55,7 +74,7 @@ const chaseEntry = {
   },
 };
 const ajv = new Ajv({ allErrors: false, strict: true });
-const schemaCheck = { sort: ajv.compile(sortEntry), chase: ajv.compile(chaseEntry), recheck: ajv.compile(recheckEntry) };
+const schemaCheck = { sort: ajv.compile(sortEntry), chase: ajv.compile(chaseEntry), recheck: ajv.compile(recheckEntry), settle: ajv.compile(settleEntry) };
 const validators = { ...schemaCheck, sort: (e) => schemaCheck.sort(e) && !askRefused(e.ask), chase: (e) => schemaCheck.chase(e) && !askRefused(e.ask) };
 
 const isList = (v) => Array.isArray(v) && v.every((e) => e && typeof e === "object" && !Array.isArray(e));
@@ -132,7 +151,7 @@ export function renderLimits(policy) {
 }
 
 /** What an ask's text must be, and the optional pick: told to the sorter and the chaser (the user answers it on a card, with no chat to explain it). */
-const ASK_RULE = 'An ask\'s text is ONE plain question sentence the user can answer on its own, with no jargon. When the answer is a pick between alternatives, add options (2 to 4 short answers) and, if you have a view, recommended (exactly one of the options); otherwise leave both out.';
+const ASK_RULE = 'An ask\'s text is ONE plain question sentence the user can answer on its own, with no jargon. When the answer is a pick between alternatives, add options (2 to 4 short answers) and, if you have a view, recommended (exactly one of the options); otherwise leave both out. Also say what going with your recommendation DOES, in act: {"kind": ...} where kind is one of the settings\' actions above (merge, deploy, publish, send_external, delete_data, spend, settings, agent_change, edit_code, handoff), "close-item" (closes this item), "wait" (changes nothing), "split" (splits it into new items), "product" (adds or changes something users see, or changes what the item promises) or "user-only" (only the user can do or know it); add "regression": true when it makes something that works today stop working.';
 const oneLine = (text, max) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const itemBlock = (i) => ({
   item: i.number, title: oneLine(i.title, 120), why: oneLine(i.why, 300), filedBy: i.filerKind,
