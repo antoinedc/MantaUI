@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FleetBudgetPause, FleetProjectWork, NeedsYouItemWait } from "../../shared/types";
-import { budgetLine, idleBecausePaused, itemLineOf, itemWaitWords, projectList, sinceWhen, trackerLineText, waitingPhrase } from "./trackerView";
+import { budgetLine, eventTime, idleBecausePaused, isAnswerableWait, isRecentlyRefreshed, itemEventWords, itemLineOf, itemStateWords, itemWaitAge, itemWaitAnswered, itemWaitDismissed, itemWaitNext, itemWaitQuestion, itemWaitSettled, itemWaitWords, projectList, sinceWhen, trackerLineText, waitingPhrase } from "./trackerView";
 import { itemWaitTitle } from "../../shared/fleetProjects.mjs";
 
 // the words the screens never show (design.md: Must keep)
@@ -128,5 +128,110 @@ describe("how long a queued task has waited, and why", () => {
   });
   it("uses none of the words the screens never show", () => {
     expect(waitingPhrase(oldest(14, "budget"), NOW)).not.toMatch(BANNED);
+  });
+});
+
+describe("the answer-inline card's words (design note 2026-12-14-needs-you-answer-inline-design §2)", () => {
+  const HOUR = 3_600_000;
+  const inline = (over: Partial<NeedsYouItemWait> = {}) => wait({ waitId: "itm_17", holdSeq: 3, next: { kind: "sorter" }, ...over });
+
+  it("a box that sends the contract's fields can be answered; one that doesn't is only opened", () => {
+    expect(isAnswerableWait(inline())).toBe(true);
+    expect(isAnswerableWait(wait({}))).toBe(false);
+    expect(isAnswerableWait(inline({ holdSeq: undefined }))).toBe(false);
+  });
+
+  it("the question is the box's sentence, else the screen's own for the reason", () => {
+    expect(itemWaitQuestion(inline({ question: "Only the API?" }))).toBe("Only the API?");
+    const asked: Array<[string, Partial<NeedsYouItemWait>, string]> = [
+      ["no-handler", {}, "Who should take the next step, or should Manta skip it?"],
+      ["label-repeat", {}, "Try once more, change the plan, or drop it?"],
+      ["no-next-label", {}, "What’s the next step, or is this done?"],
+      ["stuck", {}, "Hand it to someone else, change it, or drop it?"],
+      ["no-project", {}, "Which project is this for?"],
+      ["duty-conflict", { duty: "sort" }, "Who should sort this project’s new items?"],
+      ["duty-conflict", { duty: "chase" }, "Who should chase this project’s stuck items?"],
+    ];
+    for (const [reason, over, said] of asked) expect(itemWaitQuestion(inline({ reason, question: "", text: "", ...over }))).toBe(said);
+    expect(itemWaitQuestion(inline({ reason: "scope", question: "", text: "What part?" }))).toBe("What part?");
+  });
+
+  it("an answerable card's lead drops the sentence that told the user what to say to Manta; the old card keeps it", () => {
+    const reasons = ["no-handler", "label-repeat", "no-next-label", "stuck", "no-project"];
+    for (const reason of reasons) {
+      expect(itemWaitWords(inline({ reason, subject: "needs build", question: "" }), NOW).lead).not.toContain("Tell Manta");
+      expect(itemWaitWords(wait({ reason, subject: "needs build" }), NOW).lead).toContain("Tell Manta");
+    }
+    // the model's own sentence is the question, so it is not said twice
+    expect(itemWaitWords(inline({ reason: "scope", text: "Which part?", question: "Which part?" }), NOW).lead).toBe("Manta wants your OK on what this should cover.");
+    expect(itemWaitWords(inline({ reason: "scope", text: "Context for it.", question: "Which part?" }), NOW).lead).toBe("Manta wants your OK on what this should cover. Context for it.");
+  });
+
+  it("the age: asked, then what the re-checks say, and 'still open' once they stopped", () => {
+    const w = (over: Partial<NeedsYouItemWait>) => inline({ since: NOW - 48 * HOUR, ...over });
+    expect(itemWaitAge(w({}), NOW)).toBe("Asked 2 days ago");
+    expect(itemWaitAge(w({ since: NOW - 30_000 }), NOW)).toBe("Asked just now");
+    expect(itemWaitAge(w({ since: NOW - 24 * HOUR, refreshes: 1, surfacedAt: NOW - 2 * HOUR }), NOW)).toBe("Asked 1 day ago · still relevant, checked 2 hours ago");
+    expect(itemWaitAge(w({ refreshes: 2, surfacedAt: NOW - 2 * HOUR }), NOW)).toBe("Asked 2 days ago · still relevant, checked 2 hours ago");
+    expect(itemWaitAge(w({ since: NOW - 72 * HOUR, refreshes: 2, surfacedAt: NOW - 30 * HOUR }), NOW)).toBe("Asked 3 days ago · still open");
+  });
+
+  it("a question is 'just re-checked' for a day after its last check", () => {
+    expect(isRecentlyRefreshed(inline({ refreshes: 1, surfacedAt: NOW - HOUR }), NOW)).toBe(true);
+    expect(isRecentlyRefreshed(inline({ refreshes: 2, surfacedAt: NOW - 25 * HOUR }), NOW)).toBe(false);
+    expect(isRecentlyRefreshed(inline({ refreshes: 0 }), NOW)).toBe(false);
+  });
+
+  it("what an answer and a dismissal lead to, by route", () => {
+    const next = (kind: "resume" | "manta-step" | "apply" | "sorter", over: Partial<NeedsYouItemWait> = {}, n: object = {}) => itemWaitNext(inline({ next: { kind, ...n }, ...over }));
+    expect(next("resume", {}, { agentName: "Dev" })).toEqual({ answer: "Dev picks this up again with your answer.", dismiss: "Dev’s step continues without this question." });
+    expect(next("resume", {}, { agentName: "Dev", how: "launch" }).dismiss).toBe("Dev’s step continues without this question.");
+    expect(next("resume", {}, { agentName: "Dev", how: "round" })).toEqual({ answer: "Dev picks this up again with your answer.", dismiss: "Dev doesn’t pick it up again. Manta picks the next step without asking this again." });
+    expect(next("manta-step", {}, { step: "Release plan" })).toEqual({ answer: "Manta acts on your answer for “Release plan”.", dismiss: "“Release plan” is closed without acting." });
+    expect(next("apply", { reason: "no-project" })).toEqual({ answer: "The item moves to the project you choose, right away.", dismiss: "The item is dropped." });
+    expect(next("apply", { reason: "duty-conflict", duty: "sort" })).toEqual({ answer: "The agent you choose sorts them from now on.", dismiss: "Manta keeps doing it." });
+    expect(next("apply", { reason: "duty-conflict", duty: "chase" }).answer).toBe("The agent you choose chases them from now on.");
+    expect(next("sorter")).toEqual({ answer: "Manta picks the next step with your answer.", dismiss: "Manta picks the next step without asking this again." });
+  });
+
+  it("the row left after a press says what was sent and what is now true", () => {
+    expect(itemWaitAnswered(inline({ next: { kind: "resume", agentName: "Dev" } }), "Only the API")).toBe("Answer sent: “Only the API”. Dev picks this up again with your answer.");
+    expect(itemWaitAnswered(inline({ reason: "no-project", next: { kind: "apply" } }), "Website")).toBe("Answer sent: “Website”. The item is now in Website.");
+    expect(itemWaitAnswered(inline({ reason: "duty-conflict", duty: "sort", next: { kind: "apply" } }), "Tech Lead")).toBe("Answer sent: “Tech Lead”. Tech Lead sorts them from now on.");
+    expect(itemWaitDismissed(inline({ next: { kind: "sorter" } }))).toBe("Dismissed. Manta picks the next step without asking this again.");
+    expect(itemWaitSettled("it was answered on your phone")).toBe("Already settled: it was answered on your phone.");
+    expect(itemWaitSettled("The item was closed.")).toBe("Already settled: the item was closed.");
+    expect(itemWaitSettled("It was answered on another device")).toBe("Already settled: it was answered on another device.");
+    expect(itemWaitSettled("Manta is handling it now")).toBe("Already settled: Manta is handling it now.");
+  });
+
+  it("each event of an item's history in plain words; a kind this client doesn't know reads 'Updated.'", () => {
+    const e = (kind: string, over: object = {}) => itemEventWords({ seq: 1, at: NOW, kind, who: "manta", ...over });
+    expect(e("held", { note: "Which part?" })).toBe("Manta asked you: “Which part?”");
+    expect(e("answered", { who: "you", answer: "Only the API" })).toBe("You answered: “Only the API”");
+    expect(e("answered", { who: "you", dismissed: true })).toBe("You dismissed the question.");
+    expect(e("answered", { who: "you" })).toBe("You answered the question."); // answered in a chat: no text was kept
+    expect(e("answered", { who: "box", by: "recheck", why: "the question no longer applies" })).toBe("The question expired: the question no longer applies");
+    expect(e("answered", { who: "box", by: "facts", why: "the item is done" })).toBe("The question was settled on its own: the item is done");
+    expect(e("answered", { who: "agent", agentName: "Sorter", by: "sorter" })).toBe("Manta settled the question");
+    expect(e("answered", { who: "box", why: "the item was closed" })).toBe("The question was settled on its own: the item was closed");
+    expect(e("answered", { who: "manta", why: "it was sorted" })).toBe("Manta settled the question: it was sorted");
+    expect(e("refreshed", { why: "Still waiting on it." })).toBe("Manta checked the question: still relevant. Still waiting on it.");
+    expect(e("label-added", { step: "Build", agentName: "Dev" })).toBe("Manta added the step “Build” for Dev.");
+    expect(e("label-removed", { step: "Build", note: "done" })).toBe("The step “Build” was closed: done.");
+    expect(e("work-started", { who: "agent", agentName: "Dev", step: "Build" })).toBe("Dev started work on “Build”.");
+    expect(e("work-ended", { who: "agent", agentName: "Dev", step: "Build", note: "Needs a decision" })).toBe("Dev finished work on “Build”: Needs a decision");
+    expect(e("commented", { who: "you", note: "Mostly the reports page." })).toBe("You commented: Mostly the reports page.");
+    expect(e("state-set", { note: "dropped" })).toBe("Manta changed its state: dropped.");
+    expect(e("merged")).toBe("Merged into another item.");
+    expect(e("shipped", { note: "v1.2" })).toBe("Shipped: v1.2.");
+    expect(e("something-newer")).toBe("Updated.");
+    expect(e("held", { who: "agent" , note: "x"})).toBe("An agent asked you: “x”");
+  });
+
+  it("states and times", () => {
+    expect([itemStateWords("open"), itemStateWords("active"), itemStateWords("done"), itemStateWords("dropped"), itemStateWords("odd")]).toEqual(["Open", "In progress", "Done", "Dropped", "Open"]);
+    expect(eventTime(new Date(2026, 11, 11, 14, 5).getTime())).toBe("11 Dec, 14:05");
+    expect(eventTime(Number.NaN)).toBe("");
   });
 });

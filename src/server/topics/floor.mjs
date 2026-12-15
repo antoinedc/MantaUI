@@ -16,6 +16,8 @@ const PER_SWEEP = 10;
 const RETITLE_RETRY_MS = 3600_000;
 const NO_TOPIC_RETRY_MS = 10 * 60_000;
 const FALLBACK_TITLE = "New topic";
+/** What `messageForLaunch` answers when the launching turn is a program's (a scheduled prompt, a peer, a webhook): no message of the founder's started this work. */
+export const BACKGROUND_TURN = Symbol("background-turn");
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const looksLikeSlug = (s) => /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(String(s ?? "").trim());
 /** The first sentence of a text, as a topic title (≤ 80 characters, never a slug). */
@@ -63,31 +65,37 @@ export function createFloor({ core, d }) {
     return { topicId };
   }
 
-  /** The person's message the launching turn answers (the parent of the assistant message that made the call), when it is one; else null. */
+  /**
+   * The message the launching turn answers (the parent of the assistant message that made the call): its id when a person typed it, `BACKGROUND_TURN` when it is a
+   * message of this session that a program sent, else null (not a user message of that session, or unreadable).
+   */
   async function turnMessage({ sessionId, turnMessageId, at }) {
     try {
       const text = (await d.history?.({ op: "texts", sessionId, ids: [turnMessageId], maxChars: 600 }))?.texts?.[turnMessageId];
       if (typeof text !== "string") return null; // not a user message of that session
       const why = (await core.personTest())([{ id: turnMessageId, at, text }]);
-      return why.get(turnMessageId) ? null : turnMessageId;
+      return why.get(turnMessageId) ? BACKGROUND_TURN : turnMessageId;
     } catch (e) {
       core.warnOnce("floor:turn", "[topics] the message a handoff's turn answers couldn't be read:", e?.message ?? e);
       return null;
     }
   }
 
-  /** The human message a launch came from: the request the work ran for names it; else the message the launching turn answers; else the newest message a person typed before the launch. */
+  /**
+   * The human message a launch came from: the request the work ran for names it; else the message the launching turn answers; else the newest message a person typed
+   * before the launch. A launch made in a turn a PROGRAM started (`BACKGROUND_TURN`) has no such message: no founder message started it, and the request record's
+   * source and the newest human message are only guesses (the tracker falls back to the newest human message when the turn is not one), so neither is used.
+   */
   async function messageForLaunch({ sessionId, childSessionId, turnMessageId = null, at }) {
+    const turn = turnMessageId ? await turnMessage({ sessionId, turnMessageId, at }) : null;
+    if (turn === BACKGROUND_TURN) return BACKGROUND_TURN;
     try {
       const fromRequest = childSessionId ? await d.sourceMessageOfChild?.(childSessionId) : null;
       if (fromRequest) return fromRequest;
     } catch (e) {
       core.warnOnce("floor:request", "[topics] the request record of a launch couldn't be read:", e?.message ?? e);
     }
-    if (turnMessageId) {
-      const exact = await turnMessage({ sessionId, turnMessageId, at });
-      if (exact) return exact;
-    }
+    if (turn) return turn;
     try {
       const r = await d.history?.({ op: "humansBefore", sessionId, at, limit: 8, maxChars: 600 });
       const rows = r?.rows ?? [];
@@ -238,7 +246,15 @@ export function createFloor({ core, d }) {
         done++;
         continue;
       }
-      const messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, turnMessageId: j.turnMessageId, at });
+      let messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, turnMessageId: j.turnMessageId, at });
+      if (messageId === BACKGROUND_TURN) {
+        // a program's turn started this work (a retry schedule, a peer, a webhook): with no topic named and none continued it belongs to no topic, as a schedule's work does
+        if (!namedTopicId) {
+          skipped.add(j.id);
+          continue;
+        }
+        messageId = null;
+      }
       const title = namedTopicId ? null : await realTitle(j, { sessionId: j.parentSessionID, messageId });
       ensureTopicForWork({ sessionId: j.parentSessionID, messageId, kind: kindOfJob(j), title, jobId: j.id, namedTopicId, at });
       done++;

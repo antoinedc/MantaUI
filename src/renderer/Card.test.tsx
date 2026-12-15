@@ -179,4 +179,43 @@ describe("Card migration — ask-card call sites (BET-531 two-adopter rule)", ()
     expect(h.text()).toContain("Broken");
     expect(h.text()).toContain("Submit");
   });
+
+  // answerInline (Needs you's tracker questions): the same card, with the additions off unless asked for
+  describe("QuestionCard answerInline", () => {
+    const ask = (over: Partial<QuestionRequest["questions"][0]> = {}): QuestionRequest => ({
+      id: "q",
+      sessionID: "",
+      questions: [{ question: "", header: "Only the reports page, or every table?", options: [{ label: "Reports (Recommended)", description: "" }, { label: "Every table", description: "" }], multiple: false, custom: true, ...over }],
+    });
+    const primary = () => h!.container.querySelector<HTMLButtonElement>("button[type='submit']")!;
+
+    it("off by default: Submit is disabled until something is chosen or typed, whatever `custom` says, and the card is not a form", () => {
+      h = mount(<QuestionCard request={ask({ custom: false, options: [{ label: "A", description: "" }] })} onReply={() => {}} onReject={() => {}} />);
+      expect(h.container.querySelector("form")).toBeNull();
+      expect(h.container.querySelector("input[type='text']")).not.toBeNull(); // task questions always have the box
+      h.unmount();
+      h = mount(<QuestionCard request={ask({ options: [{ label: "A", description: "" }, { label: "B", description: "" }] })} onReply={() => {}} onReject={() => {}} />);
+      const submit = Array.from(h.container.querySelectorAll("button")).find((b) => b.textContent?.startsWith("Submit"))!;
+      expect(submit.disabled).toBe(true);
+    });
+
+    it("the title is the question; the primary reads Go with “B” only while it is the only thing chosen; busy words the buttons", () => {
+      h = mount(<QuestionCard request={ask()} answerInline onReply={() => {}} onReject={() => {}} />);
+      expect(h.text()).toContain("Only the reports page, or every table?");
+      expect(primary().textContent).toContain("Go with “Reports”");
+      act(() => (h!.container.querySelectorAll("input[type='radio']")[1] as HTMLInputElement).click());
+      expect(primary().textContent).toContain("Submit");
+      expect(primary().textContent).not.toContain("Go with");
+      h.rerender(<QuestionCard request={ask()} answerInline busy="submit" onReply={() => {}} onReject={() => {}} />);
+      expect(primary().textContent).toContain("Sending…");
+      expect(primary().disabled).toBe(true);
+    });
+
+    it("custom: false hides the typed answer; the options carry a radiogroup named by the title", () => {
+      h = mount(<QuestionCard request={ask({ custom: false })} answerInline onReply={() => {}} onReject={() => {}} />);
+      expect(h.container.querySelector("input[type='text'], textarea")).toBeNull();
+      const group = h.container.querySelector("[role='radiogroup']")!;
+      expect(document.getElementById(group.getAttribute("aria-labelledby")!)!.textContent).toContain("Only the reports page");
+    });
+  });
 });

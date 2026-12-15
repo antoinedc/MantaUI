@@ -74,6 +74,10 @@ paths = [
   '''src/gateway/apns\.test\.mjs''',
   '''mobile-rn/src/pure/__tests__/claim\.test\.ts''',
   '''src/renderer/api/demoFixture\.ts''',                   # demo-mode sample data
+  # v3 app-contract suite (branch v3/u15-app-contract): recordings and fixture of a throwaway sandbox box
+  # (fake box ids/tokens, undo tokens). Audited 2026-12-15. Scanned because CI checks out every ref.
+  '''tests/app-contract/recordings/.*''',
+  '''tests/app-contract/fixture/.*''',
   # Agents Phase 5A: fake credential literals the extra-source checks must refuse / redact
   # ("lit-key-123456", "tok-123456789"). Audited 2026-11-24.
   '''src/server/agentsArchitect\.test\.mjs''',

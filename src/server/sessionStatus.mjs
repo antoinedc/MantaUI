@@ -2144,6 +2144,13 @@ export function createSessionStatus(d) {
       const graph = buildGraph(lastProjects);
       return graph.walkUp(graph.canon(sid)).path;
     },
+    /** Re-read the role facts (routine runs, agent homes, topic roles, Manta's conversation) now, not when the minute is up; resolves once they are in. */
+    async refreshRoleFacts() {
+      await background; // a read already in flight started before the change that called us
+      roleFactsAt = -Infinity;
+      touchRoleFacts();
+      await background;
+    },
     /** Seam for the link store: a link was written / removed — re-derive the tree and re-send the statuses. */
     linksChanged() {
       dirty();

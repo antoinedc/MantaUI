@@ -4852,7 +4852,62 @@ export interface NeedsYouItemWait {
   progressAt?: number;
   /** The box's own bookkeeping question that Manta had a day to settle and didn't: said as "Manta couldn't settle this on its own". */
   afterManta?: boolean;
+  // ---- Answer inline (spec 2026-12-14-needs-you-answer-inline §5). All absent on a box that predates it: the card then only opens the chat. ----
+  /** "itm_…" for an item hold; "duty:<project>:<sort|chase>" for `duty-conflict`. */
+  waitId?: string;
+  /** Seq of the latest `held` event (`duty-conflict`: the note's rowid): the concurrency token every answer/dismiss sends back. */
+  holdSeq?: number;
+  /** The one sentence asked; "" when the screen words it (the box-worded reasons). */
+  question?: string;
+  /** The model's options; `no-project`: project names; `duty-conflict`: agent names + "Manta". */
+  options?: string[];
+  /** Same length as `options` when the value to send differs from the label (a project or agent slug). */
+  optionValues?: string[];
+  /** One of `options`. */
+  recommended?: string;
+  /** `no-project` and `duty-conflict`: only one of the options can be sent, no typed answer. */
+  choiceOnly?: boolean;
+  /** What an answer or a dismissal leads to; the card words it before the press. */
+  next?: { kind: ItemWaitRoute; agentName?: string; step?: string; /** `resume` only: "launch" = a task is queued and starts; "round" = the handler that asked has its step done again. Dismissing the first lets the task start, the second sends the item to the sorter. */ how?: "launch" | "round" };
+  /** `since`, or the time of the last refresh. */
+  surfacedAt?: number;
+  /** How often the box re-checked the question and kept it (0..2). */
+  refreshes?: number;
 }
+/** Where an inline answer or dismissal goes (the box picks; the card words it). */
+export type ItemWaitRoute = "resume" | "manta-step" | "apply" | "sorter";
+/** A refusal of an item-wait RPC: a result, not a thrown error. `error` is a sentence to show. */
+export type ItemWaitRefusal = { ok: false; code: "STALE" | "NOT_FOUND" | "INVALID" | "UNAVAILABLE" | (string & {}); error: string };
+export type ItemWaitResult = { ok: true; route: ItemWaitRoute } | ItemWaitRefusal;
+/** One event of an item's history, as `agents:tracker-item` sends it (last 20, oldest first). */
+export interface TrackerItemEvent {
+  seq: number;
+  at: number;
+  kind: string;
+  who: "you" | "manta" | "agent" | "box";
+  agentName?: string;
+  step?: string;
+  note?: string;
+  answer?: string;
+  why?: string;
+  /** `answered` events: who settled the question. Absent on one answered in a chat (no text was kept) and on an older box (`who` then tells). */
+  by?: "you" | "facts" | "recheck" | "sorter";
+  /** `answered` by the user without an answer: "this question isn't relevant any more". */
+  dismissed?: boolean;
+}
+export interface TrackerItemView {
+  id: string;
+  number: number | null;
+  project: string | null;
+  projectName: string;
+  title: string;
+  why: string;
+  state: "open" | "active" | "done" | "dropped";
+  steps: Array<{ name: string; round: number; note: string }>;
+  question: string | null;
+  events: TrackerItemEvent[];
+}
+export type TrackerItemRead = { ok: true; item: TrackerItemView } | ItemWaitRefusal;
 export interface NeedsYou {
   /** Questions the work tracker holds for the user. Absent on an older box. */
   itemWaits?: NeedsYouItemWait[];

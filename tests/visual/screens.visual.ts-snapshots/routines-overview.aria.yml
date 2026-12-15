@@ -18,7 +18,18 @@
   - text: Dependency audit · ethernal 2 high-severity advisories; draft PR opened with the upgrades axios and express-session. Tests pass on the branch; the session upgrade changes a cookie default — flagged in the PR. Fri
   - button "Mark read"
   - button "Open"
-- text: /Running now 2 at a time; the rest wait their turn Running Docs drift check [\d,.]+[bkmBKM]+ \d+[hmsp]+ Competitor pricing scan [\d,.]+[bkmBKM]+ \d+[hmsp]+ Waiting 1 Error budget check queued \d+:\d+ 2 Dependency audit you pressed Run now queued \d+:\d+ A run is never skipped because the box is busy; it waits here\. A routine that's already waiting isn't queued twice\. A run waiting on your answer gives up its slot\. Your routines 8 Routine When Last run Next/
+- text: /Running now 2 at a time; the rest wait their turn Running Docs drift check [\d,.]+[bkmBKM]+ \d+[hmsp]+ Competitor pricing scan [\d,.]+[bkmBKM]+ \d+[hmsp]+ Waiting 1 Error budget check queued \d+:\d+ 2 Dependency audit you pressed Run now queued \d+:\d+ A run is never skipped because the box is busy; it waits here\. A routine that's already waiting isn't queued twice\. A run waiting on your answer gives up its slot\. Your routines 7/
+- search:
+  - text: Search routines or projects
+  - searchbox "Search routines or projects"
+  - group "Filter by project":
+    - button "better-ui (3)"
+    - button "ethernal (1)"
+    - button "marketing (1)"
+    - button "ronda (2)"
+  - text: Hide disabled
+  - switch "Hide disabled routines" [checked]
+- text: Routine When Last run Next
 - button /Daily analytics digest ronda Weekdays · 9:\d+ Read-only Today 9:\d+ · [\d,.]+[bkmBKM]+ \d+[hmsp]+ Tomorrow 9:\d+ Enable Daily analytics digest/:
   - text: ""
   - switch "Enable Daily analytics digest" [checked]
@@ -40,6 +51,3 @@
 - 'button /Error budget check ronda Hourly Read-only · tells you only on failure Queued · #1 Waiting since \d+:\d+ \d+:\d+ Enable Error budget check/':
   - text: ""
   - switch "Enable Error budget check" [checked]
-- button /Release notes draft better-ui Paused was Fridays · \d+:\d+ Failed Fri \d+:\d+ · GitHub token expired — Enable Release notes draft/:
-  - text: ""
-  - switch "Enable Release notes draft"

@@ -23,6 +23,7 @@ import { useStore } from "./store";
 import { resetPackageAgentsForTest } from "./packageAgents";
 import { pinDemoClock } from "./clock";
 import type { RoutinesSummary, SendToChatInput } from "../shared/routines";
+import { ROUTINES_HIDE_DISABLED_KEY } from "./routinesView";
 
 async function click(h: Harness, el: Element | null) {
   expect(el).toBeTruthy();
@@ -43,6 +44,7 @@ describe("Routines", () => {
   const store = createRoutinesStore();
   beforeEach(async () => {
     resetStore();
+    localStorage.clear();
     pinDemoClock(ROUTINES_T0);
     summary = await store.summary();
   });
@@ -67,7 +69,7 @@ describe("Routines", () => {
     return props;
   }
 
-  it("draws the four sections from the summary, eight routines in the table, no follow-ups section", () => {
+  it("draws the four sections from the summary, seven enabled routines in the table (the paused one is hidden by default), no follow-ups section", () => {
     mountPane();
     const text = h!.text();
     for (const t of ["Needs you", "Unread", "Running now", "Your routines"]) {
@@ -75,7 +77,7 @@ describe("Routines", () => {
     }
     expect(text.toLowerCase()).not.toContain("follow-ups in a chat");
     expect(h!.container.querySelector(".manta-routines-followups")).toBeNull();
-    expect(h!.container.querySelectorAll(".manta-routines-table [role=button]").length).toBe(8);
+    expect(h!.container.querySelectorAll(".manta-routines-table [role=button]").length).toBe(7);
     expect(text).not.toMatch(/findings/i);
     expect(text).toContain("14 bug reports are older than 90 days");
     expect(text).toContain("Tomorrow 9:00");
@@ -159,6 +161,97 @@ describe("Routines", () => {
     const sw = h!.container.querySelector('[aria-label="Enable Daily analytics digest"]') as HTMLElement;
     await click(h!, sw);
     expect(routinesUpdate).toHaveBeenCalledWith("a1b2c3d4", { enabled: false });
+  });
+
+  // Search, project chips and Hide disabled, on the demo fixture: ronda ×2, better-ui ×4 (Release notes draft is paused),
+  // ethernal ×1, marketing ×1.
+  describe("the list filters", () => {
+    const rows = () =>
+      [...h!.container.querySelectorAll(".manta-routines-table [role=button]")].map((r) => r.querySelector(".font-semibold")?.textContent ?? "");
+    const chipEls = () => [...h!.container.querySelectorAll('[aria-label="Filter by project"] button')] as HTMLElement[];
+    const chips = () => chipEls().map((b) => b.textContent ?? "");
+    const chip = (label: string) => chipEls().find((b) => b.textContent === label) as HTMLElement;
+    const search = () => h!.container.querySelector('input[type="search"]') as HTMLInputElement;
+    const hideSwitch = () => h!.container.querySelector('[role="switch"][aria-label="Hide disabled routines"]') as HTMLElement;
+    async function typeSearch(value: string) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search(), value);
+        search().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+
+    it("hides disabled routines by default: the switch is on, the paused routine is neither listed nor counted", async () => {
+      mountPane();
+      await h!.flush();
+      expect(hideSwitch().getAttribute("aria-checked")).toBe("true");
+      expect(rows()).not.toContain("Release notes draft");
+      expect(rows()).toHaveLength(7);
+      expect(chips()).toEqual(["better-ui (3)", "ethernal (1)", "marketing (1)", "ronda (2)"]);
+    });
+
+    it("turning the switch off shows the disabled routine and counts it, and the choice is remembered", async () => {
+      mountPane();
+      await click(h!, hideSwitch());
+      expect(hideSwitch().getAttribute("aria-checked")).toBe("false");
+      expect(rows()).toContain("Release notes draft");
+      expect(rows()).toHaveLength(8);
+      expect(chips()).toContain("better-ui (4)");
+      expect(localStorage.getItem(ROUTINES_HIDE_DISABLED_KEY)).toBe("0");
+
+      h!.unmount();
+      mountPane();
+      expect(hideSwitch().getAttribute("aria-checked")).toBe("false");
+      expect(rows()).toHaveLength(8);
+    });
+
+    it("searches by routine name, case-insensitively, as a substring", async () => {
+      mountPane();
+      await typeSearch("DIGEST");
+      expect(rows()).toEqual(["Daily analytics digest"]);
+    });
+
+    it("searches by project name", async () => {
+      mountPane();
+      await typeSearch("ethern");
+      expect(rows()).toEqual(["Dependency audit"]);
+    });
+
+    it("chips and their counts follow the search and the switch", async () => {
+      mountPane();
+      await typeSearch("check");
+      // Docs drift check (better-ui), Error budget check (ronda).
+      expect(chips()).toEqual(["better-ui (1)", "ronda (1)"]);
+      await typeSearch("");
+      await click(h!, hideSwitch());
+      await typeSearch("release");
+      expect(chips()).toEqual(["better-ui (1)"]);
+      await click(h!, hideSwitch());
+      expect(chips()).toEqual([]);
+    });
+
+    it("clicking a chip filters the list to that project; clicking it again clears the filter", async () => {
+      mountPane();
+      await click(h!, chip("ronda (2)"));
+      expect(rows().sort()).toEqual(["Daily analytics digest", "Error budget check"]);
+      expect(chip("ronda (2)").getAttribute("aria-pressed")).toBe("true");
+      expect(chip("better-ui (3)").getAttribute("aria-pressed")).toBe("false");
+      // One project filter at a time: the next chip switches it.
+      await click(h!, chip("ethernal (1)"));
+      expect(rows()).toEqual(["Dependency audit"]);
+      await click(h!, chip("ethernal (1)"));
+      expect(rows()).toHaveLength(7);
+      expect(chip("ethernal (1)").getAttribute("aria-pressed")).toBe("false");
+    });
+
+    it("says so in one line when nothing matches, and the list comes back when the search is cleared", async () => {
+      mountPane();
+      await typeSearch("zzz");
+      expect(rows()).toEqual([]);
+      expect(h!.container.querySelector(".manta-routines-nomatch")?.textContent).toBe("No routines match these filters.");
+      await typeSearch("");
+      expect(h!.container.querySelector(".manta-routines-nomatch")).toBeNull();
+      expect(rows()).toHaveLength(7);
+    });
   });
 
   describe("the editor", () => {

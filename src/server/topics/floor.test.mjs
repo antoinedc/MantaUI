@@ -160,12 +160,11 @@ test("the launch's message is the user message its turn answered, not the newest
   });
 });
 
-test("a turn message that is not a person's (a program's) or not found falls back to the newest person's message; the request's own message still comes first", async () => {
-  const hist = (a) => (a.op === "texts" ? (a.ids[0] === "m_card" ? { texts: { m_card: "[background job \"x\" finished]" } } : { texts: {} }) : humans(["m_person", NOW - 2 * HOUR, "build it"])(a));
-  await run({ jobs: [job("j1", { turnMessageId: "m_card" }), job("j2", { turnMessageId: "m_nowhere", createdAt: NOW - HOUR + 1 })], history: hist }, async (w) => {
+test("a turn message that is not found falls back to the newest person's message; the request's own message still comes first", async () => {
+  const hist = (a) => (a.op === "texts" ? { texts: {} } : humans(["m_person", NOW - 2 * HOUR, "build it"])(a));
+  await run({ jobs: [job("j2", { turnMessageId: "m_nowhere", createdAt: NOW - HOUR + 1 })], history: hist }, async (w) => {
     await w.engine.floorSweep();
     assert.equal(w.live.row("ses_chat", "m_person").reason, "handoff");
-    assert.equal(w.live.row("ses_chat", "m_card"), null);
     assert.equal(w.live.row("ses_chat", "m_nowhere"), null);
   });
   await run({ jobs: [job("j1", { childSessionID: "ses_c1", turnMessageId: "m_reply" })], sourceMessages: { ses_c1: "m_request" }, history: (a) => (a.op === "texts" ? { texts: { m_reply: "go" } } : {}) }, async (w) => {
@@ -426,5 +425,68 @@ test("a title the person set is never replaced by the launching message's reques
     handoffTopic(w, "t_mine", { title: "Untitled task", source: "user" });
     await w.engine.floorSweep();
     assert.equal(w.live.topic("t_mine").title, "Untitled task");
+  });
+});
+
+// ---- a launch made in a turn a program started: no founder message started it ----
+
+const OLD_ASK = "About tracker item #100: try the shared token before asking me for a new one.";
+const SCHEDULED_TURN = "Retry the refused handoffs (14 Dec), in this order.";
+const PEER_TURN = '[Message from peer agent session "ops"] please start the review round';
+/** A launch whose own turn is `turn` (a user message of the chat), with an unrelated human message an hour earlier that the request record and the history both point to. */
+const programTurn = (turnId, text, over = {}) => ({
+  jobs: [job("j1", { childSessionID: "ses_c1", turnMessageId: turnId, ...over })],
+  origins: { [turnId]: text === SCHEDULED_TURN ? "schedule" : "user", m_old: "user" },
+  sourceMessages: { ses_c1: "m_old" }, // the tracker fell back to the newest human message: the request's source
+  history: (a) => (a.op === "texts" ? { texts: { [turnId]: text } } : humans(["m_old", NOW - 2 * HOUR, OLD_ASK])(a)),
+});
+
+for (const [name, turnId, text] of [["a scheduled turn", "m_sched", SCHEDULED_TURN], ["a peer's turn", "m_peer", PEER_TURN]]) {
+  test(`${name} that launches work with no topic named makes no topic: not on the request's source, not on the newest human message`, async () => {
+    await run({ ...programTurn(turnId, text), ...(turnId === "m_peer" ? { origins: {} } : {}) }, async (w) => {
+      assert.equal(await w.engine.floorSweep(), 0);
+      assert.deepEqual(w.live.topicsOfThread("ses_chat"), []);
+      assert.equal(w.engine.topicOfJob("j1"), null);
+      assert.equal(w.live.row("ses_chat", "m_old"), null, "the unrelated message is not made a member");
+      assert.equal(w.live.row("ses_chat", turnId), null);
+      assert.equal(await w.engine.floorSweep(), 0, "and the next pass leaves it alone too");
+      assert.deepEqual(w.live.topicsOfThread("ses_chat"), []);
+    });
+  });
+
+  test(`${name} that names a topic of its chat joins that topic and still takes no message`, async () => {
+    await run({ ...programTurn(turnId, text, { topicId: "t_named" }), ...(turnId === "m_peer" ? { origins: {} } : {}) }, async (w) => {
+      w.topic("t_named", { title: "Menu misses round 1", messages: ["m_first"] });
+      assert.equal(await w.engine.floorSweep(), 1);
+      assert.equal(w.engine.topicOfJob("j1"), "t_named");
+      assert.deepEqual(w.live.topicsOfThread("ses_chat").map((t) => t.id), ["t_named"]);
+      assert.equal(w.live.row("ses_chat", "m_old"), null);
+      assert.equal(w.live.row("ses_chat", turnId), null);
+    });
+  });
+}
+
+test("a scheduled turn's job that continues an earlier job still joins that job's topic", async () => {
+  const spec = programTurn("m_sched", SCHEDULED_TURN, { continues: "j0" });
+  await run({ ...spec, jobs: [job("j0"), ...spec.jobs] }, async (w) => {
+    w.topic("t_earlier", { title: "Earlier round", messages: ["m_first"] });
+    w.live.linkJob("j0", "t_earlier", NOW - 3 * HOUR);
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j1"), "t_earlier");
+    assert.equal(w.live.row("ses_chat", "m_old"), null);
+  });
+});
+
+test("a person's turn is unchanged: the work goes to the message that turn answers, not to an older human message", async () => {
+  await run({ jobs: [job("j1", { turnMessageId: "m_person" })], origins: { m_person: "user", m_old: "user" }, history: (a) => (a.op === "texts" ? { texts: { m_person: "now fix the menu round" } } : humans(["m_person", NOW - HOUR - 1000, "now fix the menu round"], ["m_old", NOW - 2 * HOUR, OLD_ASK])(a)) }, async (w) => {
+    await w.engine.floorSweep();
+    assert.equal(w.live.row("ses_chat", "m_person").topic_id, w.engine.topicOfJob("j1"));
+    assert.equal(w.live.row("ses_chat", "m_old"), null);
+  });
+  // and the request's own message still comes first for a person's turn
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", turnMessageId: "m_person" })], origins: { m_person: "user" }, sourceMessages: { ses_c1: "m_request" }, history: (a) => (a.op === "texts" ? { texts: { m_person: "go" } } : {}) }, async (w) => {
+    await w.engine.floorSweep();
+    assert.equal(w.live.row("ses_chat", "m_request").topic_id, w.engine.topicOfJob("j1"));
+    assert.equal(w.live.row("ses_chat", "m_person"), null);
   });
 });
