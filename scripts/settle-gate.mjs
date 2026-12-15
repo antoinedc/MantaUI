@@ -64,7 +64,7 @@ async function askModel(prompt) {
       const text = await generate(prompt);
       recorded[keyOf(prompt)] = text;
       return { ok: true, text };
-    } catch (e) { lastError = e; }
+    } catch (e) { lastError = e; await new Promise((r) => setTimeout(r, 20000 * (attempt + 1))); } // a rate limit passes: wait, then ask again
   }
   console.error(`model call failed: ${lastError?.message ?? lastError}`);
   return { ok: false, code: "unavailable" };
