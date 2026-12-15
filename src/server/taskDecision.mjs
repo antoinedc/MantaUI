@@ -92,11 +92,16 @@ export function acceptsFreeText(form) {
  * text the card sent for question i (joined with ", "). Pure.
  */
 export function answerText(questions, answers) {
+  return eachAnswer(questions, answers, (q, picked) => `Answer from the user to your question "${echo(q?.question)}": ${picked}`);
+}
+
+/** One line per question: `line(question, "the picked labels and typed text, joined with ', '")`. */
+function eachAnswer(questions, answers, line) {
   const qs = Array.isArray(questions) ? questions : [];
   return qs
     .map((q, i) => {
       const picked = (Array.isArray(answers?.[i]) ? answers[i] : []).map((a) => oneLine(a).slice(0, ANSWER_MAX)).filter(Boolean);
-      return `Answer from the user to your question "${echo(q?.question)}": ${picked.length > 0 ? picked.join(", ") : "(no answer given)"}`;
+      return line(q, picked.length > 0 ? picked.join(", ") : "(no answer given)");
     })
     .join("\n");
 }
@@ -106,13 +111,7 @@ export function answerText(questions, answers) {
  * the child's questions of that card. `title` is the subagent's own title. Pure.
  */
 export function subagentAnswerText(title, questions, answers) {
-  const qs = Array.isArray(questions) ? questions : [];
-  return qs
-    .map((q, i) => {
-      const picked = (Array.isArray(answers?.[i]) ? answers[i] : []).map((a) => oneLine(a).slice(0, ANSWER_MAX)).filter(Boolean);
-      return `Your subagent “${echo(title)}” asked: “${echo(q?.question)}”. The user answered: “${picked.length > 0 ? picked.join(", ") : "(no answer given)"}”.`;
-    })
-    .join("\n");
+  return eachAnswer(questions, answers, (q, picked) => `Your subagent “${echo(title)}” asked: “${echo(q?.question)}”. The user answered: “${picked}”.`);
 }
 
 /** The same for a dismissal, to the parent of a subagent that has ended. Pure. */
