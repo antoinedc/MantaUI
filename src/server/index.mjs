@@ -3127,6 +3127,7 @@ const trackerEngine = createTrackerEngine({
   landed: trackerHost.landed,
   mantaDecision: trackerHost.mantaDecision,
   autonomyPolicy: trackerHost.autonomyPolicy, // the sorter and chaser are told what the user lets agents do; the settle check applies it
+  settleChecks: true, // a question about to reach the user is first looked at by the settle check
   rulesFor: projectRulesFor, // the settle check reads the project's own written rules (an agent never releases, …) before settling an action outside the tracker
   seedSeats: trackerHost.seedSeats, // a project's first item seats the setup's default handlers there (never one the user removed)
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat

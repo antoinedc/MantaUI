@@ -114,6 +114,7 @@ export function createTrackerEngine({
   postToManta = null, // ({ project, messageId, text, createChat? }) → { ok } | { ok:false, code:"NO_CHAT" }: asks Manta, in the project's own open chat, to act on a label only it handles (`createChat`: with none open, makes one)
   folderOf = null, // (project) → the project's folder; throws a sentence when it has none (an inline answer to a Manta-only step needs one to post in)
   projectChoices = async () => [], // () → [{ slug, name }] the projects an unplaced item can be placed in (the choices of a "which project?" question)
+  settleChecks = false, // true: a question about to reach the user is first looked at by the settle check (spec 2026-12-15 §5; the box turns it on, a test world opts in)
   rulesFor = async () => "", // (project) → the project's written rules for agents (the first 4 KB are read by the settle check; "" when it has none)
   chargeBackground = async () => {}, // (job) → books a finished agent-only task's real usage on the background budget
   hasSeat = async () => true, // (project, slug) → does this agent hold a seat in that project
@@ -204,7 +205,7 @@ export function createTrackerEngine({
     // A question about to reach the user (a model's or an agent's ask; a bookkeeping hold sent back at once) is first looked at by the settle check (spec 2026-12-15 §5.4):
     // it is not the user's until that has decided, within SETTLE_WINDOW_MS at the latest. A hold the box itself makes about a step is the box's, never settled.
     const modelAsk = MODEL_ASK_REASONS.includes(reason) && extra?.labelId == null && actor?.kind !== "system" && before?.project_slug != null;
-    if (!held.settle && (modelAsk || (toSorter && returned))) held.settle = { pending: true, at: now() };
+    if (settleChecks && !held.settle && (modelAsk || (toSorter && returned))) held.settle = { pending: true, at: now() };
     run("UPDATE item SET held=? WHERE id=?", json(held), itemId);
     if (toSorter && !returned) run("UPDATE item SET sort_due_at=COALESCE(sort_due_at,?) WHERE id=?", now(), itemId);
     else if (heldForManta(current)) run("UPDATE item SET sort_due_at=NULL WHERE id=?", itemId); // the sorter's hold became the user's: nothing is due for it
@@ -1785,7 +1786,7 @@ export function createTrackerEngine({
         run("UPDATE item SET held=?, sort_due_at=COALESCE(sort_due_at,?) WHERE id=?", json({ ...held, manta: { since: t } }), t, i.id);
       }
       for (const { i, held } of overdue) {
-        run("UPDATE item SET held=?, sort_due_at=NULL WHERE id=?", json({ ...held, manta: { ...held.manta, escalatedAt: t }, settle: { pending: true, at: t } }), i.id);
+        run("UPDATE item SET held=?, sort_due_at=NULL WHERE id=?", json({ ...held, manta: { ...held.manta, escalatedAt: t }, ...(settleChecks ? { settle: { pending: true, at: t } } : {}) }), i.id);
         event(i.id, "held-escalated", { kind: "system", id: "tracker" }, { reason: held.reason, why: "the sorter had a day and didn't settle it" });
       }
     });
