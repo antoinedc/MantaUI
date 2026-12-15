@@ -158,12 +158,7 @@ and worktree all belong to it.
   (`loadJobsShared`; `loadRecordsStrict` / `jobSessionState` via `loadJobsStrictShared`, which still throws for an unreadable store); a writer keeps
   its own fresh `loadJobs` / `admitLoader`. `observeEvent` decides from the event and the live index (`liveness.jobIdOf`) before any read: only
   a finished tool of a running job's own session can be a pause boundary.
-- **Jobs can't wait on a person.** Every Manta-owned `delegate` child is
-  created with a trailing `question` deny (`normalizeJobRuleset`), and the pump
-  rejects any question / permission raised in such a session or below it
-  (`ownsSession`, before trust mode; failures queue for the sweep). A job that
-  needs a decision reports `progress_report` state `blocked` and ends its turn:
-  the result says "needs a decision" (`endedBlocked`).
+- **A job's question doesn't stop it (2026-12-15, spec `docs/superpowers/specs/2026-12-15-non-blocking-questions.md`; supersedes "Jobs can't wait on a person").** Every Manta-owned `delegate` child is created with `question` allowed (`normalizeJobRuleset(…, {allowQuestion:true})` grants it right under a leading catch-all deny; a plain job's preflight ruleset would otherwise deny it). The pump's A5 backstop (`handleQuestion`) captures the form of the job's own session OR of a subagent below it (`taskQuestions.capture`: stored, the form answered at once with `PLACEHOLDER_ANSWER`, the job keeps working) — a specialist's task, a plain job, a tracker handler, a routine run alike. A form that forbids typing, a failed reply or a 4th open question takes the old path: the question is the job's stored decision, the turn is interrupted and it ends "needs a decision" (a subagent's is just rejected). A job that ends its own turn after asking is `done` (never blocked), its result names the open question (`waitingFor`, for every job now), it holds no slot, and the user's answer continues it (`deliverToTask`: steer while it runs, else a continuation round, queued when the box is full). The ending gate (`runEndingGate`) runs for every Manta-owned job. The job prompt, `GUIDANCE.md`, the delegate tool text and the lead brief all say so; nothing tells a job it "cannot ask".
 - **Progress on the record.** `job.jobProgress` (label, checklist from the
   job's `todo_write`, reported steps, plan revision + bar, milestones, files,
   usage) is persisted under `jobsLock`; `listJobs` / `delegate.updated` carry
