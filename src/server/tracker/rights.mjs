@@ -12,7 +12,7 @@
 export const CALLER_KINDS = Object.freeze(["you", "duty", "filer", "sorter", "chaser", "system"]);
 
 const TABLE = {
-  you: ["file", "read", "suggest", "comment", "label-add", "label-remove", "set-priority", "set-owner", "set-state", "set-project", "set-duty", "merge", "drop", "ask", "ask-clear"],
+  you: ["file", "read", "suggest", "comment", "label-add", "label-remove", "set-priority", "set-owner", "set-state", "set-project", "set-duty", "merge", "drop", "ask", "ask-clear", "undo-settle"],
   sorter: ["read", "comment", "label-add", "label-remove", "set-priority", "set-owner", "set-state", "merge", "drop", "ask"],
   chaser: ["read", "suggest", "comment", "ask"],
   duty: ["file", "read", "suggest", "comment", "label-remove", "label-next", "ask"],
@@ -44,6 +44,7 @@ export const WHY_NOT = Object.freeze({
   ask: "This caller can't ask the user",
   "set-duty": "Only the user, through Manta, can change who does a project's sorting, chasing or label handling",
   "ask-clear": "Only the user can answer or clear a question the tracker holds",
+  "undo-settle": "Only the user, in words, can undo a question Manta settled for them",
   file: "This caller can't file items",
   read: "This caller can't read items",
 });

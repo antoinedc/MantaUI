@@ -384,7 +384,7 @@ test("agent job, isolation none: no worktree, no move, the agent reaches create 
   const rules = w.calls.create[0].permission;
   assert.deepEqual(rules[0], { permission: "*", pattern: "**", action: "deny" }, "deny by default, FIRST (last match wins)");
   assert.equal(hasQuestionDeny(rules), false);
-  const allowed = rules.filter((r) => r.action === "allow" && r.permission !== "question").map((r) => r.permission);
+  const allowed = rules.filter((r) => r.action === "allow").map((r) => r.permission);
   assert.deepEqual([...new Set(allowed)].sort(), [...READ_ONLY_KEYS].sort());
   assert.ok(!allowed.includes("bash") && !allowed.includes("edit"), "no bash, no edit");
   assert.ok(rules.some((r) => r.permission === "external_directory" && r.pattern === "/home/x/.manta/agents/scout/**" && r.action === "allow"));

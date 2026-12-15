@@ -4895,7 +4895,7 @@ export interface TrackerItemEvent {
   answer?: string;
   why?: string;
   /** `answered` events: who settled the question. Absent on one answered in a chat (no text was kept) and on an older box (`who` then tells). */
-  by?: "you" | "facts" | "recheck" | "sorter";
+  by?: "you" | "facts" | "recheck" | "sorter" | "manta";
   /** `answered` by the user without an answer: "this question isn't relevant any more". */
   dismissed?: boolean;
 }
