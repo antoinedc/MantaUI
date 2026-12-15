@@ -2023,6 +2023,24 @@ test("conversation: a project chat's live session that has no window anywhere is
   assert.deepEqual(got.r, { sessionId: "live", windowIndex: null, kind: "project", dot: "idle" }, "live session, no window");
 });
 
+test("conversation: refreshRoleFacts takes a changed project chat now, not when the minute is up", async () => {
+  let live = "chat"; // the project chat's live session in the topics store
+  const h = convHarness({
+    projects: [pj("p", [w(0, "chat"), w(1, "fresh")])],
+    sessions: { chat: { directory: "/work/p" }, fresh: { directory: "/work/p" } },
+    folders: { "/work/p": "proj" },
+    deps: { loadTopicRoles: async () => topicFacts([thread("proj", live)]) },
+  });
+  await h.boot();
+  assert.equal(conversations(h.annotate()).p.sessionId, "chat");
+  live = "fresh"; // a clear moved it; the facts are not due for a re-read
+  h.annotate();
+  await h.settle();
+  assert.equal(conversations(h.annotate()).p.sessionId, "chat", "inside the minute the old facts stand");
+  await h.st.refreshRoleFacts();
+  assert.deepEqual(conversations(h.annotate()).p, { sessionId: "fresh", windowIndex: 1, kind: "project", dot: "idle" });
+});
+
 test("conversation: the dot follows the row's own status and the thread's waiting / in-progress topics", async () => {
   const h = convHarness({
     projects: [pj("p", [w(0, "chat")]), pj("q", [w(0, "chat2")])],
