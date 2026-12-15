@@ -6,6 +6,11 @@
 // chat and "Needs you" read, and the user's real answer is delivered later as a message: steered into the running turn, or as
 // a continuation of a task that has finished.
 //
+// Non-blocking questions for EVERY session (spec 2026-12-15-non-blocking-questions §4): the same store and placeholder serve a task's question, a
+// plain background job's (a tracker handler, a routine run), a subagent's and a chat's (one Manta leads, the user's own, an agent's conversation).
+// A record's `owner` says where the user's answer goes: `job` → `delegate.deliverToTask`; `chat` / `agent-chat` → a message into the chat (steered
+// into a running turn, else an ordinary send that starts one); `subagent` → the child while it runs, else ONE message to its parent.
+//
 // Dependency-injected like routines.mjs / agents.mjs: tests drive it with fakes and a temp root.
 //
 // LOCKS (one order, spec §4.7). Outermost first: the delegate's per-session resource lock → the delegate's jobs lock → THE
@@ -22,10 +27,10 @@ import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { displayTitle } from "./jobTitle.mjs";
-import { acceptsFreeText, answerText, decisionFromForm, dismissText, PLACEHOLDER_ANSWER } from "./taskDecision.mjs";
+import { acceptsFreeText, answerText, decisionFromForm, dismissText, PLACEHOLDER_ANSWER, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
 export const QUESTIONS_FILE = ".questions.json";
-/** Questions one task may have waiting at the same time; the next one takes the old path (the task ends "needs a decision"). */
+/** Questions one session (one task, one chat, one subagent) may have waiting at the same time; the next one takes the old path (a job ends "needs a decision"; a chat leaves the form pending, and Needs you lists it). */
 export const QUESTIONS_OPEN_MAX = 3;
 const KEEP_MS = 7 * 24 * 60 * 60_000;
 const STORE_MAX = 300;
@@ -41,6 +46,8 @@ const ALREADY_SENDING = "Already sending your answer";
 const NO_SUCH_QUESTION = "That question no longer exists.";
 const NEEDS_ANSWER = "Answer every question first.";
 const TASK_GONE = "Its task no longer exists";
+const CHAT_GONE = "Its conversation no longer exists";
+const SETTLED_ALREADY = (why) => `Manta already settled it${why ? `: ${why}` : ""}`;
 const TOO_OLD = "It was left unanswered for 7 days";
 
 class StoreError extends Error {}
@@ -48,7 +55,8 @@ class StoreError extends Error {}
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const mintMessageId = () => `msg_${randomUUID().replaceAll("-", "")}`;
-const mintQuestionId = () => `tq_${randomBytes(8).toString("hex")}`;
+// `tq_…` ids (a specialist task's question, before 15 Dec 2026) stay valid; every new capture is `sq_…`
+const mintQuestionId = () => `sq_${randomBytes(8).toString("hex")}`;
 const errorText = (e) => String(e?.message ?? e);
 
 // What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
@@ -79,6 +87,10 @@ const shortAnswer = (answer) =>
  * @param {(payload: {id: string, parentSessionID: string, rootJobId: string, state: string}) => void} deps.publish  a hint that a question changed
  * @param {object} deps.delegate     { rootJobOf(job), loadRecords(), deliverToTask(rootJobId, text, {messageID, steerOnly?}), addJobMilestone(rootJobId, text) — on the task's newest round }
  * @param {object} deps.oc           { replyQuestion({requestId, answers, sessionId}), readMessageStrict(sessionId, messageId), listQuestions(sessionId) }
+ * @param {{ isBusy(sessionID: string): Promise<boolean>, send(a: {sessionId: string, text: string, messageID?: string, delivery?: "steer", origin?: string}): Promise<void>,
+ *          exists?(sessionID: string): Promise<boolean>, liveEnd?(sessionID: string): Promise<string> } | null} [deps.sessions]
+ *   what a chat's or a subagent's answer needs: is a session running, send a message into one (through the handoff admission seam), does it still exist,
+ *   and where a handed-off chat lives now
  * @param {{ runExclusive(fn: () => Promise<any>): Promise<any> }} [deps.mutex]  the store mutex (a test seam)
  * @param {(job: object) => string | null | Promise<string | null>} [deps.projectOf]  the registry slug of a task's folder
  * @param {{ warn?: Function }} [deps.log]
@@ -92,6 +104,8 @@ export function createTaskQuestions({
   oc,
   mutex = createMutex(),
   projectOf = null,
+  sessions = null,
+  afterCapture = null, // (question, form) → called once a question has been stored and its form answered: the settle check (spec 2026-12-15 §5.4) hangs here
   log = console,
 } = {}) {
   const file = join(root, QUESTIONS_FILE);
@@ -209,37 +223,66 @@ export function createTaskQuestions({
     return pool.reduce((best, r) => (!best || (r.attempt ?? 1) > (best.attempt ?? 1) || ((r.attempt ?? 1) === (best.attempt ?? 1) && (r.createdAt ?? 0) >= (best.createdAt ?? 0)) ? r : best), null);
   }
 
+  const ownerKind = (q) => q?.owner?.kind ?? "job";
+
+  /** An ordinary message from the user into a session: steered into a running turn, else an ordinary send that starts one. `steerOnly`: nothing when idle. */
+  async function sendIntoSession(sessionID, text, messageID, { steerOnly = false } = {}) {
+    if (!sessions) return { failed: true, error: "Answers to chats aren't available on this box yet" };
+    try {
+      const busy = await sessions.isBusy(sessionID);
+      if (!busy && steerOnly) return { failed: false, delivery: "none" };
+      await sessions.send({ sessionId: sessionID, text, messageID, origin: "user", ...(busy ? { delivery: "steer" } : {}) });
+      return { failed: false, delivery: busy ? "steer" : "send" };
+    } catch (e) {
+      return { failed: true, error: `Couldn't send your answer: ${errorText(e)}` };
+    }
+  }
+
+  /**
+   * Deliver the user's word (`text`; `parentText` for a subagent that has already ended) to where the question was asked, no lock held.
+   * `{ failed:false, delivery }` | `{ failed:true, error }`.
+   */
+  async function deliver(q, { text, parentText, messageID, steerOnly = false }) {
+    const kind = ownerKind(q);
+    if (kind === "job") {
+      return steerOnly ? sendToTaskSteerOnly(q.rootJobId, text, messageID) : sendToTask(q.rootJobId, text, messageID);
+    }
+    if (kind === "subagent") {
+      let busy;
+      try {
+        busy = sessions ? await sessions.isBusy(q.sessionID) : false;
+      } catch (e) {
+        return { failed: true, error: `Couldn't send your answer: couldn't check whether the subagent is still running (${errorText(e)})` };
+      }
+      if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly });
+      // it ended: its parent hears of it ONCE. A job's session is reached through the job (steer / continuation); any other parent is messaged
+      if (q.rootJobId) return steerOnly ? sendToTaskSteerOnly(q.rootJobId, parentText, messageID) : sendToTask(q.rootJobId, parentText, messageID);
+      return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false });
+    }
+    return sendIntoSession(q.sessionID, text, messageID, { steerOnly });
+  }
+  async function sendToTaskSteerOnly(rootJobId, text, messageID) {
+    const res = await delegate.deliverToTask(rootJobId, text, { messageID, steerOnly: true });
+    return typeof res?.error === "string" ? { failed: true, error: res.error } : { failed: false, delivery: res?.delivery ?? "none" };
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------
   // capture
   // ---------------------------------------------------------------------------------------------------------------------
 
   /**
-   * A question form raised in the ROOT session of a running, Manta-owned specialist task. Stores it open, answers the form with the
-   * placeholder, then records that the reply happened.
+   * The shared capture: stores the question open (unless this session already has the same one open), answers the form with the placeholder, then
+   * records that the reply happened. `base` is the record's owner-specific part.
    * @returns {Promise<{captured: true, id: string} | {captured: false, reason: "free-text" | "no-question" | "limit" | "store" | "reply-failed"}>}
-   *   `captured:false` means NOTHING was stored or replied: the caller takes the old path (the task ends "needs a decision").
+   *   `captured:false` means NOTHING was stored or replied: the caller takes the old path.
    */
-  async function capture(form, job) {
+  async function store(form, base) {
     if (!acceptsFreeText(form)) return { captured: false, reason: "free-text" };
     const decision = decisionFromForm(form, now());
     if (!decision) return { captured: false, reason: "no-question" };
-    const rootJobId = rootOf(job);
-    let project = null;
-    try {
-      project = (await projectOf?.(job)) ?? null;
-    } catch {
-      project = null; // the grid shows "—": never a reason to lose a question
-    }
-    const agent = typeof job.agent === "string" ? job.agent : "";
     const rec = {
       id: mintQuestionId(),
-      rootJobId,
-      jobId: job.id,
-      parentSessionID: job.parentSessionID,
-      agentSlug: agent.startsWith("agent-") ? agent.slice("agent-".length) : null,
-      agentName: typeof job.agentName === "string" && job.agentName ? job.agentName : agent.replace(/^agent-/, "") || "Agent",
-      project,
-      taskName: displayTitle(job),
+      ...base,
       questions: decision.questions,
       state: "open",
       askedAt: now(),
@@ -248,15 +291,19 @@ export function createTaskQuestions({
       delivery: null,
       delivering: null,
       error: null,
-      childSessionID: job.childSessionID,
       formID: form.id,
       pendingReply: true,
     };
+    const sameQuestion = (q) => q.state === "open" && q.sessionID === rec.sessionID && oneLine(q.questions?.[0]?.question) === oneLine(decision.questions[0].question);
 
     let stored;
     try {
       stored = await mutate((list) => {
-        if (list.filter((q) => q.rootJobId === rootJobId && q.state === "open").length >= QUESTIONS_OPEN_MAX) return { write: false, result: "limit" };
+        // the same session asking the same thing again while it is still open: no second card; the model hears the placeholder again
+        const again = list.find(sameQuestion);
+        if (again) return { write: false, result: { dup: again.id } };
+        const mine = (q) => q.state === "open" && (rec.rootJobId ? q.rootJobId === rec.rootJobId : q.sessionID === rec.sessionID);
+        if (list.filter(mine).length >= QUESTIONS_OPEN_MAX) return { write: false, result: "limit" };
         list.push(rec);
         return { write: true, result: "stored" };
       });
@@ -266,11 +313,13 @@ export function createTaskQuestions({
     }
     if (stored === "limit") return { captured: false, reason: "limit" };
 
-    // the placeholder goes to the form, no lock held: the task's turn goes on
+    // the placeholder goes to the form, no lock held: the session's turn goes on. (If the user answered the form meanwhile it is no longer pending,
+    // the reply is refused and nothing stays stored.)
     try {
       await oc.replyQuestion({ requestId: form.id, sessionId: form.sessionID, answers: form.fields.map(() => [PLACEHOLDER_ANSWER]) });
     } catch (e) {
-      log.warn?.(`[task-questions] replying to the question of ${job.id} failed: ${errorText(e)}`);
+      log.warn?.(`[task-questions] replying to the question of ${rec.sessionID} failed: ${errorText(e)}`);
+      if (stored?.dup) return { captured: false, reason: "reply-failed" };
       try {
         await mutate((list) => {
           const i = list.findIndex((q) => q.id === rec.id);
@@ -282,6 +331,7 @@ export function createTaskQuestions({
       }
       return { captured: false, reason: "reply-failed" };
     }
+    if (stored?.dup) return { captured: true, id: stored.dup };
     try {
       await mutate((list) => {
         const q = list.find((x) => x.id === rec.id);
@@ -291,9 +341,55 @@ export function createTaskQuestions({
     } catch (e) {
       log.warn?.(`[task-questions] couldn't record the reply to ${rec.id} (the sweep will): ${errorText(e)}`);
     }
-    await milestone(rootJobId, `Asked you: ${cut(oneLine(decision.questions[0].question), MILESTONE_MAX)}`);
+    if (rec.rootJobId) await milestone(rec.rootJobId, `Asked you: ${cut(oneLine(decision.questions[0].question), MILESTONE_MAX)}`);
     hint(rec);
+    afterCapture?.(structuredClone(wire(rec)), form);
     return { captured: true, id: rec.id };
+  }
+
+  /**
+   * A question form raised in a session of a running, Manta-owned background job (a specialist's task, a plain job, a tracker handler, a routine run):
+   * the ROOT session of the job, or (`subagent`) a subagent below it. Stored open, the form answered with the placeholder.
+   */
+  async function capture(form, job, { subagent = null } = {}) {
+    let project = null;
+    try {
+      project = (await projectOf?.(job)) ?? null;
+    } catch {
+      project = null; // the grid shows "—": never a reason to lose a question
+    }
+    const agent = typeof job.agent === "string" ? job.agent : "";
+    return store(form, {
+      rootJobId: rootOf(job),
+      jobId: job.id,
+      owner: subagent ? { kind: "subagent", jobId: job.id, title: subagent.title ?? "", parentSessionID: subagent.parentSessionID ?? job.childSessionID } : { kind: "job", jobId: job.id },
+      sessionID: form.sessionID,
+      parentSessionID: job.parentSessionID,
+      agentSlug: agent.startsWith("agent-") ? agent.slice("agent-".length) : null,
+      agentName: typeof job.agentName === "string" && job.agentName ? job.agentName : agent.replace(/^agent-/, "") || "Agent",
+      project,
+      taskName: displayTitle(job),
+      childSessionID: form.sessionID,
+    });
+  }
+
+  /**
+   * A question form raised in a session no job owns: a chat (one Manta leads, the user's own), an agent's conversation, or a subagent of either.
+   * `ctx`: `{ kind: "chat" | "agent-chat" | "subagent", parentSessionID, title, agentSlug?, agentName, project?, subagent?: { title, parentSessionID } }`.
+   */
+  function captureSession(form, ctx) {
+    return store(form, {
+      rootJobId: "",
+      jobId: "",
+      owner: ctx.kind === "subagent" ? { kind: "subagent", title: ctx.subagent?.title ?? ctx.title ?? "", parentSessionID: ctx.subagent?.parentSessionID ?? ctx.parentSessionID } : { kind: ctx.kind, ...(ctx.agentSlug ? { agentSlug: ctx.agentSlug } : {}) },
+      sessionID: form.sessionID,
+      parentSessionID: ctx.parentSessionID ?? form.sessionID,
+      agentSlug: ctx.agentSlug ?? null,
+      agentName: ctx.agentName || "Manta",
+      project: ctx.project ?? null,
+      taskName: ctx.title ?? "",
+      childSessionID: form.sessionID,
+    });
   }
 
   // ---------------------------------------------------------------------------------------------------------------------
@@ -324,6 +420,7 @@ export function createTaskQuestions({
         if (!q) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
         if (q.state === "answered") return { write: false, result: { unchanged: wire(q) } };
         if (q.state === "dismissed") return { write: false, result: { refusal: "That question was dismissed.", q: wire(q) } };
+        if (q.state === "settled") return { write: false, result: { refusal: SETTLED_ALREADY(q.settled?.why), q: wire(q) } };
         if (q.state === "failed" || q.state === "lapsed") return { write: false, result: { refusal: q.error ?? "That question can't be answered any more.", q: wire(q) } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         const picked = clean(answers, q.questions);
@@ -333,7 +430,7 @@ export function createTaskQuestions({
         q.delivering = { messageID, at: now() };
         q.answer = picked;
         q.sent = { messageID, text };
-        return { write: true, result: { messageID, text, rootJobId: q.rootJobId } };
+        return { write: true, result: { messageID, text, parentText: subagentAnswerText(q.owner?.title, q.questions, picked), rootJobId: q.rootJobId, target: structuredClone(q) } };
       });
     } catch (e) {
       return { ok: false, error: errorText(e) };
@@ -342,7 +439,7 @@ export function createTaskQuestions({
     if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.q ? { question: claim.q } : {}) };
 
     // deliver, no lock held
-    const sent = await sendToTask(claim.rootJobId, claim.text, claim.messageID);
+    const sent = await deliver(claim.target, { text: claim.text, parentText: claim.parentText, messageID: claim.messageID });
     const failed = sent.failed;
     const error = failed ? sent.error : null;
 
@@ -372,7 +469,7 @@ export function createTaskQuestions({
     }
     if (recorded) hint(recorded);
     if (failed) return { ok: false, error, ...(recorded ? { question: recorded } : {}) };
-    await milestone(claim.rootJobId, `You answered: ${shortAnswer(recorded?.answer)}`);
+    if (claim.rootJobId) await milestone(claim.rootJobId, `You answered: ${shortAnswer(recorded?.answer)}`);
     return { ok: true, question: recorded };
   }
 
@@ -386,12 +483,13 @@ export function createTaskQuestions({
       out = await mutate((list) => {
         const q = list.find((x) => x.id === id);
         if (!q) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
+        if (q.state === "settled") return { write: false, result: { refusal: SETTLED_ALREADY(q.settled?.why) } };
         if (q.state === "lapsed") return { write: false, result: { refusal: q.error ?? "That question can't be answered any more." } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING } };
         if (q.state === "answered" || q.state === "dismissed") return { write: false, result: { unchanged: wire(q) } };
         q.state = "dismissed";
         q.error = null;
-        return { write: true, result: { question: wire(q), rootJobId: q.rootJobId, questions: q.questions } };
+        return { write: true, result: { question: wire(q), target: structuredClone(q), questions: q.questions } };
       });
     } catch (e) {
       return { ok: false, error: errorText(e) };
@@ -401,12 +499,66 @@ export function createTaskQuestions({
     hint(out.question);
     let warning;
     try {
-      const res = await delegate.deliverToTask(out.rootJobId, out.questions.map(dismissText).join("\n"), { messageID: mintMessageId(), steerOnly: true });
-      if (typeof res?.error === "string" && !/no longer exists/.test(res.error)) warning = res.error;
+      // a task is told by a steer only (a finished one is left as is); a chat hears of it as a message, a subagent's parent too once it has ended
+      const sent = await deliver(out.target, {
+        text: out.questions.map(dismissText).join("\n"),
+        parentText: out.questions.map((q) => subagentDismissText(out.target.owner?.title, q)).join("\n"),
+        messageID: mintMessageId(),
+        steerOnly: ownerKind(out.target) === "job",
+      });
+      if (sent.failed && !/no longer exists/.test(sent.error)) warning = sent.error;
     } catch (e) {
-      warning = `Couldn't tell the task: ${errorText(e)}`;
+      warning = `Couldn't tell the asker: ${errorText(e)}`;
     }
     return { ok: true, question: out.question, ...(warning ? { warning } : {}) };
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------
+  // settled by Manta (spec 2026-12-15 §5.5): the user's settings already allow the action, so the asking session is told to go ahead
+  // ---------------------------------------------------------------------------------------------------------------------
+
+  /**
+   * Manta settled this open question under the user's settings: the asker gets the pinned "settled" message in place of an answer, then the
+   * record turns `settled` (no Needs you card). A refused delivery leaves the question open, untouched, for the user.
+   * @param {string} id
+   * @param {{ option: string, kind: string, level: "auto" | "tell" | "tracker", why: string }} decision
+   * @returns {Promise<{ok: true, question: object} | {ok: false, error: string}>}
+   */
+  async function settle(id, { option, kind, level, why }) {
+    let claim;
+    try {
+      claim = await mutate((list) => {
+        const q = list.find((x) => x.id === id);
+        if (!q || q.state !== "open" || q.delivering) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
+        const messageID = mintMessageId();
+        q.delivering = { messageID, at: now() };
+        return { write: true, result: { messageID, target: structuredClone(q) } };
+      });
+    } catch (e) {
+      return { ok: false, error: errorText(e) };
+    }
+    if (claim.refusal) return { ok: false, error: claim.refusal };
+    const text = settledText({ kind, level, option });
+    const sent = await deliver(claim.target, { text, parentText: `Your subagent “${oneLine(claim.target.owner?.title)}” asked a question. ${text}`, messageID: claim.messageID });
+    let recorded;
+    try {
+      recorded = await mutate((list) => {
+        const q = list.find((x) => x.id === id);
+        if (!q || q.delivering?.messageID !== claim.messageID) return { write: false, result: null };
+        q.delivering = null;
+        if (!sent.failed) {
+          q.state = "settled";
+          q.answeredAt = now();
+          q.delivery = sent.delivery;
+          q.settled = { by: "manta", choice: option, kind, level, why: cut(oneLine(why), 200), at: now() };
+        } else q.error = null; // still the user's: nothing to show
+        return { write: true, result: wire(q) };
+      });
+    } catch (e) {
+      return { ok: false, error: sent.failed ? sent.error : `Settled and sent, but couldn't be recorded: ${errorText(e)}` };
+    }
+    if (recorded) hint(recorded);
+    return sent.failed ? { ok: false, error: sent.error } : { ok: true, question: recorded };
   }
 
   // ---------------------------------------------------------------------------------------------------------------------
@@ -424,7 +576,19 @@ export function createTaskQuestions({
     } catch {
       records = null;
     }
+    // (a chat that was handed off lives on in its successor: its questions show there)
+    const live = new Map();
+    if (sessions?.liveEnd) {
+      for (const sid of new Set(open.filter((q) => !q.rootJobId).map((q) => q.parentSessionID))) {
+        try {
+          live.set(sid, (await sessions.liveEnd(sid)) ?? sid);
+        } catch {
+          live.set(sid, sid);
+        }
+      }
+    }
     const out = open.map((q) => {
+      if (!q.rootJobId) return wire(live.has(q.parentSessionID) ? { ...q, parentSessionID: live.get(q.parentSessionID) } : q);
       const round = records ? newestRound(records, q.rootJobId) : null;
       return wire(round?.parentSessionID ? { ...q, parentSessionID: round.parentSessionID } : q);
     });
@@ -577,14 +741,23 @@ export function createTaskQuestions({
       const messageID = q.delivering.messageID;
       let found = null;
       if (records?.some((r) => r?.launch?.messageId === messageID && r.launch?.continuation)) found = "continue";
-      else if (q.childSessionID) {
-        try {
-          const read = oc.readMessageStrict ? await oc.readMessageStrict(q.childSessionID, messageID) : { state: "unknown" };
-          if (read?.state === "found") found = "steer";
-          else if (read?.state !== "missing") continue; // unknown proves nothing
-        } catch {
-          continue;
+      else {
+        // where the message may be: the asking session, and (a subagent that had ended) its parent
+        const where = [q.childSessionID ?? q.sessionID, ...(ownerKind(q) === "subagent" ? [q.owner?.parentSessionID] : [])].filter(Boolean);
+        let unknown = false;
+        for (const sid of where) {
+          try {
+            const read = oc.readMessageStrict ? await oc.readMessageStrict(sid, messageID) : { state: "unknown" };
+            if (read?.state === "found") {
+              found = ownerKind(q) === "job" || sid === where[0] ? "steer" : "send";
+              break;
+            }
+            if (read?.state !== "missing") unknown = true; // unknown proves nothing
+          } catch {
+            unknown = true;
+          }
         }
+        if (!found && unknown) continue;
       }
       try {
         const changed = await mutate((l) => {
@@ -612,7 +785,7 @@ export function createTaskQuestions({
     for (const q of list.filter((x) => x.pendingReply && x.state === "open" && t - x.askedAt > REPLY_GRACE_MS)) {
       let stillPending;
       try {
-        stillPending = ((await oc.listQuestions?.(q.childSessionID)) ?? []).some((f) => f?.id === q.formID);
+        stillPending = ((await oc.listQuestions?.(q.sessionID ?? q.childSessionID)) ?? []).some((f) => f?.id === q.formID);
       } catch {
         continue;
       }
@@ -655,13 +828,25 @@ export function createTaskQuestions({
     } catch (e) {
       log.warn?.(`[task-questions] couldn't read the tasks to retire gone ones: ${errorText(e)}`);
     }
+    // a conversation (chat, agent chat, subagent) that is definitely gone can't be answered: only a definite "no" counts
+    const gone = new Set();
+    if (sessions?.exists) {
+      for (const q of (await readLoose()).filter((x) => x.state === "open" && !x.rootJobId && seen.has(x.id))) {
+        try {
+          if ((await sessions.exists(q.parentSessionID)) === false) gone.add(q.id);
+        } catch {
+          /* unknown proves nothing */
+        }
+      }
+    }
     try {
       const lapsed = await mutate((list) => {
         const t = now();
         const hit = [];
         for (const q of list) {
           if (q.state !== "open" || q.delivering || !seen.has(q.id)) continue;
-          const why = tasks && !tasks.has(q.rootJobId) ? TASK_GONE : t - (q.askedAt ?? t) > KEEP_MS ? TOO_OLD : null;
+          // a job's question lapses with its task; a chat's or a subagent's with its conversation (checked below), and any with age
+          const why = q.rootJobId && tasks && !tasks.has(q.rootJobId) ? TASK_GONE : !q.rootJobId && gone.has(q.id) ? CHAT_GONE : t - (q.askedAt ?? t) > KEEP_MS ? TOO_OLD : null;
           if (!why) continue;
           q.state = "lapsed";
           q.lapsedAt = t;
@@ -678,7 +863,9 @@ export function createTaskQuestions({
 
   return {
     capture,
+    captureSession,
     answer,
+    settle,
     dismiss,
     listOpen,
     openCountFor,

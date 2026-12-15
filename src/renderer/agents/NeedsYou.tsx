@@ -162,9 +162,12 @@ function QuestionItem({ item, info, offline, busyOpen, onOpen, onDone, onChanged
           onReject={() => void run(() => window.api.agentsQuestionDismiss({ id: q.id }), `Dismissed the question from ${name}.`)}
         />
       </fieldset>
-      <div className="mt-1 flex justify-end">
-        <OpenSession jobId={q.jobId} label={q.taskName || q.questions[0]?.question || "task"} busy={busyOpen} offline={offline} onOpen={onOpen} />
-      </div>
+      {/* a question asked in a chat has no task session to open: the answer card is all there is (a dead button is never drawn) */}
+      {q.jobId && (
+        <div className="mt-1 flex justify-end">
+          <OpenSession jobId={q.jobId} label={q.taskName || q.questions[0]?.question || "task"} busy={busyOpen} offline={offline} onOpen={onOpen} />
+        </div>
+      )}
     </ItemShell>
   );
 }

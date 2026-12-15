@@ -1527,7 +1527,18 @@ const taskQuestions = createTaskQuestions({
   },
   // the registry project owning the task's folder, for Needs you and the Fleet grid (read at call time: the knowledge layer is built later)
   projectOf: async (job) => (await knowledgeEngine.registry?.identify(job.parentDirectory))?.slug ?? null,
+  // A chat's (or a subagent's) answer is a message into a session, through the same admission as every other message into a chat: a chat a handoff
+  // replaced is followed to its live end. Steered into a running turn, else sent as an ordinary message that starts one.
+  sessions: {
+    isBusy: async (sid) => (await oc.listActiveSessionIds()).includes(handoffEngine.resolveAdmissionTarget(sid).target),
+    send: (args) => handoffEngine.admitPrompt(args),
+    exists: (sid) => oc.sessionExists(handoffEngine.resolveAdmissionTarget(sid).target),
+    liveEnd: async (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
+  },
+  // the settle check (spec 2026-12-15 §5.4): wired once the settler exists (a question stored later than that is checked at once)
+  afterCapture: (question, form) => settleCapturedRef.current?.(question, form),
 });
+const settleCapturedRef = { current: null };
 delegateEngine.setTaskQuestions(taskQuestions);
 // WS02 (SF-4): the box's reading of background-job records for the chat screen.
 const delegateView = createDelegateView({
@@ -3552,40 +3563,8 @@ async function resyncAfterReconnect() {
   }
 }
 
-// eslint-disable-next-line no-unused-vars
-const stopOpencodePump = oc.subscribeEvents((raw) => {
-  requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
-  // (installation.update-available no longer exists on V2; the forwarder stays
-  // inert and dedup-gated, so it is a no-op for every event.)
-  const forwardedUpdate = forwardOpencodeUpdate(raw);
-  if (forwardedUpdate) bus.publish(forwardedUpdate);
-  // Box-side stream interpretation (BET-551 / §17): derive interpreted events
-  // from the raw opencode stream and publish them on the SAME bus (no second
-  // stream/endpoint). Consumers demux by `kind:"stream"`. `permission.asked`
-  // is the one exception: it is interpreted inside the trust-mode branch of
-  // observeLifecycleEvent, only when the user actually has to act on it.
-  // Command correlation reads the RAW enqueue, before the interpreter (§3).
-  if (raw?.type === "session.inbox.enqueued") {
-    try {
-      commandCorrelator.observeEnqueued(raw.data?.sessionID, raw.data?.inboxID, raw.data?.item?.type);
-    } catch (e) {
-      console.warn("[command-origins] observeEnqueued failed:", e?.message ?? e);
-    }
-  }
-  // A background job cannot wait on a person (spec 2026-11-14 A5): a question form raised in one of its sessions is
-  // never interpreted, published or pushed. A specialist's task asking in its own session has it captured as the decision
-  // (the task ends "needs a decision", spec 2026-11-24-ask-user-tool.md); any other is rejected. (The model learns why from its opening prompt.)
-  // A trial run of a drafted agent has no user: its question is recorded and answered by the server, never shown or pushed.
-  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && agentTrials.ownsSession(raw.data.form.sessionID)) {
-    void agentTrials.handleQuestion(raw.data.form).catch((e) => console.warn("[agent-trials] handling a test run's question failed:", e?.message ?? e));
-    return;
-  }
-  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && delegateEngine.ownsSession(raw.data.form.sessionID)) {
-    void delegateEngine
-      .handleQuestion(raw.data.form)
-      .catch((e) => console.warn("[delegate] handling a background job's question failed:", e?.message ?? e));
-    return;
-  }
+/** Everything the pump does with an event once the background jobs', trials' and captured chat questions' own handling is out of the way. */
+function pumpRest(raw) {
   if (raw?.type !== "permission.asked") interpretEvent(raw);
   // The turn ended: an ask the box still holds for it that opencode no longer reports is stale.
   if (TURN_END_EVENTS.has(raw?.type)) void statusReconciler.afterTurnEnd(raw.data?.sessionID).catch(() => {});
@@ -3620,6 +3599,103 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
     }
   }
   if (raw?.type !== "permission.asked") bus.publish({ kind: "opencode", payload: raw });
+}
+
+/**
+ * A question raised in a session no job and no trial owns (spec 2026-12-15 FR-1): a chat Manta leads, the user's own chat, an agent's conversation,
+ * or a subagent below one. It is stored and its form answered at once, so the turn never stops. `true`: captured (the caller shows nothing more);
+ * `false`: the old path (the form stays pending; Needs you lists it).
+ */
+async function captureChatQuestion(form) {
+  const sid = form.sessionID;
+  const read = async (id) => {
+    try {
+      const rs = await oc.readSession(id);
+      return rs?.state === "found" ? rs.session : null;
+    } catch {
+      return null;
+    }
+  };
+  const session = await read(sid);
+  // a subagent: its own parent first, then up to the chat it belongs to (the card shows there)
+  const directParent = typeof session?.parentID === "string" && session.parentID ? session.parentID : null;
+  let top = sid;
+  let topSession = session;
+  for (let hops = 0; hops < 6 && typeof topSession?.parentID === "string" && topSession.parentID; hops++) {
+    top = topSession.parentID;
+    topSession = await read(top);
+  }
+  const directory = topSession?.directory || session?.directory || "";
+  const owner = directory ? await agentsEngine.homeOwnerOf(directory).catch(() => null) : null;
+  const agentChat = owner && !owner.lead ? owner : null;
+  let project = null;
+  try {
+    project = directory ? ((await knowledgeEngine.registry?.identify(directory))?.slug ?? null) : null;
+  } catch {
+    project = null;
+  }
+  const kind = directParent ? "subagent" : agentChat ? "agent-chat" : "chat";
+  const res = await taskQuestions.captureSession(form, {
+    kind,
+    parentSessionID: top,
+    title: directParent ? (session?.title ?? "") : (session?.title ?? ""),
+    ...(agentChat ? { agentSlug: agentChat.slug } : {}),
+    agentName: agentChat?.name ?? "Manta",
+    project,
+    ...(directParent ? { subagent: { title: session?.title ?? "", parentSessionID: directParent } } : {}),
+  });
+  return res.captured === true;
+}
+
+// eslint-disable-next-line no-unused-vars
+const stopOpencodePump = oc.subscribeEvents((raw) => {
+  requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
+  // (installation.update-available no longer exists on V2; the forwarder stays
+  // inert and dedup-gated, so it is a no-op for every event.)
+  const forwardedUpdate = forwardOpencodeUpdate(raw);
+  if (forwardedUpdate) bus.publish(forwardedUpdate);
+  // Box-side stream interpretation (BET-551 / §17): derive interpreted events
+  // from the raw opencode stream and publish them on the SAME bus (no second
+  // stream/endpoint). Consumers demux by `kind:"stream"`. `permission.asked`
+  // is the one exception: it is interpreted inside the trust-mode branch of
+  // observeLifecycleEvent, only when the user actually has to act on it.
+  // Command correlation reads the RAW enqueue, before the interpreter (§3).
+  if (raw?.type === "session.inbox.enqueued") {
+    try {
+      commandCorrelator.observeEnqueued(raw.data?.sessionID, raw.data?.inboxID, raw.data?.item?.type);
+    } catch (e) {
+      console.warn("[command-origins] observeEnqueued failed:", e?.message ?? e);
+    }
+  }
+  // A background job cannot wait on a person (spec 2026-11-14 A5): a question form raised in one of its sessions is
+  // never interpreted, published or pushed. A specialist's task asking in its own session has it captured as the decision
+  // (the task ends "needs a decision", spec 2026-11-24-ask-user-tool.md); any other is rejected. (The model learns why from its opening prompt.)
+  // A trial run of a drafted agent has no user: its question is recorded and answered by the server, never shown or pushed.
+  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && agentTrials.ownsSession(raw.data.form.sessionID)) {
+    void agentTrials.handleQuestion(raw.data.form).catch((e) => console.warn("[agent-trials] handling a test run's question failed:", e?.message ?? e));
+    return;
+  }
+  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && delegateEngine.ownsSession(raw.data.form.sessionID)) {
+    void delegateEngine
+      .handleQuestion(raw.data.form)
+      .catch((e) => console.warn("[delegate] handling a background job's question failed:", e?.message ?? e));
+    return;
+  }
+  // Any other session's question does not stop it either (spec 2026-12-15): it is stored, its form answered at once with a note, and the user's
+  // answer arrives later as a message. A capture that fails takes the old path: the form stays pending and is shown as before.
+  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form)) {
+    const form = raw.data.form;
+    void captureChatQuestion(form)
+      .catch((e) => {
+        console.warn("[task-questions] capturing a chat's question failed (it stays pending):", e?.message ?? e);
+        return false;
+      })
+      .then((captured) => {
+        if (!captured) pumpRest(raw); // the old path: shown as a pending question, exactly as before
+      });
+    return;
+  }
+  pumpRest(raw);
 }, {
   // Enqueues may have been missed: open command windows can no longer prove
   // anything, and an in-flight inbox hydration is stale.

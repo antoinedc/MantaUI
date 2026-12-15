@@ -101,6 +101,33 @@ export function answerText(questions, answers) {
     .join("\n");
 }
 
+/**
+ * What a subagent's PARENT is told once the subagent has ended before the user answered (spec 2026-12-15 §6, wording pinned): one message for all of
+ * the child's questions of that card. `title` is the subagent's own title. Pure.
+ */
+export function subagentAnswerText(title, questions, answers) {
+  const qs = Array.isArray(questions) ? questions : [];
+  return qs
+    .map((q, i) => {
+      const picked = (Array.isArray(answers?.[i]) ? answers[i] : []).map((a) => oneLine(a).slice(0, ANSWER_MAX)).filter(Boolean);
+      return `Your subagent “${echo(title)}” asked: “${echo(q?.question)}”. The user answered: “${picked.length > 0 ? picked.join(", ") : "(no answer given)"}”.`;
+    })
+    .join("\n");
+}
+
+/** The same for a dismissal, to the parent of a subagent that has ended. Pure. */
+export function subagentDismissText(title, question) {
+  return `Your subagent “${echo(title)}” asked: “${echo(question?.question)}”. The user dismissed the question.`;
+}
+
+/** The levels of the user's autonomy settings in the words a settled message uses. */
+export const LEVEL_WORDS = Object.freeze({ auto: "done without asking", tell: "done, and the user is told afterwards", tracker: "tracker bookkeeping, always allowed" });
+
+/** The message a session gets when Manta settled its question under the user's settings (spec 2026-12-15 §6, wording pinned). Pure. */
+export function settledText({ kind, level, option }) {
+  return `Your settings let you do this without asking (${kind}: ${LEVEL_WORDS[level] ?? level}). Go with “${echo(option)}”, then tell the user in one line.`;
+}
+
 /** The message sent to a running task when the user dismisses its question. Pure. */
 export function dismissText(question) {
   return `The user dismissed your question "${echo(question?.question)}". Decide yourself, or say what is left undecided.`;

@@ -233,9 +233,11 @@ of work (`maxDurationMinutes` sets another limit; `delegate_extend` adds time) o
 after 15 minutes with no progress at all (a long shell command counts as progress
 for as long as it is within its own timeout). Either way the job fails with the
 reason in its result, and you can continue it with `delegate_send`. A background
-job **cannot ask the user questions**: if it needs a decision it reports
-`progress_report` state `blocked` and ends its turn with the question; its result
-then says "needs a decision" and you answer it with `delegate_send`.
+job **may ask the user questions** with the `question` tool: a question doesn't stop
+it. The tool returns at once with a note, the job keeps working on what doesn't
+depend on the answer, and the user's answer arrives later as a message to the job.
+A job that has nothing left to do without the answer ends its turn; its result then
+says it waits for the user's answer, which continues it.
 
 **A `delegate` job starts with NO knowledge of this conversation.** Put
 everything it needs in the prompt: the goal, the relevant files/paths,

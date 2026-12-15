@@ -4483,11 +4483,14 @@ export type UsageRemindReply =
 // ---------------------------------------------------------------------------
 // Agent screens (docs/superpowers/specs/2026-11-26-agents-screens.md §6.1)
 // ---------------------------------------------------------------------------
-export type TaskQuestionState = "open" | "answered" | "dismissed" | "failed" | "lapsed"; // lapsed: its task is gone, or 7 days passed unanswered
+export type TaskQuestionState = "open" | "answered" | "dismissed" | "failed" | "lapsed" | "settled"; // lapsed: its task is gone, or 7 days passed unanswered; settled: Manta settled it under the user's settings
 export interface TaskQuestion {
-  id: string; // "tq_<16 hex>"
-  rootJobId: string; // the task (continuations share it)
-  jobId: string; // the round that asked
+  id: string; // "sq_<16 hex>" ("tq_<16 hex>" before 15 Dec 2026)
+  /** Where the answer goes: a task / plain job (`job`), a chat, an agent's conversation, or a subagent (to the child while it runs, then to its parent). Absent: `job`. */
+  owner?: { kind: "chat" | "agent-chat" | "job" | "subagent"; jobId?: string; agentSlug?: string; title?: string; parentSessionID?: string };
+  sessionID?: string; // the session that asked
+  rootJobId: string; // the task (continuations share it); "" for a question asked in a chat
+  jobId: string; // the round that asked; "" for a question asked in a chat
   parentSessionID: string; // the chat that owns the task (where the card shows)
   agentSlug: string | null;
   agentName: string;
@@ -4499,7 +4502,8 @@ export interface TaskQuestion {
   answeredAt: number | null;
   lapsedAt?: number; // set when state is "lapsed"; `error` then says why
   answer: string[][] | null; // as the card sent it
-  delivery: "steer" | "continue" | "continue-pending" | null;
+  delivery: "steer" | "send" | "continue" | "continue-pending" | null;
+  settled?: { by: "manta"; choice: string | null; kind: string; level: "auto" | "tell" | "tracker"; why: string; at: number }; // when state is "settled"
   delivering: { messageID: string; at: number } | null; // claim of an answer in flight
   error: string | null; // the last refusal, shown under the card
 }

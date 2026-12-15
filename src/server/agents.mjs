@@ -1036,6 +1036,7 @@ const MECHANICS = [
   "- When a result arrives, check it against \"done when\" (for code: tests run, commit present), give a 2–4 line summary and the next step. A result that \"needs a decision\" goes to the user.",
   "- When a handoff is refused or fails for a reason that has since been fixed, fix the cause and send it again; stop and ask the user only when the same failure repeats with no fix in sight. Use the generic `delegate` tool only when no teammate fits or the handoff stays blocked for a reason only the user can remove, and say so.",
   "- A busy box queues the task and starts it by itself: never create a retry schedule for a refused or queued handoff.",
+  "- A question you put to the user with the `question` tool does not stop you: it returns at once with a note, the user sees it in Needs you, and the answer arrives later as a new message. Keep working on what doesn't depend on it (results and steps for other work keep coming in); when nothing is left to do without the answer, end your turn.",
   "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project. A task runs in the project of this chat unless you name another with `project` (an id from `agent_projects`; in your own conversation you must name one). The task gets that project's folder and notes (in a git repository, its own branch), and its result comes back here.",
   "- Leave `model` empty on `agent_handoff` so the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hits a usage limit. A fix round keeps the model the task last ran on unless you set a new one.",
   `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in one question call (all questions of that turn at once, recommended option first, using the block's options; state its "Concern:" plainly). Don't answer on the user's behalf or pick an option because you agree. Once the user answers, send the answer back to the same task with \`agent_handoff\` and \`continueJob: <jobId>\`. A teammate's own question appears to the user as a card in this chat; don't ask it again or answer it, since the server sends the answer to the task.`,
@@ -7607,6 +7608,21 @@ export function createAgentsEngine({
         }),
       );
       for (const found of perAgent) out.push(...found);
+      // Forms pending in any OTHER session — a chat Manta leads, the user's own — are the ones the box couldn't capture (a 4th open question, a form that forbids
+      // typing, a reply that failed): captured ones are not pending any more and are listed as questions. A job's or a trial's session never keeps one.
+      const covered = new Set(out.map((q) => q.id));
+      try {
+        const lead = (scanned ?? (await scan())).entries.find((e) => !e.info.error && e.info.role === "lead");
+        for (const q of (await oc.listQuestions?.()) ?? []) {
+          const first = Array.isArray(q?.questions) ? q.questions[0] : null;
+          const text = String(first?.question || first?.header || "").trim();
+          if (!q?.id || !text || covered.has(String(q.id)) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
+          const options = (Array.isArray(first?.options) ? first.options : []).map((o) => String(o?.label ?? "").trim()).filter(Boolean);
+          out.push({ id: String(q.id), slug: lead?.slug ?? "manta", agentName: lead?.info.name ?? "Manta", sessionId: q.sessionID, question: text, options, askedAt: now() });
+        }
+      } catch (err) {
+        log.warn?.(`[agents] couldn't read the open questions of the chats: ${err?.message ?? err}`);
+      }
     } catch (err) {
       log.warn?.(`[agents] couldn't read the agents' conversations: ${err?.message ?? err}`);
     }
@@ -8662,7 +8678,7 @@ export function createAgentsEngine({
     const agents = await Promise.all(entries.map(async (entry) => ({ entry, slug: entry.slug, homes: await homeSpellings(entry) })));
     const slug = agentOfDirectory(directory, agents);
     const hit = slug ? entries.find((e) => e.slug === slug) : null;
-    return hit ? { slug: hit.slug, architect: isArchitect(hit), lead: hit.info.role === "lead" } : null;
+    return hit ? { slug: hit.slug, name: hit.info.name, architect: isArchitect(hit), lead: hit.info.role === "lead" } : null;
   }
 
   /**
