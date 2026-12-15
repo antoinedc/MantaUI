@@ -173,6 +173,7 @@ describe("ChatPanel — routine run", () => {
       const attach = async (name: string) => {
         const input = composer().querySelector('input[type="file"]') as HTMLInputElement;
         const file = new File([new Uint8Array([1])], name, { type: "image/png" });
+        file.arrayBuffer = () => Promise.resolve(new ArrayBuffer(1)); // (jsdom's File has none)
         await act(async () => {
           Object.defineProperty(input, "files", { value: [file], configurable: true });
           input.dispatchEvent(new Event("change", { bubbles: true }));
