@@ -7,9 +7,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadMantaPlugin } from "./manta-plugin-kit.mjs";
+import { loadManta } from "./manta-plugin-kit.mjs";
 
-const { tree, imp } = await loadMantaPlugin();
+const { tree, imp } = await loadManta("9a8b".repeat(8));
 const scratch = mkdtempSync(join(tmpdir(), "shell-cap-test-"));
 after(() => {
   tree.cleanup();

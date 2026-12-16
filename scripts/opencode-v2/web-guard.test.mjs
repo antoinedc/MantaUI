@@ -4,13 +4,10 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { loadMantaPlugin } from "./manta-plugin-kit.mjs";
+import { loadManta } from "./manta-plugin-kit.mjs";
 
 const TOKEN = "9a8b".repeat(8);
-process.env.MANTA_SERVER_URL = "http://manta.test";
-process.env.MANTA_BOX_TOKEN = TOKEN;
-
-const { tree, imp } = await loadMantaPlugin();
+const { tree, imp } = await loadManta(TOKEN);
 after(() => tree.cleanup());
 const { createWebGuard, guardedInput, CHECK_UNAVAILABLE, WEB_GUARD_TIMEOUT_MS } = await imp("lib/webGuard.mjs");
 const pluginDef = (await imp("index.mjs")).default;
