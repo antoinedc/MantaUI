@@ -514,6 +514,8 @@ describe("seat resolver", () => {
     assert.equal(f.calls.length, 3, '"no usable seat" is not cached: the next request asks again');
     assert.deepEqual(seats.parseResolved({ seatId: null, live: true, reason: "no-seats" }), { seatId: null, live: true, reason: "no-seats" });
     assert.deepEqual(seats.parseResolved({ seatId: null, live: true, reason: "bogus" }), { seatId: null, live: true });
+    assert.deepEqual(seats.parseResolved({ seatId: "s", live: true, moveReason: "load" }), { seatId: "s", live: true, moveReason: "load" });
+    assert.deepEqual(seats.parseResolved({ seatId: "s", live: true, moveReason: "has spaces and text" }), { seatId: "s", live: true }, "only a short enumeration is kept");
   });
 
   test("UNCACHED conversation: ONE request with the full 10 s budget — answering in 4 s is a single call, not a retry storm", async () => {

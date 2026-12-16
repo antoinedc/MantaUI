@@ -4,7 +4,7 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -58,6 +58,15 @@ describe("setBreakpointTtl / normalizeCacheControlBody(raw, ttl)", () => {
     const p = { system: [{ type: "text", text: "a", cache_control: eph("5m") }], messages: [{ role: "user", content: [{ type: "text", text: "b", cache_control: eph() }] }] };
     body.setBreakpointTtl(p, "1h");
     assert.deepEqual(breakpoints(p), [eph("1h"), eph("1h")]);
+  });
+
+  test("5m is the default: every block-level ttl is removed, count unchanged; a body that already has none is not changed", () => {
+    const p = { system: [{ type: "text", text: "a", cache_control: eph("1h") }], messages: [{ role: "user", content: [{ type: "text", text: "b", cache_control: eph() }] }] };
+    assert.equal(body.setBreakpointTtl(p, "5m"), true);
+    assert.deepEqual(breakpoints(p), [eph(), eph()]);
+    assert.equal(body.setBreakpointTtl(p, "5m"), false);
+    const raw = JSON.stringify(opencodeBody());
+    assert.deepEqual(body.normalizeCacheControlBody(raw, "5m"), { body: raw, changed: false }, "OpenCode's own 5-minute breakpoints: byte-identical");
   });
 
   test("a body that still carries a top-level cache_control (an explicit choice, or automatic caching) is left alone", () => {
@@ -197,15 +206,19 @@ describe("createCacheTtlPolicy", () => {
     assert.equal(await make("never-chosen")("chat"), "1h");
   });
 
-  test("never chosen: a child session (job, subagent) and an internal root (routine run, one-shot) → untouched", async () => {
-    assert.equal(await make("never-chosen")("job"), null);
-    assert.equal(await make("never-chosen")("routine"), null);
+  test("never chosen: a child session (job, subagent) and an internal root (routine run, one-shot) → 5m, OpenCode's own default", async () => {
+    assert.equal(await make("never-chosen")("job"), "5m");
+    assert.equal(await make("never-chosen")("routine"), "5m");
   });
 
-  test("an explicit choice overrides the default for every session: nothing imposed (a 1h pick already reaches OpenCode's own config)", async () => {
+  test("an explicit choice is imposed on every session, whatever it is (and without looking the session up)", async () => {
     for (const stored of ["5m", "1h"]) {
-      for (const id of ["chat", "job", "routine"]) assert.equal(await make(stored)(id), null, `${stored} ${id}`);
+      for (const id of ["chat", "job", "routine", "nobody"]) assert.equal(await make(stored)(id), stored, `${stored} ${id}`);
     }
+    let lookups = 0;
+    const counting = policy.createCacheTtlPolicy({ facts: async () => (lookups++, null), stored: () => "1h" });
+    assert.equal(await counting("any"), "1h");
+    assert.equal(lookups, 0);
   });
 
   test("an unreadable setting, an unknown session and a throwing lookup all leave the request as OpenCode built it", async () => {
@@ -327,5 +340,96 @@ describe("exchange applies the session's cache policy to Anthropic requests", ()
     assert.ok((await run("never-chosen", "s")).every((c) => c.ttl === "1h"));
     assert.ok((await run("never-chosen", "kid")).every((c) => c.ttl === undefined));
     assert.ok((await run("5m", "s")).every((c) => c.ttl === undefined));
+  });
+});
+
+describe("the chosen lifetime reaches EVERY Anthropic model (token savings 4a)", () => {
+  const liveFile = join(scratch, "ttl-live.json");
+  writeFileSync(liveFile, JSON.stringify({ claudeAiOauth: { accessToken: "LIVE", expiresAt: Date.now() + 3_600_000 } }));
+  const TABLE = { chat: { root: true, internal: false }, job: { root: false, internal: false } };
+  /** The whole plugin pipeline with the REAL policy, a stored setting and the REAL fingerprint writer; returns the body that went out and the log line. */
+  const send = async ({ stored, sessionID, model, extra = {} }) => {
+    const dir = mkdtempSync(join(scratch, "fp-"));
+    const fp = (await import(pathToFileURL(join(tree.dir, "lib", "fingerprint.mjs")).href)).createFingerprinter({ dir: () => dir });
+    const ex = exchange.createExchange({
+      resolver: { seatFor: async () => ({ ok: true, result: { seatId: null, live: true } }), refresh: async () => null, limit: async () => null, forget() {}, remember() {} },
+      credentials: creds.createCredentialReader({ rootDir: () => join(scratch, "ttl-no-seats"), liveFile: () => liveFile }),
+      parentOf: async () => null,
+      send: async () => new Response("{}"),
+      env: { ANTHROPIC_CLI_VERSION: "2.1.300" },
+      cacheTtlFor: policy.createCacheTtlPolicy({ facts: async (id) => TABLE[id] ?? null, stored: () => stored }),
+      fingerprint: fp.record,
+    });
+    const request = new Request("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...cleanBody(), model, ...extra }),
+    });
+    const event = { request, sessionID, kind: "primary", model: { id: model } };
+    await ex.onRequest(event);
+    fp.flushSync();
+    const lines = readFileSync(join(dir, "request-fingerprints.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    return { sent: JSON.parse(await event.request.text()), line: lines[0] };
+  };
+  const ttls = (sent) => [...new Set(breakpoints(sent).map((c) => c.ttl ?? "default"))];
+  // opencodeBody() plants a tool input that has a `cache_control` key (data, not a breakpoint); the fingerprint's ttl scan is textual, so keep it out
+  const cleanBody = () => {
+    const b = opencodeBody();
+    b.messages[1].content[0].input = { x: 1 };
+    return b;
+  };
+
+  // AC4.1: the choice is "1h" and OpenCode's per-model list has no entry for the model (it stops before the 5.5 models).
+  test("AC4.1 a stored 1h reaches claude-opus-5-5 (no per-model option, no top-level cache_control): every breakpoint 1h, ≤ 4, the log line says ttl 1h", async () => {
+    for (const model of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"]) {
+      const { sent, line } = await send({ stored: "1h", sessionID: "chat", model });
+      assert.equal(sent.cache_control, undefined, model);
+      assert.ok(breakpoints(sent).length >= 1 && breakpoints(sent).length <= 4, `${model}: at most 4 breakpoints`);
+      assert.deepEqual(ttls(sent), ["1h"], model);
+      assert.deepEqual(line.ttl, ["1h"], `${model}: the fingerprint line reads ttl ["1h"]`);
+    }
+  });
+
+  test("AC4.1 a listed model (OpenCode already added a top-level 1h cache_control) still ends at ≤ 4 breakpoints, all 1h", async () => {
+    const { sent, line } = await send({ stored: "1h", sessionID: "chat", model: "claude-opus-5", extra: { cache_control: eph("1h") } });
+    assert.equal(sent.cache_control, undefined);
+    assert.ok(breakpoints(sent).length <= 4);
+    assert.deepEqual(line.ttl, ["1h"]);
+  });
+
+  // AC4.2: nothing about the model is consulted, so a model added after the choice was saved needs no new save.
+  test("AC4.2 a model added after the choice was saved carries the chosen lifetime on its first request, for any session kind", async () => {
+    for (const sessionID of ["chat", "job"]) {
+      const { sent } = await send({ stored: "1h", sessionID, model: "claude-opus-9-9-brand-new" });
+      assert.deepEqual(ttls(sent), ["1h"], `1h everywhere: ${sessionID}`);
+    }
+  });
+
+  // AC4.3 / Q1 option A: the saved "1h" is cleared: conversations 1h, background work the 5-minute default.
+  test("AC4.3 nothing chosen: a conversation's request carries 1h, a background job's carries the 5-minute default, on a model no list has", async () => {
+    const chat = await send({ stored: "never-chosen", sessionID: "chat", model: "claude-opus-5-5" });
+    assert.deepEqual(ttls(chat.sent), ["1h"]);
+    assert.deepEqual(chat.line.ttl, ["1h"]);
+    const job = await send({ stored: "never-chosen", sessionID: "job", model: "claude-opus-5-5" });
+    assert.deepEqual(ttls(job.sent), ["default"]);
+    assert.deepEqual(job.line.ttl, ["default"]);
+  });
+
+  // Q1 option B: 1h everywhere, background work included.
+  test("1h everywhere (a stored 1h): a background job's request carries 1h too", async () => {
+    const job = await send({ stored: "1h", sessionID: "job", model: "claude-opus-5-5" });
+    assert.deepEqual(job.line.ttl, ["1h"]);
+  });
+
+  test("an explicit 5m is the default lifetime on every breakpoint, even where a stale per-model 1h option is still in OpenCode's config", async () => {
+    const { sent, line } = await send({ stored: "5m", sessionID: "chat", model: "claude-opus-5", extra: { cache_control: eph("1h") } });
+    assert.equal(sent.cache_control, undefined);
+    assert.deepEqual(ttls(sent), ["default"]);
+    assert.deepEqual(line.ttl, ["default"]);
+  });
+
+  test("an unreadable setting leaves the request as OpenCode built it", async () => {
+    const { sent } = await send({ stored: "unreadable", sessionID: "chat", model: "claude-opus-5-5" });
+    assert.deepEqual(ttls(sent), ["default"]);
   });
 });

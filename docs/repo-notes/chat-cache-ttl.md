@@ -3,6 +3,17 @@
 Read this on demand: cacheTtl, 1h cache, stale-cache pill, cache_control. Moved out of the root AGENTS.md with the text unchanged,
 except the first section below, which supersedes where it disagrees (Brief R1, `docs/specs/token-optimisation.md`).
 
+## The lifetime is applied by the plugin, to every model (token savings 4a, 2026-12)
+
+The plugin's `createCacheTtlPolicy` (`manta-claude-max/lib/cachePolicy.ts`) now answers for EVERY session, and never looks at the model:
+a stored `"5m"` / `"1h"` → that lifetime on every breakpoint of every Anthropic request (so "1h everywhere" really is everywhere); nothing
+chosen → conversation `"1h"`, everything else `"5m"`; an unreadable setting → leave the request as OpenCode built it. `"5m"` is written as no
+`ttl` (`setBreakpointTtl(parsed, "5m")` strips it), so OpenCode's own breakpoints stay byte-identical and a stale per-model `"1h"` option cannot leak.
+Why: the per-model `cacheControl` option below is written once per model OpenCode listed when Settings was saved; the 5.5 models were not in
+that list, so a stored `"1h"` silently did nothing for them AND switched the per-session default off (0 of 8,587 requests asked for 1h).
+The per-model writes (`syncCacheTtl`) are kept as they were (a box without the plugin still relies on them); the plugin's fold keeps ≤ 4 breakpoints.
+Tests: `scripts/opencode-v2/claude-max.cachePolicy.test.mjs` ("the chosen lifetime reaches EVERY Anthropic model").
+
 ## Per-session default: 1 hour for conversations, 5 minutes for background work (Brief R1)
 
 `AppConfig.cacheTtl` is now "what the user CHOSE". **Absent (or null) = never chosen**; a stored `"5m"` / `"1h"` is a choice and applies to
@@ -127,3 +138,16 @@ section that differs from the session's previous request of the same kind (`mode
 `start`). No text, no secret. `scripts/audit/tokens/runtime-report.mjs` section 7 joins it to the store's cache losses (`fingerprint-join.mjs`, session + time)
 and counts losses per section: run `runtime-scan.mjs` then `runtime-report.mjs scan.json` on the box. Tests: `scripts/opencode-v2/request-fingerprint.test.mjs`,
 `lead-plugin.test.mjs` ("R3"), `knowledge-plugin.test.mjs`, `scripts/audit/tokens/fingerprint-join.test.mjs`.
+
+### Request log, token savings 7 (observation only)
+
+The same line now also carries (see the header of `fingerprint.ts` for the full list): `at` + `tool` (the first differing message's index, and whether it
+is a tool output: OpenCode pruning an old tool result), `out` (`{s, cr, cw, in}`: the response's cache result; the line is held until the response ends, at
+most 10 minutes / 128 lines, and written without `out` after that or on an abort), `eff`, `agent`, `proc` + `gen` (process id and plugin setup counter: a
+restart or reload), `cmp` (compactions since the previous primary line), `par` (same-session requests still waiting), `from` + `mv` (seat left and the
+server's `moveReason`, or `limit` / `auth` after a 429 / 401), `inc` (OpenAI continuation frame). No per-message hash is written on the line: the
+per-message hashes live in the in-memory snapshot, the line only carries the verdict, so its size does not grow with the history.
+**OpenAI primary requests travel over a WebSocket** (OpenCode 2.0.30 `experimental.ws.send` / `experimental.ws.receive` hooks), which `http.request` never sees:
+that is why only compaction / title requests were logged. The plugin registers the two frame hooks (each in its own try/catch: an unknown hook must never
+stop the plugin); the WebSocket handshake itself is not hooked, so those requests are signed by OpenCode's own login and the line says seat `live`.
+`runtime-report.mjs` section 7b counts the losses under a minute by cause label (`causeOf` in `fingerprint-join.mjs`).

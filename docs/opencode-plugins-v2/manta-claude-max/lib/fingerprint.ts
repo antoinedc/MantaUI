@@ -6,8 +6,23 @@
 // request hashes to and which section is the first to differ from the previous request of the same session, so
 // scripts/audit/tokens/runtime-report.mjs can count losses per cause.
 //
-// CONTENT-FREE: a line holds a time, the session id, the provider, the model, the seat id (or "live" / "none"), short hashes, counts
-// and the cache ttl names. It never holds message text, system text, tool text or a credential. The hashes are of the request as
+// CONTENT-FREE: a line holds a time, the session id, the provider, the model, the seat id (or "live" / "none"), short hashes, counts,
+// the cache ttl names and the cache RESULT of the response (token counts). It never holds message text, system text, tool text or a credential.
+//
+// What a line says beyond the section hashes (observation only, nothing here changes a request):
+//   diff / at / tool   the first differing section; for `messages`, the index of the first message that differs (= how many messages
+//                      came before it) and whether that message is a tool output (OpenCode pruning an old tool result reads `tool: true`).
+//                      Every message is hashed as it was built (the snapshot keeps one hash per message, the line only the verdict).
+//   out                the cache result: {s: HTTP status, cr: cache read, cw: cache write, in: uncached input tokens}. Written when the response
+//                      ends (the line waits for it, at most AWAIT_MS), absent when the response never ended (an abort).
+//   eff, agent         the reasoning effort / variant and the agent id of the request.
+//   proc, gen          the OpenCode process id and a counter of how often the plugin was set up in it (a reload): a restart or a reload
+//                      is the only reason a session's next line says `start` after earlier lines.
+//   cmp                compaction requests of the session since its previous primary line.
+//   par                other requests of the same session and kind still waiting for their response when this one was sent.
+//   from, mv           when the seat changed: the seat the session left and why (the server's reason, or limit / auth after a 429 / 401).
+//   inc                an OpenAI WebSocket frame that continues an earlier response (`previous_response_id`): it carries only the new
+//                      messages, so `msgs` counts those and the history is not compared. The hashes are of the request as
 // OpenCode built it (`incoming`: that is where the blocks Manta adds are still separate system blocks; the claude plugin later moves
 // them into the first user message), minus every cache_control (a breakpoint moving with the end of the history is not a change).
 //
@@ -31,6 +46,21 @@ const RESTAT_EVERY = 64; // another opencode instance may write the same file: r
 
 export type FingerprintProvider = "claude" | "codex";
 
+/** A response that did not finish is written without a result after this long (the line waits for it, never longer). */
+export const AWAIT_MS = 10 * 60_000;
+/** More lines than this waiting for a response and the oldest is written without one. */
+const MAX_AWAITING = 128;
+
+/** What the response said about the cache. Token counts are null when the response did not carry them. */
+export interface CacheResult {
+  /** HTTP status; null for a WebSocket response. */
+  status: number | null;
+  read: number | null;
+  write: number | null;
+  /** Input tokens that were neither read from nor written to the cache. */
+  input: number | null;
+}
+
 export interface FingerprintInput {
   sessionID: string;
   /** What OpenCode calls this request (the exchange passes `event.kind`). Requests of other kinds keep their own history. */
@@ -43,15 +73,28 @@ export interface FingerprintInput {
   incoming: string | null;
   /** The body as it is sent (after the plugin's rewrites): the cache ttls and the billing header are read from it. */
   outgoing: string | null;
+  /** The agent id OpenCode runs the request for. */
+  agent?: string | null;
+  /** The model variant OpenCode selected (used for the effort when the body names none). */
+  variant?: string | null;
+  /** Why the server moved the session to this seat, when it just did (exhausted / load / manual / limit / auth …). */
+  moveReason?: string | null;
+  /** The line waits for `result()` (the response's cache result) before it is written. Default: written at once. */
+  awaitResult?: boolean;
 }
 
 interface Snapshot {
   model: string;
   seat: string;
+  effort: string | null;
   tools: string;
   system: string[];
   billing: string | null;
   msgs: string[];
+  /** msgs[i] is a tool output. */
+  toolOut: boolean[];
+  /** An OpenAI WebSocket frame that continues an earlier response: `msgs` holds only the new messages. */
+  incremental: boolean;
 }
 
 /** `<state home>/.manta`, the state home honouring MANTA_STATE_HOME (the test seam; production resolves to $HOME). */
@@ -66,8 +109,27 @@ const CACHE_CONTROL = /"cache_control":\{[^{}]*\}/g;
 const withoutCacheControl = (json: string): string => json.replace(/,"cache_control":\{[^{}]*\}/g, "").replace(/"cache_control":\{[^{}]*\},?/g, "");
 const BILLING = /x-anthropic-billing-header: cc_version=([^;"]+)/;
 
+const clip = (v: unknown, max: number): string | null =>
+  typeof v === "string" && v ? v.replace(/[^A-Za-z0-9._:/-]/g, "_").slice(0, max) : null;
+
+/** The reasoning effort a body asks for ("high", "think:8000" …), a short enumeration: never free text. */
+function effortOf(parsed: any): string | null {
+  const e = parsed?.output_config?.effort ?? parsed?.reasoning?.effort;
+  if (typeof e === "string") return clip(e, 24);
+  const t = parsed?.thinking;
+  if (t && typeof t === "object" && typeof t.type === "string") return clip(typeof t.budget_tokens === "number" ? `${t.type}:${t.budget_tokens}` : t.type, 24);
+  return null;
+}
+
+/** Is this message a tool output (an Anthropic tool_result block, an OpenAI function_call_output item, a `tool` role)? */
+function isToolOutput(m: any): boolean {
+  if (!m || typeof m !== "object") return false;
+  if (m.role === "tool" || (typeof m.type === "string" && m.type.endsWith("_output"))) return true;
+  return Array.isArray(m.content) && m.content.some((b: any) => b?.type === "tool_result");
+}
+
 /** The section hashes of one request body; an unparseable or missing body is an empty request. */
-function analyse(incoming: string | null, outgoing: string | null): Pick<Snapshot, "tools" | "system" | "billing" | "msgs"> {
+function analyse(incoming: string | null, outgoing: string | null): Pick<Snapshot, "tools" | "system" | "billing" | "msgs" | "toolOut" | "incremental" | "effort"> {
   let parsed: any = null;
   try {
     parsed = incoming ? JSON.parse(incoming) : null;
@@ -85,9 +147,11 @@ function analyse(incoming: string | null, outgoing: string | null): Pick<Snapsho
   const system = blocks.map((b: any) => hash(typeof b === "string" ? b : typeof b?.text === "string" ? b.text : withoutCacheControl(JSON.stringify(b) ?? "")));
   const history: unknown[] = Array.isArray(parsed.messages) ? parsed.messages : Array.isArray(parsed.input) ? parsed.input : [];
   const msgs = history.map((m) => hash(withoutCacheControl(JSON.stringify(m) ?? "")));
+  const toolOut = history.map(isToolOutput);
   const tools = Array.isArray(parsed.tools) ? hash(withoutCacheControl(JSON.stringify(parsed.tools))) : "-";
   const billing = outgoing?.match(BILLING)?.[1];
-  return { tools, system, billing: billing ? hash(billing) : null, msgs };
+  const incremental = typeof parsed.previous_response_id === "string" && parsed.previous_response_id !== "";
+  return { tools, system, billing: billing ? hash(billing) : null, msgs, toolOut, incremental, effort: effortOf(parsed) };
 }
 
 /** The cache ttl names the request asks for ("default" = a breakpoint without a ttl, i.e. Anthropic's 5 minutes). */
@@ -99,15 +163,21 @@ function ttlsOf(outgoing: string | null): string[] {
 }
 
 /** The first section, in the order the provider's cache reads a request, whose hash differs from the previous request's. */
-function firstDifference(prev: Snapshot | undefined, cur: Snapshot): { diff: string; at?: number } {
+function firstDifference(prev: Snapshot | undefined, cur: Snapshot): { diff: string; at?: number; tool?: boolean } {
   if (!prev) return { diff: "start" };
   if (prev.model !== cur.model) return { diff: "model" };
   if (prev.seat !== cur.seat) return { diff: "seat" };
   if (prev.tools !== cur.tools) return { diff: "tools" };
   for (let i = 0; i < Math.max(prev.system.length, cur.system.length); i++) if (prev.system[i] !== cur.system[i]) return { diff: `system[${i}]` };
   if (prev.billing !== cur.billing) return { diff: "billing" };
-  if (cur.msgs.length < prev.msgs.length) return { diff: "messages", at: cur.msgs.length };
-  for (let i = 0; i < prev.msgs.length; i++) if (prev.msgs[i] !== cur.msgs[i]) return { diff: "messages", at: i };
+  // a changed thinking budget / effort invalidates the cached messages (not tools or system), so it comes after them
+  if (prev.effort !== cur.effort) return { diff: "effort" };
+  // a frame that continues an earlier OpenAI response carries only the new messages: there is no history to compare
+  if (prev.incremental || cur.incremental) return { diff: "none" };
+  if (cur.msgs.length < prev.msgs.length) return { diff: "messages", at: cur.msgs.length, tool: prev.toolOut[cur.msgs.length] === true };
+  for (let i = 0; i < prev.msgs.length; i++) {
+    if (prev.msgs[i] !== cur.msgs[i]) return { diff: "messages", at: i, tool: prev.toolOut[i] === true || cur.toolOut[i] === true };
+  }
   return { diff: "none" };
 }
 
@@ -121,10 +191,17 @@ export interface FingerprinterOptions {
   log?: (tag: string, fields: Record<string, unknown>) => void;
   /** Runs the drain after the caller has returned (default: setImmediate). A test seam. */
   schedule?: (fn: () => void) => void;
+  /** The OpenCode process id written on every line (default: process.pid). A test seam. */
+  proc?: number;
 }
 
 /** More queued requests than this (each holds its body strings) are worked off inline instead of growing the queue. */
 const MAX_PENDING = 64;
+
+/** How often the plugin was set up in this process: a reload runs setup again, which forgets every session's previous request. */
+let generations = 0;
+
+type Line = Record<string, unknown>;
 
 export function createFingerprinter(opts: FingerprinterOptions = {}) {
   const dir = opts.dir ?? (() => fingerprintDir());
@@ -133,9 +210,18 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
   const maxSessions = opts.maxSessions ?? MAX_SESSIONS;
   const log = opts.log ?? (() => {});
   const schedule = opts.schedule ?? ((fn: () => void) => void setImmediate(fn));
-  const pending: { r: FingerprintInput; t: number }[] = [];
+  const proc = opts.proc ?? process.pid;
+  const gen = ++generations;
+  const pending: { r: FingerprintInput; t: number; id: string }[] = [];
   let scheduled = false;
   const previous = new Map<string, Snapshot>();
+  /** Lines built and waiting for their response's cache result, oldest first. */
+  const awaiting = new Map<string, { line: Line; at: number }>();
+  /** A result that arrived before its request was processed. */
+  const early = new Map<string, CacheResult>();
+  /** Compaction requests per session since its previous primary line. */
+  const compactions = new Map<string, number>();
+  let seq = 0;
   let size: number | null = null; // null = not read yet
   let writes = 0;
   let lastError = "";
@@ -164,8 +250,37 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
     size += Buffer.byteLength(line);
   }
 
-  /** Compare one captured request with the session's previous one and append its line. Never throws. */
-  function processOne(r: FingerprintInput, t: number): void {
+  const writeLine = (line: Line): void => append(`${JSON.stringify(line)}\n`);
+
+  const outOf = (res: CacheResult) => ({ s: res.status, cr: res.read, cw: res.write, in: res.input });
+
+  /** Write the lines whose response never reported (aborted, hung) once they are old, and the oldest when too many wait. Never throws. */
+  function purge(force = false): void {
+    const t = now();
+    for (const [id, w] of awaiting) {
+      if (!force && awaiting.size <= MAX_AWAITING && t - w.at < AWAIT_MS) break; // oldest first: the rest are younger
+      awaiting.delete(id);
+      try {
+        writeLine(w.line);
+      } catch (e) {
+        report(e);
+      }
+    }
+  }
+
+  function report(e: unknown): void {
+    const msg = String((e as any)?.message ?? e);
+    if (msg === lastError) return;
+    lastError = msg;
+    try {
+      log("fingerprint_error", { msg });
+    } catch {
+      /* logging must never throw */
+    }
+  }
+
+  /** Compare one captured request with the session's previous one and append (or hold for its result) its line. Never throws. */
+  function processOne(r: FingerprintInput, t: number, id: string): void {
     try {
       const a = analyse(r.incoming, r.outgoing);
       const cur: Snapshot = { model: r.model, seat: r.seat, ...a };
@@ -174,8 +289,21 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
       previous.delete(key);
       previous.set(key, cur);
       if (previous.size > maxSessions) previous.delete(previous.keys().next().value as string);
-      const { diff, at } = firstDifference(prev, cur);
-      const line = {
+      const { diff, at, tool } = firstDifference(prev, cur);
+      // requests of this session and kind still waiting for their response (before this one joins them): they share its cache prefix
+      let par = 0;
+      for (const w of awaiting.values()) if (w.line.sid === r.sessionID && w.line.kind === (r.kind ?? null)) par++;
+      let cmp = 0;
+      if (r.kind === "compaction") compactions.set(r.sessionID, (compactions.get(r.sessionID) ?? 0) + 1);
+      else if (r.kind === "primary") {
+        cmp = compactions.get(r.sessionID) ?? 0;
+        compactions.delete(r.sessionID);
+      }
+      if (compactions.size > maxSessions) compactions.delete(compactions.keys().next().value as string);
+      const agent = clip(r.agent, 40);
+      const eff = a.effort ?? clip(r.variant, 24);
+      const mv = prev && prev.seat !== cur.seat ? clip(r.moveReason, 24) : null;
+      const line: Line = {
         t,
         sid: r.sessionID,
         prov: r.provider === "claude" ? "anthropic" : "openai",
@@ -189,58 +317,90 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
         ttl: ttlsOf(r.outgoing),
         diff,
         ...(at === undefined ? {} : { at }),
+        ...(tool === undefined ? {} : { tool }),
+        ...(eff ? { eff } : {}),
+        ...(agent ? { agent } : {}),
+        proc,
+        gen,
+        ...(cmp > 0 ? { cmp } : {}),
+        ...(par > 0 ? { par } : {}),
+        ...(prev && prev.seat !== cur.seat ? { from: prev.seat, ...(mv ? { mv } : {}) } : {}),
+        ...(a.incremental ? { inc: 1 } : {}),
       };
-      append(`${JSON.stringify(line)}\n`);
-    } catch (e) {
-      const msg = String((e as any)?.message ?? e);
-      if (msg === lastError) return;
-      lastError = msg;
-      try {
-        log("fingerprint_error", { msg });
-      } catch {
-        /* logging must never throw */
+      const res = early.get(id);
+      early.delete(id);
+      if (res) {
+        writeLine({ ...line, out: outOf(res) });
+      } else if (r.awaitResult) {
+        awaiting.set(id, { line, at: now() });
+        purge();
+      } else {
+        writeLine(line);
       }
+    } catch (e) {
+      report(e);
     }
   }
 
   function drainOne(): void {
     scheduled = false;
     const job = pending.shift();
-    if (job) processOne(job.r, job.t);
+    if (job) processOne(job.r, job.t, job.id);
     if (pending.length && !scheduled) {
       scheduled = true;
       schedule(drainOne);
     }
   }
 
-  /** Queue one line for this request: nothing is parsed, hashed or written until the caller has returned. Never throws. */
-  function record(r: FingerprintInput): void {
+  /**
+   * Queue one line for this request: nothing is parsed, hashed or written until the caller has returned. Returns the id to hand to
+   * `result()` (null when nothing could be queued). Never throws.
+   */
+  function record(r: FingerprintInput): string | null {
     try {
-      pending.push({ r, t: now() });
+      const id = `${proc}.${gen}.${seq++}`;
+      pending.push({ r, t: now(), id });
       while (pending.length > MAX_PENDING) {
         const old = pending.shift()!;
-        processOne(old.r, old.t);
+        processOne(old.r, old.t, old.id);
       }
       if (!scheduled) {
         scheduled = true;
         schedule(drainOne);
       }
+      return id;
     } catch (e) {
-      try {
-        log("fingerprint_error", { msg: String((e as any)?.message ?? e) });
-      } catch {
-        /* logging must never throw */
-      }
+      report(e);
+      return null;
     }
   }
 
-  /** Work off everything queued now, in order. */
+  /** The response of request `id` ended: its cache result goes on the line, which is written now. Never throws. */
+  function result(id: string | null, res: CacheResult): void {
+    if (!id) return;
+    try {
+      const w = awaiting.get(id);
+      if (w) {
+        awaiting.delete(id);
+        writeLine({ ...w.line, out: outOf(res) });
+      } else if (pending.some((p) => p.id === id)) {
+        early.set(id, res); // the request has not been processed yet: its line takes the result when it is
+        if (early.size > MAX_AWAITING) early.delete(early.keys().next().value as string);
+      }
+      purge();
+    } catch (e) {
+      report(e);
+    }
+  }
+
+  /** Work off everything queued now, in order, and write the lines still waiting for a response (without a result). */
   function flushSync(): void {
     while (pending.length) {
       const job = pending.shift()!;
-      processOne(job.r, job.t);
+      processOne(job.r, job.t, job.id);
     }
+    purge(true);
   }
 
-  return { record, flushSync };
+  return { record, result, flushSync };
 }
