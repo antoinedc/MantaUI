@@ -1073,14 +1073,16 @@ test("shell cap trial: a launched job records its arm (from its own session id) 
     const id = await start(w, { name: `trial ${i}`, prompt: `trial job ${i}` });
     const job = w.job(id);
     assert.equal(job.shellCap, shellCapArmOf(job.childSessionID), "the record says the arm its own session id gives");
-    assert.deepEqual(w.calls.create.at(-1).metadata, { manta: { shellCap: job.shellCap } }, "the child carries it, where the plugin reads it");
+    assert.equal(job.shellCapTask, job.id, "a task's first round is its own key");
+    assert.deepEqual(w.calls.create.at(-1).metadata, { manta: { shellCap: job.shellCap, shellCapTask: job.id, shellCapRound: job.id } }, "the child carries it, where the plugin reads it");
   }
 });
 
 test("shell cap trial: a resumed job keeps the arm its record has (it does not change with the fresh child's id); a job from before the trial gets no stamp", async () => {
-  for (const [arm, expected] of [["on", { manta: { shellCap: "on" } }], ["off", { manta: { shellCap: "off" } }], [undefined, { manta: {} }]]) {
+  for (const arm of ["on", "off", undefined]) {
     const w = world();
     const id = await pausedJob(w);
+    const expected = { manta: arm ? { shellCap: arm, shellCapTask: id, shellCapRound: id } : {} };
     if (arm) w.job(id).shellCap = arm;
     else delete w.job(id).shellCap;
     const res = await resumeJob(id, w.deps);

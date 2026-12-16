@@ -116,8 +116,8 @@ console.log("\n6. Injected text and its Anthropic carry cost (tokens = chars/4; 
 for (const [k, v] of Object.entries(agg).sort((a, b) => b[1].usd - a[1].usd).slice(0, 18)) console.log(`   ${k.padEnd(40)} ${String(v.n).padStart(6)} ${M(v.tok).padStart(6)} tok  $${perDay(v.usd)}/day`);
 
 // 6b. the shell-output cap trial: job sessions split by the arm the box stamped on them (shellCapArms.mjs)
-console.log("\n6b. Shell-output cap trial, per arm (job sessions only; sessions with no stamp are not in the trial)");
-for (const line of renderShellCapArms(splitByShellCapArm({ reqs: anth, tools: d.tools, metaOf: (sid) => d.sess[sid]?.meta, carry }))) console.log(line);
+console.log("\n6b. Shell-output cap trial, per arm and per JOB (a job's resumed sessions, subagents and follow-up rounds count once; sessions with no stamp are not in the trial)");
+for (const line of renderShellCapArms(splitByShellCapArm({ reqs: anth, tools: d.tools, metaOf: (sid) => d.sess[sid]?.meta, parentOf: (sid) => d.sess[sid]?.p, carry }))) console.log(line);
 
 // 7. cache losses by the first section of the request that differed from the session's previous request (the plugin's fingerprint log)
 {

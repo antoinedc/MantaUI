@@ -27,10 +27,27 @@ const FAILURE_LINE_MAX = 300;
 /** The largest file read back to cut from (OpenCode's own file of an output it had already cut); a bigger one is cut from what arrived. */
 const MAX_READBACK_BYTES = 16 * 1024 * 1024;
 
-// A line of the cut middle that reports a failure: a failed test, an error, a panic, the start of a traceback. A "0 failed" /
-// "no errors" summary is not one.
-const FAILURE = /\b(fail(?:ed|ure|ures)?|error|panic|traceback|exception|fatal|assertion)\b|✗|✖|✘|^\s*not ok\b/i;
-const NOT_A_FAILURE = /\b(?:0|no|zero) (?:fail(?:ed|ures?)|errors?)\b/i;
+// A line of the cut middle that reports a failure: a failed test, an error or exception of any named kind (TypeError, ValueError,
+// NullPointerException, AssertionError), a stack frame, a panic, the start of a traceback, a pytest `E   ` line, a compile error
+// (`file:line:col:`, `undefined:`), `npm ERR!`, a crash. A "0 failed" / "no errors" summary only counts for nothing when nothing else
+// on the line matches: the phrase is blanked first, so "Tests: 0 failed, 3 errors" still reports the 3 errors.
+const FAILURE = new RegExp(
+  [
+    "\\b(?:fail(?:ed|ure|ures)?|traceback|fatal|assertion)\\b",
+    "\\w*(?:error|exception)s?\\b",
+    "\\bpanick?(?:ed)?\\b",
+    "\\bERR!",
+    "segmentation fault",
+    "\\bundefined:",
+    "✗|✖|✘|×",
+    "^\\s*not ok\\b",
+    "^E\\s{2,}",
+    "^\\s+at\\s.+:\\d+(?::\\d+)?\\)?\\s*$", // a stack frame: `    at parse (/app/parser.js:12:9)`
+    "^\\S+\\.\\w+:\\d+:\\d+:", // a compiler's `./main.go:12:2: …`
+  ].join("|"),
+  "i",
+);
+const ZERO_SUMMARY = /\b(?:0|no|zero) (?:fail(?:ed|ures?)|errors?)\b/gi;
 
 // OpenCode's own cut of an over-long shell result (it keeps the tail and names the file holding all of it).
 const OPENCODE_NOTE = /\n?\[showing lines [^\]\n]*; full output saved to ([^\]\s]+)\]\s*$/;
@@ -61,7 +78,7 @@ export function capShellText(text: string, fullPath: string): CapResult | null {
   let used = 0;
   let dropped = 0;
   for (const raw of middle.split("\n")) {
-    if (!FAILURE.test(raw) || NOT_A_FAILURE.test(raw)) continue;
+    if (!FAILURE.test(raw.replace(ZERO_SUMMARY, ""))) continue;
     const line = raw.length > FAILURE_LINE_MAX ? `${raw.slice(0, FAILURE_LINE_MAX)}…` : raw;
     if (used + line.length + 1 > SHELL_CAP_FAILURES) {
       dropped += 1;
@@ -77,7 +94,7 @@ export function capShellText(text: string, fullPath: string): CapResult | null {
   const note =
     kept.length > 0
       ? `[Cut: ${n(middle.length)} of ${total} characters from the middle. The failure lines found in the cut part follow, then the last ${n(tail.length)} characters.${more} ${where}]`
-      : `[Cut: ${n(middle.length)} of ${total} characters from the middle; no failure lines were found in the cut part. ${where}]`;
+      : `[Cut: ${n(middle.length)} of ${total} characters from the middle; no lines matching common failure words were kept; the full output is at ${fullPath} (read it there with offset/limit; do not run the command again).]`;
   const parts = [head, note];
   if (kept.length > 0) parts.push(kept.join("\n"), `[end of the cut part; the last ${n(tail.length)} characters follow]`);
   parts.push(tail);
@@ -168,10 +185,15 @@ export function createShellCap(deps: ShellCapDeps) {
         const original = part.text as string;
         const note = OPENCODE_NOTE.exec(original);
         // OpenCode already cut this one (it keeps only the last 51,200 bytes) and named the file holding all of it: cut from that file, so the
-        // start and any failure in the part OpenCode dropped are kept too; when it can't be read, cut what arrived. Otherwise the full text is
+        // start and any failure in the part OpenCode dropped are kept too; when it can't be read the result is left alone. Otherwise the full text is
         // what we hold, so we keep a copy for the path.
         const fullPath = note ? note[1] : save(original);
-        const body = note ? (readFull(fullPath) ?? original.slice(0, note.index)) : original;
+        const body = note ? readFull(fullPath) : original;
+        if (body === null) {
+          // OpenCode's file can't be read back (gone, unreadable, over 16 MB): its own cut stays as it is
+          deps.log?.("shell_cap_error", { msg: `couldn't read ${fullPath}; the result was left as OpenCode cut it` });
+          continue;
+        }
         const capped = capShellText(body, fullPath);
         if (!capped || capped.text.length >= original.length) continue;
         part.text = capped.text;

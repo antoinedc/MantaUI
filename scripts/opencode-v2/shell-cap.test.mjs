@@ -87,10 +87,13 @@ describe("AC6.1: a long shell result is capped, with the failure and the way bac
     assert.ok(seen.startsWith(whole.slice(0, SHELL_CAP_HEAD)), "the true start of the output");
     assert.ok(seen.includes("FAIL src/parser.test.mjs"), "the failure in the part OpenCode dropped");
     assert.ok(seen.endsWith(whole.slice(-SHELL_CAP_TAIL)));
-    // its file unreadable: what arrived is cut instead
+    // its file unreadable: the result is left exactly as OpenCode cut it, and the failure is logged
     const gone = shellEvent(`${whole.slice(-51_000)}\n[showing lines 400-2000 of 2000; full output saved to ${join(scratch, "nope.out")}]`);
-    await capWith().afterExecute(gone);
-    assert.ok(seenText(gone).length <= SHELL_CAP_LIMIT && seenText(gone).includes("Full output:"));
+    const before = structuredClone(gone);
+    const logged = [];
+    await capWith({ log: (tag) => logged.push(tag) }).afterExecute(gone);
+    assert.deepEqual(gone, before);
+    assert.deepEqual(logged, ["shell_cap_error"]);
   });
 
   test("the whole result stays within 20,000 characters in the worst case: a long path, and far more failure lines than the budget", async () => {
@@ -117,7 +120,29 @@ describe("AC6.1: a long shell result is capped, with the failure and the way bac
     assert.ok(order.every((i) => i > 0) && order[0] < order[1] && order[1] < order[2], JSON.stringify(order));
     assert.ok(!capped.text.includes("0 failed, 12 passed"));
     const clean = capShellText(filler(2_000), "/tmp/full");
-    assert.match(clean.text, /no failure lines were found in the cut part/);
+    assert.match(clean.text, /no lines matching common failure words were kept; the full output is at \/tmp\/full /);
+  });
+
+  test("the failure lines real tools print are all found in the cut middle (and a '0 failed' summary does not hide '3 errors' on its line)", () => {
+    const real = [
+      "TypeError: Cannot read properties of undefined (reading 'items')",
+      "    at parseList (/app/src/parser.js:12:9)",
+      "Traceback (most recent call last):",
+      "ValueError: invalid literal for int() with base 10: 'x'",
+      "E   AssertionError: assert 2 == 3",
+      "./main.go:12:2: undefined: foo",
+      'Exception in thread "main" java.lang.NullPointerException',
+      " × parses a nested list 3ms",
+      "thread 'main' panicked at src/main.rs:5:5:",
+      "npm ERR! code ELIFECYCLE",
+      "Segmentation fault (core dumped)",
+      "Tests: 0 failed, 3 errors",
+    ];
+    const filler = (n) => Array.from({ length: n }, (_, i) => `progress ${i} ........ fine`).join("\n");
+    const capped = capShellText([filler(500), ...real.flatMap((line) => [line, filler(40)]), filler(900)].join("\n"), "/tmp/full");
+    assert.ok(capped);
+    for (const line of real) assert.ok(capped.text.includes(line), `kept: ${line}`);
+    assert.ok(!capped.text.includes("no lines matching common failure words"));
   });
 
   test("a cut never splits a character in two (emoji at the boundaries)", () => {

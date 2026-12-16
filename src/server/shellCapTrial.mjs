@@ -19,3 +19,24 @@ export function shellCapArmOf(sessionId) {
   const first = createHash("sha256").update(String(sessionId)).digest()[0];
   return first % 2 === 0 ? "on" : "off";
 }
+
+/**
+ * The stamp a new job record gets: its arm and its TASK key (the id of the task's first round; a report counts a task once, however many
+ * sessions it ran: resumes, subagents, follow-up rounds). A tracked follow-up round is a new launch with a new session id, but it belongs to
+ * its task's first round: `from` ({ arm, task } of the round it continues; `arm` absent = that task is not in the trial) decides instead.
+ */
+export function shellCapStampOf({ from, childSessionId, jobId }) {
+  if (from && typeof from === "object") return from.arm === "on" || from.arm === "off" ? { shellCap: from.arm, shellCapTask: from.task ?? jobId } : {};
+  return { shellCap: shellCapArmOf(childSessionId), shellCapTask: jobId };
+}
+
+/** What a job's child session carries in `metadata.manta` (the plugin reads `shellCap`; the report reads the rest): the arm, the task, this round, the tracker item. */
+export function shellCapMetadataOf(job) {
+  if (!job?.shellCap) return {};
+  return {
+    shellCap: job.shellCap,
+    ...(job.shellCapTask ? { shellCapTask: job.shellCapTask } : {}),
+    shellCapRound: job.id,
+    ...(typeof job.tracker?.itemId === "string" ? { shellCapItem: job.tracker.itemId } : {}),
+  };
+}
