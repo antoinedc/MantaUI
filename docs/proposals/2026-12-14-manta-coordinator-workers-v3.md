@@ -319,6 +319,26 @@ Today, for comparison: this box (8 cores / 15 GB) runs everything and stalls 70�
 
 ---
 
+## 17. Notes for the contract-freeze review (R1), added 16 Dec
+
+Work paused by the user on 15 Dec, after Wave 0. Nothing below is decided; each item is an input for R1.
+
+### 17.1 Ideas from Nanocode 1.0 (Paradigm, MIT / Apache-2.0, github.com/nanocodexyz/nanocode @ 217e037, docs/CONCURRENCY.md)
+- **One writer per scope per epoch.** Every durable write is a compare-and-set on epoch or revision. A contended write either lands or gets a typed refusal (busy, queued, lost, fenced, unadmitted); nothing waits on a lock, and no lock is held across a network call.
+- **Every wait has a deadline and a typed answer.** No silent hangs.
+- **Every row names its writer** (writer id, epoch, op id), so a read-back after an unknown outcome decides "mine or not" by stamp, never by comparing bodies.
+- **Effect gates.** One durable record before each side-effecting batch (merge, deploy, send, comment), keyed for idempotency. On resume, a lost result reaches the model as "outcome unknown" before the next model call; external effects never run twice; read-only calls are simply replayed. Partial model streams are dropped, not persisted.
+- **Format versioning for rollback.** Every row carries its format tag. Release N+1 may only write a format that release N already reads (decoder ships first). Fits the pause, restart, continue switch-over.
+- **Workers dial out** (their "Hands"): outbound WebSocket, no open ports, no VPN; API keys stay on the coordinator; a tool call can target a named worker. Matches §16; the named-target part is post-v1.
+- **Invariant table with planted mutations.** Each invariant has a simulator check and a mutation that must turn it red. Our U2 suite already works this way; adopt their table format.
+- Standalone, not v3-specific: a credential pool (rotate seats on rate limit or 401, with a cooldown) and hedged model calls (a second request after the p90 latency, capped at 10%).
+
+### 17.2 Findings from Wave 0
+- **U1 (protocol, v3/u1-protocol @ 118ddc7c):** 12 places where it filled spec gaps: RPC reply shape (`re`), `welcome.reconcile` rules, extra run-machine commands (workerGone, resync, helloReport), epoch bump timing, synthetic result for stop-before-start, worker job statuses and the 1 h retention, limit-to-outcome mapping, extra constants, draft frames, journal layout and JournalFull, conversation reducers, and its tests are not yet in the `npm test` glob.
+- **U2 (conformance, v3/u2-conformance @ a6ec5f32):** 200 seeds, all 5 planted mutations caught; 7 of 40 scenarios red on two spec gaps: worker recovery after SIGKILL (persisted vs volatile state), and a never-drop frame larger than the journal cap. Also open: compaction vs contiguous acks, the revoke terminal result, freezing command payloads and result-sequence ownership.
+- **U13 (packaging, v3/u13-packaging @ 6d9c229b):** U12 must write the captured environment to `$MANTA_WORKER_CAPTURED_ENV` or `$AUTH_DIR/worker-captured-env.json`; the idle probe answers "unknown" until U6.
+- **U15 (app contract, v3/u15-app-contract @ e9b87731):** 416 surfaces, 91% of app-used ones covered; it found a send_file refusal in project chats (fixed since by #1932).
+
 ## Appendix A — Protocol v1 (normative)
 
 v1 implements every frame; `worker.idle` is stored and ignored and `prepare` is never sent until iteration 2 (§16.1). The `kind` values `freestyle-*` and `credMode:"edge"` are accepted by the validators and refused by the v1 gateway with `refuse{reason:"unknown"}`.
