@@ -195,16 +195,12 @@ descriptions, keep those warnings.
 
 ### Install
 
-`docs/opencode-tools/GUIDANCE.md` contains a `## MantaUI plugins` section
-(replacing the v2 `## MantaUI iOS build`) covering the six tools and when
-to reach for each; users author plugins by just asking. Copy the file:
+`docs/opencode-tools/GUIDANCE.md` used to contain a `## MantaUI plugins` section; it was dropped on 2026-12-16 because the `plugin_*` tool descriptions say the same. Users author plugins by just asking.  Install (V1 box):
 
 ```bash
 mkdir -p ~/.config/opencode/tools
 cp <repo>/docs/opencode-tools/plugins.ts ~/.config/opencode/tools/
 rm ~/.config/opencode/tools/ios-build.ts   # v1/v2 deletion (idempotent)
-# Append the new "MantaUI plugins" section to ~/.config/opencode/AGENTS.md
-# (replacing the v2 "MantaUI iOS build" section).
 systemctl --user restart opencode-serve
 ```
 
