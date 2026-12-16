@@ -246,7 +246,7 @@ For every model request (Anthropic and OpenAI), the existing content-free log li
 
 ### Acceptance criteria
 - **AC7.1** Given a session whose third-oldest tool output is replaced by OpenCode's pruning, When the next request is sent, Then its line reads
-  `diff: messages` with the index of that message and `toolOutput: true`.
+  `diff: messages` with the index of that message and `tool: true`.
 - **AC7.2** Given an OpenAI (Codex seat) request, Then a line is written with the same fields; And the response's cached and uncached tokens are on it.
 - **AC7.3** Given a seat move between two requests, Then the second line names the seat and the move's reason.
 - **AC7.4** Given the log, When `runtime-report.mjs` runs, Then section 7 lists no-gap losses by cause label, and "none-explained" is under 25% of

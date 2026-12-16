@@ -143,7 +143,9 @@ and counts losses per section: run `runtime-scan.mjs` then `runtime-report.mjs s
 
 The same line now also carries (see the header of `fingerprint.ts` for the full list): `at` + `tool` (the first differing message's index, and whether it
 is a tool output: OpenCode pruning an old tool result), `out` (`{s, cr, cw, in}`: the response's cache result; the line is held until the response ends, at
-most 10 minutes / 128 lines, and written without `out` after that or on an abort), `eff`, `agent`, `proc` + `gen` (process id and plugin setup counter: a
+most 10 minutes / 128 lines; `out` is present on any line whose response ended or was cut, with null counts where the response said nothing, e.g. an
+aborted body or an OpenAI frame replaced by the next; a line whose end was never seen is written WITHOUT `out` at that age, on process exit and when the plugin is set up
+again in the same process, i.e. a reload; OpenCode has no dispose hook for a plugin, and a kill -9 / crash loses the up-to-128 lines still waiting), `eff`, `agent`, `proc` + `gen` (process id and plugin setup counter: a
 restart or reload), `cmp` (compactions since the previous primary line), `par` (same-session requests still waiting), `from` + `mv` (seat left and the
 server's `moveReason`, or `limit` / `auth` after a 429 / 401), `inc` (OpenAI continuation frame). No per-message hash is written on the line: the
 per-message hashes live in the in-memory snapshot, the line only carries the verdict, so its size does not grow with the history.

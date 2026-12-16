@@ -60,10 +60,10 @@ describe("loadFingerprints", () => {
   });
 });
 
-describe("runtime-report: the section", () => {
-  // two chat sessions of Opus: each loses its cache once, 20 s after the previous request (mid-reply)
+/** The scan two Opus chat sessions give runtime-report: each loses its cache once, 20 s after its previous request (mid-reply). */
+const lossScan = () => {
   const req = (s, seq, t, o) => ({ s, seq, t, done: t + 5_000, prov: "anthropic", model: "claude-opus-5-5", agent: "build", in: 100, out: 10, rd: 0, wr: 0, cost: 0, tools: [], ...o });
-  const scan = {
+  return {
     start: 0,
     now: 86_400_000,
     reqs: [
@@ -75,6 +75,10 @@ describe("runtime-report: the section", () => {
     tools: [], synth: [], sys: [], comp: [], users: [],
     sess: { s1: { p: null, meta: "{}" }, s2: { p: null, meta: "{}" } },
   };
+};
+
+describe("runtime-report: the section", () => {
+  const scan = lossScan();
   const run = (...args) => execFileSync(process.execPath, [join(HERE, "runtime-report.mjs"), ...args], { encoding: "utf8" });
   const scanFile = join(scratch, "scan.json");
   writeFileSync(scanFile, JSON.stringify(scan));
@@ -135,17 +139,7 @@ describe("causeOf: the cause label of a loss", () => {
 });
 
 describe("runtime-report: 7b, no-gap losses by cause (AC7.4)", () => {
-  const req = (s, seq, t, o) => ({ s, seq, t, done: t + 5_000, prov: "anthropic", model: "claude-opus-5-5", agent: "build", in: 100, out: 10, rd: 0, wr: 0, cost: 0, tools: [], ...o });
-  const scan = {
-    start: 0,
-    now: 86_400_000,
-    reqs: [
-      req("s1", 1, 1_000_000, { rd: 100_000, wr: 500 }), req("s1", 2, 1_020_000, { rd: 0, wr: 100_000 }),
-      req("s2", 1, 2_000_000, { rd: 100_000, wr: 500 }), req("s2", 2, 2_020_000, { rd: 5_000, wr: 95_000 }),
-    ],
-    tools: [], synth: [], sys: [], comp: [], users: [],
-    sess: { s1: { p: null, meta: "{}" }, s2: { p: null, meta: "{}" } },
-  };
+  const scan = lossScan();
   const run = (fps) => {
     const scanFile = join(scratch, "scan7b.json");
     writeFileSync(scanFile, JSON.stringify(scan));

@@ -4,18 +4,14 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
+import { pathToFileURL } from "node:url";
+import { fingerprintLines, loadClaudeMax } from "./claude-max-kit.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const PLUGIN = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta-claude-max");
-const tree = await transpileTree(PLUGIN, {
-  rewrite: (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`),
-});
-const load = (n) => import(pathToFileURL(join(tree.dir, "lib", `${n}.mjs`)).href);
+const { tree, load } = await loadClaudeMax();
 const fp = await load("fingerprint");
 const exchange = await load("exchange");
 const creds = await load("creds");
@@ -47,11 +43,7 @@ const make = (over = {}) => {
   let t = 1_000;
   const logs = [];
   const f = fp.createFingerprinter({ dir: () => dir, now: () => (t += 10), log: (tag, fields) => logs.push([tag, fields]), ...over });
-  const lines = () => {
-    f.flushSync(); // the lines are written after the request has been handed off: work the queue off before reading
-    const file = join(dir, fp.FINGERPRINT_FILE);
-    return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  };
+  const lines = () => fingerprintLines(f, dir, fp.FINGERPRINT_FILE); // the lines are written after the request has been handed off: the queue is worked off first
   return { f, dir, lines, logs };
 };
 
@@ -545,6 +537,36 @@ describe("the cache result on the line", () => {
     assert.deepEqual(written, ["s0", "s1"], "the two oldest were written without a result");
   });
 
+  test("a plugin reload (a new fingerprinter in the same process) writes the lines the old one still held, without a result", () => {
+    const old = make();
+    old.f.record(input({ sessionID: "held", awaitResult: true }));
+    // process the request so its line is held (waiting for the response), then "reload"
+    return new Promise((resolve) =>
+      setImmediate(() => {
+        assert.equal(existsSync(join(old.dir, fp.FINGERPRINT_FILE)), false, "held, nothing on disk");
+        fp.createFingerprinter({ dir: () => freshDir() });
+        const written = readFileSync(join(old.dir, fp.FINGERPRINT_FILE), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+        assert.deepEqual(written.map((l) => [l.sid, "out" in l]), [["held", false]]);
+        resolve();
+      }),
+    );
+  });
+
+  test("a process that exits with lines held writes them, without a result", () => {
+    const dir = freshDir();
+    const script = `
+      import { pathToFileURL } from "node:url";
+      const fp = await import(pathToFileURL(${JSON.stringify(join(tree.dir, "lib", "fingerprint.mjs"))}).href);
+      const f = fp.createFingerprinter({ dir: () => ${JSON.stringify(dir)} });
+      f.record({ sessionID: "held-at-exit", kind: "primary", provider: "claude", model: "m", seat: "live", incoming: "{}", outgoing: "{}", awaitResult: true });
+      setImmediate(() => process.exit(0)); // the line is built and waiting for a response that never ends
+    `;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const written = readFileSync(join(dir, fp.FINGERPRINT_FILE), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    assert.deepEqual(written.map((l) => [l.sid, "out" in l]), [["held-at-exit", false]]);
+  });
+
   test("a result for a line that was already written adds nothing", () => {
     const { f, dir } = make();
     const id = f.record(input({ awaitResult: true }));
@@ -625,10 +647,9 @@ describe("usage tap and the response is untouched", () => {
 describe("AC7.2 OpenAI requests are logged with the same fields and the response's cached / uncached tokens", () => {
   const liveFile = join(scratch, "codex-live.json");
   writeFileSync(liveFile, JSON.stringify({}));
-  const setup = () => {
-    const dir = freshDir();
-    const f = fp.createFingerprinter({ dir: () => dir, now: (() => { let t = 5_000; return () => (t += 10); })() });
-    const ex = exchange.createExchange({
+  /** An exchange wired to `f` (the fingerprinter), signing nothing: the live Codex login. */
+  const codexExchange = (f) =>
+    exchange.createExchange({
       resolver: { seatFor: async () => ({ ok: true, result: { seatId: null, live: true } }), refresh: async () => null, limit: async () => null, forget() {}, remember() {} },
       credentials: creds.createCredentialReader({ rootDir: () => join(scratch, "codex-no-seats"), liveFile: () => liveFile }),
       parentOf: async () => null,
@@ -637,12 +658,10 @@ describe("AC7.2 OpenAI requests are logged with the same fields and the response
       fingerprint: f.record,
       fingerprintResult: f.result,
     });
-    const lines = () => {
-      f.flushSync();
-      const file = join(dir, fp.FINGERPRINT_FILE);
-      return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-    };
-    return { ex, lines, dir };
+  const setup = () => {
+    const dir = freshDir();
+    const f = fp.createFingerprinter({ dir: () => dir, now: (() => { let t = 5_000; return () => (t += 10); })() });
+    return { ex: codexExchange(f), lines: () => fingerprintLines(f, dir, fp.FINGERPRINT_FILE), dir };
   };
   const frame = (over = {}) => JSON.stringify({ type: "response.create", model: "gpt-6.2-sol", instructions: `system ${SECRET}`, input: [{ role: "user", content: `hi ${PRIVATE_TEXT}` }], tools: [{ type: "function", name: "x" }], reasoning: { effort: "high" }, ...over });
   const completed = (cached, total) => JSON.stringify({ type: "response.completed", response: { id: "resp_1", usage: { input_tokens: total, input_tokens_details: { cached_tokens: cached }, output_tokens: 4 } } });
@@ -691,15 +710,7 @@ describe("AC7.2 OpenAI requests are logged with the same fields and the response
     const calls = [];
     const dir = freshDir();
     const f = fp.createFingerprinter({ dir: () => dir, schedule: (fn) => calls.push(fn) });
-    const ex = exchange.createExchange({
-      resolver: { seatFor: async () => ({ ok: false, why: "unreachable" }), refresh: async () => null, limit: async () => null, forget() {}, remember() {} },
-      credentials: creds.createCredentialReader({ rootDir: () => join(scratch, "codex-no-seats"), liveFile: () => liveFile }),
-      parentOf: async () => null,
-      send: async () => new Response("{}"),
-      env: {},
-      fingerprint: f.record,
-      fingerprintResult: f.result,
-    });
+    const ex = codexExchange(f);
     const big = frame({ input: Array.from({ length: 4000 }, (_, i) => ({ role: "user", content: `m${i} ${"x".repeat(900)}` })) });
     const started = process.hrtime.bigint();
     ex.onWsSend({ ...ctx, frame: big });
@@ -757,11 +768,7 @@ describe("AC7.3/AC7.2 through the Anthropic exchange: the result and the move re
       fingerprint: f.record,
       fingerprintResult: f.result,
     });
-    const lines = () => {
-      f.flushSync();
-      return readFileSync(join(dir, fp.FINGERPRINT_FILE), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    };
-    return { ex, lines };
+    return { ex, lines: () => fingerprintLines(f, dir, fp.FINGERPRINT_FILE) };
   };
   const req = () => new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body: body() });
   const sseOk = `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 5000 } } })}\n\n`;

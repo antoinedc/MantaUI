@@ -6,16 +6,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
+import { pathToFileURL } from "node:url";
+import { anthropicRequest as buildAnthropicRequest, loadClaudeMax } from "./claude-max-kit.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const PLUGIN = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta-claude-max");
-// The whole plugin (entry + lib), with the opencode package swapped for a stub so index.ts loads under Node.
-const tree = await transpileTree(PLUGIN, {
-  rewrite: (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`),
-});
-const load = (n) => import(pathToFileURL(join(tree.dir, "lib", `${n}.mjs`)).href);
+const { tree, load } = await loadClaudeMax();
 const pluginEntry = (await import(pathToFileURL(join(tree.dir, "index.mjs")).href)).default;
 const body = await load("body");
 const config = await load("config");
@@ -645,18 +639,16 @@ describe("exchange (request + response hooks)", () => {
       env: { ANTHROPIC_CLI_VERSION: "2.1.300" },
       ...extra,
     });
-  const anthropicRequest = () =>
-    new Request("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "x-api-key": "should-go", "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "claude-haiku-5-5",
-        system: [{ type: "text", text: "sys" }],
-        tools: [{ name: "shell" }],
-        messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
-      }),
-    });
+  const anthropicRequest = () => buildAnthropicRequest({ "x-api-key": "should-go" });
   const bearerOf = (req) => req.headers.get("authorization");
+  /** Send one request through `ex` and answer it with a 401 (an expired token); returns the response event as the hooks left it. */
+  const expiredOn = async (ex) => {
+    const event = { request: anthropicRequest(), sessionID: "s" };
+    await ex.onRequest(event);
+    const res = { request: event.request, response: new Response('{"error":"expired"}', { status: 401 }) };
+    await ex.onResponse(res);
+    return res;
+  };
 
   test("no seat → the single login signs the request; body + url rewritten; original untouched stream", async () => {
     const ex = make(fakeResolver());
@@ -771,10 +763,7 @@ describe("exchange (request + response hooks)", () => {
       },
     });
     const ex = make(resolver, async (req) => (sentRequests.push(req), new Response('{"ok":true}', { status: 200 })));
-    const event = { request: anthropicRequest(), sessionID: "s" };
-    await ex.onRequest(event);
-    const res = { request: event.request, response: new Response('{"error":"expired"}', { status: 401 }) };
-    await ex.onResponse(res);
+    const res = await expiredOn(ex);
     assert.equal(res.response.status, 200);
     assert.equal(sentRequests.length, 1);
     assert.equal(bearerOf(sentRequests[0]), "Bearer FRESH");
@@ -787,10 +776,7 @@ describe("exchange (request + response hooks)", () => {
     const resolver = fakeResolver({ seatFor: async () => ({ seatId: "seat-fail", live: false, credentialFile: file }), refresh: async () => null });
     const sent = [];
     const ex = make(resolver, async (r) => (sent.push(r), new Response("{}")));
-    const event = { request: anthropicRequest(), sessionID: "s" };
-    await ex.onRequest(event);
-    const res = { request: event.request, response: new Response('{"error":"expired"}', { status: 401 }) };
-    await ex.onResponse(res);
+    const res = await expiredOn(ex);
     assert.equal(res.response.status, 401);
     assert.equal(sent.length, 0);
   });
@@ -1167,17 +1153,7 @@ describe("exchange: never signed by OpenCode's own key when the box has seats", 
     return { dir, root, seatFile, files, setLive, liveFile, reader: () => creds.createCredentialReader({ rootDir: () => root, liveFile: () => liveFile }) };
   }
 
-  const request = () =>
-    new Request("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "x-api-key": "OPENCODE-OWN-KEY", authorization: "Bearer OPENCODE-OWN-BEARER", "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "claude-haiku-5-5",
-        system: [{ type: "text", text: "sys" }],
-        tools: [{ name: "shell" }],
-        messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
-      }),
-    });
+  const request = () => buildAnthropicRequest({ "x-api-key": "OPENCODE-OWN-KEY", authorization: "Bearer OPENCODE-OWN-BEARER" });
   const bearer = (req) => req.headers.get("authorization");
 
   /** A resolver whose answers are scripted; records every call. */

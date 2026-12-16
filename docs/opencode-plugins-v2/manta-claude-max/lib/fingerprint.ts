@@ -14,7 +14,11 @@
 //                      came before it) and whether that message is a tool output (OpenCode pruning an old tool result reads `tool: true`).
 //                      Every message is hashed as it was built (the snapshot keeps one hash per message, the line only the verdict).
 //   out                the cache result: {s: HTTP status, cr: cache read, cw: cache write, in: uncached input tokens}. Written when the response
-//                      ends (the line waits for it, at most AWAIT_MS), absent when the response never ended (an abort).
+//                      ends or is cut (an aborted HTTP body, an OpenAI frame replaced by the next one, a failed response): counts the response
+//                      did not carry are null, so `out` with null counts means "ended, said nothing about the cache". The line waits for the
+//                      response, at most AWAIT_MS / MAX_AWAITING lines; a line whose end was never seen is written WITHOUT `out`: when it is
+//                      that old, when the process exits (an `exit` handler), or when the plugin is set up again in the same process (a reload).
+//                      A kill -9 / crash loses the lines still waiting (at most MAX_AWAITING).
 //   eff, agent         the reasoning effort / variant and the agent id of the request.
 //   proc, gen          the OpenCode process id and a counter of how often the plugin was set up in it (a reload): a restart or a reload
 //                      is the only reason a session's next line says `start` after earlier lines.
@@ -201,6 +205,16 @@ const MAX_PENDING = 64;
 /** How often the plugin was set up in this process: a reload runs setup again, which forgets every session's previous request. */
 let generations = 0;
 
+/**
+ * Every fingerprinter of this process. The held lines of one are written (without a result) when the process exits, and when a new one is
+ * created: a reload runs the plugin's setup again, and OpenCode offers the plugin no dispose hook to do it earlier.
+ */
+const instances = new Set<{ flushSync(): void }>();
+let exitHooked = false;
+function flushAll(): void {
+  for (const i of instances) i.flushSync(); // never throws: processOne / purge report to the log instead
+}
+
 type Line = Record<string, unknown>;
 
 export function createFingerprinter(opts: FingerprinterOptions = {}) {
@@ -212,6 +226,7 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
   const schedule = opts.schedule ?? ((fn: () => void) => void setImmediate(fn));
   const proc = opts.proc ?? process.pid;
   const gen = ++generations;
+  flushAll(); // a reload: what the previous setup still holds is written now
   const pending: { r: FingerprintInput; t: number; id: string }[] = [];
   let scheduled = false;
   const previous = new Map<string, Snapshot>();
@@ -402,5 +417,11 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
     purge(true);
   }
 
-  return { record, result, flushSync };
+  const self = { record, result, flushSync };
+  instances.add(self);
+  if (!exitHooked) {
+    exitHooked = true;
+    process.on("exit", flushAll); // synchronous writes only: nothing queued for later runs after this
+  }
+  return self;
 }

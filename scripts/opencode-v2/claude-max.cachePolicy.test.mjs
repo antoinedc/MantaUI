@@ -7,15 +7,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
+import { loadClaudeMax } from "./claude-max-kit.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const PLUGIN = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta-claude-max");
-const tree = await transpileTree(PLUGIN, {
-  rewrite: (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`),
-});
-const load = (n) => import(pathToFileURL(join(tree.dir, "lib", `${n}.mjs`)).href);
+const { tree, load } = await loadClaudeMax();
 const body = await load("body");
 const policy = await load("cachePolicy");
 const creds = await load("creds");
@@ -350,7 +344,7 @@ describe("the chosen lifetime reaches EVERY Anthropic model (token savings 4a)",
   /** The whole plugin pipeline with the REAL policy, a stored setting and the REAL fingerprint writer; returns the body that went out and the log line. */
   const send = async ({ stored, sessionID, model, extra = {} }) => {
     const dir = mkdtempSync(join(scratch, "fp-"));
-    const fp = (await import(pathToFileURL(join(tree.dir, "lib", "fingerprint.mjs")).href)).createFingerprinter({ dir: () => dir });
+    const fp = (await load("fingerprint")).createFingerprinter({ dir: () => dir });
     const ex = exchange.createExchange({
       resolver: { seatFor: async () => ({ ok: true, result: { seatId: null, live: true } }), refresh: async () => null, limit: async () => null, forget() {}, remember() {} },
       credentials: creds.createCredentialReader({ rootDir: () => join(scratch, "ttl-no-seats"), liveFile: () => liveFile }),
