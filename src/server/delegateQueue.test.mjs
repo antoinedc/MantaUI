@@ -11,7 +11,7 @@ import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
+import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 import { shellCapArmOf } from "./shellCapTrial.mjs";
 import { startJob, startQueued, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
 import { createRequestStore } from "./requests/store.mjs";
@@ -67,12 +67,7 @@ function world({ running = 0, tracker = 0, requestDelivery = null, extra = {} } 
     ...Array.from({ length: tracker }, (_, i) => runningJob(100 + i, { tracker: { itemId: "itm_1", labelId: "lbl_1", label: "needs review", round: 1, dispatchId: `dsp_${i}`, project: "p" } })),
   ];
   const calls = { create: [], move: [], send: [], window: [], synth: [], abort: [], addWorktree: [], stamp: [], kill: [], del: [], gate: [] };
-  const sessions = new Map([[PARENT, { id: PARENT, directory: REPO, agent: "build" }]]);
-  const active = new Set();
-  const inboxes = new Map();
-  const timelines = new Map();
-  const messages = new Map();
-  const windows = [{ index: 0, opencodeSessionId: PARENT, paneCurrentPath: REPO }];
+  const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
   for (const j of jobs) {
     // the seeded jobs are really going: their sessions are busy, so a settle pass leaves them running
     sessions.set(j.childSessionID, { id: j.childSessionID, parentID: OTHER, directory: REPO, agent: "build" });

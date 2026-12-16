@@ -6,21 +6,15 @@ import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
+import { join } from "node:path";
+import { loadMantaPlugin } from "./manta-plugin-kit.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const stub = (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`);
-
-const tree = await transpileTree(MANTA_DIR, { rewrite: stub });
+const { tree, imp } = await loadMantaPlugin();
 const scratch = mkdtempSync(join(tmpdir(), "shell-cap-test-"));
 after(() => {
   tree.cleanup();
   rmSync(scratch, { recursive: true, force: true });
 });
-const imp = (rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { capShellText, createShellCap, createShellCapArmLookup, saveFullOutput, SHELL_CAP_LIMIT, SHELL_CAP_HEAD, SHELL_CAP_TAIL, SHELL_CAP_FAILURES } = await imp("lib/shellCap.mjs");
 const pluginDef = (await imp("index.mjs")).default;
 

@@ -4,21 +4,14 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
-
-const HERE = dirname(fileURLToPath(import.meta.url));
-const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const stub = (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`);
+import { loadMantaPlugin } from "./manta-plugin-kit.mjs";
 
 const TOKEN = "9a8b".repeat(8);
 process.env.MANTA_SERVER_URL = "http://manta.test";
 process.env.MANTA_BOX_TOKEN = TOKEN;
 
-const tree = await transpileTree(MANTA_DIR, { rewrite: stub });
+const { tree, imp } = await loadMantaPlugin();
 after(() => tree.cleanup());
-const imp = (rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { createWebGuard, guardedInput, CHECK_UNAVAILABLE, WEB_GUARD_TIMEOUT_MS } = await imp("lib/webGuard.mjs");
 const pluginDef = (await imp("index.mjs")).default;
 
