@@ -494,9 +494,11 @@ test("shell cap trial: a request-bound follow-up round runs in its task's arm an
     messages[0].parts[0].state.input = { ...messages[0].parts[0].state.input, continueJob: old.id };
     const launch = (input) => continueJob(old.id, round({ prompt: input.brief, title: input.title }), w.deps);
     await delivery.dispatch({ tool: "agent_handoff", input: { ...body, continueJob: old.id }, launch });
+    const queuedId = w.jobs.find((j) => j.status === "queued").id;
     w.jobs.find((j) => j.status === "running").status = "done";
     await startQueued(w.deps);
-    const next = w.jobs.find((j) => j.status === "running" && j.id !== old.id);
+    const next = w.job(queuedId);
+    assert.equal(next.status, "running");
     assert.equal(next.shellCap, arm, `a round of an "${arm}" task is "${arm}"`);
     assert.equal(next.shellCapTask, "first_round_id");
     assert.deepEqual(w.calls.create.at(-1).metadata, { manta: { shellCap: arm, shellCapTask: "first_round_id", shellCapRound: next.id } });

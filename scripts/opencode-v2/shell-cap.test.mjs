@@ -75,16 +75,19 @@ describe("AC6.1: a long shell result is capped, with the failure and the way bac
   });
 
   test("a result OpenCode already cut keeps OpenCode's own file path and is cut from that file: the real start and a failure OpenCode dropped are kept", async () => {
-    const whole = log(60_000, 30); // the failure is on line 30: inside the first ~9,000 characters OpenCode drops
+    const whole = log(60_000, 150); // the failure is on line 150 (~6,700 characters in): past the kept start, inside the first 9,000 OpenCode drops
     const osFile = join(scratch, "sh_opencode.out");
     writeFileSync(osFile, whole);
-    const event = shellEvent(`${whole.slice(-51_000)}\n[showing lines 400-2000 of 2000; full output saved to ${osFile}]`);
+    const arrived = `${whole.slice(-51_000)}\n[showing lines 400-2000 of 2000; full output saved to ${osFile}]`;
+    const event = shellEvent(arrived);
     await capWith({ save: () => assert.fail("no copy is made when OpenCode already named the file") }).afterExecute(event);
     const seen = seenText(event);
     assert.ok(seen.length <= SHELL_CAP_LIMIT);
     assert.ok(seen.includes(`Full output: ${osFile} `));
     assert.ok(!seen.includes("[showing lines"), "OpenCode's own note is replaced, not repeated");
     assert.ok(seen.startsWith(whole.slice(0, SHELL_CAP_HEAD)), "the true start of the output");
+    assert.ok(whole.indexOf("FAIL src/parser") > SHELL_CAP_HEAD && whole.indexOf("FAIL src/parser") < 9_000, "fixture: the failure is in what OpenCode dropped");
+    assert.ok(!arrived.includes("FAIL src/parser"), "and not in what it sent");
     assert.ok(seen.includes("FAIL src/parser.test.mjs"), "the failure in the part OpenCode dropped");
     assert.ok(seen.endsWith(whole.slice(-SHELL_CAP_TAIL)));
     // its file unreadable: the result is left exactly as OpenCode cut it, and the failure is logged
