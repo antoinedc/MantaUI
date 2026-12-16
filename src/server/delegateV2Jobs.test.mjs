@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
+import { shellCapArmOf } from "./shellCapTrial.mjs";
 import { sessionExclusion } from "./knowledge/sessionMap.mjs";
 import {
   countsTowardCap,
@@ -1067,6 +1068,31 @@ test("C1 resume: a FRESH child the same way (create → move → window → send
   assert.equal(w.calls.kill[0].windowIndex, oldWindow);
   assert.equal(job.launch.restore, undefined, "the swap is complete");
   assert.deepEqual(w.calls.del, [], "the paused attempt's child is left alone");
+});
+
+// ---- the shell-output cap trial (token savings 6): the arm is fixed by the job's own session id, recorded on the job and stamped on its child ----
+
+test("shell cap trial: a launched job records its arm (from its own session id) and its child session carries the same stamp", async () => {
+  const w = world();
+  for (let i = 0; i < 4; i++) {
+    const id = await start(w, { name: `trial ${i}`, prompt: `trial job ${i}` });
+    const job = w.job(id);
+    assert.equal(job.shellCap, shellCapArmOf(job.childSessionID), "the record says the arm its own session id gives");
+    assert.deepEqual(w.calls.create.at(-1).metadata, { manta: { shellCap: job.shellCap } }, "the child carries it, where the plugin reads it");
+  }
+});
+
+test("shell cap trial: a resumed job keeps the arm its record has (it does not change with the fresh child's id); a job from before the trial gets no stamp", async () => {
+  for (const [arm, expected] of [["on", { manta: { shellCap: "on" } }], ["off", { manta: { shellCap: "off" } }], [undefined, { manta: {} }]]) {
+    const w = world();
+    const id = await pausedJob(w);
+    if (arm) w.job(id).shellCap = arm;
+    else delete w.job(id).shellCap;
+    const res = await resumeJob(id, w.deps);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(w.calls.create.at(-1).metadata, expected, `record arm ${arm}`);
+    assert.equal(w.job(id).shellCap, arm, "the record is unchanged");
+  }
 });
 
 test("C1 resume: the cap refuses a resume (retriable) and the job stays paused", async () => {

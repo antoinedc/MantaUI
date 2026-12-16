@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
+import { shellCapArmOf } from "./shellCapTrial.mjs";
 import { startJob, startQueued, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
@@ -823,7 +824,7 @@ test("a routine run's task keeps its own ids, is marked with its run, its child 
   assert.equal(rec.childSessionID, ids().childSessionId);
   assert.equal(rec.parentSessionID, PARENT, "a background task of the project chat");
   assert.equal(w.calls.create[0].id, ids().childSessionId);
-  assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1" } });
+  assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1", shellCap: shellCapArmOf(ids().childSessionId) } });
   assert.match(w.calls.send[0].text, /You can read, search and run commands, but you cannot edit files\./);
   assert.equal(w.calls.addWorktree.length, 0, "a read run makes no worktree");
 });
@@ -851,7 +852,7 @@ test("a routine run's task that finds the box full waits in the queue with the i
   await until(() => w.calls.send.length === 1);
   assert.equal(w.calls.create[0].id, ids().childSessionId);
   assert.equal(w.job(ids().jobId).status, "running");
-  assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1" } });
+  assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1", shellCap: shellCapArmOf(ids().childSessionId) } });
 });
 
 test("a run's task whose findings are all known ends withheld: nothing is posted to the chat", async () => {

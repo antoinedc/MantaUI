@@ -8,6 +8,7 @@
 // Prices: Anthropic list prices per MTok [input, cache read, 5-minute write, output], checked 2026-12-10 against the
 // store's own per-request cost (least squares, exact). A 1-hour write is 2x input (1.6x the 5-minute write).
 import { readFileSync } from "node:fs";
+import { renderShellCapArms, splitByShellCapArm } from "./shellCapArms.mjs";
 import { attribute, causeOf, defaultFingerprintPaths, loadFingerprints, sectionOf, withEarlier } from "./fingerprint-join.mjs";
 
 const d = JSON.parse(readFileSync(process.argv[2] || "scan.json", "utf8"));
@@ -113,6 +114,10 @@ for (const x of d.synth) add(`job result (${x.src || "other"}) -> ${kindOf(x.s)}
 for (const t of d.tools) add(`tool ${t.name}`, t.out, carry(t.s, t.seq, t.out));
 console.log("\n6. Injected text and its Anthropic carry cost (tokens = chars/4; attachments excluded)");
 for (const [k, v] of Object.entries(agg).sort((a, b) => b[1].usd - a[1].usd).slice(0, 18)) console.log(`   ${k.padEnd(40)} ${String(v.n).padStart(6)} ${M(v.tok).padStart(6)} tok  $${perDay(v.usd)}/day`);
+
+// 6b. the shell-output cap trial: job sessions split by the arm the box stamped on them (shellCapArms.mjs)
+console.log("\n6b. Shell-output cap trial, per arm (job sessions only; sessions with no stamp are not in the trial)");
+for (const line of renderShellCapArms(splitByShellCapArm({ reqs: anth, tools: d.tools, metaOf: (sid) => d.sess[sid]?.meta, carry }))) console.log(line);
 
 // 7. cache losses by the first section of the request that differed from the session's previous request (the plugin's fingerprint log)
 {
