@@ -95,6 +95,7 @@ export const KEPT_DIRECT_BY_NAME: readonly string[] = [
   "delegate_send",
   "delegate_stop",
   "handoff",
+  "notify",
   "agent_handoff",
   "agent_change",
   "agent_projects",
