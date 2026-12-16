@@ -133,6 +133,8 @@ describe("AC6.1: a long shell result is capped, with the failure and the way bac
       "Traceback (most recent call last):",
       "ValueError: invalid literal for int() with base 10: 'x'",
       "E   AssertionError: assert 2 == 3",
+      "E       assert 2 == 3",
+      "./main.go:12:2: cannot use x (variable of type int) as string value",
       "./main.go:12:2: undefined: foo",
       'Exception in thread "main" java.lang.NullPointerException',
       " × parses a nested list 3ms",
