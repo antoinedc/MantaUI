@@ -34,7 +34,7 @@ and worktree all belong to it.
 - **OpenCode tool** — the installed V2 plugin and standalone V1 registrar
   share the implementation (`docs/opencode-tools/INSTALL.md`). Five tools:
   `delegate`, `delegate_list`, `delegate_send`, `delegate_stop`, `delegate_extend`.
-  Guidance comes from `docs/opencode-tools/GUIDANCE.md`.
+  The tool description carries the usage guidance; `docs/opencode-tools/GUIDANCE.md` only holds the never-merge / no-polling boundaries (see `guidance-sync`).
 - **Thin registrar** — `fetch`es manta-server (no SSH hop). `delegate` POSTs
   `/api/delegate {prompt, model?, sessionID, directory}` → `{ok, id, job}`;
   `delegate_list` GETs `/api/delegate?sessionID=`; `delegate_stop` POSTs
