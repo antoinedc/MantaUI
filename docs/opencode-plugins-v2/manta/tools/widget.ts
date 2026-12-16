@@ -45,7 +45,7 @@ export const tools: ToolDef[] = [
           "Width in px of the reserved box. A HARD constraint, not a hint — the host reserves exactly this and never measures your HTML.",
         ),
         height: posInt(
-          "Height in px of the reserved box. A HARD constraint, not a hint: content taller than this is clipped or scrolls, content shorter leaves dead space. Measure the document's real height with Playwright (scrollHeight, with the fill rules neutralised, at the widths and states it will render at) rather than estimating it.",
+          "Height in px of the reserved box. A HARD constraint, not a hint: content taller than this is clipped or scrolls, content shorter leaves dead space. Measure the document's real height rather than estimating it.",
         ),
         aspectRatio: posNum(
           "Aspect ratio (width/height) for when exact px are unknown. Same hard-constraint semantics as width/height — the host never measures your HTML.",

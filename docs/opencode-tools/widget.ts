@@ -95,7 +95,7 @@ export const widget_show = tool({
       .positive()
       .optional()
       .describe(
-        "Height in px of the reserved box. A HARD constraint, not a hint: content taller than this is clipped or scrolls, content shorter leaves dead space. Measure the document's real height with Playwright (scrollHeight, with the fill rules neutralised, at the widths and states it will render at) rather than estimating it.",
+        "Height in px of the reserved box. A HARD constraint, not a hint: content taller than this is clipped or scrolls, content shorter leaves dead space. Measure the document's real height rather than estimating it.",
       ),
     aspectRatio: z
       .number()
