@@ -6,3 +6,5 @@ export function deriveWorktree(input: {
 }): { path: string; branch: string };
 
 export function isWorktreeDirtyError(stderr: string | null | undefined): boolean;
+
+export function isNoSpaceError(err: unknown): boolean;

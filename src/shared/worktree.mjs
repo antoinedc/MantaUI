@@ -5,6 +5,8 @@
 //                          a sibling worktree next to the repo root.
 //   isWorktreeDirtyError — classify git's "worktree remove" stderr so the
 //                          renderer can decide whether to confirm a force.
+//   isNoSpaceError       — is this error "the disk is full" (our own NO_SPACE
+//                          code, an ENOSPC errno, or git's own words for it).
 //
 // The slug comes from the one shared slug function, slugifyProjectName in
 // projectName.mjs (BET-1115).
@@ -75,4 +77,20 @@ export function isWorktreeDirtyError(stderr) {
   const hasDirtyHint =
     stderr.includes("modified") || stderr.includes("untracked");
   return hasForceHint && hasDirtyHint;
+}
+
+/**
+ * Is this error "there is no room on the disk"? One place decides, so a caller never string-matches git output itself.
+ * The error's `code` / errno comes first (our own `NO_SPACE`, node's `ENOSPC`, errno -28); git's words ("No space left on device",
+ * what `git worktree add` prints when the disk fills mid-checkout) are only the fallback, because git is run as a child process
+ * and reports through its stderr.
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isNoSpaceError(err) {
+  if (err == null) return false;
+  const e = /** @type {{ code?: unknown, errno?: unknown, message?: unknown }} */ (typeof err === "object" ? err : { message: String(err) });
+  if (e.code === "NO_SPACE" || e.code === "ENOSPC" || e.errno === -28 || e.errno === "ENOSPC") return true;
+  return typeof e.message === "string" && /no space left on device/i.test(e.message);
 }

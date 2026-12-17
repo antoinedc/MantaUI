@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   deriveWorktree,
   isWorktreeDirtyError,
+  isNoSpaceError,
 } from "./worktree.mjs";
 
 describe("deriveWorktree", () => {
@@ -110,5 +111,24 @@ describe("isWorktreeDirtyError", () => {
     expect(isWorktreeDirtyError("")).toBe(false);
     expect(isWorktreeDirtyError(undefined as unknown as string)).toBe(false);
     expect(isWorktreeDirtyError(null as unknown as string)).toBe(false);
+  });
+});
+
+describe("isNoSpaceError", () => {
+  it("recognises our own code and the errno before any text", () => {
+    expect(isNoSpaceError(Object.assign(new Error("x"), { code: "NO_SPACE" }))).toBe(true);
+    expect(isNoSpaceError(Object.assign(new Error("x"), { code: "ENOSPC" }))).toBe(true);
+    expect(isNoSpaceError({ errno: -28 })).toBe(true);
+  });
+
+  it("recognises git's own words as the fallback", () => {
+    expect(isNoSpaceError(new Error("git exited 128: fatal: unable to write file src/a.ts: No space left on device"))).toBe(true);
+  });
+
+  it("rejects other failures and empty input", () => {
+    expect(isNoSpaceError(new Error("git exited 128: fatal: not a git repository"))).toBe(false);
+    expect(isNoSpaceError(Object.assign(new Error("x"), { code: "EACCES" }))).toBe(false);
+    expect(isNoSpaceError(null)).toBe(false);
+    expect(isNoSpaceError(undefined)).toBe(false);
   });
 });
