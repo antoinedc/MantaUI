@@ -610,6 +610,9 @@ export function buildHandlers({
   // WS02 (SF-4): the box's reading of background-job records (read-only refusal,
   // job view, list labels, approve rule check). Null when not wired (tests).
   delegateView = null,
+  // The chat supervisor's record of the USER's Stop (src/server/chatSupervisor.mjs): told BEFORE the interrupt is sent, so the end that follows is known
+  // to be theirs and is never woken. Null when not wired (tests).
+  noteUserStop = null,
   // Agents engine (src/server/agents.mjs). Null when not wired (tests): the `agents:*` channels then answer a sentence.
   agents = null,
   requests = null,
@@ -1744,6 +1747,7 @@ export function buildHandlers({
     // stay parked) — matching the old "Stop, then the queued message goes out".
     "opencode:abort": async (sessionId) => {
       await delegateView?.assertWritable(sessionId);
+      noteUserStop?.(sessionId);
       return oc.interruptSession(sessionId, { resume: true });
     },
 

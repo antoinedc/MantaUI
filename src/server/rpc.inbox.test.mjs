@@ -57,6 +57,14 @@ test("opencode:abort is the user's Stop: it resumes the pending steering input (
   assert.deepEqual(log, [["interrupt", "ses_a", { resume: true }]]);
 });
 
+test("opencode:abort records the user's Stop BEFORE the interrupt is sent (the chat supervisor never wakes it)", async () => {
+  const log = [];
+  const oc = { interruptSession: async (sid, o) => log.push(["interrupt", sid, o]) };
+  const handlers = buildHandlers({ oc, noteUserStop: (sid) => log.push(["stop", sid]), ...stubRpcDeps() });
+  await dispatch(handlers, "opencode:abort", ["ses_a"]);
+  assert.deepEqual(log, [["stop", "ses_a"], ["interrupt", "ses_a", { resume: true }]]);
+});
+
 test("opencode:inbox answers the interpreter snapshot", async () => {
   const { handlers, log } = rig();
   assert.deepEqual(await dispatch(handlers, "opencode:inbox", ["ses_a"]), { epoch: "e", rev: 3, items: [] });
