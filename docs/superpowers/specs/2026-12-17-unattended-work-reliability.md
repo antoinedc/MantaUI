@@ -1,6 +1,6 @@
 # Unattended work keeps going: platform supervision, not another agent
 
-Date: 2026-12-17 · Status: root-cause spec, no code · Author: @tech-lead · Builds on #1934 (questions never stop a session), #1921/#1926 (Needs you), #1687 (job liveness), #1690 (background budget), #1575/#1586/#1666 (seats), BET-1047/1048 (usage-stopped record and resume).
+Date: 2026-12-17 (rev. 2, after the user's decisions) · Status: root-cause spec, no code · Author: @tech-lead · Builds on #1934 (questions never stop a session), #1921/#1926 (Needs you), #1687 (job liveness), #1690 (background budget), #1575/#1586/#1666 (seats), BET-1047/1048 (usage-stopped record and resume).
 
 ## 1. Problem
 
@@ -10,7 +10,7 @@ Date: 2026-12-17 · Status: root-cause spec, no code · Author: @tech-lead · Bu
 
 **Outcome wanted.** A night of unattended work on any box keeps moving when one model's plan runs out, when the box's processes hiccup, or when a lead asks a question. Work stops only for what genuinely needs the user, and the user sees each such stop once, in the morning, in the places they already look.
 
-**Main trade-off.** Keeping work moving means sometimes running it on a model other than the one the team pinned. The spec keeps every swap visible and never crosses a model the caller named for this one launch (§4.A).
+**Main trade-off.** The platform never chooses a model for the team (the user's decision, §5). It makes sure the lead that does choose is told, and is awake to act, and it stops retrying what cannot succeed before a known reset time.
 
 Times below are box-local (Paris, UTC+1). The opencode store keeps UTC, one hour earlier; the lead's brief quoted UTC.
 
@@ -48,25 +48,26 @@ Sources, all read-only:
 
 This is not an Envie problem. It is every project that pins an agent to the one seat that ran out.
 
-**Envie had already written the rule the platform should have applied.** `projects/envie…/decisions/agent-model-routing.md` (15 Dec) says: "When an OpenAI model hits its usage limit: the same task is re-queued on the Anthropic fallback instead of waiting for the limit to reset." Only a lead whose turn is alive can follow a rule written as prose. At 02:17 that worked. From 02:45 on there was no live turn.
+**Envie's lead already has the remedy; it needs to be told and to be awake.** `projects/envie…/decisions/agent-model-routing.md` (15 Dec) says: "When an OpenAI model hits its usage limit: the same task is re-queued on the Anthropic fallback instead of waiting for the limit to reset." The lead applies it itself, and the user confirms this is the intended way (§5). At 02:17 that worked. From 02:45 on there was no live turn to apply it, and tracker failures never reach the lead at all.
 
 ## 3. Root causes
 
 | # | Root cause | Class | Status |
 |---|---|---|---|
-| R1 | **A launch never asks whether its model can run.** An agent's `model:` pin (`agent.md`) is passed as a caller-named model, which is the "off switch" that Auto never routes over (`delegate.mjs` ≈1704–1721; handoffs `agents.mjs` ≈3017, tracker `agents.mjs` ≈9440). The box already knows the Codex seat is at 100 % until 21 Dec 23:02 from three sources: the usage meter, the background budget's `hit100At`, and the 429's `resets_at`. Codex has 1 seat. Claude has 10 seats with headroom. Auto routing is off on this box (`config.json` `modelRouting.enabled:false`), so nothing would have picked another model. | launch | CONFIRMED |
+| R1 | **A sub-agent launch on a used-up model fails to a lead that may not be there to see it.** An agent's `model:` pin (`agent.md`) is passed as a caller-named model (`delegate.mjs` ≈1704–1721; handoffs `agents.mjs` ≈3017, tracker `agents.mjs` ≈9440). The box already knows the Codex seat is at 100 % until 21 Dec 23:02 from three sources: the usage meter, the background budget's `hit100At`, and the 429's `resets_at`. The lead's own remedy works: at 02:17 it relaunched on another agent/model by hand, and the user confirms this happens regularly and is fine. It failed from 02:45 on because the lead's turn was parked (R4) and then dead (R6), and because tracker tasks fail with nobody telling the lead at all (R2, R3). | telling | CONFIRMED |
 | R2 | **Retries ignore what the failure says.** `retryableEnd` (`tracker/engine.mjs:39`) correctly sees a 0-token instant failure, then relaunches on the same model after 15/45/120 min (`RETRY_DELAYS_MS`), although the refusal names a reset 4.7 days away. It then holds each item separately: 13 near-identical Needs-you entries from one cause. The usage-stopped record misses all of these failures. Enrolment needs a `step.ended` event to learn the provider (`usageStopEnroll.mjs` ≈76–85: "Unknown provider … never enrols"), and a request refused on its first call has none. | retry | CONFIRMED |
-| R3 | **"Exhausted" becomes a silent multi-day wait.** The background budget refuses tracker launches whose agent's model is on an exhausted window (`backgroundBudget.mjs` ≈576–581, `agents.mjs` ≈9410). The row waits until the reset, with no fallback. 92 rows across 5 projects have waited since 15 Dec. | launch | CONFIRMED |
+| R3 | **"Exhausted" becomes a silent multi-day wait.** The background budget refuses tracker launches whose agent's model is on an exhausted window (`backgroundBudget.mjs` ≈576–581, `agents.mjs` ≈9410). The row waits until the reset, and no lead is told it could relaunch the work elsewhere. 92 rows across 5 projects have waited since 15 Dec. | telling | CONFIRMED |
 | R4 | **#1934's capture gives up after one try.** One transient opencode HTTP error ("socket hang up") on the placeholder reply makes the box delete its record and fall back to the blocking form (`taskQuestions.mjs` ≈318–336, `index.mjs` ≈3680–3690). The sweep that handles `pendingReply` never sees it: the record is gone. A lead's turn can then be held until something aborts the form: here, 2 h 48 min. | questions | CONFIRMED |
 | R5 | **Any opencode process started from an agent's shell can take over live sessions.** opencode-serve runs with `OPENCODE_DB` (and `OPENCODE_PASSWORD`) in its environment (`upgradeV2Service.mjs` `serviceEnvFor`). Every tool child inherits both. opencode resumes every "suspended" session at process start, whichever process that is (binary: `resumeSuspendedSessions`). A throwaway `opencode run` therefore re-ran 4 live sessions with no config and failed them. Side finding: every agent shell can read the serve's password. | isolation | CONFIRMED |
 | R6 | **Nothing revives a lead chat that ended on an error or a non-user interrupt while it still has work.** No sweep watches lead chats. Results, tracker posts and scheduled prompts queue behind the next turn, and only a person starts one. Results that finished at 02:53/03:02/03:29 were read at 10:19. | supervision | CONFIRMED (effect). Exactly why opencode doesn't drain the queue after an `interrupted` end: HYPOTHESIS (an interrupt is treated like the user's Stop) |
 | R7 | **An uncaptured question dies with its turn.** Because R4 left it as a bare form, the abort at 05:33 removed it. Only the 02:45 push ever showed it. | questions | CONFIRMED |
+| R8 | **Routines created from Manta's own conversation get Manta's home folder.** `routine_create` accepts any existing folder (`routines.mjs` ≈740–746). From Manta's conversation that is `/home/dev/.manta/agents/manta/home`, which maps to a project with no folder, so every run's launch fails "Box has no folder on this box" (`agents.mjs` ≈3284; `tracker_wait` reason `couldn't prepare the launch: Box has no folder on this box`). 11 of the box's routines point there today. Six failed this way on 17 Dec, and the lead fixed their folders by hand. Unattended by definition, so no one sees it until the morning. | routines | CONFIRMED |
 
-**The general cause in one sentence.** The platform holds the facts that decide whether unattended work can proceed: plan limits and reset times, which turns failed and why, what each lead still has waiting. But it leaves the reaction to an LLM turn that may not be running, and in three places (launch, retry, question reply) it acts once and never looks again.
+**The general cause in one sentence.** The platform holds the facts that decide whether unattended work can proceed: plan limits and reset times, which turns failed and why, what each lead still has waiting. But it relies on an LLM turn that may not be running to notice them, nobody supervises that turn, and in two places (retry, question reply) the platform acts once and never looks again.
 
 ## 4. Design
 
-Five deterministic parts in manta-server, plus one isolation fix. No new agent, no model call in any supervision path, and no new user-facing control (§9). Each part names what exists and what changes.
+Deterministic parts in manta-server: isolation (E), durable questions (D), a shared limit fact (L), a breaker that tells the lead (B), a supervision tree for chats (C) and a routine-folder fix (R). No model is ever swapped at launch (§5). No new agent, no model call in any level-1 supervision path, and no new user-facing control. Each part names what exists and what changes.
 
 ### 4.E Isolation: agent shells can't reach the production store (fixes R5)
 
@@ -74,8 +75,9 @@ Five deterministic parts in manta-server, plus one isolation fix. No new agent, 
 - **Defense in depth.**
   - The box notices a "restart" notice (`metadata.notice:"restart"`) in a session while its own opencode-serve did not restart.
   - It logs `[supervise] foreign-resume session=<id> pid-unchanged` and hands the session to §4.C as a transient failure.
+- **Test.** A child `opencode run` started from an agent's shell or a lead's shell (both are tool children of the serve) cannot open the live database: it sees no `OPENCODE_DB`, and a probe that runs `opencode run` with a temp HOME while a lead turn is running leaves that lead's transcript and status untouched (AC-E1).
 - **Upstream.** File with opencode: `run` (a one-shot CLI) should not resume other processes' suspended sessions.
-- **Why first.** It is a few lines. It also stops every agent shell from reading the serve's password.
+- **Why first, and urgent.** It is a few lines, and the hijack came from the lead's own throwaway `opencode run` live check: the next live check of any new provider repeats it. It also stops every agent shell from reading the serve's password.
 
 ### 4.D Durable questions: a lead's turn is never held by `question` (fixes R4, R7)
 
@@ -90,8 +92,7 @@ Five deterministic parts in manta-server, plus one isolation fix. No new agent, 
   - The chat hears the existing placeholder note on its next turn.
   - D1 makes "uncaptured" rare. D3 covers the rest: a form that ends aborted while uncaptured is stored from the `form.created` payload the box already received.
 - **Bound.** A lead's turn waits on `question` at most for the capture plus the first successful reply: seconds normally, ≤ ~2 min under load. D2 is the backstop.
-
-### 4.L Provider limit state: one shared fact (used by A, B and C)
+### 4.L Provider limit state: one shared fact (used by B and C)
 
 - **What exists.**
   - The usage poller: snapshots per adapter and seat, `recheckAdapterAtLimit` (`usage.mjs:166`).
@@ -100,237 +101,288 @@ Five deterministic parts in manta-server, plus one isolation fix. No new agent, 
   - The 429 body: `resets_at`, `X-Codex-Primary-Reset-At`.
 - **Change.** One read, `limitOf(providerID, seatId?) → { limited, resetsAt, source }`, fed by:
   - (a) the poller's windows (a fresh window ≥ 100 %);
-  - (b) every failed turn classified as a limit (`classifyLimitSignal`), **including a first-call refusal**. The session's model comes from the session record or the job record when no step event was seen; this closes the R2 enrolment gap.
+  - (b) every failed turn classified as a limit (`classifyLimitSignal`), **including a first-call refusal**. The session's model comes from the session or job record when no step event was seen; this closes the R2 enrolment gap.
   - (c) `resets_at` parsed from the refusal body when present.
-- An entry clears when the poller reads the window below 100 % or the reset time passes and a probe call succeeds. It is in memory and rebuilt from the poller at boot. It is not a new store.
-- `usage-stopped.json` enrolment also uses (b), so plan-limit stops of tasks show where the user already looks for "stopped by plan limit".
+- An entry clears when the poller reads the window below 100 %, or when the reset time passes and a call succeeds. It lives in memory and is rebuilt from the poller at boot. It is not a new store.
+- `usage-stopped.json` enrolment also uses (b), so task stops on a plan limit appear where the user already looks for "stopped by plan limit".
+- **It informs, it never chooses a model.** B uses it to stop futile retries. C uses it to time a wake.
 
-### 4.A Launch-time fallback (fixes R1, R3)
+### 4.B Breaker, and tell the lead (fixes R2, R3; with C, closes R1)
 
-**Where.** One function on the shared launch path (`startJob` / `startJobV2` model resolution), so handoffs, tracker handlers, routine runs, `agent_start_task` and `delegate_send` rounds all get it. The budget gate asks it first, so a budget check is made against the model that will actually run.
+**Never relaunch into a known wall.**
+- A failed end that §4.L classifies as a plan limit is not a "retry may help" end. The row goes to `waiting` with `next_at = resetsAt + jitter(0–10 min)` and `tracker_wait.kind = "limit"`, reason "the <provider> plan is at its limit until <time>".
+- That wait is not counted as a retry, creates no session and holds nothing.
+- Before every tracker launch, the dispatcher asks `limitOf` for the handler's model. A limited model means the row waits the same way. No session is created to discover what the box already knows.
+- The model is never swapped (§5).
 
-**The rule for a pin** (proposed; the user may override, §8 Q1):
+**Caps.**
+- The existing 3 retries stay for other infrastructure ends: stalled, lost, never-started.
+- New: at most **1 launch per item per hour**, for any reason.
+- New: at most **4 launches per item per label round** in total. Past that the item is held once, with the existing `user-visible` hold, worded with the last failure.
 
-| How the model was chosen | Pinned model's provider limited or unroutable | Swap allowed? |
-|---|---|---|
-| The **caller named it for this launch** (`model` on `agent_handoff`, `delegate`, `delegate_send`) | Refuse the launch at once, with the reason and reset time, to the caller's live turn. That turn can choose another model. No job is created. | Never: a named model is a deliberate per-call choice (the existing "off switch" semantics). |
-| The **agent's `model:` pin** in `agent.md` (a team default, the same for every task) | Launch on a fallback (below). | Yes, recorded and announced. |
-| No model (Auto or box default) | The existing router decides, with limited providers excluded. | Already the case when routing is on. |
+**One note per project, not one hold per item.**
+- A plan-limit wait never creates a Needs-you hold. The 13 Envie holds of this night become 0.
 
-**The fallback**, deterministic, no model call:
-1. Use the existing router's pure `chooseModel` with the pin as **incumbent**. This is the existing "model hint" path (`delegate.mjs` ≈1723–1737), used even when Auto routing is off, and only for this case.
-2. Restrict candidates to:
-   - **(i)** models the user ticked for subagents (the Sub ticks, `deactivatedSubagents`);
-   - **(ii)** the pinned model's band (`bandOf`: fast / balanced / deep), or the next band up if none qualifies;
-   - **(iii)** providers not limited per §4.L;
-   - **(iv)** tool-capable models.
-3. Nothing qualifies: no launch. The row waits until `resetsAt` (§4.B).
+**Tell the lead, once, so it can relaunch elsewhere, as it does today.**
+- When a project gets its first plan-limit wait in a limit episode (provider × seat × `resetsAt`), the box posts **one** message into that project's lead chat. The chat is the one the tracker already posts its Manta-only steps into (`trackerLedChat`), as a system-origin prompt like the existing tracker posts. Example: "The Codex plan is at its limit until Mon 21 Dec 23:02. These items wait for it: #176, #177, #186 (needs build, @dev). Relaunch any of them on another agent or model if they shouldn't wait."
+- Items that join the same episode later are appended into the next such post, at most one post per hour per project. When the limit resets, one short post says the remaining rows have restarted.
+- The post is a **pending event for the lead chat**: it wakes the lead through §4.C level 1 when the chat is idle, and is queued like any tracker post when the chat is busy.
+- What the lead does is its own call: relaunch with `agent_handoff` naming another model or agent, drop the item, or let it wait. The relaunch is the lead's existing remedy (02:17 this night).
+- **The 92 rows waiting since 15 Dec** have the budget's refusal reason `exhausted` on a limited window. They are reclassified to kind `limit`, and their leads get the same one post per project at the first pass after deploy. They are surfaced, not swapped.
 
-**Recording.**
-- The job carries `model` (what ran), `pinnedModel` and `fallback: { from, reason:"plan-limit"|"no-route", resetsAt }`.
-- The result message and the handoff tool's answer say it in one line: "Ran on Claude Sonnet 5.5 instead of GPT-6.2 Sol: the Codex plan is at its weekly limit until Mon 21 Dec 23:02." This mirrors the seat-move chat notice (`index.mjs` `onMoved`).
-- A lead whose project has a reviewer-family rule (Envie's "review GPT code on Anthropic") reads the actual builder model from that line. The platform does not enforce project prose.
+**Fleet.** The existing waiting phrase (`waitingPhrase`) gains the kind `limit`: "Waiting until Mon 23:02 — Codex plan limit". This is a wording on an existing status.
 
-**Budget.** The tracker's budget check runs against the fallback model. The 92 waiting rows would have launched on Claude, which had headroom. The essential-class rules of the budget are unchanged.
+### 4.C Chat supervision tree (fixes R6, R5's victims, and wakes leads for B)
 
-### 4.B Failure circuit breaker (fixes R2)
+Three levels. Each level supervises the one below it. Only level 1 is code that acts on its own; levels 2 and 3 are the existing Manta chats, given the facts by level 1.
 
-- **Classify a failed end before retrying.** A failed end that is a limit or no-route per §4.L (b) is not a "retry may help" end. It is:
-  - re-launched **at once on the fallback** (§4.A), not counted as a retry, at most once per item per limit episode; or
-  - with no fallback, the row goes to `waiting` with `next_at = resetsAt + jitter(0–10 min)` and `tracker_wait.kind = "limit"`, reason "the <provider> plan is at its limit until <time>". It is not counted, not held, and makes no new session.
-- **The relaunch cap stays and gets stricter.** The existing 3 retries remain for other infrastructure ends (stalled, lost, never-started). New: **at most 1 launch per item per hour** for any reason. **No launch** on a provider that §4.L says is limited.
-- **Surface once.**
-  - One `tracker_note` to Manta per project per provider limit episode: "6 items wait for the Codex plan (resets Mon 23:02); nothing else ticked can take them". It is sent only when no fallback exists.
-  - Fleet shows it through the existing waiting phrase (`waitingPhrase`, new kind `limit`).
-  - **No per-item Needs-you hold.** A plan limit is not a question for the user. If the user wants another model they already have the Sub ticks and the agent's model setting.
-- **Box-wide.** The breaker is keyed by provider and seat, not item. Once one launch learns Codex is limited, no other project launches on it either. The 112 doomed sessions become 0.
+```
+Level 3  the user's own Manta conversation       ← escalations from level 1 (any project)
+Level 2  each project's lead chat (Manta)        ← supervises its topics and its agents' tasks
+Level 1  deterministic supervisor in manta-server ← watches every lead chat; wakes it or escalates
+         workers: agent tasks (incl. @delivery-lead), tracker handlers, routine runs (job liveness, #1687)
+```
 
-### 4.C Chat supervisor (fixes R6, and R5's victims)
+**Level 1: deterministic code, for every lead chat.**
 
-- **What it watches.** Chats Manta leads: project lead chats and Manta's own. Never a user's plain chat, never a job session (jobs have liveness, #1687).
-- **It acts only when** the chat's last turn ended `failed` or `interrupted` **and** the chat has unfinished work:
-  - a running or queued job it started;
-  - a finished job whose result is not yet delivered or read;
-  - a pending tracker post, settled-question note or scheduled prompt;
-  - or the failed turn was answering the user (the user's message is the last one).
-- **Interrupt guard.** A user's Stop is never undone. The box records Stop requests it relays (chat inbox, Stop). An interrupt within 60 s of one is the user's, and the supervisor does nothing.
+*Which chats.* Chats Manta leads: each project's lead chat, and the user's own Manta conversation. Topics are inside a lead chat and are covered with it. Never a user's plain chat. Never a job session: those have job liveness (#1687).
 
-**What it does**, per error class of the ending turn:
+*Trigger: the last turn ended abnormally.*
+- It ended `failed` (any error).
+- Or it ended `interrupted` **not by the user**: a restart, a crash, a location eviction, or a foreign resume (§4.E).
+- Or it is **running with no progress past a limit**: no stream event for 30 min and no tool running, or a running tool past twice its own declared timeout. The supervisor aborts such a turn (recorded as a supervisor abort) and treats it as transient.
+- **Never a user Stop.** The box records every Stop it relays (the chat inbox's Stop, `abort` from any client) as `stoppedBy: "user"` with its time, distinct from every other abort. A turn that ends within 60 s of a recorded user Stop is the user's, and level 1 does nothing until the user writes again.
 
-| Class | Examples | Action |
-|---|---|---|
-| Transient | `provider.no-route` within 10 min of an opencode or manta restart or a foreign resume (§4.E); 5xx; network; "socket hang up"; overloaded; aborted by location eviction | Wake: deliver a short continue prompt through the existing prompt-delivery engine (the same path and origin style as the usage-resume engine's "Keep going"). Backoff 1, 5, 15 min. |
-| Plan limit on the chat's own model | `provider.quota` | Leave it to the existing usage-resume engine (BET-1048). With §4.L it now also triggers on first-call refusals. |
-| Not transient | `provider.auth` with a working seat, "Agent not found", context overflow | No wake. One `[supervise]` log line, and the chat's existing failed-turn display. |
-| `interrupted`, not by the user, with unfinished work | this night at 05:33 | Wake once, after which the transient rules apply. |
+*And the chat has work in flight* (any one of these):
+- jobs it launched that are running or queued (job store, `parentSessionID`);
+- results or answers delivered after its last turn and not yet processed: a finished job with `completionDelivery` pending or delivered after the last assistant message, a question answer, a §4.B limit post;
+- a turn cut mid-step: the last assistant message has no completion, or has a tool call in an error or aborted state;
+- scheduled check-ins in that chat (`schedule.mjs`) that fired or will fire while it is dead, or active tracker items whose label round it owns (the Manta-only steps posted into it).
 
-**Budgets (never loops):**
-- ≤ 3 wakes per failure episode. An episode ends with a turn that completes `succeeded`.
-- ≤ 6 wakes per chat per hour, ≤ 30 per chat per day.
-- A wake whose turn fails the same way counts. After the episode budget, one `tracker_note` / chat notice: "This chat stopped 3 times on <reason>; it will continue when you write to it."
-- Box-wide: ≤ 1 wake per second (staggered like usage resume).
+A chat with no work in flight is left alone, whatever its last turn did.
 
-**The prompt** is a system-origin message, `origin: "supervisor"`, like `settled`, never `user`. Text: "Continuing after the last turn stopped (<reason>). <n> results and <m> tracker posts are waiting." Request tracking does not count it as the user's words.
+*Actions.*
 
-**Cadence and inputs.**
-- A 60 s sweep plus event triggers (a `session.idle` with failed or interrupted outcome).
-- It reads only what the box already holds: session status (`sessionStatus`), the job store, the tracker queue, `handoffs.json` continuations.
-- No transcript reads. No model calls.
+| Situation | Action |
+|---|---|
+| Transient error: no-route, 5xx, network, "socket hang up", overloaded, interrupted by restart/crash/eviction/foreign resume, supervisor abort | Wake after **1, 5 and 30 min**, at most **3 per incident**. The wake is a system-origin prompt that mirrors today's "Keep going" (the usage-resume engine's), sent through the existing prompt-delivery engine, with a note listing what is pending: "Keep going. The last turn stopped (model unreachable after a restart). Waiting for you: 3 results (owner review, independent review, #182–#184 build), 1 tracker post." An incident ends when a turn completes `succeeded`. |
+| The chat's own model is at its plan limit (`provider.quota`, §4.L) | Wake **at the reset time** read from the usage meters. This is the existing usage-resume engine (BET-1048), which §4.L now also feeds from first-call refusals. Level 1 only makes sure a lead chat with work in flight is enrolled. |
+| Anything else (auth with a working seat, "Agent not found", context overflow, unknown), or 3 transient wakes used up | **Report once to level 3**: one message to the user's own Manta conversation, saying which chat, what failed, what is pending, and since when. Then nothing more for that incident. |
+
+*Budgets (never loops).* At most 3 wakes per incident, 6 per chat per hour and 30 per chat per day. Box-wide, at most 1 wake per second (staggered like usage resume). A wake that fails the same way counts. The level-3 report is once per incident.
+
+*Inputs and cadence.* A 60 s sweep plus event triggers (`session.idle` with a failed or interrupted outcome; a §4.B post or a job result arriving for an idle chat). Level 1 reads only what the box already holds: session status, the job store, the tracker queue, schedules, `handoffs.json` continuations, and the recorded Stops. It reads no transcripts and makes no model calls.
+
+*The pending-event wake* (used by §4.B, and by results arriving after an abnormal end): an idle lead chat whose last turn ended **normally** is woken by a §4.B limit post exactly as a tracker post wakes it today. An idle chat whose last turn ended abnormally is handled by the table above.
+
+**Level 2: the project's lead chat** supervises that project's topics and its agents' tasks, as it does today: it reads task results, relaunches, and decides. It gets two new inputs from level 1, both through existing message paths: the §4.B limit post, and wakes that say what is pending. It does not watch other projects.
+
+**Level 3: the user's own Manta conversation** receives escalations from level 1 about any project's lead chat that level 1 could not revive. When the escalation concerns Manta's own conversation, level 1 uses the existing notify routing instead (it cannot report a chat to itself).
+
+**Workers.** Agent tasks, tracker handlers and routine runs are workers, supervised by job liveness (#1687) and by their lead through results. **@delivery-lead stays a worker, never a supervisor** (§5).
+
+### 4.R Routines get a real project folder (fixes R8)
+
+- `routine_create` (and `routine_update` when it changes the folder) resolves the folder to a registered project that has a folder on this box (the same resolver the launch uses, `chatProject` / `registry.identify`).
+- Called from Manta's own conversation with no folder, or with a folder that maps to no project folder (Manta's home included), creation **refuses** with: "Routines run in a project's folder. Name the project or its folder (for example /home/dev/projects/envie)." Nothing is stored.
+- Existing routines pointing at Manta's home are listed once to Manta's own conversation with their names, so the lead can fix them (it did 6 by hand on 17 Dec). Nothing is moved automatically.
+- This is the error text of an existing tool. It adds no control.
 
 ### 4.X Observability and what the user sees
 
-- **Logs.** Every supervision action is one line with the prefix `[supervise]`:
-  - `fallback job=<id> agent=<slug> from=<model> to=<model> reason=plan-limit resets=<iso>`
+- **Logs.** One line per supervision action, with the prefix `[supervise]`:
   - `breaker item=<proj#n> provider=<p> wait-until=<iso>`
-  - `wake session=<id> class=<c> attempt=<n>/<budget>`
+  - `tell-lead project=<slug> provider=<p> items=<n> resets=<iso>`
+  - `wake session=<id> class=<c> attempt=<n>/3 pending=<summary>`
+  - `escalate session=<id> to=<manta-session> reason=<c>`
+  - `abort-stuck session=<id> idle=<min>`
   - `question-reply-retry form=<id> try=<n>`
   - `capture-sweep form=<id>`
   - `foreign-resume session=<id>`
+  - `routine-refused folder=<dir>`
+
   Plus one daily count line, in the style of the existing `[mem]` line.
 - **The user sees, on existing surfaces only:**
-  - In the lead chat: the one-line fallback sentence in the handoff answer and the result, and a supervisor continue notice. Both are like the existing restart and seat-move notices.
-  - In Fleet: "Waiting until Mon 23:02 — Codex plan limit", on the existing waiting status.
-  - In Needs you: real questions only. D3 keeps them. Plan limits no longer appear there.
-  - One morning-readable `tracker_note` per project per limit episode.
+  - in the lead chat: the limit post and wake messages, both system-origin like the tracker posts and the "Keep going" resume;
+  - in their own Manta conversation: one escalation per dead chat incident;
+  - in Fleet: "Waiting until … — Codex plan limit";
+  - in Needs you: real questions only (D3 keeps them; plan limits no longer appear).
 
 ## 5. Rejected alternatives
 
 | Alternative | Why not |
 |---|---|
-| **Add a delivery-lead agent to watch the night** | <ul><li>It is another LLM chat, so it fails exactly like the lead. It sits on the same box and the same opencode, and it would have been re-run with no config by the same foreign process at 03:24.</li><li>On this box `@delivery-lead` is pinned to `openai/gpt-6.2-astra`, the exhausted Codex seat: it would have been dead all night.</li><li>An agent can't revive its own dead turn, can't create quota, and can't see a lead's turn state except by reading transcripts. That costs tokens on every check, at 10x users × projects × checks per hour.</li><li>The facts it would act on are already in the server.</li></ul> The delivery lead stays what it is (plans and briefs), not a watchdog. |
-| **Make Manta (the lead model) responsible** ("supervise yourself") | The failure was precisely that the lead's turn was not running. Prose rules (Envie's fallback decision) worked at 02:17 and could not work at 02:46. |
-| **Turn Auto routing on box-wide** | <ul><li>It changes every launch's model for every user, not just the broken ones.</li><li>The user chose routing off.</li><li>It still wouldn't route over a named pin, which is how agent pins arrive today.</li></ul> §4.A uses the router's pure chooser only when the pin can't run. |
-| **Longer fixed retry delays** | They still burn sessions, and they still hold each item. The refusal states the reset, so use it. |
+| **Launch-time model fallback** (swap an agent's pinned model when its plan is used up) | **Rejected by the user (17 Dec):** "We don't need an automatic fallback. It's fine if a model is used there. As long as the main model on the conversation is not used up, which was the case here, it was just the sub-agent launch that was used up. And that actually happens quite regularly. And usually the model of the session is just launching it again with another agent. So this is handled already." The platform never chooses a model. It stops futile retries (§4.B), tells the lead (§4.B), and keeps the lead alive to act (§4.C). |
+| **Add a delivery-lead agent to watch the night** | <ul><li>It is another LLM chat, so it fails exactly like the lead. It sits on the same box and the same opencode, and it would have been re-run with no config by the same foreign process at 03:24.</li><li>On this box `@delivery-lead` is pinned to `openai/gpt-6.2-astra`, the exhausted Codex seat: it would have been dead all night.</li><li>An agent can't revive its own dead turn and can't see a lead's turn state except by reading transcripts, which costs tokens on every check.</li></ul> It stays a worker (§4.C). |
+| **Make Manta (the lead model) supervise itself** | The failure was precisely that the lead's turn was not running. Level 1 has to be code. Levels 2 and 3 are Manta, with the facts handed to them. |
+| **Turn Auto routing on box-wide** | <ul><li>It would choose models for every launch.</li><li>The user chose routing off, and rejected automatic fallback.</li></ul> |
+| **Longer fixed retry delays** | They still burn sessions on a wall whose reset time is in the error. |
 | **Make `question` block but time out after N minutes** | It still stalls the turn for N minutes and still loses the question. #1934's capture is right; it only needs to stop giving up (D1). |
-| **Keep the old blocking fallback when capture fails** | That turned one transient HTTP error into a 2 h 48 min stall. Fail open to "stored, keep retrying the reply", not to "block". |
-| **Move `OPENCODE_DB` into opencode's config file instead of env** | <ul><li>The binary reads it from env only: `OPENCODE_DB` handling in the 2.0.30 binary. Unverified whether a config key exists.</li><li>The password leak remains.</li></ul> Stripping both at the shell boundary fixes both. |
+| **Keep the old blocking fallback when capture fails** | That turned one transient HTTP error into a 2 h 48 min stall. |
+| **Move `OPENCODE_DB` into opencode's config file instead of env** | <ul><li>The binary reads it from env. Unverified whether a config key exists.</li><li>The password leak would remain.</li></ul> Stripping both at the shell boundary fixes both. |
+| **Wake every idle lead chat on any pending event** | A user Stop or a chat with nothing in flight must stay quiet. Level 1 acts only on an abnormal end with work in flight, or on its own §4.B post. |
 
 ## 6. Acceptance criteria
 
 Each criterion is testable on facts, with no model judgement.
 
-- **AC-E1.** From an agent's shell on a serve launched by the box, `env | grep -c '^OPENCODE_\(DB\|PASSWORD\)='` prints 0. A throwaway `opencode run` started there with a temp HOME/XDG while a lead turn is running produces **no** "server restarted" notice and no new `idle` row in that lead.
-- **AC-E2.** A restart notice in a session while the serve's pid is unchanged logs one `[supervise] foreign-resume` line.
-- **AC-D1.** With `replyQuestion` failing the first 2 calls ("socket hang up"), a lead's `question` is captured:
-  - stored `open` in Needs you;
-  - the turn continues within 30 s;
-  - no `pumpRest` fallback;
-  - 2 `question-reply-retry` lines.
+**Isolation (E)**
+- **AC-E1.**
+  - From an agent's shell and from a lead chat's shell on a serve launched by the box, `env | grep -c '^OPENCODE_\(DB\|PASSWORD\)='` prints 0.
+  - From either shell, a child `opencode run` with a temp HOME/XDG, started while a lead turn is running, cannot open the live database. That lead gets no "server restarted" notice and no new `idle` row, and its turn is untouched.
+- **AC-E2.** A restart notice in a session while the serve's pid is unchanged logs one `[supervise] foreign-resume` line and counts as a transient incident for level 1.
+
+**Questions (D)**
+- **AC-D1.** With `replyQuestion` failing on its first 2 calls ("socket hang up"), a lead's `question`:
+  - is stored `open` in Needs you;
+  - lets the turn continue within 30 s;
+  - triggers no blocking fallback;
+  - writes 2 `question-reply-retry` lines.
 - **AC-D2.** A chat question form whose `form.created` event was dropped is captured by the next sweep within 2 min.
-- **AC-D3.** A captured question whose form is aborted (location evicted) stays `open` in Needs you. Answering it delivers the answer to the chat.
-- **AC-L1.** A first-call `provider.quota` refusal with `resets_at` sets `limitOf(openai)` to limited until that time, and enrols the session in `usage-stopped.json`.
-- **AC-A1.** With Codex limited, a tracker "needs build" for an agent pinned to `openai/gpt-6.2-sol` launches on a Sub-ticked model of the same band from another provider. The job records `pinnedModel`, `model` and `fallback`. The result text carries the one-line sentence.
-- **AC-A2.** Same state, `agent_handoff` with `model:"openai/gpt-6.2-sol"` named: refused synchronously with the reset time. No job, no session.
-- **AC-A3.** A Sub-unticked model is never chosen as a fallback. With no qualifying model, nothing launches (see AC-B1).
-- **AC-A4.** A budget check for a pinned-but-limited agent is made against the fallback model. A row the old rule held as "exhausted" launches.
-- **AC-B1.** With Codex limited and no fallback ticked, 5 items labelled across 2 projects produce:
+- **AC-D3.** A captured question whose form is aborted stays `open` in Needs you. Answering it delivers the answer to the chat.
+
+**Limits and breaker (L, B)**
+- **AC-L1.** A first-call `provider.quota` refusal with `resets_at` sets `limitOf(openai)` to limited until that time and enrols the session in `usage-stopped.json`.
+- **AC-B1.** With Codex limited, 5 items with "needs build" for an agent pinned to Codex, across 2 projects, produce:
   - 0 sessions;
-  - 5 rows `waiting` until `resetsAt` + jitter, kind `limit`;
-  - one `tracker_note` per project;
-  - 0 Needs-you holds.
-- **AC-B2.** An item never launches more than once per hour, and never on a limited provider.
-- **AC-C1.** A lead chat whose turn ends `provider.no-route` within 10 min of a restart, with a queued job result, gets a continue prompt within 90 s. A second identical failure is retried at +5 min, a third at +15 min, then no more, plus one notice.
-- **AC-C2.** A chat the user stopped is never woken.
-- **AC-C3.** A lead chat that ends `interrupted` (not by the user) with 3 undelivered results is woken once, and the 3 results are in its next turn.
-- **AC-C4.** Budgets hold under a fake that fails every turn: ≤ 3 per episode, ≤ 6 per hour, and the sweep never sends 2 prompts to one chat in one minute.
+  - 5 rows waiting until `resetsAt` + jitter, kind `limit`;
+  - 0 Needs-you holds;
+  - exactly one limit post in each project's lead chat, listing that project's items and the reset time.
+- **AC-B2.**
+  - No tracker task is ever relaunched on a model that `limitOf` reports limited before `resetsAt`.
+  - No item launches more than once per hour, or more than 4 times per label round.
+- **AC-B3.** A sixth item joining the same episode within the hour is appended to the next post, not posted alone. When the limit resets, one post per project says the rows restarted.
+- **AC-B4.** No launch ever runs on a model other than the one named by the caller or the agent's pin.
+- **AC-B5.** On a copy of today's store, the 92 budget-`exhausted` rows are reclassified `limit`, and their 5 projects each get one post.
+
+**Supervision (C)**
+- **AC-C1.** A lead chat whose turn ends `provider.no-route` with a queued job result gets a "Keep going" prompt listing the pending result about 1 min later. If the next turn fails the same way: +5 min, then +30 min. Then exactly one escalation in the user's Manta conversation, and nothing more for that incident.
+- **AC-C2.** A turn ended by a recorded user Stop, and any turn ending within 60 s of one, is never woken and never escalated.
+- **AC-C3.** A lead chat that ends `interrupted` by a location eviction, with 3 undelivered results, is woken once, and the 3 results are in its next turn.
+- **AC-C4.** A lead chat whose own model is plan-limited is woken at the meter's reset time, not before.
+- **AC-C5.** A lead chat whose last turn ended abnormally but has no work in flight is not woken.
+- **AC-C6.** A turn busy with no stream event for 30 min and no running tool is aborted (`abort-stuck`). The abort is not recorded as a user Stop, and the chat is woken under the transient rules.
+- **AC-C7.** Budgets hold against a fake that fails every turn: at most 3 per incident and 6 per hour, never 2 prompts to one chat within one minute, and exactly one escalation.
+- **AC-C8.** A §4.B limit post wakes an idle lead whose last turn ended normally, exactly as a tracker post does today.
+
+**Routines (R)**
+- **AC-R1.**
+  - `routine_create` from Manta's own conversation with no folder, or with Manta's home folder, is refused with the folder sentence, and nothing is stored.
+  - With `/home/dev/projects/envie` it is created, and its first run launches in that folder.
+  - The 11 existing routines on Manta's home are listed once to Manta's conversation.
+
+**Observability (X)**
 - **AC-X1.** Every action above writes exactly one `[supervise]` line.
 
 ### 6.1 The night replayed, end to end
 
-Feasible on a Freestyle VM with the pinned opencode 2.0.30 and a fake OpenAI-compatible provider. Pattern: `scripts/opencode-v2/*.e2e.mjs`.
+Feasible on a Freestyle VM with the pinned opencode 2.0.30 and fake OpenAI-compatible providers (pattern `scripts/opencode-v2/*.e2e.mjs`).
 
 **Setup.**
-- 1 lead chat on model L.
-- Agents: `dev` pinned to a fake provider P1 that answers every request 429 with `resets_at = now + 4 d`, and `tech-lead` on P2 (healthy).
-- 3 items with "needs build" in 2 projects.
-- P2 Sub-ticked.
+- One project lead chat on model L.
+- The user's Manta conversation.
+- Agent `dev` pinned to a fake provider P1 that answers every request 429 `usage_limit_reached` with `resets_at = now + 4 d`.
+- Agent `tech-lead` on P2 (healthy).
+- 3 items with "needs build" for @dev in the project.
 
 **Script.**
-1. The lead hands one task to @dev, then calls `question`. The fake opencode proxy drops the first `replyQuestion` with a connection reset.
+1. The lead hands one task to @dev, then calls `question`. A fake proxy in front of opencode drops the first `replyQuestion` with a connection reset.
 2. Two @tech-lead jobs finish while that turn runs.
-3. From an agent shell, run `opencode run` with a temp HOME and XDG.
-4. Evict the lead's location (or kill and restart opencode-serve to force a real resume).
+3. From the lead's own shell, run `opencode run` with a temp HOME and XDG (this night's live check).
+4. Evict the lead's location, or kill and restart opencode-serve to force a real resume, so the lead's turn ends interrupted.
+5. Make the next lead turn fail with no-route three times (the proxy), then let it succeed.
 
 **Must show.**
-- 0 sessions on P1.
-- The @dev handoff and the 3 items run on P2, with the fallback sentence.
+- The @dev handoff fails once, its failure is delivered to the lead, and no tracker session ever runs on P1.
+- One limit post lists the 3 items and the reset time.
 - The question is in Needs you within 30 s, and the lead's turn continued.
-- No foreign restart notice.
-- After the eviction, the lead is woken once and receives both results.
+- Step 3 changes nothing in the lead.
+- After step 4, the lead is woken about 1 min later with both results and the limit post listed as pending.
+- In step 5, wakes come at +1, +5 and +30 min, then one escalation in the user's Manta conversation.
 - `[supervise]` lines match the actions one for one.
-- Total sessions created ≤ 6. The night created 53 for Envie alone.
+- Sessions on P1: exactly 1 (the lead's own handoff). The night created 53 for Envie alone.
 
 ## 7. Test plan
 
-- **Unit (pure functions, local, single files):**
-  - the pin rule table;
-  - the fallback chooser over a fixture catalogue (bands, ticks, limited providers);
-  - the end classifier (quota, no-route, auth, stalled), using the real error bodies from this night's store as fixtures with secrets stripped;
-  - breaker scheduling (`next_at = resetsAt + jitter`; 1 per hour);
-  - supervisor decision (class × unfinished work × Stop guard × budgets);
-  - the question-reply retry schedule.
-- **Integration (DI fakes, the existing test style):**
-  - tracker engine with a launch fake returning 0-token quota failures;
-  - `taskQuestions` with an `oc` fake that fails N replies;
-  - prompt delivery with a session-status fake.
-- **E2E on a VM:**
-  - §6.1;
-  - the AC-E1 shell-env probe on the pinned binary, which must also prove the hook point exists.
-- **Real-data gate** (copy of today's stores; nothing live written; like `scripts/tracker-wait-gate.mjs`): replay 15–17 Dec dispatch rows and failed sessions through the new decisions. Report:
-  - launches avoided;
-  - fallbacks;
-  - rows waiting until reset;
-  - holds avoided (expect 13 Envie holds to become 0);
-  - wakes the supervisor would have sent to `ses_fbce743c…` (expect 1 at ≈05:34, then results delivered).
-- **Gate for heavy runs.** Per the box rule: targeted tests while iterating, one full check on a Freestyle VM before merge.
+**Unit (pure functions, local, single files):**
+- the end classifier (quota, no-route, auth, stalled, interrupted-by-user vs not), using this night's real error bodies from the store as fixtures, with secrets stripped;
+- breaker scheduling (`next_at = resetsAt + jitter`, 1 per hour, 4 per round);
+- limit-post batching (one per project per episode, at most one per hour, a reset post);
+- the level-1 decision (trigger × work-in-flight × Stop guard × class × budgets);
+- the stuck-turn rule;
+- the question-reply retry schedule;
+- the routine folder resolver.
 
-## 8. Open questions (only the user can answer)
+**Integration (DI fakes, the existing test style):**
+- the tracker engine with a launch fake returning 0-token quota failures and a `limitOf` fake;
+- `taskQuestions` with an `oc` fake failing N replies;
+- prompt delivery with a session-status fake and recorded Stops;
+- routines `create` with a registry fake.
 
-1. **Pins.** Is an agent's `model:` pin a preference the box may swap when that model's plan is at its limit, announced each time (recommended, §4.A)? Or must some pins never be crossed? A per-agent "never swap" or "fall back to X" marker would be a new setting, so it needs your approval before it is specced.
-2. **Automatic continue turns.** Should the supervisor send continue prompts into chats Manta leads after a transient failure (≤ 3 per episode, never after your Stop)? This is the same kind of message as today's "Keep going" after a plan reset. Recommended: yes. Without it, R6 stays a "wait for you to type" problem.
+**E2E on a VM:**
+- §6.1;
+- the AC-E1 probe (agent shell and lead shell) on the pinned binary, which must also prove that the env-strip hook point exists.
 
-Everything else above is either existing behaviour extended or an internal rule.
+**Real-data gate** (a copy of today's stores, nothing live written; like `scripts/tracker-wait-gate.mjs`). Replay 15–17 Dec dispatch rows, failed sessions and the Envie lead's timeline through the new decisions, and report:
+- launches avoided (expect the 53 Envie and 112 box-wide failed sessions to become at most the leads' own handoffs);
+- holds avoided (13 → 0);
+- limit posts per project (the 92 rows → 5 posts);
+- wakes level 1 would have sent to `ses_fbce743c…` (expect about 03:25 after the foreign resume, and about 05:34 after the eviction, each listing the 3 results);
+- escalations;
+- routines refused or listed (11).
 
-## 9. Rollout order (smallest, highest value first)
+**Heavy runs.** Per the box rule: targeted tests while iterating, and one full check on a Freestyle VM before merge.
+
+## 8. Open questions
+
+1. **Stuck-turn threshold.** Is 30 min with no stream event and no running tool the right limit before level 1 aborts and wakes a lead's turn? Long fs-run gates run inside a tool, so they are not affected. Recommended: 30 min. This is a number, not a new control.
+
+## 9. Build order (smallest, highest value first)
 
 | Step | What | Fixes | Size |
 |---|---|---|---|
-| 1 | **4.E**: strip `OPENCODE_DB`/`OPENCODE_PASSWORD` from agent shells, plus the foreign-resume log | R5: no more hijacked live sessions, password no longer readable by agents | hours |
+| 1 (urgent) | **4.E**: strip `OPENCODE_DB`/`OPENCODE_PASSWORD` from agent and lead shells; foreign-resume log; the child-`opencode run` test | R5: the next live check of a provider can't hijack live sessions; agents can no longer read the password | hours |
 | 2 | **4.D1–D3**: retry the question reply, capture sweep, questions outlive their turn | R4, R7: the exact "a question was asked … and it blocked everything" | ~1 day |
-| 3 | **4.L + 4.B**: provider limit state (incl. first-call refusals) and the breaker | R2, plus R3's noise: 53 doomed sessions → 0; 13 holds → 1 note per project | ~1–2 days |
-| 4 | **4.A**: launch-time fallback for agent pins, budget checked on the real model | R1, R3: work actually continues (92 waiting rows and every overnight @dev build) | ~2 days; needs Q1 |
-| 5 | **4.C**: chat supervisor with budgets | R6: a lead that dies at 05:33 is back at 05:34 | ~2 days; needs Q2 |
+| 3 | **4.R**: routines refuse a folder that isn't a project's; list the 11 existing ones once | R8: six routine runs failing every night on "Box has no folder" | hours |
+| 4 | **4.L + 4.B**: shared limit fact (incl. first-call refusals), breaker, caps, one limit post per project to its lead | R2, R3, and the telling half of R1: 53 doomed sessions → 0; 13 holds → 0; 92 silent rows surfaced to 5 leads | ~1–2 days |
+| 5 | **4.C**: supervision tree, level 1 (wake/escalate), the recorded user Stop, the stuck-turn abort | R6, R5's victims, and the waking half of R1: a lead that dies at 05:33 is back at 05:34, or the user hears about it once | ~2 days |
 
-Steps 1–3 need no decision and are independent; they can be built in parallel. Step 4 depends on 3, because it uses `limitOf`. Step 5 depends on 1, for the restart and foreign-resume signal, and on 3.
+Steps 1–3 are independent and can be built in parallel. Step 4's limit posts work without step 5: they wake a lead that ended normally, as tracker posts do today. Step 5 makes them reach a lead that ended abnormally. Step 5 needs step 1's foreign-resume signal and step 4's `limitOf`.
 
 ## 10. Risks
 
 | Risk | Mitigation |
 |---|---|
-| A fallback model builds worse code than the pinned one, or breaks a project's reviewer-family rule | Same band only; Sub ticks only; every swap announced with the real model; the reviewer rule stays the lead's (it reads the line). Q1 lets the user forbid swaps per agent. |
-| The supervisor wakes a chat into a loop or burns a seat | Error-class gate, per-episode, hourly and daily budgets; never on auth or limit classes; the Stop guard; 1 per second box-wide. |
-| A wrong "limited" reading stops all launches on a healthy provider | An entry clears on the poller reading < 100 % or a successful call. The breaker holds only until `resetsAt`. A mis-parse falls back to today's 15/45/120 rule. |
-| Retrying `replyQuestion` answers a form the user just answered by hand | opencode refuses a reply to a non-pending form. The retry stops on "not pending" (the current code already relies on that). |
-| Stripping env breaks a tool that legitimately needs the serve | None of Manta's tools call opencode from a shell. The e2e probe proves the hook; the fallback is the `env -u` prefix. |
-| More silence: fewer Needs-you entries could hide a long stall | One note per project per episode, Fleet's waiting status with the reset time, and `[supervise]` daily counts. A routine can be added later if the user wants a morning digest. |
+| Level 1 wakes a chat into a loop or burns a seat | Trigger needs an abnormal end **and** work in flight; class gate; 3 per incident, 6 per hour, 30 per day; never on auth or limit classes (limit waits for the meter); the Stop guard; 1 per second box-wide; one escalation, then silence. |
+| A user Stop is mistaken for a crash | Every Stop the box relays is recorded as `stoppedBy:"user"` before the abort is sent. The 60 s guard also covers a Stop whose record write races the abort. A Stop issued outside the box (a raw opencode client) is not seen; it is treated as an interrupt with no cause, so level 1 wakes at most once and then escalates. |
+| The stuck-turn abort kills a legitimate long turn | It never fires while a tool is running within its own timeout. 30 min of total silence is the default (open question 1). |
+| A wrong "limited" reading stops launches on a healthy provider | An entry clears on a poller reading under 100 % or a successful call. The breaker holds only until `resetsAt`. A mis-parse falls back to today's 15/45/120 retries. |
+| Limit posts become noise across many items | One per project per episode, batched at most hourly, plus one reset post. |
+| Retrying `replyQuestion` answers a form the user just answered by hand | opencode refuses a reply to a non-pending form. The retry stops on "not pending". |
+| Stripping env breaks a tool that legitimately needs the serve | No Manta tool calls opencode from a shell. The e2e probe proves the hook point; the fallback is the `env -u` prefix. |
+| Escalations pile up in the user's Manta conversation after a bad night | One per incident per chat. A box-wide outage (opencode down) is one escalation through notify, not one per chat: level 1 sees that every chat failed with the same class within a minute and groups them. |
 
 ## 11. Scale
 
-- **Per box** (one user, several projects):
-  - **Launch checks:** one in-memory `limitOf` read plus one pure `chooseModel` per launch.
-  - **Supervisor:** one 60 s sweep over lead chats, a handful to tens per box, from in-memory status. Event triggers make it O(events), not O(transcripts).
-  - **Wake cost:** at most 30 prompts per chat per day, by budget. Typical expectation is 0–2 per night once steps 1–4 are in.
-  - **Model calls in any supervision path:** zero.
-- **At 10x and 100x users.** Every box runs its own supervisor over its own facts, with no shared service and no cross-box state. Cost grows with each box's lead chats and launches, not with users × checks. By contrast, an agent-based watchdog would cost one model call per lead per check. Inputs, unverified: ~5 projects per box, a check every 15 min → ~480 calls per box per day before it did anything.
-- **Provider side.** The breaker turns N doomed launches per limit episode (53 here, 112 box-wide) into 0, and staggers resumptions after a reset (jitter 0–10 min), so a fresh window isn't burnt at once.
+**Per box** (one user, several projects):
+- Level 1 runs one 60 s sweep over lead chats (a handful to tens per box) from in-memory state. Event triggers make it O(events), not O(transcripts).
+- Each tracker launch costs one in-memory `limitOf` read.
+- No level-1 path makes a model call.
+- Wakes are capped at 30 per chat per day. The expected count is 0–2 per night once steps 1–4 are in.
+- Levels 2 and 3 cost what a lead turn costs today, and only when level 1 hands them something.
+
+**At 10x and 100x users.** Every box supervises its own chats from its own facts, with no shared service and no cross-box state, so cost grows with each box's lead chats and launches, not with users × checks. An agent-based watchdog would cost one model call per lead per check (inputs unverified: ~5 projects per box, a check every 15 min → ~480 calls per box per day before it did anything).
+
+**Provider side.** The breaker turns N doomed launches per limit episode (53 here, 112 box-wide) into 0. Jitter (0–10 min) spreads the restart after a reset.
 
 ## 12. Notes for the builder brief (for @dev, through the lead)
 
 - Read first:
-  - `src/server/tracker/AGENTS.md` ("A failed end…", "launch hardening");
+  - `src/server/tracker/AGENTS.md` ("A failed end…", "launch hardening", "A queued task says why");
   - `src/server/handoff/AGENTS.md`;
-  - `docs/repo-notes/tool-delegate.md`;
+  - `docs/repo-notes/tool-delegate.md`, `docs/repo-notes/tool-routines.md` and `docs/repo-notes/chat-inbox.md` (Stop);
   - `docs/superpowers/specs/2026-12-15-non-blocking-questions.md`.
-- No agent name, label name or model name in product code (`noWorkflowVocabulary.test.mjs`). Bands and providers come from the catalogue.
-- No new user-facing control or workflow step. Q1 and Q2 must be answered before steps 4 and 5 ship.
+- No agent name, label name or model name in product code (`noWorkflowVocabulary.test.mjs`).
+- Never choose or swap a model (the user's decision, §5).
+- No new user-facing control or workflow step. Wakes mirror "Keep going"; posts mirror tracker posts; the routine refusal is a tool error.
 - Heavy runs go on Freestyle VMs (`~/.local/bin/fs-run.sh`). Iterate on targeted tests. One full check before merge.
