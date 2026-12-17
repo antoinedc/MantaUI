@@ -87,8 +87,11 @@ test("trackHttpLatency: records a finished request once under its route; /events
   trackHttpLatency({ method: "GET" }, res, "/api/version?x=1", r);
   res.emit("finish");
   res.emit("close");
-  trackHttpLatency({ method: "GET" }, new EventEmitter(), "/events", r);
-  trackHttpLatency({ method: "POST" }, new EventEmitter(), "/rpc/opencode:prompt", r);
+  for (const skipped of ["/events", "/pty", "/rpc/opencode:prompt"]) {
+    const other = new EventEmitter();
+    trackHttpLatency({ method: skipped === "/events" ? "GET" : "POST" }, other, skipped, r);
+    other.emit("finish");
+  }
   const closed = new EventEmitter();
   trackHttpLatency({ method: "POST" }, closed, "/api/upload", r);
   closed.emit("close"); // the client went away mid-request: still a duration
