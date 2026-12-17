@@ -118,24 +118,29 @@ const DoneRow = ({ text }: { text: string }) => (
 function QuestionItem({ item, info, offline, busyOpen, onOpen, onDone, onChanged }: { item: Base & { kind: "question"; q: TaskQuestion }; info: AgentInfo | undefined; offline: boolean; busyOpen: boolean; onOpen: (jobId: string) => void; onDone: (item: Item) => void; onChanged: () => void }) {
   const q = item.q;
   const [error, setError] = useState<string | null>(null);
-  const busy = useRef(false);
+  const pressed = useRef(false);
+  const [busy, setBusy] = useState<"submit" | "dismiss" | null>(null);
   const request = useMemo(() => taskQuestionRequest(q), [q]);
   const name = q.agentName || info?.name || "The agent";
   const note = questionAssumption(q, name);
 
-  // the card is synchronous and has no busy state: ignore a second press while the first is out, and say what happened
-  const run = async (call: () => Promise<unknown>, doneText: string) => {
-    if (busy.current) return;
-    busy.current = true;
+  // a press shows "Sending…" / "Dismissing…" and disables the card in the same frame (the state is set before the call is made), so a second press
+  // can't happen; the ref covers two presses before that render. The box answers once it has the answer; delivering it is its business after that.
+  const run = async (kind: "submit" | "dismiss", call: () => Promise<unknown>, doneText: string) => {
+    if (pressed.current) return;
+    pressed.current = true;
+    setBusy(kind);
     setError(null);
     try {
       await call();
     } catch (e) {
       setError(errText(e));
-      busy.current = false;
+      setBusy(null);
+      pressed.current = false;
       return;
     }
-    busy.current = false;
+    pressed.current = false;
+    setBusy(null);
     onDone({ id: item.id, urgency: item.urgency, project: item.project, at: item.at, kind: "done", was: "question", text: doneText });
     onChanged();
   };
@@ -150,16 +155,17 @@ function QuestionItem({ item, info, offline, busyOpen, onOpen, onDone, onChanged
       aside={q.taskName ? `on “${q.taskName}”` : null}
       error={error ?? q.error}
     >
-      <fieldset disabled={offline} title={offline ? UNREACHABLE_TITLE : undefined} className="m-0 min-w-0 border-0 p-0">
+      <fieldset disabled={offline || busy != null} title={offline ? UNREACHABLE_TITLE : undefined} className="m-0 min-w-0 border-0 p-0">
         <QuestionCard
           request={request}
+          busy={busy}
           failed={!!(error ?? q.error)}
           note={note ? <p className="m-0 mt-[10px] text-label leading-snug text-text-muted">{note}</p> : undefined}
           onReply={(answers) => {
             const chosen = answers.flat().map(stripRecommended).filter(Boolean).join(", ");
-            void run(() => window.api.agentsQuestionAnswer({ id: q.id, answers }), `Answer sent to ${name}${chosen ? `: “${chosen}”` : ""}.`);
+            void run("submit", () => window.api.agentsQuestionAnswer({ id: q.id, answers }), `Answer sent to ${name}${chosen ? `: “${chosen}”` : ""}.`);
           }}
-          onReject={() => void run(() => window.api.agentsQuestionDismiss({ id: q.id }), `Dismissed the question from ${name}.`)}
+          onReject={() => void run("dismiss", () => window.api.agentsQuestionDismiss({ id: q.id }), `Dismissed the question from ${name}.`)}
         />
       </fieldset>
       {/* a question asked in a chat has no task session to open: the answer card is all there is (a dead button is never drawn) */}
