@@ -2302,7 +2302,7 @@ export function createTrackerEngine({
       clearHeld(row);
       const answerSeq = event(i.id, "answered", actor, {
         by: "manta", via: "settle", reason: held.reason, question: held.text, ...(held.options ? { options: held.options } : {}), ...(held.recommended ? { recommended: held.recommended } : {}),
-        ...(held.manta ? { fromBookkeeping: true } : {}), choice: d.option, kind: d.kind, level: d.level, ...(d.why ? { why: oneLine(d.why, 200) } : {}),
+        choice: d.option, kind: d.kind, level: d.level, ...(d.why ? { why: oneLine(d.why, 200) } : {}),
       });
       if (d.kind === "close-item") {
         run("UPDATE item SET state_category='done', drop_reason=NULL, sort_due_at=NULL WHERE id=?", i.id);
@@ -2487,7 +2487,7 @@ export function createTrackerEngine({
   }
 
   /** Reasons whose sentence the screen words itself; the box's own text for them is left out of the wire so it isn't said twice. */
-  const SCREEN_WORDED = new Set(["no-handler", "label-repeat", "no-next-label", "stuck", "no-project", "duty-conflict"]);
+  const SCREEN_WORDED = new Set(["no-project", "duty-conflict"]);
   /**
    * The read the Fleet page needs: per project how many items are open and where each stands (`work`); the item a running task is for; every question the
    * tracker holds for the user. `runningJobIds`: the tasks running now (not paused, not ended), so an item whose task runs, or a chat handed over, is told apart from one nobody works on. Throws when the store can't be read (the caller then leaves the tracker out of the page).
@@ -2509,24 +2509,13 @@ export function createTrackerEngine({
     const itemOfJob = {};
     for (const r of all(`SELECT d.job_id AS job, i.number AS number, i.title AS title FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state IN ('claimed','launched') AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL
       UNION SELECT l.ref, i.number, i.title FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job' AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL`)) itemOfJob[r.job] = { number: r.number, title: r.title };
-    // Items nobody can take are each held, but the user is asked once per project and marker: the oldest of them speaks for the others (every
-    // item keeps its own hold; answering it or the marker's handler coming back releases them one by one as before).
-    const seenNoHandler = new Set();
-    // Only what the user can settle: a real ask, or a bookkeeping hold the sorter had its day with. The rest is with Manta.
-    const waits = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL ORDER BY json_extract(held,'$.since'), id").filter((i) => holdIsForUser(parse(i.held))).filter((i) => {
+    // Only what the user can answer: a model's, an agent's or the lead's real ask (and the box's own "no project" question). Bookkeeping and a task's failure are the lead's.
+    const waits = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL ORDER BY json_extract(held,'$.since'), id").filter((i) => holdIsForUser(parse(i.held))).map((i) => {
       const held = parse(i.held);
-      if (held.reason !== "no-handler") return true;
-      const key = `${i.project_slug ?? ""}|${normalise(held.subject ?? "")}`;
-      if (seenNoHandler.has(key)) return false;
-      seenNoHandler.add(key);
-      return true;
-    }).map((i) => {
-      const held = parse(i.held);
-      const progress = get("SELECT MAX(at) AS at FROM item_event WHERE item_id=? AND kind IN ('created','label-added','label-removed','state-set','owner-set','work-started','work-ended','code-version','handler-report')", i.id)?.at ?? null;
       const route = routeOf(i, held);
       const text = SCREEN_WORDED.has(held.reason) ? "" : held.text ?? "";
       return {
-        itemId: i.id, number: i.project_slug ? i.number : null, project: i.project_slug, title: i.title, reason: held.reason, text, since: held.since, ...(held.subject ? { subject: held.subject } : {}), ...(held.agent ? { agents: [held.agent] } : {}), ...(held.reason === "stuck" && progress != null ? { progressAt: progress } : {}),
+        itemId: i.id, number: i.project_slug ? i.number : null, project: i.project_slug, title: i.title, reason: held.reason, text, since: held.since, ...(held.subject ? { subject: held.subject } : {}),
         // what the card answers with: the question token, the sentence, the options a model gave, what the answer leads to, and when it last reached the user
         waitId: i.id, holdSeq: latestHeld(i.id)?.seq ?? 0, question: text,
         ...(held.options ? { options: held.options } : {}), ...(held.recommended ? { recommended: held.recommended } : {}), ...(route.kind === "apply" ? { choiceOnly: true } : {}),
