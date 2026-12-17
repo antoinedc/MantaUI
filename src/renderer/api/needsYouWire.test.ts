@@ -287,7 +287,7 @@ describe("Needs you: the renderer's client against the box's real engines", () =
       expect(hold(d)).toBeNull();
     });
 
-    it("sorter: an answer and a dismissal both make the item due for the sorter at once", async () => {
+    it("sorter: an answer is posted to the project's lead chat, which carries it out, and leaves the sorter alone; a dismissal makes the item due for the sorter at once", async () => {
       const make = async (title: string) => {
         const id = await w.file(title);
         await w.ask(id, { reason: "priority", text: "How urgent is this?" });
@@ -299,7 +299,9 @@ describe("Needs you: the renderer's client against the box's real engines", () =
       const wd = await pressed(d, "dismiss");
       expect([wa.next, wd.next]).toEqual([{ kind: "sorter" }, { kind: "sorter" }]);
       expect([itemWaitNext(wa).answer, itemWaitNext(wd).dismiss]).toEqual(["Manta picks the next step with your answer.", "Manta picks the next step without asking this again."]);
-      expect([dueAt(a), dueAt(d), hold(a), hold(d)]).toEqual([T0, T0, null, null]);
+      expect([dueAt(a), dueAt(d), hold(a), hold(d)]).toEqual([null, T0, null, null]);
+      expect(w.posts).toHaveLength(1);
+      expect(w.posts[0].text).toContain("How urgent is this?");
     });
 
     it("no project: an answer places the item in the project; a dismissal drops it", async () => {

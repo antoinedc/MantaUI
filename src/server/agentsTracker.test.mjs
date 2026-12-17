@@ -716,8 +716,8 @@ test("Needs you counts only the tracker's real asks and the bookkeeping holds se
       clock.now += 25 * 3_600_000;
       await tracker.tick();
       const after = await f.engine.needsYou();
-      assert.deepEqual(after.itemWaits.map((w) => [w.itemId, w.afterManta]), [[asked, undefined], [looping, true]], "sent back with the mark");
-      assert.equal(after.count, 2);
+      assert.deepEqual(after.itemWaits.map((w) => w.itemId), [asked], "the looping item went to the project's lead, never to the user");
+      assert.equal(after.count, 1);
     }, { extra: { trackerFleetView: (opts) => tracker.fleetView(opts) } });
   } finally {
     tracker.stop();
