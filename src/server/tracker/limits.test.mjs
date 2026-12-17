@@ -107,7 +107,7 @@ test("AC-B1: with the plan at its limit, five items marked for its handler acros
   assert.equal(w.launches.length, 0);
   assert.equal(lineCount(w, /^\[supervise\] breaker item=/), 5, "one breaker line per row");
   assert.equal(lineCount(w, /^\[supervise\] tell-lead project=/), 2, "one tell-lead line per post");
-  assert.match(w.lines.find((l) => l.startsWith("[supervise] tell-lead") && l.includes(P2)), /project=proj-2 provider=codex items=2 resets=2026-/);
+  assert.match(w.lines.find((l) => l.startsWith("[supervise] tell-lead") && l.includes(P2)), /project=proj-2 provider=codex items=2 resets=2027-/);
 });
 
 test("AC-B2: nothing launches on the limited handler before the reset time; after it, each row starts exactly once", async (t) => {
@@ -289,17 +289,23 @@ test("AC-B2: a label round is launched at most once an hour and at most four tim
   assert.equal(events(w, id, "held").length, 1, "held once");
 });
 
-test("a known plan limit is not chased: an item waiting for it for days is neither asked about nor held as stuck", async (t) => {
+test("a known plan limit is not chased: an item waiting for it for days is neither asked about nor held as stuck, while a stalled item of a plan with room still is", async (t) => {
   const w = world(t);
   w.limits.set("h1", CODEX);
-  const id = await itemIn(w, P, "Waits for the plan");
-  await label(w, P, id);
+  const waits = await itemIn(w, P, "Waits for the plan");
+  const stalls = await itemIn(w, P, "Stalled elsewhere");
+  for (const id of [waits, stalls]) await w.engine.set(as(P), { item: id, priority: "normal" });
+  await label(w, P, waits, "L1");
+  await label(w, P, stalls, "L2");
   await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 1, "only the plan with room launched");
   w.now += 3 * 24 * HOUR;
   await w.engine.tick();
   await w.engine.tick();
-  assert.equal(w.askOpts.filter((o) => o?.kind === "chase").length, 0, "the chaser was never asked about it");
-  assert.equal(w.engine.item(id).held, null);
+  const chased = w.asks.filter((_, n) => w.askOpts[n]?.kind === "chase");
+  assert.ok(chased.length >= 1, "the control: the item whose plan has room is chased");
+  assert.ok(chased.every((prompt) => prompt.includes("Stalled elsewhere") && !prompt.includes("Waits for the plan")), "the limit-waiting item is not in any chase");
+  assert.equal(w.engine.item(waits).held, null);
 });
 
 test("Fleet says a plan-limit wait with its end and whose plan; the long-wait note to Manta never speaks of it", async (t) => {
