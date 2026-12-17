@@ -285,7 +285,7 @@ test("AC-B2: a label round is launched at most once an hour and at most four tim
   await w.engine.dispatchDue();
   assert.equal(w.launches.length, 2, "no third launch from this world's point of view: the round already has " + LAUNCHES_PER_ROUND);
   const held = w.engine.item(id).held;
-  assert.equal(held.reason, "user-visible");
+  assert.equal(held.reason, "task-failed");
   assert.match(held.text, /"L1" on #1 stopped 4 times \(tried again 3 times\), the last time because: stalled: the last one/);
   assert.equal(events(w, id, "held").length, 1, "held once");
 });
