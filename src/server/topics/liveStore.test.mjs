@@ -115,3 +115,27 @@ test("a membership row written by a person is not replaced by the migration's in
     s.done();
   }
 });
+
+test("joinWork re-reads in its one write: a message with a row, a job with a link, a done topic or a topic of another thread each refuse the join; otherwise row + job + source land together", () => {
+  const s = scratch();
+  try {
+    const { store, live } = seeded(s.path);
+    live.createThread({ project: "ronda", key: "ses_b", liveSessionId: "ses_b", createdBy: "migration" });
+    live.createTopic({ id: "t_done", project: "envie", threadKey: "ses_a", title: "D", createdBy: "manta" });
+    live.setDone({ id: "t_done", at: 5000, kind: "done" });
+    live.createTopic({ id: "t_other", project: "ronda", threadKey: "ses_b", title: "O", createdBy: "manta" });
+    const join = (over) => live.joinWork({ sessionId: "ses_a", messageId: "m1", jobId: "j1", topicId: "t1", threadKey: "ses_a", at: 9000, ...over });
+    assert.equal(join({ topicId: "t_done" }), "refused");
+    assert.equal(join({ topicId: "t_other" }), "refused");
+    assert.equal(join({ topicId: "t_missing" }), "refused");
+    live.setRow({ sessionId: "ses_a", messageId: "m1", topicId: "t1", reason: "chip" });
+    assert.equal(join({}), "message-placed");
+    assert.equal(join({ messageId: "m2" }) , "joined");
+    assert.deepEqual([live.jobTopic("j1"), live.row("ses_a", "m2").reason, { ...live.jobSource("j1") }], ["t1", "handoff-joined", { session_id: "ses_a", message_id: "m2" }]);
+    assert.equal(join({ messageId: "m3" }), "job-placed");
+    assert.equal(live.row("ses_a", "m3"), null, "a refused or repeated join writes nothing");
+    store.close();
+  } finally {
+    s.done();
+  }
+});

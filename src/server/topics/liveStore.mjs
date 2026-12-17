@@ -17,6 +17,8 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS topic_schedule (topic_id TEXT NOT NULL, schedule_job_id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS topic_job (job_id TEXT PRIMARY KEY, topic_id TEXT NOT NULL, at INTEGER);
   CREATE INDEX IF NOT EXISTS topic_job_topic ON topic_job(topic_id);
+  CREATE TABLE IF NOT EXISTS topic_job_source (job_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, message_id TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS topic_job_source_message ON topic_job_source(session_id, message_id);
   CREATE TABLE IF NOT EXISTS topic_role (session_id TEXT PRIMARY KEY, project_slug TEXT NOT NULL, run_id TEXT);
   CREATE TABLE IF NOT EXISTS topic_note (topic_id TEXT PRIMARY KEY, asked TEXT, where_it_stood TEXT);
   CREATE TABLE IF NOT EXISTS topic_link_check (topic_id TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, final INTEGER NOT NULL DEFAULT 0);
@@ -25,7 +27,7 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS topic_replaced (old_id TEXT PRIMARY KEY, new_id TEXT NOT NULL, run_id TEXT NOT NULL, at INTEGER NOT NULL);
 `;
 /** Tables this file adds (the rollback test and the corpus tooling list them). */
-export const LIVE_TABLES = Object.freeze(["thread_revision", "topic_suggestion", "topic_promotion", "topic_card", "topic_hold", "topic_post", "topic_undo", "topic_schedule", "topic_job", "topic_role", "topic_note", "topic_link_check", "topic_quiet_day", "topic_applied", "topic_replaced"]);
+export const LIVE_TABLES = Object.freeze(["thread_revision", "topic_suggestion", "topic_promotion", "topic_card", "topic_hold", "topic_post", "topic_undo", "topic_schedule", "topic_job", "topic_job_source", "topic_role", "topic_note", "topic_link_check", "topic_quiet_day", "topic_applied", "topic_replaced"]);
 
 /** A membership row with this topic id says "plain chat, whatever its session says" (a message moved out of a topic). */
 export const PLAIN = "";
@@ -74,6 +76,38 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
       createdBy: r.created_by, startedFrom: r.started_from ?? null, doneAt: r.done_at ?? null, doneKind: r.done_kind ?? null, outcomeSeenAt: r.outcome_seen_at ?? null,
     };
   const threadRow = (r) => r && { key: r.key, project: r.project_slug, liveSessionId: r.live_session_id, createdBy: r.created_by, lastSeenAt: r.last_seen_at ?? null };
+
+
+  /** Write one message's row inside the caller's transaction; returns the row it replaced. */
+  const linkJobIn = (h, jobId, topicId, at, source) => {
+    h.run("INSERT INTO topic_job (job_id, topic_id, at) VALUES (?,?,?) ON CONFLICT(job_id) DO NOTHING", jobId, topicId, at);
+    if (source) h.run("INSERT INTO topic_job_source (job_id, session_id, message_id) VALUES (?,?,?) ON CONFLICT(job_id) DO NOTHING", jobId, source.sessionId, source.messageId);
+    h.run("UPDATE topic SET updated_at = ? WHERE id = ? AND (updated_at IS NULL OR updated_at < ?)", at, topicId, at);
+    bump(h, keyOfTopic(h, topicId));
+  };
+  const setRowIn = (h, { sessionId, messageId, topicId, reason, at = now() }) => {
+    const prev = h.get("SELECT topic_id, reason, at, run_id FROM topic_message WHERE session_id = ? AND message_id = ?", sessionId, messageId) ?? null;
+    h.run(
+      "INSERT INTO topic_message (session_id, message_id, topic_id, reason, at, run_id) VALUES (?,?,?,?,?,NULL) ON CONFLICT(session_id, message_id) DO UPDATE SET topic_id=excluded.topic_id, reason=excluded.reason, at=excluded.at, run_id=NULL",
+      sessionId, messageId, topicId, reason, at,
+    );
+    if (topicId !== PLAIN) {
+      h.run("UPDATE topic SET updated_at = ? WHERE id = ? AND (updated_at IS NULL OR updated_at < ?)", at, topicId, at);
+      const t = h.get("SELECT thread_key, done_at, outcome_seen_at FROM topic WHERE id = ?", topicId);
+      if (t?.done_at != null && at > t.done_at) h.run("UPDATE topic SET outcome_seen_at = NULL WHERE id = ?", topicId);
+      bump(h, t?.thread_key);
+    }
+    if (prev?.topic_id && prev.topic_id !== topicId) bump(h, keyOfTopic(h, prev.topic_id));
+    return prev;
+  };
+  /** Journal a move and mint its one-shot token, inside the caller's transaction. */
+  const journalMoveIn = (h, { sessionId, messageId, from, to, prev, jobs = [], at = now(), by = "user" }) => {
+    const seq = Number(h.run("INSERT INTO topic_move (session_id, message_id, from_topic, to_topic, at, by) VALUES (?,?,?,?,?,?)", sessionId, messageId, from, to, at, by).lastInsertRowid);
+    const token = `undo_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+    h.run("INSERT INTO topic_undo (token, seq, at, used_at, prev) VALUES (?,?,?,NULL,?)", token, seq, at, JSON.stringify({ sessionId, messageId, row: prev?.row ?? null, outcomeSeen: prev?.outcomeSeen ?? null, toTopic: to, ...(jobs.length ? { jobs } : {}) }));
+    h.run("DELETE FROM topic_undo WHERE at < ?", at - 7 * 24 * 3600_000);
+    return token;
+  };
 
   return {
     ensure,
@@ -177,22 +211,8 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
       ),
     membersOfTopic: (id, limit = 200) => rd((h) => h.all("SELECT session_id, message_id, at, reason FROM topic_message WHERE topic_id = ? ORDER BY at, message_id LIMIT ?", id, limit)),
     /** Write (or replace) one message's row. Reopens a Done topic by fact (the row is newer than `done_at`), so the outcome is unseen again. */
-    setRow({ sessionId, messageId, topicId, reason, at = now() }) {
-      return mutate((h) => {
-        const prev = h.get("SELECT topic_id, reason, at, run_id FROM topic_message WHERE session_id = ? AND message_id = ?", sessionId, messageId) ?? null;
-        h.run(
-          "INSERT INTO topic_message (session_id, message_id, topic_id, reason, at, run_id) VALUES (?,?,?,?,?,NULL) ON CONFLICT(session_id, message_id) DO UPDATE SET topic_id=excluded.topic_id, reason=excluded.reason, at=excluded.at, run_id=NULL",
-          sessionId, messageId, topicId, reason, at,
-        );
-        if (topicId !== PLAIN) {
-          h.run("UPDATE topic SET updated_at = ? WHERE id = ? AND (updated_at IS NULL OR updated_at < ?)", at, topicId, at);
-          const t = h.get("SELECT thread_key, done_at, outcome_seen_at FROM topic WHERE id = ?", topicId);
-          if (t?.done_at != null && at > t.done_at) h.run("UPDATE topic SET outcome_seen_at = NULL WHERE id = ?", topicId);
-          bump(h, t?.thread_key);
-        }
-        if (prev?.topic_id && prev.topic_id !== topicId) bump(h, keyOfTopic(h, prev.topic_id));
-        return prev;
-      });
+    setRow(a) {
+      return mutate((h) => setRowIn(h, a));
     },
     sourceOfSession: (sessionId) => rd((h) => h.get("SELECT topic_id, run_id FROM topic_source WHERE session_id = ?", sessionId) ?? null),
     sourcesOfTopic: (id) => rd((h) => h.all("SELECT session_id FROM topic_source WHERE topic_id = ? ORDER BY rowid", id).map((r) => r.session_id)),
@@ -214,12 +234,30 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
 
     // ---------- move journal and undo ----------
     /** Journal a move and mint its one-shot token. `prev` is the exact previous row (or null) and the target's outcome-seen mark. */
-    journalMove({ sessionId, messageId, from, to, prev, at = now(), by = "user" }) {
+    journalMove(a) {
+      return mutate((h) => journalMoveIn(h, a));
+    },
+    /**
+     * A person moves a message: the journal entry, the message's row and the jobs the box attached because of that message, in ONE transaction (a crash can't
+     * leave the message moved and its work behind). Moving to ANOTHER topic carries the message's jobs that are still in the topic it left; moving to plain
+     * chat leaves them where they are (a job with no topic would be placed again by the floor, over the person's move). The undo entry remembers the jobs.
+     * @returns {string} the undo token
+     */
+    moveMessage({ sessionId, messageId, from, to, prev, at = now() }) {
       return mutate((h) => {
-        const seq = Number(h.run("INSERT INTO topic_move (session_id, message_id, from_topic, to_topic, at, by) VALUES (?,?,?,?,?,?)", sessionId, messageId, from, to, at, by).lastInsertRowid);
-        const token = `undo_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
-        h.run("INSERT INTO topic_undo (token, seq, at, used_at, prev) VALUES (?,?,?,NULL,?)", token, seq, at, JSON.stringify({ sessionId, messageId, row: prev?.row ?? null, outcomeSeen: prev?.outcomeSeen ?? null, toTopic: to }));
-        h.run("DELETE FROM topic_undo WHERE at < ?", at - 7 * 24 * 3600_000);
+        const jobs = to && from && to !== from
+          ? h.all(
+              "SELECT s.job_id FROM topic_job_source s JOIN topic_job j ON j.job_id = s.job_id WHERE s.session_id = ? AND s.message_id = ? AND j.topic_id = ?",
+              sessionId, messageId, from,
+            ).map((r) => ({ jobId: r.job_id, fromTopicId: from }))
+          : [];
+        const token = journalMoveIn(h, { sessionId, messageId, from, to, prev, jobs, at });
+        setRowIn(h, { sessionId, messageId, topicId: to ?? PLAIN, reason: "moved", at });
+        for (const j of jobs) h.run("UPDATE topic_job SET topic_id = ? WHERE job_id = ?", to, j.jobId);
+        if (jobs.length) {
+          bump(h, keyOfTopic(h, from));
+          bump(h, keyOfTopic(h, to));
+        }
         return token;
       });
     },
@@ -240,6 +278,13 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
         if (p.toTopic) {
           if (p.outcomeSeen != null) h.run("UPDATE topic SET outcome_seen_at = ? WHERE id = ?", p.outcomeSeen, p.toTopic);
           bump(h, keyOfTopic(h, p.toTopic));
+        }
+        // the jobs that went with the message come back, unless something moved them again since
+        for (const j of p.jobs ?? []) {
+          if (Number(h.run("UPDATE topic_job SET topic_id = ? WHERE job_id = ? AND topic_id = ?", j.fromTopicId, j.jobId, p.toTopic).changes) > 0) {
+            bump(h, keyOfTopic(h, j.fromTopicId));
+            bump(h, keyOfTopic(h, p.toTopic));
+          }
         }
         h.run("UPDATE topic_undo SET used_at = ? WHERE token = ?", at, token);
         return true;
@@ -284,11 +329,26 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
     jobTopic: (jobId) => rd((h) => h.get("SELECT topic_id FROM topic_job WHERE job_id = ?", jobId)?.topic_id ?? null),
     jobsOfTopic: (id) => rd((h) => h.all("SELECT job_id, at FROM topic_job WHERE topic_id = ? ORDER BY at, job_id", id)),
     knownJobs: (ids) => rd((h) => { const s = new Set(); for (const id of ids) if (h.get("SELECT 1 AS x FROM topic_job WHERE job_id = ?", id)) s.add(id); return s; }),
-    linkJob(jobId, topicId, at = now()) {
-      mutate((h) => {
-        h.run("INSERT INTO topic_job (job_id, topic_id, at) VALUES (?,?,?) ON CONFLICT(job_id) DO NOTHING", jobId, topicId, at);
-        h.run("UPDATE topic SET updated_at = ? WHERE id = ? AND (updated_at IS NULL OR updated_at < ?)", at, topicId, at);
-        bump(h, keyOfTopic(h, topicId));
+    /** Link a job to a topic. `source` names the launching message the placement came from, so a later move of that message can carry the job. */
+    linkJob(jobId, topicId, at = now(), source = null) {
+      mutate((h) => linkJobIn(h, jobId, topicId, at, source));
+    },
+    /** The launching message a job was placed from (null for a link made without one). */
+    jobSource: (jobId) => rd((h) => h.get("SELECT session_id, message_id FROM topic_job_source WHERE job_id = ?", jobId) ?? null),
+    /**
+     * Place a hand-off's launching message and its job in an existing topic that a model check chose, in ONE transaction that first re-reads everything the
+     * check could not know: the message may have a row by now, the job a link, the topic may be gone, done, or of another thread.
+     * @returns {"joined"|"message-placed"|"job-placed"|"refused"}
+     */
+    joinWork({ sessionId, messageId, jobId, topicId, threadKey, at = now(), reason = "handoff-joined" }) {
+      return mutate((h) => {
+        if (h.get("SELECT 1 AS x FROM topic_message WHERE session_id = ? AND message_id = ?", sessionId, messageId)) return "message-placed";
+        if (h.get("SELECT 1 AS x FROM topic_job WHERE job_id = ?", jobId)) return "job-placed";
+        const t = h.get("SELECT thread_key, done_at FROM topic WHERE id = ?", topicId);
+        if (!t || t.thread_key !== threadKey || t.done_at != null) return "refused";
+        setRowIn(h, { sessionId, messageId, topicId, reason, at });
+        linkJobIn(h, jobId, topicId, at, { sessionId, messageId });
+        return "joined";
       });
     },
     scheduleTopic: (id) => rd((h) => h.get("SELECT topic_id FROM topic_schedule WHERE schedule_job_id = ?", id)?.topic_id ?? null),
