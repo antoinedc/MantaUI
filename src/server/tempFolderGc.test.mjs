@@ -461,6 +461,52 @@ test("stops at the time limit: the rest is left for the next run and the run doe
   }
 });
 
+test("the scan has half the time budget: past it, nothing more is measured and nothing is deleted", async () => {
+  const s = await sandbox();
+  try {
+    const p = await put(s.root, "old/f.txt", { ageH: 100 });
+    const real = Date.now();
+    let calls = 0;
+    // the first look at the clock is the run's start; every later one is 60 % into the 45 s budget
+    const now = () => (calls++ === 0 ? real : real + 0.6 * 45_000);
+    const r = await run(s, { now });
+    assert.equal(await exists(p), true);
+    assert.equal(r.removed, 0);
+    assert.equal(r.skipped.budget, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("the delete phase stops at the time limit part-way through an entry, which the next run finishes", async () => {
+  const s = await sandbox();
+  try {
+    for (let i = 0; i < 40; i++) await put(s.root, `big/f${i}.txt`, { ageH: 100, size: 10 });
+    await age(join(s.root, "big"), 100);
+    const real = Date.now();
+    let late = false;
+    const first = await run(s, {
+      batch: 8,
+      now: () => (late ? real + 46_000 : real),
+      fs: {
+        unlink: async (x) => {
+          late = true;
+          return fsp.unlink(x);
+        },
+      },
+    });
+    assert.equal(first.removed, 0);
+    assert.equal(first.skipped.budget, 1);
+    const left = (await readdir(join(s.root, "big"))).length;
+    assert.ok(left > 0 && left < 40, `left ${left}`);
+    const second = await run(s);
+    assert.equal(second.removed, 1);
+    assert.equal(await exists(join(s.root, "big")), false);
+  } finally {
+    await s.done();
+  }
+});
+
 test("stops at the freed-bytes limit", async () => {
   const s = await sandbox();
   try {
