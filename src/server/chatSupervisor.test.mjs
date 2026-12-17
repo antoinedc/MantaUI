@@ -148,7 +148,10 @@ describe("AC-C1: a no-route end with a queued result: wakes at +1, +5, +30 min, 
     assert.equal(r.toManta().length, 1, "one escalation");
     assert.match(r.toManta()[0].text, /ses_lead/);
     assert.match(r.toManta()[0].text, /3 wakes did not bring it back/);
-    await r.clock.advance(48 * HOUR);
+    for (let h = 0; h < 48; h++) {
+      await r.clock.advance(HOUR);
+      await r.sup.sweep(); // the sweep looks at the dead chat every minute in production
+    }
     assert.equal(r.toLead().length, 3, "no fourth wake");
     assert.equal(r.toManta().length, 1, "no second report");
   });
