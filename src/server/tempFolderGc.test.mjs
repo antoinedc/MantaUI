@@ -541,33 +541,52 @@ test("works in batches: never more than `batch` file-system calls at once, and g
   }
 });
 
-test("startTempFolderGc: one run shortly after boot, then on the interval, until stopped; unsafe folders are refused with a warning", async () => {
+async function until(cond) {
+  for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(cond(), "condition not reached");
+}
+
+test("startTempFolderGc runs once shortly after boot, before the first hour is up", async () => {
   const s = await sandbox();
   try {
     await put(s.root, "old/f.txt", { ageH: 100 });
     const lines = [];
-    const warns = [];
-    const gc = startTempFolderGc({
-      candidates: [s.root, "/"],
-      activeAreas: NO_AREAS,
-      held: NONE_HELD,
-      bootDelayMs: 5,
-      intervalMs: 40,
-      log: (l) => lines.push(l),
-      warn: (...a) => warns.push(a.join(" ")),
-    });
-    const until = async (cond) => {
-      for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 10));
-      assert.ok(cond(), "condition not reached");
-    };
-    await until(() => lines.length >= 3);
+    const gc = startTempFolderGc({ candidates: [s.root], activeAreas: NO_AREAS, held: NONE_HELD, bootDelayMs: 5, intervalMs: 3_600_000, log: (l) => lines.push(l) });
+    await until(() => lines.length >= 1);
+    gc.stop();
     assert.match(lines[0], /removed 1 entries/);
-    assert.match(lines[1], /removed 0 entries/);
-    assert.ok(warns.some((w) => /not sweeping \/: /.test(w)));
+    assert.equal(await exists(join(s.root, "old")), false);
+  } finally {
+    await s.done();
+  }
+});
+
+test("startTempFolderGc then runs on its interval, and not after stop()", async () => {
+  const s = await sandbox();
+  try {
+    const lines = [];
+    const gc = startTempFolderGc({ candidates: [s.root], activeAreas: NO_AREAS, held: NONE_HELD, bootDelayMs: 3_600_000, intervalMs: 30, log: (l) => lines.push(l) });
+    await until(() => lines.length >= 2);
     gc.stop();
     const n = lines.length;
     await new Promise((r) => setTimeout(r, 120));
     assert.equal(lines.length, n, "no run after stop()");
+  } finally {
+    await s.done();
+  }
+});
+
+test("startTempFolderGc refuses unsafe folders with a warning and still sweeps the safe ones", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "old/f.txt", { ageH: 100 });
+    const warns = [];
+    const lines = [];
+    const gc = startTempFolderGc({ candidates: [s.root, "/"], activeAreas: NO_AREAS, held: NONE_HELD, bootDelayMs: 5, intervalMs: 3_600_000, log: (l) => lines.push(l), warn: (...a) => warns.push(a.join(" ")) });
+    await until(() => lines.length >= 1);
+    gc.stop();
+    assert.ok(warns.some((w) => /not sweeping \/: /.test(w)), warns.join("|"));
+    assert.match(lines[0], /removed 1 entries/);
   } finally {
     await s.done();
   }
