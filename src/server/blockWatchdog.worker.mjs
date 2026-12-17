@@ -10,7 +10,7 @@ import { Session } from "node:inspector";
 import { parentPort, workerData } from "node:worker_threads";
 import { formatProfileLine, mayProfile, summarizeProfile, writeProfile } from "./cpuProfile.mjs";
 
-const { beat: sab, dir, thresholdMs, startAfterMs, pollMs, maxWindowMs, samplingIntervalUs, limits } = workerData;
+const { beat: sab, dir, thresholdMs, startAfterMs, pollMs, maxWindowMs, samplingIntervalUs, minGapMs, limits } = workerData;
 const beat = new BigInt64Array(sab);
 const post = (msg) => parentPort.postMessage(msg);
 
@@ -20,13 +20,16 @@ const send = (method, params) =>
   new Promise((resolve, reject) => session.post(method, params, (err, res) => (err ? reject(err) : resolve(res))));
 
 let lastAttemptAt = 0;
+let lastStartAt = 0;
 let disabledReported = false;
-/** The freeze being handled: { from: bigint (the heartbeat it froze at), state, started: Promise<boolean>|null }. */
+/** The freeze being handled: { from: the heartbeat stamp it froze at, profiling, closing, started: Promise<boolean> }. */
 let episode = null;
 
 const ms = (ns) => Number(ns) / 1e6;
 
 async function begin(ep) {
+  if (Date.now() - lastStartAt < minGapMs) return false; // a run of short freezes does not start the profiler over and over
+  lastStartAt = Date.now();
   const verdict = await mayProfile({ dir, lastAttemptAt, limits });
   if (!verdict.ok) {
     if (verdict.reason !== "cooldown" && verdict.reason !== "daily-cap" && !disabledReported) {
@@ -35,11 +38,14 @@ async function begin(ep) {
     }
     return false;
   }
-  lastAttemptAt = Date.now();
+  // One batch, not three round trips: V8 serves the main thread's inspector queue in an interrupt, and inside a native-heavy freeze (JSON.parse,
+  // a big sqlite read) an interrupt can take most of a second to be served, so each awaited step would cost that again. Messages run in order.
   try {
-    await send("Profiler.enable");
-    await send("Profiler.setSamplingInterval", { interval: samplingIntervalUs });
-    await send("Profiler.start");
+    await Promise.all([
+      send("Profiler.enable"),
+      send("Profiler.setSamplingInterval", { interval: samplingIntervalUs }),
+      send("Profiler.start"),
+    ]);
     ep.profiling = true;
     return true;
   } catch (e) {
@@ -60,8 +66,14 @@ async function finish(ep, blockedMs) {
     return;
   }
   if (blockedMs < thresholdMs) return; // a short freeze: the sampling window was cheap, nothing is kept
+  // From here on the freeze counts against the cooldown (a short one that was thrown away above does not).
+  lastAttemptAt = Date.now();
   const summary = summarizeProfile(profile, 10);
-  if (summary.totalMs > 0 && summary.idleMs / summary.totalMs > 0.5) return; // the machine slept or the thread was not really busy
+  if (summary.totalMs <= 0 || summary.idleMs / summary.totalMs > 0.5) {
+    // the machine slept, or the thread was not busy during the window: nothing worth keeping, but say so once per freeze
+    post({ type: "log", level: "log", line: `[cpu-profile] main thread silent for ${(blockedMs / 1000).toFixed(1)}s but the profile is ${Math.round((100 * summary.idleMs) / Math.max(summary.totalMs, 1))}% idle over ${summary.samples} samples; not kept` });
+    return;
+  }
   const written = await writeProfile({ dir, profile, blockedMs, limits });
   post({ type: "log", level: "log", line: formatProfileLine({ blockedMs, summary, file: written.file, bytes: written.bytes, why: written.why }) });
 }

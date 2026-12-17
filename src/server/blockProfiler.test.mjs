@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MODULE = pathToFileURL(new URL("./blockProfiler.mjs", import.meta.url).pathname).href;
-const BASE = { thresholdMs: 500, startAfterMs: 200, heartbeatMs: 50, pollMs: 50, maxWindowMs: 5000, samplingIntervalUs: 1000, limits: { minFreeBytes: 0 } };
+const BASE = { thresholdMs: 500, startAfterMs: 200, heartbeatMs: 50, pollMs: 50, maxWindowMs: 5000, samplingIntervalUs: 1000, minGapMs: 0, limits: { minFreeBytes: 0 } };
 
 /** Run a child that starts the profiler and then freezes its own main thread for each of `spins` ms (a function called busySpinForTest). */
 async function run({ spins, options = {}, env = {} }) {
@@ -21,7 +21,8 @@ async function run({ spins, options = {}, env = {} }) {
     const cfg = JSON.parse(process.env.CFG);
     const stop = startBlockProfiler({ ...cfg, log: out, warn: out });
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    function busySpinForTest(ms) { const t = Date.now(); let x = 0; while (Date.now() - t < ms) x += Math.sqrt(x + 1); return x; }
+    const rows = { rows: Array.from({ length: 40 }, (_, i) => ({ id: i, name: "row" + i, tags: ["a", "b"] })) };
+    function busySpinForTest(ms) { const t = Date.now(); let n = 0; while (Date.now() - t < ms) n += JSON.parse(JSON.stringify(rows)).rows.length; return n; }
     await sleep(400);
     for (const ms of cfg.spins) { busySpinForTest(ms); await sleep(700); }
     await sleep(600);
@@ -42,7 +43,7 @@ async function run({ spins, options = {}, env = {} }) {
 }
 
 test("a freeze past the threshold writes a profile that names the function that froze the thread, and logs one line about it", async () => {
-  const { dir, files, lines } = await run({ spins: [1500] });
+  const { dir, files, lines } = await run({ spins: [2500] });
   assert.equal(files.length, 1, `files: ${files}`);
   assert.match(files[0], /^cpu-\d{8}T\d{6}Z-\d+ms\.cpuprofile$/);
   const profile = JSON.parse(await readFile(join(dir, files[0]), "utf8"));

@@ -30,6 +30,7 @@ export function startBlockProfiler({
   pollMs = 200,
   maxWindowMs = 15_000,
   samplingIntervalUs = 2000,
+  minGapMs = 3000,
   limits = {},
   workerUrl = WORKER_URL,
 } = {}) {
@@ -41,7 +42,7 @@ export function startBlockProfiler({
     const beat = new BigInt64Array(sab);
     Atomics.store(beat, 0, process.hrtime.bigint());
     worker = new Worker(workerUrl, {
-      workerData: { beat: sab, dir, thresholdMs, startAfterMs, pollMs, maxWindowMs, samplingIntervalUs, limits: { ...DEFAULT_LIMITS, ...limits } },
+      workerData: { beat: sab, dir, thresholdMs, startAfterMs, pollMs, maxWindowMs, samplingIntervalUs, minGapMs, limits: { ...DEFAULT_LIMITS, ...limits } },
       resourceLimits: { maxOldGenerationSizeMb: 128 },
       execArgv: [], // the watchdog needs none of the main thread's flags (an inherited one the worker does not accept would stop it at start)
     });
