@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach } from "vitest";
+import { act } from "react";
 import { mount, type Harness } from "./testHarness";
 import { TranscriptTail, type TranscriptContext } from "./Transcript";
 
@@ -63,5 +64,39 @@ describe("TranscriptTail", () => {
   it("takes the todo checklist's place when there are no todos", () => {
     h = mount(<TranscriptTail context={ctx({ handoffCards: <div data-testid="hc" /> })} />);
     expect(h.container.querySelector('[data-testid="hc"]')).not.toBeNull();
+  });
+
+  describe("question cards", () => {
+    const request = { id: "que_1", sessionID: "ses_1", questions: [{ question: "Which branch?", header: "Branch", options: [{ label: "main", description: "" }], multiple: false }] };
+    const button = (text: string) => [...h!.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim().startsWith(text)) as HTMLButtonElement | undefined;
+
+    it("A1 a press reads Sending… and disables both buttons in the press's own render, before the handler settles; no second call; pressable again after", async () => {
+      const calls: unknown[] = [];
+      let settle!: () => void;
+      const onReplyQuestion = (q: unknown, a: unknown) => {
+        calls.push([q, a]);
+        return new Promise<void>((r) => (settle = r));
+      };
+      h = mount(<TranscriptTail context={ctx({ questions: [request] as never, onReplyQuestion })} />);
+      await act(async () => button("Submit")!.click());
+      expect(calls).toHaveLength(1);
+      expect(button("Sending…")!.disabled).toBe(true);
+      expect(button("Dismiss")!.disabled).toBe(true);
+      await act(async () => button("Sending…")!.click());
+      expect(calls).toHaveLength(1);
+      await act(async () => settle());
+      expect(button("Sending…")).toBeUndefined();
+      expect(button("Submit")!.disabled).toBe(false);
+    });
+
+    it("Dismiss reads Dismissing… while its handler is out", async () => {
+      let settle!: () => void;
+      h = mount(<TranscriptTail context={ctx({ questions: [request] as never, onRejectQuestion: () => new Promise<void>((r) => (settle = r)) })} />);
+      await act(async () => button("Dismiss")!.click());
+      expect(button("Dismissing…")!.disabled).toBe(true);
+      expect(button("Submit")!.disabled).toBe(true);
+      await act(async () => settle());
+      expect(button("Dismiss")!.disabled).toBe(false);
+    });
   });
 });

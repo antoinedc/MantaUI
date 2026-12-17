@@ -139,6 +139,34 @@ describe("ChatPanel — task questions", () => {
     expect(sendErrorText()).toBe("");
   });
 
+  it("A1 Submit reads Sending… with both buttons disabled while the box has not answered, a second press makes no second call, and the card leaves once the box lists it no more", async () => {
+    let ack!: (v: TaskQuestion) => void;
+    await open({ agentsQuestionAnswer: () => new Promise<TaskQuestion>((r) => (ack = r)) });
+    await click(byText("Submit"));
+    expect(byText("Sending…")!.disabled).toBe(true);
+    expect(byText("Dismiss")!.disabled).toBe(true);
+    await click(byText("Sending…"));
+    expect(api.calls.agentsQuestionAnswer).toHaveLength(1);
+    // the box has taken the answer in: it no longer lists the question (its delivery goes on after the response)
+    list = [];
+    await act(async () => ack(tq("tq_1", { delivering: { messageID: "msg_1", at: 1 } })));
+    await h!.flush();
+    expect(h!.text()).not.toContain("Which pages first?");
+    expect(sendErrorText()).toBe("");
+  });
+
+  it("A1 a refused answer leaves the card pressable again (Submit, not Sending…) with the reason on the send-error line", async () => {
+    let refuse!: (e: Error) => void;
+    await open({ agentsQuestionAnswer: () => new Promise<TaskQuestion>((_, rej) => (refuse = rej)) });
+    await click(byText("Submit"));
+    expect(byText("Sending…")).toBeTruthy();
+    await act(async () => refuse(new Error("Already sending your answer")));
+    await h!.flush();
+    expect(byText("Sending…")).toBeUndefined();
+    expect(byText("Submit")!.disabled).toBe(false);
+    expect(sendErrorText()).toBe("Already sending your answer");
+  });
+
   it("the card leaves when the hint refetch no longer lists the question", async () => {
     await open({ agentsQuestionAnswer: () => Promise.resolve(tq("tq_1", { state: "answered" })) });
     list = [];
