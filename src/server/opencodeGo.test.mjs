@@ -20,18 +20,15 @@ const USAGE_OK = fixture("usage.json");
 const UNAUTHORIZED = fixture("unauthorized.json");
 const FAKE_KEY = "oc_sk_FAKE_KEY_do_not_log_0123456789";
 
-function res(status, body, headers = {}) {
-  const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    headers: { get: (k) => lower[String(k).toLowerCase()] ?? null },
-    json: async () => {
-      if (body === undefined) throw new SyntaxError("Unexpected end of JSON input");
-      return body;
-    },
-  };
-}
+const res = (status, body, headers = {}) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  headers: { get: (name) => headers[String(name).toLowerCase()] ?? null },
+  json: async () => {
+    if (body === undefined) throw new SyntaxError("Unexpected end of JSON input");
+    return body;
+  },
+});
 
 const usageWith = (over) => ({
   usage: {

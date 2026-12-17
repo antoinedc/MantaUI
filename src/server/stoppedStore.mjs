@@ -6,7 +6,7 @@
 // Record fields are exactly spec §5's table — nothing extra:
 //   workspace   grouping (the project/workspace the conversation lives in)
 //   conversation  the row identity + grouping (the opencode session id)
-//   provider     usage-engine adapter id ("claude" | "codex" | "kimi" | "opencode-go") — the
+//   provider     usage-engine adapter id ("claude" | "codex" | "kimi") — the
 //                meter that gates the resume
 //   model        the model that was in flight (pinned on the continuation)
 //   window       "session" | "weekly" | "monthly", when the refusal named one
@@ -42,7 +42,7 @@ export { STORE_PATH };
  * @typedef {object} StoppedRecord
  * @property {string} workspace
  * @property {string} conversation
- * @property {"claude"|"codex"|"kimi"|"opencode-go"} provider
+ * @property {"claude"|"codex"|"kimi"} provider
  * @property {string} [model]
  * @property {UsageWindowKind|null} window
  * @property {number} stoppedAt
@@ -78,7 +78,7 @@ export async function saveStoppedState(state, path = STORE_PATH) {
  * @param {object} input
  * @param {string} input.workspace
  * @param {string} input.conversation
- * @param {"claude"|"codex"|"kimi"|"opencode-go"} input.provider
+ * @param {"claude"|"codex"|"kimi"} input.provider
  * @param {string} [input.model]
  * @param {UsageWindowKind|null} input.window
  * @param {number} input.stoppedAt
@@ -116,7 +116,7 @@ function indexOfRecord(state, conversation) {
  * @param {object} input
  * @param {string} input.conversation
  * @param {string} [input.workspace]
- * @param {"claude"|"codex"|"kimi"|"opencode-go"} input.provider
+ * @param {"claude"|"codex"|"kimi"} input.provider
  * @param {string} [input.model]
  * @param {UsageWindowKind|null} input.window
  * @param {number} input.stoppedAt
