@@ -4558,11 +4558,9 @@ describe("detectTypeaheadTrigger", () => {
 });
 
 describe("isKeyOnlyAuthProvider", () => {
-  it("is true for the API-key providers (both Kimi For Coding regions, OpenCode Go) and false for the seat providers, the retired Kimi id and anything else", () => {
-    expect(isKeyOnlyAuthProvider("kimi-code-plan-cn")).toBe(true);
-    expect(isKeyOnlyAuthProvider("kimi-code-plan-global")).toBe(true);
-    expect(isKeyOnlyAuthProvider("opencode-go")).toBe(true);
-    for (const v of ["kimi-for-coding", "anthropic", "openai", "opencode", "", null, undefined]) expect(isKeyOnlyAuthProvider(v)).toBe(false);
+  it("is true for the API-key providers (the Kimi row and both of its regions, OpenCode Go) and false for the seat providers and anything else", () => {
+    for (const v of ["kimi-for-coding", "kimi-code-plan-cn", "kimi-code-plan-global", "opencode-go"]) expect(isKeyOnlyAuthProvider(v)).toBe(true);
+    for (const v of ["anthropic", "openai", "opencode", "", null, undefined]) expect(isKeyOnlyAuthProvider(v)).toBe(false);
   });
 });
 

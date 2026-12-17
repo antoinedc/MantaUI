@@ -4176,6 +4176,9 @@ export type SubscriptionStatus = {
   // a Disconnect cannot be delivered — the UI shows `managedBy` instead.
   managedExternally: boolean;
   managedBy: string | null;
+  // Only on a row that stands for several opencode providers (the one Kimi row:
+  // one provider per region). The box reads that row's usage and health under these.
+  providerIDs?: string[];
 };
 
 export type SubscriptionConnectShape =

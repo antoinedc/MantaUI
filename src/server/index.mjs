@@ -622,7 +622,8 @@ const { stop: stopTempFolderGc } = startTempFolderGc({
 // Connected SUBSCRIPTION providers = those the box holds a credential for.
 async function connectedSubscriptionIds() {
   const held = new Set(await oc.readAuthedProviderIds());
-  return new Set(SUBSCRIPTION_PROVIDERS.map((p) => p.id).filter((id) => held.has(id)));
+  // The ids are opencode PROVIDER ids (the models' providerID): the Kimi row stands for its region providers.
+  return new Set(SUBSCRIPTION_PROVIDERS.flatMap((p) => p.regions ?? [p.id]).filter((id) => held.has(id)));
 }
 const summaryModel = createSummaryModel({
   listModels: () => oc.listModels({}, { strict: true }),
@@ -1065,8 +1066,8 @@ const { stop: stopUsagePoller, tick: usagePollerTick } = startUsagePoller(bus, {
   onSeatSignedOut: (args) => claudeSeatHealth.onSignedOut(args),
   onSeatOk: (args) => claudeSeatHealth.onSeatOk(args),
   // A Go key the usage call rejects (401 / 403) reaches the Accounts row and Auto through the account health.
-  onReading: ({ adapterId, ...reading }) => {
-    const providerID = providerIDForAdapter(adapterId);
+  onReading: async ({ adapterId, ...reading }) => {
+    const providerID = await providerIDForAdapter(adapterId);
     return providerID ? providerHealth.noteUsageRead({ providerID, ...reading }) : undefined;
   },
 });

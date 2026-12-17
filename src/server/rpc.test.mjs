@@ -658,9 +658,82 @@ test("opencode:provider-auth status reports connected from the AUTH STORE, not /
   const byId = Object.fromEntries(result.providers.map((p) => [p.id, p.connected]));
   assert.equal(byId.anthropic, true);
   assert.equal(byId.openai, false);
-  assert.equal(byId["kimi-code-plan-cn"], false);
-  assert.equal(byId["kimi-code-plan-global"], false);
-  assert.equal(byId["kimi-for-coding"], undefined, "the retired Kimi id is not a row any more");
+  assert.equal(byId["kimi-for-coding"], false);
+});
+
+// ---- Kimi: ONE row, the box picks the region (BET-72) ---------------------
+const KIMI_GLOBAL_URL = "https://api.kimi.ai/coding/v1/usages";
+const KIMI_CN_URL = "https://api.kimi.com/coding/v1/usages";
+
+// opencode stubs that record what the Kimi flow stores / removes; `kimiFetch` answers per usage URL.
+function kimiHarness({ authed = [], status = {} } = {}) {
+  const { deps } = makeDeps([]);
+  const stored = [];
+  const removed = [];
+  const probed = [];
+  deps.oc.setProviderApiKey = async (id, key) => (stored.push([id, key]), { ok: true });
+  deps.oc.removeProviderAuth = async (id) => (removed.push(id), { ok: true });
+  deps.oc.readAuthedProviderIds = async () => authed;
+  deps.kimiFetch = async (url) => (probed.push(url), { ok: (status[url] ?? 401) < 300, status: status[url] ?? 401 });
+  deps.restartOpencode = async () => ({ ok: true });
+  return { handlers: buildHandlers(deps), stored, removed, probed };
+}
+
+test("opencode:provider-auth status shows ONE Kimi row (kimi-for-coding), connected when either region holds a credential", async () => {
+  for (const [authed, want] of [[[], false], [["kimi-code-plan-global"], true], [["kimi-code-plan-cn"], true]]) {
+    const { handlers } = kimiHarness({ authed });
+    const { providers } = await handlers["opencode:provider-auth"]({ action: "status" });
+    const kimi = providers.filter((p) => /kimi/i.test(p.id));
+    assert.deepEqual(kimi.map((p) => p.id), ["kimi-for-coding"], "no second Kimi row");
+    assert.equal(kimi[0].label, "Kimi");
+    assert.equal(kimi[0].connected, want, JSON.stringify(authed));
+  }
+});
+
+test("opencode:provider-auth start for the Kimi row is the plain API-key form (nothing to ask opencode)", async () => {
+  const { deps } = makeDeps([]);
+  deps.oc.listProviderAuthMethods = async () => { throw new Error("must not ask opencode for Kimi's methods"); };
+  const handlers = buildHandlers(deps);
+  const r = await handlers["opencode:provider-auth"]({ action: "start", id: "kimi-for-coding" });
+  assert.deepEqual(r, { action: "start", shape: "api-key" });
+});
+
+test("opencode:provider-auth key on the Kimi row: a kimi.ai key is stored under the global region, kimi.com never asked", async () => {
+  const h = kimiHarness({ status: { [KIMI_GLOBAL_URL]: 200 } });
+  const r = await h.handlers["opencode:provider-auth"]({ action: "key", id: "kimi-for-coding", key: "sk-g" });
+  assert.deepEqual(r, { action: "key", ok: true, error: undefined });
+  assert.deepEqual(h.stored, [["kimi-code-plan-global", "sk-g"]]);
+  assert.deepEqual(h.probed, [KIMI_GLOBAL_URL]);
+});
+
+test("opencode:provider-auth key on the Kimi row: a kimi.com key falls through to the cn region", async () => {
+  const h = kimiHarness({ status: { [KIMI_GLOBAL_URL]: 401, [KIMI_CN_URL]: 200 } });
+  const r = await h.handlers["opencode:provider-auth"]({ action: "key", id: "kimi-for-coding", key: "sk-c" });
+  assert.equal(r.ok, true);
+  assert.deepEqual(h.stored, [["kimi-code-plan-cn", "sk-c"]]);
+  assert.deepEqual(h.probed, [KIMI_GLOBAL_URL, KIMI_CN_URL]);
+});
+
+test("opencode:provider-auth key on the Kimi row: both regions reject → ONE failure, nothing stored", async () => {
+  const h = kimiHarness({ status: { [KIMI_GLOBAL_URL]: 401, [KIMI_CN_URL]: 401 } });
+  const r = await h.handlers["opencode:provider-auth"]({ action: "key", id: "kimi-for-coding", key: "sk-bad" });
+  assert.deepEqual(r, { action: "key", ok: false, error: "unauthorized" });
+  assert.deepEqual(h.stored, []);
+});
+
+test("opencode:provider-auth key for any other provider still goes straight to opencode (no Kimi probe)", async () => {
+  const h = kimiHarness();
+  const r = await h.handlers["opencode:provider-auth"]({ action: "key", id: "opencode-go", key: "sk-go" });
+  assert.equal(r.ok, true);
+  assert.deepEqual(h.stored, [["opencode-go", "sk-go"]]);
+  assert.deepEqual(h.probed, []);
+});
+
+test("opencode:provider-auth disconnect on the Kimi row removes the credential from BOTH regions, then restarts opencode", async () => {
+  const h = kimiHarness();
+  const r = await h.handlers["opencode:provider-auth"]({ action: "disconnect", id: "kimi-for-coding" });
+  assert.deepEqual(r, { action: "disconnect", ok: true });
+  assert.deepEqual(h.removed, ["kimi-code-plan-global", "kimi-code-plan-cn"]);
 });
 
 test("opencode:provider-auth status rejects with the upstream error (no try/catch in handler)", async () => {
@@ -1602,11 +1675,9 @@ test("opencode:provider-auth start does NOT fire the detached callback for claud
   deps.oc.listProviderAuthMethods = async () => ({
     ok: true,
     methods: {
-      // anthropic (claude-login via empty URL) and kimi (the API-key method
-      // opencode 2.0.30 reports for both regions → api-key)
+      // anthropic (claude-login via empty URL) and kimi (no methods → api-key)
       anthropic: [{ type: "oauth", label: "Switch Claude Code account" }],
-      "kimi-code-plan-cn": [{ type: "api", label: "API key" }],
-      "kimi-code-plan-global": [{ type: "api", label: "API key" }],
+      "kimi-for-coding": [],
     },
   });
   deps.oc.startProviderOauth = async () => ({ ok: true, url: "", method: "auto" });
@@ -1618,10 +1689,7 @@ test("opencode:provider-auth start does NOT fire the detached callback for claud
   await handlers["opencode:provider-auth"]({ action: "start", id: "anthropic" });
   assert.equal(called, 0, "claude-login must NOT fire the callback");
 
-  for (const id of ["kimi-code-plan-cn", "kimi-code-plan-global"]) {
-    const r = await handlers["opencode:provider-auth"]({ action: "start", id });
-    assert.equal(r.shape, "api-key", `${id} connects with a pasted key`);
-  }
+  await handlers["opencode:provider-auth"]({ action: "start", id: "kimi-for-coding" });
   assert.equal(called, 0, "api-key (kimi) must NOT fire the callback");
 });
 

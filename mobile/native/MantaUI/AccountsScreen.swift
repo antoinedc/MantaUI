@@ -97,7 +97,8 @@ struct AccountsScreen: View {
     @ObservedObject var store: AccountsStore
     /// A provider to show first (tapped through from "Other subscriptions", or a
     /// Reconnect prompt). Accepts a seat provider id (`claude`, `codex`), an
-    /// opencode id (`anthropic`, `openai`, `kimi-code-plan-cn`, `kimi-code-plan-global`) or the alias `kimi`.
+    /// opencode id (`anthropic`, `openai`, `kimi-for-coding`, or one of Kimi's two region ids, which are the one Kimi
+    /// row) or the alias `kimi`.
     var focusProvider: String? = nil
     /// True when this screen is the only thing keeping the store reading (the
     /// Settings entry). False when an owner — the chat — already runs it.

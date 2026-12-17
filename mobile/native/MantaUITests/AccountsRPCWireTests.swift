@@ -156,10 +156,10 @@ final class AccountsRPCWireTests: XCTestCase {
         XCTAssertEqual(code.error, "unauthorized")
 
         AccountsCapturingURLProtocol.result = #"{"result": {"action": "key", "ok": true}}"#
-        let key = try await client.providerAuthKey(id: "kimi-code-plan-cn", key: "sk-secret")
+        let key = try await client.providerAuthKey(id: "kimi-for-coding", key: "sk-secret")
         assertSingleObject()
         XCTAssertEqual(lastObject?["action"] as? String, "key")
-        XCTAssertEqual(lastObject?["id"] as? String, "kimi-code-plan-cn")
+        XCTAssertEqual(lastObject?["id"] as? String, "kimi-for-coding")
         XCTAssertEqual(lastObject?["key"] as? String, "sk-secret")
         XCTAssertTrue(key.ok)
 

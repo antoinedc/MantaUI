@@ -60,6 +60,7 @@ import { resolveWorkspace } from "./peers.mjs";
 import * as providers from "./providers.mjs";
 import * as launchers from "./launchers.mjs";
 import * as subscriptionProviders from "./subscriptionProviders.mjs";
+import { connectKimiKey, disconnectKimi, KIMI_ROW_ID } from "./kimiRegion.mjs";
 import { toDeliverModel } from "./delegate.mjs";
 import { buildRoutingServices } from "./routingServices.mjs";
 import { restartOpencode, runServerSelfUpdate } from "./opencodeAdmin.mjs";
@@ -388,6 +389,9 @@ export async function providerAuthStart(oc, id, { onOauthEpoch } = {}) {
     );
     return { action: "start", shape: "api-key" };
   }
+  // A row that stands for several opencode providers (Kimi) is key-only by
+  // construction: there is no single integration to ask for methods.
+  if (entry.regions) return { action: "start", shape: "api-key" };
   const auth = await oc.listProviderAuthMethods();
   const methods =
     auth?.ok && auth.methods && typeof auth.methods === "object"
@@ -589,6 +593,8 @@ export function buildHandlers({
   // only). Production index.mjs does not pass it → the default is used,
   // identical to before.
   restartOpencode: restartOpencodeImpl = restartOpencode,
+  // The Kimi key check calls Kimi's own API (src/server/kimiRegion.mjs); injectable so tests never touch the network.
+  kimiFetch = fetch,
   checkServerUpdate = () => Promise.resolve({ available: false }),
   // Box-side CLI update detector (BET-1096). Null when not wired — the
   // `server:update-check` handler then returns the box verdict WITHOUT
@@ -2706,13 +2712,22 @@ export function buildHandlers({
         if (!key) {
           return { action: "key", ok: false, error: "bad_response" };
         }
-        const r = await oc.setProviderApiKey(id, key);
+        // Kimi: ONE row, no region picker — the box finds the region that accepts the key.
+        const r =
+          id === KIMI_ROW_ID
+            ? await connectKimiKey(key, {
+                setKey: (providerID, k) => oc.setProviderApiKey(providerID, k),
+                removeAuth: (providerID) => oc.removeProviderAuth(providerID),
+                authedIds: () => oc.readAuthedProviderIds(),
+                fetchImpl: kimiFetch,
+              })
+            : await oc.setProviderApiKey(id, key);
         if (r?.ok) nudgeSummaryModel();
         return { action: "key", ok: !!r?.ok, error: r?.ok ? undefined : r?.error };
       }
       if (action === "disconnect") {
         const id = String(req?.id ?? "");
-        const r = await oc.removeProviderAuth(id);
+        const r = id === KIMI_ROW_ID ? await disconnectKimi((providerID) => oc.removeProviderAuth(providerID)) : await oc.removeProviderAuth(id);
         if (!r?.ok) {
           return {
             action: "disconnect",

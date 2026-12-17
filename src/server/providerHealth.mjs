@@ -37,7 +37,7 @@ export const MIN_FAILURES_TO_DEPRIORITIZE = 2;
  *   (a `provider-health.needs-attention` event fires ONCE per transition)
  * @param {(adapterId: string) => Promise<boolean>|boolean} [deps.recheckAtLimit]
  *   wire to recheckAdapterAtLimit — a cheap metadata fetch, ZERO model calls
- * @param {(adapterId: string) => string|null} [deps.providerIDForAdapter]
+ * @param {(adapterId: string) => string|null|Promise<string|null>} [deps.providerIDForAdapter]
  *   adapter id -> opencode providerID (usage.mjs)
  * @param {(providerID: string) => string|null} [deps.adapterForProvider]
  *   opencode providerID -> its usage adapter id, for the meter recheck
