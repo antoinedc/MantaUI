@@ -19,6 +19,10 @@
 // then I/O outside it, then a second short read-decide-write that records the outcome.
 //
 // Nothing here marks a question answered before its delivery succeeded: a refusal leaves it `open` with `error` set.
+//
+// DURABLE (spec 2026-12-17-unattended-work-reliability §4.D): a placeholder reply that fails (opencode's HTTP surface hiccups: "socket hang up") never
+// takes the blocking path. The question stays stored `open` with `pendingReply`, the reply is retried (2, 5, 15, 30, 60 s, then every sweep) until it
+// goes through, the form is no longer pending, or 15 minutes have passed. A question outlives its turn: it is the user's, not the turn's.
 
 import fsPromises from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -39,9 +43,16 @@ const CLAIM_GRACE_MS = 90_000;
 /** A capture younger than this may still be between its store write and its reply. */
 const REPLY_GRACE_MS = 60_000;
 const MILESTONE_MAX = 120;
+/** The placeholder reply is retried after these waits; past the last one the sweep (every 60 s) goes on. */
+export const REPLY_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
+/** A reply that still hasn't gone through after this long is given up: the record fails and Needs you lists the pending form itself. */
+const REPLY_GIVE_UP_MS = 15 * 60_000;
+const REPLY_GIVE_UP = "The box couldn't answer the question's form for 15 minutes";
+/** What opencode answers to a reply for a form that is no longer pending (answered, cancelled, its turn aborted) or whose session is gone. */
+const FORM_SETTLED = /FormAlreadySettled|\b409\b/;
+const SESSION_GONE = /SessionNotFound|\b404\b/;
 
 const STORE_UNREADABLE = "Couldn't read the saved questions, so nothing was changed; try again";
-const LOST_IN_RESTART = "The task's question was lost in a restart";
 const ALREADY_SENDING = "Already sending your answer";
 const NO_SUCH_QUESTION = "That question no longer exists.";
 const NEEDS_ANSWER = "Answer every question first.";
@@ -61,7 +72,7 @@ const errorText = (e) => String(e?.message ?? e);
 
 // What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
 // eslint-disable-next-line no-unused-vars
-const wire = ({ childSessionID, formID, pendingReply, sent, ...q }) => structuredClone(q);
+const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, ...q }) => structuredClone(q);
 
 // a question the engine still owes something for: waiting for the user, being delivered, or answered but not yet sent
 const isLive = (q) => q.state === "open" || !!q.delivering || q.delivery === "continue-pending";
@@ -106,6 +117,7 @@ export function createTaskQuestions({
   projectOf = null,
   sessions = null,
   afterCapture = null, // (question, form) → called once a question has been stored and its form answered: the settle check (spec 2026-12-15 §5.4) hangs here
+  schedule = (fn, ms) => setTimeout(fn, ms).unref?.(), // (a test seam: the reply retries wait on it)
   log = console,
 } = {}) {
   const file = join(root, QUESTIONS_FILE);
@@ -273,16 +285,144 @@ export function createTaskQuestions({
   // capture
   // ---------------------------------------------------------------------------------------------------------------------
 
+  const say = (line) => log.info?.(line);
+
+  /** Is this form still waiting for a reply? "pending" | "gone" (answered, cancelled, its turn aborted, its session deleted) | "unknown" (opencode can't say right now). */
+  async function formState(sessionId, formID, err) {
+    if (err && FORM_SETTLED.test(errorText(err))) return "gone";
+    try {
+      const forms = (await oc.listQuestions?.(sessionId, { strict: true })) ?? [];
+      return forms.some((f) => f?.id === formID) ? "pending" : "gone";
+    } catch (e) {
+      return SESSION_GONE.test(errorText(e)) ? "gone" : "unknown";
+    }
+  }
+
+  // forms whose placeholder reply is being retried by a timer here (the sweep leaves those alone); how many retries each has had
+  const retrying = new Set();
+  const replyTries = new Map();
+
+  /** One stored question's bookkeeping after its form's reply: `fn(q)` edits it. No-op (null) when it is gone or no longer waiting on the reply. */
+  async function updateWaiting(recId, fn) {
+    try {
+      return await mutate((list) => {
+        const q = list.find((x) => x.id === recId);
+        if (!q || !q.pendingReply) return { write: false, result: null };
+        q.pendingReply = false;
+        fn(q);
+        return { write: true, result: wire(q) };
+      });
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't record the reply to ${recId} (the sweep will): ${errorText(e)}`);
+      return null;
+    }
+  }
+
+  /**
+   * One placeholder reply that is being retried. `target`: `{ formID, sessionId, fields, recId (null: no record of its own), since }`.
+   * @returns {Promise<"done" | "retry">}
+   */
+  async function attemptReply(target) {
+    const n = (replyTries.get(target.formID) ?? 0) + 1;
+    replyTries.set(target.formID, n);
+    if (target.recId) {
+      // the record is gone (a retire, a prune) or no longer waiting on the reply: nothing to do
+      let waiting = false;
+      try {
+        waiting = await mutate((list) => ({ write: false, result: list.some((x) => x.id === target.recId && x.pendingReply) }));
+      } catch (e) {
+        log.warn?.(`[task-questions] ${errorText(e)}`);
+        return "retry";
+      }
+      if (!waiting) return "done";
+    }
+    say(`[supervise] question-reply-retry form=${target.formID} try=${n}`);
+    try {
+      await oc.replyQuestion({ requestId: target.formID, sessionId: target.sessionId, answers: Array.from({ length: target.fields }, () => [PLACEHOLDER_ANSWER]) });
+    } catch (e) {
+      log.warn?.(`[task-questions] retrying the reply to ${target.formID} failed: ${errorText(e)}`);
+      if ((await formState(target.sessionId, target.formID, e)) === "gone") {
+        // the form is settled: its turn is over (or the reply had gone through before the connection dropped). The question is still the user's, so it stays open
+        if (target.recId) {
+          const q = await updateWaiting(target.recId, () => {});
+          if (q) await finishCapture(q, null);
+        }
+        return "done";
+      }
+      if (now() - target.since > REPLY_GIVE_UP_MS) {
+        if (target.recId) {
+          const q = await updateWaiting(target.recId, (x) => {
+            if (x.state === "open") {
+              x.state = "failed";
+              x.error = REPLY_GIVE_UP;
+            }
+          });
+          if (q) hint(q);
+        }
+        return "done";
+      }
+      return "retry";
+    }
+    if (target.recId) {
+      const q = await updateWaiting(target.recId, () => {});
+      if (q) await finishCapture(q, null);
+    }
+    return "done";
+  }
+
+  /** The timer loop of a reply that failed: 2, 5, 15, 30, 60 s, then the sweep takes over. */
+  function startReplyRetry(target) {
+    if (retrying.has(target.formID)) return;
+    retrying.add(target.formID);
+    replyTries.set(target.formID, 0);
+    const arm = () => {
+      const delay = REPLY_RETRY_MS[replyTries.get(target.formID) ?? 0];
+      if (delay === undefined) {
+        retrying.delete(target.formID); // the sweep goes on from here
+        return;
+      }
+      schedule(async () => {
+        let outcome = "retry";
+        try {
+          outcome = await attemptReply(target);
+        } catch (e) {
+          log.warn?.(`[task-questions] retrying the reply to ${target.formID} failed: ${errorText(e)}`);
+        }
+        if (outcome === "retry") arm();
+        else {
+          retrying.delete(target.formID);
+          replyTries.delete(target.formID);
+        }
+      }, delay);
+    };
+    arm();
+  }
+
+  /** A question is in: the task's milestone, the hint, and the settle check — which runs beside the session's own work: nothing waits for it, and nothing it does can undo the capture. */
+  async function finishCapture(q, form) {
+    if (q.rootJobId) await milestone(q.rootJobId, `Asked you: ${cut(oneLine(q.questions?.[0]?.question), MILESTONE_MAX)}`);
+    hint(q);
+    try {
+      void Promise.resolve(afterCapture?.(structuredClone(q), form)).catch((e) => log.warn?.(`[task-questions] the check of ${q.id} failed: ${errorText(e)}`));
+    } catch (e) {
+      log.warn?.(`[task-questions] the check of ${q.id} failed: ${errorText(e)}`);
+    }
+  }
+
   /**
    * The shared capture: stores the question open (unless this session already has the same one open), answers the form with the placeholder, then
-   * records that the reply happened. `base` is the record's owner-specific part.
+   * records that the reply happened. `base` is the record's owner-specific part. `reply: false` (a form whose turn is already over, nothing left
+   * to reply to) and `bypassLimit` (it is lost otherwise) are for a question kept after its turn died.
+   * A reply that FAILS is retried (spec 2026-12-17 §4.D1); only a form that is definitely no longer pending takes the old path.
    * @returns {Promise<{captured: true, id: string} | {captured: false, reason: "free-text" | "no-question" | "limit" | "store" | "reply-failed"}>}
    *   `captured:false` means NOTHING was stored or replied: the caller takes the old path.
    */
-  async function store(form, base) {
-    if (!acceptsFreeText(form)) return { captured: false, reason: "free-text" };
+  async function store(form, base, { reply = true, bypassLimit = false } = {}) {
+    // (a form whose turn is over gets no reply, so a form that forbids typing is no obstacle: its answer is a message either way)
+    if (reply && !acceptsFreeText(form)) return { captured: false, reason: "free-text" };
     const decision = decisionFromForm(form, now());
     if (!decision) return { captured: false, reason: "no-question" };
+    const fields = Array.isArray(form.fields) ? form.fields.length : decision.questions.length;
     const rec = {
       id: mintQuestionId(),
       ...base,
@@ -295,7 +435,8 @@ export function createTaskQuestions({
       delivering: null,
       error: null,
       formID: form.id,
-      pendingReply: true,
+      fieldCount: fields,
+      pendingReply: reply,
     };
     const sameQuestion = (q) => q.state === "open" && q.sessionID === rec.sessionID && oneLine(q.questions?.[0]?.question) === oneLine(decision.questions[0].question);
 
@@ -306,7 +447,7 @@ export function createTaskQuestions({
         const again = list.find(sameQuestion);
         if (again) return { write: false, result: { dup: again.id } };
         const mine = (q) => q.state === "open" && (rec.rootJobId ? q.rootJobId === rec.rootJobId : q.sessionID === rec.sessionID);
-        if (list.filter(mine).length >= QUESTIONS_OPEN_MAX) return { write: false, result: "limit" };
+        if (!bypassLimit && list.filter(mine).length >= QUESTIONS_OPEN_MAX) return { write: false, result: "limit" };
         list.push(rec);
         return { write: true, result: "stored" };
       });
@@ -318,40 +459,46 @@ export function createTaskQuestions({
 
     // the placeholder goes to the form, no lock held: the session's turn goes on. (If the user answered the form meanwhile it is no longer pending,
     // the reply is refused and nothing stays stored.)
-    try {
-      await oc.replyQuestion({ requestId: form.id, sessionId: form.sessionID, answers: form.fields.map(() => [PLACEHOLDER_ANSWER]) });
-    } catch (e) {
-      log.warn?.(`[task-questions] replying to the question of ${rec.sessionID} failed: ${errorText(e)}`);
-      if (stored?.dup) return { captured: false, reason: "reply-failed" };
+    let replied = reply ? "no" : "n/a";
+    if (reply) {
       try {
-        await mutate((list) => {
-          const i = list.findIndex((q) => q.id === rec.id);
-          if (i >= 0) list.splice(i, 1);
-          return { write: i >= 0, result: null };
-        });
-      } catch (e2) {
-        log.warn?.(`[task-questions] couldn't take back an unanswered question: ${errorText(e2)}`); // the sweep fails it
+        await oc.replyQuestion({ requestId: form.id, sessionId: form.sessionID, answers: form.fields.map(() => [PLACEHOLDER_ANSWER]) });
+        replied = "yes";
+      } catch (e) {
+        log.warn?.(`[task-questions] replying to the question of ${rec.sessionID} failed: ${errorText(e)}`);
+        if ((await formState(form.sessionID, form.id, e)) === "gone") {
+          // answered by someone else, or already aborted: there is nothing to reply to
+          if (stored?.dup) return { captured: false, reason: "reply-failed" };
+          try {
+            await mutate((list) => {
+              const i = list.findIndex((q) => q.id === rec.id);
+              if (i >= 0) list.splice(i, 1);
+              return { write: i >= 0, result: null };
+            });
+          } catch (e2) {
+            log.warn?.(`[task-questions] couldn't take back an unanswered question: ${errorText(e2)}`); // the sweep retries it
+          }
+          return { captured: false, reason: "reply-failed" };
+        }
+        // a hiccup of opencode's HTTP surface: the question stays stored and the reply is retried; the old blocking path is never taken for it
+        startReplyRetry({ formID: form.id, sessionId: form.sessionID, fields, recId: stored?.dup ? null : rec.id, since: stored?.dup ? now() : rec.askedAt });
       }
-      return { captured: false, reason: "reply-failed" };
     }
     if (stored?.dup) return { captured: true, id: stored.dup };
-    try {
-      await mutate((list) => {
-        const q = list.find((x) => x.id === rec.id);
-        if (q) q.pendingReply = false;
-        return { write: !!q, result: null };
-      });
-    } catch (e) {
-      log.warn?.(`[task-questions] couldn't record the reply to ${rec.id} (the sweep will): ${errorText(e)}`);
+    if (replied === "yes") {
+      try {
+        await mutate((list) => {
+          const q = list.find((x) => x.id === rec.id);
+          if (q) q.pendingReply = false;
+          return { write: !!q, result: null };
+        });
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't record the reply to ${rec.id} (the sweep will): ${errorText(e)}`);
+      }
     }
-    if (rec.rootJobId) await milestone(rec.rootJobId, `Asked you: ${cut(oneLine(decision.questions[0].question), MILESTONE_MAX)}`);
-    hint(rec);
-    // the settle check runs beside the session's own work: nothing waits for it, and nothing it does can undo the capture
-    try {
-      void Promise.resolve(afterCapture?.(structuredClone(wire(rec)), form)).catch((e) => log.warn?.(`[task-questions] the check of ${rec.id} failed: ${errorText(e)}`));
-    } catch (e) {
-      log.warn?.(`[task-questions] the check of ${rec.id} failed: ${errorText(e)}`);
-    }
+    // (a reply still being retried finishes the capture once it has gone through)
+    if (replied !== "no") await finishCapture(wire(rec), form);
+    else hint(rec);
     return { captured: true, id: rec.id };
   }
 
@@ -381,23 +528,33 @@ export function createTaskQuestions({
     });
   }
 
+  const sessionBase = (form, ctx) => ({
+    rootJobId: "",
+    jobId: "",
+    owner: ctx.kind === "subagent" ? { kind: "subagent", title: ctx.subagent?.title ?? ctx.title ?? "", parentSessionID: ctx.subagent?.parentSessionID ?? ctx.parentSessionID } : { kind: ctx.kind, ...(ctx.agentSlug ? { agentSlug: ctx.agentSlug } : {}) },
+    sessionID: form.sessionID,
+    parentSessionID: ctx.parentSessionID ?? form.sessionID,
+    agentSlug: ctx.agentSlug ?? null,
+    agentName: ctx.agentName || "Manta",
+    project: ctx.project ?? null,
+    taskName: ctx.title ?? "",
+    childSessionID: form.sessionID,
+  });
   /**
    * A question form raised in a session no job owns: a chat (one Manta leads, the user's own), an agent's conversation, or a subagent of either.
    * `ctx`: `{ kind: "chat" | "agent-chat" | "subagent", parentSessionID, title, agentSlug?, agentName, project?, subagent?: { title, parentSessionID } }`.
    */
   function captureSession(form, ctx) {
-    return store(form, {
-      rootJobId: "",
-      jobId: "",
-      owner: ctx.kind === "subagent" ? { kind: "subagent", title: ctx.subagent?.title ?? ctx.title ?? "", parentSessionID: ctx.subagent?.parentSessionID ?? ctx.parentSessionID } : { kind: ctx.kind, ...(ctx.agentSlug ? { agentSlug: ctx.agentSlug } : {}) },
-      sessionID: form.sessionID,
-      parentSessionID: ctx.parentSessionID ?? form.sessionID,
-      agentSlug: ctx.agentSlug ?? null,
-      agentName: ctx.agentName || "Manta",
-      project: ctx.project ?? null,
-      taskName: ctx.title ?? "",
-      childSessionID: form.sessionID,
-    });
+    return store(form, sessionBase(form, ctx));
+  }
+
+  /**
+   * A question form whose turn died while the box held it uncaptured (its capture was refused, or never ran): the form is gone with the turn, so it is
+   * stored from the `form.created` payload the box already received, as an ordinary open question (nothing to reply to; the limit doesn't apply: it
+   * would be lost). The user's answer then reaches the chat like any other. `ctx` is `captureSession`'s.
+   */
+  function keepAborted(form, ctx) {
+    return store(form, sessionBase(form, ctx), { reply: false, bypassLimit: true });
   }
 
   // ---------------------------------------------------------------------------------------------------------------------
@@ -603,6 +760,16 @@ export function createTaskQuestions({
     return out.filter((q) => sessionID === undefined || q.parentSessionID === sessionID).sort((a, b) => b.askedAt - a.askedAt);
   }
 
+  /** The forms of stored questions whose placeholder reply is still owed: they are still pending in opencode, and already listed as stored questions (Needs you shows each once). */
+  async function pendingReplyFormIds() {
+    return (await readLoose()).filter((q) => q.pendingReply && q.formID).map((q) => q.formID);
+  }
+
+  /** Has this form got a stored question (in any state)? One the box already took in, or gave up on, is not captured again by the capture sweep. */
+  async function hasForm(formID) {
+    return (await readLoose()).some((q) => q.formID === formID);
+  }
+
   /** Is anything of this task still unresolved — waiting, being delivered, or answered but not yet sent? (open proposals never release meanwhile) */
   const hasOpen = (rootJobId) => primeSync().some((q) => q.rootJobId === rootJobId && isLive(q));
   /** How many questions of this task are waiting for the user (a card each). */
@@ -726,7 +893,8 @@ export function createTaskQuestions({
    * Settle what a crash or a lost response left behind, and retire what nothing can answer any more:
    *  - a claim (an answer being delivered) with no outcome, older than the grace: the child holds the message → answered (steer); a newer round
    *    was created with that message id → answered (continue); neither → the claim is cleared (the question stays as it was; the user can press again);
-   *  - a capture whose reply never happened: the form is still pending → failed; the form is gone → only the record was lost;
+   *  - a capture whose reply never happened: the reply is tried again; the form is gone (answered, aborted with its turn) → the question stays open;
+   *    still unanswered after 15 minutes of trying → failed (Needs you then lists the pending form itself);
    *  - an answer waiting for a finished task that isn't being deferred → sent now;
    *  - an open question whose task has no record at all any more (the delegate prunes finished tasks within hours, and Answer / Open session
    *    can then do nothing), or that has waited 7 days → lapsed (never shown, never answerable). A task that still exists keeps its question:
@@ -789,26 +957,11 @@ export function createTaskQuestions({
       }
     }
 
-    // 2. captures that never got their reply
-    for (const q of list.filter((x) => x.pendingReply && x.state === "open" && t - x.askedAt > REPLY_GRACE_MS)) {
-      let stillPending;
+    // 2. captures whose reply is still owed: it is retried now (the timers cover the first two minutes; this covers a restart and what is left after them)
+    for (const q of list.filter((x) => x.pendingReply && x.state !== "failed" && x.state !== "lapsed" && t - x.askedAt > REPLY_GRACE_MS && !retrying.has(x.formID))) {
       try {
-        stillPending = ((await oc.listQuestions?.(q.sessionID ?? q.childSessionID)) ?? []).some((f) => f?.id === q.formID);
-      } catch {
-        continue;
-      }
-      try {
-        const changed = await mutate((l) => {
-          const x = l.find((y) => y.id === q.id);
-          if (!x || !x.pendingReply || x.state !== "open") return { write: false, result: null };
-          x.pendingReply = false;
-          if (stillPending) {
-            x.state = "failed";
-            x.error = LOST_IN_RESTART;
-          }
-          return { write: true, result: wire(x) };
-        });
-        if (changed) hint(changed);
+        const outcome = await attemptReply({ formID: q.formID, sessionId: q.sessionID ?? q.childSessionID, fields: q.fieldCount ?? q.questions.length, recId: q.id, since: q.askedAt });
+        if (outcome === "done") replyTries.delete(q.formID);
       } catch (e) {
         log.warn?.(`[task-questions] sweep: ${errorText(e)}`);
       }
@@ -872,6 +1025,9 @@ export function createTaskQuestions({
   return {
     capture,
     captureSession,
+    keepAborted,
+    pendingReplyFormIds,
+    hasForm,
     answer,
     settle,
     dismiss,

@@ -1028,6 +1028,20 @@ test("AC-3 needsYou lists a form still pending in a chat Manta leads (one the bo
   }
 });
 
+test("D1 needsYou: a form whose placeholder reply is still being retried is already a stored question — its pending form is not listed a second time", async () => {
+  const f = await fixture({ taskQuestions: { listOpen: async () => [], pendingReplyFormIds: async () => ["form_retrying"] } });
+  try {
+    f.world.questions.ses_led_chat = [
+      { id: "form_retrying", sessionID: "ses_led_chat", questions: [{ question: "Which database?" }] },
+      { id: "form_other", sessionID: "ses_led_chat", questions: [{ question: "Which cache?" }] },
+    ];
+    const n = await f.engine.needsYou();
+    assert.deepEqual(n.chatQuestions.map((q) => q.id), ["form_other"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("SEAT added_by 'chat' reads back as 'chat' (the Seats tab shows it like 'mention')", async () => {
   const f = await fixture();
   try {

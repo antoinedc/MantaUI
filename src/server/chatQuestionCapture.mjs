@@ -4,11 +4,12 @@
 
 /**
  * @param {object} deps
- * @param {{ captureSession(form: object, ctx: object): Promise<{captured: boolean}> }} deps.questions  the question store
+ * @param {{ captureSession(form: object, ctx: object): Promise<{captured: boolean}>, keepAborted?(form: object, ctx: object): Promise<{captured: boolean}> }} deps.questions  the question store
  * @param {(sessionID: string) => Promise<{state: string, session?: {parentID?: string, title?: string, directory?: string}}>} deps.readSession
  * @param {(directory: string) => Promise<{slug: string, name?: string, lead?: boolean} | null>} deps.homeOwnerOf  the agent whose own home folder this is
  * @param {(directory: string) => Promise<string | null>} deps.projectOf  the registry project owning a folder
- * @returns {(form: object) => Promise<boolean>} `true`: captured (nothing more to show); `false`: the old path (the form stays pending and Needs you lists it)
+ * @returns {((form: object) => Promise<boolean>) & { keepAborted(form: object): Promise<boolean> }} `true`: captured (nothing more to show); `false`: the old path (the form stays
+ *   pending and Needs you lists it). `keepAborted`: the form's turn died with it still uncaptured: the question is stored from the form the box received.
  */
 export function createChatQuestionCapture({ questions, readSession, homeOwnerOf, projectOf }) {
   const read = async (id) => {
@@ -19,7 +20,8 @@ export function createChatQuestionCapture({ questions, readSession, homeOwnerOf,
       return null;
     }
   };
-  return async function captureChatQuestion(form) {
+  /** Who asked and where the question belongs. */
+  async function contextOf(form) {
     const sid = form.sessionID;
     const session = await read(sid);
     // a subagent: its own parent first, then up to the chat it belongs to (the card shows there)
@@ -39,7 +41,7 @@ export function createChatQuestionCapture({ questions, readSession, homeOwnerOf,
     } catch {
       project = null;
     }
-    const res = await questions.captureSession(form, {
+    return {
       kind: directParent ? "subagent" : agentChat ? "agent-chat" : "chat",
       parentSessionID: top,
       title: session?.title ?? "",
@@ -47,7 +49,9 @@ export function createChatQuestionCapture({ questions, readSession, homeOwnerOf,
       agentName: agentChat?.name ?? "Manta",
       project,
       ...(directParent ? { subagent: { title: session?.title ?? "", parentSessionID: directParent } } : {}),
-    });
-    return res.captured === true;
-  };
+    };
+  }
+  const captureChatQuestion = async (form) => (await questions.captureSession(form, await contextOf(form))).captured === true;
+  captureChatQuestion.keepAborted = async (form) => (await questions.keepAborted(form, await contextOf(form))).captured === true;
+  return captureChatQuestion;
 }
