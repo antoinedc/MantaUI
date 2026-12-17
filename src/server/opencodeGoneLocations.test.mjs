@@ -1,0 +1,92 @@
+// A session whose folder is gone (a deleted worktree) answers every pending-items read with a 404 LocationNotFoundError, for ever
+// (~36 failing reads a minute on the live box). The first answer is remembered; the session is not asked again until its folder exists.
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { listPermissions, listQuestions, listQuestionForms, _setOcTransport, _resetSessionDirectoryCache, _resetGoneLocations } from "./opencode.mjs";
+import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
+
+const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
+const only = (calls, method, path) => calls.filter((c) => c.method === method && c.path === path);
+
+beforeEach(() => _resetGoneLocations());
+
+const notFound = (directory) => () => json({ _tag: "LocationNotFoundError", location: { directory }, message: `Location not found: ${directory}` }, 404);
+const gone = () => join(mkdtempSync(join(tmpdir(), "gone-loc-")), "deleted-worktree"); // a folder that does not exist
+
+test("a session whose folder is gone is asked once, then answered 'nothing pending' with no request", async () => {
+  const dir = gone();
+  const calls = await withV2({ "GET /api/session/ses_gone/permission": notFound(dir), "GET /api/session/ses_gone/form": notFound(dir) }, async () => {
+    for (let i = 0; i < 5; i++) {
+      assert.deepEqual(await listPermissions("ses_gone"), []);
+      assert.deepEqual(await listQuestions("ses_gone"), []);
+      assert.deepEqual(await listQuestionForms("ses_gone"), []);
+    }
+  });
+  assert.equal(only(calls, "GET", "/api/session/ses_gone/permission").length, 1, "fifteen reads, one request");
+  // (the session is remembered as gone, not the one route: the question reads that followed never went out)
+  assert.equal(only(calls, "GET", "/api/session/ses_gone/form").length, 0);
+});
+
+test("a question read finds a gone folder just the same", async () => {
+  const dir = gone();
+  const calls = await withV2({ "GET /api/session/ses_q/form": notFound(dir) }, async () => {
+    for (let i = 0; i < 4; i++) assert.deepEqual(await listQuestions("ses_q"), []);
+    assert.deepEqual(await listQuestionForms("ses_q"), []);
+  });
+  assert.equal(only(calls, "GET", "/api/session/ses_q/form").length, 1);
+});
+
+test("a strict reader still gets the failure (the reconcile must never read a refusal as 'nothing pending'), without a request", async () => {
+  const dir = gone();
+  const calls = await withV2({ "GET /api/session/ses_gone/permission": notFound(dir) }, async () => {
+    await assert.rejects(listPermissions("ses_gone", { strict: true }), /listPermissions 404.*LocationNotFoundError/);
+    await assert.rejects(listPermissions("ses_gone", { strict: true }), /listPermissions 404.*LocationNotFoundError/);
+    await assert.rejects(listPermissions("ses_gone", { strict: true }), /listPermissions 404.*LocationNotFoundError/);
+  });
+  assert.equal(only(calls, "GET", "/api/session/ses_gone/permission").length, 1);
+});
+
+test("when the folder exists again (a resumed job's worktree) the session is read for real again", async () => {
+  const dir = gone();
+  let phase = "gone";
+  const calls = await withV2(
+    { "GET /api/session/ses_back/permission": () => (phase === "gone" ? notFound(dir)() : json({ data: [] })) },
+    async () => {
+      assert.deepEqual(await listPermissions("ses_back"), []);
+      assert.deepEqual(await listPermissions("ses_back"), []); // answered from memory
+      mkdirSync(dir, { recursive: true });
+      phase = "back";
+      assert.deepEqual(await listPermissions("ses_back"), []); // a real read: the folder is there
+      assert.deepEqual(await listPermissions("ses_back"), []);
+    },
+  );
+  assert.equal(only(calls, "GET", "/api/session/ses_back/permission").length, 3, "1 (gone) + 2 (folder back: not remembered any more)");
+  rmSync(join(dir, ".."), { recursive: true, force: true });
+});
+
+test("other failures are not remembered: a 404 that is not LocationNotFound, a 500, a different session", async () => {
+  const dir = gone();
+  const calls = await withV2(
+    {
+      "GET /api/session/ses_plain/permission": () => new Response("no such thing", { status: 404 }),
+      "GET /api/session/ses_500/permission": () => new Response("boom", { status: 500 }),
+      "GET /api/session/ses_gone/permission": notFound(dir),
+      "GET /api/session/ses_ok/permission": () => json({ data: [] }),
+    },
+    async () => {
+      for (let i = 0; i < 3; i++) {
+        await listPermissions("ses_plain");
+        await listPermissions("ses_500");
+        await listPermissions("ses_gone");
+        await listPermissions("ses_ok");
+      }
+    },
+  );
+  assert.equal(only(calls, "GET", "/api/session/ses_plain/permission").length, 3);
+  assert.equal(only(calls, "GET", "/api/session/ses_500/permission").length, 3);
+  assert.equal(only(calls, "GET", "/api/session/ses_ok/permission").length, 3, "a healthy session is read every time");
+  assert.equal(only(calls, "GET", "/api/session/ses_gone/permission").length, 1);
+});
