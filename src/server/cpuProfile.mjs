@@ -78,7 +78,8 @@ export function summarizeProfile(profile, topN = 10) {
 /** The one journal line for a taken profile. `file` is the path written, or null with `why` (too large, no room, write failed). */
 export function formatProfileLine({ blockedMs, summary, file, bytes, why }) {
   const top = summary.top.map((f) => `${f.name}${f.where ? ` ${f.where}` : ""} ${f.pct}%`).join(" | ");
-  const where = file ? `file=${file} (${(bytes / 1048576).toFixed(1)}MB)` : `file=not written (${why})`;
+  const size = bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`;
+  const where = file ? `file=${file} (${size})` : `file=not written (${why})`;
   return `[cpu-profile] main thread frozen ${(blockedMs / 1000).toFixed(1)}s; sampled ${(summary.totalMs / 1000).toFixed(1)}s (${summary.samples} samples); top self time: ${top || "none"}; ${where}`;
 }
 

@@ -21,7 +21,7 @@ async function run({ spins, options = {}, env = {} }) {
     const cfg = JSON.parse(process.env.CFG);
     const stop = startBlockProfiler({ ...cfg, log: out, warn: out });
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const rows = { rows: Array.from({ length: 40 }, (_, i) => ({ id: i, name: "row" + i, tags: ["a", "b"] })) };
+    const rows = { rows: Array.from({ length: 1500 }, (_, i) => ({ id: i, name: "row" + i, tags: ["a", "b"] })) };
     function busySpinForTest(ms) { const t = Date.now(); let n = 0; while (Date.now() - t < ms) n += JSON.parse(JSON.stringify(rows)).rows.length; return n; }
     await sleep(400);
     for (const ms of cfg.spins) { busySpinForTest(ms); await sleep(700); }
@@ -43,13 +43,13 @@ async function run({ spins, options = {}, env = {} }) {
 }
 
 test("a freeze past the threshold writes a profile that names the function that froze the thread, and logs one line about it", async () => {
-  const { dir, files, lines } = await run({ spins: [2500] });
+  const { dir, files, lines } = await run({ spins: [3000] });
   assert.equal(files.length, 1, `files: ${files}`);
   assert.match(files[0], /^cpu-\d{8}T\d{6}Z-\d+ms\.cpuprofile$/);
   const profile = JSON.parse(await readFile(join(dir, files[0]), "utf8"));
-  assert.ok(profile.nodes.some((n) => n.callFrame.functionName === "busySpinForTest"), "the frozen function is in the profile");
+  assert.ok(profile.nodes.some((n) => n.callFrame.functionName === "busySpinForTest"), `the frozen function is in the profile; it has: ${[...new Set(profile.nodes.map((n) => n.callFrame.functionName))]}; log: ${lines}`);
   assert.equal(lines.length, 1, lines.join("\n"));
-  assert.match(lines[0], /^\[cpu-profile\] main thread frozen 1\.\d+s; sampled .*top self time: busySpinForTest /);
+  assert.match(lines[0], /^\[cpu-profile\] main thread frozen 3\.\d+s; sampled .*top self time: busySpinForTest /);
   assert.equal((await stat(join(dir, files[0]))).mode & 0o777, 0o600);
   assert.equal((await stat(dir)).mode & 0o777, 0o700);
 });
