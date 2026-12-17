@@ -277,13 +277,16 @@ test("capture: a form with no usable question falls back", async () => {
   await r.cleanup();
 });
 
-test("capture: a reply refused because the form is no longer pending (the user answered it meanwhile) deletes the stored question and falls back", async () => {
+test("capture: a reply refused because the form is no longer pending keeps the task's question open (a settled form is no reason to drop it)", async () => {
   const r = await rig();
   r.fail.reply = new Error("opencode is down"); // (the form is not among the pending ones: nothing is left to reply to)
-  assert.deepEqual(await r.capture(), { captured: false, reason: "reply-failed" });
-  assert.deepEqual(await r.stored(), []);
-  assert.equal(r.tq.hasOpen("job1"), false);
-  assert.deepEqual(r.calls.milestone, []);
+  const res = await r.capture();
+  assert.deepEqual(res, { captured: true, id: res.id });
+  const [q] = await r.stored();
+  assert.deepEqual([q.state, q.pendingReply], ["open", false]);
+  assert.equal(r.tq.hasOpen("job1"), true);
+  assert.equal(r.calls.milestone.length, 1, "asked-you milestone added");
+  assert.deepEqual(r.timers, [], "nothing to retry");
   assert.deepEqual(r.state.violations, []);
   await r.cleanup();
 });
@@ -930,12 +933,12 @@ test("AC-1 chat: the same session asking the same question again while it is ope
   await r.cleanup();
 });
 
-test("a chat form the user answered while the box was capturing it: the reply is refused, nothing stays stored", async () => {
+test("a chat form that is no longer pending when its reply is refused (the user answered it, or its turn ended) stays stored open — never dropped", async () => {
   const r = await rig({ jobs: [] });
   r.fail.reply = new Error("opencode: no pending question frm_1");
   const res = await r.tq.captureSession(CHATFORM(), chatCtx());
-  assert.deepEqual(res, { captured: false, reason: "reply-failed" });
-  assert.equal((await r.stored()).length, 0);
+  assert.deepEqual(res, { captured: true, id: res.id });
+  assert.deepEqual((await r.stored()).map((q) => [q.state, q.pendingReply]), [["open", false]]);
   await r.cleanup();
 });
 
@@ -1261,5 +1264,45 @@ test("D2 support: hasForm tells a form that already has a stored question (in an
   assert.equal(await r.tq.hasForm("frm_1"), true);
   assert.equal(await r.tq.hasForm("frm_other"), false);
   assert.deepEqual(await r.tq.pendingReplyFormIds(), ["frm_1"]);
+  await r.cleanup();
+});
+
+// the first reply "fails" but the form is already gone (spec 2026-12-17 §4.D1: only a store that can't be written may fall back)
+async function goneAtCapture(error, { listFails = false } = {}) {
+  const r = await rig({ jobs: [] });
+  r.fail.reply = error;
+  if (listFails) r.fail.list = HANGUP(); // (opencode can't be asked either: the error text alone says the form is settled)
+  const res = await r.tq.captureSession(CHATFORM(), chatCtx());
+  return { r, res };
+}
+
+test("D1 (a): the reply went through but the connection dropped before the response — the form is gone, and the question stays open, settle check run, nothing retried", async () => {
+  const { r, res } = await goneAtCapture(HANGUP()); // (no pending form: the placeholder had been taken)
+  assert.deepEqual(res, { captured: true, id: res.id });
+  const [q] = await r.stored();
+  assert.deepEqual([q.state, q.pendingReply], ["open", false]);
+  assert.deepEqual(r.after, [res.id], "finished like any capture");
+  assert.deepEqual(r.timers, []);
+  assert.equal((await r.tq.listOpen({ sessionID: CHAT })).length, 1, "in Needs you");
+  await r.cleanup();
+});
+
+test("D1 (b): the turn was aborted mid-capture (opencode answers FormAlreadySettled) — the question stays open and its answer reaches the chat", async () => {
+  const { r, res } = await goneAtCapture(new Error("opencode replyQuestion 409: FormAlreadySettledError"), { listFails: true });
+  assert.deepEqual(res, { captured: true, id: res.id });
+  assert.deepEqual((await r.stored()).map((q) => [q.state, q.pendingReply]), [["open", false]]);
+  const answered = await r.tq.answer(res.id, [["Add to @conversion-cro"]]);
+  assert.equal(answered.ok, true);
+  assert.equal(r.sess.sent.at(-1).sessionId, CHAT);
+  await r.cleanup();
+});
+
+test("D1: the same question asked again while open, whose second form is already gone, is not a second card and is not dropped", async () => {
+  const r = await rig({ jobs: [] });
+  await r.tq.captureSession(CHATFORM(), chatCtx());
+  r.fail.reply = HANGUP();
+  const again = await r.tq.captureSession(CHATFORM({ id: "frm_2" }), chatCtx());
+  assert.equal(again.captured, true);
+  assert.equal((await r.stored()).length, 1);
   await r.cleanup();
 });

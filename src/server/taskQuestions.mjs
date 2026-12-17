@@ -413,8 +413,8 @@ export function createTaskQuestions({
    * The shared capture: stores the question open (unless this session already has the same one open), answers the form with the placeholder, then
    * records that the reply happened. `base` is the record's owner-specific part. `reply: false` (a form whose turn is already over, nothing left
    * to reply to) and `bypassLimit` (it is lost otherwise) are for a question kept after its turn died.
-   * A reply that FAILS is retried (spec 2026-12-17 §4.D1); only a form that is definitely no longer pending takes the old path.
-   * @returns {Promise<{captured: true, id: string} | {captured: false, reason: "free-text" | "no-question" | "limit" | "store" | "reply-failed"}>}
+   * A reply that FAILS is retried (spec 2026-12-17 §4.D1); a form that is no longer pending leaves the question open. Only a store that can't be written takes the old path.
+   * @returns {Promise<{captured: true, id: string} | {captured: false, reason: "free-text" | "no-question" | "limit" | "store"}>}
    *   `captured:false` means NOTHING was stored or replied: the caller takes the old path.
    */
   async function store(form, base, { reply = true, bypassLimit = false } = {}) {
@@ -457,8 +457,7 @@ export function createTaskQuestions({
     }
     if (stored === "limit") return { captured: false, reason: "limit" };
 
-    // the placeholder goes to the form, no lock held: the session's turn goes on. (If the user answered the form meanwhile it is no longer pending,
-    // the reply is refused and nothing stays stored.)
+    // the placeholder goes to the form, no lock held: the session's turn goes on.
     let replied = reply ? "no" : "n/a";
     if (reply) {
       try {
@@ -467,25 +466,17 @@ export function createTaskQuestions({
       } catch (e) {
         log.warn?.(`[task-questions] replying to the question of ${rec.sessionID} failed: ${errorText(e)}`);
         if ((await formState(form.sessionID, form.id, e)) === "gone") {
-          // answered by someone else, or already aborted: there is nothing to reply to
-          if (stored?.dup) return { captured: false, reason: "reply-failed" };
-          try {
-            await mutate((list) => {
-              const i = list.findIndex((q) => q.id === rec.id);
-              if (i >= 0) list.splice(i, 1);
-              return { write: i >= 0, result: null };
-            });
-          } catch (e2) {
-            log.warn?.(`[task-questions] couldn't take back an unanswered question: ${errorText(e2)}`); // the sweep retries it
-          }
-          return { captured: false, reason: "reply-failed" };
+          // the form is settled: its turn ended meanwhile, or the reply had gone through before the connection dropped. The question is still the user's:
+          // it stays stored `open` (exactly as a retry that finds the form settled leaves it); only a store that can't be written takes the old path
+          replied = "gone";
+        } else {
+          // a hiccup of opencode's HTTP surface: the question stays stored and the reply is retried; the old blocking path is never taken for it
+          startReplyRetry({ formID: form.id, sessionId: form.sessionID, fields, recId: stored?.dup ? null : rec.id, since: stored?.dup ? now() : rec.askedAt });
         }
-        // a hiccup of opencode's HTTP surface: the question stays stored and the reply is retried; the old blocking path is never taken for it
-        startReplyRetry({ formID: form.id, sessionId: form.sessionID, fields, recId: stored?.dup ? null : rec.id, since: stored?.dup ? now() : rec.askedAt });
       }
     }
     if (stored?.dup) return { captured: true, id: stored.dup };
-    if (replied === "yes") {
+    if (replied === "yes" || replied === "gone") {
       try {
         await mutate((list) => {
           const q = list.find((x) => x.id === rec.id);
