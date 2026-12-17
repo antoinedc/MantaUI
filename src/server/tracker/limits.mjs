@@ -140,7 +140,7 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
       }
       if (!out?.ok) continue; // no chat of the project is open: asked again at the next pass
       h.tx(() => {
-        run("INSERT INTO tracker_limit_post(project_slug,provider,resets_at,provider_label,last_post_at,posts,items,until_at,reset_posted_at) VALUES (?,?,?,?,?,1,?,?,NULL) ON CONFLICT(project_slug,provider,resets_at) DO UPDATE SET last_post_at=excluded.last_post_at, posts=tracker_limit_post.posts+1, items=excluded.items, until_at=excluded.until_at, reset_posted_at=NULL",
+        run("INSERT INTO tracker_limit_post(project_slug,provider,resets_at,provider_label,last_post_at,posts,items,until_at,reset_posted_at) VALUES (?,?,?,?,?,1,?,?,NULL) ON CONFLICT(project_slug,provider,resets_at) DO UPDATE SET last_post_at=excluded.last_post_at, posts=tracker_limit_post.posts+1, items=excluded.items, until_at=excluded.until_at",
           g.project, g.provider, g.episode, g.label, t, JSON.stringify(items), g.resetsAt);
         for (const r of g.rows) run("UPDATE tracker_limit SET told_at=? WHERE dispatch_id=?", t, r.dispatchId);
       });
