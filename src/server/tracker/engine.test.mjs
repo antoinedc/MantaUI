@@ -1765,6 +1765,25 @@ test("shipping asks the landed check with each version's branch and folder", asy
   assert.equal(w.engine.item(id).state, "active", "not landed: not done");
 });
 
+test("one shipping pass hands every item the same tips map (a repository's tip is read once per pass); the next pass gets a new one", async (t) => {
+  const seen = [];
+  const w = world(t, { landed: async (_project, _versions, opts) => { seen.push(opts?.tips); return false; } });
+  for (const [title, sha] of [["First", "b"], ["Second", "c"]]) {
+    const id = await idOf(w, title);
+    await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+    await w.engine.dispatchDue();
+    await w.engine.jobEnded(endJob(w, w.launches.at(-1), { worktree: `/wt/${sha}`, baseSha: "a", endHead: sha.repeat(40), branch: `agent/dev/${sha}`, parentDirectory: "/repo" }));
+    await w.engine.label(you, { item: id, remove: ["L4"], note: "ok" });
+  }
+  seen.length = 0;
+  await w.engine.tick();
+  const firstPass = seen.splice(0);
+  assert.equal(firstPass.length, 2, "both items asked");
+  assert.ok(firstPass[0] instanceof Map && firstPass[0] === firstPass[1], "one shared Map in a pass");
+  await w.engine.tick();
+  assert.ok(seen[0] instanceof Map && seen[0] !== firstPass[0], "a new pass starts with a new map: a tip is never kept between passes");
+});
+
 test("seats are a project's own: the same agent can take a label in one project and not in another", async (t) => {
   const seatsOf = { "proj-1": new Set(["h1", "h2", "h3", "h4"]), "proj-2": new Set(["h2"]) };
   const w = world(t, { hasSeat: async (project, slug) => seatsOf[project]?.has(slug) === true });
