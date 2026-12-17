@@ -144,7 +144,7 @@ export function createSkillEvidence({ state, queue, store, settings, now = Date.
  * @param {object} d    collaborators from manta-server:
  *   runEphemeral, resolveModelForClass, configGet,
  *   oc {listMessages, createSession, sendPrompt, abortSession, deleteSessionRaw?}, local {gitAddWorktree, gitRemoveWorktree},
- *   runDbTask, isUserAuthored(messageID), getSession, summariesFor(sessionID) (the handoff
+ *   runDbTask, isUserAuthored(messageID), getSession, sessionState (optional three-state session lookup), summariesFor(sessionID) (the handoff
  *   engine's delivered summaries; optional), oc.listMessagesSince (optional: catch-up reads forward from the bookmark),
  *   forge {findOpenPullRequest, createPullRequest, updatePullRequest, repoAccess?, getPullRequest?}, resolveToken,
  *   fireNotify, skillsDir, remoteUrlFor?
@@ -175,6 +175,7 @@ export function createKnowledgeParts(ctx, d = {}) {
       scanner,
       isUserAuthored,
       getSession: d.getSession,
+      sessionState: d.sessionState,
       now,
       log,
     });
