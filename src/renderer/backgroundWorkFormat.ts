@@ -124,6 +124,7 @@ const ADAPTER_NAMES: Record<string, string> = {
   codex: "ChatGPT",
   openai: "ChatGPT",
   kimi: "Kimi",
+  "opencode-go": "OpenCode Go",
 };
 
 export function planName(plan: Pick<BudgetPlanStatus, "adapter" | "planLabel">): string {

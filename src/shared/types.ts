@@ -2535,7 +2535,7 @@ export type UsageWindow = {
   tone?: "under" | "warn" | "danger" | "over";
 };
 export type UsageSnapshot = {
-  provider: string; // adapter id: "claude" | "codex" | "kimi"
+  provider: string; // adapter id: "claude" | "codex" | "kimi" | "opencode-go"
   // opencode providerIDs this snapshot covers (e.g. ["anthropic"]) — match the
   // active model's providerID against THIS, never `provider`. The adapter id
   // and opencode's providerID are different namespaces on purpose.
@@ -2570,7 +2570,7 @@ export type UsageSnapshot = {
 export type StoppedRecord = {
   workspace: string; // the project/workspace the conversation lives in
   conversation: string; // the opencode session id (row identity + grouping)
-  provider: "claude" | "codex" | "kimi"; // the meter that gates the resume
+  provider: "claude" | "codex" | "kimi" | "opencode-go"; // the meter that gates the resume
   model?: string; // the model that was in flight (pinned on the continuation)
   window: UsageWindowKind | null; // "session" | "weekly" | "monthly", when named
   stoppedAt: number; // epoch ms — ordering + "new since you last looked"

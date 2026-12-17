@@ -6,7 +6,7 @@
 
 import { describe, it, expect, afterEach } from "vitest";
 import { mount, type Harness } from "./testHarness";
-import { UsageWindowRow, WindowBar } from "./UsageDial";
+import { UsageWindowRow, WindowBar, providerLabel } from "./UsageDial";
 import type { UsageWindow } from "../shared/types";
 
 const fill = (h: Harness) => h.container.querySelector<HTMLElement>("span.block.h-full")!.style.backgroundColor;
@@ -53,5 +53,13 @@ describe("usage window colours come from the box", () => {
   it("window bars are 3px tall", () => {
     h = mount(<WindowBar w={win({ pct: 50 })} nowMs={0} />);
     expect(h.container.querySelector("span.relative")!.className).toContain("h-[3px]");
+  });
+});
+
+describe("usage dial provider names", () => {
+  it("names OpenCode Go by its adapter id, and still title-cases an unknown adapter", () => {
+    expect(providerLabel("opencode-go")).toBe("OpenCode Go");
+    expect(providerLabel("kimi")).toBe("Kimi");
+    expect(providerLabel("zed")).toBe("Zed");
   });
 });

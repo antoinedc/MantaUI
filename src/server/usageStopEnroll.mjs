@@ -24,7 +24,7 @@
 // is synchronous and testable; the async work (re-check + store write) is
 // injected.
 
-import { classifyUsageStopped, classifyLimitSignal, isOverloadFailure, decideUsageEnrolment } from "./usageStopper.mjs";
+import { classifyUsageStopped, classifyLimitSignal, isOverloadFailure, decideUsageEnrolment, isMeterExemptModel } from "./usageStopper.mjs";
 import { adapterForProviderID } from "./usage.mjs";
 
 /**
@@ -123,7 +123,7 @@ export function createUsageStopEngine({ upsert, recheckAtLimit, resolveWorkspace
 
     if (atLimit && !match.neverEnrol && !isOverloadFailure({ errorName, errorMessage, error: err })) signal("at-limit");
 
-    const decision = decideUsageEnrolment({ match, atLimit });
+    const decision = decideUsageEnrolment({ match, atLimit, meterApplies: !isMeterExemptModel(adapterId, m.model) });
     if (!decision.enrol) return;
 
     let workspace = "";

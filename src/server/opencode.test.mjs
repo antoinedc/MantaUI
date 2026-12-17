@@ -104,7 +104,7 @@ import { createRequestsEngine } from "./requests/engine.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
-import { buildHandlers } from "./rpc.mjs";
+import { buildHandlers, providerAuthStart } from "./rpc.mjs";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 
@@ -2661,6 +2661,79 @@ test("setProviderApiKey POSTs the key and never echoes it; removeProviderAuth de
   await withV2({ "POST /api/integration/kimi/connect/key": () => new Response("no", { status: 401 }) }, async () => {
     assert.equal((await setProviderApiKey("kimi", "k")).error, "unauthorized");
   });
+});
+
+// OpenCode Go connects with a key (opencode 2.0.30 offers it only {type:"key"} and {type:"env"}).
+// The whole path runs through the real opencode.mjs functions against a fake V2 server.
+const GO_KEY = "oc_sk_FAKE_KEY_do_not_log_0123456789";
+
+// Every console / process write made while `fn` runs, as one string.
+async function captureOutput(fn) {
+  const lines = [];
+  const saved = {};
+  for (const m of ["log", "info", "warn", "error", "debug"]) {
+    saved[m] = console[m];
+    console[m] = (...args) => lines.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+  }
+  try {
+    await fn();
+  } finally {
+    for (const m of Object.keys(saved)) console[m] = saved[m];
+  }
+  return lines.join("\n");
+}
+
+test("opencode-go connect: methods [key, env] resolve to the API-key form with no OAuth call and no warning", async () => {
+  let started = 0;
+  const out = await captureOutput(() =>
+    withV2({ "GET /api/integration": { data: [{ id: "opencode-go", methods: [{ type: "key" }, { type: "env" }], connections: [] }] } }, async (calls) => {
+      const r = await providerAuthStart({ listProviderAuthMethods, startProviderOauth: async (...a) => (started++, startProviderOauth(...a)) }, "opencode-go");
+      assert.deepEqual(r, { action: "start", shape: "api-key" });
+      assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["GET /api/integration"], "no per-integration or oauth request");
+    }),
+  );
+  assert.equal(started, 0, "startProviderOauth must not run for a key method");
+  assert.equal(out, "", "resolving the key form must not log a warning");
+});
+
+test("opencode-go connect: the key goes to opencode's credential store only, is read back for the usage call, deleted on disconnect, and never reaches a log or a result", async () => {
+  const results = [];
+  let calls;
+  const out = await captureOutput(async () => {
+    calls = await withV2(
+      {
+        "POST /api/integration/opencode-go/connect/key": null,
+        "GET /api/credential": { data: [{ id: "c1", integrationID: "opencode-go", active: true, value: { type: "key", key: GO_KEY } }] },
+        "DELETE /api/credential/c1": null,
+      },
+      async () => {
+        results.push(await setProviderApiKey("opencode-go", GO_KEY));
+        results.push({ read: (await readProviderApiKey("opencode-go")) === GO_KEY });
+        results.push(await removeProviderAuth("opencode-go"));
+      },
+    );
+    // A refused key (and a server that echoes it back) fails without leaking it to the caller of the rpc channel or to a log.
+    await withV2({ "POST /api/integration/opencode-go/connect/key": () => new Response(`bad key ${GO_KEY}`, { status: 500 }) }, async () => {
+      const handlers = buildHandlers(stubRpcDeps({ oc: { setProviderApiKey } }));
+      results.push(await handlers["opencode:provider-auth"]({ action: "key", id: "opencode-go", key: GO_KEY }));
+    });
+    // And the accepted key: the rpc answer is {ok} only.
+    await withV2({ "POST /api/integration/opencode-go/connect/key": null }, async () => {
+      const handlers = buildHandlers(stubRpcDeps({ oc: { setProviderApiKey } }));
+      results.push(await handlers["opencode:provider-auth"]({ action: "key", id: "opencode-go", key: GO_KEY }));
+    });
+  });
+  assert.deepEqual(only(calls, "POST", "/api/integration/opencode-go/connect/key")[0].body, { key: GO_KEY });
+  assert.deepEqual(results[0], { ok: true });
+  assert.deepEqual(results[1], { read: true });
+  assert.deepEqual(results[2], { ok: true });
+  assert.equal(results[3].ok, false);
+  assert.equal(results[4].ok, true);
+  assert.ok(!out.includes(GO_KEY), "the key must not be logged");
+  // The caller-facing results carry the key nowhere (the reader's direct return, results[1], is only compared).
+  assert.ok(!JSON.stringify([results[0], results[2], results[3], results[4]]).includes(GO_KEY));
+  // Only the credential store was touched: no opencode config write.
+  assert.ok(!calls.some((c) => /config/i.test(c.path)), "no config write for a built-in provider");
 });
 
 // ---------------------------------------------------------------------------
