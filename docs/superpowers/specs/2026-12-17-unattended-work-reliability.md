@@ -341,7 +341,7 @@ Feasible on a Freestyle VM with the pinned opencode 2.0.30 and fake OpenAI-compa
 
 | Step | What | Fixes | Size |
 |---|---|---|---|
-| 1 (urgent) | **4.E**: strip `OPENCODE_DB`/`OPENCODE_PASSWORD` from agent and lead shells; foreign-resume log; the child-`opencode run` test | R5: the next live check of a provider can't hijack live sessions; agents can no longer read the password | hours |
+| 1 (urgent) | **4.E**: strip `OPENCODE_DB`/`OPENCODE_PASSWORD` from agent and lead shells; foreign-resume log; the child-`opencode run` test | R5: the next live check of a provider can't hijack live sessions, because the database variable is no longer inherited by agent shells. The password variable is no longer inherited either, but the password file stays readable by the same user (follow-up, tracked separately) | hours |
 | 2 | **4.D1–D3**: retry the question reply, capture sweep, questions outlive their turn | R4, R7: the exact "a question was asked … and it blocked everything" | ~1 day |
 | 3 | **4.R**: routines refuse a folder that isn't a project's; list the 11 existing ones once | R8: six routine runs failing every night on "Box has no folder" | hours |
 | 4 | **4.L + 4.B**: shared limit fact (incl. first-call refusals), breaker, caps, one limit post per project to its lead | R2, R3, and the telling half of R1: 53 doomed sessions → 0; 13 holds → 0; 92 silent rows surfaced to 5 leads | ~1–2 days |

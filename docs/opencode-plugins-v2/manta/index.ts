@@ -10,6 +10,7 @@ import { Plugin } from "@opencode/plugin";
 import { installBriefing } from "./lib/briefing.ts";
 import { createDefaultLead } from "./lib/lead.ts";
 import { createDefaultShellCap } from "./lib/shellCap.ts";
+import { registerShellEnvStrip } from "./lib/shellEnv.ts";
 import { createDefaultToolScope } from "./lib/toolScope.ts";
 import { createDefaultCodeMode, trialEnabled } from "./lib/codemode.ts";
 import { createDefaultWebGuard, refuseWebTool, WEB_TOOLS } from "./lib/webGuard.ts";
@@ -20,6 +21,14 @@ import { CODE_MODE_NAMESPACE, isCodeModeTool } from "./tools/codemode.ts";
 export default Plugin.define({
   id: "manta",
   async setup(ctx) {
+    // No shell a session runs inherits the serve's live database path or password (lib/shellEnv.ts). Registered first, with the web guard
+    // and outside the fail-open blocks below: a registration that fails is logged as an error (never silent) and never takes the tools down.
+    try {
+      await registerShellEnvStrip(ctx);
+    } catch (e) {
+      console.log(`[manta] shell_env_strip_error ${String((e as any)?.message ?? e)}: agent shells keep OPENCODE_DB and OPENCODE_PASSWORD`);
+    }
+
     // The built-in `websearch` / `webfetch` are checked for private material BEFORE they run (research layer spec §6.3a):
     // a throw in this blocking hook fails the call and nothing is sent. Registered FIRST and outside the fail-open
     // block below. If it can't be registered (no hook on this instance, or the registration throws) the guard is
