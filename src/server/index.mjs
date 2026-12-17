@@ -222,6 +222,7 @@ import { createUsageStopEngine } from "./usageStopEnroll.mjs";
 import { createProviderLimits } from "./providerLimits.mjs";
 import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
 import { createChatSupervisor } from "./chatSupervisor.mjs";
+import { createSupervisorStore } from "./chatSupervisorStore.mjs";
 import { createPendingWork, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
 import { classifyLimitSignal } from "./usageStopper.mjs";
 import { createUsageResumeEngine } from "./usageResume.mjs";
@@ -3247,10 +3248,9 @@ push.setRequestAttachmentReader((sid) => requestDeliveryRegistration.delivery.is
 startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false });
 rpcHandlers = buildHandlers({
   // the user's Stop is recorded before the interrupt is sent: the end that follows is theirs, never woken (chatSupervisor.mjs)
-  noteUserStop: (sid) => {
-    chatSupervisor?.noteUserStop(sid);
+  noteUserStop: async (sid) => {
     const live = handoffEngine.resolveAdmissionTarget(sid).target;
-    if (live !== sid) chatSupervisor?.noteUserStop(live);
+    await Promise.all([chatSupervisor?.noteUserStop(sid), live !== sid ? chatSupervisor?.noteUserStop(live) : null]); // durable before the interrupt goes out
   },
   usageCalibration,
   agents: agentsEngine,
@@ -3784,6 +3784,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     notify: (a) => void push.fireNotify({ title: a.title, message: a.message }),
     abortSession: (sid) => oc.abortSession(sid),
     isRunningNow: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
+    store: createSupervisorStore(), // the user's Stops and each chat's budgets and escalated end survive a restart
     candidates: createCandidates({
       loadJobs: loadSupervisorJobs,
       listSchedules: () => listJobs(undefined),

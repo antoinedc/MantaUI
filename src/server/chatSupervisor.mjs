@@ -48,6 +48,13 @@ const GROUP_AFTER = 3; // this many chats escalated for the same class within GR
 const GROUP_WINDOW_MS = 1 * MIN;
 const GROUP_QUIET_MS = 5 * MIN;
 const MAX_CHATS = 500;
+/** A Stop is kept this long: an end read from the store after a restart is matched against it (an abnormal end older than ADOPT_MAX_AGE_MS is history anyway). */
+const STOP_KEEP_MS = 24 * 60 * MIN;
+const MAX_STOPS = 1000;
+/** An escalated end is the same end when the store gives its time back within this (the box stamps it at the event, opencode at the write). */
+const SAME_END_MS = 2 * MIN;
+/** Budgets and escalation flags of chats not heard of for this long are dropped from the file. */
+const STATE_KEEP_MS = 7 * 24 * 60 * MIN;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
@@ -145,6 +152,8 @@ const isAbort = (error) => error?.name === "MessageAbortedError";
  * @param {(a: { title?: string, message: string }) => any} [deps.notify]
  * @param {(sessionId: string) => Promise<any>} [deps.abortSession]
  * @param {(sessionId: string) => Promise<boolean>} [deps.isRunningNow]  opencode itself says the session is running
+ * @param {{ load: () => { stops: Record<string, number>, chats: Record<string, object> }, save: (state: object) => Promise<any> }|null} [deps.store]
+ *        the durable file (chatSupervisorStore.mjs): the user's Stops and each chat's wake times and escalated end survive a restart
  * @param {() => Promise<string[]>} [deps.candidates]  chats that have work (jobs, check-ins, tracker items) to look at without having seen them end
  * @param {() => number} [deps.now]
  * @param {(fn: Function, ms: number) => any} [deps.setTimeoutFn]
@@ -164,6 +173,7 @@ export function createChatSupervisor({
   abortSession = async () => {},
   isRunningNow = async () => false,
   candidates = async () => [],
+  store = null,
   now = () => Date.now(),
   setTimeoutFn = (fn, ms) => setTimeout(fn, ms),
   clearTimeoutFn = (t) => clearTimeout(t),
@@ -176,7 +186,9 @@ export function createChatSupervisor({
   const errors = new Map();
   /** sessionId → { kind, project, end, succeededAt, arrivals, incident, wakeTimes, foreignAt } for chats the box has a reason to watch. */
   const chats = new Map();
-  const stops = new Map(); // sessionId → when the user pressed Stop
+  const stops = new Map(); // sessionId → when the user pressed Stop (durable)
+  /** sessionId → { wakes: [times], budgetReportedAt?, incident?: { endAt, wakes, escalated } }: what outlives a restart (durable); the live `chats` map is rebuilt from it. */
+  const kept = new Map();
   const supAborts = new Map(); // sessionId → when this box cut a stuck turn
   const foreign = new Map(); // sessionId → when a foreign resume was seen
   const unsupervised = new Map(); // sessionId → until when "not a chat Manta leads" holds
@@ -193,17 +205,69 @@ export function createChatSupervisor({
   let sweeping = false;
   const chains = new Map(); // sessionId → promise: one evaluation at a time per chat
 
+  // ---- the durable file ----
+  try {
+    const saved = store?.load();
+    for (const [sid, at] of Object.entries(saved?.stops ?? {})) stops.set(sid, at);
+    for (const [sid, c] of Object.entries(saved?.chats ?? {})) kept.set(sid, c);
+  } catch (e) {
+    warn("[supervise] couldn't read the supervisor's file; starting with none:", e?.message ?? e);
+  }
+  let saving = Promise.resolve();
+  let lastSaveWarnAt = -Infinity;
+  /** Write the durable state now (one write at a time, the newest state wins). Never rejects: a failed write is said, and the next change writes again. */
+  function persist() {
+    if (!store) return Promise.resolve();
+    saving = saving.then(async () => {
+      const state = { stops: Object.fromEntries(stops), chats: Object.fromEntries(kept) };
+      try {
+        await store.save(state);
+      } catch (e) {
+        if (now() - lastSaveWarnAt > 10 * MIN) {
+          lastSaveWarnAt = now();
+          warn("[supervise] couldn't save the supervisor's file (a Stop or a budget may be forgotten by a restart):", e?.message ?? e);
+        }
+      }
+    });
+    return saving;
+  }
+  const keptOf = (sid) => {
+    let k = kept.get(sid);
+    if (!k) {
+      k = { wakes: [] };
+      kept.set(sid, k);
+    }
+    return k;
+  };
+  /** The user's Stop covers an end that happened up to a minute after it (the abort's own end) and any end before it (a chat that was down when they stopped it). */
   const wasStopped = (sid, at) => {
     const t = stops.get(sid);
-    return t !== undefined && at - t >= -5_000 && at - t <= USER_STOP_WINDOW_MS;
+    return t !== undefined && at <= t + USER_STOP_WINDOW_MS;
   };
 
   function prune() {
     const t = now();
-    for (const [k, v] of stops) if (t - v > 10 * MIN) stops.delete(k);
+    let dirty = false;
+    for (const [k, v] of stops) if (t - v > STOP_KEEP_MS) { stops.delete(k); dirty = true; }
+    while (stops.size > MAX_STOPS) { stops.delete(stops.keys().next().value); dirty = true; }
+    for (const [k, v] of kept) {
+      const wakes = v.wakes.filter((x) => t - x < DAY);
+      const incidentAt = v.incident?.endAt ?? -Infinity;
+      if (wakes.length !== v.wakes.length) { v.wakes = wakes; dirty = true; }
+      if (!wakes.length && t - incidentAt > STATE_KEEP_MS && t - (v.budgetReportedAt ?? -Infinity) > STATE_KEEP_MS) { kept.delete(k); dirty = true; }
+    }
+    if (dirty) void persist();
     for (const [k, v] of supAborts) if (t - v > 10 * MIN) supAborts.delete(k);
     for (const [k, v] of foreign) if (t - v > FOREIGN_WINDOW_MS) foreign.delete(k);
     for (const [k, v] of unsupervised) if (v <= t) unsupervised.delete(k);
+    // a chat whose abnormal end is older than the adoption window is history (a plan-limit wait whose reset is still ahead is not: its wake is armed for it)
+    for (const [k, c] of chats) {
+      const e = c.end;
+      if (e && e.outcome !== "succeeded" && t - e.at > ADOPT_MAX_AGE_MS && !(e.class === "limit" && e.resetsAt > t)) {
+        closeIncident(c);
+        chats.delete(k);
+      }
+    }
     if (chats.size > MAX_CHATS) {
       for (const [k, c] of chats) {
         if (chats.size <= MAX_CHATS) break;
@@ -228,7 +292,7 @@ export function createChatSupervisor({
   function chatOf(sid, kind) {
     let c = chats.get(sid);
     if (!c) {
-      c = { sid, kind: kind.kind, project: kind.project ?? null, end: null, succeededAt: null, incident: null, wakeTimes: [] };
+      c = { sid, kind: kind.kind, project: kind.project ?? null, end: null, succeededAt: null, incident: null, wakeTimes: [...(kept.get(sid)?.wakes ?? [])], budgetReportedAt: kept.get(sid)?.budgetReportedAt };
       chats.set(sid, c);
     } else {
       c.kind = kind.kind;
@@ -242,10 +306,31 @@ export function createChatSupervisor({
     c.incident = null;
   }
 
+  /** A normal turn ended (or the user wrote): the chat is back, so its incident record is over. Its wake times stay: they are the hourly and daily budgets. */
+  function clearKeptIncident(sid) {
+    const k = kept.get(sid);
+    if (k?.incident) {
+      delete k.incident;
+      void persist();
+    }
+  }
+
+  /** Remember this incident (the end it is about, the wakes it has used, whether the user was told) across a restart. */
+  function keepIncident(c) {
+    const inc = c.incident;
+    if (!inc || !c.end) return;
+    const k = keptOf(c.sid);
+    k.incident = { endAt: c.end.at, wakes: inc.wakes, escalated: inc.escalated === true };
+    k.wakes = [...c.wakeTimes];
+    if (c.budgetReportedAt !== undefined) k.budgetReportedAt = c.budgetReportedAt;
+    void persist();
+  }
+
   /** A turn of a chat ended. `at` is when. Abnormal ends are judged; a normal end closes the chat's incident. */
   async function ended(sid, { outcome, error, at, cut, fromStore = false }) {
     if (outcome === "succeeded") {
       arrivals.delete(sid); // a normal turn processed what was queued
+      clearKeptIncident(sid);
       const c = chats.get(sid);
       if (c) {
         c.end = { outcome, at, seq: ++seq };
@@ -304,6 +389,12 @@ export function createChatSupervisor({
       return; // the user's Stop is never overridden
     }
     if (c.incident?.escalated) return; // once per incident, then nothing more
+    const rec = kept.get(c.sid)?.incident;
+    if (!c.incident && rec?.escalated && end.at <= rec.endAt + SAME_END_MS) {
+      // the user was told about this very end before a restart: no new wakes, no second report
+      c.incident = { startedAt: now(), wakes: rec.wakes, escalated: true, timer: null, dueEnd: null };
+      return;
+    }
     if (c.incident?.timer && c.incident.dueEnd === end.seq) return; // already armed for this end
     let pending;
     try {
@@ -323,7 +414,8 @@ export function createChatSupervisor({
       const l = safeLimit(c.sid, end.error);
       if (l && Number.isFinite(l.resetsAt)) Object.assign(end, classifyEnd({ outcome: "failed", error: end.error, limit: l }));
     }
-    c.incident ??= { startedAt: now(), wakes: 0, escalated: false, timer: null, dueEnd: null };
+    // an incident a restart interrupted goes on with the wakes it had used (an escalated one that a newer end follows starts over)
+    c.incident ??= { startedAt: now(), wakes: rec && !rec.escalated ? rec.wakes : 0, escalated: false, timer: null, dueEnd: null };
     const inc = c.incident;
     if (end.class === "other") return escalate(c, end.cause, pending, "unrecoverable");
     const attempt = inc.wakes + 1;
@@ -346,6 +438,7 @@ export function createChatSupervisor({
     const t = now();
     if (t - (c.budgetReportedAt ?? -Infinity) < HOUR) {
       c.incident.escalated = true;
+      keepIncident(c);
       return;
     }
     c.budgetReportedAt = t;
@@ -381,6 +474,7 @@ export function createChatSupervisor({
           c.succeededAt = last.at;
           arrivals.delete(sid);
           closeIncident(c);
+          clearKeptIncident(sid);
           return;
         }
       } catch (e) {
@@ -428,6 +522,7 @@ export function createChatSupervisor({
     inc.dueEnd = null;
     inc.wakes += 1;
     c.wakeTimes.push(now());
+    keepIncident(c); // the wake counts against the budgets even if the box dies right after sending it
     counts.wakes += 1;
     const end = c.end;
     log(`[supervise] wake session=${c.sid} class=${end.class} attempt=${inc.wakes}/${end.maxWakes} pending=${pending.log}`);
@@ -443,6 +538,7 @@ export function createChatSupervisor({
     const inc = c.incident;
     if (!inc || inc.escalated) return;
     inc.escalated = true;
+    keepIncident(c); // written BEFORE the report goes out: a restart in between must not send it twice
     if (inc.timer) clearTimeoutFn(inc.timer);
     inc.timer = null;
     counts.escalations += 1;
@@ -534,31 +630,38 @@ export function createChatSupervisor({
   function forget(sid) {
     live.delete(sid);
     errors.delete(sid);
-    stops.delete(sid);
     arrivals.delete(sid);
     const c = chats.get(sid);
     if (c) closeIncident(c);
     chats.delete(sid);
+    const hadStop = stops.delete(sid);
+    const hadKept = kept.delete(sid);
+    if (hadStop || hadKept) void persist(); // the session is gone: so are its Stop and its budgets
   }
 
   // ---- signals from the rest of the box ----
 
   /** The user pressed Stop in this chat: recorded BEFORE the abort is sent, so the end that follows is known to be theirs. */
   function noteUserStop(sid) {
-    if (typeof sid !== "string" || !sid) return;
+    if (typeof sid !== "string" || !sid) return Promise.resolve();
+    stops.delete(sid); // (re-inserted last, so the size cap drops the oldest Stop first)
     stops.set(sid, now());
     const c = chats.get(sid);
     if (c) {
       if (c.end && c.end.outcome !== "succeeded") c.end.byUser = true; // a Stop on a chat that is down is still the user's word
       closeIncident(c); // nothing is woken until the user writes again
     }
+    return persist(); // durable before the caller sends the interrupt: a restart in between still knows the Stop is the user's
   }
 
   /** The user wrote in this chat: a stop is over, an incident is theirs now. */
   function noteUserPrompt(sid) {
     if (typeof sid !== "string" || !sid) return;
-    stops.delete(sid);
+    const hadStop = stops.delete(sid);
     arrivals.delete(sid);
+    const hadIncident = kept.get(sid)?.incident !== undefined;
+    if (hadIncident) delete kept.get(sid).incident;
+    if (hadStop || hadIncident) void persist();
     const c = chats.get(sid);
     if (c) {
       closeIncident(c);
@@ -613,6 +716,7 @@ export function createChatSupervisor({
     if (live.has(sid) || now() - last.at > ADOPT_MAX_AGE_MS) return;
     if (last.succeededAt && c) c.succeededAt = Math.max(c.succeededAt ?? 0, last.succeededAt);
     if (last.outcome === "succeeded") {
+      clearKeptIncident(sid);
       if (c) {
         c.end = { outcome: "succeeded", at: last.at, seq: ++seq };
         c.succeededAt = last.at;

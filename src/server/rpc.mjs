@@ -1747,7 +1747,7 @@ export function buildHandlers({
     // stay parked) — matching the old "Stop, then the queued message goes out".
     "opencode:abort": async (sessionId) => {
       await delegateView?.assertWritable(sessionId);
-      noteUserStop?.(sessionId);
+      await noteUserStop?.(sessionId); // the Stop is on record (durably) before the interrupt is sent
       return oc.interruptSession(sessionId, { resume: true });
     },
 
