@@ -910,3 +910,16 @@ test("a question to Manta from an inline answer makes a chat in the project's fo
   assert.equal(f.world.newWindows.length, made);
   assert.equal(f.world.prompts.at(-1).sessionId, "ses_lead");
 }));
+
+test("AC-B4: a tracker launch runs on the model the agent is pinned to and no other, and the host says which that is (it is what a plan limit is read for)", () => run(async (f) => {
+  const file = join(f.root, "dev", "agent.md");
+  const text = await readFile(file, "utf8");
+  const spec = { handler: "dev", project: RONDA, label: { id: "lbl_1", name: "L1" }, number: 7, title: "Fix the table", prompt: "p", ids: PREMINT, trackerSessionId: "ses_tracker", tracker: { itemId: "itm_7", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_7", project: RONDA } };
+  assert.equal(await f.host.modelOf("dev"), null, "an agent with no pin has no model of its own");
+  await f.host.launch(spec);
+  assert.equal("model" in f.world.started[0], false, "none is named for it");
+  await writeFile(file, text.replace(/^---\n/, "---\nmodel: openai/gpt-6.2-sol\n"));
+  assert.equal(await f.host.modelOf("dev"), "openai/gpt-6.2-sol");
+  await f.host.launch({ ...spec, ids: { ...PREMINT, jobId: "job_other" } });
+  assert.equal(f.world.started[1].model, "openai/gpt-6.2-sol", "the pin, exactly");
+}));
