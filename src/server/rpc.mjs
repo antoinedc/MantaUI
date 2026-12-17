@@ -36,7 +36,7 @@ import { formatEndpointStateLine, formatNoHealthyEndpointCopy, providerLinesFor 
 import { buildAccountRowStates } from "./accountsRowState.mjs";
 import { createLauncherFlagWriter, launchersView, resolveLauncherForSpawn } from "./launchersConfig.mjs";
 import { listJobs as scheduleListJobs, deleteJob as scheduleDeleteJob, createJob as scheduleCreateJob } from "./schedule.mjs";
-import { listSnapshots as usageListSnapshots, listSeatSnapshots as usageListSeatSnapshots, getUsageAlerts as getUsageAlertsImpl } from "./usage.mjs";
+import { listSnapshots as usageListSnapshots, listSeatSnapshots as usageListSeatSnapshots, getUsageAlerts as getUsageAlertsImpl, providerIDForAdapter as usageProviderIDForAdapter } from "./usage.mjs";
 import {
   listStopped as usageStoppedList,
   armStopped as usageStoppedArm,
@@ -653,6 +653,10 @@ export function buildHandlers({
   // `retry` for the Accounts "Try again" action. Null when not wired → the
   // accounts:retry channel answers a non-empty failure message, never a throw.
   providerHealth = null,
+  // #72: usage adapter id -> the opencode providerID holding its key (a region-split
+  // adapter, Kimi, answers the region that holds the key; null when none does).
+  // accounts:retry maps the Kimi row to it. Default: usage.mjs's own lookup.
+  providerIDForAdapter = usageProviderIDForAdapter,
   // BET-1335: the observe-mode masking counterfactual store (optimizer/
   // counterfactual.mjs), created + wired in index.mjs. Null when not wired →
   // the optimizer:summary degrades to empty counterfactual fields.
@@ -2137,15 +2141,24 @@ export function buildHandlers({
         };
       }
       try {
-        const r = await providerHealth.retry(providerID);
+        // The Kimi row's id is a wire id, not a provider: health is keyed on the region
+        // provider that holds the key, so retrying the row id would clear nothing.
+        let target = providerID;
+        if (providerID === KIMI_ROW_ID) {
+          target = await providerIDForAdapter("kimi");
+          if (!target) {
+            return { ok: false, state: "unknown", message: "Kimi has no API key connected — connect Kimi first, then try again." };
+          }
+        }
+        const r = await providerHealth.retry(target);
         const cleared = r?.cleared === true;
         const state = typeof r?.state === "string" && r.state ? r.state : "unknown";
         return {
           ok: cleared,
           state,
           message: cleared
-            ? `${providerID} is back in the pool (out-of-credit flag cleared).`
-            : `${providerID} still reports out of credit — check the account.`,
+            ? `${target} is back in the pool (out-of-credit flag cleared).`
+            : `${target} still reports out of credit — check the account.`,
         };
       } catch (e) {
         return { ok: false, state: "error", message: `Retry failed: ${e?.message ?? "unknown error"}` };

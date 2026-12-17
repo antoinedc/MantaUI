@@ -2050,6 +2050,66 @@ test("accounts:retry returns a non-empty message in both cleared and not-cleared
   assert.ok(typeof notCleared.message === "string" && notCleared.message.length > 0, "not-cleared case needs a message");
 });
 
+// #72: the Kimi row's wire id is `kimi-for-coding`, but providerHealth is keyed on
+// the REGION provider ids. "Try again" on that row must clear the region that
+// holds the key — retry("kimi-for-coding") would match nothing and do nothing.
+for (const held of ["kimi-code-plan-cn", "kimi-code-plan-global"]) {
+  test(`accounts:retry on the Kimi row retries the held region (${held}), not kimi-for-coding`, async () => {
+    const { deps } = makeDeps([]);
+    const retried = [];
+    const asked = [];
+    deps.providerHealth = { retry: async (id) => { retried.push(id); return { cleared: true, state: "working" }; } };
+    deps.providerIDForAdapter = async (adapterId) => { asked.push(adapterId); return held; };
+    const handlers = buildHandlers(deps);
+
+    const r = await handlers["accounts:retry"]({ providerID: "kimi-for-coding" });
+
+    assert.deepEqual(asked, ["kimi"], "the region is read from the Kimi usage adapter's held-key lookup");
+    assert.deepEqual(retried, [held]);
+    assert.equal(r.ok, true);
+    assert.ok(r.message.length > 0);
+  });
+}
+
+test("accounts:retry on the Kimi row with no key held fails with a clear message and retries nothing", async () => {
+  const { deps } = makeDeps([]);
+  const retried = [];
+  deps.providerHealth = { retry: async (id) => { retried.push(id); return { cleared: true, state: "working" }; } };
+  deps.providerIDForAdapter = async () => null;
+  const handlers = buildHandlers(deps);
+
+  const r = await handlers["accounts:retry"]({ providerID: "kimi-for-coding" });
+
+  assert.deepEqual(retried, []);
+  assert.equal(r.ok, false);
+  assert.match(r.message, /Kimi/);
+  assert.match(r.message, /connect/i);
+});
+
+test("accounts:retry on the Kimi row reports a failed key lookup instead of throwing", async () => {
+  const { deps } = makeDeps([]);
+  deps.providerHealth = { retry: async () => ({ cleared: true, state: "working" }) };
+  deps.providerIDForAdapter = async () => { throw new Error("auth store unreadable"); };
+  const handlers = buildHandlers(deps);
+
+  const r = await handlers["accounts:retry"]({ providerID: "kimi-for-coding" });
+
+  assert.equal(r.ok, false);
+  assert.match(r.message, /auth store unreadable/);
+});
+
+test("accounts:retry leaves a non-split row's id unchanged", async () => {
+  const { deps } = makeDeps([]);
+  const retried = [];
+  deps.providerHealth = { retry: async (id) => { retried.push(id); return { cleared: true, state: "working" }; } };
+  deps.providerIDForAdapter = async () => { throw new Error("must not be consulted"); };
+  const handlers = buildHandlers(deps);
+
+  await handlers["accounts:retry"]({ providerID: "anthropic" });
+
+  assert.deepEqual(retried, ["anthropic"]);
+});
+
 // ---- BET-1457: the two topology-restore rpc channels ------------------------
 // The pure engine beneath them (planRestore / executeRestore / describeRestore)
 // is fully covered in topology.test.mjs; what was untested is the CHANNEL GLUE:
