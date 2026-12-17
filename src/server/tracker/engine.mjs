@@ -14,6 +14,9 @@ import { LEAD_REMIND_AFTER_MS, leadAnswerMessageId, leadAnswerText, leadHoldsTex
 import { formatResetTime } from "../providerLimits.mjs";
 import { ACT_KINDS, ASK_REASONS, BATCH_MAX, LEAD_HOLD_REASONS, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, TASK_FAILED, PRIORITIES, buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
 
+/** The ids of the tasks that are live in the job store's records: running, or queued for a slot. A task a chat handed an item to counts from the moment it is queued. */
+export const liveJobIds = (records) => new Set((records ?? []).filter((j) => j?.status === "running" || j?.status === "queued").map((j) => j.id));
+
 export const HOUR = 3_600_000;
 export const ACTIVE_MS = 24 * HOUR;
 export const UNSORTED_MS = 48 * HOUR;
@@ -129,7 +132,7 @@ export function createTrackerEngine({
   ensureTrackerSession = async () => { throw new Error("no tracker conversation maker is wired"); },
   launch = async () => ({ ok: false, error: "launching is not wired" }),
   jobById = async () => null,
-  runningJobs = async () => new Set(), // () → the ids of the tasks running now (the job store's running set); throws when it can't be read. A task a chat handed an item to (`linkWork`) keeps that item's queued launches from starting while it runs.
+  runningJobs = async () => new Set(), // () → the ids of the tasks live now, running or queued (`liveJobIds` over the job store); throws when it can't be read. A task a chat handed an item to (`linkWork`) keeps that item's queued launches from starting while it runs.
   // A handler's session is not finished while it has work running, and one that ends idle without naming what comes next is asked once.
   sessionWorking = null, // ({ sessionId, jobId }) → true while the session has a turn or a command running; throws when it can't be read
   nudge = null, // ({ sessionId, messageId, text, itemId, project }) → sends the session ONE follow-up turn (the same messageId again is the same message); throws when it can't be sent

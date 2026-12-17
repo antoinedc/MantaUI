@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, NUDGE_GIVE_UP_MS, FILE_CAP_PER_PROJECT_DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine } from "./engine.mjs";
+import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, NUDGE_GIVE_UP_MS, FILE_CAP_PER_PROJECT_DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine, liveJobIds } from "./engine.mjs";
 import { parseSetup } from "./setup.mjs";
 import { effectivePolicy } from "../autonomy.mjs";
 
@@ -4070,6 +4070,24 @@ test("needs-you AC6: while a task a chat handed the item to is running, the item
   assert.equal(u.launches.length, 1);
 });
 
+test("needs-you AC6: a handoff that is still queued for a slot keeps the item's tracker launch from starting too, as a running one does", async (t) => {
+  const records = [{ id: "job_from_a_chat", status: "queued" }, { id: "job_running", status: "running" }, { id: "job_done", status: "done" }];
+  assert.deepEqual([...liveJobIds(records)].sort(), ["job_from_a_chat", "job_running"], "the live tasks are the running and the queued ones");
+  assert.equal(liveJobIds(null).size, 0);
+  const w = world(t, { runningJobs: async () => liveJobIds(records) });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.linkWork({ item: id, project: P, jobId: "job_from_a_chat" });
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 0, "the handoff is queued: not started beside it");
+  records[0].status = "running";
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 0, "and still not once it runs");
+  records[0].status = "done";
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 1, "launchable once the handoff has ended");
+});
+
 /** An item whose task used up its launches in the round (the cap's hold), with its handler's plan limited or not (`w.plan`). */
 async function itemWhoseTaskFailed(t) {
   const w = leadWorld(t, { limitForHandler: async () => w.plan ?? null, formatTime: () => "Mon 21 Dec 23:02" });
@@ -4114,15 +4132,24 @@ test("needs-you cleanup: the holds the old rules sent to the user are the lead's
   h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", failed, "held", JSON.stringify({ kind: "system", id: "dispatcher" }), "{}", T0);
   await w.engine.set(you, { item: ask, ask: { reason: "scope", text: "Which part?" } });
   await w.engine.label(you, { item: mantaStep, add: ["L5"], note: "ready" }); // "waits for your OK": a step only Manta handles, written by the user's own call
+  // "No chat of this project is open for Manta to act in": written by the dispatcher about a step's round, but the round's only launch row is Manta's, so it is a real question
+  const noChat = await idOf(w, "No chat open");
+  await w.engine.label(you, { item: noChat, add: ["L5"], note: "ready" });
+  h.run("INSERT INTO dispatch(id,item_id,label_id,round,state,handler,job_id,session_id,message_id,completion_message_id,next_at,note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", "dsp_manta_row", noChat, labelId(w, "L5"), 1, "ended", "manta", "job_m", "ses_m", "msg_m", "msg_m2", T0, null);
+  h.run("UPDATE item SET held=? WHERE id=?", JSON.stringify({ reason: "user-visible", text: "\"L5\" on #5 waits for you: no chat of this project is open for Manta to act in", since: T0, labelId: labelId(w, "L5"), round: 1, subject: "L5" }), noChat);
+  h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", noChat, "held", JSON.stringify({ kind: "system", id: "dispatcher" }), "{}", T0);
+  const noChatBefore = w.engine.item(noChat).held;
   const before = w.engine.item(ask).held;
   await w.engine.tick();
+  assert.deepEqual(w.engine.item(noChat).held, noChatBefore, "a question the dispatcher asked about a step only Manta handles is not a task failure: it stays the user's");
+  assert.equal(events(w, noChat, "held-to-lead").length, 0);
   const one = w.engine.item(escalated).held;
   assert.deepEqual([one.reason, one.manta.since, one.manta.leadAt, one.manta.escalatedAt, one.settle, one.refreshes, one.surfacedAt], ["label-repeat", T0, w.now, undefined, undefined, undefined, undefined]);
   const two = w.engine.item(failed).held;
   assert.deepEqual([two.reason, two.manta.leadAt, two.labelId != null, two.text], ["task-failed", w.now, true, "The task for \"L1\" on #2 stopped 4 times"]);
   assert.deepEqual(w.engine.item(ask).held, before, "a real ask is untouched");
   assert.equal(w.engine.item(mantaStep).held.reason, "user-visible", "a question about a step only Manta handles stays the user's");
-  assert.deepEqual(waitsOf(w).map((x) => x.itemId).sort(), [ask, mantaStep].sort());
+  assert.deepEqual(waitsOf(w).map((x) => x.itemId).sort(), [ask, mantaStep, noChat].sort());
   assert.equal(events(w, escalated, "held-to-lead").length, 1);
   assert.equal(events(w, failed, "held-to-lead").length, 1);
   const total = sql(w, "SELECT COUNT(*) AS n FROM item_event").n;
