@@ -165,6 +165,7 @@ import { createUsageCalibration } from "./usageCalibration.mjs";
 import { createSeatAttribution } from "./seatAttribution.mjs";
 import { createAccountsRouteHandler, ACCOUNTS_ROUTE_PATHS } from "./accountsRoute.mjs";
 import { createSeatRetryWatch, lastUserModelFromMessages } from "./seatRetryWatch.mjs";
+import { createModelRetryLog } from "./modelRetryLog.mjs";
 import {
   createCapJob,
   getJob,
@@ -3679,6 +3680,17 @@ async function resyncAfterReconnect() {
   }
 }
 
+// One journal line per opencode model-request retry and one outcome line (src/server/modelRetryLog.mjs). It only logs: opencode owns the retrying.
+const modelRetryLog = createModelRetryLog({
+  kindOf: async (sid) => {
+    if (delegateEngine.ownsSession(sid)) return "job";
+    const r = await oc.readSession(sid);
+    if (r.state !== "found") return "other";
+    if (r.session?.metadata?.manta?.routineId) return "routine";
+    return r.session?.parentID ? "subagent" : "chat";
+  },
+});
+
 /** Everything the pump does with an event once the background jobs', trials' and captured chat questions' own handling is out of the way. */
 function pumpRest(raw) {
   if (raw?.type !== "permission.asked") interpretEvent(raw);
@@ -3695,6 +3707,7 @@ function pumpRest(raw) {
   knowledgeEngine.observeRaw(raw);
   // Architect trials: how a test run's session ended
   agentTrials.observeRaw(raw);
+  void modelRetryLog.observeRaw(raw); // logs only; never rejects
   for (const evt of lifecycleAdapter.adapt(raw)) {
     // "Idle" proves every earlier submission has been enqueued (command correlation).
     if (evt.type === "session.idle" && evt.properties?.sessionID) {
