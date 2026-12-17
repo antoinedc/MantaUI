@@ -25,6 +25,7 @@
 
 import { execFile } from "node:child_process";
 import { readOpencodeMainPid } from "./upgradeV2Service.mjs";
+import { latency } from "./latencyStats.mjs";
 
 /** A serve younger than this is still starting: its own resume notices are its own, not a takeover. */
 export const SERVE_START_GRACE_MS = 120_000;
@@ -142,7 +143,7 @@ export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynth
     sweep,
     start({ everyMs = SWEEP_EVERY_MS } = {}) {
       if (timer) return;
-      timer = setInterval(() => void sweep(), everyMs);
+      timer = setInterval(() => void latency.time("poller", "foreign-resume", sweep), everyMs);
       timer.unref?.();
     },
     stop() {

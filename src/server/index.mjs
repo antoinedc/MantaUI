@@ -8,6 +8,9 @@
 
 import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
+import { startBlockProfiler } from "./blockProfiler.mjs";
+import { resolveProfileDir } from "./cpuProfile.mjs";
+import { latency, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
 import { readFile, stat, mkdir, rm } from "node:fs/promises";
@@ -166,6 +169,7 @@ import { createUsageCalibration } from "./usageCalibration.mjs";
 import { createSeatAttribution } from "./seatAttribution.mjs";
 import { createAccountsRouteHandler, ACCOUNTS_ROUTE_PATHS } from "./accountsRoute.mjs";
 import { createSeatRetryWatch, lastUserModelFromMessages } from "./seatRetryWatch.mjs";
+import { createModelRetryLog } from "./modelRetryLog.mjs";
 import {
   createCapJob,
   getJob,
@@ -569,7 +573,7 @@ async function syncTick() {
   if (syncInFlight) return;
   syncInFlight = true;
   try {
-    await syncState.refreshNow();
+    await latency.time("poller", "sync-state", () => syncState.refreshNow());
   } finally {
     syncInFlight = false;
   }
@@ -2679,6 +2683,17 @@ void stopInternalSessionPruner;
 const stopMemoryGauge = startMemoryGauge();
 void stopMemoryGauge;
 
+// Send-responsiveness spec, step 2 (see the box). `[latency] rpc|http|poller 60s | name n= p50= p95= max= sum= | ...` once a minute: how long each
+// rpc channel, plain HTTP route and background sweep took (src/server/latencyStats.mjs). And an automatic CPU profile of any main-thread freeze
+// over 2 s (src/server/blockProfiler.mjs): one `[cpu-profile]` line with the top 10 functions, the file in MANTA_PROFILE_DIR (else the config's
+// trialDir, else ~/.manta), capped, rotated and written only when the disk has room (docs/repo-notes/release-box-runtime.md).
+// eslint-disable-next-line no-unused-vars
+const stopLatencyReporter = startLatencyReporter();
+void stopLatencyReporter;
+// eslint-disable-next-line no-unused-vars
+const stopBlockProfiler = startBlockProfiler({ dir: resolveProfileDir(process.env, await local.configGet()) });
+void stopBlockProfiler;
+
 // Out-of-memory forensics (src/server/heapSnapshots.mjs): sweep the snapshot directory (newest 1, 14 days), log the one a previous crash left,
 // and ask V8 for ONE snapshot near the heap limit — only when the disk has heap limit x 1.5 + 1 GB free (else one line says why).
 // The service starts node with --diagnostic-dir only. Private (0700), never uploaded. Never throws.
@@ -3694,6 +3709,17 @@ async function resyncAfterReconnect() {
   }
 }
 
+// One journal line per opencode model-request retry and one outcome line (src/server/modelRetryLog.mjs). It only logs: opencode owns the retrying.
+const modelRetryLog = createModelRetryLog({
+  kindOf: async (sid) => {
+    if (delegateEngine.ownsSession(sid)) return "job";
+    const r = await oc.readSession(sid);
+    if (r.state !== "found") return "other";
+    if (r.session?.metadata?.manta?.routineId) return "routine";
+    return r.session?.parentID ? "subagent" : "chat";
+  },
+});
+
 /** Everything the pump does with an event once the background jobs', trials' and captured chat questions' own handling is out of the way. */
 function pumpRest(raw) {
   if (raw?.type !== "permission.asked") interpretEvent(raw);
@@ -3710,6 +3736,7 @@ function pumpRest(raw) {
   knowledgeEngine.observeRaw(raw);
   // Architect trials: how a test run's session ended
   agentTrials.observeRaw(raw);
+  void modelRetryLog.observeRaw(raw); // logs only; never rejects
   for (const evt of lifecycleAdapter.adapt(raw)) {
     // "Idle" proves every earlier submission has been enqueued (command correlation).
     if (evt.type === "session.idle" && evt.properties?.sessionID) {
@@ -4174,6 +4201,7 @@ async function handleVoiceRetry(req, res, id) {
 const handleRequest = async (req, res) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
   const path = url.pathname;
+  trackHttpLatency(req, res, path);
 
   // The Capacitor shell loads from http://localhost and calls this server
   // cross-origin. Allow any origin (the server is the user's own box) and
