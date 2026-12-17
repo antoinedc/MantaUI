@@ -5,7 +5,8 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
-import { createDrain, WS_CLOSE_RESTART } from "./drain.mjs";
+import { createDrain, WS_CLOSE_RESTART, DRAIN_DEADLINE_MS, WS_CLOSE_GRACE_MS } from "./drain.mjs";
+import { SHUTDOWN_FLUSH_CAP_MS } from "./shutdownFlush.mjs";
 
 const DRAIN_URL = new URL("./drain.mjs", import.meta.url).href;
 const FLUSH_URL = new URL("./shutdownFlush.mjs", import.meta.url).href;
@@ -202,7 +203,7 @@ const CHILD = `
 import http from "node:http";
 import { createDrain } from ${JSON.stringify(DRAIN_URL)};
 import { installShutdownFlush } from ${JSON.stringify(FLUSH_URL)};
-const drain = createDrain({ deadlineMs: 15000 });
+const drain = createDrain();
 installShutdownFlush({ drain: () => drain.drain(), flush: async () => { console.log("flushed"); } });
 const handler = async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -288,4 +289,9 @@ test("index.mjs routes every listener through the drain and drains before the fl
   assert.doesNotMatch(src, /createServer\(handleRequest\)/);
   assert.match(src, /installShutdownFlush\(\{\s*(?:\/\/[^\n]*\n\s*)*drain: \(\) => httpDrain\?\.drain\(\)/);
   assert.match(src, /settleJsonWrites\(\)/);
+});
+
+test("the whole stop (drain deadline + socket grace + flush cap) fits systemd's existing 10 s TimeoutStopSec, so an unpatched unit still flushes before the SIGKILL", () => {
+  assert.equal(DRAIN_DEADLINE_MS, 6_000);
+  assert.ok(DRAIN_DEADLINE_MS + WS_CLOSE_GRACE_MS + SHUTDOWN_FLUSH_CAP_MS <= 10_000, `${DRAIN_DEADLINE_MS} + ${WS_CLOSE_GRACE_MS} + ${SHUTDOWN_FLUSH_CAP_MS}`);
 });

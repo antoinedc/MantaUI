@@ -40,7 +40,7 @@ import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
 import { decisionLines, decisionFromForm, waitingLine, TASK_GONE, TASK_PAUSED } from "./taskDecision.mjs";
 import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
-import { createFileSnapshotCache } from "./fileSnapshot.mjs";
+import { createFileSnapshotCache, defaultFreeze } from "./fileSnapshot.mjs";
 import {
   readProgressRecord as defaultReadProgress,
   clearProgress as defaultClearProgress,
@@ -264,9 +264,77 @@ const APPROVAL_TIMEOUT_MS = 2 * 60_000;
 // Store (atomic, same pattern as capabilities.mjs / schedule.mjs)
 // ---------------------------------------------------------------------------
 
+// ---- the two files of the job store --------------------------------------------------------------------------------------------------
+// `delegate-jobs.json` is the whole list (3+ MB) and is rewritten ONLY when something that matters changes: a launch, an end, a result,
+// a slot, a stop, a pause. What a RUNNING job changes all the time (the activity line, the effective model, the time of its last
+// progress, its to-do list / reports / milestones / usage / file count: `VOLATILE_KEYS`) goes to the small `delegate-jobs.json.live`
+// beside it instead, which holds those fields for the running records only. Spec 2026-12-17-send-responsiveness §4.4.2: the big file
+// used to be re-read, re-parsed and rewritten ~17 times a minute (about 170 ms of frozen main thread each).
+//
+// A reader sees ONE list: the main file with the live file laid over its running records (`loadJobs`, `loadJobsStrict`, the shared
+// snapshot). Nothing is delayed or debounced: a progress change is on disk (atomic rename) before its writer returns, so a crash loses
+// nothing; it is just a 7 KB file instead of a 3.4 MB one. A full save (`saveJobs`) writes both, main FIRST, each carrying a fresh
+// `gen`: the live file only counts while its `gen` is the main file's, so a crash between the two renames leaves a live file that is
+// ignored (the main file already holds every field as of that save), never one that mixes two saves.
+export const VOLATILE_KEYS = ["activity", "model", "lastProgressAt", "jobProgress"];
+const livePathOf = (path) => `${path}.live`;
+
+const volatileOf = (job) => {
+  const out = {};
+  for (const k of VOLATILE_KEYS) if (job[k] !== undefined) out[k] = job[k];
+  return out;
+};
+/** The live file's content for a list: the volatile fields of every running record. */
+function liveDocOf(jobs, gen) {
+  const entries = {};
+  for (const j of jobs) if (j?.status === "running" && typeof j.id === "string") entries[j.id] = volatileOf(j);
+  return { gen, jobs: entries };
+}
+/** `jobs` with the live file laid over its running records; `jobs` itself when nothing applies. `inPlace`: the list is the caller's own fresh parse. */
+function overlayLive(jobs, live, gen, { inPlace = false } = {}) {
+  const entries = live && typeof live === "object" && typeof gen === "string" && live.gen === gen ? live.jobs : null;
+  if (!entries || typeof entries !== "object") return jobs;
+  let out = jobs;
+  for (let i = 0; i < jobs.length; i++) {
+    const j = jobs[i];
+    const entry = j?.status === "running" ? entries[j.id] : undefined;
+    if (!entry) continue;
+    if (out === jobs && !inPlace) out = [...jobs];
+    const merged = { ...j };
+    for (const k of VOLATILE_KEYS) delete merged[k];
+    out[i] = Object.assign(merged, entry);
+  }
+  return out;
+}
+// What a failed read of the live file already said once (so a sweep does not repeat it every minute).
+const liveReadWarned = new Set();
+function readLiveSync(path) {
+  const file = livePathOf(path);
+  let text;
+  try {
+    text = readFileSync(file, "utf-8");
+  } catch (e) {
+    if (e?.code !== "ENOENT") warnLiveOnce(file, e);
+    return null;
+  }
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    warnLiveOnce(file, e);
+    return null;
+  }
+}
+function warnLiveOnce(file, e) {
+  const why = String(e?.message ?? e);
+  if (liveReadWarned.has(`${file}|${why}`)) return;
+  liveReadWarned.add(`${file}|${why}`);
+  console.warn(`[delegate] couldn't read ${file} (${why}): the progress of running jobs is taken from the main store as of its last full save`);
+}
+
 export async function loadJobs(path = STORE_PATH) {
   const parsed = readJsonSync(path, {});
-  return Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+  const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+  return overlayLive(jobs, jobs.length > 0 ? readLiveSync(path) : null, parsed?.gen, { inPlace: true });
 }
 
 /**
@@ -283,17 +351,35 @@ export async function loadJobsStrict(path = STORE_PATH) {
   }
   const parsed = JSON.parse(text);
   if (!Array.isArray(parsed?.jobs)) throw new Error("the jobs store has no jobs list");
-  return parsed.jobs;
+  return overlayLive(parsed.jobs, readLiveSync(path), parsed.gen, { inPlace: true });
 }
 
 // The shared, frozen, parsed job list for READ-ONLY callers (see fileSnapshot.mjs): re-read only when the file changed.
 // A caller that mutates the records and saves them must use `loadJobs` (its own fresh parse), never this.
+const mainGens = new WeakMap(); // a snapshot list -> the `gen` of the main file it was parsed from
 const jobsSnapshot = createFileSnapshotCache({
-  select: (parsed) => (Array.isArray(parsed?.jobs) ? parsed.jobs : []),
+  select: (parsed) => {
+    const list = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+    mainGens.set(list, parsed?.gen);
+    return list;
+  },
   validate: (parsed) => Array.isArray(parsed?.jobs),
 });
+const liveSnapshot = createFileSnapshotCache({ validate: (parsed) => parsed && typeof parsed === "object" && typeof parsed.gen === "string" && parsed.jobs && typeof parsed.jobs === "object" });
+const mergedSnapshots = new Map(); // store path -> { base, live, merged }: the overlay of the two snapshots, rebuilt only when either changed
+function mergedSnapshot(path, strict) {
+  const base = strict ? jobsSnapshot.getStrict(path, EMPTY_JOBS) : jobsSnapshot.get(path, EMPTY_JOBS);
+  if (base.length === 0) return base;
+  const live = liveSnapshot.get(livePathOf(path), null);
+  const hit = mergedSnapshots.get(path);
+  if (hit && hit.base === base && hit.live === live) return hit.merged;
+  const overlaid = overlayLive(base, live, mainGens.get(base));
+  const merged = overlaid === base ? base : defaultFreeze(overlaid);
+  mergedSnapshots.set(path, { base, live, merged });
+  return merged;
+}
 export async function loadJobsShared(path = STORE_PATH) {
-  return jobsSnapshot.get(path, EMPTY_JOBS);
+  return mergedSnapshot(path, false);
 }
 /**
  * `loadJobsStrict` for READ-ONLY callers: the same shared snapshot, and the same refusal (a missing file is `[]`, anything else
@@ -301,16 +387,113 @@ export async function loadJobsShared(path = STORE_PATH) {
  * whole file per call without ever reading an unreadable store as an empty one.
  */
 export async function loadJobsStrictShared(path = STORE_PATH) {
-  return jobsSnapshot.getStrict(path, EMPTY_JOBS);
+  return mergedSnapshot(path, true);
 }
 const EMPTY_JOBS = Object.freeze([]);
 export const jobsSnapshotStats = () => jobsSnapshot.stats;
 
-export async function saveJobs(jobs, path = STORE_PATH) {
-  // compact: the file is read by programs only, and indenting it cost a third of its size
-  await writeJsonAtomic(path, JSON.stringify({ jobs }));
-  jobsSnapshot.invalidate(path); // the shared snapshot too: an mtime can repeat within one clock tick
+// One writer at a time per store path, for the pair of files (the jobs lock already serialises the engine's own writers; a direct
+// `saveJobs` call must not interleave its two renames with another's).
+const storeLocks = new Map();
+const storeLockFor = (path) => {
+  let m = storeLocks.get(path);
+  if (!m) storeLocks.set(path, (m = createMutex()));
+  return m;
+};
+const dropStoreCaches = (path) => {
+  jobsSnapshot.invalidate(path); // the shared snapshots too: an mtime can repeat within one clock tick
+  liveSnapshot.invalidate(livePathOf(path));
+  mergedSnapshots.delete(path);
   ownerIndexCache.delete(path); // every in-process write drops the index (an mtime can repeat within one clock tick)
+};
+
+/** A FULL save: the whole list to the main file, then its running records' volatile fields to the live file. */
+export async function saveJobs(jobs, path = STORE_PATH) {
+  await storeLockFor(path).runExclusive(async () => {
+    const gen = randomBytes(8).toString("hex");
+    try {
+      // compact: the file is read by programs only, and indenting it cost a third of its size
+      await writeJsonAtomic(path, JSON.stringify({ jobs, gen }));
+      await writeJsonAtomic(livePathOf(path), JSON.stringify(liveDocOf(jobs, gen)));
+    } finally {
+      dropStoreCaches(path);
+    }
+  });
+}
+
+/** The `gen` of the main file as the shared snapshot last read it (undefined: a store written by an older release, or none). */
+const genOf = (path) => mainGens.get(jobsSnapshot.get(path, EMPTY_JOBS));
+
+/**
+ * A progress-only save: `jobs` is the whole current list, `gen` the main file's generation when it was read. Writes the small live
+ * file only. `false` when it can't be done that way (the main file has no `gen` yet: a store from an older release), and the caller
+ * then makes a full save.
+ */
+async function saveJobsLive(jobs, gen, path) {
+  if (typeof gen !== "string") return false;
+  await storeLockFor(path).runExclusive(async () => {
+    try {
+      await writeJsonAtomic(livePathOf(path), JSON.stringify(liveDocOf(jobs, gen)));
+    } finally {
+      liveSnapshot.invalidate(livePathOf(path));
+      mergedSnapshots.delete(path);
+    }
+  });
+  return true;
+}
+
+// Which store a `load` / `save` pair reads and writes, when it is the real one (the defaults, or the pair `boundStore` makes): only
+// those may take the progress-only path above. A pair a test injects is an in-memory store of its own, read and saved as a whole.
+const STORE_OF = Symbol("storePath");
+function boundStore(path) {
+  const load = () => loadJobs(path);
+  const save = (jobs) => saveJobs(jobs, path);
+  load[STORE_OF] = path;
+  save[STORE_OF] = path;
+  return { load, save };
+}
+function storeBackedPath(deps) {
+  const of = (fn, dflt) => (fn === undefined || fn === dflt ? STORE_PATH : fn[STORE_OF] ?? null);
+  const l = of(deps.load, loadJobs);
+  const s = of(deps.save, saveJobs);
+  return l && l === s ? l : null;
+}
+/** The jobs for a read-only periodic pass: the shared snapshot when the store is the real one, else whatever `deps.load` gives. */
+function peekJobs(deps) {
+  const path = storeBackedPath(deps);
+  return path ? loadJobsShared(path) : (deps.load ?? loadJobs)();
+}
+
+/**
+ * Change records of RUNNING jobs under the jobs lock. `compute(jobs)` reads the current list (never mutate it) and answers the records
+ * that change as a Map id → next record, or null for none. When every change is confined to `VOLATILE_KEYS` and the store is the real
+ * one, only the small live file is written; any other change (and any store that is not the real one) is a full save of the list.
+ * Resolves with what `compute` answered.
+ */
+async function updateRecords(deps, compute) {
+  const { load = loadJobs, save = saveJobs } = deps;
+  const path = storeBackedPath(deps);
+  return jobsLock.runExclusive(async () => {
+    const jobs = path ? await loadJobsShared(path) : await load();
+    const gen = path ? genOf(path) : undefined;
+    const changed = await compute(jobs);
+    if (!changed || changed.size === 0) return changed;
+    const next = jobs.map((j) => changed.get(j.id) ?? j);
+    if (path && isVolatileOnly(jobs, changed) && (await saveJobsLive(next, gen, path))) return changed;
+    await save(next);
+    return changed;
+  });
+}
+/** Does every record in `changed` differ from its current one only in `VOLATILE_KEYS`? (same values, by identity, everywhere else) */
+function isVolatileOnly(jobs, changed) {
+  for (const [id, rec] of changed) {
+    const old = jobs.find((j) => j.id === id);
+    if (!old || old.status !== "running" || rec.status !== "running") return false;
+    for (const k of new Set([...Object.keys(old), ...Object.keys(rec)])) {
+      if (!VOLATILE_KEYS.includes(k) && !Object.is(old[k], rec[k])) return false;
+    }
+  }
+  return true;
 }
 
 function genId() {
@@ -2164,13 +2347,13 @@ export function effectiveModelFromMessages(messages) {
 }
 
 export async function tickActivity(deps) {
-  const { load = loadJobs, save = saveJobs, listMessages, now = () => Date.now() } = deps;
+  const { listMessages } = deps;
   // Under the jobs-store lock: the read-compare-write of `activity` is atomic,
   // so a stale poller write can never overwrite a terminal transition a
   // concurrent writer just persisted, or resurrect a completed job to running.
-  return jobsLock.runExclusive(async () => {
-    const jobs = await load();
-    let changed = false;
+  // (`activity` and `model` are progress fields: they go to the small live file, never to the 3 MB main one.)
+  return updateRecords(deps, async (jobs) => {
+    const changed = new Map();
     await Promise.all(
       jobs.map(async (job) => {
         if (job.status !== "running") return;
@@ -2178,32 +2361,23 @@ export async function tickActivity(deps) {
         // transcript to summarise — skip it rather than warn every tick.
         if (job.launchState === "creating" || (job.launchState === "uncertain" && job.submittedAt == null)) return;
         let activity = null;
-        let activityChanged = false;
-        let modelChanged = false;
+        let model = null;
         try {
           const messages = listMessages ? await listMessages(job.childSessionID) : [];
           activity = describeChatActivity(summarizeTranscript(messages));
-          const model = effectiveModelFromMessages(messages);
-          if (model !== null && model !== job.model) {
-            job.model = model;
-            modelChanged = true;
-          }
+          model = effectiveModelFromMessages(messages);
         } catch (e) {
           console.warn(`[delegate] activity poll failed for ${job.id}:`, e?.message ?? e);
           return;
         }
-        if (activity !== job.activity) {
-          job.activity = activity;
-          activityChanged = true;
-        }
-        if (activityChanged || modelChanged) {
-          changed = true;
-          emitUpdate(deps, job, {});
-        }
+        const modelChanged = model !== null && model !== job.model;
+        if (activity === job.activity && !modelChanged) return;
+        const next = { ...job, activity, ...(modelChanged ? { model } : {}) };
+        changed.set(job.id, next);
+        emitUpdate(deps, next, {});
       }),
     );
-    if (changed) await save(jobs);
-    void now;
+    return changed;
   });
 }
 
@@ -2237,7 +2411,7 @@ export async function sweepDelegateJobs(deps = {}, { settle = true } = {}) {
     await retryPendingDeliveries(deps);
     await reconcileTaskQuestions(deps);
 
-    const jobs = await load();
+    const jobs = await peekJobs(deps); // (looked at, never changed: the shared snapshot)
     if (jobs.length === 0) return;
     const nowMs = now();
 
@@ -2321,7 +2495,7 @@ const jobsBackupFor = (deps) => {
 // lock (OUTER), so it runs before the store lock (INNER), and never for a superseded run
 // (its window belongs to the successor).
 async function persistRetention({ load, save, deps }, nowMs) {
-  const peek = (await load()) ?? [];
+  const peek = (await peekJobs({ ...deps, load, save })) ?? []; // (the plan only: the write below re-reads under the lock)
   if (peek.length === 0) return { pruned: 0, slimmed: 0 };
   const plan = applyRetention(peek, nowMs);
   if (plan.pruned.length > 0 || plan.slimmed > 0) {
@@ -2368,7 +2542,7 @@ export async function compactJobsStore(deps = {}) {
   try {
     const before = sizeOf();
     const { pruned, slimmed, skipped } = await persistRetention({ load, save, deps }, (deps.now ?? Date.now)());
-    const leftovers = await removeStaleTempFiles(path);
+    const leftovers = (await removeStaleTempFiles(path)) + (await removeStaleTempFiles(livePathOf(path)));
     if (skipped) return { pruned, slimmed, leftovers, skipped }; // (reported by the backup; the server starts as usual)
     if (pruned > 0 || slimmed > 0 || leftovers > 0) {
       console.log(`[delegate] compacted the jobs store: ${pruned} records dropped, ${slimmed} slimmed, ${before ?? 0} → ${sizeOf() ?? 0} bytes, ${leftovers} leftover temp files removed`);
@@ -2486,11 +2660,7 @@ function applyRetention(jobs, nowMs) {
  * delivery or retention pass can no longer delay a release, and a stalled settle read can no longer hold retention.
  */
 export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS, settleIntervalMs = SETTLE_INTERVAL_MS, slowSettleMs = SLOW_SETTLE_PASS_MS } = {}) {
-  const pathBound = {
-    ...deps,
-    load: () => loadJobs(deps.storePath ?? STORE_PATH),
-    save: (jobs) => saveJobs(jobs, deps.storePath ?? STORE_PATH),
-  };
+  const pathBound = { ...deps, ...boundStore(deps.storePath ?? STORE_PATH) };
   // (what the agents engine hands the delegate engine after this poller started: read when a pass runs, never copied)
   for (const name of ["restoreQueuedInput", "queuedStartGate"]) Object.defineProperty(pathBound, name, { get: () => deps[name], enumerable: true, configurable: true });
   const now = deps.now ?? (() => Date.now());
@@ -4036,9 +4206,8 @@ async function settleDeferred(job, deps) {
 export async function reconcileTaskQuestions(deps = {}) {
   const tq = deps.taskQuestions;
   if (!tq) return;
-  const { load = loadJobs } = deps;
   try {
-    for (const j of ((await load()) ?? []).filter((x) => isTerminal(x) && x.gateFailed === true && !x.supersededBy && completionOwnerOf(x) === "manta")) {
+    for (const j of ((await peekJobs(deps)) ?? []).filter((x) => isTerminal(x) && x.gateFailed === true && !x.supersededBy && completionOwnerOf(x) === "manta")) {
       await withSessionResources(j.childSessionID, async () => {
         try {
           await takeBackSteeredAnswers(j, deps);
@@ -4048,7 +4217,7 @@ export async function reconcileTaskQuestions(deps = {}) {
         }
       });
     }
-    for (const j of ((await load()) ?? []).filter((x) => isTerminal(x) && x.completionDelivery === "deferred" && !settlingDeferred.has(x.id))) {
+    for (const j of ((await peekJobs(deps)) ?? []).filter((x) => isTerminal(x) && x.completionDelivery === "deferred" && !settlingDeferred.has(x.id))) {
       if (j.supersededBy) {
         await patchJob(j.id, { completionDelivery: "not-needed" }, deps, { onlyIf: (x) => x.completionDelivery === "deferred" });
         continue;
@@ -4266,9 +4435,8 @@ async function tellCardDelivery(job, state, deps) {
 
 /** Retry every result still `pending` (the sweeper tick and boot). Sequential; a failure never stops the rest. */
 export async function retryPendingDeliveries(deps = {}) {
-  const { load = loadJobs } = deps;
   if (typeof deps.postSynthetic !== "function") return 0;
-  const pending = (await load()).filter((j) => isTerminal(j) && j.completionDelivery === "pending");
+  const pending = (await peekJobs(deps)).filter((j) => isTerminal(j) && j.completionDelivery === "pending");
   for (const j of pending) {
     try {
       await deliverJobResult(j.id, deps);
@@ -4941,13 +5109,12 @@ async function settleUnadmitted(job, deps) {
  */
 export async function reconcileV2Jobs(deps = {}) {
   deps = limitReads(deps);
-  const { load = loadJobs } = deps;
   // A pre-C2 record is settled before anything reads the store as V2 (the boot call
   // and the sweeper's first tick can overlap; whichever comes first does it, once).
   await reconcileJobsOnBoot(deps);
   if (typeof deps.listActiveIds !== "function") return 0;
   // (a paused job has no run to re-check: it is parked until someone resumes it)
-  const targets = (await load()).filter((j) => j.status === "running" && j.childSessionID);
+  const targets = (await peekJobs(deps)).filter((j) => j.status === "running" && j.childSessionID);
   await settlePool(targets, async (job) => {
     try {
       if (job.launchState === "request-reserved") {
@@ -7193,19 +7360,21 @@ export async function setJobLabel(id, label, { clearPrefix = "" } = {}, deps = {
   return !!out;
 }
 
-/** A guarded patch of a RUNNING record's progress fields under the jobs lock; publishes (throttled) when it wrote. */
+/**
+ * A guarded patch of a RUNNING record's progress fields under the jobs lock; publishes (throttled) when it wrote. A patch that stays
+ * inside the progress fields (`VOLATILE_KEYS`) is written to the small live file only; one that touches anything else (`decision`,
+ * the defaults a legacy record lacks) is a full save.
+ */
 async function mutateJobProgress(id, deps, fn) {
-  const { load = loadJobs, save = saveJobs } = deps;
-  const out = await jobsLock.runExclusive(async () => {
-    const jobs = await load();
-    const idx = jobs.findIndex((j) => j.id === id);
-    if (idx === -1 || jobs[idx].status !== "running") return null;
-    const job = withLivenessDefaults(jobs[idx]);
+  let out = null;
+  await updateRecords(deps, (jobs) => {
+    const cur = jobs.find((j) => j.id === id);
+    if (!cur || cur.status !== "running") return null;
+    const job = withLivenessDefaults(cur);
     const patch = fn(job);
-    if (!patch && !lacksLivenessDefaults(jobs[idx])) return null;
-    jobs[idx] = { ...job, ...(patch ?? {}) };
-    await save(jobs);
-    return jobs[idx];
+    if (!patch && !lacksLivenessDefaults(cur)) return null;
+    out = { ...job, ...(patch ?? {}) };
+    return new Map([[id, out]]);
   });
   if (out) deps.jobViews?.notify(out.id);
   return out;
@@ -7376,9 +7545,8 @@ async function refreshJobProgress(job, deps) {
 }
 
 async function sweepLiveness(skipIds, deps) {
-  const { load = loadJobs } = deps;
   const { liveness } = deps;
-  let jobs = (await load()) ?? [];
+  let jobs = (await peekJobs(deps)) ?? [];
   liveness?.syncRoots(jobs);
   deps.jobViews?.prune(jobs.map((j) => j.id));
   const manta = (j) => j.status === "running" && !skipIds.has(j.id) && !!j.childSessionID && completionOwnerOf(j) === "manta";
@@ -7395,7 +7563,7 @@ async function sweepLiveness(skipIds, deps) {
   }
 
   // The store may have moved while those reads ran: judge from the current records (each end re-checks under the lock).
-  jobs = (await load()) ?? [];
+  jobs = (await peekJobs(deps)) ?? [];
   for (const j of jobs.filter((x) => manta(x) || unreadAdopted(x))) {
     // An uncertain launch is never ended on a clock: nothing proves the run did not start. A job with a handoff
     // pending is not judged under it either: the limit is re-evaluated once the handoff commits or fails.
@@ -7407,7 +7575,7 @@ async function sweepLiveness(skipIds, deps) {
     }
   }
 
-  jobs = (await load()) ?? [];
+  jobs = (await peekJobs(deps)) ?? [];
   await pool(jobs.filter((j) => manta(j) && j.launchState === "running"), SWEEP_IO_CONCURRENCY, (j) => refreshJobProgress(j, deps));
   // time moves the view even when nothing happened (a model label ages out, the quiet quantum): re-publish what changed
   for (const j of jobs) if (j.status === "running") deps.jobViews?.notify(j.id);

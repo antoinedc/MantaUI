@@ -76,7 +76,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `release-targets` — mac/win/web/gateway deploys, desktop update feed, update checks
 - `release-staging` — staging deploy, the staging test box
 - `release-box-install` — install.sh, installer preflight, sudo strategy, prod box layout
-- `release-box-runtime` — ANTHROPIC_CLI_VERSION, heap snapshots, verifying a deploy
+- `release-box-runtime` — ANTHROPIC_CLI_VERSION, heap snapshots, freeze CPU profiles and `[latency]` lines (MANTA_PROFILE_DIR), verifying a deploy
 - `guidance-sync` — editing docs/opencode-tools/GUIDANCE.md, GUIDANCE.history
 - `macos-box` — macOS install, LaunchAgents, darwin-arm64
 - `yaml-plugins` — plugin manifests, capExecutor, plugin.write

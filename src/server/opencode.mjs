@@ -2020,14 +2020,31 @@ function extractAssistantText(msgs) {
  *  return []) rather than blanking the card the user is waiting on.
  *  @param {(c: import("@opencode/client").OpenCodeClient, o: { headers: Record<string, string> }) => Promise<any>} read  the client listing
  *  @param {string} label     caller name, for the warning.
- *  @param {{ strict?: boolean, signal?: AbortSignal }} [o]  `signal` cancels the request; `strict`: a non-OK answer throws instead of reading as "nothing pending"
- *    (the periodic reconcile must never clear state because opencode answered badly).
+ *  @param {{ strict?: boolean, signal?: AbortSignal, sessionId?: string }} [o]  `signal` cancels the request; `strict`: a non-OK answer throws instead of reading as "nothing pending"
+ *    (the periodic reconcile must never clear state because opencode answered badly); `sessionId`: the session the listing is for (a gone folder is remembered per session).
  *  @returns {Promise<any[]>}
  */
-async function fetchPendingList(read, label, { strict = false, signal } = {}) {
+async function fetchPendingList(read, label, { strict = false, signal, sessionId } = {}) {
+  const gone = sessionId ? goneLocations.get(sessionId) : undefined;
+  if (gone) {
+    if (!existsSync(gone.directory)) {
+      // still gone: opencode would answer the same 404, so it is not asked (the answer a strict reader gets is the one it got)
+      if (strict) throw plainError(label, gone.failure);
+      return [];
+    }
+    goneLocations.delete(sessionId); // the folder is back (a resumed job's worktree): read for real again
+  }
   const body = await ocCall(label, read, {
     signal,
     onHttpError: (f) => {
+      const directory = sessionId ? locationNotFoundDirectory(f) : null;
+      if (directory) {
+        if (!goneLocations.has(sessionId)) console.warn(`opencode ${label}: the folder of ${sessionId} is gone (${directory}); its pending items are not asked for again until the folder exists`);
+        goneLocations.set(sessionId, { directory, failure: { status: f.status, text: f.text } });
+        while (goneLocations.size > GONE_LOCATIONS_MAX) goneLocations.delete(goneLocations.keys().next().value);
+        if (strict) throw plainError(label, f);
+        return [];
+      }
       if (strict) throw plainError(label, f);
       console.warn(`opencode ${label}: non-OK ${f.status} (${f.text}); treating as no pending items`);
       return [];
@@ -2035,6 +2052,27 @@ async function fetchPendingList(read, label, { strict = false, signal } = {}) {
   });
   const all = body && typeof body === "object" && !Array.isArray(body) ? body.data : body;
   return Array.isArray(all) ? all : [];
+}
+
+// A session whose folder is gone (a deleted worktree: its task ended and the worktree was removed) answers every read of its pending
+// items with a 404 `LocationNotFoundError`, for ever: about 36 failing reads a minute on a busy box, each logged. The first such answer
+// is remembered (session id -> the folder and the failure); the next reads of that session answer from it, with no request, until the
+// folder exists again (a resumed job's worktree is put back), checked with one `existsSync` per read. Spec 2026-12-17-send-responsiveness §4.4.4.
+const goneLocations = new Map();
+const GONE_LOCATIONS_MAX = 500;
+/** Test seam: forget every gone folder. */
+export function _resetGoneLocations() {
+  goneLocations.clear();
+}
+/** The folder a 404 `LocationNotFoundError` names, or null for any other failure. */
+function locationNotFoundDirectory(f) {
+  if (f?.status !== 404) return null;
+  try {
+    const body = JSON.parse(f.text);
+    return body?._tag === "LocationNotFoundError" && typeof body.location?.directory === "string" && body.location.directory ? body.location.directory : null;
+  } catch {
+    return null; // (not JSON: some other 404, read as before)
+  }
 }
 
 /** List pending tool-use permissions (one session's, or every session's), in the PermissionCard's shape.
@@ -2045,7 +2083,7 @@ export async function listPermissions(sessionId, opts) {
   const list = await fetchPendingList(
     sessionId ? (c, o) => c.permission.list({ sessionID: sessionId }, o) : (c, o) => c.permission.request.list(undefined, o),
     "listPermissions",
-    opts,
+    { ...opts, sessionId },
   );
   return list.map(permissionFromV2).filter((p) => !sessionId || p.sessionID === sessionId);
 }
@@ -2072,7 +2110,7 @@ export async function replyPermission({ requestId, reply, sessionId }) {
  */
 export async function listQuestions(sessionId, opts) {
   const forms = (
-    await fetchPendingList(sessionId ? (c, o) => c.session.form.list({ sessionID: sessionId }, o) : (c, o) => c.form.list(undefined, o), "listQuestions", opts)
+    await fetchPendingList(sessionId ? (c, o) => c.session.form.list({ sessionID: sessionId }, o) : (c, o) => c.form.list(undefined, o), "listQuestions", { ...opts, sessionId })
   ).filter(isQuestionForm);
   return forms.map(questionFromForm).filter((q) => !sessionId || q.sessionID === sessionId);
 }
@@ -2082,7 +2120,7 @@ export async function listQuestions(sessionId, opts) {
  *  @param {{ strict?: boolean, signal?: AbortSignal }} [opts]
  */
 export async function listQuestionForms(sessionId, opts) {
-  const forms = (await fetchPendingList(sessionId ? (c, o) => c.session.form.list({ sessionID: sessionId }, o) : (c, o) => c.form.list(undefined, o), "listQuestionForms", opts)).filter(isQuestionForm);
+  const forms = (await fetchPendingList(sessionId ? (c, o) => c.session.form.list({ sessionID: sessionId }, o) : (c, o) => c.form.list(undefined, o), "listQuestionForms", { ...opts, sessionId })).filter(isQuestionForm);
   return forms.filter((f) => !sessionId || f.sessionID === sessionId);
 }
 

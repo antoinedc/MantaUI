@@ -14,7 +14,7 @@
 // SIGINT only), so a crash or a SIGKILL never waits on it and `Restart=on-failure` restarts as fast as before.
 // The /events SSE streams and WebSockets are open for hours, so they are not "in flight": they are closed after the wait.
 
-export const DRAIN_DEADLINE_MS = 15_000;
+export const DRAIN_DEADLINE_MS = 6_000;
 export const WS_CLOSE_GRACE_MS = 1_000;
 /** RFC 6455 / IANA 1012 "Service Restart": the server is restarting, a client should reconnect. */
 export const WS_CLOSE_RESTART = 1012;

@@ -83,12 +83,15 @@ also accept `?token=`. Default bind `127.0.0.1:8787`. Internet access is a
   request arriving from then on gets `503` + `Retry-After: 2` + the CORS headers
   (listeners stay open for the drain, so it is a readable answer, not a refused
   connection that Cloudflare turns into a CORS-less 502); requests already in
-  flight finish, up to 15 s; `/events` SSE streams are ended and every WebSocket
-  closes with 1012 (the clients' reconnect controller redials); then the
-  listeners close, `settleJsonWrites()` and the pollers' flush run (3 s cap).
+  flight finish, up to 6 s; `/events` SSE streams are ended and every WebSocket
+  closes with 1012, up to 1 s (the clients' reconnect controller redials); then
+  the listeners close, `settleJsonWrites()` and the pollers' flush run (3 s cap).
+  6 + 1 + 3 = 10 s: it fits the old 10 s stop timeout, so a box whose unit was
+  never patched (git + restart) still flushes before systemd's SIGKILL.
   Only the signal path drains: a crash (`Restart=on-failure`, `RestartSec=2`)
-  exits as before. `TimeoutStopSec=20` in the unit must stay above 15 s + 3 s
-  (`ensure_server_stop_timeout` patches installed units before the restart).
+  exits as before. The unit ships `TimeoutStopSec=20` for margin
+  (`ensure_server_stop_timeout` patches installed units before the restart); never
+  raise the drain budget past the stop timeout of an unpatched unit (10 s).
 
 **QUIC, not http2.** The old `--protocol http2` quick-tunnel buffered SSE
 (`/events` connected but streamed zero bytes → UI never updated). The

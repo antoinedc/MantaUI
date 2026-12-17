@@ -548,7 +548,7 @@ restart_server() {
     if declare -F ensure_server_heap_snapshots >/dev/null 2>&1; then
       ensure_server_heap_snapshots
     fi
-    # Graceful restart (send-responsiveness step 7): the server drains for up to 15 s on SIGTERM, so the unit's stop timeout
+    # Graceful restart (send-responsiveness step 7): the server drains for up to 6 s on SIGTERM, so the unit's stop timeout
     # must allow it, and the Cloudflare tunnel (if this box has one) must not be restarted along with the server. Both are
     # daemon-reloaded here, BEFORE the restart below, so this very restart already drains and leaves the tunnel up.
     if declare -F ensure_server_stop_timeout >/dev/null 2>&1; then
