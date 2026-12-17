@@ -176,7 +176,7 @@ import {
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
 import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
-import { buildTitleInstruction } from "./jobTitle.mjs";
+import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
   readProgressRecord,
@@ -216,11 +216,14 @@ import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
-import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
+import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped, loadStoppedState } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
 import { createProviderLimits } from "./providerLimits.mjs";
 import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
+import { createChatSupervisor } from "./chatSupervisor.mjs";
+import { createPendingWork, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
+import { classifyLimitSignal } from "./usageStopper.mjs";
 import { createUsageResumeEngine } from "./usageResume.mjs";
 import { createProviderHealth } from "./providerHealth.mjs";
 import {
@@ -706,10 +709,15 @@ let requestsEngine = null;
 // are excluded by `noteUserPrompt`, assigned where the budget is created (it needs engines built further down). 0 after a restart.
 let lastUserPromptAt = 0;
 let noteUserPrompt = null;
+// The chat supervisor (level 1 of the supervision tree, src/server/chatSupervisor.mjs): built further down; every hook below is a no-op until then.
+let chatSupervisor = null;
 oc.setPromptOrigins({
   record: (a) => {
     try {
-      if (a?.origin === "user" && typeof a.sessionID === "string") noteUserPrompt?.(a.sessionID);
+      if (a?.origin === "user" && typeof a.sessionID === "string") {
+        noteUserPrompt?.(a.sessionID);
+        chatSupervisor?.noteUserPrompt(a.sessionID); // the user wrote: a Stop is over and an incident is theirs
+      }
     } catch {
       /* presence bookkeeping never fails a prompt */
     }
@@ -1516,7 +1524,11 @@ const delegateEngine = createDelegateEngine({
   deleteSession: (sid) => oc.deleteSessionRaw(sid),
   // N7 result to the parent: an admission like any other (§6.1) — a replaced
   // parent's result lands in its successor, a fenced one is held.
-  postSynthetic: (sid, body) => handoffEngine.admitSynthetic(sid, body),
+  postSynthetic: async (sid, body) => {
+    const posted = await handoffEngine.admitSynthetic(sid, body);
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result"); // a result reached the chat: if its last turn ended badly it is woken
+    return posted;
+  },
   // §6.3: a job whose own session has a pending `send` handoff does not settle
   // yet; a parent's job list spans its whole replacement chain.
   deferSettlement: (sid) => handoffEngine.hasPendingSend(sid),
@@ -1568,7 +1580,11 @@ const taskQuestions = createTaskQuestions({
   // replaced is followed to its live end. Steered into a running turn, else sent as an ordinary message that starts one.
   sessions: {
     isBusy: async (sid) => (await oc.listActiveSessionIds()).includes(handoffEngine.resolveAdmissionTarget(sid).target),
-    send: (args) => handoffEngine.admitPrompt(args),
+    send: async (args) => {
+      const sent = await handoffEngine.admitPrompt(args);
+      void chatSupervisor?.noteArrival(sent?.deliveredTo ?? args.sessionId, "answer"); // the user's answer reached the chat
+      return sent;
+    },
     exists: (sid) => oc.sessionExists(handoffEngine.resolveAdmissionTarget(sid).target),
     liveEnd: async (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
   },
@@ -2792,7 +2808,12 @@ const agentsEngine = createAgentsEngine({
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
   trackerLink: (link) => trackerEngine.linkWork(link), // a handoff that names an item is linked to it (the engine is built further down)
-  postPrompt: (args) => handoffEngine.admitPrompt(args), // the tracker's question to Manta goes through the same admission as every message into a chat
+  // the tracker's question to Manta (and the limit post) goes through the same admission as every message into a chat; a chat whose last turn ended badly is told by the supervisor
+  postPrompt: async (args) => {
+    const posted = await handoffEngine.admitPrompt(args);
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? args.sessionId, "post");
+    return posted;
+  },
   trackerFleetView: (opts) => trackerEngine.fleetView(opts), // Fleet and Needs you read what the tracker holds (the engine is built further down)
   trackerWaitAnswer: (input) => trackerEngine.answerWait(input), // Needs you: the user's inline answer to a question the tracker holds
   trackerWaitDismiss: (input) => trackerEngine.dismissWait(input),
@@ -3223,6 +3244,12 @@ process.once("exit", () => requestArtifacts.dispose());
 push.setRequestAttachmentReader((sid) => requestDeliveryRegistration.delivery.isDurablyAttached(sid));
 startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false });
 rpcHandlers = buildHandlers({
+  // the user's Stop is recorded before the interrupt is sent: the end that follows is theirs, never woken (chatSupervisor.mjs)
+  noteUserStop: (sid) => {
+    chatSupervisor?.noteUserStop(sid);
+    const live = handoffEngine.resolveAdmissionTarget(sid).target;
+    if (live !== sid) chatSupervisor?.noteUserStop(live);
+  },
   usageCalibration,
   agents: agentsEngine,
   requests: requestsEngine,
@@ -3569,6 +3596,8 @@ function observeLifecycleEvent(evt, raw) {
   } catch (e) {
     console.warn("[usage-stop] observeEvent failed:", e?.message ?? e);
   }
+  // Level 1 of the chat supervision tree: how each turn ended (after the usage-stop engine, which notes a plan limit's reset time).
+  chatSupervisor?.observeEvent(evt);
   try {
     void seatRetryWatch.observeEvent(evt);
   } catch (e) {
@@ -3710,12 +3739,67 @@ const missedQuestions = createMissedQuestionSweep({
   log: console,
 });
 startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false });
+// Level 1 of the chat supervision tree (spec 2026-12-17 §4.C, src/server/chatSupervisor.mjs): a lead chat whose last turn ended abnormally and that still
+// has work in flight is woken (1, 5, 30 min; at its own plan's reset) or reported once to the user's Manta conversation. Reads only what the box holds;
+// never calls a model, never picks one.
+{
+  const loadSupervisorJobs = async () => (await delegateEngine.loadRecordsStrict()) ?? [];
+  const mantaItemChats = async () => {
+    const projects = trackerEngine.fleetView().projects ?? {};
+    const slugs = Object.entries(projects).filter(([, p]) => (p.work?.manta ?? []).some((m) => m.count > 0)).map(([slug]) => slug);
+    return slugs.length ? agentsEngine.ledChatsByProject(slugs) : {};
+  };
+  chatSupervisor = createChatSupervisor({
+    isSupervised: (sid) => agentsEngine.supervisedChat(sid),
+    readLastEnd: (sid) => oc.readLastTurnEnd(sid),
+    pendingWork: createPendingWork({
+      loadJobs: loadSupervisorJobs,
+      listSchedules: (ids) => listJobs(ids),
+      chainOf: (sid) => handoffEngine.chainOf(sid),
+      completionOwnerOf: delegateCompletionOwnerOf,
+      titleOf: jobDisplayTitle,
+      // the tracker items waiting on a step only Manta handles, for the project's own lead chat (the chat the tracker posts those steps into)
+      trackerItems: async (project, sid) => {
+        try {
+          if ((await agentsEngine.ledChatsByProject([project]))[project] !== sid) return 0;
+          return (trackerEngine.fleetView().projects?.[project]?.work?.manta ?? []).reduce((n, m) => n + m.count, 0);
+        } catch (e) {
+          console.warn("[supervise] couldn't read the tracker items of", project, e?.message ?? e);
+          return 0;
+        }
+      },
+    }),
+    deliver: (args) => promptDelivery.deliver(args),
+    limitFor: createLimitFor({
+      modelOfSession: (sid) => usageStopEngine.modelOfSession(sid),
+      seatOf: (sid) => seatAssigner.sessionAssignment(sid)?.assignment?.seatId ?? null,
+      classifyLimit: classifyLimitSignal,
+      limitOf: (adapterId, seatId, modelID) => providerLimits.limitOf(adapterId, seatId, modelID),
+    }),
+    // a chat the user armed in the usage-stopped list is woken by the usage-resume engine at the reset
+    isResumeArmed: (sid) => loadStoppedState().records.some((r) => r?.conversation === sid && r.armed === true),
+    mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
+    notify: (a) => void push.fireNotify({ title: a.title, message: a.message }),
+    abortSession: (sid) => oc.abortSession(sid),
+    isRunningNow: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
+    candidates: createCandidates({
+      loadJobs: loadSupervisorJobs,
+      listSchedules: () => listJobs(undefined),
+      completionOwnerOf: delegateCompletionOwnerOf,
+      mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
+      mantaItemChats,
+      liveEnd: (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
+    }),
+  });
+  chatSupervisor.start();
+}
 // A "restart" notice in a session while opencode-serve did not restart: another process took it over. Read by a 30 s sweep of the sessions the
 // serve is running (the foreign process's notice never reaches the event stream); logged only (src/server/foreignResume.mjs).
 const foreignResume = createForeignResumeWatch({
   serveUptimeMs: () => readServeUptimeMs({ supervisor: opencodeService.supervisor }),
   listRunning: () => oc.listActiveSessionIds(),
   readSynthetics: (sid) => oc.listRawTimeline(sid, { type: "synthetic", maxPages: 1, limit: 20 }),
+  onForeignResume: (sid) => chatSupervisor?.noteForeignResume(sid), // a wake event and an incident for the chat supervisor
 });
 foreignResume.start();
 
@@ -3782,6 +3866,7 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
   },
   onConnect: ({ reconnect }) => {
     foreignResume.onConnect();
+    void chatSupervisor?.noteReconnect(); // the first connect and every reconnect: look at the chats the box has work for (it never saw them end)
     requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
     // opencode may have restarted outside Manta: its provider catalogue is no longer trustworthy.
     if (reconnect) oc.invalidateProvidersCache({ restarted: true });

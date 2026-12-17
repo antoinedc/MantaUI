@@ -63,7 +63,10 @@ function rig({ chat = { kind: "project", project: "envie" }, pending = { results
   const sup = createChatSupervisor({
     isSupervised: async (sid) => state.supervised[sid] ?? null,
     readLastEnd: async () => state.lastEnd,
-    pendingWork: async () => state.pending,
+    pendingWork: async () => {
+      state.onPending?.();
+      return state.pending;
+    },
     deliver: async (a) => {
       delivered.push({ ...a, at: clock.now() });
       return { delivered: true };
@@ -276,6 +279,20 @@ describe("AC-C4: the chat's own plan at its limit is woken at the reset time, no
     assert.match(r.toLead()[0].text, /Codex plan is at its limit.*limit has been reset/);
     assert.match(r.supLines("wake")[0], /class=limit attempt=1\/3/);
   });
+  test("the limit is read when the chat is judged, after the usage-stop engine has noted the refusal (it does so a few awaits after the same event)", async () => {
+    const r = rig();
+    r.state.onPending = () => {
+      r.state.limit = { limited: true, label: "Codex", resetsAt: r.clock.now() + 2 * HOUR };
+    };
+    await r.turn(LEAD, { error: QUOTA });
+    await r.clock.advance(HOUR);
+    assert.equal(r.delivered.length, 0, "not reported, not woken early");
+    r.state.onPending = null;
+    r.state.limit = null;
+    await r.clock.advance(HOUR + 2 * MIN);
+    assert.equal(r.toLead().length, 1);
+    assert.equal(r.toManta().length, 0);
+  });
   test("a wall that moved is waited for again, with no wake spent", async () => {
     const r = rig();
     r.state.limit = { limited: true, label: "Codex", resetsAt: r.clock.now() + HOUR };
@@ -452,6 +469,18 @@ describe("AC-C8 and the wake events: posts, results and foreign resumes", () => 
     await r.clock.advance(61 * SEC);
     assert.equal(r.toLead().length, 1);
     assert.match(r.toLead()[0].text, /1 tracker post/);
+  });
+  test("a post or an answer that reached a chat while it was fine, whose turn then fails on its first call, is still pending; a normal turn clears them", async () => {
+    const r = rig({ pending: {} });
+    await r.sup.noteArrival(LEAD, "post");
+    await r.sup.noteArrival(LEAD, "answer");
+    await r.turn(LEAD, { error: NO_ROUTE });
+    await r.clock.advance(61 * SEC);
+    assert.match(r.toLead()[0].text, /1 answer, 1 tracker post/);
+    await r.turn(LEAD); // processed
+    await r.turn(LEAD, { error: NO_ROUTE });
+    await r.clock.advance(HOUR);
+    assert.equal(r.toLead().length, 1, "nothing is pending any more");
   });
   test("a result arriving after the end opens the incident that the end alone did not", async () => {
     const r = rig({ pending: {} });

@@ -96,10 +96,10 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /**
  * What is waiting for a chat, as the words of the wake and as one log token. Null when nothing is: that is "no work in flight".
  * @param {{ running?: string[], queued?: string[], results?: string[], answers?: string[], schedules?: number, items?: number }} w  from the box's stores
- * @param {{ posts?: number, cut?: boolean }} [extra]  what the supervisor saw itself: posts that arrived, a turn cut mid-step
+ * @param {{ posts?: number, answers?: number, cut?: boolean }} [extra]  what the supervisor saw itself: posts and answers that arrived, a turn cut mid-step
  * @returns {{ text: string, log: string }|null}
  */
-export function describePending(w, { posts = 0, cut = false } = {}) {
+export function describePending(w, { posts = 0, answers: answersSeen = 0, cut = false } = {}) {
   const f = [];
   const l = [];
   const add = (n, text, key) => {
@@ -113,7 +113,7 @@ export function describePending(w, { posts = 0, cut = false } = {}) {
   const running = w?.running ?? [];
   const queued = w?.queued ?? [];
   add(results.length, `${plural(results.length, "result")}${listOf(results)}`, "results");
-  add(answers.length, `${plural(answers.length, "answer")}${listOf(answers)}`, "answers");
+  add(answers.length + answersSeen, `${plural(answers.length + answersSeen, "answer")}${listOf(answers)}`, "answers");
   add(posts, plural(posts, "tracker post"), "posts");
   add(running.length, `${plural(running.length, "task")} still running${listOf(running)}`, "running");
   add(queued.length, `${plural(queued.length, "task")} queued${listOf(queued)}`, "queued");
@@ -180,6 +180,8 @@ export function createChatSupervisor({
   const supAborts = new Map(); // sessionId → when this box cut a stuck turn
   const foreign = new Map(); // sessionId → when a foreign resume was seen
   const unsupervised = new Map(); // sessionId → until when "not a chat Manta leads" holds
+  /** sessionId → posts and answers that reached the chat since its last normal turn (they are in its queue, unprocessed until a turn completes). */
+  const arrivals = new Map();
   let boxNextSlot = 0;
   let seq = 0;
   let sweepN = 0;
@@ -226,7 +228,7 @@ export function createChatSupervisor({
   function chatOf(sid, kind) {
     let c = chats.get(sid);
     if (!c) {
-      c = { sid, kind: kind.kind, project: kind.project ?? null, end: null, succeededAt: null, arrivals: [], incident: null, wakeTimes: [] };
+      c = { sid, kind: kind.kind, project: kind.project ?? null, end: null, succeededAt: null, incident: null, wakeTimes: [] };
       chats.set(sid, c);
     } else {
       c.kind = kind.kind;
@@ -238,12 +240,12 @@ export function createChatSupervisor({
   function closeIncident(c) {
     if (c.incident?.timer) clearTimeoutFn(c.incident.timer);
     c.incident = null;
-    c.arrivals = [];
   }
 
   /** A turn of a chat ended. `at` is when. Abnormal ends are judged; a normal end closes the chat's incident. */
   async function ended(sid, { outcome, error, at, cut, fromStore = false }) {
     if (outcome === "succeeded") {
+      arrivals.delete(sid); // a normal turn processed what was queued
       const c = chats.get(sid);
       if (c) {
         c.end = { outcome, at, seq: ++seq };
@@ -259,8 +261,7 @@ export function createChatSupervisor({
     const supervisorAbort = sup !== undefined && at - sup <= 5 * MIN && outcome === "interrupted";
     const f = foreign.get(sid);
     const isForeign = f !== undefined && at >= f - FOREIGN_WINDOW_MS && at <= f + FOREIGN_WINDOW_MS;
-    const limit = outcome === "failed" ? safeLimit(sid, error) : null;
-    const verdict = classifyEnd({ outcome, error, supervisorAbort, foreign: isForeign, limit });
+    const verdict = classifyEnd({ outcome, error, supervisorAbort, foreign: isForeign, limit: null });
     if (c.incident?.timer) clearTimeoutFn(c.incident.timer);
     if (c.incident) c.incident.timer = null;
     c.end = { outcome, error, at, cut, fromStore, seq: ++seq, byUser: wasStopped(sid, at), ...verdict };
@@ -290,7 +291,8 @@ export function createChatSupervisor({
   async function readPending(c) {
     const since = c.succeededAt ?? (c.end?.at ?? now()) - 24 * HOUR;
     const w = await pendingWork(c.sid, { kind: c.kind, project: c.project, since });
-    return describePending(w, { posts: c.arrivals.length, cut: c.end?.cut === true });
+    const seen = arrivals.get(c.sid) ?? [];
+    return describePending(w, { posts: seen.filter((a) => a.kind === "post").length, answers: seen.filter((a) => a.kind === "answer").length, cut: c.end?.cut === true });
   }
 
   async function evaluateNow(c, why) {
@@ -315,6 +317,12 @@ export function createChatSupervisor({
       return; // no work in flight: left alone, whatever its last turn did
     }
     if (c.end !== end || live.has(c.sid)) return; // something happened while reading
+    // The plan limit is read HERE, not at the end: the usage-stop engine notes the refusal (and its reset time) a few awaits after the same event.
+    if (end.class === "other" && end.outcome === "failed" && !end.limitRead) {
+      end.limitRead = true;
+      const l = safeLimit(c.sid, end.error);
+      if (l && Number.isFinite(l.resetsAt)) Object.assign(end, classifyEnd({ outcome: "failed", error: end.error, limit: l }));
+    }
     c.incident ??= { startedAt: now(), wakes: 0, escalated: false, timer: null, dueEnd: null };
     const inc = c.incident;
     if (end.class === "other") return escalate(c, end.cause, pending, "unrecoverable");
@@ -513,6 +521,7 @@ export function createChatSupervisor({
     live.delete(sid);
     errors.delete(sid);
     stops.delete(sid);
+    arrivals.delete(sid);
     const c = chats.get(sid);
     if (c) closeIncident(c);
     chats.delete(sid);
@@ -535,6 +544,7 @@ export function createChatSupervisor({
   function noteUserPrompt(sid) {
     if (typeof sid !== "string" || !sid) return;
     stops.delete(sid);
+    arrivals.delete(sid);
     const c = chats.get(sid);
     if (c) {
       closeIncident(c);
@@ -552,9 +562,14 @@ export function createChatSupervisor({
 
   /** A result, a post or an answer reached this chat. A chat whose last turn ended abnormally is looked at; any other is left to the delivery. */
   function noteArrival(sid, kind = "post") {
+    if (kind === "post" || kind === "answer") {
+      const list = arrivals.get(sid) ?? [];
+      list.push({ kind, at: now() });
+      arrivals.set(sid, list.slice(-50));
+      while (arrivals.size > 300) arrivals.delete(arrivals.keys().next().value);
+    }
     const c = chats.get(sid);
     if (!c || !c.end || c.end.outcome === "succeeded") return Promise.resolve();
-    if (kind === "post") c.arrivals.push({ kind, at: now() });
     return evaluate(c, "arrival");
   }
 
@@ -676,7 +691,7 @@ export function createChatSupervisor({
     noteUserPrompt,
     noteForeignResume,
     noteArrival,
-    /** The event stream dropped and came back: what the box believes about running turns is no longer known. */
+    /** The event stream (re)connected: what the box believes about running turns is no longer known, and the chats it has work for are looked at once. */
     noteReconnect() {
       live.clear();
       errors.clear();
@@ -689,7 +704,6 @@ export function createChatSupervisor({
       if (timer) return;
       timer = setInterval(() => void sweep(), everyMs);
       timer.unref?.();
-      void adopt();
     },
     stop() {
       if (timer) clearInterval(timer);
