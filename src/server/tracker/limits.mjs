@@ -172,9 +172,14 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
     return { posted };
   }
 
-  /** When this project's lead chat was last told anything about a plan limit (0: never). Every kind of post of the book counts, so a caller adding another kind can share the one hourly cap. */
+  /**
+   * When this project's lead chat was last told anything by the tracker (0: never): a plan limit (every kind of post of the book) or the holds handed to the
+   * lead (`tracker_lead_post`, kind "holds"), so both share the one hourly cap. A user's answer carried to the lead (kind "answer") is not a digest and is not counted.
+   */
   function lastPostAt(project) {
-    return Number(get("SELECT MAX(COALESCE(last_post_at,0)) AS at FROM tracker_limit_post WHERE project_slug=?", project)?.at ?? 0);
+    const limit = Number(get("SELECT MAX(COALESCE(last_post_at,0)) AS at FROM tracker_limit_post WHERE project_slug=?", project)?.at ?? 0);
+    const holds = Number(get("SELECT MAX(COALESCE(sent_at,0)) AS at FROM tracker_lead_post WHERE project_slug=? AND kind='holds'", project)?.at ?? 0);
+    return Math.max(limit, holds);
   }
 
   return { park, forget, releasable, sweepGone, parked, postDue, lastPostAt, postEveryMs: LIMIT_POST_EVERY_MS };

@@ -3172,6 +3172,8 @@ const trackerEngine = createTrackerEngine({
     return created.id;
   },
   jobById: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
+  // the tasks running now: a queued launch of an item a chat handed to a running task does not start beside it (the same "running" Fleet reads)
+  runningJobs: async () => new Set(((await delegateEngine.loadRecordsStrict()) ?? []).filter((j) => j.status === "running").map((j) => j.id)),
   ask: (prompt, opts) => trackerAsk(prompt, opts),
   isInfrastructureEnd: (job) => retryableEnd(job) || job?.error === LOST_RUN_MESSAGE, // a failed end a retry may help (tracker/engine.mjs), plus a run the box lost
   // a plan at its limit with a known reset time is waited for, never launched into (and the project's lead chat is told once); no model is ever swapped
