@@ -1,4 +1,5 @@
 // The real mechanism, in a real child process: the watchdog worker, an inspector session on the frozen main thread, the profile file.
+// (The reported length is the 3 s spin minus what starting the profiler cost, so it reads 2.x or 3.x.)
 // Thresholds are scaled down (a "freeze" is a few hundred ms) so the cases stay fast; the production values are the defaults.
 
 import { test } from "node:test";
@@ -49,7 +50,7 @@ test("a freeze past the threshold writes a profile that names the function that 
   const profile = JSON.parse(await readFile(join(dir, files[0]), "utf8"));
   assert.ok(profile.nodes.some((n) => n.callFrame.functionName === "busySpinForTest"), `the frozen function is in the profile; it has: ${[...new Set(profile.nodes.map((n) => n.callFrame.functionName))]}; log: ${lines}`);
   assert.equal(lines.length, 1, lines.join("\n"));
-  assert.match(lines[0], /^\[cpu-profile\] main thread frozen 3\.\d+s; sampled .*top self time: busySpinForTest /);
+  assert.match(lines[0], /^\[cpu-profile\] main thread frozen [23]\.\d+s(?: \(starting the profiler cost \d+ms, not counted\))?; sampled .*top self time: busySpinForTest /);
   assert.equal((await stat(join(dir, files[0]))).mode & 0o777, 0o600);
   assert.equal((await stat(dir)).mode & 0o777, 0o700);
 });
