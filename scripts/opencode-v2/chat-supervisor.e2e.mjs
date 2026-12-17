@@ -189,7 +189,7 @@ try {
   console.log("\n[B] a chat that never routes: wakes at +1, +5 and +30 minutes (clock ×60), then exactly one report to the Manta conversation");
   {
     const manta = (await oc.createSession({ directory: sb.dirs.repo, model: GOOD, agent: "build" })).id;
-    const lead = await newChat(BROKEN, "envie");
+    const lead = await newChat({ providerID: "nowhere", modelID: "default" }, "envie"); // a provider that never gets a config
     jobs.push({ id: "job_build", parentSessionID: lead, status: "running", title: "#182 build", completionOwner: "manta" });
     const ctx = buildSupervisor({ k: 60, mantaId: manta });
     sup = ctx.s;
