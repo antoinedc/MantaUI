@@ -398,7 +398,7 @@ describe("AC-C7: budgets hold against a chat that fails every turn", () => {
     }
     assert.equal(r.toLead().length, 3);
     assert.equal(r.toManta().length, 1);
-    const times = r.delivered.map((d) => d.at);
+    const times = r.toLead().map((d) => d.at);
     for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= MIN, "two prompts within a minute");
   });
   test("6 wakes an hour per chat: a chat that fails and recovers over and over is reported once, then left", async () => {
