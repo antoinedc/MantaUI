@@ -62,7 +62,7 @@ function freshModel(sessionId) {
  *        plan limit (with the reset time its body names) and of every step that went through
  * @param {(sessionId: string) => (string|null|undefined)} [deps.seatOf]  the seat a session is on, for the limit fact
  * @param {() => number} [deps.now]
- * @returns {{ observeEvent: (evt: object) => void }}
+ * @returns {{ observeEvent: (evt: object) => void, modelOfSession: (sessionId: string) => ({adapterId: string|null, model?: string}|null) }}
  */
 export function createUsageStopEngine({ upsert, recheckAtLimit, resolveWorkspace = () => "", onLimitSignal = null, resolveModel = () => null, limits = null, seatOf = () => null, now = () => Date.now() } = {}) {
   const sessionModel = new Map(); // sessionId -> {conversation, adapterId, model?, cachedTokens}
@@ -198,5 +198,8 @@ export function createUsageStopEngine({ upsert, recheckAtLimit, resolveWorkspace
     }
   }
 
-  return { observeEvent };
+  /** The provider and model a session was last seen on (from its steps), or null: the chat supervisor asks whether the chat's own plan is at its limit. */
+  const modelOfSession = (sessionId) => sessionModel.get(sessionId) ?? null;
+
+  return { observeEvent, modelOfSession };
 }

@@ -72,8 +72,9 @@ export async function readServeUptimeMs({ supervisor, readPid = readOpencodeMain
  * @param {(line: string) => void} [deps.log]
  * @param {(...a: any[]) => void} [deps.warn]
  * @param {number} [deps.graceMs]
+ * @param {(sessionId: string) => unknown} [deps.onForeignResume]  told of each takeover it logs (the chat supervisor: a wake event and an incident)
  */
-export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynthetics, now = Date.now, log = (l) => console.log(l), warn = (...a) => console.warn(...a), graceMs = SERVE_START_GRACE_MS }) {
+export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynthetics, now = Date.now, log = (l) => console.log(l), warn = (...a) => console.warn(...a), graceMs = SERVE_START_GRACE_MS, onForeignResume = null }) {
   let connectedAt = null;
   const seen = new Set(); // record ids already judged (logged or taken for the serve's own start)
   let timer = null;
@@ -122,6 +123,11 @@ export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynth
           if (start === "unknown" || wrote - start.at <= graceMs) continue; // the serve's own start, or not knowable: never a guess
           log(`[supervise] foreign-resume session=${sid} pid-unchanged serve-up=${Math.round((wrote - start.at) / 1000)}s source=${start.source}`);
           logged += 1;
+          try {
+            Promise.resolve(onForeignResume?.(sid)).catch((e) => warn("[supervise] handling a foreign resume failed:", e?.message ?? e));
+          } catch (e) {
+            warn("[supervise] handling a foreign resume failed:", e?.message ?? e);
+          }
         }
       }
     } catch (e) {

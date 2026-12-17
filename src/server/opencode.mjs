@@ -21,7 +21,7 @@ import { expandTilde, patchPath } from "../shared/paths.mjs";
 import { readOpencodePassword } from "./upgradeV2Service.mjs";
 import { isPlanAgent } from "../shared/planMode.mjs";
 // @ts-ignore  src/shared/opencodeV2.d.mts declares only toolTitle, so these exports read as missing
-import { mapTimeline, sessionFromV2, permissionFromV2, permissionKeyToV2, isQuestionForm, questionFromForm, formAnswerFromAnswers } from "../shared/opencodeV2.mjs";
+import { mapTimeline, sessionFromV2, errorFromV2, permissionFromV2, permissionKeyToV2, isQuestionForm, questionFromForm, formAnswerFromAnswers } from "../shared/opencodeV2.mjs";
 import { readModalities, isDeprecated } from "../shared/modelGuide.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { createOcClient, statusError, plainError } from "./opencodeClient.mjs";
@@ -1432,6 +1432,22 @@ export async function listRawTimeline(sessionId, { type, signal, maxPages = TIME
     if (!cursor || rows.length === 0) break;
   }
   return desc.reverse();
+}
+
+/**
+ * How a session's newest turns ended, from its `idle` records (`{ outcome: "succeeded"|"failed"|"interrupted", error?, time }`): one small read of
+ * the newest 20, never the transcript. `{ outcome, error (the stream's shape), at, succeededAt }` of the newest end, `succeededAt` being the newest
+ * normal one among them (null: none in the window), or null when the session has no end yet. Throws on failure.
+ * @param {string} sessionId
+ * @param {{ signal?: AbortSignal }} [opts]
+ */
+export async function readLastTurnEnd(sessionId, { signal } = {}) {
+  const idle = await listRawTimeline(sessionId, { type: "idle", maxPages: 1, limit: 20, signal });
+  const ends = idle.filter((r) => r?.type === "idle" && Number.isFinite(r.time?.created) && typeof r.outcome === "string");
+  const last = ends[ends.length - 1];
+  if (!last) return null;
+  const ok = [...ends].reverse().find((r) => r.outcome === "succeeded");
+  return { outcome: last.outcome, ...(last.error ? { error: errorFromV2(last.error) } : {}), at: last.time.created, succeededAt: ok ? ok.time.created : null };
 }
 
 /**
