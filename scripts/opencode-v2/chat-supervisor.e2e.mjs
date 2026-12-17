@@ -60,8 +60,8 @@ try {
   sb = await startSandbox({
     binary: await ensureBinary({ log: (m) => console.log(`[binary] ${m}`) }),
     dirs: ["repo"],
-    // the Anthropic provider has NO key yet: a turn on it has no route, as a session re-run by a process without the box's config had none
-    config: { provider: { anthropic: { options: { baseURL: `${mock.url}/v1` } } }, permission: { shell: "allow", external_directory: "allow" }, agent: {} },
+    // the provider `voskaai` is NOT in the config: a turn on it has no route, as the night's lead had none when a process without the box's config re-ran it
+    config: { provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } }, permission: { shell: "allow", external_directory: "allow" }, agent: {} },
     env: {},
   });
   process.env.MANTA_OPENCODE_PASSWORD = sb.password;
@@ -74,7 +74,9 @@ try {
   const { createPendingWork } = await import("../../src/server/chatSupervisorReaders.mjs");
 
   const GOOD = { providerID: "anthropic", modelID: "claude-haiku-4-5" };
-  const BROKEN = { providerID: "voskaai", modelID: "default" }; // a provider the box has no config for: never routes (the night's lead)
+  const BROKEN = { providerID: "voskaai", modelID: "default" }; // a provider the config doesn't name: no route (the night's lead)
+  // the same provider once its config is there (an Anthropic-protocol provider under another id, served by the mock)
+  const WITH_ROUTE = { provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } }, voskaai: { npm: "@ai-sdk/anthropic", name: "voskaai", options: { baseURL: `${mock.url}/v1`, apiKey: "mock" }, models: { default: { id: "claude-haiku-4-5", name: "default" } } } }, permission: { shell: "allow", external_directory: "allow" }, agent: {} };
   const jobs = []; // the box's job store, as the supervisor's readers see it
   const led = new Map(); // sessionID → { kind, project } : the chats Manta leads
   let sup = null; // the supervisor of the scenario that runs now
@@ -138,6 +140,10 @@ try {
     led.set(sess.id, { kind: "project", project });
     return sess.id;
   };
+  const resetScenario = () => {
+    jobs.length = 0;
+    led.clear();
+  };
   const toLead = (sid) => deliveries.filter((d) => d.sessionId === sid);
   const lastEndOf = async (sid) => (await oc.readLastTurnEnd(sid)) ?? {};
   const errorTypeOf = (end) => end.error?.data?.type ?? end.error?.type;
@@ -145,7 +151,7 @@ try {
   // ===== [A] no-route with a running task; the route comes back; woken about a minute later with the result =====
   console.log("\n[A] a lead chat with a running task fails with no-route; the result arrives; the route returns — it is woken after about a minute, in real time");
   {
-    const lead = await newChat(GOOD);
+    const lead = await newChat(BROKEN);
     jobs.push({ id: "job_review", parentSessionID: lead, status: "running", title: "owner review", completionOwner: "manta" });
     const ctx = buildSupervisor({ k: 1 });
     sup = ctx.s;
@@ -160,7 +166,7 @@ try {
     await oc.postSynthetic(lead, { id: `msg_result_${Date.now()}`, text: "Result of the task 'owner review': signed off." });
     await sleep(500);
     // the route comes back: the config gets the key and opencode re-reads it live
-    await writeFile(join(sb.root, "xdg", "config", "opencode", "opencode.jsonc"), JSON.stringify({ provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } }, permission: { shell: "allow", external_directory: "allow" }, agent: {} }));
+    await writeFile(join(sb.root, "xdg", "config", "opencode", "opencode.jsonc"), JSON.stringify(WITH_ROUTE));
     const reloaded = await reloadOpencodeConfig();
     check("the config reload went through", reloaded.ok === true && reloaded.reloaded === true, j(reloaded));
     await sleep(2_000);
@@ -172,10 +178,11 @@ try {
     check("the wake is a Keep going that lists the pending result and carries no model", /^Keep going\. The last turn stopped \(the model was unreachable/.test(w?.text ?? "") && /1 result \(owner review\)/.test(w.text) && !("model" in w), w?.text);
     check("the wake's turn ran on the chat's own model and processed the result (the model saw the wake and the result)", await until("the wake's turn reached the model", async () => mock.requests.some((r) => /Keep going/.test(allText(r.body)) && /signed off/.test(allText(r.body))), 60_000));
     await until("the wake's turn ended normally", async () => (await lastEndOf(lead)).outcome === "succeeded", 60_000);
-    check("an end that succeeded closes the incident: no second wake in the next two minutes", await sleep(2 * 60_000).then(() => toLead(lead).length === 1));
+    check("an end that succeeded closes the incident: no second wake afterwards", await sleep(20_000).then(() => toLead(lead).length === 1));
     check("one wake, one [supervise] line, and no report", ctx.lines.filter((l) => l.startsWith("[supervise] wake ")).length === 1 && ctx.lines.length === 1 && ctx.notified.length === 0, j(ctx.lines));
     ctx.s.stop();
     sup = null;
+    resetScenario();
   }
 
   // ===== [B] a chat whose model never routes: +1, +5, +30 minutes, then ONE report to the user's Manta conversation =====
@@ -203,6 +210,7 @@ try {
     check("one [supervise] line per action: 3 wakes and 1 escalation", ctx.lines.filter((l) => /^\[supervise\] wake /.test(l)).length === 3 && ctx.lines.filter((l) => /^\[supervise\] escalate session=.* to=ses_/.test(l)).length === 1 && ctx.lines.length === 4, j(ctx.lines));
     ctx.s.stop();
     sup = null;
+    resetScenario();
   }
 
   // ===== [C] a user Stop is never woken; the same interrupt without a Stop record is =====

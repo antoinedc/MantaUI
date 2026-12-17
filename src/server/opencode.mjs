@@ -1436,13 +1436,14 @@ export async function listRawTimeline(sessionId, { type, signal, maxPages = TIME
 
 /**
  * How a session's newest turns ended, from its `idle` records (`{ outcome: "succeeded"|"failed"|"interrupted", error?, time }`): one small read of
- * the newest 20, never the transcript. `{ outcome, error (the stream's shape), at, succeededAt }` of the newest end, `succeededAt` being the newest
+ * the newest 20 timeline records, never the whole transcript. `{ outcome, error (the stream's shape), at, succeededAt }` of the newest end, `succeededAt` being the newest
  * normal one among them (null: none in the window), or null when the session has no end yet. Throws on failure.
  * @param {string} sessionId
  * @param {{ signal?: AbortSignal }} [opts]
  */
 export async function readLastTurnEnd(sessionId, { signal } = {}) {
-  const idle = await listRawTimeline(sessionId, { type: "idle", maxPages: 1, limit: 20, signal });
+  // (the API's `type` filter has no "idle": the newest page is read and the idle records picked out of it)
+  const idle = await listRawTimeline(sessionId, { maxPages: 1, limit: 20, signal });
   const ends = idle.filter((r) => r?.type === "idle" && Number.isFinite(r.time?.created) && typeof r.outcome === "string");
   const last = ends[ends.length - 1];
   if (!last) return null;
