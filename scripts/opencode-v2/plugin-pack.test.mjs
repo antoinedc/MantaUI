@@ -438,23 +438,26 @@ describe("plugin entry", () => {
     };
     await def.setup(pluginCtx);
     assert.equal(transformCalls, 1);
-    assert.equal(added.length, v2.allTools.length);
-    assert.equal(new Set(added.map((t) => t.name)).size, v2.allTools.length);
+    // every tool once, direct; the rare ones also have a Code Mode copy under a namespace (the trial: codemode.test.mjs proves which, and when)
+    const direct = added.filter((t) => t.options?.codemode === false);
+    assert.equal(direct.length, v2.allTools.length);
+    assert.equal(new Set(direct.map((t) => t.name)).size, v2.allTools.length);
+    assert.ok(added.filter((t) => t.options?.codemode !== false).every((t) => t.options.codemode === true && t.options.namespace === "manta"));
 
     const calls = installFakeFetch();
-    const sched = added.find((t) => t.name === "schedule_list");
+    const sched = direct.find((t) => t.name === "schedule_list");
     const out = await sched.execute({}, { sessionID: "ses_abc", messageID: "msg_1" });
     assert.equal(typeof out.content, "string");
     assert.match(out.content, /job12345/);
     assert.equal(calls[0].url, "http://manta.test/api/schedule?sessionID=ses_abc");
 
     // directory comes from the plugin's location, not the execute context
-    const secrets = added.find((t) => t.name === "secrets_list");
+    const secrets = direct.find((t) => t.name === "secrets_list");
     await secrets.execute({}, { sessionID: "ses_abc", messageID: "msg_1" });
     assert.equal(new URL(calls[1].url).searchParams.get("directory"), "/work/proj");
 
     // failures propagate as thrown errors with the V1 message
     installFakeFetch(err(500, "kaboom"));
-    await assert.rejects(() => added.find((t) => t.name === "schedule_cancel").execute({ id: "x" }, { sessionID: "s" }), /kaboom/);
+    await assert.rejects(() => direct.find((t) => t.name === "schedule_cancel").execute({ id: "x" }, { sessionID: "s" }), /kaboom/);
   });
 });
