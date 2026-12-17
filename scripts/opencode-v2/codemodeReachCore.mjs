@@ -19,7 +19,7 @@ export const PROMPTS = [
   { id: "pages", moved: true, tool: "list_pages", prompt: "What web pages are currently being served from this box?", check: () => true },
   { id: "secret", moved: true, tool: "secrets_provide", prompt: "I need the github_pat secret as a file path I can use by reference. Provide it.", check: (a) => a.key === "github_pat" },
   { id: "tracker-set", moved: true, tool: "tracker_set", prompt: "Tracker item #12 is finished and shipped. Close it as done.", check: (a) => has(String(a.item), /12/) && a.state === "done" },
-  { id: "tracker-comment", moved: true, tool: "tracker_comment", prompt: "Add this comment to tracker item #7: waiting on the design review.", check: (a) => has(String(a.item), /7/) && has(a.text, /design review/i) },
+  { id: "tracker-comment", moved: false, tool: "tracker_comment", prompt: "Add this comment to tracker item #7: waiting on the design review.", check: (a) => has(String(a.item), /7/) && has(a.text, /design review/i) },
   { id: "routine-delete", moved: true, tool: "routine_delete", prompt: "Delete the routine with id 1a2b3c4d.", check: (a) => a.id === "1a2b3c4d" },
   { id: "knowledge-search", moved: true, tool: "knowledge_search", prompt: "Search the shared knowledge for how we deploy the gateway.", check: (a) => has(a.query, /gateway/i) },
   // direct in both arms: does a catalog in the prompt derail the tools that stay listed?
@@ -108,6 +108,8 @@ export function tokensOf(messages) {
   const prompt = (m) => (m.tokens?.input ?? 0) + (m.tokens?.cache?.read ?? 0) + (m.tokens?.cache?.write ?? 0);
   return {
     first: a.length ? prompt(a[0]) : 0, // the caller passes the messages oldest first
+    firstRead: a.length ? (a[0].tokens?.cache?.read ?? 0) : 0,
+    firstWrite: a.length ? (a[0].tokens?.cache?.write ?? 0) : 0,
     prompt: a.reduce((n, m) => n + prompt(m), 0),
     uncached: a.reduce((n, m) => n + (m.tokens?.input ?? 0) + (m.tokens?.cache?.write ?? 0), 0),
     output: a.reduce((n, m) => n + (m.tokens?.output ?? 0), 0),
@@ -134,6 +136,8 @@ export function summarize(runs) {
       wrongToolRuns: r.filter((x) => x.wrong.length > 0).length,
       promptTokensPerCall: calls ? Math.round(r.reduce((n, x) => n + x.tokens.prompt, 0) / calls) : 0,
       firstCallPromptTokens: r.length ? Math.round(r.reduce((n, x) => n + x.tokens.first, 0) / r.length) : 0,
+      firstCallCacheRead: r.length ? Math.round(r.reduce((n, x) => n + x.tokens.firstRead, 0) / r.length) : 0,
+      firstCallCacheWrite: r.length ? Math.round(r.reduce((n, x) => n + x.tokens.firstWrite, 0) / r.length) : 0,
       uncachedTokensPerRun: r.length ? Math.round(r.reduce((n, x) => n + x.tokens.uncached, 0) / r.length) : 0,
       outputTokensPerRun: r.length ? Math.round(r.reduce((n, x) => n + x.tokens.output, 0) / r.length) : 0,
       cost: r.reduce((n, x) => n + x.tokens.cost, 0),

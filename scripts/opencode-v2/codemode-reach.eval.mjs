@@ -8,7 +8,7 @@
 // tool names exactly as the box sends them: PascalCase, `mcp_`-prefixed):
 //   direct    MANTA_CODEMODE_TRIAL=0: every Manta tool listed directly (today)
 //   codemode  the trial on, sessions whose id gives the Code Mode arm: the rare tools behind `execute` (tools.manta.<name>)
-// Each prompt needs one Manta tool (12 need a moved one, 4 need one that stays direct). Pass = the right tool ran with arguments that satisfy its schema
+// Each prompt needs one Manta tool (11 need a moved one, 5 need one that stays direct). Pass = the right tool ran with arguments that satisfy its schema
 // and the prompt, reached the way its arm reaches it (codemodeReachCore.mjs). Also measured per arm: model calls per run, prompt tokens per call, first call.
 //
 // SAFETY (the user's real Claude login must never break; same rules as claude-max.e2e.mjs): the sandbox gets an ACCESS-TOKEN-ONLY copy of the login with the
@@ -53,8 +53,9 @@ async function utilization(accessToken) {
   try {
     const r = await fetch("https://api.anthropic.com/api/oauth/usage", { headers: { authorization: `Bearer ${accessToken}`, "anthropic-beta": "oauth-2025-04-20", "user-agent": `claude-cli/${CLI_VERSION} (external, sdk-cli)` }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) return null;
-    const u = (await r.json())?.five_hour?.utilization;
-    return typeof u === "number" ? u : null;
+    const j = await r.json();
+    const u = Math.max(...[j?.five_hour?.utilization, j?.seven_day?.utilization].filter((x) => typeof x === "number"));
+    return Number.isFinite(u) ? u : null; // the busier of the 5 h and the 7 day window: a seat with its week used up answers 429
   } catch {
     return null;
   }
@@ -77,7 +78,7 @@ async function pickLogin() {
     /* no seats */
   }
   for (const s of seats) await add(s, seatCredentialsPath(s));
-  const usable = out.filter((c) => (c.util ?? 0) < BUSY_UTILIZATION).sort((a, b) => (a.util ?? 0) - (b.util ?? 0));
+  const usable = out.filter((c) => c.util !== null && c.util < BUSY_UTILIZATION).sort((a, b) => (a.util ?? 0) - (b.util ?? 0));
   if (!usable[0]) throw new Error("no Claude credential with quota left and >= 20 min of token life: refusing to run");
   return usable[0];
 }
@@ -92,7 +93,7 @@ const mantaNames = new Set(allTools.map((t) => t.name));
 const prompts = PROMPTS.filter((p) => !ONLY || ONLY.has(p.id));
 
 const login = await pickLogin();
-console.log(`[creds] ${login.label}, 5h utilization ${login.util ?? "?"}% (access token only; no value printed)`);
+console.log(`[creds] ${login.label}, busiest window ${login.util ?? "?"}% (access token only; no value printed)`);
 const binary = await ensureBinary({ log: (m) => console.log(`[binary] ${m}`) });
 const DENY = ["shell", "read", "edit", "glob", "grep", "webfetch", "websearch", "patch"].map((action) => ({ action, resource: "*", effect: "deny" }));
 
@@ -134,6 +135,8 @@ async function runArm(arm) {
     const messages = (await api("GET", `/api/session/${sid}/message?limit=80`)).data.slice().reverse(); // oldest first
     const score = scoreRun({ prompt: p, arm, messages, schemaOf: (t) => schemas.get(t), isManta: (n) => mantaNames.has(n) });
     const tokens = tokensOf(messages);
+    const idle = messages.find((m) => m.type === "idle");
+    if (idle?.outcome !== "succeeded") score.why = `the turn ${idle?.outcome ?? "did not finish"}: ${JSON.stringify(messages.filter((m) => m.type !== "user").map((m) => m.error ?? m.outcome ?? null).filter(Boolean)).slice(0, 300)}; ${score.why}`;
     spent += tokens.cost;
     runs.push({ arm, id: p.id, rep, moved: p.moved, tool: p.tool, ...score, tokens });
     console.log(`  ${arm.padEnd(8)} ${p.id.padEnd(16)} #${rep + 1} ${score.pass ? "pass" : "FAIL"} ${score.pass ? "" : score.why} [${score.calls.join(", ")}] ${tokens.calls} calls, ${tokens.prompt} prompt tokens`);

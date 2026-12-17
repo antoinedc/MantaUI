@@ -73,11 +73,11 @@ test("a wrong Manta tool is reported, a search before the right call is not wron
 
 test("tokens: prompt = input + cache read + cache write, first call apart, cost summed", () => {
   const a = (input, read, write, output, cost) => ({ type: "assistant", tokens: { input, output, cache: { read, write } }, cost });
-  assert.deepEqual(tokensOf([a(10, 80, 10, 5, 0.1), a(2, 98, 0, 7, 0.2), { type: "user" }]), { first: 100, prompt: 200, uncached: 22, output: 12, cost: 0.30000000000000004, calls: 2 });
+  assert.deepEqual(tokensOf([a(10, 80, 10, 5, 0.1), a(2, 98, 0, 7, 0.2), { type: "user" }]), { first: 100, firstRead: 80, firstWrite: 10, prompt: 200, uncached: 22, output: 12, cost: 0.30000000000000004, calls: 2 });
 });
 
 test("the summary counts passes per arm, for moved and direct prompts apart", () => {
-  const run = (arm, moved, pass) => ({ arm, moved, pass, searched: 0, wrong: [], tokens: { calls: 2, prompt: 200, first: 100, uncached: 10, output: 5, cost: 0.01 } });
+  const run = (arm, moved, pass) => ({ arm, moved, pass, searched: 0, wrong: [], tokens: { calls: 2, prompt: 200, first: 100, firstRead: 90, firstWrite: 5, uncached: 10, output: 5, cost: 0.01 } });
   const s = summarize([run("direct", true, true), run("direct", false, true), run("codemode", true, false), run("codemode", true, true), run("codemode", false, true)]);
   assert.deepEqual([s.direct.all, s.direct.moved, s.direct.direct], ["2/2", "1/1", "1/1"]);
   assert.deepEqual([s.codemode.all, s.codemode.moved, s.codemode.direct], ["2/3", "1/2", "1/1"]);

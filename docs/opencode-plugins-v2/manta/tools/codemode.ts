@@ -4,6 +4,7 @@
 // An EXPLICIT list of the rare tools: a new tool is direct until someone adds it here. The rule that put each tool where it is:
 //   stays direct  used on >= 1% of a role's model calls over the 7 days to 16 Dec (scripts/audit/tokens/tool-usage.mjs), OR the app or the
 //                 box recognises the call by its tool name (the renderer draws a card for it, the box verifies the live call, a rule keys on it)
+//                 OR a direct tool next to it would be taken for it (KEPT_DIRECT_BY_NEIGHBOUR)
 //   moves here    everything else
 // The "recognised by name" names are pinned by scripts/opencode-v2/codemode.test.mjs (a tool named there that is also named here fails the
 // test), because a call made from inside `execute` shows up as ONE `execute` part: nothing keyed on the tool name would find it.
@@ -18,7 +19,7 @@
 //                           tracker_label 1.0% (task)
 //   stays direct by name    see KEPT_DIRECT_BY_NAME below
 //   moves (all < 1%)        the list in CODE_MODE_TOOLS; the biggest: research_search/fetch/read/library_find 0.1% each, tracker_file/set/suggest/
-//                           comment 0.4-0.6%, routine_list/run/delete, knowledge_*, secrets_*, peers_*, plugin_*, webhook_list/remove, forge_rules_*
+//                           0.5-0.6%, routine_list/run/delete, knowledge_*, secrets_*, peers_*, plugin_*, webhook_list/remove, forge_rules_*
 
 /** The Code Mode namespace the moved tools live under: the model calls `tools.manta.<name>(…)`. */
 export const CODE_MODE_NAMESPACE = "manta";
@@ -60,7 +61,6 @@ export const CODE_MODE_TOOLS: readonly string[] = [
   "session_link",
   "session_unlink",
   "stop_page",
-  "tracker_comment",
   "tracker_duty",
   "tracker_file",
   "tracker_set",
@@ -126,6 +126,13 @@ export const KEPT_DIRECT_BY_USE: readonly string[] = [
   "tracker_read",
   "tracker_label",
 ];
+
+/**
+ * Tools that stay direct because a direct neighbour passes for them when they are hidden. Measured (scripts/opencode-v2/codemode-reach.eval.mjs, 3 repeats,
+ * the same prompt in both arms): "add this comment to tracker item #7" with `tracker_comment` behind Code Mode ended in `tracker_label` (which takes a `note`)
+ * 3 of 3 times on Haiku 5.5 and 1 of 3 on Sonnet 5.5, never when `tracker_comment` was listed. It is the smallest tool of the family (~100 tokens).
+ */
+export const KEPT_DIRECT_BY_NEIGHBOUR: readonly string[] = ["tracker_comment"];
 
 const MOVED = new Set(CODE_MODE_TOOLS);
 export const isCodeModeTool = (name: string): boolean => MOVED.has(name);

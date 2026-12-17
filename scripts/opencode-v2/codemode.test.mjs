@@ -24,7 +24,7 @@ after(() => tree.cleanup());
 const imp = (rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { armOf, trialEnabled, cutGroup, asCompleteCatalog, createCodeMode, TRIAL_ENV } = await imp("lib/codemode.mjs");
 const { createToolScope } = await imp("lib/toolScope.mjs");
-const { CODE_MODE_TOOLS, KEPT_DIRECT_BY_NAME, KEPT_DIRECT_BY_USE, CODE_MODE_NAMESPACE, isCodeModeTool } = await imp("tools/codemode.mjs");
+const { CODE_MODE_TOOLS, KEPT_DIRECT_BY_NAME, KEPT_DIRECT_BY_USE, KEPT_DIRECT_BY_NEIGHBOUR, CODE_MODE_NAMESPACE, isCodeModeTool } = await imp("tools/codemode.mjs");
 const { allTools } = await imp("tools/index.mjs");
 const pluginDef = (await imp("index.mjs")).default;
 
@@ -67,9 +67,9 @@ describe("the list of tools behind Code Mode", () => {
     for (const n of ["agent_propose", "agent_trial", "agent_handoff", "agent_change", "agent_start_task", "topic_start", "todo_write", "send_file"]) assert.ok(!isCodeModeTool(n), n);
   });
 
-  test("every registered tool is classified exactly once: behind Code Mode, kept by name, or kept by use (a new tool must be placed on purpose)", () => {
+  test("every registered tool is classified exactly once: behind Code Mode, kept by name, kept by use, or kept for its neighbour (a new tool must be placed on purpose)", () => {
     const places = new Map();
-    for (const [label, list] of [["code mode", CODE_MODE_TOOLS], ["by name", KEPT_DIRECT_BY_NAME], ["by use", KEPT_DIRECT_BY_USE]]) {
+    for (const [label, list] of [["code mode", CODE_MODE_TOOLS], ["by name", KEPT_DIRECT_BY_NAME], ["by use", KEPT_DIRECT_BY_USE], ["by neighbour", KEPT_DIRECT_BY_NEIGHBOUR]]) {
       for (const n of list) {
         assert.equal(places.get(n), undefined, `${n} is in both '${places.get(n)}' and '${label}'`);
         places.set(n, label);
@@ -79,12 +79,30 @@ describe("the list of tools behind Code Mode", () => {
     assert.deepEqual(sorted([...places.keys()].filter((n) => !ALL.includes(n))), [], "a listed name that is not a registered tool");
   });
 
+  test("a tool a direct neighbour passes for stays direct: tracker_comment (tracker_label takes a note)", () => {
+    assert.deepEqual([...KEPT_DIRECT_BY_NEIGHBOUR], ["tracker_comment"]);
+    assert.ok(!isCodeModeTool("tracker_comment") && ALL.includes("tracker_comment"));
+  });
+
   test("the long tail the spec names is behind Code Mode (the tools of AC5.2's eval)", () => {
     for (const n of ["webhook_list", "plugin_save", "knowledge_read", "routine_list", "resource_snapshot", "peers_message", "list_pages", "secrets_provide"]) assert.ok(isCodeModeTool(n), n);
   });
 
   test("the tools shown direct that are not behind Code Mode are exactly what is left", () => {
-    assert.equal(CODE_MODE_TOOLS.length + KEPT_DIRECT_BY_NAME.length + KEPT_DIRECT_BY_USE.length, ALL.length);
+    assert.equal(CODE_MODE_TOOLS.length + KEPT_DIRECT_BY_NAME.length + KEPT_DIRECT_BY_USE.length + KEPT_DIRECT_BY_NEIGHBOUR.length, ALL.length);
+  });
+});
+
+describe("AC5.1: what a lead chat's Manta tool definitions weigh", () => {
+  const SCOPED_OUT = ["agent_propose", "agent_trial", "agent_trial_wait", "agent_trial_read", "agent_read", "skills_installed", "agent_start_task"]; // not in a lead chat (lib/toolScope.ts)
+  const tokens = (names) => Math.round(names.reduce((n, name) => n + Buffer.byteLength(JSON.stringify({ name, description: allTools.find((t) => t.name === name).description, input_schema: allTools.find((t) => t.name === name).input })), 0) / 4);
+  const lead = ALL.filter((n) => !SCOPED_OUT.includes(n));
+
+  test("the Code Mode arm carries at least 8,000 tokens fewer tool definitions than the direct arm, and every tool kept by name or by use is still in it", () => {
+    const before = tokens(lead);
+    const after = tokens(lead.filter((n) => !CODE_MODE_TOOLS.includes(n)));
+    assert.ok(before - after >= 8000, `saves ${before - after} tokens (${before} -> ${after})`);
+    for (const n of [...KEPT_DIRECT_BY_NAME, ...KEPT_DIRECT_BY_USE].filter((x) => !SCOPED_OUT.includes(x))) assert.ok(lead.includes(n) && !CODE_MODE_TOOLS.includes(n), n);
   });
 });
 

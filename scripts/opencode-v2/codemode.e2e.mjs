@@ -36,7 +36,7 @@ const stub = (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "$
 const tree = await transpileTree(PLUGIN_DIR, { rewrite: stub });
 const imp = (rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { armOf, cutGroup } = await imp("lib/codemode.mjs");
-const { CODE_MODE_TOOLS, KEPT_DIRECT_BY_NAME, KEPT_DIRECT_BY_USE, CODE_MODE_NAMESPACE } = await imp("tools/codemode.mjs");
+const { CODE_MODE_TOOLS, KEPT_DIRECT_BY_NAME, KEPT_DIRECT_BY_USE, KEPT_DIRECT_BY_NEIGHBOUR, CODE_MODE_NAMESPACE } = await imp("tools/codemode.mjs");
 const { allTools } = await imp("tools/index.mjs");
 const MANTA_NAMES = new Set(allTools.map((t) => t.name));
 const SCOPED = new Set(["agent_propose", "agent_trial", "agent_trial_wait", "agent_trial_read", "agent_read", "skills_installed", "agent_start_task"]);
@@ -161,7 +161,7 @@ try {
   const moved = CODE_MODE_TOOLS.filter((n) => cNames.includes(n));
   check('arm "codemode": none of the moved tools is in the tool list', moved.length === 0, moved.join(","));
   check('arm "codemode": every tool something keys on by name is still listed directly (AC5.5)', KEPT_DIRECT_BY_NAME.filter((n) => !SCOPED.has(n)).every((n) => cNames.includes(n)), KEPT_DIRECT_BY_NAME.filter((n) => !cNames.includes(n)).join(","));
-  check('arm "codemode": the tools used on >= 1% of calls are still listed directly', KEPT_DIRECT_BY_USE.every((n) => cNames.includes(n)));
+  check('arm "codemode": the tools used on >= 1% of calls, and the one a direct neighbour passes for, are still listed directly', [...KEPT_DIRECT_BY_USE, ...KEPT_DIRECT_BY_NEIGHBOUR].every((n) => cNames.includes(n)));
   check('arm "codemode": OpenCode\'s own tools and `execute` are still there', ["read", "edit", "shell", "grep", "glob", "execute"].every((n) => cNames.includes(n)));
   const inCatalog = CODE_MODE_TOOLS.filter((n) => cBlock.includes(`tools.${CODE_MODE_NAMESPACE}.${n}(`));
   const partial = /The catalog is partial/.test(cBlock);
@@ -169,6 +169,12 @@ try {
   check('arm "codemode": every moved tool is reachable: listed in the catalog, or the catalog says to `search` for it', inCatalog.length === CODE_MODE_TOOLS.length || partial, `${inCatalog.length}/${CODE_MODE_TOOLS.length} listed, partial=${partial}`);
   numbers.samples = { codeModeBlockHead: cBlock.slice(0, 1500), mantaGroup: cBlock.slice(cBlock.indexOf(`- ${CODE_MODE_NAMESPACE} (`), cBlock.indexOf(`- ${CODE_MODE_NAMESPACE} (`) + 2500), refBlockHead: refBlock.slice(0, 900) };
   numbers.codemode = { tools: cNames.length, mantaToolTokens: tokens(mantaBytes(c.main)), codeModeBlockTokens: tokens(Buffer.byteLength(cBlock)), requestTokens: tokens(sizeOf(c.main.body)), catalogListed: inCatalog.length, catalogPartial: partial };
+
+  check('arm "codemode": the whole request is at least 7,000 tokens smaller than the "direct" arm\'s (the catalog it adds is paid for)', numbers.direct.requestTokens - numbers.codemode.requestTokens >= 7000, JSON.stringify({ direct: numbers.direct.requestTokens, codemode: numbers.codemode.requestTokens }));
+
+  // the prompt cache: a second session of the same arm sends the same tools and the same Code Mode block (a block that differed would be written to the cache again)
+  const c2 = await turn(on, { arm: "codemode" });
+  check('arm "codemode": a second session sends the same tool list and the same Code Mode block, byte for byte (prompt cache)', JSON.stringify(c2.main.body.tools) === JSON.stringify(c.main.body.tools) && codeModeBlock(c2.main.body) === cBlock, firstDiff(cBlock, codeModeBlock(c2.main.body)));
 
   // a box that can't answer: every tool direct, in both arms (AC5.4)
   for (const arm of ["codemode", "direct"]) {
