@@ -6,7 +6,8 @@
 //
 //   node scripts/topics/join-replay-record.mjs --model <provider>/<model> [--passes 2] [--out src/server/fixtures/joinRecorded.json]
 //
-// Use the box's Summary model (Settings → Models): that is the model the check runs on. Re-record whenever JOIN_PROMPT_VERSION moves or a case changes.
+// Always pass the model explicitly (the check runs on the box's Summary model, so record on the one it is set to, or a cheaper candidate to compare); never rely on a default,
+// a seat that is out of quota fails every call. Re-record whenever JOIN_PROMPT_VERSION moves or a case changes.
 //
 // PRIVATE MODE — the same question on the REAL cases (read-only inputs from scripts/topics/join-cases-extract.mjs plus a labels file you wrote), to check that
 // the rewritten committed cases did not change the answer. It writes only scores and the raw answers, to a file OUTSIDE the repository:

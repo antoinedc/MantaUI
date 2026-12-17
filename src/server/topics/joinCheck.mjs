@@ -3,7 +3,7 @@
 //
 // Bump JOIN_PROMPT_VERSION whenever the prompt or the way an answer is read changes meaning (a recorded replay of the answers is keyed by it).
 
-export const JOIN_PROMPT_VERSION = 1;
+export const JOIN_PROMPT_VERSION = 2;
 /** The most open topics the model is shown (newest activity first). */
 export const JOIN_MAX_CANDIDATES = 30;
 /** No answer within this long counts as a refusal: a new topic is made. */
@@ -21,9 +21,26 @@ const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 export function buildJoinPrompt({ message, requestTitle = null, candidates }) {
   const topics = candidates.map((c) => `- ${c.id} | ${clip(c.title, TITLE_MAX)}${c.asked ? ` | asked: ${clip(c.asked, ASKED_MAX)}` : ""}`).join("\n");
   return [
-    "A person is chatting with an assistant about a project. The assistant just handed a piece of work to an agent. Decide whether that work is part of one of the topics already open in the chat.",
+    "A person is chatting with an assistant about a project. The assistant just handed a piece of work to an agent. Decide whether that work continues one of the topics already open in the chat.",
     "",
-    "Answer with a topic id ONLY when the work is the same piece of work as that topic, or a direct follow-up to it (the same bug, the same feature, the same change). Sharing a product area, a file or a library is not enough. When it is different work, or you are not sure, answer: new",
+    "JOIN a topic when the work is the next step of what that topic is about:",
+    "- the next round, version or attempt of the same piece of work (the same review, the same fix, the same release, one step further),",
+    "- the next stage of a plan or pipeline the topic started (build after plan, build after an approved mockup, verify, deploy or switch on what the topic built, review of its fix),",
+    "- an answer, a clarification, an approval or a pasted result about what the topic produced.",
+    "The message is often a few words (\"sent\", \"getting this now\", \"yes, go ahead\"): it only makes sense with the title of the request, so read the two together. When several topics are rounds of one series, answer the latest of them.",
+    "",
+    "Do NOT join (answer new) when:",
+    "- only the product, plugin, page, file or library is shared, not the work,",
+    "- the work is a different change, even on the same page or in the same feature (\"also …\", a new request),",
+    "- it is a new problem or idea found while checking something, or the same kind of work for a different target (another marketplace, another channel),",
+    "- you are not certain. A wrong join is far worse than a new topic: answer new unless one topic clearly is the one this work continues.",
+    "",
+    "Examples (invented, not from this chat):",
+    "1. Open topic \"Fix timeout when exporting large CSV files\". Request title \"CSV export 2: stream rows instead of buffering\", message \"still timing out, getting this now\" → join that topic: the next round of the same fix.",
+    "2. Open topic \"Plan the invoice reminder emails\". Request title \"Invoice reminders: build the API and templates\", message \"mockup approved, start the build\" → join that topic: the build that follows its plan.",
+    "3. Same open topic. Request title \"Show the company address in the invoice PDF footer\", message \"also put our address at the bottom of the PDF\" → new: a different change, though in the same area.",
+    "4. Open topic \"Send Slack alerts when a build fails\". Request title \"Send Teams alerts when a deploy fails\", message \"same idea for Teams\" → new: similar work for another target, not the same work.",
+    "",
     "Reply with a single line: either new, or one topic id exactly as listed. Nothing else.",
     "",
     `Message that started the work: ${clip(message, MESSAGE_MAX)}`,
