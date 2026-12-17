@@ -218,6 +218,7 @@ import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
+import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
 import { createUsageResumeEngine } from "./usageResume.mjs";
 import { createProviderHealth } from "./providerHealth.mjs";
 import {
@@ -3642,6 +3643,15 @@ const captureChatQuestion = createChatQuestionCapture({
   projectOf: async (directory) => (await knowledgeEngine.registry?.identify(directory))?.slug ?? null,
 });
 
+// A "restart" notice in a session while opencode-serve did not restart: another process took it over. Read by a 30 s sweep of the sessions the
+// serve is running (the foreign process's notice never reaches the event stream); logged only (src/server/foreignResume.mjs).
+const foreignResume = createForeignResumeWatch({
+  serveUptimeMs: () => readServeUptimeMs({ supervisor: opencodeService.supervisor }),
+  listRunning: () => oc.listActiveSessionIds(),
+  readSynthetics: (sid) => oc.listRawTimeline(sid, { type: "synthetic", maxPages: 1, limit: 20 }),
+});
+foreignResume.start();
+
 // eslint-disable-next-line no-unused-vars
 const stopOpencodePump = oc.subscribeEvents((raw) => {
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
@@ -3695,10 +3705,12 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
   // Enqueues may have been missed: open command windows can no longer prove
   // anything, and an in-flight inbox hydration is stale.
   onDisconnect: () => {
+    foreignResume.onDisconnect();
     commandCorrelator.noteDisconnect();
     streamInterp.inboxDisconnected();
   },
   onConnect: ({ reconnect }) => {
+    foreignResume.onConnect();
     requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
     // opencode may have restarted outside Manta: its provider catalogue is no longer trustworthy.
     if (reconnect) oc.invalidateProvidersCache({ restarted: true });

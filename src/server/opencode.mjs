@@ -1409,11 +1409,11 @@ export async function listChildSessions(parentId, { signal } = {}) {
  * `subagent` tool blocks that the message mapper hides or reshapes. `type`
  * narrows server-side ("synthetic", "assistant", "user", …). Throws on failure.
  * @param {string} sessionId
- * @param {{ type?: string, signal?: AbortSignal, maxPages?: number }} [opts] `maxPages` bounds the read to the NEWEST
- *   `maxPages` pages (a page is `TIMELINE_PAGE` records); the result is still chronological
+ * @param {{ type?: string, signal?: AbortSignal, maxPages?: number, limit?: number }} [opts] `maxPages` bounds the read to the NEWEST
+ *   `maxPages` pages (a page is `limit` records, at most `TIMELINE_PAGE`); the result is still chronological
  * @returns {Promise<any[]>}
  */
-export async function listRawTimeline(sessionId, { type, signal, maxPages = TIMELINE_MAX_PAGES } = {}) {
+export async function listRawTimeline(sessionId, { type, signal, maxPages = TIMELINE_MAX_PAGES, limit = TIMELINE_PAGE } = {}) {
   const desc = [];
   let cursor = null;
   for (let page = 0; page < Math.min(TIMELINE_MAX_PAGES, Math.max(1, maxPages)); page++) {
@@ -1421,7 +1421,7 @@ export async function listRawTimeline(sessionId, { type, signal, maxPages = TIME
       "listRawTimeline",
       (c, o) =>
         c.message.list(
-          { sessionID: sessionId, limit: TIMELINE_PAGE, ...(cursor ? { cursor } : { order: "desc" }), ...(type ? { type: /** @type {any} */ (type) } : {}) },
+          { sessionID: sessionId, limit: Math.min(TIMELINE_PAGE, Math.max(1, limit | 0)), ...(cursor ? { cursor } : { order: "desc" }), ...(type ? { type: /** @type {any} */ (type) } : {}) },
           o,
         ),
       { signal, onHttpError: (f) => { throw plainError("listRawTimeline", f); } },
