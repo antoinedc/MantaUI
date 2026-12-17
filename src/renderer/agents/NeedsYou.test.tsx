@@ -11,6 +11,7 @@ import { resetPackageAgentsForTest } from "../packageAgents";
 import { installDialogPolyfill, installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import type { AgentsRead } from "./useAgentsRead";
 import { NeedsYouPage } from "./NeedsYou";
+import { sidebarNeeds } from "./fleetView";
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -416,6 +417,16 @@ describe("NeedsYouPage", () => {
     expect(qa('[data-testid="needs-you-project"] h2').map((h2) => h2.textContent)).toEqual(["MantaUI"]);
     expect([...it0.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim())).toEqual(["Open conversation"]);
     expect(btn(it0, "Open conversation")!.getAttribute("aria-describedby")).toBe(it0.querySelector("h3")!.id);
+  });
+
+  it("needs-you AC10: the sidebar badge and the header say the same number as the decision cards of the same read", async () => {
+    const waits = Array.from({ length: 13 }, (_, k) => wait({ itemId: `itm_${k}`, number: k + 1, reason: "scope", text: `Question ${k + 1}?`, since: NOW - (k + 1) * 3_600_000 }));
+    const read = withWaits(waits, { chatQuestions: [cq()], count: 14 });
+    await open(read);
+    const cards = items().filter((i) => i.dataset.urgency === "decision");
+    expect(cards).toHaveLength(14);
+    expect(q('[data-testid="needs-header-counts"]')!.textContent).toBe("14 decisions");
+    expect(sidebarNeeds(read).decisions).toBe(cards.length);
   });
 
   it("a question Manta couldn't settle says so first; one that never went to Manta is worded as before", async () => {
