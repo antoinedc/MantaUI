@@ -253,6 +253,7 @@ describe("useSseBus — interpreted frames (slice A2)", () => {
         anthropic: { label: "Claude", accountsId: "claude" },
         openai: { label: "Codex", accountsId: "codex" },
         "kimi-code-plan-cn": { label: "Kimi (kimi.com)", accountsId: "kimi-code-plan-cn" },
+        "opencode-go": { label: "OpenCode Go", accountsId: "opencode-go" },
       } as const;
       const authErr = (prov: keyof typeof AUTH_PROVIDERS = "anthropic") =>
         frame("sessionError", {
@@ -275,6 +276,7 @@ describe("useSseBus — interpreted frames (slice A2)", () => {
         ["anthropic", "Claude", "claude"],
         ["openai", "Codex", "codex"],
         ["kimi-code-plan-cn", "Kimi (kimi.com)", undefined],
+        ["opencode-go", "OpenCode Go", undefined],
       ] as const)("%s → Accounts focused on %s, and the banner stays", async (prov, label, seatId) => {
         const o = opened();
         try {

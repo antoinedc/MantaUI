@@ -9,14 +9,26 @@
 import { Plugin } from "@opencode/plugin";
 import { installBriefing } from "./lib/briefing.ts";
 import { createDefaultLead } from "./lib/lead.ts";
+import { createDefaultShellCap } from "./lib/shellCap.ts";
+import { registerShellEnvStrip } from "./lib/shellEnv.ts";
 import { createDefaultToolScope } from "./lib/toolScope.ts";
+import { createDefaultCodeMode, trialEnabled } from "./lib/codemode.ts";
 import { createDefaultWebGuard, refuseWebTool, WEB_TOOLS } from "./lib/webGuard.ts";
 import { resolveToolContext, type ExecuteContextLike } from "./lib/context.ts";
 import { allTools } from "./tools/index.ts";
+import { CODE_MODE_NAMESPACE, isCodeModeTool } from "./tools/codemode.ts";
 
 export default Plugin.define({
   id: "manta",
   async setup(ctx) {
+    // No shell a session runs inherits the serve's live database path or password (lib/shellEnv.ts). Registered first, with the web guard
+    // and outside the fail-open blocks below: a registration that fails is logged as an error (never silent) and never takes the tools down.
+    try {
+      await registerShellEnvStrip(ctx);
+    } catch (e) {
+      console.log(`[manta] shell_env_strip_error ${String((e as any)?.message ?? e)}: agent shells keep OPENCODE_DB and OPENCODE_PASSWORD`);
+    }
+
     // The built-in `websearch` / `webfetch` are checked for private material BEFORE they run (research layer spec §6.3a):
     // a throw in this blocking hook fails the call and nothing is sent. Registered FIRST and outside the fail-open
     // block below. If it can't be registered (no hook on this instance, or the registration throws) the guard is
@@ -33,11 +45,28 @@ export default Plugin.define({
       webGuardRegistered = false;
     }
 
+    // The Code Mode trial (lib/codemode.ts): decided once, here, so the registration below and the hook agree for the life of this process.
+    const codeModeTrial = trialEnabled();
+
     // Transforms replay on every registry rebuild, so the callback only does
     // synchronous registration over data captured here.
     await ctx.tool.transform((editor: any) => {
       if (!webGuardRegistered) for (const name of WEB_TOOLS) editor.update(name, refuseWebTool);
       for (const def of allTools) {
+        // The rare tools (tools/codemode.ts) get a SECOND registration, reachable only through `execute` as `tools.manta.<name>`. Which copy
+        // a session sees is lib/codemode.ts's call, per request; with the trial off there is no second copy and nothing changes.
+        if (codeModeTrial && isCodeModeTool(def.name)) {
+          editor.add({
+            name: def.name,
+            description: def.description,
+            input: def.input,
+            options: { codemode: true, namespace: CODE_MODE_NAMESPACE },
+            async execute(input: unknown, context: ExecuteContextLike) {
+              const toolContext = await resolveToolContext(ctx, context);
+              return { content: await def.execute(input, toolContext) };
+            },
+          });
+        }
         editor.add({
           name: def.name,
           description: def.description,
@@ -70,9 +99,11 @@ export default Plugin.define({
       if (typeof ctx?.session?.hook === "function") {
         const lead = createDefaultLead();
         const toolScope = createDefaultToolScope();
+        const codeMode = createDefaultCodeMode(codeModeTrial);
         let briefing: { onContext(event: any): Promise<void> } | null = null;
         await ctx.session.hook("context", async (event: any) => {
-          await Promise.all([lead.onContext(event).catch(() => {}), toolScope.onContext(event).catch(() => {})]);
+          const [, answered] = await Promise.all([lead.onContext(event).catch(() => {}), toolScope.onContext(event).catch(() => false)]);
+          codeMode.onContext(event, { answered: answered === true }); // after the scoping: it needs to know whether the box answered
           await briefing?.onContext(event).catch(() => {});
         });
         // the briefing owns the compaction hook and the event stream; the lead and the tool scoping listen to the same stream
@@ -87,6 +118,17 @@ export default Plugin.define({
       }
     } catch {
       /* no briefing / lead brief for this instance */
+    }
+
+    // A very long shell result is capped as it arrives (token savings 6), for the trial's "on" arm only (lib/shellCap.ts). Optional and
+    // fail-open: with no hook on this instance the shell result simply stays as OpenCode built it.
+    try {
+      if (typeof ctx?.tool?.hook === "function") {
+        const shellCap = createDefaultShellCap(ctx);
+        await ctx.tool.hook("execute.after", (event: any) => shellCap.afterExecute(event));
+      }
+    } catch {
+      /* no shell cap for this instance */
     }
   },
 });

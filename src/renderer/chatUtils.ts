@@ -1750,9 +1750,9 @@ export function authProviderSeatId(providerID: string | null | undefined): SeatP
   return undefined;
 }
 
-/** A banner provider that signs in with an API key and has no seat panel (Kimi). */
+/** A banner provider that signs in with an API key and has no seat panel (Kimi, OpenCode Go). */
 export function isKeyOnlyAuthProvider(providerID: string | null | undefined): boolean {
-  return providerID === "kimi-code-plan-cn" || providerID === "kimi-code-plan-global";
+  return providerID === "kimi-code-plan-cn" || providerID === "kimi-code-plan-global" || providerID === "opencode-go";
 }
 
 // ===== Background delegation job rows (BET-381) =====

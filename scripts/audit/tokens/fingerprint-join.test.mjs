@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { attribute, defaultFingerprintPaths, loadFingerprints, sectionOf } from "./fingerprint-join.mjs";
+import { attribute, causeOf, defaultFingerprintPaths, loadFingerprints, sectionOf, withEarlier } from "./fingerprint-join.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "manta-fpjoin-"));
@@ -60,10 +60,10 @@ describe("loadFingerprints", () => {
   });
 });
 
-describe("runtime-report: the section", () => {
-  // two chat sessions of Opus: each loses its cache once, 20 s after the previous request (mid-reply)
+/** The scan two Opus chat sessions give runtime-report: each loses its cache once, 20 s after its previous request (mid-reply). */
+const lossScan = () => {
   const req = (s, seq, t, o) => ({ s, seq, t, done: t + 5_000, prov: "anthropic", model: "claude-opus-5-5", agent: "build", in: 100, out: 10, rd: 0, wr: 0, cost: 0, tools: [], ...o });
-  const scan = {
+  return {
     start: 0,
     now: 86_400_000,
     reqs: [
@@ -75,6 +75,10 @@ describe("runtime-report: the section", () => {
     tools: [], synth: [], sys: [], comp: [], users: [],
     sess: { s1: { p: null, meta: "{}" }, s2: { p: null, meta: "{}" } },
   };
+};
+
+describe("runtime-report: the section", () => {
+  const scan = lossScan();
   const run = (...args) => execFileSync(process.execPath, [join(HERE, "runtime-report.mjs"), ...args], { encoding: "utf8" });
   const scanFile = join(scratch, "scan.json");
   writeFileSync(scanFile, JSON.stringify(scan));
@@ -94,5 +98,71 @@ describe("runtime-report: the section", () => {
     const out = run(scanFile, "--fingerprints", join(scratch, "does-not-exist.jsonl"));
     assert.match(out, /7\. Cache losses by first differing section/);
     assert.match(out, /no fingerprint log/i);
+  });
+});
+
+describe("causeOf: the cause label of a loss", () => {
+  const earlier = { proc: 1, gen: 1 };
+  test("each section names its cause; tool output pruned is told from other history edits", () => {
+    assert.equal(causeOf(line("s", 1, "seat", { from: "a", mv: "load" })), "seat move");
+    assert.equal(causeOf(line("s", 1, "tools")), "tools changed");
+    assert.equal(causeOf(line("s", 1, "system[3]")), "system block");
+    assert.equal(causeOf(line("s", 1, "billing")), "system block");
+    assert.equal(causeOf(line("s", 1, "messages", { at: 6, tool: true })), "history edited (tool output pruned)");
+    assert.equal(causeOf(line("s", 1, "messages", { at: 0, tool: false })), "history edited (other)");
+    assert.equal(causeOf(line("s", 1, "model")), "model or effort change");
+    assert.equal(causeOf(line("s", 1, "effort")), "model or effort change");
+    assert.equal(causeOf(null), "no fingerprint");
+  });
+
+  test("start: a restart or reload when the session had a line from another process or setup, else just the first request seen", () => {
+    assert.equal(causeOf(line("s", 2, "start", { proc: 2, gen: 1 }), earlier), "restart / reload");
+    assert.equal(causeOf(line("s", 2, "start", { proc: 1, gen: 2 }), earlier), "restart / reload");
+    assert.equal(causeOf(line("s", 2, "start", { proc: 1, gen: 1 }), earlier), "first request seen");
+    assert.equal(causeOf(line("s", 2, "start", { proc: 1, gen: 1 }), null), "first request seen");
+  });
+
+  test("an identical prefix is a parallel request when another request of the session was still waiting, else none-explained", () => {
+    assert.equal(causeOf(line("s", 1, "none", { par: 1 })), "parallel request");
+    assert.equal(causeOf(line("s", 1, "none")), "none-explained");
+  });
+
+  test("withEarlier gives each line the session's previous line of the same kind", () => {
+    const a = line("s", 1, "start", { kind: "primary" });
+    const b = line("s", 2, "start", { kind: "primary" });
+    const c = line("s", 3, "start", { kind: "title" });
+    const m = withEarlier([b, c, a]);
+    assert.equal(m.get(a), null);
+    assert.equal(m.get(b), a);
+    assert.equal(m.get(c), null);
+  });
+});
+
+describe("runtime-report: 7b, no-gap losses by cause (AC7.4)", () => {
+  const scan = lossScan();
+  const run = (fps) => {
+    const scanFile = join(scratch, "scan7b.json");
+    writeFileSync(scanFile, JSON.stringify(scan));
+    const fpFile = join(scratch, "fp7b.jsonl");
+    writeFileSync(fpFile, fps.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    const out = execFileSync(process.execPath, [join(HERE, "runtime-report.mjs"), scanFile, "--fingerprints", fpFile], { encoding: "utf8" });
+    return out.slice(out.indexOf("7b. "));
+  };
+
+  test("losses under a minute are listed by cause label with the unexplained share; over 25% the largest ones are listed with their lines", () => {
+    const out = run([line("s1", 1_020_400, "messages", { at: 6, tool: true }), line("s2", 2_020_400, "none", { proc: 1, gen: 1 })]);
+    assert.match(out, /history edited \(tool output pruned\)\s+1 /);
+    assert.match(out, /none-explained\s+1 /);
+    assert.match(out, /unexplained .*: \d+% of the \$ \(goal: under 25%\)/);
+    assert.match(out, /the 20 largest unexplained losses/);
+    assert.match(out, /"diff":"none"/);
+  });
+
+  test("when every loss has a cause the unexplained share is 0% and no manual list is printed", () => {
+    const out = run([line("s1", 1_020_400, "seat", { from: "a", mv: "load" }), line("s2", 2_020_400, "none", { par: 1 })]);
+    assert.match(out, /seat move\s+1 /);
+    assert.match(out, /parallel request\s+1 /);
+    assert.match(out, /unexplained .*: 0% /);
+    assert.equal(out.includes("20 largest"), false);
   });
 });

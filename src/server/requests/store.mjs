@@ -115,6 +115,9 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE TABLE IF NOT EXISTS request_tracking (enrollment_id TEXT PRIMARY KEY, state TEXT NOT NULL, message TEXT);
         CREATE TABLE IF NOT EXISTS tracker_note (project_slug TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', at INTEGER NOT NULL, told_at INTEGER, PRIMARY KEY(project_slug, key));
         CREATE TABLE IF NOT EXISTS tracker_wait (dispatch_id TEXT PRIMARY KEY, kind TEXT NOT NULL, reason TEXT NOT NULL, since INTEGER NOT NULL, last_at INTEGER NOT NULL, noted_at INTEGER);
+        CREATE TABLE IF NOT EXISTS tracker_limit (dispatch_id TEXT PRIMARY KEY, project_slug TEXT NOT NULL, provider TEXT NOT NULL, provider_label TEXT NOT NULL, resets_at INTEGER NOT NULL, told_at INTEGER, parked_at INTEGER);
+        CREATE TABLE IF NOT EXISTS tracker_limit_post (project_slug TEXT NOT NULL, provider TEXT NOT NULL, resets_at INTEGER NOT NULL, provider_label TEXT NOT NULL, last_post_at INTEGER, posts INTEGER NOT NULL DEFAULT 0, items TEXT NOT NULL DEFAULT '[]', until_at INTEGER NOT NULL, reset_posted_at INTEGER, PRIMARY KEY(project_slug, provider, resets_at));
+        CREATE TABLE IF NOT EXISTS tracker_lead_post (message_id TEXT PRIMARY KEY, project_slug TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT, text TEXT NOT NULL, at INTEGER NOT NULL, sent_at INTEGER);
         CREATE TABLE IF NOT EXISTS request_checkpoint (session_id TEXT PRIMARY KEY, bookmark TEXT, coverage TEXT NOT NULL DEFAULT 'current');
         CREATE TABLE IF NOT EXISTS request_intake_fact (message_id TEXT PRIMARY KEY, positive_user INTEGER NOT NULL DEFAULT 0, acceptance TEXT NOT NULL DEFAULT 'reserved');
         CREATE TABLE IF NOT EXISTS request_extraction (job_key TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL, input TEXT NOT NULL, output TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0);
@@ -142,6 +145,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         const i = parse(s.intent);
         d.prepare("INSERT OR IGNORE INTO request_clarification(id,enrollment_id,message_id,start,end,quote) VALUES (?,?,?,?,?,?)").run(mint("intake"), s.enrollment_id, s.message_id, i.span.start, i.span.end, i.span.quote);
       }
+      if (!d.prepare("PRAGMA table_info(tracker_limit)").all().some((c) => c.name === "parked_at")) d.exec("ALTER TABLE tracker_limit ADD COLUMN parked_at INTEGER"); // (a store an earlier build of the plan-limit book made)
       d.exec("PRAGMA journal_mode=WAL");
       chmodSync(path, 0o600);
       db = d;

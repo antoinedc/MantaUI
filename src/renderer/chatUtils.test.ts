@@ -4557,21 +4557,22 @@ describe("detectTypeaheadTrigger", () => {
   });
 });
 
+describe("isKeyOnlyAuthProvider", () => {
+  it("is true for the API-key providers (both Kimi For Coding regions, OpenCode Go) and false for the seat providers, the retired Kimi id and anything else", () => {
+    expect(isKeyOnlyAuthProvider("kimi-code-plan-cn")).toBe(true);
+    expect(isKeyOnlyAuthProvider("kimi-code-plan-global")).toBe(true);
+    expect(isKeyOnlyAuthProvider("opencode-go")).toBe(true);
+    for (const v of ["kimi-for-coding", "anthropic", "openai", "opencode", "", null, undefined]) expect(isKeyOnlyAuthProvider(v)).toBe(false);
+  });
+});
+
 describe("authProviderSeatId", () => {
   it("maps the seat-bearing providers", () => {
     expect(authProviderSeatId("anthropic")).toBe("claude");
     expect(authProviderSeatId("openai")).toBe("codex");
   });
   it("has no seat panel for Kimi or anything else", () => {
-    for (const v of ["kimi-code-plan-cn", "kimi-code-plan-global", "", "foo", null, undefined]) expect(authProviderSeatId(v)).toBeUndefined();
-  });
-});
-
-describe("isKeyOnlyAuthProvider", () => {
-  it("is true for both Kimi For Coding regions and nothing else (the retired id included)", () => {
-    expect(isKeyOnlyAuthProvider("kimi-code-plan-cn")).toBe(true);
-    expect(isKeyOnlyAuthProvider("kimi-code-plan-global")).toBe(true);
-    for (const v of ["kimi-for-coding", "anthropic", "openai", "", null, undefined]) expect(isKeyOnlyAuthProvider(v)).toBe(false);
+    for (const v of ["kimi-code-plan-cn", "kimi-code-plan-global", "opencode-go", "", "foo", null, undefined]) expect(authProviderSeatId(v)).toBeUndefined();
   });
 });
 

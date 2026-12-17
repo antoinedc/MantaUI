@@ -1158,6 +1158,22 @@ describe("routine tools: agent", () => {
     assert.equal("agent" in calls[0].body, false);
   });
 
+  test("create names the folder it was given, else this conversation's; update passes a new folder through; both keep it optional", async () => {
+    let calls = server(routine);
+    await create.execute({ name: "Daily", prompt: "p", cron: "0 9 * * *", directory: "/home/dev/projects/envie" }, CTX);
+    assert.equal(calls[0].body.directory, "/home/dev/projects/envie");
+    calls = server(routine);
+    await create.execute({ name: "Daily", prompt: "p", cron: "0 9 * * *" }, CTX);
+    assert.equal(calls[0].body.directory, "/work/proj");
+    calls = server(routine);
+    await update.execute({ id: "abcd1234", directory: "/home/dev/projects/envie" }, CTX);
+    assert.deepEqual(calls[0].body, { directory: "/home/dev/projects/envie" });
+    for (const t of [create, update]) {
+      assert.equal(t.input.properties.directory.type, "string");
+      assert.ok(!t.input.required.includes("directory"));
+    }
+  });
+
   test("update passes the agent through, null included (null clears it)", async () => {
     let calls = server(routine);
     await update.execute({ id: "abcd1234", agent: null }, CTX);

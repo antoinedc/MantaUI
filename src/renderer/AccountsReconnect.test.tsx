@@ -34,7 +34,11 @@ const click = async (el: Element | null | undefined) => {
 
 type AuthReq = { action: string; id?: string; key?: string };
 
-async function mountCard(statuses: () => Record<string, unknown>[], onAuth?: (req: AuthReq) => unknown) {
+async function mountCard(
+  statuses: () => Record<string, unknown>[],
+  onAuth?: (req: AuthReq) => unknown,
+  api: Record<string, unknown> = {},
+) {
   const providerAuth = vi.fn((req: AuthReq) => {
     if (req.action === "status") return Promise.resolve({ action: "status" as const, providers: statuses() });
     return Promise.resolve(onAuth?.(req) ?? { action: req.action, ok: true });
@@ -46,6 +50,7 @@ async function mountCard(statuses: () => Record<string, unknown>[], onAuth?: (re
     configGet: () => Promise.resolve({}),
     accountsList: () => Promise.resolve({ providers: [] }),
     usageList: () => Promise.resolve([]),
+    ...api,
   });
   resetStore({ accounts: [], usage: [], appToasts: [] } as never);
   h = mount(<AccountsCard />);
@@ -109,6 +114,77 @@ describe("Accounts → Kimi recovery (Disconnect, then Connect with a replacemen
     await click(buttonByText(h!, "Save"));
     const keyCall = auth.mock.calls.find((c) => c[0].action === "key");
     expect(keyCall?.[0]).toEqual({ action: "key", id: "kimi-code-plan-cn", key: "sk-new" });
+  });
+});
+
+const go = (connected: boolean) => ({
+  id: "opencode-go",
+  label: "OpenCode Go",
+  plan: "Go / Go Plus / Go Teams",
+  console: "https://opencode.ai/console",
+  docs: "https://opencode.ai/docs/go",
+  connected,
+});
+
+describe("Accounts → OpenCode Go (a key-only row like Kimi)", () => {
+  it("a Go row names the plan and offers Connect; Connect opens the key form with a Get a key link to the Console, and Save sends the key", async () => {
+    const auth = await mountCard(
+      () => [kimi(false), go(false)],
+      (req) => (req.action === "start" ? { action: "start", shape: "api-key" } : undefined),
+    );
+    expect(h!.container.textContent).toContain("OpenCode Go");
+    expect(h!.container.textContent).toContain("Go / Go Plus / Go Teams");
+    const connectButtons = Array.from(h!.container.querySelectorAll("button")).filter((b) => b.textContent?.trim() === "Connect");
+    expect(connectButtons).toHaveLength(2); // Kimi's row, then Go's
+    await click(connectButtons[1]);
+    expect(auth.mock.calls.find((c) => c[0].action === "start")![0].id).toBe("opencode-go");
+    const link = Array.from(h!.container.querySelectorAll("a")).find((a) => a.textContent === "Get a key");
+    expect(link?.getAttribute("href")).toBe("https://opencode.ai/console");
+    const input = h!.container.querySelector('input[type="password"]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(input, "oc_sk_fake");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(buttonByText(h!, "Save"));
+    expect(auth.mock.calls.find((c) => c[0].action === "key")?.[0]).toEqual({ action: "key", id: "opencode-go", key: "oc_sk_fake" });
+  });
+
+  it("a connected Go row says Disconnect then Connect with a new key is the way back", async () => {
+    await mountCard(() => [go(true)]);
+    expect(h!.container.querySelector('[data-testid="key-reconnect-hint-opencode-go"]')?.textContent).toContain(
+      "Disconnect and Connect again with a new key",
+    );
+  });
+});
+
+// The live box answers `accounts:list` (the seat read) in 10–26 s under load. A key-only row has no seats, so its
+// Connect must open the key form at once instead of waiting for that read — a click that shows nothing for 20 s reads as
+// "the button does nothing" (Kimi and OpenCode Go alike).
+describe("Accounts → a key-only row's Connect while the box is slow to answer the seat read", () => {
+  it.each([
+    ["Kimi (kimi.com)", kimi(false), "kimi-code-plan-cn", "https://kimi.example/keys"],
+    ["Kimi (kimi.ai)", kimi(false, "kimi-code-plan-global", "Kimi (kimi.ai)"), "kimi-code-plan-global", "https://kimi.example/keys"],
+    ["OpenCode Go", go(false), "opencode-go", "https://opencode.ai/console"],
+  ])("%s: Connect opens the key form and its Get a key link at once", async (_name, row, id, consoleUrl) => {
+    const auth = await mountCard(
+      () => [row],
+      (req) => (req.action === "start" ? { action: "start", shape: "api-key" } : undefined),
+      { accountsList: () => new Promise(() => {}) },
+    );
+    await click(buttonByText(h!, "Connect"));
+    expect(auth.mock.calls.find((c) => c[0].action === "start")![0].id).toBe(id);
+    expect(h!.container.querySelector('input[type="password"]')).toBeTruthy();
+    const link = Array.from(h!.container.querySelectorAll("a")).find((a) => a.textContent === "Get a key") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe(consoleUrl);
+    expect(link.getAttribute("target")).toBe("_blank");
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    await act(async () => {
+      link.dispatchEvent(ev);
+    });
+    expect(ev.defaultPrevented).toBe(false); // nothing swallows the click: the browser/Electron opens the Console
+    expect(h!.container.querySelector('input[type="password"]')).toBeTruthy(); // and the form stays open
   });
 });
 

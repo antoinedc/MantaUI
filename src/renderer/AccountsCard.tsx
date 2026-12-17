@@ -616,8 +616,10 @@ export function AccountsCard() {
 
   // The seat list must be known before Connect decides which flow it opens: a
   // provider that already has seats must not get a live login started on it.
+  // A key-only provider (Kimi, OpenCode Go) has no seats: waiting for that read only delays the form — and the box
+  // takes 10–26 s to answer it under load, which looks like a dead button.
   const startConnect = useCallback(async (id: string) => {
-    await refreshAccounts();
+    if (!isKeyOnlyAuthProvider(id)) await refreshAccounts();
     setConnectingId(id);
   }, []);
 

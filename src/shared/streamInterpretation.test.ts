@@ -2190,19 +2190,21 @@ describe("authErrorAdvice", () => {
   it("exposes a tight label registry (exactly the four providers)", () => {
     // Guards against a silent drift between this renderer-side table and
     // SUBSCRIPTION_PROVIDERS in src/server/subscriptionProviders.mjs. Both
-    // files must agree on the four providers (anthropic / openai / the two
-    // Kimi For Coding regions). Adding another here is intentional and rare;
+    // files must agree on the providers (anthropic / openai / the two Kimi For
+    // Coding regions / opencode-go). Adding another here is intentional and rare;
     // adding an unknown key (a typo) is the regression this catches.
     expect(Object.keys(AUTH_PROVIDER_LABELS).sort()).toEqual([
       "anthropic",
       "kimi-code-plan-cn",
       "kimi-code-plan-global",
       "openai",
+      "opencode-go",
     ]);
     expect(AUTH_PROVIDER_LABELS.anthropic).toBe("Claude");
     expect(AUTH_PROVIDER_LABELS.openai).toBe("Codex");
     expect(AUTH_PROVIDER_LABELS["kimi-code-plan-cn"]).toBe("Kimi (kimi.com)");
     expect(AUTH_PROVIDER_LABELS["kimi-code-plan-global"]).toBe("Kimi (kimi.ai)");
+    expect(AUTH_PROVIDER_LABELS["opencode-go"]).toBe("OpenCode Go");
   });
 });
 
@@ -2269,6 +2271,9 @@ describe("describeSessionError", () => {
     expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "openai").reconnect?.accountsId).toBe("codex");
     expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "kimi-code-plan-cn").reconnect?.accountsId).toBe("kimi-code-plan-cn");
     expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "kimi-code-plan-global").reconnect?.accountsId).toBe("kimi-code-plan-global");
+    const go = describeSessionError({ name: "ProviderAuthError", message: "x" }, "opencode-go");
+    expect(go.text).toBe("OpenCode Go needs to be reconnected.");
+    expect(go.reconnect).toEqual({ providerID: "opencode-go", label: "OpenCode Go", accountsId: "opencode-go" });
   });
 
   it("classifies against the RAW provider message when the box humanized it (BET-1131)", () => {

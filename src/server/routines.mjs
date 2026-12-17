@@ -45,6 +45,8 @@ export const REFRESH_KIND = "agent-refresh";
 export const CHECKUP_KIND = "fleet-checkup";
 const CHECKUP_CHARTER = "Check the team: propose only changes the facts and your research support.";
 /** The kinds whose run is a task of the agents engine under a headless session that is never prompted. */
+/** What a routine in a folder that is no project's is told (an ordinary tool / editor error: it adds no control). */
+export const ROUTINE_FOLDER_REFUSAL = "Routines run in a project's folder. Name the project or its folder (for example /home/dev/projects/envie).";
 const isInternalKind = (kind) => kind === REFRESH_KIND || kind === CHECKUP_KIND;
 export const ERROR_SETTLE_MS = 60_000;
 export const MIN_INTERVAL_MS = 15 * 60_000;
@@ -891,6 +893,9 @@ export function createRoutinesEngine(deps) {
     // job records whose parent is that chat; `chatTail(sessionId)` → the newest records of a chat's timeline (what happened after a message).
     jobs = null,
     chats = null,
+    // `projectFolderOf(directory)` → the usable folder of the project that owns `directory`, or null (none): the resolver a launch uses. Creating a routine or
+    // moving it to another folder needs one (null dep: no check, the test worlds that don't care); a failure to tell is thrown.
+    projectFolderOf = null,
     jobsOf = async () => [],
     chatTail = async (sid) => oc.listRawTimeline(sid, { maxPages: 1 }),
     itemsOfRun = null, // (runId) → [{ number, project, title }]: the work-tracker items this run filed (its report links them); a failure is logged and the report is filed without
@@ -1348,7 +1353,25 @@ export function createRoutinesEngine(deps) {
     if (input && typeof input === "object" && ((input.kind !== undefined && input.kind !== "prompt") || input.agentSlug !== undefined)) {
       throw bad("Routines of that kind can't be made here.");
     }
-    return createRoutine(input, { runtimeSessionID });
+    if (projectFolderOf && input && typeof input === "object" && !(typeof input.directory === "string" && input.directory.trim())) throw refuseFolder("");
+    return createRoutine(input, { runtimeSessionID, checkFolder: true });
+  }
+
+  /** The refusal for a folder that is no project's: logged once (`[supervise] routine-refused`), nothing stored. */
+  function refuseFolder(directory) {
+    log(`[supervise] routine-refused folder=${directory || "(none)"}`);
+    return bad(ROUTINE_FOLDER_REFUSAL);
+  }
+  /** Throws unless `directory` belongs to a project that has a folder on this box (the same lookup a run's launch makes). */
+  async function requireProjectFolder(directory) {
+    if (!projectFolderOf) return;
+    let folder;
+    try {
+      folder = await projectFolderOf(directory);
+    } catch (e) {
+      throw bad(`Couldn't tell which project that folder belongs to: ${humanError(e)}`, 500);
+    }
+    if (!folder) throw refuseFolder(directory);
   }
 
   /**
@@ -1371,9 +1394,10 @@ export function createRoutinesEngine(deps) {
     return createRoutine({ ...rest, prompt: `Refresh @${slug}: check the research it rests on and propose only changes your research supports.` }, { extra: { kind: REFRESH_KIND, agentSlug: slug }, noAgent: true });
   }
 
-  async function createRoutine(input, { runtimeSessionID, extra = {}, noAgent = false } = {}) {
+  async function createRoutine(input, { runtimeSessionID, extra = {}, noAgent = false, checkFolder = false } = {}) {
     const t = now();
     const fields = cleanInput({ ...input, ...(input?.createdFrom === undefined && runtimeSessionID ? { createdFrom: { sessionID: runtimeSessionID } } : {}) }, { partial: false, isDirectory, now: t });
+    if (checkFolder) await requireProjectFolder(fields.directory);
     const agent = noAgent || input?.agent === undefined ? null : await checkAgent(input.agent);
     const projs = await projects();
     const routine = await txn(async (store, touch) => {
@@ -1417,6 +1441,8 @@ export function createRoutinesEngine(deps) {
     const t = now();
     if (patch && typeof patch === "object" && patch.kind !== undefined) throw bad("A routine's kind can't be changed.");
     const fields = cleanInput(patch ?? {}, { partial: true, isDirectory, now: t });
+    // a NEW folder must be a project's (re-saving the current one is always accepted: a routine made before this rule can still be edited)
+    if (fields.directory !== undefined && projectFolderOf && (await readStore()).routines.find((x) => x.id === id)?.directory !== fields.directory) await requireProjectFolder(fields.directory);
     // omitted = unchanged, null = clear. Re-saving the routine's CURRENT agent is always accepted, even when that agent
     // has become unavailable since (the run then falls back with a note): editing another field must not be blocked.
     let agentPatch = {};
@@ -1453,6 +1479,24 @@ export function createRoutinesEngine(deps) {
       return clone(r);
     });
     return routineWire(routine, projectNameFor(projs, routine));
+  }
+
+  /**
+   * The routines whose folder belongs to no project with a folder on this box (Manta's own folder is the common case): every run of one fails at the
+   * launch. Read-only; the team's own refresh / check-up routines (they live in agent homes and run headless) and routines moved into a chat are not
+   * listed. Throws when the lookup can't say (the caller tries again later).
+   * @returns {Promise<Array<{id: string, name: string, directory: string}>>}
+   */
+  async function routinesWithoutProjectFolder() {
+    if (!projectFolderOf) return [];
+    const known = new Map();
+    const out = [];
+    for (const r of (await readStore()).routines) {
+      if (isInternalKind(r.kind) || r.destination?.type === "session") continue;
+      if (!known.has(r.directory)) known.set(r.directory, Boolean(await projectFolderOf(r.directory)));
+      if (!known.get(r.directory)) out.push({ id: r.id, name: r.name, directory: r.directory });
+    }
+    return out;
   }
 
   async function remove(id) {
@@ -2813,6 +2857,7 @@ export function createRoutinesEngine(deps) {
     runFacts,
     runSessionIds,
     create,
+    routinesWithoutProjectFolder,
     createInternal,
     update,
     remove,

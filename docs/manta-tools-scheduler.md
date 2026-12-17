@@ -38,8 +38,7 @@ box. Install:
 ```bash
 mkdir -p ~/.config/opencode/tools
 cp <repo>/docs/opencode-tools/schedule.ts ~/.config/opencode/tools/schedule.ts
-# AGENTS.md is appended/merged (it may hold other guidance):
-cat <repo>/docs/opencode-tools/GUIDANCE.md >> ~/.config/opencode/AGENTS.md
+# no AGENTS.md step: the tool description carries the guidance (GUIDANCE.md no longer has a schedule section)
 # then restart opencode so it re-scans tools/:
 systemctl --user restart opencode-serve
 ```

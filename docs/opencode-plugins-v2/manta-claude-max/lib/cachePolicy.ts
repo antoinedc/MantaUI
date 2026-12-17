@@ -1,11 +1,15 @@
 // Which Anthropic prompt-cache lifetime a session's requests ask for (spec docs/specs/token-optimisation.md, Brief R1).
 //
-//   The user chose a TTL in Settings (stored `cacheTtl` "5m" | "1h") .. as OpenCode built it (a "1h" choice is already
-//                                                                        a top-level cache_control; "5m" is the default)
+//   The user chose a TTL in Settings (stored `cacheTtl` "5m" | "1h") .. that lifetime on every breakpoint of every
+//                                                                        session, whatever the model
 //   The user never chose, the session is a CONVERSATION ................. "1h" on every breakpoint
 //       (no parent session, not marked `metadata.manta.internal`)
-//   The user never chose, anything else (jobs, subagents, routine runs, one-shots) ... as OpenCode built it (5 minutes)
+//   The user never chose, anything else (jobs, subagents, routine runs, one-shots) ... "5m" (OpenCode's own default)
 //   Anything unknown (the setting or the session record can't be read) .. as OpenCode built it
+//
+// The lifetime is applied HERE, to the request, not by a per-model option in OpenCode's config: that option is written once
+// per model OpenCode listed when Settings was saved, so a model added later (the 5.5 models were) silently kept 5 minutes.
+// This policy never looks at the model, so every Anthropic model, present or future, gets the lifetime the box decided.
 //
 // Why: a conversation pauses 5-60 minutes and then rewrites its whole history on a cold cache; background work makes
 // requests seconds apart, so the 1-hour write (2x) only costs it.
@@ -16,8 +20,8 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-/** The only lifetime this policy ever imposes. */
-export type CacheTtl = "1h";
+/** The lifetimes this policy imposes: "5m" is Anthropic's default (a breakpoint with no ttl), "1h" the extended one. */
+export type CacheTtl = "5m" | "1h";
 
 /** What the user's Settings say: a choice, nothing chosen, or "could not read it". */
 export type StoredCacheTtl = "5m" | "1h" | "never-chosen" | "unreadable";
@@ -94,7 +98,7 @@ export function createSessionFactsLookup(get: (sessionID: string) => Promise<unk
 
 /**
  * The lifetime to impose on `sessionID`'s Anthropic requests, or null = leave the request as OpenCode built it.
- * Never throws.
+ * A stored choice applies to every session without asking what it is. Never throws.
  */
 export function createCacheTtlPolicy(deps: {
   facts: (sessionID: string) => Promise<SessionFacts | null>;
@@ -103,10 +107,12 @@ export function createCacheTtlPolicy(deps: {
   const stored = deps.stored ?? (() => storedCacheTtl());
   return async (sessionID) => {
     try {
-      if (stored() !== "never-chosen") return null; // a choice (applies everywhere, as before) or an unreadable setting
+      const choice = stored();
+      if (choice === "5m" || choice === "1h") return choice; // a choice: every session, every model
+      if (choice !== "never-chosen") return null; // an unreadable setting: change nothing
       const facts = await deps.facts(sessionID);
       if (!facts) return null;
-      return facts.root && !facts.internal ? "1h" : null;
+      return facts.root && !facts.internal ? "1h" : "5m";
     } catch {
       return null;
     }
