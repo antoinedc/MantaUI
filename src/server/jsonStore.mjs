@@ -79,19 +79,57 @@ function lockForPath(path) {
 // crash never overwrites a live `path`. When `mode` is supplied it is applied
 // to the temp file (and re-asserted via chmod, since writeFile's mode is only
 // honoured on create) so the renamed final file carries it.
-export async function writeJsonAtomic(path, data, { mode } = {}) {
+//
+// A write that fails (a full disk is the usual cause) removes its own temp file before it rethrows: before item #78 a failed save left
+// one behind on every attempt, 978 zero-byte files in nine days. `io` is the test seam for the three fs calls and the full-disk report.
+export async function writeJsonAtomic(path, data, { mode, io: ioOverride } = {}) {
+  const io = { ...defaultIo, ...ioOverride };
   await lockForPath(path).runExclusive(async () => {
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${(tmpSeq++).toString(36)}`;
-    if (mode !== undefined) {
-      await writeFile(tmp, data, { mode });
-      await chmod(tmp, mode).catch(() => {});
-    } else {
-      await writeFile(tmp, data);
+    try {
+      if (mode !== undefined) {
+        await io.writeFile(tmp, data, { mode });
+        await chmod(tmp, mode).catch(() => {});
+      } else {
+        await io.writeFile(tmp, data);
+      }
+      await io.rename(tmp, path);
+    } catch (e) {
+      try {
+        await unlink(tmp);
+      } catch (u) {
+        if (u?.code !== "ENOENT") console.warn(`[jsonStore] couldn't remove the temp file ${tmp} after a failed write:`, u?.message ?? u);
+      }
+      if (e?.code === "ENOSPC") await io.onDiskFull(path);
+      throw e;
     }
-    await rename(tmp, path);
   });
 }
+
+/**
+ * Logs ONE line per store per hour when a save fails because the disk is full (a store saved every few seconds would otherwise log a stack
+ * per write). The caller still gets the error. `freeBytes` failing is reported as "unknown", never thrown over the original failure.
+ * @param {{ now?: () => number, log?: (msg: string) => void, freeBytes?: (dir: string) => Promise<number>, everyMs?: number }} [opts]
+ */
+export function createDiskFullReporter({ now = Date.now, log = (m) => console.warn(m), freeBytes = defaultFreeBytes, everyMs = 3600_000 } = {}) {
+  const last = new Map();
+  return async (path) => {
+    const t = now();
+    if (last.has(path) && t - last.get(path) < everyMs) return;
+    last.set(path, t);
+    const dir = dirname(path);
+    let free;
+    try {
+      free = `${Math.floor((await freeBytes(dir)) / 1024 / 1024)} MB free`;
+    } catch {
+      free = "free space unknown";
+    }
+    log(`[jsonStore] ${basename(path)} not saved: disk full (${free} in ${dir})`);
+  };
+}
+
+const defaultIo = { writeFile, rename, onDiskFull: createDiskFullReporter() };
 
 /**
  * Delete the temp files `writeJsonAtomic` left beside `path` (`<name>.tmp-<pid>-<ms>-<n>`): a process killed between the write and the
@@ -116,6 +154,42 @@ export async function removeStaleTempFiles(path, { olderThanMs = 10 * 60_000, no
     try {
       const st = await stat(file);
       if (!st.isFile() || now() - st.mtimeMs < olderThanMs) continue;
+      await unlink(file);
+      removed++;
+    } catch (e) {
+      if (e?.code !== "ENOENT") console.warn(`[jsonStore] couldn't remove the leftover temp file ${file}:`, e?.message ?? e);
+    }
+  }
+  return removed;
+}
+
+// What `writeJsonAtomic` (`<name>.tmp-<pid>-<ms>-<n>`) and `createStoreBackup` (`<name>.tmp-backup-<pid>-<ms>`) leave behind.
+const TEMP_NAME = /\.tmp-(?:backup-)?\d+-\d+(?:-[0-9a-z]+)?$/;
+
+/**
+ * The boot sweep for EVERY store at once: deletes the temp files of that naming, older than `olderThanMs`, in `root` and `maxDepth - 1`
+ * folders below it (the stores sit in the state dir, a few in a folder per routine or per feature), so a store never has to remember to sweep itself.
+ * Like `removeStaleTempFiles` a file that can't be removed is reported and skipped; returns how many were removed; never throws.
+ */
+export async function removeStaleTempFilesUnder(root, { olderThanMs = 10 * 60_000, now = Date.now, maxDepth = 3 } = {}) {
+  let removed = 0;
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (e) {
+    if (e?.code !== "ENOENT") console.warn(`[jsonStore] couldn't list ${root} for leftover temp files:`, e?.message ?? e);
+    return 0;
+  }
+  for (const entry of entries) {
+    const file = join(root, entry.name);
+    if (entry.isDirectory()) {
+      if (maxDepth > 1) removed += await removeStaleTempFilesUnder(file, { olderThanMs, now, maxDepth: maxDepth - 1 });
+      continue;
+    }
+    if (!entry.isFile() || !TEMP_NAME.test(entry.name)) continue;
+    try {
+      const st = await stat(file);
+      if (now() - st.mtimeMs < olderThanMs) continue;
       await unlink(file);
       removed++;
     } catch (e) {
