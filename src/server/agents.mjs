@@ -1377,7 +1377,7 @@ export function createAgentsEngine({
   postPrompt = null, // (args) → Promise: writes a message into a chat through the handoff admission seam (a chat a handoff replaced is followed to its successor)
   trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
-  trackerLandedRecheckMs = 60_000, // how long a "not landed" answer (and a repository's default branch) is reused before git is asked again; tests pass 0
+  trackerLandedRecheckMs = 60_000, // how long the NAME of a repository's default branch is reused (answers are kept against the branch's tip, not a time); tests pass 0: nothing is kept
   trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
   trackerFleetView = null, // ({ runningJobIds }) → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
