@@ -1118,6 +1118,14 @@ test("afterCapture runs once, after the reply, with the stored question (the set
 // Durable questions (spec 2026-12-17-unattended-work-reliability §4.D): the reply is retried, a question outlives its turn
 // ---------------------------------------------------------------------------------------------------------------------
 const HANGUP = () => new Error("socket hang up");
+// a chat's question whose first reply died ("socket hang up"): stored, the form still pending in opencode, the reply's retries armed
+async function hungUpCapture(r, { timersFail = true } = {}) {
+  r.pendingForms.add({ id: "frm_1", sessionID: CHAT });
+  r.fail.reply = HANGUP();
+  const res = await r.tq.captureSession(CHATFORM(), chatCtx());
+  if (timersFail) while (r.timers.length) await r.fire(); // every timed retry fails
+  return res;
+}
 
 test("AC-D1: a reply that fails twice ('socket hang up') never takes the blocking path — the question is stored open at once, the reply is retried at 2 s then 5 s, and the turn goes on", async () => {
   const r = await rig({ jobs: [] });
@@ -1159,9 +1167,7 @@ test("D1: opencode unable to say whether the form is pending (its own read fails
 
 test("D1: a retry that finds the form settled (its turn ended, or the first reply had gone through) stops retrying and leaves the question open — a question outlives its turn", async () => {
   const r = await rig({ jobs: [] });
-  r.pendingForms.add({ id: "frm_1", sessionID: CHAT });
-  r.fail.reply = HANGUP();
-  const res = await r.tq.captureSession(CHATFORM(), chatCtx());
+  const res = await hungUpCapture(r, { timersFail: false });
   r.pendingForms.clear(); // the turn died: opencode cancelled the form
   r.fail.reply = new Error("opencode replyQuestion 409: FormAlreadySettledError");
   await r.fire();
@@ -1174,9 +1180,7 @@ test("D1: a retry that finds the form settled (its turn ended, or the first repl
 
 test("AC-D3: a captured question whose turn died before its reply went through stays open in Needs you, and answering it delivers the answer to the chat", async () => {
   const r = await rig({ jobs: [] });
-  r.pendingForms.add({ id: "frm_1", sessionID: CHAT });
-  r.fail.reply = HANGUP();
-  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  const { id } = await hungUpCapture(r, { timersFail: false });
   r.pendingForms.clear();
   r.fail.reply = new Error("opencode replyQuestion 409: FormAlreadySettledError");
   await r.fire(); // the form is aborted with its turn
@@ -1192,10 +1196,7 @@ test("AC-D3: a captured question whose turn died before its reply went through s
 
 test("D1: after the timed retries the sweep goes on retrying, and the question is still waiting meanwhile", async () => {
   const r = await rig({ jobs: [] });
-  r.pendingForms.add({ id: "frm_1", sessionID: CHAT });
-  r.fail.reply = HANGUP();
-  await r.tq.captureSession(CHATFORM(), chatCtx());
-  while (r.timers.length) await r.fire(); // every timed retry fails
+  await hungUpCapture(r);
   assert.equal(r.lines.info.length, REPLY_RETRY_MS.length);
   r.state.now = T0 + 2 * MIN;
   await r.tq.sweep();
@@ -1210,10 +1211,7 @@ test("D1: after the timed retries the sweep goes on retrying, and the question i
 
 test("D1: 15 minutes without a reply gives the record up as failed; Needs you then lists the pending form itself (the old path, as a backstop)", async () => {
   const r = await rig({ jobs: [] });
-  r.pendingForms.add({ id: "frm_1", sessionID: CHAT });
-  r.fail.reply = HANGUP();
-  await r.tq.captureSession(CHATFORM(), chatCtx());
-  while (r.timers.length) await r.fire();
+  await hungUpCapture(r);
   r.state.now = T0 + 14 * MIN;
   await r.tq.sweep();
   assert.equal((await r.stored())[0].state, "open", "still inside the 15 minutes");
@@ -1227,9 +1225,7 @@ test("D1: 15 minutes without a reply gives the record up as failed; Needs you th
 
 test("D1: a restart loses the timers, not the question: the sweep sends the reply that was owed", async () => {
   const r = await rig({ jobs: [] });
-  r.pendingForms.add({ id: "frm_1", sessionID: CHAT });
-  r.fail.reply = HANGUP();
-  await r.tq.captureSession(CHATFORM(), chatCtx());
+  await hungUpCapture(r, { timersFail: false });
   r.timers.length = 0; // (the process restarted: its timers are gone)
   r.fail.reply = null;
   const again = createTaskQuestions({ root: r.root, now: () => r.state.now, publish: () => {}, delegate: { rootJobOf: (j) => j.id, loadRecords: async () => [], loadRecordsStrict: async () => [] }, oc: { replyQuestion: async (a) => r.calls.reply.push(a), listQuestions: async () => [{ id: "frm_1", sessionID: CHAT }] }, sessions: r.sess && { isBusy: async () => false, send: async () => {}, exists: async () => true }, schedule: () => {}, log: { info: () => {}, warn: () => {} } });
@@ -1261,9 +1257,7 @@ test("D3: a question the box could not capture and whose turn then died is kept 
 
 test("D2 support: hasForm tells a form that already has a stored question (in any state) from one that has none; pendingReplyFormIds lists the forms still owed a reply", async () => {
   const r = await rig({ jobs: [] });
-  r.fail.reply = HANGUP();
-  r.pendingForms.add({ id: "frm_1", sessionID: CHAT });
-  await r.tq.captureSession(CHATFORM(), chatCtx());
+  await hungUpCapture(r, { timersFail: false });
   assert.equal(await r.tq.hasForm("frm_1"), true);
   assert.equal(await r.tq.hasForm("frm_other"), false);
   assert.deepEqual(await r.tq.pendingReplyFormIds(), ["frm_1"]);
