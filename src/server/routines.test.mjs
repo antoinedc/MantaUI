@@ -156,7 +156,7 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
     isDirectory: (p) => w.dirs.has(p),
     gitAddWorktree: async ({ cwd, name }) => {
       if (w.git.notRepo || w.git.unborn) throw new Error("git exited 128: fatal: not a git repository");
-      if (w.git.addFails) throw new Error("git exited 128: fatal: a branch with that name already exists");
+      if (w.git.addFails) throw w.git.addFails instanceof Error ? w.git.addFails : new Error("git exited 128: fatal: a branch with that name already exists");
       const path = `${cwd}-wt-${w.git.adds.length}`;
       w.git.adds.push({ cwd, name, path });
       w.dirs.add(path);
@@ -712,6 +712,17 @@ for (const [what, flag] of [["is not a git repository", "notRepo"], ["is a repos
     assert.deepEqual(w.created[0].permission, [{ permission: "*", pattern: "**", action: "allow" }], "the same grants as in a worktree");
   });
 }
+
+test("edit access on a full disk: the run fails closed with the room check's own words, and nothing runs in the user's checkout", async () => {
+  const w = makeWorld();
+  await w.make({ access: "edit" });
+  w.git.addFails = Object.assign(new Error("Not enough disk space to check out proj: needs about 2.4 GB, 0.4 GB free"), { code: "NO_SPACE" });
+  await w.tickAt(at(9, 0, 5));
+  assert.equal(w.runs()[0].status, "failed");
+  assert.match(w.runs()[0].error, /Not enough disk space to check out proj/);
+  assert.equal(w.created.length, 0, "no fallback to the user's checkout");
+  assert.equal(w.git.adds.length, 0);
+});
 
 test("edit access: settle removes an untouched worktree, keeps (and notes) one with changes", async () => {
   const { w, run } = await runningRoutine({ access: "edit" });

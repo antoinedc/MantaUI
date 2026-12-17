@@ -113,7 +113,7 @@ describe("what each question the tracker holds says", () => {
 
 describe("how long a queued task has waited, and why", () => {
   const H = 3_600_000;
-  const oldest = (hours: number, kind: "budget" | "slots" | "other") => work({ waiting: 1, oldestWait: { since: NOW - hours * H, kind } });
+  const oldest = (hours: number, kind: "budget" | "slots" | "disk" | "other") => work({ waiting: 1, oldestWait: { since: NOW - hours * H, kind } });
   it("says the hours and the reason in plain words", () => {
     expect(waitingPhrase(oldest(14.4, "budget"), NOW)).toBe("14 h — background budget");
     expect(waitingPhrase(oldest(3, "slots"), NOW)).toBe("3 h — all task slots busy");
@@ -128,7 +128,10 @@ describe("how long a queued task has waited, and why", () => {
     expect(waitingPhrase(work({ waiting: 1, oldestWait: { since: NOW - 5 * H, kind: "limit" } }), NOW)).toBe("5 h — couldn’t start");
   });
   it("says nothing before an hour, when the box doesn't say, or for a bad time", () => {
+    expect(waitingPhrase(oldest(3, "disk"), NOW)).toBe("3 h — the box’s disk is full");
     expect(waitingPhrase(oldest(0.9, "budget"), NOW)).toBeNull();
+    // a full disk doesn't clear by waiting, so it is said at once
+    expect(waitingPhrase(oldest(0.05, "disk"), NOW)).toBe("the box’s disk is full");
     expect(waitingPhrase(work({ waiting: 1 }), NOW)).toBeNull();
     expect(waitingPhrase(null, NOW)).toBeNull();
     expect(waitingPhrase(work({ oldestWait: { since: NaN, kind: "budget" } }), NOW)).toBeNull();

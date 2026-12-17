@@ -47,7 +47,7 @@ function limitTime(ms: number): string {
   return `${p.weekday} ${p.day} ${p.month} ${p.hour}:${p.minute}`;
 }
 
-const WAIT_WORDS: Record<string, string> = { budget: "background budget", slots: "all task slots busy" };
+const WAIT_WORDS: Record<string, string> = { budget: "background budget", slots: "all task slots busy", disk: "the box’s disk is full" };
 /**
  * How long the longest-waiting queued task of a project has waited and why, in one phrase: "14 h — background budget". null until it has
  * waited an hour (a refusal that clears itself in minutes is not news) or when the box doesn't say.
@@ -58,7 +58,8 @@ export function waitingPhrase(work: FleetProjectWork | null | undefined, now: nu
   // a plan at its limit has a known end: say it, however short the wait so far ("until Mon 21 Dec 23:02 — Codex plan limit")
   if (w.kind === "limit" && Number.isFinite(w.until) && w.label) return `until ${limitTime(w.until as number)} — ${w.label} plan limit`;
   const hours = Math.floor((now - w.since) / 3_600_000);
-  if (hours < 1) return null;
+  // a full disk doesn't clear by waiting: it is news at once, unlike a refusal that clears itself in minutes
+  if (hours < 1) return w.kind === "disk" ? WAIT_WORDS.disk : null;
   const waited = hours >= 48 ? `${Math.floor(hours / 24)} days` : `${hours} h`;
   return `${waited} — ${WAIT_WORDS[w.kind] ?? "couldn’t start"}`;
 }

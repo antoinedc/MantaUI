@@ -596,6 +596,23 @@ test("agent job in a folder with no commit: a git answer that is no fact about t
   assert.equal(w.jobs.length, 0, "nothing was started in the user's folder");
 });
 
+test("a worktree refused for want of disk space refuses the job with NO_SPACE (its own words kept), creating nothing; a job that doesn't need isolation still runs in place", async () => {
+  for (const full of [Object.assign(new Error("Not enough disk space to check out envie: needs about 2.4 GB, 0.4 GB free"), { code: "NO_SPACE" }), new Error("git exited 128: fatal: unable to write file a: No space left on device")]) {
+    const w = world();
+    w.fail.addWorktree = full;
+    const res = await startJob(input({ agent: "agent-dev", isolation: "worktree" }), w.deps);
+    assert.equal(res.ok, false);
+    assert.equal(res.code, "NO_SPACE");
+    assert.ok(res.error.includes(full.message), "the cause is in the words");
+    assert.deepEqual([w.calls.create, w.calls.move, w.calls.window, w.calls.send].map((c) => c.length), [0, 0, 0, 0]);
+    assert.equal(w.jobs.length, 0, "no job record is left");
+  }
+  const loose = world();
+  loose.fail.addWorktree = Object.assign(new Error("no room"), { code: "NO_SPACE" });
+  const res = await startJob(input({}), loose.deps);
+  assert.equal(res.ok, true, "without isolationRequired the fallback to the folder stays as it was");
+});
+
 test("C1 undo: a refusal in a repo-less job removes no worktree (there is none)", async () => {
   const w = world({ git: false });
   w.fail.send = httpErr(400);

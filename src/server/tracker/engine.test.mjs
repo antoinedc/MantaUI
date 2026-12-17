@@ -779,6 +779,33 @@ test("a task that has waited more than 2 hours to start is said to Manta once pe
   void id;
 });
 
+test("a launch refused for want of disk space waits as a 'disk' wait: Manta is told at once (not after 2 hours), the item is not held, and it starts on the first pass after the room is back", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Needs a checkout");
+  w.launchResult = () => ({ ok: false, code: "NO_SPACE", error: "Not enough disk space to check out envie: needs about 2.4 GB, 0.4 GB free" });
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.engine.takeNotes(P); // the project's set-up read-back is not what is under test
+  const wait = w.store.trackerHandle().get("SELECT * FROM tracker_wait");
+  assert.deepEqual([wait.kind, wait.reason], ["disk", "Not enough disk space to check out envie: needs about 2.4 GB, 0.4 GB free"]);
+  assert.deepEqual(w.engine.fleetView().projects[P].work.oldestWait, { since: wait.since, kind: "disk" });
+  w.now += 1 * MIN;
+  await w.engine.tick();
+  const note = w.engine.takeNotes(P);
+  assert.match(note, /#\d+ "Needs a checkout" has waited 1 min to start \(the box's disk is full\)/, "said on the first pass, not after 2 hours");
+  w.now += 1 * HOUR;
+  await w.engine.dispatchDue();
+  await w.engine.tick();
+  assert.equal(w.engine.takeNotes(P), null, "still once per item per 12 hours");
+  assert.equal(w.engine.item(a).held, null, "a note, never a hold");
+  assert.equal(w.engine.dispatchRows(a)[0].state, "waiting", "it keeps waiting and retrying");
+  w.launchResult = () => ({ ok: true });
+  w.now += 11 * MIN; // past the longest back-off
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.dispatchRows(a)[0].state, "launched", "it starts by itself once there is room");
+  assert.equal(w.store.trackerHandle().get("SELECT COUNT(*) AS n FROM tracker_wait").n, 0);
+});
+
 test("a wait note is checked when it is delivered: one that has since started, closed or been held is dropped, and one still waiting says its current reason", async (t) => {
   const w = world(t);
   w.launchResult = () => ({ ok: false, code: "BUDGET", error: "The background budget says to wait (level-cap)" });
