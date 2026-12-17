@@ -151,5 +151,7 @@ server's `moveReason`, or `limit` / `auth` after a 429 / 401), `inc` (OpenAI con
 per-message hashes live in the in-memory snapshot, the line only carries the verdict, so its size does not grow with the history.
 **OpenAI primary requests travel over a WebSocket** (OpenCode 2.0.30 `experimental.ws.send` / `experimental.ws.receive` hooks), which `http.request` never sees:
 that is why only compaction / title requests were logged. The plugin registers the two frame hooks (each in its own try/catch: an unknown hook must never
-stop the plugin); the WebSocket handshake itself is not hooked, so those requests are signed by OpenCode's own login and the line says seat `live`.
+stop the plugin) and, before them, `experimental.ws.handshake` (run before every request; tracker #63): it signs the Codex socket with the conversation's
+assigned seat (same decision as the HTTP hook; the live login or no answer leaves the headers untouched, so the socket and its continuation are kept), and
+the line names that seat, `live` when nothing was signed.
 `runtime-report.mjs` section 7b counts the losses under a minute by cause label (`causeOf` in `fingerprint-join.mjs`).
