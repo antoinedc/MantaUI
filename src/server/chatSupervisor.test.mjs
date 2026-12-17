@@ -413,6 +413,21 @@ describe("AC-C7: budgets hold against a chat that fails every turn", () => {
     // the fake clock jumps to each due timer, so staggered wakes sit one box slot apart
     for (let i = 1; i < at.length; i++) assert.ok(at[i] - at[i - 1] >= 1000, `wakes ${i - 1} and ${i} are ${at[i] - at[i - 1]} ms apart`);
   });
+  test("never two wakes to one chat within a minute, even when a plan limit's reset is seconds away the second time", async () => {
+    const r = rig();
+    r.state.limit = { limited: true, label: "Codex", resetsAt: r.clock.now() + HOUR };
+    await r.turn(LEAD, { error: QUOTA });
+    r.state.limit = null;
+    await r.clock.advance(HOUR + SEC);
+    assert.equal(r.toLead().length, 1);
+    r.state.limit = { limited: true, label: "Codex", resetsAt: r.clock.now() + 5 * SEC }; // the wake's turn is refused again, the wall is 5 s from falling
+    await r.turn(LEAD, { error: QUOTA });
+    await r.clock.advance(30 * SEC);
+    assert.equal(r.toLead().length, 1, "30 s after the last wake: too soon");
+    await r.clock.advance(40 * SEC);
+    assert.equal(r.toLead().length, 2);
+    assert.ok(r.toLead()[1].at - r.toLead()[0].at >= MIN);
+  });
   test("an outage: three chats stopped for the same reason are ONE notify, not three reports", async () => {
     const r = rig({ chat: { kind: "project", project: "p" } });
     const ids = ["x", "y", "z"].map((x) => `ses_${x}`);
@@ -433,6 +448,16 @@ describe("AC-C8 and the wake events: posts, results and foreign resumes", () => 
     await r.sup.noteArrival(LEAD, "post");
     await r.clock.advance(HOUR);
     assert.equal(r.delivered.length, 0);
+  });
+  test("…also for a chat that had failed earlier and has since completed a turn, with work still in flight", async () => {
+    const r = rig({ pending: { results: ["owner review"] } });
+    await r.turn(LEAD, { error: NO_ROUTE });
+    await r.turn(LEAD); // back by itself before the wake was due
+    await r.sup.noteArrival(LEAD, "post");
+    await r.sup.sweep();
+    await r.clock.advance(HOUR);
+    assert.equal(r.delivered.length, 0);
+    assert.equal(r.lines.length, 0);
   });
   test("a post reaching a chat that ended abnormally is listed in the wake as a tracker post", async () => {
     const r = rig({ pending: {} });
