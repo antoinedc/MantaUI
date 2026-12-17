@@ -227,6 +227,22 @@ export async function sweepTempFolders({
     return res;
   };
 
+  // lstat a batch of names in `dir` at once; one that vanished meanwhile is dropped.
+  const lstatBatch = async (dir, names) =>
+    (
+      await Promise.all(
+        names.map(async (n) => {
+          const p = join(dir, n);
+          try {
+            return { p, st: await f.lstat(p) };
+          } catch (e) {
+            if (isGone(e)) return null;
+            throw e;
+          }
+        }),
+      )
+    ).filter(Boolean);
+
   // Walk one entry: newest file mtime, size, owner and mount checks. Stops at the first file newer than the cutoff (the entry is in use).
   async function measure(path, topStat, rootDev) {
     const m = { newest: 0, bytes: 0, files: 0, verdict: null };
@@ -258,19 +274,8 @@ export async function sweepTempFolders({
           m.verdict = "budget";
           return m;
         }
-        const sts = await Promise.all(
-          names.slice(i, i + batch).map(async (n) => {
-            const p = join(dir, n);
-            try {
-              return { p, st: await f.lstat(p) };
-            } catch (e) {
-              if (isGone(e)) return null;
-              throw e;
-            }
-          }),
-        );
+        const sts = await lstatBatch(dir, names.slice(i, i + batch));
         for (const s of sts) {
-          if (!s) continue;
           visit(s.st);
           if (m.verdict) return m;
           if (visited > maxNodes) {
@@ -295,19 +300,7 @@ export async function sweepTempFolders({
     const names = await f.readdir(dir);
     for (let i = 0; i < names.length; i += batch) {
       if (now() > deadline || res.freedBytes >= maxFreedBytes) return "budget";
-      const sts = (
-        await Promise.all(
-          names.slice(i, i + batch).map(async (n) => {
-            const p = join(dir, n);
-            try {
-              return { p, st: await f.lstat(p) };
-            } catch (e) {
-              if (isGone(e)) return null;
-              throw e;
-            }
-          }),
-        )
-      ).filter(Boolean);
+      const sts = await lstatBatch(dir, names.slice(i, i + batch));
       await Promise.all(
         sts
           .filter((s) => !s.st.isDirectory())
