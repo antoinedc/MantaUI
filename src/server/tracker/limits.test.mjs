@@ -337,8 +337,7 @@ test("a restart mid-episode keeps the parked rows parked and says nothing: the l
   await fiveItems(w);
   await w.engine.dispatchDue();
   assert.equal(w.posts.length, 2);
-  const parkedAt = (id) => w.engine.dispatchRows(id)[0].next_at;
-  const before = sqlAll(w, "SELECT dispatch_id AS id, next_at AS at FROM dispatch WHERE state='waiting' ORDER BY id");
+  const before = sqlAll(w, "SELECT id, next_at AS at FROM dispatch WHERE state='waiting' ORDER BY id");
   restart(w);
   w.limits.clear(); // the boot pass: no limit on record, the meter has not read yet
   for (const minutes of [1, 5, 11, 30, 90]) {
@@ -347,7 +346,7 @@ test("a restart mid-episode keeps the parked rows parked and says nothing: the l
     await w.engine.dispatchDue();
   }
   assert.equal(w.launches.length, 0, "nothing is released within the spread");
-  assert.deepEqual(sqlAll(w, "SELECT dispatch_id AS id, next_at AS at FROM dispatch WHERE state='waiting' ORDER BY id"), before, "every row still waits for the stored reset time");
+  assert.deepEqual(sqlAll(w, "SELECT id, next_at AS at FROM dispatch WHERE state='waiting' ORDER BY id"), before, "every row still waits for the stored reset time");
   assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_limit").n, 5, "still on the book");
   assert.equal(w.posts.length, 2, "no false 'has reset', no second 'at its limit'");
   assert.equal(w.posts.filter((p) => /has reset/.test(p.text)).length, 0);
@@ -364,7 +363,6 @@ test("a restart mid-episode keeps the parked rows parked and says nothing: the l
   w.now = RESETS + LIMIT_JITTER_MAX_MS;
   await w.engine.dispatchDue();
   assert.equal(w.launches.length, 5);
-  void parkedAt;
 });
 
 test("a reading taken after the rows were parked that shows room releases them even across a restart; the reset is told", async (t) => {
@@ -409,15 +407,14 @@ test("a limit that is on again after its reset was told clears the told flag, so
     if (n % 2 === 0) { w.limits.clear(); w.roomAt = w.now; } else { w.roomAt = null; w.limits.set("h1", CODEX); }
     await w.engine.tick();
   }
-  const times = w.posts.filter((p) => p.project === P).map((p) => p.at);
-  for (let n = 1; n < times.length; n += 1) assert.ok(times[n] - times[n - 1] >= HOUR, `posts ${n - 1} and ${n} are ${(times[n] - times[n - 1]) / MIN} minutes apart`);
-  assert.ok(times.length <= 5, `${times.length} posts in about four hours`);
   // the real reset, with the limit on until then: told once
   w.roomAt = null;
   w.limits.set("h1", CODEX);
   await w.engine.tick();
-  const lastIsLimited = w.engine.lastLimitPostAt(P);
-  assert.equal(lastIsLimited, Math.max(...times), "the book says when the project was last told");
+  const times = w.posts.filter((p) => p.project === P).map((p) => p.at);
+  for (let n = 1; n < times.length; n += 1) assert.ok(times[n] - times[n - 1] >= HOUR, `posts ${n - 1} and ${n} are ${(times[n] - times[n - 1]) / MIN} minutes apart`);
+  assert.ok(times.length <= 5, `${times.length} posts in about four hours`);
+  assert.equal(w.engine.lastLimitPostAt(P), Math.max(...times), "the book says when the project was last told");
   w.limits.clear();
   w.now = RESETS + 1;
   await w.engine.tick();
