@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatMemoryGauge, startMemoryGauge } from "./memoryGauge.mjs";
+import { execFile } from "node:child_process";
+import { formatMemoryGauge, startMemoryGauge, createSpawnCounter, spawnLabel } from "./memoryGauge.mjs";
 
 const MB = 1024 * 1024;
 
@@ -55,4 +56,57 @@ test("index.mjs starts the gauge", async () => {
   const { readFile } = await import("node:fs/promises");
   const src = await readFile(new URL("./index.mjs", import.meta.url), "utf-8");
   assert.match(src, /startMemoryGauge\(\)/);
+});
+
+test("a spawn is labelled by command and subcommand only: option values, paths and branch names never reach the line", () => {
+  assert.equal(spawnLabel("git", ["git", "-C", "/home/u/secret-repo", "merge-base", "--is-ancestor", "feat/x", "HEAD"]), "git+merge-base");
+  assert.equal(spawnLabel("git", ["git", "-c", "user.name=x", "log", "-1"]), "git+log");
+  assert.equal(spawnLabel("/usr/bin/tmux", ["tmux", "-L", "sock", "list-windows", "-a"]), "tmux+list-windows");
+  assert.equal(spawnLabel("/bin/sh", ["/bin/sh", "-c", "rm -rf /home/u/private"]), "sh", "a shell command string is not a subcommand");
+  assert.equal(spawnLabel("cat", ["cat", "/home/u/private.txt"]), "cat", "a path is not a subcommand");
+  assert.equal(spawnLabel("node", ["node"]), "node");
+  assert.equal(spawnLabel(null, undefined), "unknown");
+});
+
+test("the counter counts real child processes, busiest first, and starts again after each drain", async () => {
+  const counter = createSpawnCounter();
+  try {
+    const run = (file, args) => new Promise((resolve) => execFile(file, args, () => resolve()));
+    await Promise.all([run("git", ["--version"]), run("git", ["--version"]), run("git", ["-C", "/nonexistent-dir", "status"]), run("node", ["-e", "0"])]);
+    const first = counter.drain();
+    assert.equal(first.total, 4);
+    assert.deepEqual(first.top, [["git", 2], ["git+status", 1], ["node", 1]]);
+    assert.deepEqual(counter.drain(), { total: 0, top: [] }, "the count starts again");
+  } finally {
+    counter.stop();
+  }
+  await new Promise((resolve) => execFile("node", ["-e", "0"], () => resolve()));
+  assert.equal(counter.drain().total, 0, "stopped: nothing more is counted");
+});
+
+test("the [mem] line carries spawns=<n>/min and the three busiest commands; without a counter it has no spawns field", () => {
+  const base = { mem: {}, heap: {}, loop: {} };
+  const line = formatMemoryGauge({ ...base, spawns: { total: 466, top: [["git+merge-base", 200], ["git+cherry", 90], ["tmux+list-windows", 60]] } });
+  assert.match(line, / spawns=466\/min top=git\+merge-base:200,git\+cherry:90,tmux\+list-windows:60$/);
+  assert.match(formatMemoryGauge({ ...base, spawns: { total: 0, top: [] } }), / spawns=0\/min top=-$/);
+  assert.ok(!formatMemoryGauge(base).includes("spawns="));
+});
+
+test("each interval's line reports the spawns since the previous one", () => {
+  const lines = [];
+  const ticks = [];
+  const drains = [{ total: 5, top: [["git+log", 5]] }, { total: 0, top: [] }];
+  startMemoryGauge({
+    log: (l) => lines.push(l),
+    memoryUsage: () => ({}),
+    heapStatistics: () => ({}),
+    loopDelay: () => ({ p99Ms: 0, maxMs: 0 }),
+    spawnCounter: { drain: () => drains.shift(), stop() {} },
+    setTimer: (fn) => { ticks.push(fn); return { unref() {} }; },
+    clearTimer: () => {},
+  });
+  ticks[0]();
+  ticks[0]();
+  assert.match(lines[0], /spawns=5\/min top=git\+log:5$/);
+  assert.match(lines[1], /spawns=0\/min top=-$/);
 });
