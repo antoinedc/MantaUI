@@ -27,6 +27,8 @@
 //
 // Pure + dependency-injected. Tests: chatSupervisor.test.mjs.
 
+import { latency } from "./latencyStats.mjs";
+
 const MIN = 60_000;
 export const WAKE_DELAYS_MS = Object.freeze([1 * MIN, 5 * MIN, 30 * MIN]);
 export const MAX_WAKES_PER_INCIDENT = 3;
@@ -820,7 +822,7 @@ export function createChatSupervisor({
     sweep,
     start({ everyMs = SWEEP_EVERY_MS } = {}) {
       if (timer) return;
-      timer = setInterval(() => void sweep(), everyMs);
+      timer = setInterval(() => void latency.time("poller", "chat-supervisor", sweep), everyMs);
       timer.unref?.();
     },
     stop() {

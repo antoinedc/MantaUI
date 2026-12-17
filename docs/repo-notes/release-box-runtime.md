@@ -149,6 +149,30 @@ snapshot just before it dies of that. No setting, no manual step; `--max-old-spa
   `.heapsnapshot` appears in `--diagnostic-dir`; with no room, or without the boot call, none; the room rule with injected statfs and heap limit,
   sweep and boot cases), and the heap cases in `scripts/lib/release.test.mjs`.
 
+### Seeing the main thread (2026-12-17) — freeze profile and latency lines, automatic
+
+Spec `docs/superpowers/specs/2026-12-17-send-responsiveness.md` (step 2). manta-server's one thread freezes for seconds and the `[mem]` gauge only says that it did.
+
+- **`[latency]` lines, once a minute** (`src/server/latencyStats.mjs`): `[latency] rpc|http|poller 60s | <name> n= p50= p95= max= sum= | ...`, busiest name first, at most 20
+  names per line (the rest folded into `(rest)`). `rpc` = handler entry → response per channel (only channels the server has a handler for; any other is `(unknown)`);
+  `http` = request → response finished per `METHOD /first/three/segments` with ids masked and the query dropped (`/events`, `/pty`, `/rpc/*` excluded); `poller` = one tick
+  of every `startPoller` label plus `sync-state`, `chat-supervisor`, `foreign-resume`, `stopped-reconcile` (hand-rolled timers; the others are not timed yet). A name is never
+  a body, header, token or query value; names per kind are capped (80, the rest `(other)`).
+- **Automatic CPU profile of a freeze** (`src/server/blockProfiler.mjs`, worker `blockWatchdog.worker.mjs`, files `cpuProfile.mjs`): the main thread stamps a heartbeat every 200 ms
+  into shared memory; a worker thread notices a stamp older than 1 s, connects an inspector session to the frozen main thread and samples it (2 ms interval) until the stamp moves. A
+  freeze of 2 s or more is written as `cpu-<UTC>-<ms>ms.cpuprofile` (open it in Chrome DevTools → Performance → Load profile) and logged as ONE
+  `[cpu-profile] main thread frozen 5.2s; sampled …; top self time: fn file:line 41% | … ; file=<path>` line (top 10 by self time). A freeze that ends under 2 s, or a profile that is mostly
+  idle (the machine slept), is discarded. Healthy process: one shared-memory read per 200 ms, no profiler, no disk.
+- **Where it writes, and the bounds** (all in `cpuProfile.mjs` `DEFAULT_LIMITS`): the directory is `MANTA_PROFILE_DIR`, else `~/.manta/cpu-profiles`. **On the prod box `~/.manta` is the
+  95%-full root disk, so the service unit must carry `Environment=MANTA_PROFILE_DIR=/mnt/HC_Volume_105783934/manta-cpu-profiles`** (a drop-in; the unit template cannot know the
+  volume). Nothing is written when the filesystem has under 5 GiB free (the profiler says so once: `[cpu-profile] not profiling: free …`), so a box without the variable and a full root
+  disk stays silent. At most one profile per 30 min (an attempt that wrote nothing counts) and 12 per 24 h (counted from the files, so a restart loop cannot reset it); each file at most
+  8 MiB (over it: not written, the summary line still is); newest 12 kept. Typical file ≈ 0.5–2 MB; worst case 96 MB. Directory 0700, files 0600. A profile holds function names, script
+  paths and timings, no memory contents.
+- `MANTA_BLOCK_PROFILER=off` in the service environment starts neither the worker nor the heartbeat (an operator switch; there is no UI control).
+- Tests: `latencyStats.test.mjs`, `rpc.latency.test.mjs`, `startPoller.test.mjs`, `cpuProfile.test.mjs`, `blockProfiler.test.mjs` (a real child freezes its own thread; the profile
+  must name the function that did it), `observability.wiring.test.mjs`.
+
 ### Verifying a deploy actually landed
 
 Never trust "the workflow was green" alone for the FIRST run of a new pipeline —

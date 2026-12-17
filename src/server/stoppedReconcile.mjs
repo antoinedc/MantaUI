@@ -26,6 +26,7 @@
 
 import { isUsageAtLimit } from "./usageStopper.mjs";
 import { loadStoppedState } from "./stoppedStore.mjs";
+import { latency } from "./latencyStats.mjs";
 
 /** How often the sweep runs on its own (in addition to every usage poll). */
 export const RECONCILE_INTERVAL_MS = 60_000;
@@ -155,7 +156,7 @@ export function createStoppedReconciler({
     start() {
       if (timer) return;
       void run();
-      timer = setInterval(() => void run(), intervalMs);
+      timer = setInterval(() => void latency.time("poller", "stopped-reconcile", run), intervalMs);
       timer.unref?.();
     },
     stop() {

@@ -16,6 +16,8 @@ import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import { existsSync } from "node:fs";
+import { performance } from "node:perf_hooks";
+import { latency } from "./latencyStats.mjs";
 import { transcribeAudio } from "../shared/groq.mjs";
 import { expandTilde } from "../shared/paths.mjs";
 import { conversationKindOf, effectiveCacheTtl, explicitCacheTtl } from "../shared/cacheTtlPolicy.mjs";
@@ -3371,6 +3373,10 @@ export async function handleRpcRequest(handlers, channel, req, res) {
   req.on("data", (c) => (body += c));
 
   req.on("end", async () => {
+    // handler entry -> response, per channel (`[latency] rpc` line, latencyStats.mjs). Only a channel the server has a handler for is a name:
+    // the rest is one "(unknown)" entry, so a client cannot mint names. Nothing of the body is recorded.
+    const t0 = performance.now();
+    const recordLatency = () => latency.observe("rpc", Object.hasOwn(handlers, channel) ? channel : "(unknown)", performance.now() - t0);
     try {
       const { args = [] } = body ? JSON.parse(body) : {};
       const result = await dispatch(handlers, channel, args);
@@ -3400,6 +3406,8 @@ export async function handleRpcRequest(handlers, channel, req, res) {
         return;
       }
       sendJson(500, { error: String(e?.message ?? e) });
+    } finally {
+      recordLatency();
     }
   });
 }
