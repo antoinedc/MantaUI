@@ -67,7 +67,7 @@ describe("TranscriptTail", () => {
   });
 
   describe("question cards", () => {
-    const request = { id: "que_1", sessionID: "ses_1", questions: [{ question: "Which branch?", header: "Branch", options: [{ label: "main", description: "" }], multiple: false }] };
+    const request = { id: "que_1", sessionID: "ses_1", questions: [{ question: "Which branch?", header: "Branch", options: [{ label: "main (Recommended)", description: "" }], multiple: false }] };
     const button = (text: string) => [...h!.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim().startsWith(text)) as HTMLButtonElement | undefined;
 
     it("A1 a press reads Sending… and disables both buttons in the press's own render, before the handler settles; no second call; pressable again after", async () => {

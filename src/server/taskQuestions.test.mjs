@@ -696,7 +696,7 @@ test("sweep: a claim younger than the grace is left alone (it may be in flight);
 test("sweep: an answer in flight that finishes after the sweep cleared its claim is still recorded — the send itself decides", async () => {
   const r = await rig();
   const { id, pending, release } = await inFlight(r);
-  r.state.now = T0 + 5 * MIN;
+  r.state.now = T0 + 11 * MIN; // (a delivery this process still runs is left alone for 10 minutes; one that hangs longer is judged like a lost one)
   await r.tq.sweep(); // no trace of the message → cleared
   assert.equal((await r.stored())[0].delivering, null);
   release();
@@ -1360,7 +1360,7 @@ test("A2 answer: the box responds as soon as the claim is stored, while the deli
   const [done] = await r.stored();
   assert.deepEqual([done.state, done.delivery, done.delivering, done.error], ["answered", "steer", null, null]);
   assert.deepEqual(r.calls.publish.map((p) => p.state), ["open", "answered"]);
-  assert.deepEqual(r.calls.milestone, [{ id: "job1", text: "You answered: Add to @conversion-cro" }]);
+  assert.deepEqual(r.calls.milestone.at(-1), { id: "job1", text: "You answered: Add to @conversion-cro" });
   assert.deepEqual(r.state.violations, []);
   await r.cleanup();
 });

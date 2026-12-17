@@ -139,17 +139,23 @@ describe("ChatPanel — task questions", () => {
     expect(sendErrorText()).toBe("");
   });
 
-  it("A1 Submit reads Sending… with both buttons disabled while the box has not answered, a second press makes no second call, and the card leaves once the box lists it no more", async () => {
+  it("A1 Submit reads Sending… with both buttons disabled while the box has not answered and until the list no longer holds the question; a second press makes no second call", async () => {
     let ack!: (v: TaskQuestion) => void;
-    await open({ agentsQuestionAnswer: () => new Promise<TaskQuestion>((r) => (ack = r)) });
+    let refetch: Promise<TaskQuestion[]> | null = null;
+    await open({ agentsQuestionAnswer: () => new Promise<TaskQuestion>((r) => (ack = r)), agentsQuestions: () => refetch ?? Promise.resolve(list) });
     await click(byText("Submit"));
     expect(byText("Sending…")!.disabled).toBe(true);
     expect(byText("Dismiss")!.disabled).toBe(true);
     await click(byText("Sending…"));
     expect(api.calls.agentsQuestionAnswer).toHaveLength(1);
-    // the box has taken the answer in: it no longer lists the question (its delivery goes on after the response)
-    list = [];
+    // the box has taken the answer in (it lists the question no more; delivering it goes on after its response), but the new list is still on its way:
+    // the card must not flash back to a pressable "Submit" in between
+    let landed!: (v: TaskQuestion[]) => void;
+    refetch = new Promise<TaskQuestion[]>((r) => (landed = r));
     await act(async () => ack(tq("tq_1", { delivering: { messageID: "msg_1", at: 1 } })));
+    expect(byText("Sending…")!.disabled).toBe(true);
+    expect(byText("Submit")).toBeUndefined();
+    await act(async () => landed([]));
     await h!.flush();
     expect(h!.text()).not.toContain("Which pages first?");
     expect(sendErrorText()).toBe("");
