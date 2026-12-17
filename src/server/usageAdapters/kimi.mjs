@@ -18,25 +18,20 @@
 // are passed straight through.
 //
 // providerIDs: opencode 2.0.30 has one Kimi For Coding provider per region —
-// `kimi-code-plan-cn` (kimi.com) and `kimi-code-plan-global` (kimi.ai) — the
-// ids this repo uses everywhere else (src/server/subscriptionProviders.mjs,
+// `kimi-code-plan-global` (kimi.ai) and `kimi-code-plan-cn` (kimi.com) — the ids
+// this repo uses everywhere else (src/server/kimiRegion.mjs,
 // src/shared/streamInterpretation.mjs AUTH_PROVIDER_LABELS). `kimi-for-coding`
-// is only a MODEL id now. A key works only on its own region's endpoint, so the
-// adapter reads the first region that has a key (kimi.com first); a user with
-// keys in BOTH regions sees the kimi.com meter only.
+// is only a MODEL id there. A key works only on its own region's endpoint, and
+// connecting (`connectKimiKey`) leaves exactly one credential, so the adapter
+// reads the region that HOLDS the key — never a fixed one. (A box that somehow
+// holds both, e.g. one filled by hand in opencode, reads kimi.ai's first, the
+// same order a key is tried at connect.)
 
 import { readProviderApiKey } from "../opencode.mjs";
 import { normalizeWindow, usageWindowLabel } from "./normalizeWindow.mjs";
 import { httpError } from "./httpError.mjs";
 import { isUsageAtLimit } from "../usageStopper.mjs";
-
-// The global usage URL is the catalogue's global base URL
-// (https://api.kimi.ai/coding/v1) + the same `/usages` path as kimi.com's; the
-// `/usages` path itself was not checked against a kimi.ai account.
-const REGIONS = [
-  { providerID: "kimi-code-plan-cn", usageUrl: "https://api.kimi.com/coding/v1/usages" },
-  { providerID: "kimi-code-plan-global", usageUrl: "https://api.kimi.ai/coding/v1/usages" },
-];
+import { KIMI_REGIONS } from "../kimiRegion.mjs";
 
 // Default I/O — overridable per-call so tests never touch opencode's real
 // auth store or the network.
@@ -46,7 +41,7 @@ async function defaultReadKey(providerID) {
 
 // The first region with a non-empty key, or null.
 async function connectedRegion(readKey) {
-  for (const region of REGIONS) {
+  for (const region of KIMI_REGIONS) {
     const key = await readKey(region.providerID);
     if (typeof key === "string" && key.length > 0) return { ...region, key };
   }
@@ -80,9 +75,15 @@ function windowFromDetail(detail, kind, label) {
 
 export const kimiAdapter = {
   id: "kimi",
-  providerIDs: REGIONS.map((r) => r.providerID),
+  providerIDs: KIMI_REGIONS.map((r) => r.providerID),
   // BET-1400 (§11.2): has plan windows (5h session + weekly) — reserve applies.
   windowed: true,
+
+  // The opencode providerID that currently holds the key (what a "Keep going"
+  // resume must pin its model to), or null when Kimi isn't connected.
+  async connectedProviderID({ readKey = defaultReadKey } = {}) {
+    return (await connectedRegion(readKey))?.providerID ?? null;
+  },
 
   async detect({ readKey = defaultReadKey } = {}) {
     return (await connectedRegion(readKey)) !== null;

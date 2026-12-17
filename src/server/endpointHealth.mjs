@@ -1010,7 +1010,7 @@ export function createEndpointHealth({
     for (const s of Array.isArray(snapshots) ? snapshots : []) {
       if (!s || typeof s?.provider !== "string") continue;
       if (s.exhausted === true) continue; // still refusing work — no funds
-      const providerID = providerIDForAdapter(s.provider);
+      const providerID = await providerIDForAdapter(s.provider);
       if (!providerID) continue;
       const acc = reg.accounts[providerID];
       if (acc?.state === ACCOUNT_HEALTH_STATES.OUT_OF_CREDIT) {
@@ -1026,7 +1026,7 @@ export function createEndpointHealth({
     if (touched) {
       await reload();
       for (const s of Array.isArray(snapshots) ? snapshots : []) {
-        const providerID = providerIDForAdapter(s?.provider);
+        const providerID = await providerIDForAdapter(s?.provider);
         if (providerID) refreshPublished(providerID);
       }
     }

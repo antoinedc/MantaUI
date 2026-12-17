@@ -129,7 +129,7 @@ enum ProviderEndpointDraft {
     /// The subscription ids no custom endpoint may take — an upsert under one of
     /// them would overwrite that provider. Always reserved, even when the status
     /// list is unavailable.
-    static let reservedIds: Set<String> = ["anthropic", "openai", "kimi-code-plan-cn", "kimi-code-plan-global"]
+    static let reservedIds: Set<String> = ["anthropic", "openai", "kimi-for-coding", "kimi-code-plan-cn", "kimi-code-plan-global"]
 
     /// The provider id derived from a name (`slugifyProviderId`): lowercase,
     /// ASCII letters and digits, runs of anything else become one hyphen,

@@ -2112,17 +2112,17 @@ describe("authErrorAdvice", () => {
     ).toEqual({ providerID: "openai", label: "Codex" });
   });
 
-  it("attributes a Kimi auth failure to the region's provider id, labelled with its site", () => {
+  it("attributes a Kimi auth failure to the region's provider id, labelled plainly 'Kimi' (one row, no region shown)", () => {
     expect(
       authErrorAdvice(
         "ApiError",
         "API key expired — please renew in the console",
         "kimi-code-plan-cn",
       ),
-    ).toEqual({ providerID: "kimi-code-plan-cn", label: "Kimi (kimi.com)" });
+    ).toEqual({ providerID: "kimi-code-plan-cn", label: "Kimi" });
     expect(
       authErrorAdvice("ApiError", "token expired", "kimi-code-plan-global"),
-    ).toEqual({ providerID: "kimi-code-plan-global", label: "Kimi (kimi.ai)" });
+    ).toEqual({ providerID: "kimi-code-plan-global", label: "Kimi" });
   });
 
   it("no longer recognises the retired kimi-for-coding provider id (not a connectable provider on 2.0.30)", () => {
@@ -2202,8 +2202,8 @@ describe("authErrorAdvice", () => {
     ]);
     expect(AUTH_PROVIDER_LABELS.anthropic).toBe("Claude");
     expect(AUTH_PROVIDER_LABELS.openai).toBe("Codex");
-    expect(AUTH_PROVIDER_LABELS["kimi-code-plan-cn"]).toBe("Kimi (kimi.com)");
-    expect(AUTH_PROVIDER_LABELS["kimi-code-plan-global"]).toBe("Kimi (kimi.ai)");
+    expect(AUTH_PROVIDER_LABELS["kimi-code-plan-cn"]).toBe("Kimi");
+    expect(AUTH_PROVIDER_LABELS["kimi-code-plan-global"]).toBe("Kimi");
     expect(AUTH_PROVIDER_LABELS["opencode-go"]).toBe("OpenCode Go");
   });
 });
@@ -2269,8 +2269,9 @@ describe("describeSessionError", () => {
     expect(d.text).toBe("Claude needs to be reconnected.");
     expect(d.reconnect).toEqual({ providerID: "anthropic", label: "Claude", accountsId: "claude" });
     expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "openai").reconnect?.accountsId).toBe("codex");
-    expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "kimi-code-plan-cn").reconnect?.accountsId).toBe("kimi-code-plan-cn");
-    expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "kimi-code-plan-global").reconnect?.accountsId).toBe("kimi-code-plan-global");
+    // Either Kimi region lands on the ONE Kimi row.
+    expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "kimi-code-plan-cn").reconnect?.accountsId).toBe("kimi");
+    expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "kimi-code-plan-global").reconnect?.accountsId).toBe("kimi");
     const go = describeSessionError({ name: "ProviderAuthError", message: "x" }, "opencode-go");
     expect(go.text).toBe("OpenCode Go needs to be reconnected.");
     expect(go.reconnect).toEqual({ providerID: "opencode-go", label: "OpenCode Go", accountsId: "opencode-go" });
