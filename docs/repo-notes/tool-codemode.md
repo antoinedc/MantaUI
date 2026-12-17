@@ -26,7 +26,7 @@ in the `context` hook, after the tool scoping (`lib/toolScope.ts` now says wheth
 | `direct` (today) | every tool direct; the `manta` group is cut out of the Code Mode block, and the block is rewritten to the "complete" form OpenCode prints without it, so the request is byte for byte today's (`codemode.e2e.mjs` checks the block) |
 | `codemode` | the moved tools are removed from `event.tools`; the catalog stays as OpenCode built it |
 
-The arm is `sha256(sessionID)` first 32 bits, even = `codemode`: a pure function of the id, never changes in a conversation, recomputable by a report. It is applied only when ALL hold:
+The arm is `sha256(sessionID)` first 32 bits, even = `codemode` (the shell-output cap trial, `src/server/shellCapTrial.mjs`, reads the FIRST BYTE of the same hash: a different bit, so the two 50/50 splits are independent, pinned by `codemode.test.mjs`): a pure function of the id, never changes in a conversation, recomputable by a report. It is applied only when ALL hold:
 the trial is on, the box answered the tool-set question (AC5.4: a box that can't answer keeps every tool direct, as the tool scoping does), the request carries `execute`
 (a task's rules deny it: both arms look the same), and the catalog block really holds the `manta` group (a direct copy is never removed without a way to reach it).
 Anything else is the `direct` arm. Never throws, never delays a request.

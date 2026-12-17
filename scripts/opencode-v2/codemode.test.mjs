@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { transpileTree } from "./ts-loader.mjs";
+import { shellCapArmOf } from "../../src/server/shellCapTrial.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
@@ -120,6 +121,16 @@ describe("the arm of a session", () => {
     let codemode = 0;
     for (let i = 0; i < 2000; i++) if (armOf(`ses_${createHash("sha1").update(String(i)).digest("hex").slice(0, 12)}${"AbCdEf".repeat(3)}`) === "codemode") codemode++;
     assert.ok(codemode > 900 && codemode < 1100, `codemode arm got ${codemode} of 2000`);
+  });
+
+  test("independent of the shell-output cap trial's split (the other 7-day trial runs on the same sessions): each of the four cells holds 20-30% of ids", () => {
+    const cells = { "codemode|on": 0, "codemode|off": 0, "direct|on": 0, "direct|off": 0 };
+    const N = 4000;
+    for (let i = 0; i < N; i++) {
+      const id = `ses_${createHash("sha1").update(`x${i}`).digest("hex").slice(0, 12)}${"AbCdEf".repeat(3)}`;
+      cells[`${armOf(id)}|${shellCapArmOf(id)}`]++;
+    }
+    for (const [cell, n] of Object.entries(cells)) assert.ok(n > 0.2 * N && n < 0.3 * N, `${cell}: ${n} of ${N}`);
   });
 
   test("the trial is on unless switched off", () => {
