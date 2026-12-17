@@ -149,6 +149,7 @@ import { createRoutineRunPersonReader } from "./routineRunPerson.mjs";
 import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
+import { createFolderNotice, startFolderNotice } from "./routineFolderNotice.mjs";
 import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
@@ -218,6 +219,7 @@ import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
+import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
 import { createUsageResumeEngine } from "./usageResume.mjs";
 import { createProviderHealth } from "./providerHealth.mjs";
 import {
@@ -820,6 +822,11 @@ const routinesEngine = createRoutinesEngine({
   chats: {
     projectOf: (directory) => agentsEngine.routineProjectOf(directory),
     open: (input) => agentsEngine.routineChat(input),
+  },
+  // a routine's folder must belong to a project with a folder on this box (a refusal at create / folder change; read at call time like the rest)
+  projectFolderOf: async (directory) => {
+    if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet");
+    return agentsEngine.routineFolderOf(directory);
   },
   jobsOf: async (sessionId) => ((await delegateEngine.loadRecords()) ?? []).filter((j) => j.parentSessionID === sessionId),
   // the work-tracker items a run filed: its report links them (the tracker engine is built further down, read at call time)
@@ -2866,6 +2873,24 @@ const agentsEngine = createAgentsEngine({
 // a queued launch (a chat's handoff that found the box full) gets its autonomy / ownership checks back from the agents engine when it starts
 delegateEngine.setQueueRestorer(agentsEngine.restoreQueuedInput);
 agentsEngineRef.current = agentsEngine;
+// Routines that point at a folder no project owns (Manta's own folder, mostly) are listed once in the user's Manta conversation (src/server/routineFolderNotice.mjs).
+const FOLDER_NOTICE_PATH = statePath("routines-folder-notice.json");
+startFolderNotice(
+  createFolderNotice({
+    find: async () => {
+      if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet");
+      return routinesEngine.routinesWithoutProjectFolder();
+    },
+    load: async () => readJsonSync(FOLDER_NOTICE_PATH, null),
+    save: (state) => writeJsonAtomic(FOLDER_NOTICE_PATH, JSON.stringify(state)),
+    post: async ({ text, messageId }) => {
+      const conversation = await agentsEngine.leadConversation();
+      if (!conversation?.sessionId) return { posted: false };
+      await handoffEngine.admitPrompt({ sessionId: conversation.sessionId, text, messageID: messageId, delivery: "queue", origin: "routine" });
+      return { posted: true };
+    },
+  }),
+);
 // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line (src/server/topics/leadRoutes.mjs)
 const topicsLeadRoutes = createTopicsLeadRoutes({
   engine: () => topicsLeadRef.current,
@@ -3659,6 +3684,14 @@ const missedQuestions = createMissedQuestionSweep({
   log: console,
 });
 startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false });
+// A "restart" notice in a session while opencode-serve did not restart: another process took it over. Read by a 30 s sweep of the sessions the
+// serve is running (the foreign process's notice never reaches the event stream); logged only (src/server/foreignResume.mjs).
+const foreignResume = createForeignResumeWatch({
+  serveUptimeMs: () => readServeUptimeMs({ supervisor: opencodeService.supervisor }),
+  listRunning: () => oc.listActiveSessionIds(),
+  readSynthetics: (sid) => oc.listRawTimeline(sid, { type: "synthetic", maxPages: 1, limit: 20 }),
+});
+foreignResume.start();
 
 // eslint-disable-next-line no-unused-vars
 const stopOpencodePump = oc.subscribeEvents((raw) => {
@@ -3717,10 +3750,12 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
   // Enqueues may have been missed: open command windows can no longer prove
   // anything, and an in-flight inbox hydration is stale.
   onDisconnect: () => {
+    foreignResume.onDisconnect();
     commandCorrelator.noteDisconnect();
     streamInterp.inboxDisconnected();
   },
   onConnect: ({ reconnect }) => {
+    foreignResume.onConnect();
     requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
     // opencode may have restarted outside Manta: its provider catalogue is no longer trustworthy.
     if (reconnect) oc.invalidateProvidersCache({ restarted: true });
