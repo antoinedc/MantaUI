@@ -16,6 +16,9 @@ const AGENT_HELP =
   "Optional: the slug of one of the user's agents (a slug from the roster) whose role the runs take; each run also gets that agent's brief for the folder's project. Omit for none. On update, null clears it.";
 const agentSchema = (): Record<string, unknown> => ({ type: ["string", "null"], description: AGENT_HELP });
 
+const DIRECTORY_HELP =
+  "The folder the routine runs in: a project's folder on this box (for example /home/dev/projects/envie). Omit it to use this conversation's folder; a folder that is no project's (Manta's own included) is refused.";
+
 const when = (ms: unknown): string =>
   typeof ms === "number" && Number.isFinite(ms) ? new Date(ms).toLocaleString() : "not scheduled";
 
@@ -53,8 +56,9 @@ export const tools: ToolDef[] = [
         memory: str("Facts from this conversation the first run should start knowing (baselines, conventions). Under 60 lines."),
         rollUp: bool(ROLL_UP_HELP),
         agent: agentSchema(),
+        directory: str(DIRECTORY_HELP),
       },
-      ["access", "notify", "icon", "memory", "rollUp", "agent"],
+      ["access", "notify", "icon", "memory", "rollUp", "agent", "directory"],
     ),
     async execute(args, context) {
       const result = await call("POST", "/api/routines", {
@@ -68,7 +72,7 @@ export const tools: ToolDef[] = [
         ...(typeof args.rollUp === "boolean" ? { rollUp: args.rollUp } : {}),
         ...(typeof args.agent === "string" && args.agent ? { agent: args.agent } : {}),
         sessionID: context.sessionID,
-        directory: context.directory,
+        directory: typeof args.directory === "string" && args.directory.trim() ? args.directory : context.directory,
       });
       const r = result.routine;
       return `Routine "${r.name}" created. Id ${r.id}. Runs ${r.cron} (box time). Next run: ${when(r.nextRunAt)}. It starts a fresh session each time; results appear on the Routines page.`;
@@ -107,8 +111,9 @@ export const tools: ToolDef[] = [
         enabled: bool("false pauses the routine, true resumes it."),
         rollUp: bool(ROLL_UP_HELP),
         agent: agentSchema(),
+        directory: str("Move the routine to another folder: a project's folder on this box (for example /home/dev/projects/envie). Omit to keep it where it is."),
       },
-      ["name", "prompt", "cron", "access", "notify", "icon", "enabled", "rollUp", "agent"],
+      ["name", "prompt", "cron", "access", "notify", "icon", "enabled", "rollUp", "agent", "directory"],
     ),
     async execute(args) {
       const { id, ...patch } = args;

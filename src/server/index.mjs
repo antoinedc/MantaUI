@@ -149,6 +149,7 @@ import { createRoutineRunPersonReader } from "./routineRunPerson.mjs";
 import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
+import { createFolderNotice, startFolderNotice } from "./routineFolderNotice.mjs";
 import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
@@ -820,6 +821,11 @@ const routinesEngine = createRoutinesEngine({
   chats: {
     projectOf: (directory) => agentsEngine.routineProjectOf(directory),
     open: (input) => agentsEngine.routineChat(input),
+  },
+  // a routine's folder must belong to a project with a folder on this box (a refusal at create / folder change; read at call time like the rest)
+  projectFolderOf: async (directory) => {
+    if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet");
+    return agentsEngine.routineFolderOf(directory);
   },
   jobsOf: async (sessionId) => ((await delegateEngine.loadRecords()) ?? []).filter((j) => j.parentSessionID === sessionId),
   // the work-tracker items a run filed: its report links them (the tracker engine is built further down, read at call time)
@@ -2866,6 +2872,24 @@ const agentsEngine = createAgentsEngine({
 // a queued launch (a chat's handoff that found the box full) gets its autonomy / ownership checks back from the agents engine when it starts
 delegateEngine.setQueueRestorer(agentsEngine.restoreQueuedInput);
 agentsEngineRef.current = agentsEngine;
+// Routines that point at a folder no project owns (Manta's own folder, mostly) are listed once in the user's Manta conversation (src/server/routineFolderNotice.mjs).
+const FOLDER_NOTICE_PATH = statePath("routines-folder-notice.json");
+startFolderNotice(
+  createFolderNotice({
+    find: async () => {
+      if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet");
+      return routinesEngine.routinesWithoutProjectFolder();
+    },
+    load: async () => readJsonSync(FOLDER_NOTICE_PATH, null),
+    save: (state) => writeJsonAtomic(FOLDER_NOTICE_PATH, JSON.stringify(state)),
+    post: async ({ text, messageId }) => {
+      const conversation = await agentsEngine.leadConversation();
+      if (!conversation?.sessionId) return { posted: false };
+      await handoffEngine.admitPrompt({ sessionId: conversation.sessionId, text, messageID: messageId, delivery: "queue", origin: "routine" });
+      return { posted: true };
+    },
+  }),
+);
 // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line (src/server/topics/leadRoutes.mjs)
 const topicsLeadRoutes = createTopicsLeadRoutes({
   engine: () => topicsLeadRef.current,
