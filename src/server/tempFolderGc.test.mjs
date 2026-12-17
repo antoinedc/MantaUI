@@ -1,0 +1,579 @@
+// tempFolderGc.mjs (tracker item #67). Every test builds a real folder tree under a throwaway dir and ages files with utimes; nothing here
+// touches the box's real temp folders.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
+import { lstat, lutimes, mkdir, mkdtemp, open, readdir, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  TEMP_GC_MAX_AGE_MS,
+  createActiveAreas,
+  defaultTempRoots,
+  parseUnixSocketPaths,
+  resolveTempRoots,
+  scanHeldPaths,
+  startTempFolderGc,
+  sweepTempFolders,
+} from "./tempFolderGc.mjs";
+
+const HOUR = 3600_000;
+const hasProc = existsSync("/proc/self/fd");
+const NONE_HELD = async () => ({ supported: true, paths: new Set(), processes: 1, unreadable: 0 });
+const NO_AREAS = async () => [];
+
+async function sandbox() {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "tempgc-test-")));
+  const root = join(base, "root");
+  await mkdir(root);
+  const outside = join(base, "outside");
+  await mkdir(outside);
+  await writeFile(join(outside, "precious.txt"), "keep me");
+  return { base, root, outside, done: () => rm(base, { recursive: true, force: true }) };
+}
+
+/** A file `ageH` hours old (parent folders created, and aged too, so only the FILE times differ in the tests that need it). */
+async function put(root, rel, { ageH = 100, size = 10_000 } = {}) {
+  const p = join(root, rel);
+  await mkdir(dirname(p), { recursive: true });
+  await writeFile(p, "x".repeat(size));
+  const t = new Date(Date.now() - ageH * HOUR);
+  await utimes(p, t, t);
+  return p;
+}
+async function age(path, ageH) {
+  const t = new Date(Date.now() - ageH * HOUR);
+  await utimes(path, t, t);
+}
+const exists = (p) => lstat(p).then(() => true, () => false);
+
+function run(s, over = {}) {
+  const lines = [];
+  return sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, held: NONE_HELD, log: (l) => lines.push(l), ...over }).then((r) => ({ ...r, lines }));
+}
+
+test("removes an entry whose whole tree is older than 48 h, and reports the bytes freed", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "old-run/a/b/log.txt", { ageH: 60, size: 20_000 });
+    await age(join(s.root, "old-run"), 60);
+    const r = await run(s);
+    assert.equal(await exists(join(s.root, "old-run")), false);
+    assert.equal(r.removed, 1);
+    assert.ok(r.freedBytes >= 20_000, `freed ${r.freedBytes}`);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a file entry (not a folder) older than 48 h is removed too", async () => {
+  const s = await sandbox();
+  try {
+    const p = await put(s.root, "lone.log", { ageH: 60 });
+    const r = await run(s);
+    assert.equal(await exists(p), false);
+    assert.equal(r.removed, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("measures the WHOLE tree: an old top folder with one fresh nested file is kept", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "busy/deep/er/old.txt", { ageH: 200 });
+    const fresh = await put(s.root, "busy/deep/er/fresh.txt", { ageH: 1 });
+    for (const d of ["busy/deep/er", "busy/deep", "busy"]) await age(join(s.root, d), 200);
+    const r = await run(s);
+    assert.equal(await exists(fresh), true);
+    assert.equal(r.removed, 0);
+    assert.equal(r.skipped.recent, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("the limit is 48 h: an entry last written 47 h ago stays, one 49 h ago goes", async () => {
+  const s = await sandbox();
+  try {
+    assert.equal(TEMP_GC_MAX_AGE_MS, 48 * HOUR);
+    const young = await put(s.root, "young/f.txt", { ageH: 47 });
+    const old = await put(s.root, "older/f.txt", { ageH: 49 });
+    await run(s);
+    assert.equal(await exists(young), true);
+    assert.equal(await exists(old), false);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a symlink entry is removed as a link: its target outside the folder survives", async () => {
+  const s = await sandbox();
+  try {
+    await symlink(s.outside, join(s.root, "link-to-outside"));
+    const t = new Date(Date.now() - 100 * HOUR);
+    await lutimes(join(s.root, "link-to-outside"), t, t);
+    const r = await run(s);
+    assert.equal(await exists(join(s.root, "link-to-outside")), false);
+    assert.equal(r.removed, 1);
+    assert.equal(readFileSync(join(s.outside, "precious.txt"), "utf8"), "keep me");
+  } finally {
+    await s.done();
+  }
+});
+
+test("a symlink inside an old tree is never followed", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "old/f.txt", { ageH: 100 });
+    await symlink(s.outside, join(s.root, "old", "escape"));
+    const t = new Date(Date.now() - 100 * HOUR);
+    await lutimes(join(s.root, "old", "escape"), t, t);
+    await age(join(s.root, "old"), 100);
+    const r = await run(s);
+    assert.equal(await exists(join(s.root, "old")), false);
+    assert.equal(r.removed, 1);
+    assert.equal(readFileSync(join(s.outside, "precious.txt"), "utf8"), "keep me");
+  } finally {
+    await s.done();
+  }
+});
+
+test("a symlink entry is judged by its own time, not by what it points at", async () => {
+  const s = await sandbox();
+  try {
+    await symlink(s.outside, join(s.root, "ln"));
+    const t = new Date(Date.now() - 100 * HOUR);
+    await lutimes(join(s.root, "ln"), t, t);
+    await writeFile(join(s.outside, "fresh.txt"), "now");
+    await run(s);
+    assert.equal(await exists(join(s.root, "ln")), false, "the link, judged by its own time, is gone");
+    assert.equal(await exists(join(s.outside, "fresh.txt")), true);
+    assert.equal(await exists(join(s.outside, "precious.txt")), true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("never deletes the folder itself, even when every entry is old", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "a/f", { ageH: 100 });
+    await put(s.root, "b/f", { ageH: 100 });
+    const r = await run(s);
+    assert.equal(r.removed, 2);
+    assert.equal(await exists(s.root), true);
+    assert.deepEqual(await readdir(s.root), []);
+  } finally {
+    await s.done();
+  }
+});
+
+test("refuses to sweep `/`, the home folder, the system temp folder or a relative path", async () => {
+  const { roots, refused } = await resolveTempRoots(["/", homedir(), tmpdir(), "relative/dir"]);
+  assert.deepEqual(roots, []);
+  assert.equal(refused.length, 4);
+  assert.match(refused[3].reason, /absolute/);
+});
+
+test("resolves a folder that is a symlink to its real path, once, and skips a missing one silently", async () => {
+  const s = await sandbox();
+  try {
+    await symlink(s.root, join(s.base, "alias"));
+    const { roots, refused } = await resolveTempRoots([join(s.base, "alias"), s.root, join(s.base, "missing")]);
+    assert.deepEqual(roots, [s.root]);
+    assert.deepEqual(refused, []);
+  } finally {
+    await s.done();
+  }
+});
+
+test("default folders: opencode's own temp folder, plus MANTA_TEMP_GC_DIRS", () => {
+  assert.deepEqual(defaultTempRoots({ env: {}, tmp: "/tmp" }), ["/tmp/opencode"]);
+  assert.deepEqual(defaultTempRoots({ env: { MANTA_TEMP_GC_DIRS: "/mnt/v/opencode-tmp:/mnt/v/other" }, tmp: "/var/tmp" }), [
+    "/var/tmp/opencode",
+    "/mnt/v/opencode-tmp",
+    "/mnt/v/other",
+  ]);
+});
+
+test("keeps an entry an open file of a live process is in (real /proc)", { skip: !hasProc }, async () => {
+  const s = await sandbox();
+  let fh;
+  try {
+    const p = await put(s.root, "held/f.txt", { ageH: 100 });
+    await age(join(s.root, "held"), 100);
+    fh = await open(p, "r");
+    const r = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, log: () => {} });
+    assert.equal(await exists(p), true);
+    assert.equal(r.skipped["in-use"], 1);
+    assert.equal(r.removed, 0);
+    await fh.close();
+    fh = null;
+    const r2 = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, log: () => {} });
+    assert.equal(await exists(p), false, "once closed it is swept");
+    assert.equal(r2.removed, 1);
+  } finally {
+    await fh?.close();
+    await s.done();
+  }
+});
+
+test("keeps an entry a live process has as its working directory (real /proc)", { skip: !hasProc }, async () => {
+  const s = await sandbox();
+  const cwd = join(s.root, "cwd-held", "sub");
+  await mkdir(cwd, { recursive: true });
+  const p = await put(s.root, "cwd-held/sub/f.txt", { ageH: 100 });
+  for (const d of ["cwd-held/sub", "cwd-held"]) await age(join(s.root, d), 100);
+  const child = spawn("sleep", ["30"], { cwd, stdio: "ignore" });
+  try {
+    await new Promise((r) => child.once("spawn", r));
+    const r = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, log: () => {} });
+    assert.equal(await exists(p), true);
+    assert.equal(r.skipped["in-use"], 1);
+  } finally {
+    child.kill();
+    await new Promise((r) => (child.exitCode !== null ? r() : child.once("exit", r)));
+    await s.done();
+  }
+});
+
+test("keeps an entry holding a unix socket a process is listening on (real /proc)", { skip: !hasProc }, async () => {
+  const s = await sandbox();
+  const sock = join(s.root, "sockdir", "x.sock");
+  await mkdir(dirname(sock), { recursive: true });
+  const srv = createServer();
+  try {
+    await new Promise((r) => srv.listen(sock, r));
+    const old = new Date(Date.now() - 100 * HOUR);
+    await utimes(sock, old, old);
+    await age(join(s.root, "sockdir"), 100);
+    const r = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, log: () => {} });
+    assert.equal(await exists(sock), true);
+    assert.equal(r.skipped["in-use"], 1);
+  } finally {
+    await new Promise((r) => srv.close(r));
+    await s.done();
+  }
+});
+
+test("parses bound socket paths out of /proc/net/unix", () => {
+  const text = [
+    "Num       RefCount Protocol Flags    Type St Inode Path",
+    "0000000000000000: 00000002 00000000 00010000 0001 01 12345 /tmp/opencode/tt.sock",
+    "0000000000000000: 00000002 00000000 00010000 0001 01 12346 @abstract",
+    "0000000000000000: 00000003 00000000 00000000 0001 03 12347",
+    "0000000000000000: 00000002 00000000 00010000 0001 01 12348 /tmp/with space/s.sock (deleted)",
+  ].join("\n");
+  assert.deepEqual(parseUnixSocketPaths(text), ["/tmp/opencode/tt.sock", "/tmp/with space/s.sock"]);
+});
+
+test("scanHeldPaths reads cwd and open files of every process, counts the ones it may not read, and says unsupported when nothing is readable", async () => {
+  const procs = {
+    "/p": ["1", "2", "3", "self", "net"],
+    "/p/1/fd": ["0", "3"],
+    "/p/2/fd": "EACCES",
+  };
+  const links = { "/p/1/cwd": "/work/a", "/p/1/fd/0": "/dev/null", "/p/1/fd/3": "/tmp/opencode/x/log (deleted)" };
+  const readdirFn = async (d) => {
+    const v = procs[d];
+    if (v === "EACCES") throw Object.assign(new Error("denied"), { code: "EACCES" });
+    if (!v) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+    return v;
+  };
+  const readlinkFn = async (p) => {
+    if (links[p]) return links[p];
+    throw Object.assign(new Error("gone"), { code: "ENOENT" });
+  };
+  const readFileFn = async () => "h\n0: 1 0 0 1 1 5 /tmp/opencode/s.sock\n";
+  const got = await scanHeldPaths({ procDir: "/p", readdirFn, readlinkFn, readFileFn });
+  assert.equal(got.supported, true);
+  assert.equal(got.unreadable, 1);
+  assert.deepEqual([...got.paths].sort(), ["/dev/null", "/tmp/opencode/s.sock", "/tmp/opencode/x/log", "/work/a"]);
+  const none = await scanHeldPaths({ procDir: "/p", readdirFn: async (d) => (d === "/p" ? ["2"] : readdirFn(d)), readlinkFn, readFileFn });
+  assert.equal(none.supported, false);
+  const noProc = await scanHeldPaths({ procDir: "/nope", readdirFn, readlinkFn, readFileFn });
+  assert.equal(noProc.supported, false);
+});
+
+test("keeps an entry that holds the folder of a running task or a busy session", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "job-wt/repo/f.txt", { ageH: 100 });
+    await put(s.root, "chat-dir/f.txt", { ageH: 100 });
+    await put(s.root, "idle/f.txt", { ageH: 100 });
+    const r = await run(s, { activeAreas: async () => [join(s.root, "job-wt", "repo"), join(s.root, "chat-dir")] });
+    assert.equal(await exists(join(s.root, "job-wt/repo/f.txt")), true);
+    assert.equal(await exists(join(s.root, "chat-dir/f.txt")), true);
+    assert.equal(await exists(join(s.root, "idle")), false);
+    assert.equal(r.skipped["active-area"], 2);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a running task whose folder is the sweep folder itself does not protect every entry", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "idle/f.txt", { ageH: 100 });
+    const r = await run(s, { activeAreas: async () => [s.root, dirname(s.root)] });
+    assert.equal(r.removed, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("active areas: tasks that have not ended and busy sessions, never ended tasks", async () => {
+  const areas = await createActiveAreas({
+    loadJobs: async () => [
+      { status: "running", worktree: "/w/1", parentDirectory: "/p/1" },
+      { status: "paused", worktree: "/w/2" },
+      { status: "queued", parentDirectory: "/p/3", cwd: "/c/3" },
+      { status: "done", worktree: "/w/done" },
+      { status: "failed", worktree: "/w/failed" },
+      { status: "stopped", worktree: "/w/stopped" },
+    ],
+    listActiveSessionIds: async () => ["s1", "s2"],
+    sessionDirectory: (id) => (id === "s1" ? "/sess/1" : null),
+  })();
+  assert.deepEqual(areas.sort(), ["/c/3", "/p/1", "/p/3", "/sess/1", "/w/1", "/w/2"]);
+});
+
+test("deletes nothing when the running work cannot be read", async () => {
+  const s = await sandbox();
+  try {
+    const p = await put(s.root, "old/f.txt", { ageH: 100 });
+    const r = await run(s, {
+      activeAreas: async () => {
+        throw new Error("jobs store unreadable");
+      },
+    });
+    assert.equal(await exists(p), true);
+    assert.equal(r.removed, 0);
+    assert.match(r.lines[0], /run skipped: could not read the running work \(jobs store unreadable\)/);
+  } finally {
+    await s.done();
+  }
+});
+
+test("deletes nothing when no process list is available", async () => {
+  const s = await sandbox();
+  try {
+    const p = await put(s.root, "old/f.txt", { ageH: 100 });
+    const r = await run(s, { held: async () => ({ supported: false, paths: new Set(), processes: 0, unreadable: 0 }) });
+    assert.equal(await exists(p), true);
+    assert.match(r.lines[0], /run skipped: the process list cannot be read/);
+  } finally {
+    await s.done();
+  }
+});
+
+test("dry run lists what would go and deletes nothing", async () => {
+  const s = await sandbox();
+  try {
+    const p = await put(s.root, "old/f.txt", { ageH: 100, size: 30_000 });
+    await put(s.root, "new/f.txt", { ageH: 1 });
+    const r = await run(s, { dryRun: true });
+    assert.equal(await exists(p), true);
+    assert.equal(r.removed, 0);
+    assert.deepEqual(r.wouldRemove.map((w) => w.path), [join(s.root, "old")]);
+    assert.ok(r.wouldRemove[0].bytes >= 30_000);
+    assert.match(r.lines[0], /^\[temp-gc\] dry-run: would remove 1 entries/);
+  } finally {
+    await s.done();
+  }
+});
+
+test("logs exactly one line per run, with removed, freed and every skip reason", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "gone/f.txt", { ageH: 100, size: 50_000 });
+    await put(s.root, "fresh/f.txt", { ageH: 1 });
+    await put(s.root, "area/f.txt", { ageH: 100 });
+    const r = await run(s, { activeAreas: async () => [join(s.root, "area")] });
+    assert.equal(r.lines.length, 1);
+    assert.match(r.lines[0], /^\[temp-gc\] removed 1 entries, \d+\.\d MB freed, skipped 2 \(.*recent=1.*\), scanned 3 entries in 1 folder\(s\), \d+ ms$/);
+    assert.match(r.lines[0], /active-area=1/);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a run with nothing to sweep still logs one line", async () => {
+  const lines = [];
+  await sweepTempFolders({ roots: [], activeAreas: NO_AREAS, log: (l) => lines.push(l) });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /run skipped: no folder to sweep/);
+});
+
+test("skips an entry owned by another user", async () => {
+  const s = await sandbox();
+  try {
+    const p = await put(s.root, "theirs/f.txt", { ageH: 100 });
+    const r = await run(s, { uid: process.getuid() + 1 });
+    assert.equal(await exists(p), true);
+    assert.equal(r.skipped["other-owner"], 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("skips an entry that contains another filesystem (a mount)", async () => {
+  const s = await sandbox();
+  try {
+    const p = await put(s.root, "has-mount/m/f.txt", { ageH: 100 });
+    await age(join(s.root, "has-mount/m"), 100);
+    await age(join(s.root, "has-mount"), 100);
+    const realLstat = lstat;
+    const r = await run(s, {
+      fs: {
+        lstat: async (x) => {
+          const st = await realLstat(x);
+          return x === join(s.root, "has-mount", "m") ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, { dev: st.dev + 1 }) : st;
+        },
+      },
+    });
+    assert.equal(await exists(p), true);
+    assert.equal(r.skipped.mount, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("stops at the time limit: the rest is left for the next run and the run does not throw", async () => {
+  const s = await sandbox();
+  try {
+    for (let i = 0; i < 6; i++) await put(s.root, `old${i}/f.txt`, { ageH: 100 + i });
+    const real = Date.now();
+    let elapsed = 0;
+    // every look at the clock costs 10 s of "run time": the 45 s budget is gone after a handful of calls
+    const now = () => real + (elapsed += 10_000);
+    const r = await run(s, { now });
+    const left = (await readdir(s.root)).length;
+    assert.ok(left > 0, "something is left");
+    assert.ok(r.skipped.budget >= 1, JSON.stringify(r.skipped));
+    assert.equal(r.removed + left, 6);
+  } finally {
+    await s.done();
+  }
+});
+
+test("stops at the freed-bytes limit", async () => {
+  const s = await sandbox();
+  try {
+    for (let i = 0; i < 5; i++) await put(s.root, `old${i}/f.txt`, { ageH: 100 + i, size: 100_000 });
+    const r = await run(s, { maxFreedBytes: 150_000 });
+    const left = (await readdir(s.root)).length;
+    assert.ok(r.removed >= 1 && r.removed < 5, `removed ${r.removed}`);
+    assert.equal(left, 5 - r.removed);
+    assert.ok(r.skipped.budget >= 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("stops scanning at the node limit and deletes nothing it did not finish measuring", async () => {
+  const s = await sandbox();
+  try {
+    for (let i = 0; i < 30; i++) await put(s.root, `big/f${i}.txt`, { ageH: 100, size: 10 });
+    await age(join(s.root, "big"), 100);
+    const r = await run(s, { maxNodes: 10 });
+    assert.equal((await readdir(join(s.root, "big"))).length, 30);
+    assert.equal(r.removed, 0);
+    assert.equal(r.skipped.budget, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("an entry the run could not finish is finished by the next run (a half-emptied tree is not 'recent')", async () => {
+  const s = await sandbox();
+  try {
+    for (let i = 0; i < 40; i++) await put(s.root, `big/d/f${i}.txt`, { ageH: 100, size: 10 });
+    await age(join(s.root, "big/d"), 100);
+    await age(join(s.root, "big"), 100);
+    const first = await run(s, { maxFreedBytes: 1, batch: 8 });
+    assert.equal(first.removed, 0);
+    assert.equal(await exists(join(s.root, "big")), true);
+    const second = await run(s);
+    assert.equal(second.removed, 1);
+    assert.equal(await exists(join(s.root, "big")), false);
+  } finally {
+    await s.done();
+  }
+});
+
+test("works in batches: never more than `batch` file-system calls at once, and gives the event loop turns between batches", async () => {
+  const s = await sandbox();
+  try {
+    for (let i = 0; i < 200; i++) await put(s.root, `old/f${i}.txt`, { ageH: 100, size: 10 });
+    await age(join(s.root, "old"), 100);
+    let inFlight = 0;
+    let peak = 0;
+    const wrap = (fn) => async (...a) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      try {
+        await new Promise((r) => setImmediate(r));
+        return await fn(...a);
+      } finally {
+        inFlight--;
+      }
+    };
+    let loopTurns = 0;
+    let spinning = true;
+    const spin = () => {
+      loopTurns++;
+      if (spinning) setImmediate(spin);
+    };
+    spin();
+    const r = await run(s, { batch: 16, fs: { lstat: wrap(fsp.lstat), unlink: wrap(fsp.unlink), readdir: wrap(fsp.readdir), rmdir: wrap(fsp.rmdir) } });
+    spinning = false;
+    assert.equal(r.removed, 1);
+    assert.ok(peak <= 16, `peak concurrency ${peak}`);
+    assert.ok(peak > 1, "it does run a batch at once");
+    assert.ok(loopTurns >= 13, `event loop turns during the sweep: ${loopTurns}`);
+  } finally {
+    await s.done();
+  }
+});
+
+test("startTempFolderGc: one run shortly after boot, then on the interval, until stopped; unsafe folders are refused with a warning", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "old/f.txt", { ageH: 100 });
+    const lines = [];
+    const warns = [];
+    const gc = startTempFolderGc({
+      candidates: [s.root, "/"],
+      activeAreas: NO_AREAS,
+      held: NONE_HELD,
+      bootDelayMs: 5,
+      intervalMs: 40,
+      log: (l) => lines.push(l),
+      warn: (...a) => warns.push(a.join(" ")),
+    });
+    const until = async (cond) => {
+      for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(cond(), "condition not reached");
+    };
+    await until(() => lines.length >= 3);
+    assert.match(lines[0], /removed 1 entries/);
+    assert.match(lines[1], /removed 0 entries/);
+    assert.ok(warns.some((w) => /not sweeping \/: /.test(w)));
+    gc.stop();
+    const n = lines.length;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(lines.length, n, "no run after stop()");
+  } finally {
+    await s.done();
+  }
+});
+
+test("index.mjs starts the sweeper with the running-work readers", () => {
+  const src = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  assert.match(src, /startTempFolderGc\(\{[\s\S]*?activeAreas: createActiveAreas\(\{[\s\S]*?loadJobs: loadDelegateJobsShared[\s\S]*?listActiveSessionIds: oc\.listActiveSessionIds[\s\S]*?sessionDirectory: oc\.cachedSessionDirectory/);
+});

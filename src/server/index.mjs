@@ -113,6 +113,7 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep } from "./outbox.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
+import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
 import {
   uploadVoiceNote,
   retryTranscript,
@@ -593,6 +594,18 @@ const { stop: stopOutboxPoller } = startOutboxPoller(bus, { intervalMs: 3000 });
 const { stop: stopUploadCleanupPoller } = startUploadCleanupPoller({
   configGet: local.configGet,
   uploadRoot: uploadRoot(),
+});
+
+// Temp-folder GC (tracker #67, src/server/tempFolderGc.mjs): opencode's scratch folder (`<tmpdir>/opencode`, plus any folder named in
+// MANTA_TEMP_GC_DIRS) never emptied itself. One bounded async sweep a minute after boot and then hourly removes top-level entries whose whole
+// tree has been idle for 48 h, never one a live process or a running task / busy session is in. One `[temp-gc]` journal line per run; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopTempFolderGc } = startTempFolderGc({
+  activeAreas: createActiveAreas({
+    loadJobs: loadDelegateJobsShared,
+    listActiveSessionIds: oc.listActiveSessionIds,
+    sessionDirectory: oc.cachedSessionDirectory,
+  }),
 });
 
 // The Summary model (cold-cache handoff spec, Part A): the connected model that
