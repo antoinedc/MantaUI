@@ -16,8 +16,12 @@
 // reliable pid), it is the last time this box's event stream (re)connected: a real restart drops the stream. Log only: waking or reporting
 // the session is the supervision step of the spec (step 5), which reads this signal.
 //
-// Limits: only sessions the serve is running are read (the ones a takeover hurts); a takeover whose notice was written less than the grace
-// after the serve started is taken for the serve's own start; a session the serve stopped running within one interval of the notice is missed.
+// The foreign process usually fails its victim within seconds of the notice (2026-12-17: 1.4 s), so by the next sweep the victim is no longer
+// running. Each sweep therefore reads the sessions running NOW and the ones the PREVIOUS sweep saw running.
+//
+// Limits: only sessions seen running by this sweep or the one before are read (the ones a takeover hurts); a victim whose turn began after
+// the previous sweep and was failed before this one is missed; a takeover whose notice was written less than the grace after the serve
+// started is taken for the serve's own start.
 
 import { execFile } from "node:child_process";
 import { readOpencodeMainPid } from "./upgradeV2Service.mjs";
@@ -74,6 +78,7 @@ export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynth
   const seen = new Set(); // record ids already judged (logged or taken for the serve's own start)
   let timer = null;
   let running = false;
+  let previouslyRunning = new Set(); // what the last sweep saw running: its sessions may have failed since
   let lastWarnAt = -Infinity;
   /** A failing read repeats every sweep while opencode is down: say it at most every 10 minutes. */
   const warnThrottled = (...a) => {
@@ -94,7 +99,9 @@ export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynth
     running = true;
     let logged = 0;
     try {
-      const sessions = (await listRunning()).slice(0, MAX_SESSIONS_PER_SWEEP);
+      const nowRunning = await listRunning();
+      const sessions = [...new Set([...nowRunning, ...previouslyRunning])].slice(0, MAX_SESSIONS_PER_SWEEP);
+      previouslyRunning = new Set(nowRunning);
       let start; // read lazily: most sweeps find no notice at all
       for (const sid of sessions) {
         let records;

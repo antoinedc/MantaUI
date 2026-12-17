@@ -125,6 +125,7 @@ try {
     const lead = await start(sb.projectDir, `lead-${label}`, [COUNT, `sleep ${LEAD_SLEEP}; echo lead-finished`]);
     check(`${label}: the lead's turn is in flight`, await waitActive(lead));
     await sleep(1500); // its first shell (the env count) has finished and the long one is running
+    await watch.sweep(); // the box sees the lead running (the sweep before a takeover); nothing to log yet
     // `opencode run` talks to a managed background service on a fixed default port, which it starts itself and which keeps the child's
     // environment (and so the store it opens). Each round gets its own port and stops its service, or the next round's child could not start.
     const port = await freePort();
@@ -139,9 +140,17 @@ try {
     const probe = await start(sb.dirs.other, `probe-${label}`, [COUNT, childScript]);
     await wait(probe);
     await sleep(2500); // a hijack posts its notices within a second or two of the child's start
+    // The foreign process fails its victim seconds after its notice (2026-12-17: 1.4 s): wait until the lead is off the serve's running list,
+    // as it is when the box next looks. `wasRunning` records whether that happened.
+    let wasRunning = true;
+    for (let i = 0; i < 40 && wasRunning; i++) {
+      wasRunning = (await oc.listActiveSessionIds()).includes(lead);
+      if (wasRunning && label === "hijack") await sleep(500);
+      else break;
+    }
     lines.length = 0;
     await watch.sweep();
-    return { lead, probe, notices: await restartNotices(lead), lines: [...lines] };
+    return { lead, probe, notices: await restartNotices(lead), lines: [...lines], victimStillRunning: wasRunning };
   }
 
   // ---- the fix: the child gets nothing of the live store ----
@@ -160,7 +169,8 @@ try {
   // ---- positive control: the same child with the live store (what an unstripped env gave it) DOES hijack the lead ----
   const control = await round("hijack", `OPENCODE_DB=${LIVE_DB}`);
   check("control: a child handed the live store posts a 'server restarted' notice into the lead (the probe can see a hijack)", control.notices.length > 0, `${control.notices.length} notices; ${resultsOf("probe-hijack")[1] ?? ""}`);
-  check("AC-E2: the box's own watch (foreignResume.mjs, real reads, the serve's real process) logs ONE foreign-resume line naming the hijacked lead", control.lines.length === 1 && control.lines[0].includes(`session=${control.lead}`) && /pid-unchanged/.test(control.lines[0]), JSON.stringify(control.lines));
+  check("AC-E2: the hijack's victim has already failed and left the serve's running list (the incident's shape)", control.victimStillRunning === false, "the lead was still running after 20 s");
+  check("AC-E2: the box's own watch (foreignResume.mjs, real reads, the serve's real process) logs ONE foreign-resume line naming the already-failed lead", control.lines.length === 1 && control.lines[0].includes(`session=${control.lead}`) && /pid-unchanged/.test(control.lines[0]), JSON.stringify(control.lines));
 } finally {
   await sb.stop().catch(() => {});
   await mock.close().catch(() => {});

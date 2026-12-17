@@ -40,6 +40,22 @@ describe("AC-E2: a restart notice while the serve did not restart", () => {
     assert.equal(lines.length, 1);
   });
 
+  test("a victim the foreign process already failed (no longer running at the next sweep) is still read, logged once, and then dropped", async () => {
+    const records = { ses_lead: [] };
+    const reads = [];
+    let running = ["ses_lead"];
+    const { watch, lines } = watchWith({ upMs: 5 * HOUR, listRunning: async () => running, readSynthetics: async (sid) => (reads.push(sid), records[sid] ?? []) });
+    assert.equal(await watch.sweep(), 0, "sweep 1: the lead runs, no notice yet");
+    records.ses_lead = [notice("msg_1", 2_000)];
+    running = []; // the takeover posted its notice and failed the lead: it is off the running list
+    assert.equal(await watch.sweep(), 1, "sweep 2: read because sweep 1 saw it running");
+    assert.match(lines[0], /session=ses_lead /);
+    reads.length = 0;
+    assert.equal(await watch.sweep(), 0);
+    assert.deepEqual(reads, [], "sweep 3: no longer running now or before, so not read again");
+    assert.equal(lines.length, 1);
+  });
+
   test("the serve's own start-up resume (the notice written within the grace of the serve's start) is nothing", async () => {
     const { watch, lines } = watchWith({ upMs: 8_000 + 20_000, records: { ses_lead: [notice("msg_1", 20_000)] } }); // started 28 s ago, notice 20 s ago: written 8 s after the start
     assert.equal(await watch.sweep(), 0);
