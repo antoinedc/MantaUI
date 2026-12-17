@@ -56,7 +56,7 @@
  */
 /**
  * @typedef {Object} UsageSnapshot
- * @property {string} provider      Adapter id: "claude" | "codex" | "kimi".
+ * @property {string} provider      Adapter id: "claude" | "codex" | "kimi" | "opencode-go".
  * @property {string[]} providerIDs opencode providerIDs this snapshot covers
  *                                  (copied verbatim from the adapter's own
  *                                  `providerIDs` — see UsageAdapter below).
@@ -101,6 +101,7 @@ import { startPoller } from "./startPoller.mjs";
 import { claudeAdapter } from "./usageAdapters/claude.mjs";
 import { codexAdapter } from "./usageAdapters/codex.mjs";
 import { kimiAdapter } from "./usageAdapters/kimi.mjs";
+import { opencodeGoAdapter } from "./usageAdapters/opencodeGo.mjs";
 import { isUsageAtLimit } from "./usageStopper.mjs";
 import { loadAccountReaders } from "./accountReaders.mjs";
 import { loadAuthFile, DEFAULT_AUTH_PATH } from "./gatewayRegister.mjs";
@@ -124,11 +125,12 @@ export const ADAPTERS = [
   claudeAdapter,
   codexAdapter,
   kimiAdapter,
+  opencodeGoAdapter,
   ...loadAccountReaders(),
 ];
 
 // Map an opencode providerID ("anthropic" | "openai" | "kimi-for-coding") to
-// its usage adapter id ("claude" | "codex" | "kimi"). The two namespaces differ
+// its usage adapter id ("claude" | "codex" | "kimi" | "opencode-go"). The two namespaces differ
 // on purpose (see the UsageSnapshot.providerIDs note); the usage-stopped
 // classifier keys on the ADAPTER id, so a session's providerID must be mapped
 // before it reaches the classifier / the at-limit re-check. Returns null for an
@@ -138,7 +140,7 @@ export function adapterForProviderID(providerID) {
   return ADAPTERS.find((a) => Array.isArray(a.providerIDs) && a.providerIDs.includes(providerID))?.id ?? null;
 }
 
-// The reverse mapping: usage adapter id ("claude" | "codex" | "kimi") -> the
+// The reverse mapping: usage adapter id ("claude" | "codex" | "kimi" | "opencode-go") -> the
 // opencode providerID it covers. The resume engine needs this to send a "Keep
 // going" continuation on the pinned model: the stopped record stores the model
 // by its usage ADAPTER id, but opencode's prompt injector keys the model

@@ -71,6 +71,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   claude: "Claude",
   codex: "OpenAI",
   kimi: "Kimi",
+  "opencode-go": "OpenCode Go",
 };
 
 export function providerLabel(provider: string): string {

@@ -1061,11 +1061,12 @@ export function describeBackgroundCompaction({ beforeTokens, afterTokens, away }
 }
 
 // Human label per subscription provider. Mirrors SUBSCRIPTION_PROVIDERS in
-// src/server/subscriptionProviders.mjs. Three entries — the entire registry.
+// src/server/subscriptionProviders.mjs. One entry per registry row.
 export const AUTH_PROVIDER_LABELS = {
   anthropic: "Claude",
   openai: "Codex",
   "kimi-for-coding": "Kimi",
+  "opencode-go": "OpenCode Go",
 };
 
 // The id the accounts screen of each client accepts as its focus provider.
@@ -1073,6 +1074,7 @@ const ACCOUNTS_IDS = {
   anthropic: "claude",
   openai: "codex",
   "kimi-for-coding": "kimi",
+  "opencode-go": "opencode-go",
 };
 
 /**

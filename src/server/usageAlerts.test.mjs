@@ -44,7 +44,7 @@ describe("alert shape + text", () => {
   test("warn / limit text, provider labels", () => {
     assert.equal(alertText({ provider: "claude", window: { label: "Session (5h)", pct: 92.6 }, level: "warn" }), "Claude Session (5h) 93% used");
     assert.equal(alertText({ provider: "claude", window: { label: "Weekly", pct: 100 }, level: "limit" }), "Weekly limit reached on Claude");
-    assert.deepEqual(["claude", "codex", "kimi", "newone"].map(providerLabel), ["Claude", "OpenAI", "Kimi", "Newone"]);
+    assert.deepEqual(["claude", "codex", "kimi", "opencode-go", "newone"].map(providerLabel), ["Claude", "OpenAI", "Kimi", "OpenCode Go", "Newone"]);
   });
   test("ids are stable: key:level:resetsAt; limit expires at reset, warn after 15 min; sticky only for limit", () => {
     const [w] = transitions({}, [snap([win({ pct: 93 })])], T0);

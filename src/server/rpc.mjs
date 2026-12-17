@@ -406,6 +406,9 @@ export async function providerAuthStart(oc, id, { onOauthEpoch } = {}) {
     );
     return { action: "start", shape: "api-key" };
   }
+  // A key method has no OAuth to start: answer the API-key form directly
+  // (starting OAuth on it would fail and log a "falling back" warning every time).
+  if (resolved.method?.type === "api") return { action: "start", shape: "api-key" };
   const oauth = await oc.startProviderOauth(id, resolved.index);
   // A FRESH box has no ~/.claude/.credentials.json yet, and the Claude
   // auth plugin's authorize() throws when it has no account to switch
