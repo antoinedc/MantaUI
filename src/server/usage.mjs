@@ -362,6 +362,11 @@ export function createUsagePoller({
   // no bookkeeping (tests, harness).
   onSeatSignedOut = null,
   onSeatOk = null,
+  // Account health from the usage read of an adapter that opts in (`reportsHealth`):
+  // `{adapterId, ok:true}` after a good reading, `{adapterId, ok:false, status, message}`
+  // after a failed one (`message`: the provider's own sentence, when it sent one).
+  // Best-effort — a throw never fails a poll. Null = no bookkeeping (tests, harness).
+  onReading = null,
   staleRetryMs = STALE_RETRY_MS,
   // Retry scheduling is injectable (BET-1485): tests queue armed retries and
   // fire them manually, so the re-poll count doesn't depend on 5ms real
@@ -407,6 +412,13 @@ export function createUsagePoller({
     } catch (e) {
       console.warn("[usage] recording a signed-out seat failed:", e?.message ?? e);
     }
+  }
+
+  function reportReading(adapter, reading) {
+    if (adapter.reportsHealth !== true || typeof onReading !== "function") return;
+    Promise.resolve()
+      .then(() => onReading({ adapterId: adapter.id, ...reading }))
+      .catch((e) => console.warn("[usage] recording a reading's health failed:", e?.message ?? e));
   }
 
   async function fetchWithRefresh(adapter, deps, seatId) {
@@ -578,7 +590,9 @@ export function createUsagePoller({
           entries.push({ snap: buildSnapshot(adapter, await fetchWithRefresh(adapter, { fetchImpl, now }, null), nowMs) });
           backoffUntil.delete(adapter.id);
           failing.delete(adapter.id);
+          reportReading(adapter, { ok: true });
         } catch (e) {
+          reportReading(adapter, { ok: false, status: e?.status ?? null, message: e?.providerMessage ?? null });
           // A throw, a non-2xx, or zero usable windows: carry the previous
           // reading forward so a transient failure doesn't blank the dial
           // (visually indistinguishable from "this plan has no limits"). The
@@ -731,7 +745,7 @@ let activeAlerts = null;
  */
 export function startUsagePoller(
   bus,
-  { intervalMs = POLL_MS, pacing = null, seats = null, onUnauthorized = null, onSeatSignedOut = null, onSeatOk = null, calibration = null } = {},
+  { intervalMs = POLL_MS, pacing = null, seats = null, onUnauthorized = null, onSeatSignedOut = null, onSeatOk = null, onReading = null, calibration = null } = {},
 ) {
   // WS09 SF-M16: the 90% / limit alerts live on the box. They are fed from the
   // SAME observe tap (no second poller) and published as raw `usage.alert`
@@ -743,6 +757,7 @@ export function startUsagePoller(
     onUnauthorized,
     onSeatSignedOut,
     onSeatOk,
+    onReading,
     // K calibration: one paired observation per fresh seat reading, every tick.
     onPolled: calibration ? (fresh) => calibration.onPolled(fresh) : null,
     observe: (results, seatResults) => {

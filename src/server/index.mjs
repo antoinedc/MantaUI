@@ -1021,6 +1021,11 @@ const { stop: stopUsagePoller, tick: usagePollerTick } = startUsagePoller(bus, {
   onUnauthorized: usageOnUnauthorized,
   onSeatSignedOut: (args) => claudeSeatHealth.onSignedOut(args),
   onSeatOk: (args) => claudeSeatHealth.onSeatOk(args),
+  // A Go key the usage call rejects (401 / 403) reaches the Accounts row and Auto through the account health.
+  onReading: ({ adapterId, ...reading }) => {
+    const providerID = providerIDForAdapter(adapterId);
+    return providerID ? providerHealth.noteUsageRead({ providerID, ...reading }) : undefined;
+  },
 });
 
 // Usage-stop resume engine (BET-1048): watches the ARMED entries in the

@@ -2158,7 +2158,12 @@ export function buildHandlers({
           state === "rate-limited" && typeof providerHealth.retryIn === "function"
             ? providerHealth.retryIn(providerID)
             : undefined;
-        out[providerID] = { state, retryInMs };
+        // A state the usage read set (a Go key refused with 401 / 403) says so, with the provider's own sentence when it sent one.
+        const fromUsage = state === "unauthorized" ? providerHealth.engine?.register?.accounts?.[providerID] : null;
+        out[providerID] =
+          fromUsage?.source === "usage"
+            ? { state, retryInMs, source: "usage", ...(fromUsage.reason?.message ? { message: fromUsage.reason.message } : {}) }
+            : { state, retryInMs };
       }
       let endpoints = {};
       try {

@@ -11,8 +11,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { opencodeGoAdapter } from "./usageAdapters/opencodeGo.mjs";
+import { kimiAdapter } from "./usageAdapters/kimi.mjs";
 import { createUsagePoller, adapterForProviderID, providerIDForAdapter } from "./usage.mjs";
-import { classifyUsageStopped, classifyLimitSignal, STOP_STRINGS } from "./usageStopper.mjs";
+import { classifyUsageStopped, classifyLimitSignal, decideUsageEnrolment, isMeterExemptModel, STOP_STRINGS } from "./usageStopper.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/opencodeGo/${name}`, import.meta.url), "utf8"));
@@ -112,6 +113,7 @@ test("opencode-go adapter: a 403 EntitlementError throws status 403 with the pro
   await assert.rejects(fetchGo(res(403, body)), (e) => {
     assert.equal(e.status, 403);
     assert.match(e.message, /OpenCode Go subscription required\./);
+    assert.equal(e.providerMessage, "OpenCode Go subscription required.");
     return true;
   });
 });
@@ -144,6 +146,8 @@ test("opencode-go adapter: no stored key → inactive, and fetch never calls the
 test("opencode-go adapter: ids — adapter id and opencode provider id are both \"opencode-go\" and map both ways", () => {
   assert.equal(opencodeGoAdapter.id, "opencode-go");
   assert.deepEqual(opencodeGoAdapter.providerIDs, ["opencode-go"]);
+  assert.equal(opencodeGoAdapter.reportsHealth, true, "Go reports its 401 / 403 to the account health");
+  assert.equal(kimiAdapter.reportsHealth, undefined, "Kimi does not (its usage endpoint's 403 is not a model refusal)");
   assert.equal(adapterForProviderID("opencode-go"), "opencode-go");
   assert.equal(providerIDForAdapter("opencode-go"), "opencode-go");
 });
@@ -344,5 +348,34 @@ test("FreeUsageLimitError and EntitlementError never enrol, even when the Go met
     const { engine, upserts } = harness({ atLimit: true });
     await silently(() => engine.observeEvent(failed(error)));
     assert.equal(upserts.length, 0, error.data.message);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// A free Go model keeps working at the cap: the meter alone never enrols it
+// ---------------------------------------------------------------------------
+
+test("isMeterExemptModel: only Go models whose id ends -free", () => {
+  assert.equal(isMeterExemptModel("opencode-go", "cat-jam-free"), true);
+  assert.equal(isMeterExemptModel("opencode-go", "iceman-contributor-free"), true);
+  for (const [provider, model] of [["opencode-go", "glm-5.3"], ["opencode-go", "free-ish"], ["opencode-go", undefined], ["kimi", "x-free"], ["claude", "x-free"]]) {
+    assert.equal(isMeterExemptModel(provider, model), false, `${provider}/${model}`);
+  }
+});
+
+test("decideUsageEnrolment: the meter enrols unless it does not apply to the model; a wording match always enrols", () => {
+  const none = { enrolled: false };
+  assert.deepEqual(decideUsageEnrolment({ match: none, atLimit: true }), { enrol: true, window: null });
+  assert.deepEqual(decideUsageEnrolment({ match: none, atLimit: true, meterApplies: false }), { enrol: false });
+  assert.deepEqual(decideUsageEnrolment({ match: { enrolled: true, window: "weekly" }, atLimit: false, meterApplies: false }), { enrol: true, window: "weekly" });
+});
+
+test("Go at its cap: an unrelated failure on a free Go model is not recorded as stopped by the plan limit; on a paid Go model it is", async () => {
+  for (const [modelID, enrols] of [["cat-jam-free", false], ["glm-5.3", true]]) {
+    const upserts = [];
+    const engine = createUsageStopEngine({ upsert: async (r) => void upserts.push(r), recheckAtLimit: async () => true, now: () => 1 });
+    engine.observeEvent({ type: "session.next.step.ended", properties: { sessionID: "s1", providerID: "opencode-go", modelID, tokens: {} } });
+    await silently(() => engine.observeEvent(failed({ name: "ApiError", data: { message: "Bad gateway from upstream", statusCode: 502 } })));
+    assert.equal(upserts.length, enrols ? 1 : 0, modelID);
   }
 });

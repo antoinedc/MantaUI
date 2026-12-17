@@ -13,7 +13,8 @@
 // The usage and error payloads the mock serves are the ones captured from the real Go API (fixtures in
 // src/server/fixtures/opencodeGo/); the 429 cap envelope has not been captured, so the mock uses the spec's shape.
 
-import { readFile, readdir, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +27,12 @@ import * as oc from "../../src/server/opencode.mjs";
 import { buildHandlers, providerAuthStart } from "../../src/server/rpc.mjs";
 import { stubRpcDeps } from "../../src/server/fixtures/rpcStubDeps.mjs";
 import { opencodeGoAdapter } from "../../src/server/usageAdapters/opencodeGo.mjs";
-import { recheckAdapterAtLimit } from "../../src/server/usage.mjs";
+import { recheckAdapterAtLimit, createUsagePoller } from "../../src/server/usage.mjs";
+import { createEndpointHealth, createEndpointHealthStore } from "../../src/server/endpointHealth.mjs";
+import { createEndpointAttemptRecorder, createEndpointAttemptsStore } from "../../src/server/endpointAttempts.mjs";
+import { createProviderHealth } from "../../src/server/providerHealth.mjs";
+import { buildAccountRowStates } from "../../src/server/accountsRowState.mjs";
+import { modelUsability } from "../../src/shared/modelRouter.mjs";
 import { createUsageStopEngine } from "../../src/server/usageStopEnroll.mjs";
 import { createUsageResumeEngine, KEEP_GOING_PROMPT } from "../../src/server/usageResume.mjs";
 import { accountsFromSnapshots } from "../../src/server/routingServices.mjs";
@@ -77,7 +83,7 @@ const sse = (event, data) => `${event ? `event: ${event}\n` : ""}data: ${typeof 
 const mock = await (async () => {
   const state = {
     usage: { status: 200, body: structuredClone(USAGE_FIXTURE) },
-    cap: false, // inference answers the 429 cap error
+    cap: false, // inference answers a 429: "go" (the cap error), "plain" (a throttle with no Go type), "free" (the free-model limit)
   };
   const requests = []; // inference requests: never the key itself, only whether it was the expected one
   const usageRequests = [];
@@ -126,14 +132,15 @@ const mock = await (async () => {
       cap: state.cap,
     });
     if (state.cap) {
-      res.writeHead(429, { "content-type": "application/json", "retry-after": "3600" });
-      res.end(
-        JSON.stringify({
-          type: "error",
-          error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" },
-          metadata: { limitName: "weekly" },
-        }),
-      );
+      const errors = {
+        go: { type: "error", error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" }, metadata: { limitName: "weekly" } },
+        plain: { type: "error", error: { type: "RateLimitError", message: "Too many requests" } },
+        // the real wording and envelope, captured from the free-model limit
+        free: { type: "error", error: { type: "FreeUsageLimitError", message: "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go" } },
+      };
+      // A throttle is retried by opencode (it waits retry-after): a short wait lets the retries run out inside the test.
+      res.writeHead(429, { "content-type": "application/json", "retry-after": state.cap === "plain" ? "1" : "3600" });
+      res.end(JSON.stringify(errors[state.cap]));
       return;
     }
     const stream = body.stream !== false;
@@ -246,7 +253,7 @@ const cleanup = async () => {
 };
 
 // A turn: a session on `model`, one prompt, wait until the assistant message settles (text or error).
-async function turn(model, text = "Reply with exactly: one", existingSid = null) {
+async function turn(model, text = "Reply with exactly: one", existingSid = null, timeoutMs = 60_000) {
   const sid = existingSid ?? (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "opencode-go", id: model } })).data.id;
   const known = new Set(((await api("GET", `/api/session/${sid}/message?order=asc&limit=200`)).data ?? []).map((m) => m.id));
   await api("POST", `/api/session/${sid}/prompt`, { text });
@@ -261,7 +268,7 @@ async function turn(model, text = "Reply with exactly: one", existingSid = null)
       if (done) return { sid, text: done.content.filter((c) => c.type === "text").map((c) => c.text).join(""), msgs };
       return null;
     },
-    60_000,
+    timeoutMs,
     500,
   );
   return settled;
@@ -350,6 +357,53 @@ try {
   const e503 = await opencodeGoAdapter.fetch({ readKey, fetchImpl: toMock }).catch((e) => e);
   check("AC5: a failed read throws (the poller then keeps the last reading, never 0%)", e503?.status === 503);
 
+  // ---- a key the usage read refuses reaches the row and Auto (AC6) ----
+  const healthDir = await mkdtemp(join(tmpdir(), "go-health-"));
+  const healthClock = () => Date.now();
+  const attempts = createEndpointAttemptRecorder({
+    store: createEndpointAttemptsStore({ path: join(healthDir, "attempts.json"), now: healthClock }),
+    now: healthClock,
+    onAttempt: () => {},
+  });
+  const engine = createEndpointHealth({ now: healthClock, store: createEndpointHealthStore({ path: join(healthDir, "health.json"), now: healthClock }), attempts });
+  const facade = createProviderHealth({ engine });
+  const healthPoller = createUsagePoller({
+    adapters: [opencodeGoAdapter],
+    fetchImpl: toMock,
+    onReading: ({ adapterId, ...reading }) => facade.noteUsageRead({ providerID: adapterId, ...reading }),
+  });
+  const healthHandlers = buildHandlers(stubRpcDeps({ oc, providerHealth: facade, getProviderEndpoints: async () => [] }));
+  const goRow = async () => {
+    const statuses = (await auth({ action: "status" })).providers;
+    return buildAccountRowStates({ statuses, providers: [], snapshots: healthPoller.snapshots, health: await healthHandlers["accounts:health"](), nowMs: Date.now() }).rows["opencode-go"];
+  };
+  const goUsable = () => oc.listModels().then((ms) => ms.filter((m) => m.providerID === "opencode-go").every((m) => modelUsability(m, { health: { "opencode-go": facade.state("opencode-go") } }, Date.now()).usable));
+  const noWarn = console.warn;
+  console.warn = () => {}; // the poller warns once per failing adapter
+  try {
+    mock.setUsage(200, usageBody());
+    await healthPoller.tick();
+    // The poller reports a reading's health without holding the tick, so wait for the row / Auto to follow.
+    const settles = (what, ok) => until(what, async () => ok(await goRow(), await goUsable()), 10_000, 200).then(() => true, () => false);
+    check("AC6: a good usage read leaves the row on its reading and Auto free to use Go", await settles("the reading", (r, usable) => r.text === "5h 30%" && usable), JSON.stringify(await goRow()));
+    mock.setUsage(401, UNAUTHORIZED_FIXTURE);
+    await healthPoller.tick();
+    check("AC6: a usage 401 shows the reconnect state on the row (Disconnect, with the key hint) and Auto skips every Go model", await settles("the 401 state", (r, usable) => r.text === "Sign-in expired" && r.control === "disconnect" && !usable), JSON.stringify(await goRow()));
+    mock.setUsage(403, { type: "error", error: { type: "EntitlementError", message: "OpenCode Go subscription required." } });
+    await healthPoller.tick();
+    check("AC6: a usage 403 shows the provider's message on the row and Auto skips every Go model", await settles("the 403 state", (r, usable) => r.text === "OpenCode Go subscription required." && !usable), JSON.stringify(await goRow()));
+    mock.setUsage(503, { error: "down" });
+    await healthPoller.tick();
+    await sleep(1000);
+    check("AC6: a failed read that is neither 401 nor 403 changes nothing", (await goRow()).text === "OpenCode Go subscription required.");
+    mock.setUsage(200, usageBody());
+    await healthPoller.tick();
+    check("AC6: the next good read clears it: the row reads the meters again and Auto may use Go", await settles("the recovery", (r, usable) => r.text === "5h 30%" && usable), JSON.stringify(await goRow()));
+  } finally {
+    console.warn = noWarn;
+    await rm(healthDir, { recursive: true, force: true });
+  }
+
   // ---- exhaustion excludes Go from Auto (AC8) ----
   const goModel = listed.find((m) => idOf(m) === idOf(openaiModel));
   const accountFor = (s) => accountsFromSnapshots([{ ...s, providerIDs: ["opencode-go"] }])["opencode-go"];
@@ -364,7 +418,7 @@ try {
   // ---- the cap: enrol, then resume (AC7) ----
   // A conversation that has already run on the Go model (the engine learns a conversation's provider from its steps), then hits the cap.
   const warm = await turn(idOf(openaiModel));
-  mock.state.cap = true;
+  mock.state.cap = "go";
   const capTurn = await turn(idOf(openaiModel), "Reply with exactly: two", warm.sid);
   mock.state.cap = false;
   check("AC7: the Go cap turn ended in an error (the 429)", !!capTurn.error, JSON.stringify(capTurn.text));
@@ -387,10 +441,18 @@ try {
     check("AC7: once the meters recover, ONE \"Keep going\" goes out on the same Go model", delivered.length === 1 && delivered[0].text === KEEP_GOING_PROMPT && delivered[0].model?.providerID === "opencode-go" && delivered[0].model?.modelID === idOf(openaiModel), JSON.stringify(delivered));
   }
 
-  // A plain 429 / a free-limit error must not enrol (the classifier's unit tests cover the wordings; this is the live path for the non-Go refusal shape).
-  const before = stopRecords.length;
-  await sleep(500);
-  check("AC7: no extra stopped record appeared for the other turns", stopRecords.length === before);
+  // A plain 429 and a FreeUsageLimitError 429 through the real stream must never enrol (usage reads fine, so only the wording could).
+  for (const [kind, label] of [["plain", "a plain 429 (no Go cap type)"], ["free", "a FreeUsageLimitError 429"]]) {
+    const before = stopRecords.length;
+    const w = await turn(idOf(openaiModel));
+    mock.state.cap = kind;
+    const t = await turn(idOf(openaiModel), "Reply with exactly: three", w.sid, kind === "plain" ? 240_000 : 60_000);
+    mock.state.cap = false;
+    check(`AC7: ${label} fails the turn`, !!t.error, JSON.stringify(t.text));
+    console.log(`[e2e] ${kind} 429 as V2 reports it: ${JSON.stringify(t.error)}`);
+    await sleep(1500); // the stop engine decides after a meter re-check
+    check(`AC7: ${label} is not recorded as stopped by the plan limit`, stopRecords.length === before, JSON.stringify(stopRecords.slice(before)));
+  }
 
   // ---- disconnect keeps the ticks, removes credential, models, meters (AC9) ----
   const cfg = { deactivatedMainModels: [`opencode-go/${idOf(openaiModel)}`] };

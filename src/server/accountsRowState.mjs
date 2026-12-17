@@ -40,11 +40,20 @@ export function subscriptionReading(snap, nowMs) {
   return { label: w.label ?? "", pct: w.pct, pace: usagePace(w, nowMs) };
 }
 
-/** The health states a row cares about; any other (or none) is "no health data", never "healthy". */
+/**
+ * The health states a row cares about; any other (or none) is "no health data", never "healthy".
+ * `unauthorized` counts only when the provider's usage read set it (`source: "usage"`): a
+ * turn-driven one keeps showing the reading, as before.
+ */
 function normalizeHealth(entry) {
-  const st = entry?.state === "out-of-credit" || entry?.state === "rate-limited" || entry?.state === "failing" ? entry.state : undefined;
+  const unauthorized = entry?.state === "unauthorized" && entry.source === "usage";
+  const st = unauthorized || entry?.state === "out-of-credit" || entry?.state === "rate-limited" || entry?.state === "failing" ? entry.state : undefined;
   if (!st) return { health: "unknown" };
-  return { health: st, retryInMinutes: st === "rate-limited" && typeof entry.retryInMs === "number" ? Math.max(1, Math.ceil(entry.retryInMs / 60000)) : undefined };
+  return {
+    health: st,
+    retryInMinutes: st === "rate-limited" && typeof entry.retryInMs === "number" ? Math.max(1, Math.ceil(entry.retryInMs / 60000)) : undefined,
+    healthMessage: unauthorized && typeof entry.message === "string" ? entry.message : undefined,
+  };
 }
 
 /** `{text, tone}` for one row model `{health, retryInMinutes, connected, managedExternally, managedBy, reading, balance}`. */
@@ -53,6 +62,10 @@ export function describeAccountState(r) {
   if (r.health === "rate-limited") {
     const base = providerStateLabel("rate-limited") ?? "Rate limited";
     return { text: r.retryInMinutes ? `${base} · retry in ${r.retryInMinutes}m` : base, tone: "warn" };
+  }
+  // A key the provider refuses: its own sentence when it sent one (a 403), else the shared reconnect words.
+  if (r.health === "unauthorized" && r.connected) {
+    return { text: r.healthMessage ?? providerStateLabel("unauthorized") ?? "Sign-in expired", tone: "danger" };
   }
   if (r.health === "failing") return { text: providerStateLabel("failing") ?? "Not responding", tone: "warn" };
   if (r.connected && r.managedExternally && r.managedBy) {
@@ -97,7 +110,7 @@ export function buildAccountRowStates({ statuses = [], providers = [], snapshots
 
   for (const s of statuses) {
     const snap = snapshots.find((u) => u.providerIDs?.includes(s.id));
-    const { health: h, retryInMinutes } = normalizeHealth(healthProviders[s.id]);
+    const { health: h, retryInMinutes, healthMessage } = normalizeHealth(healthProviders[s.id]);
     // A reader reporting "exhausted" refuses work — surfaced as out-of-credit even
     // before providerHealth sees a 402.
     const effective = snap?.exhausted === true ? "out-of-credit" : h;
@@ -110,6 +123,7 @@ export function buildAccountRowStates({ statuses = [], providers = [], snapshots
       balance: typeof snap?.balance === "number" ? snap.balance : null,
       health: effective,
       retryInMinutes,
+      healthMessage,
     };
     const state = describeAccountState(model);
     rows[s.id] = { text: state.text, tone: state.tone, control: accountRowControl(model), registerLine: null };

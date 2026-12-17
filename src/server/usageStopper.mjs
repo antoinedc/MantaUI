@@ -244,6 +244,20 @@ export function isUsageAtLimit(windows) {
 }
 
 /**
+ * Is this a model whose failures the provider's plan meter cannot explain? OpenCode Go's free
+ * models (ids ending `-free`) keep working when the plan is at its cap, so a failure on one while
+ * the meter reads 100% is something else. (A zero-cost marking in the catalogue would also count,
+ * but the stream does not carry it.)
+ *
+ * @param {string|undefined} provider  usage-engine adapter id
+ * @param {string|undefined} modelID
+ * @returns {boolean}
+ */
+export function isMeterExemptModel(provider, modelID) {
+  return provider === "opencode-go" && typeof modelID === "string" && modelID.endsWith("-free");
+}
+
+/**
  * The pure enrolment decision (spec §4): EITHER signal enrols. They fail in
  * opposite directions — the match is precise but only knows seen wordings; the
  * correlation is fuzzy but catches everything.
@@ -257,9 +271,11 @@ export function isUsageAtLimit(windows) {
  * @param {object} input
  * @param {{enrolled:boolean, window:UsageWindowKind|null, neverEnrol?:boolean}} input.match   classifier result
  * @param {boolean} input.atLimit   provider's meter re-checked on the failure
+ * @param {boolean} [input.meterApplies]  false when the provider's meter says nothing about the model that
+ *        failed (a Go free model: it keeps working at the cap), so the meter alone never enrols it
  * @returns {{ enrol: false } | { enrol: true, window: UsageWindowKind|null }}
  */
-export function decideUsageEnrolment({ match, atLimit }) {
+export function decideUsageEnrolment({ match, atLimit, meterApplies = true }) {
   if (match?.enrolled) {
     return { enrol: true, window: match.window ?? null };
   }
@@ -267,7 +283,7 @@ export function decideUsageEnrolment({ match, atLimit }) {
   if (match?.neverEnrol) {
     return { enrol: false };
   }
-  if (atLimit) {
+  if (atLimit && meterApplies) {
     return { enrol: true, window: null };
   }
   return { enrol: false };

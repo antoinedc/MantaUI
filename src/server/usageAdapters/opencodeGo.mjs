@@ -55,6 +55,10 @@ export const opencodeGoAdapter = {
   providerIDs: [PROVIDER_ID],
   // Has plan windows (5 h, weekly, monthly): the budget reserve applies.
   windowed: true,
+  // A 401 / 403 on the usage call is reported to the provider's account health (the
+  // Accounts row and Auto read it), and a good reading clears it. Go only: Kimi's
+  // usage endpoint is a separate web API whose 403 does not mean its models refuse.
+  reportsHealth: true,
 
   async detect({ readKey = defaultReadKey } = {}) {
     const key = await readKey();
@@ -69,7 +73,10 @@ export const opencodeGoAdapter = {
     if (!res.ok) {
       const err = httpError(res, "opencode-go usage");
       const why = await providerMessage(res);
-      if (why) err.message = `${err.message} — ${why}`;
+      if (why) {
+        err.message = `${err.message} — ${why}`;
+        err.providerMessage = why;
+      }
       throw err;
     }
     const data = await res.json();

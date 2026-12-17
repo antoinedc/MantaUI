@@ -2231,6 +2231,26 @@ test("accounts:health returns the provider facade AND the per-endpoint detail fr
   assert.deepEqual(empty, { providers: {}, endpoints: {} });
 });
 
+test("accounts:health says when an unauthorized state came from the usage read, with the provider's message (Go 401 / 403)", async () => {
+  const { deps } = makeDeps([]);
+  deps.providerHealth = {
+    all: () => ({ "opencode-go": "unauthorized", anthropic: "unauthorized" }),
+    engine: {
+      register: {
+        accounts: {
+          "opencode-go": { state: "unauthorized", source: "usage", reason: { httpStatus: 403, message: "OpenCode Go subscription required." } },
+          anthropic: { state: "unauthorized", reason: { httpStatus: 401 } },
+        },
+      },
+      endpointDetail: () => ({}),
+    },
+  };
+  deps.getProviderEndpoints = async () => [];
+  const out = await buildHandlers(deps)["accounts:health"]();
+  assert.deepEqual(out.providers["opencode-go"], { state: "unauthorized", retryInMs: undefined, source: "usage", message: "OpenCode Go subscription required." });
+  assert.deepEqual(out.providers.anthropic, { state: "unauthorized", retryInMs: undefined }, "a turn-driven state is reported as before");
+});
+
 test("accounts:row-states builds every row on the box and never throws when a source fails (WS11 D4 / K2)", async () => {
   const { deps } = makeDeps([]);
   deps.oc.readAuthedProviderIds = async () => ["anthropic"];

@@ -281,6 +281,33 @@ test("poller skips an adapter whose detect() is false — no snapshot, no fetch 
   assert.deepEqual(poller.snapshots[0].providerIDs, ["on"]);
 });
 
+test("poller reports a reading's health only for an adapter that opts in: ok after a good read, status + provider message after a failed one", async () => {
+  const seen = [];
+  let fail = null;
+  const mk = (id, reportsHealth) => ({
+    ...makeAdapter(id, {
+      detect: async () => true,
+      fetch: async () => {
+        if (fail) throw Object.assign(new Error("usage failed"), fail);
+        return { windows: [{ kind: "session", label: "s", pct: 5 }] };
+      },
+    }),
+    ...(reportsHealth ? { reportsHealth: true } : {}),
+  });
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const poller = createUsagePoller({ adapters: [mk("go", true), mk("plain", false)], now: () => 1000, onReading: (r) => void seen.push(r) });
+    await poller.tick();
+    fail = { status: 403, providerMessage: "no go" };
+    await poller.tick();
+    await new Promise((r) => setTimeout(r, 0));
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(seen, [{ adapterId: "go", ok: true }, { adapterId: "go", ok: false, status: 403, message: "no go" }]);
+});
+
 test("poller quarantines a throwing adapter — the others' snapshots stay intact", async () => {
   const broken = makeAdapter("broken", {
     detect: async () => true,
