@@ -2574,6 +2574,7 @@ test("an idle handler that named no next label is not sent to the sorter at its 
   await w.engine.tick();
   assert.equal(dueAt(w, id), null, "nor while the nudged turn runs");
   state.working = false;
+  state.answered = true; // the nudged turn ended with a finished reply and still no label
   await w.engine.tick();
   assert.equal(w.engine.item(id).held.reason, "no-next-label");
   assert.equal(dueAt(w, id), w.now, "the hold is the sorter's to settle: the item is due for it");
