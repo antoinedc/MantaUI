@@ -486,6 +486,20 @@ test("ledChatsByProject: the same chat the tracker posts a project's question in
   assert.equal(f.world.prompts.at(-1).sessionId, found[RONDA]);
 }));
 
+test("supervisedChat: a chat in a project's folder is that project's, one in the lead's own home is Manta's conversation, a live task's or a specialist's chat is not led; a read that fails throws", () => { let w = null; return run(async (f) => {
+  w = f.world;
+  f.world.sessions.ses_conv = { id: "ses_conv", directory: join(f.root, "manta", "home") };
+  f.world.sessions.ses_spec = { id: "ses_spec", directory: join(f.root, "dev", "home") };
+  f.world.sessions.ses_loose = { id: "ses_loose", directory: join(f.base, "elsewhere") };
+  assert.deepEqual(await f.engine.supervisedChat("ses_lead"), { kind: "project", project: RONDA });
+  assert.deepEqual(await f.engine.supervisedChat("ses_conv"), { kind: "manta" });
+  assert.deepEqual(await f.engine.supervisedChat("ses_loose"), { kind: "project", project: null }, "a chat Manta leads whose folder no project owns");
+  assert.equal(await f.engine.supervisedChat("ses_spec"), null, "a specialist's own conversation");
+  assert.equal(await f.engine.supervisedChat("ses_job"), null, "a live task's session");
+  assert.equal(await f.engine.supervisedChat("ses_gone"), null, "a session that does not exist");
+  await assert.rejects(f.engine.supervisedChat("ses_boom"), /couldn't tell whether ses_boom is a chat Manta leads/);
+}, { oc: { readSession: async (sid) => { if (sid === "ses_boom") throw new Error("opencode down"); return w.sessions[sid] ? { state: "found", session: w.sessions[sid] } : { state: "missing" }; } } }); });
+
 test("a continued handoff that names an item links it, like a new one; a tracker that is down never stops either", async () => {
   const links = [];
   await run(async (f) => {

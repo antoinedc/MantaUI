@@ -9271,6 +9271,22 @@ export function createAgentsEngine({
     return out;
   }
   /**
+   * Is this a chat Manta leads, and whose? For the chat supervisor (src/server/chatSupervisor.mjs): `{ kind: "manta" }` for the lead's own conversation (a chat in the
+   * agents' folder), `{ kind: "project", project }` for a chat in a project's folder (`project` null when no registered project owns it), null for a chat that is
+   * not led (a task, a trial, a specialist's own chat). THROWS when a fact can't be read: the caller asks again at the chat's next end.
+   */
+  async function supervisedChat(sessionID) {
+    const lead = await leadEntry();
+    if (!lead) return null;
+    const c = await classify(sessionID, lead);
+    if (c.kind === "unknown") throw new Error(`couldn't tell whether ${sessionID} is a chat Manta leads`);
+    if (c.kind !== "led") return null;
+    const dir = typeof c.session?.directory === "string" ? resolvePath(c.session.directory) : "";
+    const rootDir = resolvePath(root);
+    if (dir === rootDir || dir.startsWith(`${rootDir}/`)) return { kind: "manta" };
+    return { kind: "project", project: await trackerProjectOf(c.session?.directory) };
+  }
+  /**
    * Needs you's "Open conversation" for a question Manta holds: the most recently active chat Manta leads (in the project, when it is known),
    * else a new chat with Manta: in the project's folder (its own workspace when one is open, else the agents' one), or, for an item nobody
    * placed yet, in the box's home folder (the chat is where Manta places it). `{ tmuxSession, windowIndex }`, or an AgentError with a sentence.
@@ -9647,6 +9663,7 @@ export function createAgentsEngine({
     openDecisionTest,
     leadConversation,
     ledChatsByProject,
+    supervisedChat,
     checkup,
     checkupHighlights,
   };

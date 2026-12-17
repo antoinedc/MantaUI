@@ -136,6 +136,36 @@ describe("AC-E2: a restart notice while the serve did not restart", () => {
   });
 });
 
+describe("a logged takeover is a wake event for the chat supervisor (spec step 5)", () => {
+  const withCallback = (records, upMs) => {
+    const told = [];
+    const lines = [];
+    const watch = createForeignResumeWatch({ serveUptimeMs: async () => upMs, listRunning: async () => Object.keys(records), readSynthetics: async (sid) => records[sid] ?? [], now: () => NOW, log: (l) => lines.push(l), warn: () => {}, onForeignResume: (sid) => void told.push(sid) });
+    return { watch, told, lines };
+  };
+  test("each takeover that is logged tells the supervisor once, with the session; the serve's own start tells nobody", async () => {
+    const takeover = withCallback({ ses_lead: [notice("msg_1", 20_000)] }, 5 * HOUR);
+    await takeover.watch.sweep();
+    await takeover.watch.sweep();
+    assert.deepEqual(takeover.told, ["ses_lead"]);
+    assert.equal(takeover.lines.length, 1);
+    const own = withCallback({ ses_lead: [notice("msg_1", 20_000)] }, 30_000);
+    await own.watch.sweep();
+    assert.deepEqual(own.told, []);
+  });
+  test("a supervisor that throws or rejects never breaks the sweep or loses the log line", async () => {
+    for (const fail of [() => { throw new Error("boom"); }, async () => { throw new Error("boom"); }]) {
+      const lines = [];
+      const warns = [];
+      const watch = createForeignResumeWatch({ serveUptimeMs: async () => 5 * HOUR, listRunning: async () => ["ses_lead"], readSynthetics: async () => [notice("msg_1", 20_000)], now: () => NOW, log: (l) => lines.push(l), warn: (...a) => warns.push(a.join(" ")), onForeignResume: fail });
+      assert.equal(await watch.sweep(), 1);
+      await new Promise((r) => setImmediate(r));
+      assert.equal(lines.length, 1);
+      assert.match(warns.join("\n"), /handling a foreign resume failed/);
+    }
+  });
+});
+
 describe("helpers", () => {
   test("isRestartNotice: a synthetic with notice 'restart' only", () => {
     assert.equal(isRestartNotice(notice("m", 0)), true);
