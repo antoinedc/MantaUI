@@ -992,6 +992,20 @@ test("kimi adapter: a kimi.com-only user is read from the kimi.com endpoint with
   assert.deepEqual(calls, [{ url: "https://api.kimi.com/coding/v1/usages", auth: "Bearer cn-key" }]);
 });
 
+test("kimi adapter: a box holding a key in BOTH regions reads kimi.ai's (the order a key is tried at connect)", async () => {
+  const readKey = async (providerID) => (providerID === "kimi-code-plan-cn" ? "cn-key" : "global-key");
+  const calls = [];
+  await kimiAdapter.fetch({
+    readKey,
+    fetchImpl: async (url, init) => {
+      calls.push({ url, auth: init.headers.Authorization });
+      return fakeResponse(200, { usage: { limit: 100, used: 10 } });
+    },
+  });
+  assert.deepEqual(calls, [{ url: "https://api.kimi.ai/coding/v1/usages", auth: "Bearer global-key" }]);
+  assert.equal(await providerIDForAdapter("kimi", { readKey }), "kimi-code-plan-global");
+});
+
 test("kimi adapter: no key in either region → detect false and fetch refuses", async () => {
   const readKey = async () => "";
   assert.equal(await kimiAdapter.detect({ readKey }), false);
