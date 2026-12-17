@@ -131,6 +131,10 @@ const PROTECTED_BASH_OTHER = [
   "127.0.0.1:8787",
   "localhost:8787",
 ];
+// Reads of a process's or a unit's ENVIRONMENT: opencode runs with its password (and other secrets) in its environment, so
+// `/proc/<pid>/environ` and `systemctl --user show` / `cat` expose it as surely as the password file does. Globs, not
+// literal fragments (`*` matches anything, slashes included). Same best-effort limits as above: a script or `sh -c` slips past.
+const PROTECTED_BASH_GLOBS = ["*/proc/*/environ*", "*systemctl --user show*", "*systemctl --user cat*"];
 
 // The materialized secret files (`secret_provide`, src/server/secrets.mjs): shared → ~/.manta-secrets/<key>, session →
 // ~/.manta-secrets/sessions/<sessionID>/<key>, project → ~/.manta-secrets/projects/<project>/<key>. A task may USE the
@@ -306,6 +310,7 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
   const agentFolder = ownAgentFolder(agentDir, home);
   const keepAgentFolder = agentFolder !== "";
   for (const fragment of PROTECTED_BASH_OTHER) deny("bash", `*${fragment}*`);
+  for (const pattern of PROTECTED_BASH_GLOBS) deny("bash", pattern);
 
   // Manta's own server, opencode and anything else listening on the box answer only to the box: a task never fetches them
   for (const host of LOOPBACK_HOSTS) for (const scheme of ["http", "https"]) deny("webfetch", `${scheme}://${host}*`);
@@ -418,7 +423,7 @@ export function matchKinds(toolPart, { home = "", projectPatterns = [], sessionI
     if (!command) return found;
     const segments = commandSegments(command);
     // (a secret file the task may use — a shared one, one in its own session's folder — is not "Manta settings or credentials")
-    if (PROTECTED_BASH_OTHER.some((f) => command.includes(f)) || touchesProtectedSecret(command, segments, sessionID)) add("protected", PROTECTED_SUMMARY);
+    if (PROTECTED_BASH_OTHER.some((f) => command.includes(f)) || PROTECTED_BASH_GLOBS.some((p) => matchBash(p, command, segments)) || touchesProtectedSecret(command, segments, sessionID)) add("protected", PROTECTED_SUMMARY);
     for (const [pattern, label] of MERGE_PATTERNS) if (matchBash(pattern, command, segments)) add("merge", label);
     for (const kind of ACTION_KINDS) {
       for (const [pattern, label] of KIND_PATTERNS[kind]?.bash ?? []) if (matchBash(pattern, command, segments)) add(kind, label);

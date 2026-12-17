@@ -8,6 +8,7 @@ import {
   DEFAULT_POLICY,
   KIND_PATTERNS,
   DENIAL_TEXT_RE,
+  PROTECTED_SUMMARY,
   decide,
   effectivePolicy,
   policyKey,
@@ -553,6 +554,38 @@ test("secrets: the rest of Manta's credentials stay blocked, even next to an all
   assert.equal(verdict(rules, "bash", `fly deploy --access-token $(cat ${HOME}/.manta-secrets/FLY_TOKEN)`), "deny");
   // an allowed secret use is not a deploy either
   assert.equal(verdict(rules, "bash", `fly status --access-token $(cat ${HOME}/.manta-secrets/FLY_TOKEN)`), "allow");
+});
+
+// Best effort, like the password-file rule: a process's environment and a unit's environment hold the opencode password.
+const ENV_READS = [
+  "cat /proc/1234/environ",
+  "cat /proc/self/environ",
+  "tr '\\0' '\\n' < /proc/$(pgrep -f opencode | head -1)/environ",
+  "strings /proc/1234/task/1234/environ",
+  "xargs -0 -n1 < /proc/1234/environ | grep PASSWORD",
+  "systemctl --user show opencode-serve",
+  "systemctl --user show opencode-serve -p Environment",
+  "systemctl --user cat opencode-serve.service",
+  "cd /tmp && systemctl --user cat manta-server",
+];
+
+test("env reads: /proc/<pid>/environ and systemctl --user show / cat are denied in bash and flagged as protected", () => {
+  const rules = rulesFor();
+  for (const cmd of ENV_READS) {
+    assert.equal(verdict(rules, "bash", cmd), "deny", cmd);
+    assert.deepEqual(matchKinds(bashPart(cmd), { home: HOME }), [{ kind: "protected", summary: PROTECTED_SUMMARY }], cmd);
+  }
+  for (const f of ["*/proc/*/environ*", "*systemctl --user show*", "*systemctl --user cat*"]) {
+    assert.ok(rules.some((r) => r.permission === "bash" && r.pattern === f && r.action === "deny"), f);
+  }
+});
+
+test("env reads: neighbouring commands that do not expose an environment stay allowed", () => {
+  const rules = rulesFor();
+  for (const cmd of ["cat /proc/meminfo", "cat /proc/1234/status", "ls /proc/1234/fd", "systemctl --user status opencode-serve", "systemctl --user restart opencode-serve", "systemctl status ssh", "journalctl --user -u opencode-serve"]) {
+    assert.equal(verdict(rules, "bash", cmd), "allow", cmd);
+    assert.deepEqual(matchKinds(bashPart(cmd), { home: HOME }), [], cmd);
+  }
 });
 
 test("agent home: a task may read, search, write and edit inside its OWN home folder, and the folder check lets the shell reach it", () => {
