@@ -373,6 +373,20 @@ export function createChatSupervisor({
         warn(`[supervise] couldn't ask whether ${sid} runs:`, e?.message ?? e);
         return;
       }
+      try {
+        const last = await readLastEnd(sid);
+        if (last && last.at > c.end.at + 1_000 && last.outcome === "succeeded") {
+          // a turn completed since (the box missed its events, e.g. across a reconnect): the chat is back
+          c.end = { outcome: "succeeded", at: last.at, seq: ++seq };
+          c.succeededAt = last.at;
+          arrivals.delete(sid);
+          closeIncident(c);
+          return;
+        }
+      } catch (e) {
+        warn(`[supervise] couldn't read the last turn of ${sid}:`, e?.message ?? e);
+        return; // the sweep arms it again
+      }
       if (c.end.class === "limit") {
         const l = safeLimit(sid, c.end.error);
         if (l && l.resetsAt > now() + 1_000) {

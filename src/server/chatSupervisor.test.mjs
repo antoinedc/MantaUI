@@ -31,7 +31,10 @@ function rig({ chat = { kind: "project", project: "envie" }, pending = { results
   const aborted = [];
   const sup = createChatSupervisor({
     isSupervised: async (sid) => state.supervised[sid] ?? null,
-    readLastEnd: async () => state.lastEnd,
+    readLastEnd: async () => {
+      if (state.lastEndFails?.()) throw new Error("store down");
+      return state.lastEnd;
+    },
     pendingWork: async () => {
       state.onPending?.();
       return state.pending;
@@ -486,6 +489,29 @@ describe("AC-C8 and the wake events: posts, results and foreign resumes", () => 
     r.state.lastEnd = { outcome: "failed", error: NO_ROUTE, at: r.clock.now() - 2 * SEC, succeededAt: r.clock.now() - HOUR };
     await r.sup.sweep();
     await r.clock.advance(61 * SEC);
+    assert.equal(r.toLead().length, 1);
+  });
+});
+
+describe("a turn that completed while the box was not listening is not woken over", () => {
+  test("the store says a normal turn ended after the failure: the incident closes, nothing is sent", async () => {
+    const r = rig();
+    await r.turn(LEAD, { error: NO_ROUTE });
+    r.state.lastEnd = { outcome: "succeeded", at: r.clock.now() + 10 * SEC, succeededAt: r.clock.now() + 10 * SEC };
+    await r.clock.advance(61 * SEC);
+    assert.equal(r.delivered.length, 0);
+    assert.equal(r.sup.snapshot(LEAD).incident, null);
+  });
+  test("a store that can't be read holds the wake (never a wake on a read that failed); the next sweep sends it once the store answers", async () => {
+    const r = rig();
+    let down = true;
+    r.state.lastEndFails = () => down;
+    await r.turn(LEAD, { error: NO_ROUTE });
+    await r.clock.advance(61 * SEC);
+    assert.equal(r.delivered.length, 0);
+    down = false;
+    await r.sup.sweep();
+    await r.clock.advance(SEC);
     assert.equal(r.toLead().length, 1);
   });
 });
