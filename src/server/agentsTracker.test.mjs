@@ -89,7 +89,7 @@ test("a handler's session whose job already ended still calls tracker_label as t
   const { caller } = await f.host.caller("label", call(f, "label", "ses_latejob", { item: "itm_2", next: "L3", note: "verdict after the run" }));
   assert.deepEqual(caller, { kind: "duty", late: true, project: RONDA, scope: IN_RONDA, itemId: "itm_2", labelId: "lbl_2", round: 3, id: "dev", jobId: "job_late", filerKind: "agent", filerId: "dev", capKey: "job_late_root" });
   // a late session may close its round and nothing else: filing, commenting or asking is refused as before
-  assert.match((await f.host.caller("file", call(f, "file", "ses_latejob", { title: "t", why: "w" }))).refused, /isn't connected to the tracker/);
+  assert.match((await f.host.caller("file", call(f, "file", "ses_latejob", { title: "t", why: "w" }))).refused, /Your task has ended; you can still close your step with tracker_label/);
   // a session that never was a handler's gets nothing from this
   assert.match((await f.host.caller("label", call(f, "label", "ses_hidden", { item: "itm_2", note: "x" }))).refused, /isn't connected to the tracker/);
 }));
@@ -113,6 +113,104 @@ test("a handler that resumed in a new session: the retired session no longer clo
   assert.match((await f.host.caller("label", call(f, "label", "ses_retired", { item: "itm_2", next: "L3", note: "x" }))).refused, /isn't connected to the tracker/);
   assert.equal((await f.host.caller("label", call(f, "label", "ses_current", { item: "itm_2", next: "L3", note: "x" }))).caller.jobId, "job_resumed");
 }));
+
+// A finished task's record leaves the task list about a minute after the task ends; the tracker's own launch row stays. Fakes of both here.
+const ROW = { dispatchId: "dsp_9", itemId: "itm_9", number: 9, project: RONDA, labelId: "lbl_9", round: 2, handler: "dev", jobId: "job_gone", state: "ended", open: true };
+const rowOf = (patch = {}) => (sid) => (sid === "ses_pruned" ? { ...ROW, ...patch } : null);
+
+test("a handler whose task record is gone from the task list still closes its own round, from the tracker's launch row: bound as the late handler", () => run(async (f) => {
+  assert.equal(f.world.records.some((j) => j.childSessionID === "ses_pruned"), false, "no record of that task at all");
+  const { caller } = await f.host.caller("label", call(f, "label", "ses_pruned", { item: "itm_9", next: "L3", note: "verdict" }));
+  assert.deepEqual(caller, { kind: "duty", late: true, project: RONDA, itemId: "itm_9", labelId: "lbl_9", round: 2, id: "dev", jobId: "job_gone", filerKind: "agent", filerId: "dev", capKey: "job_gone" });
+}, { extra: { trackerRoundOf: rowOf() } }));
+
+test("a launch row binds only its handler's own agent, its open round and a current session; anything else falls through or says why", () => run(async (f) => {
+  const label = (agent) => f.host.caller("label", call(f, "label", "ses_pruned", { item: "itm_9", next: "L3", note: "x" }, { agent }));
+  assert.match((await label("agent-scout")).refused, /another agent/);
+  assert.match((await label("build")).refused, /another agent/);
+  assert.equal((await label("agent-dev")).caller.late, true);
+  // a session the row no longer names (a retry minted a new one), and one nothing names
+  f.world.sessions.ses_retired = { id: "ses_retired", directory: "/wt/gone", metadata: { manta: { internal: true } } };
+  assert.match((await f.host.caller("label", call(f, "label", "ses_retired", { item: "itm_9", next: "L3", note: "x" }))).refused, /isn't connected to the tracker/);
+}, { extra: { trackerRoundOf: rowOf() } }));
+
+test("a launch row whose round is closed, or that Manta handled, doesn't bind: the call falls through to the other checks", async () => {
+  for (const patch of [{ open: false }, { handler: "manta" }, { handler: null }]) {
+    await run(async (f) => {
+      f.world.sessions.ses_pruned = { id: "ses_pruned", directory: "/wt/gone", metadata: { manta: { internal: true } } };
+      const out = await f.host.caller("label", call(f, "label", "ses_pruned", { item: "itm_9", next: "L3", note: "x" }));
+      assert.equal(out.caller, undefined, JSON.stringify(patch));
+      assert.match(out.refused, /isn't connected to the tracker/);
+    }, { extra: { trackerRoundOf: rowOf(patch) } });
+  }
+});
+
+test("an ended handler's other tools are refused with a sentence that says its task ended and what it can still do; a call that doesn't match a live tool call says that, never 'isn't connected'", () => run(async (f) => {
+  for (const op of ["file", "comment", "set"]) {
+    const out = await f.host.caller(op, call(f, op, "ses_pruned", { item: "itm_9", text: "t" }));
+    assert.match(out.refused, /^Your task for #9 has ended; you can still close your step with tracker_label/, op);
+  }
+  const body = call(f, "label", "ses_pruned", { item: "itm_9", next: "L3", note: "x" });
+  const changed = (await f.host.caller("label", { ...body, note: "changed after the fact" })).refused;
+  assert.match(changed, /couldn't be matched to a live tool call/);
+  assert.doesNotMatch(changed, /isn't connected/);
+  const used = (await f.host.caller("label", body)).caller;
+  assert.equal(used.late, true);
+  assert.match((await f.host.caller("label", body)).refused, /couldn't be matched to a live tool call/, "a call is used once");
+  assert.match((await f.host.caller("label", { sessionID: "ses_pruned", note: "x" })).refused, /couldn't be matched to a live tool call/, "no message and call ids");
+}, { extra: { trackerRoundOf: rowOf() } }));
+
+test("every refusal is logged once with the tool, the session and which check refused", async () => {
+  const lines = [];
+  await run(async (f) => {
+    await f.host.caller("label", { ...call(f, "label", "ses_pruned", { item: "itm_9", note: "x" }), note: "changed" });
+    await f.host.caller("file", call(f, "file", "ses_pruned", { title: "t", why: "w" }));
+    await f.host.caller("label", call(f, "label", "ses_pruned", { item: "itm_9", note: "x" }, { agent: "agent-scout" }));
+    await f.host.caller("file", call(f, "file", "ses_hidden", { title: "t", why: "w" }));
+    await f.host.caller("label", call(f, "label", "ses_pruned", { item: "itm_9", note: "x" })); // accepted: no line
+    assert.equal(lines.length, 4);
+    assert.match(lines[0], /tracker_label.*ses_pruned.*arguments-differ/);
+    assert.match(lines[1], /tracker_file.*ses_pruned.*task-ended/);
+    assert.match(lines[2], /tracker_label.*ses_pruned.*another-agent/);
+    assert.match(lines[3], /tracker_file.*ses_hidden.*session-not-known-to-the-tracker/);
+  }, { extra: { trackerRoundOf: rowOf(), log: { warn: (m) => lines.push(m) } } });
+});
+
+test("with the real tracker engine: a handler whose task record was pruned closes its round with the next label, once, and a retired session cannot", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "agents-tracker-late-"));
+  const clock = { now: 1_800_000_000_000 };
+  const store = createRequestStore({ path: join(dir, "state.sqlite"), now: () => clock.now });
+  const launches = [];
+  const tracker = createTrackerEngine({
+    requestStore: store, now: () => clock.now, autoKick: false, setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn() {} },
+    setup: async () => ({ labels: [{ name: "L1", handlers: ["h1"], next: ["L2"], oneAtATime: false }, { name: "L2", handlers: ["h1"], next: [], oneAtATime: false }], rules: [] }),
+    capabilities: async () => [{ slug: "h1", duties: ["handle L1", "handle L2"] }], hasSeat: async () => true,
+    ensureTrackerSession: async (_p, existing) => existing ?? "ses_tracker", launch: async (spec) => (launches.push(spec), { ok: true }), jobById: async () => null,
+    ask: async () => ({ ok: false, code: "budget" }),
+  });
+  try {
+    await run(async (f) => {
+      const you = { kind: "you", id: "user", project: RONDA };
+      const id = (await tracker.file(you, { title: "Fix the table", why: "w" })).item.id;
+      await tracker.label(you, { item: id, add: ["L1"], note: "n" });
+      await tracker.dispatchDue();
+      const spec = launches[0];
+      await tracker.jobEnded({ id: spec.ids.jobId, status: "done", tracker: spec.tracker });
+      assert.equal(f.world.records.some((j) => j.childSessionID === spec.ids.childSessionId), false, "the task list holds nothing about this task");
+      f.world.sessions[spec.ids.childSessionId] = { id: spec.ids.childSessionId, directory: "/wt/gone", metadata: { manta: { internal: true } } };
+      const asked = await f.host.caller("label", call(f, "label", spec.ids.childSessionId, { item: id, next: "L2", note: "verdict" }, { agent: "agent-h1" }));
+      assert.equal(asked.caller.late, true);
+      await tracker.label(asked.caller, { item: id, next: "L2", note: "verdict" });
+      assert.deepEqual(tracker.item(id).labels.map((l) => l.name), ["L2"], "L1 closed, L2 added");
+      // the round is closed now: the same session has nothing left to say
+      assert.match((await f.host.caller("label", call(f, "label", spec.ids.childSessionId, { item: id, next: "L2", note: "again" }, { agent: "agent-h1" }))).refused, /isn't connected to the tracker/);
+    }, { extra: { trackerRoundOf: (sid) => tracker.roundOfSession(sid) } });
+  } finally {
+    tracker.stop();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("the follow-up send treats OpenCode's 'already there' as delivered and any other refusal as a failure; its arrival is read strictly", async () => {
   const posted = [];
