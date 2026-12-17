@@ -145,7 +145,7 @@ and worktree all belong to it.
   picture from opencode (fail open). The end re-checks the LIVE record under
   `jobsLock` (`finishV2Job`'s `onlyIf`), so an extension can't be overtaken.
   Terminal jobs retained 7 days or 50 records, whichever bites first; the
-  window + worktree are NEVER removed by the sweeper — only by an explicit delete.
+  window + worktree are NEVER removed by the sweeper — only by an explicit delete, or, for a dirty worktree kept past 14 days after its job ended, by the worktree GC (`worktree-gc` note).
   **The store is kept SMALL, and read once per change (2026-12-03: a 10.6 MB pretty-printed file, 271 superseded copies, parsed on the main thread
   until the server answered in seconds).** Retention (`applyRetention`): a superseded record counts toward no cap, only ONE survives per session
   (the one a rollback hands back) and only while its successor is in the store — a leftover whose successor was pruned goes in the same pass. A

@@ -1,0 +1,639 @@
+// worktreeGc.mjs (tracker item #69). Real git repositories and worktrees in a throwaway folder; the job store and tmux are in memory; nothing here
+// touches the box's own projects, jobs or windows.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { reclaimStaleWorktree } from "./delegate.mjs";
+import { gitRun } from "./gitExec.mjs";
+import {
+  WORKTREE_GC_MAX_AGE_MS,
+  pruneWorktreeMetadata,
+  startWorktreeGc,
+  staleWorktreeJobs,
+  sweepStaleWorktrees,
+} from "./worktreeGc.mjs";
+
+const DAY = 24 * 3600 * 1000;
+const hasProc = existsSync("/proc/self/fd");
+const NONE_HELD = async () => ({ supported: true, paths: new Set(), processes: 1, unreadable: 0 });
+const NO_AREAS = async () => [];
+const NO_PROJECTS = async () => [];
+
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const branchesOf = (repo) => git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").filter(Boolean);
+const worktreesOf = (repo) => git(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
+
+/** A repo `<top>/p/repo` with one commit, plus helpers to add sibling worktrees the way the engine names them. */
+async function sandbox() {
+  const top = await realpath(await mkdtemp(join(tmpdir(), "wtgc-test-")));
+  const base = join(top, "p");
+  const repo = join(base, "repo");
+  await mkdir(repo, { recursive: true });
+  git(repo, "init", "-q", "-b", "main");
+  await writeFile(join(repo, "a.txt"), "a\n");
+  git(repo, "add", "a.txt");
+  git(repo, "commit", "-q", "-m", "init");
+  const addWorktree = async (slug, { dirty = false, commit = false } = {}) => {
+    const path = join(base, `repo-${slug}`);
+    git(repo, "worktree", "add", "-q", "-b", slug, path);
+    if (commit) {
+      await writeFile(join(path, "work.txt"), "committed work\n");
+      git(path, "add", "work.txt");
+      git(path, "commit", "-q", "-m", "work");
+    }
+    if (dirty) await writeFile(join(path, "uncommitted.txt"), "not committed\n");
+    return path;
+  };
+  return { top, base, repo, addWorktree, done: () => rm(top, { recursive: true, force: true }) };
+}
+
+const NOW = Date.now();
+let seq = 0;
+/** A finished job whose dirty worktree was kept. `ageDays` is how long ago it finished. */
+const job = (worktree, over = {}) => {
+  const n = ++seq;
+  return {
+    id: `job${n}`, name: `n${n}`, childSessionID: `ses_${n}`, parentSessionID: "ses_p", parentDirectory: worktree ? worktree.replace(/-[^/-]+$/, "") : "/x",
+    status: "done", origin: "delegate", finishedAt: NOW - 15 * DAY, completionDelivery: "delivered", cleanedUp: false,
+    worktree, tmuxSession: "proj", windowIndex: n, ...over,
+  };
+};
+
+/** The engine's real `reclaimStaleWorktree` over an in-memory store and a fake tmux. */
+function world(jobs, { owner = "job" } = {}) {
+  const state = { jobs: jobs.map((j) => ({ ...j })), killed: [] };
+  const deps = {
+    load: async () => state.jobs.map((j) => ({ ...j })),
+    save: async (j) => {
+      state.jobs = j;
+    },
+    listProjects: async () => [{ tmuxSession: "proj", windows: state.jobs.filter((j) => j.windowIndex != null).map((j) => ({ index: j.windowIndex, opencodeSessionId: j.childSessionID })) }],
+    getWindowOption: async () => owner,
+    killWindow: async (input) => {
+      state.killed.push(input);
+    },
+  };
+  return { state, deps, engine: { reclaimStaleWorktree: (id, steps) => reclaimStaleWorktree(id, deps, steps) }, rec: (id) => state.jobs.find((j) => j.id === id) };
+}
+
+const sweep = (w, opts = {}) =>
+  sweepStaleWorktrees({
+    engine: w.engine,
+    loadJobs: w.deps.load,
+    activeAreas: NO_AREAS,
+    projectFolders: NO_PROJECTS,
+    git: gitRun,
+    held: NONE_HELD,
+    home: "/nonexistent-home",
+    tmp: "/nonexistent-tmp",
+    log: () => {},
+    ...opts,
+  });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// which records
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+test("a record is stale 14 days after the job ended: 13 days keeps its worktree, 15 days releases it", () => {
+  const young = job("/p/repo-a", { finishedAt: NOW - 13 * DAY });
+  const old = job("/p/repo-b", { finishedAt: NOW - 15 * DAY });
+  assert.deepEqual(staleWorktreeJobs([young, old], NOW).map((j) => j.id), [old.id]);
+  assert.equal(WORKTREE_GC_MAX_AGE_MS, 14 * DAY);
+});
+
+test("only a finished, kept, delivered, non-observed record with an absolute worktree and nothing newer on it is stale", () => {
+  const ok = job("/p/repo-ok");
+  const keepers = [
+    job("/p/repo-running", { status: "running", finishedAt: undefined }),
+    job("/p/repo-paused", { status: "paused", finishedAt: undefined }),
+    job("/p/repo-noend", { finishedAt: undefined }),
+    job("/p/repo-cleaned", { cleanedUp: true }),
+    job("/p/repo-unknown", { cleanedUp: undefined }),
+    job("/p/repo-superseded", { supersededBy: "x" }),
+    job("/p/repo-observed", { origin: "observed" }),
+    job("/p/repo-pending", { completionDelivery: "pending" }),
+    job("/p/repo-deferred", { completionDelivery: "deferred" }),
+    job(null),
+    job("relative/repo-x"),
+  ];
+  assert.deepEqual(staleWorktreeJobs([ok, ...keepers], NOW).map((j) => j.id), [ok.id]);
+});
+
+test("a worktree a newer record also uses, or whose session a newer round continues, is not stale", () => {
+  const first = job("/p/repo-shared", { childSessionID: "ses_s" });
+  const newer = job("/p/repo-shared", { childSessionID: "ses_other", finishedAt: NOW - DAY });
+  assert.deepEqual(staleWorktreeJobs([first, newer], NOW), []);
+  const round2 = job("/p/repo-two", { childSessionID: "ses_s2", status: "running", finishedAt: undefined, cleanedUp: undefined });
+  assert.deepEqual(staleWorktreeJobs([job("/p/repo-one", { childSessionID: "ses_s2" }), round2], NOW), []);
+});
+
+test("one record per folder, oldest first", () => {
+  const a = job("/p/repo-a", { finishedAt: NOW - 20 * DAY });
+  const dup = job("/p/repo-a", { finishedAt: NOW - 30 * DAY, childSessionID: a.childSessionID });
+  const b = job("/p/repo-b", { finishedAt: NOW - 40 * DAY });
+  assert.deepEqual(staleWorktreeJobs([a, b, dup], NOW).map((j) => j.worktree), ["/p/repo-b", "/p/repo-a"]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// the sweep
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+test("removes the kept worktree of a job that ended 15 days ago, closes its window, marks the record cleaned up, and leaves the branch with its commits", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("done-work", { commit: true });
+    const j = job(wt);
+    const w = world([j]);
+    const r = await sweep(w);
+    assert.equal(r.removed, 1);
+    assert.equal(existsSync(wt), false);
+    assert.deepEqual(worktreesOf(s.repo), [s.repo], "git no longer lists it");
+    assert.ok(branchesOf(s.repo).includes("done-work"), "the branch is never deleted");
+    assert.match(git(s.repo, "log", "--format=%s", "done-work"), /work/);
+    assert.deepEqual(w.state.killed, [{ sessionName: "proj", windowIndex: j.windowIndex }]);
+    assert.equal(w.rec(j.id).cleanedUp, true);
+    assert.equal(w.rec(j.id).cleanupReason, "stale-reclaimed");
+  } finally {
+    await s.done();
+  }
+});
+
+test("a worktree with uncommitted changes (the ones kept forever) goes too, counted in the log line; its branch stays", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("dirty-work", { dirty: true });
+    const w = world([job(wt)]);
+    const lines = [];
+    const r = await sweep(w, { log: (l) => lines.push(l) });
+    assert.equal(existsSync(wt), false);
+    assert.equal(r.removed, 1);
+    assert.equal(r.removedDirty, 1);
+    assert.ok(branchesOf(s.repo).includes("dirty-work"));
+    assert.deepEqual(lines.length, 1);
+    assert.match(lines[0], /^\[worktree-gc\] removed 1 worktrees \(1 with uncommitted changes\)/);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a dirty worktree whose job ended 13 days ago is kept whole, window included", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("recent", { dirty: true });
+    const w = world([job(wt, { finishedAt: NOW - 13 * DAY })]);
+    const r = await sweep(w);
+    assert.equal(r.removed, 0);
+    assert.equal(r.considered, 0);
+    assert.equal(existsSync(join(wt, "uncommitted.txt")), true);
+    assert.deepEqual(w.state.killed, []);
+  } finally {
+    await s.done();
+  }
+});
+
+test("age comes from when the job ended, not from file times: a freshly touched worktree of an old job goes, an untouched one of a young job stays", async () => {
+  const s = await sandbox();
+  try {
+    const touched = await s.addWorktree("touched");
+    const untouched = await s.addWorktree("untouched");
+    const long = new Date(NOW - 100 * DAY);
+    await utimes(untouched, long, long);
+    await utimes(join(untouched, "a.txt"), long, long);
+    const w = world([job(touched), job(untouched, { finishedAt: NOW - 2 * DAY })]);
+    await sweep(w);
+    assert.equal(existsSync(touched), false);
+    assert.equal(existsSync(untouched), true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("never removes a worktree a running task works in (its folder, or the repository it was started from, is inside)", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("busy");
+    const running = job(null, { status: "running", finishedAt: undefined, cleanedUp: undefined, worktree: null, cwd: join(wt, "src"), parentDirectory: wt });
+    const w = world([job(wt), running]);
+    const r = await sweep(w, { activeAreas: async () => [wt] });
+    assert.equal(existsSync(wt), true);
+    assert.equal(r.skipped["active-area"], 1);
+    assert.deepEqual(w.state.killed, [], "its window is not closed either");
+    assert.equal(w.rec(w.state.jobs[0].id).cleanedUp, false);
+  } finally {
+    await s.done();
+  }
+});
+
+test("never removes a worktree something live holds; the window the job owned is closed first, so its own shell does not count", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("held");
+    const w = world([job(wt)]);
+    const r = await sweep(w, { held: async () => ({ supported: true, paths: new Set([join(wt, "node_modules/x/file.js")]), processes: 3, unreadable: 0 }) });
+    assert.equal(existsSync(wt), true);
+    assert.equal(r.skipped["in-use"], 1);
+    assert.equal(w.rec(w.state.jobs[0].id).cleanedUp, false, "the record is kept for the next run");
+  } finally {
+    await s.done();
+  }
+});
+
+test("keeps a worktree that a real process has as its working directory (real /proc)", { skip: !hasProc }, async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("cwd-held");
+    const holder = spawn("sleep", ["30"], { cwd: wt, stdio: "ignore" });
+    try {
+      await new Promise((r) => setTimeout(r, 100));
+      const w = world([job(wt)]);
+      const r = await sweep(w, { held: undefined });
+      assert.equal(existsSync(wt), true);
+      assert.equal(r.skipped["in-use"], 1);
+    } finally {
+      holder.kill();
+    }
+  } finally {
+    await s.done();
+  }
+});
+
+test("a window a person opened (not stamped as the job's) is not closed, and its shell in the folder keeps the worktree", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("user-window");
+    const w = world([job(wt)], { owner: "user" });
+    const r = await sweep(w, { held: async () => ({ supported: true, paths: new Set([wt]), processes: 1, unreadable: 0 }) });
+    assert.deepEqual(w.state.killed, []);
+    assert.equal(r.skipped["in-use"], 1);
+    assert.equal(existsSync(wt), true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("only a linked worktree git itself lists is removed: the repository's own checkout, a plain folder and a git repo of its own stay", async () => {
+  const s = await sandbox();
+  try {
+    const plain = join(s.base, "repo-plain");
+    await mkdir(plain);
+    await writeFile(join(plain, "keep.txt"), "x");
+    const other = join(s.base, "repo-other");
+    await mkdir(other);
+    git(other, "init", "-q");
+    const w = world([job(s.repo), job(plain), job(other)]);
+    const r = await sweep(w);
+    assert.equal(r.removed, 0);
+    assert.equal(r.skipped["not-a-worktree"], 3);
+    assert.equal(existsSync(join(s.repo, "a.txt")), true);
+    assert.equal(existsSync(join(plain, "keep.txt")), true);
+    assert.equal(existsSync(other), true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("only a sibling of its repository named <repo>-…: a worktree somewhere else, or named otherwise, stays", async () => {
+  const s = await sandbox();
+  try {
+    const elsewhere = join(s.top, "elsewhere", "repo-away");
+    git(s.repo, "worktree", "add", "-q", "-b", "away", elsewhere);
+    const misnamed = join(s.base, "scratch");
+    git(s.repo, "worktree", "add", "-q", "-b", "scratch", misnamed);
+    const w = world([job(elsewhere), job(misnamed)]);
+    const r = await sweep(w);
+    assert.equal(r.removed, 0);
+    assert.equal(r.skipped["outside-root"], 2);
+    assert.equal(existsSync(elsewhere), true);
+    assert.equal(existsSync(misnamed), true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a symlink is never followed: the link is left and its target survives", async () => {
+  const s = await sandbox();
+  try {
+    const target = await s.addWorktree("target");
+    const link = join(s.base, "repo-link");
+    await symlink(target, link);
+    const w = world([job(link)]);
+    const r = await sweep(w);
+    assert.equal(r.skipped["not-a-folder"], 1);
+    assert.equal(existsSync(join(target, "a.txt")), true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("never removes a folder that is, or contains, a project folder, the home folder or the system temp folder", async () => {
+  const s = await sandbox();
+  try {
+    const projectWt = await s.addWorktree("project");
+    const homeWt = await s.addWorktree("home");
+    const tmpWt = await s.addWorktree("tmp");
+    const w = world([job(projectWt), job(homeWt), job(tmpWt)]);
+    const r = await sweep(w, { projectFolders: async () => [projectWt], home: join(homeWt, "me"), tmp: tmpWt });
+    assert.equal(r.removed, 0);
+    assert.equal(r.skipped.protected, 3);
+    for (const p of [projectWt, homeWt, tmpWt]) assert.equal(existsSync(p), true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("removes nothing when the job records, the running work, the project list or the process list cannot be read", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("unreadable");
+    const w = world([job(wt)]);
+    const boom = async () => {
+      throw new Error("boom");
+    };
+    const cases = [
+      [{ loadJobs: boom }, /could not read the job records/],
+      [{ activeAreas: boom }, /could not read the running work/],
+      [{ projectFolders: boom }, /could not read the running work or the projects/],
+    ];
+    for (const [opts, re] of cases) {
+      const r = await sweep(w, opts);
+      assert.match(r.skippedRun, re);
+      assert.equal(r.removed, 0);
+      assert.match(r.line, /run skipped/);
+    }
+    const unsupported = await sweep(w, { held: async () => ({ supported: false, paths: new Set(), processes: 0, unreadable: 0 }) });
+    assert.equal(unsupported.skipped["no-proc"], 1);
+    assert.equal(existsSync(wt), true);
+    assert.deepEqual(w.state.killed.length, 1, "(the window of a finished job is closed before the process list is read, as it is the job's own)");
+  } finally {
+    await s.done();
+  }
+});
+
+test("a worktree folder that is already gone only has its record marked, so retention can prune it", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("vanished");
+    await rm(wt, { recursive: true });
+    const w = world([job(wt)]);
+    const r = await sweep(w);
+    assert.equal(r.removed, 1);
+    assert.equal(w.rec(w.state.jobs[0].id).cleanedUp, true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a worktree git refuses to remove (locked) is kept, counted as an error, and the run goes on", async () => {
+  const s = await sandbox();
+  try {
+    const locked = await s.addWorktree("locked");
+    git(s.repo, "worktree", "lock", locked);
+    const fine = await s.addWorktree("fine");
+    const w = world([job(locked, { finishedAt: NOW - 30 * DAY }), job(fine)]);
+    const r = await sweep(w);
+    assert.equal(existsSync(locked), true);
+    assert.equal(existsSync(fine), false);
+    assert.equal(r.skipped.error, 1);
+    assert.match(r.line, /\[first error: .*locked/);
+    assert.equal(w.rec(w.state.jobs[0].id).cleanedUp, false);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a record that changed since the scan (the job was continued) keeps its worktree", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("continued");
+    const j = job(wt);
+    const w = world([j]);
+    const real = w.engine.reclaimStaleWorktree;
+    w.engine.reclaimStaleWorktree = async (id, steps) => {
+      w.state.jobs.push(job(wt, { childSessionID: "ses_next", status: "running", finishedAt: undefined, cleanedUp: undefined }));
+      return real(id, steps);
+    };
+    const r = await sweep(w);
+    assert.equal(existsSync(wt), true);
+    assert.equal(r.skipped.changed, 1);
+    assert.deepEqual(w.state.killed, []);
+  } finally {
+    await s.done();
+  }
+});
+
+test("stops at the removal limit and at the time limit; what is left is for the next run", async () => {
+  const s = await sandbox();
+  try {
+    const paths = [];
+    for (let i = 0; i < 4; i++) paths.push(await s.addWorktree(`w${i}`));
+    const w = world(paths.map((p, i) => job(p, { finishedAt: NOW - (20 + i) * DAY })));
+    const capped = await sweep(w, { maxRemovals: 2 });
+    assert.equal(capped.removed, 2);
+    assert.equal(capped.skipped.budget, 2);
+    const left = paths.filter((p) => existsSync(p));
+    assert.equal(left.length, 2);
+
+    let elapsed = 0;
+    const real = Date.now();
+    const now = () => real + (elapsed += 400_000); // every look at the clock costs 400 s of a 600 s budget
+    const timed = await sweep(w, { now });
+    assert.ok(timed.skipped.budget >= 1, JSON.stringify(timed.skipped));
+    assert.equal(timed.removed + timed.skipped.budget, 2);
+  } finally {
+    await s.done();
+  }
+});
+
+test("logs exactly one line per run, also when there is nothing to do", async () => {
+  const lines = [];
+  const r = await sweepStaleWorktrees({ engine: {}, loadJobs: async () => [], activeAreas: NO_AREAS, projectFolders: NO_PROJECTS, git: gitRun, log: (l) => lines.push(l) });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^\[worktree-gc\] removed 0 worktrees \(0 with uncommitted changes\), skipped 0, 0 older than 14 days/);
+  assert.equal(r.removed, 0);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// the weekly prune
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+test("prune forgets the metadata of a worktree folder that is gone, once it is older than the limit; a recent one is left", async () => {
+  const s = await sandbox();
+  try {
+    const gone = await s.addWorktree("gone");
+    await rm(gone, { recursive: true });
+    assert.equal(worktreesOf(s.repo).length, 2, "git still lists it");
+    const lines = [];
+    // the metadata was made just now: with the default 14-day expiry it stays
+    await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, log: (l) => lines.push(l) });
+    assert.equal(worktreesOf(s.repo).length, 2);
+    // an expiry of 0 days prunes it
+    const r = await pruneWorktreeMetadata({ folders: [s.repo, s.repo, join(s.base, "repo-gone"), "/nonexistent/x", "relative"], git: gitRun, maxAgeMs: 0, log: (l) => lines.push(l) });
+    assert.deepEqual(worktreesOf(s.repo), [s.repo]);
+    assert.equal(r.pruned, 1, "each repository once, folders that are gone or not in a repository skipped");
+    assert.match(lines[1], /^\[worktree-gc\] prune: 1 repositories pruned, 0 failed/);
+  } finally {
+    await s.done();
+  }
+});
+
+test("prune never removes a live worktree or a locked one", async () => {
+  const s = await sandbox();
+  try {
+    const live = await s.addWorktree("live");
+    const lockedGone = await s.addWorktree("lockedgone");
+    git(s.repo, "worktree", "lock", lockedGone);
+    await rm(lockedGone, { recursive: true });
+    await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, maxAgeMs: 0, log: () => {} });
+    assert.deepEqual(worktreesOf(s.repo).sort(), [s.repo, live, lockedGone].sort());
+  } finally {
+    await s.done();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// start / interval
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+async function until(cond) {
+  for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(cond(), "condition not reached");
+}
+
+const startOpts = (over = {}) => ({
+  engine: {},
+  loadJobs: async () => [],
+  activeAreas: NO_AREAS,
+  projectFolders: NO_PROJECTS,
+  git: gitRun,
+  prune: async () => ({}),
+  ...over,
+});
+
+test("startWorktreeGc sweeps once shortly after boot, before the first hour is up", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("boot");
+    const w = world([job(wt)]);
+    const lines = [];
+    const gc = startWorktreeGc(startOpts({ engine: w.engine, loadJobs: w.deps.load, held: NONE_HELD, home: "/nonexistent-home", tmp: "/nonexistent-tmp", bootDelayMs: 5, intervalMs: 3_600_000, log: (l) => lines.push(l) }));
+    await until(() => lines.length >= 1);
+    gc.stop();
+    assert.match(lines[0], /removed 1 worktrees/);
+    assert.equal(existsSync(wt), false);
+  } finally {
+    await s.done();
+  }
+});
+
+test("startWorktreeGc then runs on its interval, and not after stop()", async () => {
+  const lines = [];
+  const gc = startWorktreeGc(startOpts({ bootDelayMs: 3_600_000, intervalMs: 30, log: (l) => lines.push(l) }));
+  await until(() => lines.length >= 2);
+  gc.stop();
+  const n = lines.length;
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(lines.length, n, "no run after stop()");
+});
+
+test("startWorktreeGc never runs two sweeps at once", async () => {
+  let active = 0;
+  let overlap = false;
+  const loadJobs = async () => {
+    overlap ||= ++active > 1;
+    await new Promise((r) => setTimeout(r, 40));
+    active--;
+    return [];
+  };
+  const gc = startWorktreeGc(startOpts({ loadJobs, bootDelayMs: 3_600_000, intervalMs: 3_600_000, log: () => {} }));
+  await Promise.all([gc.runNow(), gc.runNow(), gc.runNow()]);
+  gc.stop();
+  assert.equal(overlap, false);
+});
+
+test("the prune runs on the first run, then only once a week", async () => {
+  let clock = NOW;
+  let prunes = 0;
+  const gc = startWorktreeGc(startOpts({ now: () => clock, prune: async () => void prunes++, bootDelayMs: 3_600_000, intervalMs: 3_600_000, log: () => {} }));
+  await gc.runNow();
+  assert.equal(prunes, 1, "once after boot");
+  clock += 6 * DAY;
+  await gc.runNow();
+  assert.equal(prunes, 1, "not within the week");
+  clock += 2 * DAY;
+  await gc.runNow();
+  assert.equal(prunes, 2, "again after the week");
+  gc.stop();
+});
+
+test("a prune that fails is warned and tried again on the next run; the sweep result still comes back", async () => {
+  const warns = [];
+  let tries = 0;
+  const gc = startWorktreeGc(startOpts({ prune: async () => { tries++; throw new Error("no git"); }, warn: (...a) => warns.push(a.join(" ")), bootDelayMs: 3_600_000, intervalMs: 3_600_000, log: () => {} }));
+  const r = await gc.runNow();
+  assert.equal(r.removed, 0);
+  await gc.runNow();
+  gc.stop();
+  assert.equal(tries, 2);
+  assert.match(warns[0], /prune failed: no git/);
+});
+
+test("startWorktreeGc needs every reader: a missing one throws at start, not at the first sweep", () => {
+  for (const missing of ["engine", "loadJobs", "activeAreas", "projectFolders", "git"]) {
+    assert.throws(() => startWorktreeGc(startOpts({ [missing]: undefined })), new RegExp(`${missing} is required`));
+  }
+});
+
+test("index.mjs starts the worktree GC with the engine, the job records, the running-work readers and the project folders", () => {
+  const src = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  assert.match(src, /startWorktreeGc\(\{\s*engine: delegateEngine,\s*loadJobs: loadDelegateJobsShared,\s*activeAreas: createActiveAreas\(\{[\s\S]*?listActiveSessionIds: oc\.listActiveSessionIds[\s\S]*?sessionDirectory: oc\.cachedSessionDirectory[\s\S]*?projectFolders: async \(\) => \(await tmux\.listProjects\(\)\)/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// the engine step it relies on
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+test("reclaimStaleWorktree: a guard that refuses touches nothing; a step order of guard → close window → check → remove → mark", async () => {
+  const j = job("/p/repo-x");
+  const w = world([j]);
+  const calls = [];
+  const steps = (over = {}) => ({
+    isStale: () => true,
+    guard: async () => {
+      calls.push("guard");
+      return null;
+    },
+    afterClose: async () => {
+      calls.push(`afterClose(killed=${w.state.killed.length})`);
+      return null;
+    },
+    remove: async () => {
+      calls.push("remove");
+    },
+    ...over,
+  });
+  const refused = await reclaimStaleWorktree(j.id, w.deps, steps({ guard: async () => "protected" }));
+  assert.deepEqual(refused, { reclaimed: false, reason: "protected" });
+  assert.deepEqual(w.state.killed, []);
+  const notStale = await reclaimStaleWorktree(j.id, w.deps, steps({ isStale: () => false }));
+  assert.deepEqual(notStale, { reclaimed: false, reason: "changed" });
+  assert.deepEqual(await reclaimStaleWorktree("nope", w.deps, steps()), { reclaimed: false, reason: "changed" });
+  assert.equal(w.rec(j.id).cleanedUp, false);
+  calls.length = 0;
+  assert.deepEqual(await reclaimStaleWorktree(j.id, w.deps, steps()), { reclaimed: true });
+  assert.deepEqual(calls, ["guard", "afterClose(killed=1)", "remove"]);
+  assert.equal(w.rec(j.id).cleanedUp, true);
+});
+
+test("reclaimStaleWorktree: a failed removal leaves the record kept and rethrows", async () => {
+  const j = job("/p/repo-y");
+  const w = world([j]);
+  await assert.rejects(
+    reclaimStaleWorktree(j.id, w.deps, { isStale: () => true, guard: async () => null, afterClose: async () => null, remove: async () => { throw new Error("disk says no"); } }),
+    /disk says no/,
+  );
+  assert.equal(w.rec(j.id).cleanedUp, false);
+});

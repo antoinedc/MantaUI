@@ -177,7 +177,7 @@ const PROGRESS_FLUSH_MS = 60_000;
 const PAUSE_KEEP_MS = 7 * 24 * 60 * 60_000;
 // Terminal jobs are retained this long, OR until 50 records, whichever bites
 // first (jobRetention.mjs: the check-up reads the same numbers). The window + worktree are NEVER removed by the sweeper — only by an
-// explicit delete.
+// explicit delete, or, for a dirty worktree kept past 14 days, by the worktree GC (worktreeGc.mjs, `reclaimStaleWorktree`).
 // Every continued round of a session is a new record and the one before it is `superseded`: only the live round's direct predecessor is
 // kept (the pair is what a rollback and the `continues` link need), and only while its successor is still in the store (applyRetention).
 // Activity-summary poller cadence (updates `activity` for running jobs only).
@@ -2405,6 +2405,36 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
   }
   await closeJobWindowLocked(job, deps);
   return { cleanedUp: true };
+}
+
+/**
+ * Worktree GC (tracker #69, worktreeGc.mjs): give back the worktree a finished job kept because it was dirty, once the job is long past.
+ * The decisions are the caller's (`isStale(records, job)`, `guard(job)` before the window is touched, `afterClose(job)` after it, `remove(job)`);
+ * this holds the session's resource lock, so a resume or a delete of the same session can't run meanwhile, decides on the LIVE record, closes the
+ * job's own window (never one a person opened: the owner stamp decides) and marks the record cleaned up so retention can prune it.
+ * `guard` / `afterClose` answer null to go on, or the reason not to. The branch is never touched.
+ * @returns {Promise<{reclaimed: boolean, reason?: string}>}
+ */
+export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afterClose, remove } = {}) {
+  const peek = ((await peekJobs(deps)) ?? []).find((j) => j.id === id);
+  if (!peek?.childSessionID) return { reclaimed: false, reason: "changed" };
+  return withSessionResources(peek.childSessionID, async () => {
+    const jobs = (await peekJobs(deps)) ?? [];
+    let job = jobs.find((j) => j.id === id);
+    if (!job || job.childSessionID !== peek.childSessionID || job.cleanedUp !== false || !isStale(jobs, job)) return { reclaimed: false, reason: "changed" };
+    const blocked = await guard(job);
+    if (blocked) return { reclaimed: false, reason: blocked };
+    if (typeof deps.listProjects === "function") {
+      const stamped = findStampedWindow(await deps.listProjects(), job.childSessionID);
+      if (stamped) job = { ...job, tmuxSession: stamped.tmuxSession, windowIndex: stamped.windowIndex };
+    }
+    await closeJobWindowLocked(job, deps);
+    const held = await afterClose(job);
+    if (held) return { reclaimed: false, reason: held };
+    await remove(job);
+    await patchJob(id, { cleanedUp: true, cleanupReason: "stale-reclaimed" }, deps, { onlyIf: (j) => j.cleanedUp === false });
+    return { reclaimed: true };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -8256,6 +8286,8 @@ export function createDelegateEngine(baseDeps) {
     runningJobCount: () => runningJobCount(deps),
     reconcileJobsOnBoot: () => reconcileJobsOnBoot(deps),
     compactStore: () => compactJobsStore(deps),
+    /** Worktree GC (worktreeGc.mjs): give back the kept worktree of a job that finished long ago. */
+    reclaimStaleWorktree: (id, steps) => reclaimStaleWorktree(id, deps, steps),
     // Boot / (re)connect: the authoritative re-check of every unfinished V2 job
     // and the retry of every result not yet posted to its parent.
     reconcileV2: async () => {
