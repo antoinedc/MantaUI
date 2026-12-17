@@ -3854,6 +3854,11 @@ async function tqWorld() {
   return w;
 }
 const closeTq = (w) => rm(w.tqRoot, { recursive: true, force: true });
+// an answer and the delivery that follows its response (a refusal has no delivery)
+const answerSettled = async (tq, id, answers) => {
+  const ack = await tq.answer(id, answers);
+  return ack.done ? ack.done : ack;
+};
 const tqTask = async (extra = {}) => {
   const w = await tqWorld();
   const id = await start(w, autonomyInput(w, { isolation: "none", ...extra }));
@@ -3960,7 +3965,7 @@ test("AC-5 question (plain job): a job that ends its own turn after asking is do
   const question = j.waiting[0].question;
   assert.ok(plain.calls.synth[0].body.text.includes(waitingLine([{ question }])), plain.calls.synth[0].body.text);
   const [open] = await plain.tq.listOpen({});
-  const sent = await plain.tq.answer(open.id, [["Create @pricing-copy"]]);
+  const sent = await answerSettled(plain.tq, open.id, [["Create @pricing-copy"]]);
   assert.equal(sent.ok, true, JSON.stringify(sent));
   assert.equal(sent.question.delivery, "continue", "a finished job's answer is a new round of it");
   assert.equal(plain.jobs.filter((x) => x.continues === pid).length, 1);
@@ -3980,7 +3985,7 @@ test("AC-7 question (routine run): a routine run's job (#1931) captures its ques
   const [q] = await w.tq.listOpen({});
   assert.deepEqual([q.owner.kind, q.jobId, q.rootJobId], ["job", id, id]);
   w.active.add(child);
-  const sent = await w.tq.answer(q.id, [["Create @pricing-copy"]]);
+  const sent = await answerSettled(w.tq, q.id, [["Create @pricing-copy"]]);
   assert.equal(sent.ok, true, JSON.stringify(sent));
   assert.equal(sent.question.delivery, "steer", "a running run is steered, exactly as a task is");
   await closeTq(w);
@@ -4179,7 +4184,7 @@ test("end to end: an answer steered into a running task that ended without consu
   const { w, id, child } = await tqTask();
   await w.engine.handleQuestion(FORM(child));
   const [asked] = await w.tq.listOpen({});
-  const answered = await w.tq.answer(asked.id, [["Add to @conversion-cro"]]);
+  const answered = await answerSettled(w.tq, asked.id, [["Add to @conversion-cro"]]);
   assert.equal(answered.ok, true, JSON.stringify(answered));
   assert.equal(answered.question.delivery, "steer");
   const steered = w.calls.send.at(-1);
@@ -4226,7 +4231,7 @@ test("end to end: an answer after the task finished continues it (no steer); the
   await w.engine.observeRaw(raw("session.execution.succeeded", child));
   assert.equal(w.job(id).completionDelivery, "delivered", "ended with the question open: an ordinary result");
   const [asked] = await w.tq.listOpen({});
-  const res = await w.tq.answer(asked.id, [["Create @pricing-copy"]]);
+  const res = await answerSettled(w.tq, asked.id, [["Create @pricing-copy"]]);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(res.question.delivery, "continue");
   assert.equal(w.jobs.filter((j) => j.continues === id).length, 1);

@@ -102,6 +102,7 @@ import { parseRules as parseForgeRules } from "../shared/forgeRules.mjs";
 import { resolveProjectCwd as sharedResolveProjectCwd } from "./projectCwd.mjs";
 import { createFiles } from "./files.mjs";
 import { validateAndMergeBackgroundWork } from "./backgroundBudget.mjs";
+import { createReplyOnce } from "./replyOnce.mjs";
 
 // the renderer sends `{id}`; a bare id string is accepted too
 const changeIdOf = (input) => (input && typeof input === "object" ? input.id : input);
@@ -1045,6 +1046,9 @@ export function buildHandlers({
     }
   };
 
+  // answering a question form twice is one answer (send-responsiveness spec §4.2)
+  const replyQuestionOnce = createReplyOnce((input) => oc.replyQuestion(input));
+
   const handlers = {
     // ---- local channels (config/git/fs/clipboard/transport/tmux-config) ----
 
@@ -1823,7 +1827,7 @@ export function buildHandlers({
     // → opencode.mjs replyQuestion expects { requestId, answers, sessionId }
     "opencode:question-reply": async (input) => {
       await delegateView?.assertWritable(input?.sessionId);
-      return oc.replyQuestion(input);
+      return replyQuestionOnce(input);
     },
 
     // preload: ipcRenderer.invoke(IPC.opencodeQuestionReject, { requestId, sessionId })

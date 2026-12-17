@@ -54,6 +54,10 @@ const SESSION_GONE = /SessionNotFound|\b404\b/;
 
 const STORE_UNREADABLE = "Couldn't read the saved questions, so nothing was changed; try again";
 const ALREADY_SENDING = "Already sending your answer";
+/** An answer the box took in and then lost before it reached the asker (a restart, a crash): the question is the user's again, with this reason. */
+const ANSWER_LOST = "Your answer wasn't delivered (the box restarted before it was sent); submit it again";
+/** A delivery this process still has in flight is never judged lost by the sweep, up to this long (a delivery that hangs longer is settled like a lost one). */
+const INFLIGHT_MAX_MS = 10 * 60_000;
 const NO_SUCH_QUESTION = "That question no longer exists.";
 const NEEDS_ANSWER = "Answer every question first.";
 const TASK_GONE = "Its task no longer exists";
@@ -104,6 +108,7 @@ const shortAnswer = (answer) =>
  *   and where a handed-off chat lives now
  * @param {{ runExclusive(fn: () => Promise<any>): Promise<any> }} [deps.mutex]  the store mutex (a test seam)
  * @param {(job: object) => string | null | Promise<string | null>} [deps.projectOf]  the registry slug of a task's folder
+ * @param {(fn: () => void) => void} [deps.defer]  runs `fn` after the current response has been written (default `setImmediate`)
  * @param {{ warn?: Function }} [deps.log]
  */
 export function createTaskQuestions({
@@ -118,6 +123,7 @@ export function createTaskQuestions({
   sessions = null,
   afterCapture = null, // (question, form) → called once a question has been stored and its form answered: the settle check (spec 2026-12-15 §5.4) hangs here
   schedule = (fn, ms) => setTimeout(fn, ms).unref?.(), // (a test seam: the reply retries wait on it)
+  defer = (fn) => setImmediate(fn), // (a test seam: an answer is delivered after the response that took it in)
   log = console,
 } = {}) {
   const file = join(root, QUESTIONS_FILE);
@@ -564,9 +570,17 @@ export function createTaskQuestions({
     return out;
   };
 
+  // deliveries of answers this process has taken in and not finished: message id → { at, run }. The sweep leaves their claims alone while they run.
+  const inflight = new Map();
+
   /**
-   * The user's answer: claim → deliver → record (spec §4.2 step 3).
-   * @returns {Promise<{ok: true, question: object} | {ok: false, error: string, question?: object}>}
+   * The user's answer: claim → respond → deliver → record (send-responsiveness spec §4.2).
+   * The claim (`delivering`, the answer and the message id, written to the store) is the durable record of the intent: the box answers as soon as it is
+   * written and delivers afterwards, in the same order as before: deliver (no lock held) → record the outcome → hint → milestone. A delivery that
+   * fails puts the question back to open with the reason; one a restart cut short is settled by the sweep from the session. The same answer pressed
+   * again while it is being sent (or after it was sent) is `unchanged`, never an error.
+   * @returns {Promise<{ok: true, sending?: true, question: object, done?: Promise<object>} | {ok: false, error: string, question?: object}>}
+   *   `done` (only with `sending`) settles with the outcome the delivery had, `{ok, question}` or `{ok: false, error}`; it never rejects.
    */
   async function answer(id, answers) {
     let claim;
@@ -578,8 +592,10 @@ export function createTaskQuestions({
         if (q.state === "dismissed") return { write: false, result: { refusal: "That question was dismissed.", q: wire(q) } };
         if (q.state === "settled") return { write: false, result: { refusal: SETTLED_ALREADY(q.settled?.why), q: wire(q) } };
         if (q.state === "failed" || q.state === "lapsed") return { write: false, result: { refusal: q.error ?? "That question can't be answered any more.", q: wire(q) } };
-        if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         const picked = clean(answers, q.questions);
+        // the same answer again while it is being sent (a second press, a second window, a retry after a lost response): nothing more to do
+        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q) } };
+        if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
         const messageID = mintMessageId();
         const text = answerText(q.questions, picked);
@@ -594,8 +610,36 @@ export function createTaskQuestions({
     if (claim.unchanged) return { ok: true, question: claim.unchanged };
     if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.q ? { question: claim.q } : {}) };
 
-    // deliver, no lock held
-    const sent = await deliver(claim.target, { text: claim.text, parentText: claim.parentText, messageID: claim.messageID });
+    // the claim is stored: the user hears of it now, the delivery follows the response. (Other windows are told too: the card leaves them while it is sent.)
+    const sending = wire(claim.target);
+    hint(sending);
+    const run = new Promise((resolve) => {
+      defer(() => {
+        deliverClaimed(id, claim).then(resolve, (e) => {
+          // (deliverClaimed answers its own failures; this is a bug in it, and must not be silent)
+          log.warn?.(`[task-questions] delivering the answer to ${id} failed unexpectedly: ${errorText(e)}`);
+          resolve({ ok: false, error: errorText(e) });
+        });
+      });
+    });
+    inflight.set(claim.messageID, { at: now(), run });
+    run.finally(() => inflight.delete(claim.messageID));
+    return { ok: true, sending: true, question: sending, done: run };
+  }
+
+  /** Every answer this process is still delivering has finished (a shutdown and a test wait on it). */
+  const idle = async () => {
+    while (inflight.size > 0) await Promise.all([...inflight.values()].map((x) => x.run));
+  };
+
+  /** The delivery of a claimed answer, no lock held: deliver, record the outcome, hint, milestone. Never throws for a failed delivery or an unwritable store. */
+  async function deliverClaimed(id, claim) {
+    let sent;
+    try {
+      sent = await deliver(claim.target, { text: claim.text, parentText: claim.parentText, messageID: claim.messageID });
+    } catch (e) {
+      sent = { failed: true, error: `Couldn't send your answer: ${errorText(e)}` };
+    }
     const failed = sent.failed;
     const error = failed ? sent.error : null;
 
@@ -620,8 +664,10 @@ export function createTaskQuestions({
         return { write: true, result: wire(q) };
       });
     } catch (e) {
-      // the message may already have been sent: say so rather than hide it (the sweep settles the claim from the session)
-      return { ok: false, error: failed ? error : `Your answer was sent, but couldn't be recorded: ${errorText(e)}` };
+      // the message may already have been sent: the claim stays, and the sweep settles it from the session (answered if the asker holds it, else open again with the reason)
+      const text = failed ? error : `Your answer was sent, but couldn't be recorded: ${errorText(e)}`;
+      log.warn?.(`[task-questions] ${id}: ${text}`);
+      return { ok: false, error: text };
     }
     if (recorded) hint(recorded);
     if (failed) return { ok: false, error, ...(recorded ? { question: recorded } : {}) };
@@ -723,7 +769,8 @@ export function createTaskQuestions({
 
   /** The questions waiting for the user, newest first: one chat's (`sessionID`), or every chat's. */
   async function listOpen({ sessionID } = {}) {
-    const open = (await readLoose()).filter((q) => q.state === "open");
+    // (a question whose answer is being sent has left the user's list: it comes back, with the reason, if the delivery fails)
+    const open = (await readLoose()).filter((q) => q.state === "open" && !q.delivering);
     if (open.length === 0) return [];
     // a handoff re-points the task's records to the successor chat, not the questions: ask the task where it lives now
     let records = null;
@@ -906,6 +953,9 @@ export function createTaskQuestions({
     // 1. stale claims
     for (const q of list.filter((x) => x.delivering && t - x.delivering.at > CLAIM_GRACE_MS)) {
       const messageID = q.delivering.messageID;
+      // this process is still delivering it: the delivery decides (a restart cut the others short: their claims are judged below)
+      const live = inflight.get(messageID);
+      if (live && t - live.at <= INFLIGHT_MAX_MS) continue;
       let found = null;
       if (records?.some((r) => r?.launch?.messageId === messageID && r.launch?.continuation)) found = "continue";
       else {
@@ -937,6 +987,8 @@ export function createTaskQuestions({
             x.delivery = found;
             x.error = null;
           } else if (x.state === "open") {
+            // an answer the user was told was taken in is not lost silently: the question is theirs again, with the reason
+            if (x.answer) x.error = ANSWER_LOST;
             delete x.sent;
             x.answer = null;
           }
@@ -1020,6 +1072,7 @@ export function createTaskQuestions({
     pendingReplyFormIds,
     hasForm,
     answer,
+    idle,
     settle,
     dismiss,
     listOpen,

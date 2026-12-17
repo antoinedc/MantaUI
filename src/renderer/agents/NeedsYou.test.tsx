@@ -202,6 +202,30 @@ describe("NeedsYouPage", () => {
     expect(done.textContent).toContain("Rebuild it");
   });
 
+  it("A1 a press shows Sending… and disables the card while the call is out; a second press makes no second call; the answer-sent line follows the box's acknowledgement", async () => {
+    let release!: (v: unknown) => void;
+    await open(data({ questions: [tq()] }), {}, { agentsQuestionAnswer: () => new Promise((r) => (release = r)) });
+    const submit = () => btn(items()[0], "Sending") ?? btn(items()[0], "Submit");
+    await click(btn(items()[0], "Submit"));
+    expect(submit()!.textContent).toContain("Sending…");
+    expect(items()[0].querySelector("fieldset")!.disabled).toBe(true);
+    expect(submit()!.disabled).toBe(true);
+    expect(btn(items()[0], "Dismiss")!.disabled).toBe(true);
+    await click(submit());
+    expect(api.calls.agentsQuestionAnswer).toHaveLength(1);
+    expect(q('[data-testid="needs-you-done"]')).toBeNull();
+    await act(async () => release({}));
+    await h!.flush();
+    expect(q('[data-testid="needs-you-done"]')!.textContent).toContain("Answer sent to Dev");
+  });
+
+  it("Dismiss on a question says Dismissing… while its call is out", async () => {
+    await open(data({ questions: [tq()] }), {}, { agentsQuestionDismiss: () => new Promise(() => {}) });
+    await click(btn(items()[0], "Dismiss"));
+    expect(btn(items()[0], "Dismissing…")!.disabled).toBe(true);
+    expect(btn(items()[0], "Submit")!.disabled).toBe(true);
+  });
+
   it("a failed send keeps the choice and says Submit again, with the box's sentence", async () => {
     await open(data({ questions: [tq()] }), {}, { agentsQuestionAnswer: () => Promise.reject(new Error("This task is paused; resume it first, then answer.")) });
     const radios = () => [...items()[0].querySelectorAll<HTMLInputElement>("input[type='radio']")];
