@@ -50,11 +50,17 @@ enabled — mirrors `src/main/index.ts` opencodeBusLoop. Config file is
 **Auth (M1, live since 2026-07-02).** manta-server enforces
 `Authorization: Bearer <box_token>` on EVERY data route (`/rpc`, `/events`,
 `/pty`, `/api/*`, `/push/*`) — `src/server/auth.mjs`, gate wired in
-`index.mjs`. Only `/auth/pair` (loopback-only mint), `/auth/claim`, and
+`index.mjs`. Only `/auth/pair` (loopback-only mint that also needs the box token, BET #77), `/auth/claim`, and
 `/hook/<token>` are exempt. Token store: `~/.manta/auth.json` (0600).
-Devices pair via a 6-digit one-time code (`curl -s -X POST -H 'X-Manta-Pair: 1'
-http://127.0.0.1:8787/auth/pair` ON the box, then enter the code in the
-device's pairing screen); rollout runbook in `docs/auth-enforcement-rollout.md`.
+Devices pair via a 6-digit one-time code (`manta pair` ON the box, from a laptop
+`ssh <box> manta pair`, then enter the code in the device's pairing screen).
+**Minting needs the box token (BET #77):** `POST /auth/pair` is refused 403 ("Pairing
+codes can only be minted by the box owner's `manta pair` command.") unless it carries
+`Authorization: Bearer <box_token>` as well as being loopback-direct, so a local agent
+command that hasn't read `~/.manta/auth.json` can't mint and claim a token. `manta pair`
+reads the file and sends it; minting through an SSH `-L` forward with a bare `curl` no
+longer works (`ssh <box> manta pair` replaces it, and the desktop installer already
+uses `manta pair --json` on the box); rollout runbook in `docs/auth-enforcement-rollout.md`.
 Escape hatch: `MANTA_AUTH_DISABLED=1` (temporary only). **GOTCHA — the
 MantaUI-native opencode tools (`docs/opencode-tools/*.ts`) must send this Bearer
 header too**: each tool's `boxToken()` reads `~/.manta/auth.json` directly

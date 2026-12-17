@@ -140,7 +140,7 @@ macOS box (Apple Silicon):
 
 Pairing codes are one-time with a ~5 minute TTL. If the printed code expires
 before the user enters it, mint a fresh one:
-`curl -s -X POST -H 'X-Manta-Pair: 1' http://127.0.0.1:8787/auth/pair` (loopback-only, run on the box).
+`manta pair` (run on the box; it needs the box token, so a bare `curl` to `/auth/pair` is refused).
 
 ## Step 5 — failure playbook
 

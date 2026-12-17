@@ -913,22 +913,67 @@ test("BET-493: a distinct-device claim leaves the primary (desktop) and existing
 // without a preflight, and the preflight is refused), and never an Origin
 // ----------------------------------------------------------------------------
 
-test("pairMintRefusal: POST with X-Manta-Pair: 1 and no Origin is allowed; anything else is refused with its status", async () => {
+test("pairMintRefusal: POST with X-Manta-Pair: 1, no Origin and the box token is allowed; anything else is refused with its status", async () => {
   const { pairMintRefusal, PAIR_HEADER } = await import("./auth.mjs");
   assert.equal(PAIR_HEADER, "x-manta-pair");
-  const ok = { method: "POST", headers: { "x-manta-pair": "1" } };
+  const isBoxToken = () => true; // the token check has its own tests below
+  const ok = { method: "POST", headers: { "x-manta-pair": "1" }, isBoxToken };
   assert.equal(pairMintRefusal(ok), null);
-  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", "user-agent": "curl/8" } }), null);
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", "user-agent": "curl/8" }, isBoxToken }), null);
   // a GET (the old form, and what a page's <img>/fetch could send) is 405
-  assert.deepEqual(pairMintRefusal({ method: "GET", headers: { "x-manta-pair": "1" } }), { status: 405, error: "use POST with the X-Manta-Pair: 1 header", allow: "POST" });
-  assert.equal(pairMintRefusal({ method: "GET", headers: {} }).status, 405);
-  assert.equal(pairMintRefusal({ method: "DELETE", headers: { "x-manta-pair": "1" } }).status, 405);
+  assert.deepEqual(pairMintRefusal({ method: "GET", headers: { "x-manta-pair": "1" }, isBoxToken }), { status: 405, error: "use POST with the X-Manta-Pair: 1 header", allow: "POST" });
+  assert.equal(pairMintRefusal({ method: "GET", headers: {}, isBoxToken }).status, 405);
+  assert.equal(pairMintRefusal({ method: "DELETE", headers: { "x-manta-pair": "1" }, isBoxToken }).status, 405);
   // a POST without the header (a plain form post from a web page) is refused
-  assert.equal(pairMintRefusal({ method: "POST", headers: {} }).status, 403);
-  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "0" } }).status, 403);
-  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "yes" } }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", headers: {}, isBoxToken }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "0" }, isBoxToken }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "yes" }, isBoxToken }).status, 403);
   // a browser always sends Origin on a cross-origin request; the CLI never does
-  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", origin: "https://evil.example" } }).status, 403);
-  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", origin: "null" } }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", origin: "https://evil.example" }, isBoxToken }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", origin: "null" }, isBoxToken }).status, 403);
   assert.deepEqual(pairMintRefusal(), pairMintRefusal({}));
+});
+
+// ----------------------------------------------------------------------------
+// BET #77: minting a pairing code needs the BOX TOKEN, not just a local request. Any process on the box can reach
+// 127.0.0.1; only the box's own `manta pair` reads the token.
+// ----------------------------------------------------------------------------
+
+const PAIR_OWNER_ONLY = "Pairing codes can only be minted by the box owner's `manta pair` command.";
+
+test("pairMintRefusal: a local mint without the box token is refused 403 with the owner-only message", async () => {
+  const { pairMintRefusal } = await import("./auth.mjs");
+  const eng = engine({ auth: { ...AUTH } });
+  const base = { method: "POST", isBoxToken: eng.isBoxToken };
+  // no Authorization header at all (what any local process without the token sends)
+  assert.deepEqual(pairMintRefusal({ ...base, headers: { "x-manta-pair": "1" } }), { status: 403, error: PAIR_OWNER_ONLY });
+  // a wrong token, a malformed one and an empty one
+  for (const authorization of [`Bearer ${HEX32}`, "Bearer nope", "Bearer ", ""]) {
+    assert.deepEqual(pairMintRefusal({ ...base, headers: { "x-manta-pair": "1", authorization } }), { status: 403, error: PAIR_OWNER_ONLY });
+  }
+  // no token check wired in: fail closed
+  assert.deepEqual(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", authorization: `Bearer ${AUTH.box_token}` } }), { status: 403, error: PAIR_OWNER_ONLY });
+});
+
+test("pairMintRefusal: a local mint carrying the box token is allowed", async () => {
+  const { pairMintRefusal } = await import("./auth.mjs");
+  const eng = engine({ auth: { ...AUTH } });
+  const headers = { "x-manta-pair": "1", authorization: `Bearer ${AUTH.box_token}` };
+  assert.equal(pairMintRefusal({ method: "POST", headers, isBoxToken: eng.isBoxToken }), null);
+  // the other refusals still win: a web page (Origin) holding the token is still refused
+  assert.equal(pairMintRefusal({ method: "POST", headers: { ...headers, origin: "https://evil.example" }, isBoxToken: eng.isBoxToken }).status, 403);
+});
+
+test("engine.isBoxToken: only the current box token passes, and a whole-box reset kills the old one", async () => {
+  const eng = engine({ auth: { ...AUTH } });
+  assert.equal(eng.isBoxToken(`Bearer ${AUTH.box_token}`), true);
+  assert.equal(eng.isBoxToken(AUTH.box_token), true); // bare token, as parseBearer allows
+  assert.equal(eng.isBoxToken(`Bearer ${HEX32}`), false);
+  assert.equal(eng.isBoxToken(undefined), false);
+  assert.equal(eng.isBoxToken(""), false);
+  // a per-device token is a device credential, not the box owner's
+  const joined = eng.claim({ pairing_code: eng.pair().pairing_code, device_id: "phone-1" });
+  assert.equal(eng.isBoxToken(`Bearer ${joined.box_token}`), false);
+  await eng.revoke({ token: AUTH.box_token });
+  assert.equal(eng.isBoxToken(`Bearer ${AUTH.box_token}`), false);
 });

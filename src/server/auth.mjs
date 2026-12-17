@@ -195,12 +195,21 @@ export function isLocalDirectRequest({ remoteAddress, headers } = {}) {
 // `Origin` to a cross-origin request, which is refused here. The `manta pair` CLI sends the header and no Origin.
 export const PAIR_HEADER = "x-manta-pair";
 
-/** `null` when the request may mint a code (the loopback check is separate), else `{ status, error, allow? }`. */
-export function pairMintRefusal({ method, headers } = {}) {
+// Loopback is not proof of the box owner: any process on the box (an agent's shell command included) can reach 127.0.0.1.
+// So a mint also has to present the BOX TOKEN (`Authorization: Bearer`), which only the box's own `manta pair` reads from
+// ~/.manta/auth.json. Class 2 body (operator command): the plain message stays as is.
+export const PAIR_OWNER_ONLY_ERROR = "Pairing codes can only be minted by the box owner's `manta pair` command.";
+
+/**
+ * `null` when the request may mint a code (the loopback check is separate), else `{ status, error, allow? }`.
+ * `isBoxToken(authorizationHeader)` is the engine's token check; without one the mint is refused (fail closed).
+ */
+export function pairMintRefusal({ method, headers, isBoxToken } = {}) {
   const h = headers && typeof headers === "object" ? headers : {};
   if (method !== "POST") return { status: 405, error: "use POST with the X-Manta-Pair: 1 header", allow: "POST" };
   if (h[PAIR_HEADER] !== "1") return { status: 403, error: "use POST with the X-Manta-Pair: 1 header" };
   if (h.origin != null) return { status: 403, error: "pairing codes can't be minted from a web page" };
+  if (typeof isBoxToken !== "function" || !isBoxToken(h.authorization)) return { status: 403, error: PAIR_OWNER_ONLY_ERROR };
   return null;
 }
 
@@ -499,6 +508,12 @@ export function createAuthEngine({
     return { ok: true, pairing_code: code, box_id: auth.box_id, expiresAt };
   }
 
+  // Is this Authorization header the box's own (primary) token? A per-device token does not count: minting a code is the
+  // box owner's act. Reads `auth.box_token` per call, so a whole-box reset kills the old token at once.
+  function isBoxToken(authorization) {
+    return tokenMatches(auth.box_token, parseBearer(authorization));
+  }
+
   // Handle POST /auth/claim — exchange a valid code for a device credential.
   // One-time: a correct code is consumed. Returns 400 on a missing/invalid
   // code and 403 on a wrong/expired/already-used code (so a guesser learns only
@@ -677,6 +692,7 @@ export function createAuthEngine({
     enforce,
     authorize,
     pair,
+    isBoxToken,
     claim,
     check,
     revoke,

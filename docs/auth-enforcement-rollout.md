@@ -39,7 +39,7 @@ device.
 3. **You need loopback access to the box** (SSH in, or a local shell). Minting a
    pairing code is **local-only** by design: `POST /auth/pair` (header `X-Manta-Pair: 1`) is rejected unless
    the request originates from the box itself (loopback AND no proxy-injected
-   `X-Forwarded-For`). This is what stops a remote attacker from minting a code
+   `X-Forwarded-For`) AND carries the box token. This is what stops a remote attacker from minting a code
    and claiming the `box_token` in two requests. You cannot pair a device
    without shell access to the box.
 
@@ -60,11 +60,13 @@ and drops to its pairing screen.
 
 ### 2. Mint a pairing code on the box (per device)
 
-Run the loopback pairing request **on the box** (the `manta pair` CLI does this;
-the equivalent raw call is a loopback curl):
+Run the pairing request **on the box** with the `manta pair` CLI (from a laptop:
+`ssh <box> manta pair`). It reads the box token from `~/.manta/auth.json` and sends it;
+the server refuses a mint without it (BET #77), so a bare loopback `curl` no longer works.
+The raw call, for reference (`$TOKEN` = `box_token` in `~/.manta/auth.json`):
 
 ```bash
-curl -s -X POST -H 'X-Manta-Pair: 1' http://127.0.0.1:8787/auth/pair
+curl -s -X POST -H 'X-Manta-Pair: 1' -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/auth/pair
 # → {"pairing_code":"847291","box_id":"<32-hex>","expiresAt":<epoch-ms>}
 ```
 
