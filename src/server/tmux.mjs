@@ -1,4 +1,5 @@
 import { spawn as cpSpawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { join, dirname } from "node:path";
@@ -239,8 +240,21 @@ let runImpl = spawnRun;
 // the short listing cache below (a window created or killed here is seen by the very next listing).
 const TMUX_READ_ONLY = new Set(["list-sessions", "list-windows", "list-panes", "list-clients", "display-message", "capture-pane", "show-options", "show-window-options", "has-session"]);
 
+// One tmux process can run several commands, written as separate `;` arguments (a poll's queries share one fork). The
+// whole invocation only reads when every command in it does.
+function isReadOnlyInvocation(args) {
+  if (!args?.length) return false;
+  let first = true;
+  for (const a of args) {
+    if (a === ";") { first = true; continue; }
+    if (first && !TMUX_READ_ONLY.has(a)) return false;
+    first = false;
+  }
+  return true;
+}
+
 export function run(cmd, args) {
-  if (cmd !== "tmux" || TMUX_READ_ONLY.has(args?.[0])) return runImpl(cmd, args);
+  if (cmd !== "tmux" || isReadOnlyInvocation(args)) return runImpl(cmd, args);
   // Dropped when the command starts AND when it settles, success or failure: a listing made while it ran can hold the state from before it
   // (and the listing a caller takes right after, `kill-window` then `listProjects()`, must not reuse that one).
   dropProjectListCache();
@@ -447,8 +461,21 @@ export async function listProjects(installHome = INSTALL_HOME) {
 async function listProjectsUncached(installHome) {
   const sessFmt = `#{session_name}${FS}#{?session_attached,1,0}${FS}#{session_path}`;
   const winFmt = `#{session_name}${FS}#{window_index}${FS}#{window_name}${FS}#{?window_active,1,0}${FS}#{pane_current_path}${FS}#{@manta-session-id}${FS}#{@manta-worktree-path}${FS}#{@manta-owner}${FS}#{@manta-view-armed}`;
-  const sess = await tmuxListOutput(["list-sessions", "-F", sessFmt]);
-  const wins = await tmuxListOutput(["list-windows", "-a", "-F", winFmt]);
+  // One tmux process answers both questions (two forks per listing was the cost, see above). The sessions' lines come first,
+  // then a separator line printed by `display-message`, then the windows' lines. The separator is random per call so no
+  // session or window name can be mistaken for it. A tmux error (no server, a fault) fails the whole process, exactly as
+  // it failed the first of the two separate queries before.
+  const sep = `__MANTA_LIST_${randomBytes(8).toString("hex")}__`;
+  const listing = await tmuxListOutput(["list-sessions", "-F", sessFmt, ";", "display-message", "-p", sep, ";", "list-windows", "-a", "-F", winFmt]);
+  const swallowed = listing.swallowed;
+  let sessStdout = "";
+  let winStdout = "";
+  if (!swallowed) {
+    const at = listing.stdout.indexOf(`${sep}\n`);
+    if (at < 0) throw new Error("tmux listing came back without its separator");
+    sessStdout = listing.stdout.slice(0, at);
+    winStdout = listing.stdout.slice(at + sep.length + 1);
+  }
   // BET-348: build the owned set from the cache (hydrated on first call),
   // reconcile it against the LIVE tmux session list — anything in the
   // sidecar that no longer exists gets pruned before we serve the listing,
@@ -462,12 +489,12 @@ async function listProjectsUncached(installHome) {
   // epic exists to survive. Skip the prune entirely and stamp `mantaOwned`
   // from the unpruned cache instead; the next GENUINE listing reconciles
   // as before.
-  const parsedSess = parseSessions(sess.stdout, "");
+  const parsedSess = parseSessions(sessStdout, "");
   const liveNames = parsedSess.map((p) => p.tmuxSession);
-  const owned = sess.swallowed
+  const owned = swallowed
     ? await getOwnedSessions(ownedSessionsCachePath)
     : await reconcileOwnedSessions(liveNames);
-  const projects = parseSessions(sess.stdout, wins.stdout, owned);
+  const projects = parseSessions(sessStdout, winStdout, owned);
   // BET-995: the box runs its own session FROM its install dir, so that dir
   // surfaces as an "available project" in onboarding. Never offer the server's
   // own install home as a user project. We filter on cwd ONLY — real user chat

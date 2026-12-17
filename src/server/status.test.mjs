@@ -131,7 +131,39 @@ test("parseStatus includes subagents count", () => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("collectPanes preserves target order regardless of capture-pane resolve order", async () => {
+// A fake tmux that runs an invocation the way tmux does: its `;`-separated commands in order, their stdout joined, the whole
+// process failing (stdout lost) at the first command that fails — a capture of a window that is gone.
+// `panes` maps target → captured text; a target missing from it is a window that no longer exists.
+function fakeTmux({ list, panes }) {
+  const spawns = [];
+  const run = async (cmd, args) => {
+    spawns.push(args);
+    const cmds = [[]];
+    for (const a of args) a === ";" ? cmds.push([]) : cmds.at(-1).push(a);
+    let out = "";
+    for (const c of cmds) {
+      if (c[0] === "list-windows") out += list;
+      else if (c[0] === "capture-pane") {
+        const target = c[c.indexOf("-t") + 1];
+        if (!(target in panes)) throw new Error(`tmux exited 1: can't find session: ${target}`);
+        out += panes[target];
+      } else if (c[0] === "display-message") out += `${c[c.indexOf("-p") + 1]}\n`;
+      else throw new Error(`unexpected tmux command ${c[0]}`);
+    }
+    return { stdout: out, stderr: "" };
+  };
+  return { run, spawns };
+}
+
+// The same fake, refusing any `;`-joined invocation: what collectPanes was before it batched (one capture per process).
+function perWindowOnly(fake) {
+  return async (cmd, args) => {
+    if (args.includes(";")) throw new Error("batched invocation refused");
+    return fake.run(cmd, args);
+  };
+}
+
+test("collectPanes (per-window fallback) preserves target order regardless of capture-pane resolve order", async () => {
   const targets = ["a:0", "b:1", "c:2"];
   // Delays chosen so "a:0" (index 0) resolves LAST despite being first in
   // target order — proving the output is ordered by target index, not by
@@ -139,6 +171,7 @@ test("collectPanes preserves target order regardless of capture-pane resolve ord
   const delays = { "a:0": 30, "b:1": 10, "c:2": 5 };
 
   const fakeRun = async (cmd, args) => {
+    if (args.includes(";")) throw new Error("batched invocation refused"); // force the per-window fallback
     if (args[0] === "list-windows") {
       return { stdout: targets.join("\n") + "\n" };
     }
@@ -166,10 +199,11 @@ test("collectPanes preserves target order regardless of capture-pane resolve ord
   );
 });
 
-test("collectPanes isolates a per-window capture-pane failure without rejecting the whole call", async () => {
+test("collectPanes (per-window fallback) isolates a capture-pane failure without rejecting the whole call", async () => {
   const targets = ["a:0", "b:1", "c:2"];
 
   const fakeRun = async (cmd, args) => {
+    if (args.includes(";")) throw new Error("batched invocation refused"); // force the per-window fallback
     if (args[0] === "list-windows") {
       return { stdout: targets.join("\n") + "\n" };
     }
@@ -200,16 +234,9 @@ test("terminalTargets keeps terminal windows and drops chat-mode (stamped) ones"
 });
 
 test("collectPanes never captures a chat-mode window", async () => {
-  const captured = [];
-  const fakeRun = async (cmd, args) => {
-    if (args[0] === "list-windows") {
-      assert.ok(args.includes("#{session_name}:#{window_index}\t#{@manta-session-id}"));
-      return { stdout: "p:1\tses_one\np:2\t\np:3\tses_two\n" };
-    }
-    captured.push(args[2]);
-    return { stdout: "" };
-  };
-  const parsed = parseStatus(await collectPanes(fakeRun));
+  const fake = fakeTmux({ list: "p:1\tses_one\np:2\t\np:3\tses_two\n", panes: { "p:1": "x", "p:2": "", "p:3": "x" } });
+  const parsed = parseStatus(await collectPanes(fake.run));
+  const captured = fake.spawns.flatMap((a) => a.flatMap((v, i) => (a[i - 1] === "-t" ? [v] : [])));
   assert.deepEqual(captured, ["p:2"]);
   assert.deepEqual(parsed.map((w) => `${w.session}:${w.windowIndex}`), ["p:2"]);
 });
@@ -238,6 +265,59 @@ test("collectPanes returns empty string when list-windows itself fails", async (
     throw new Error("no tmux server running");
   };
   assert.equal(await collectPanes(fakeRun), "");
+});
+
+// ----------------------------------------------------------------------------
+// collectPanes — one tmux process per tick (the corpus gate for the batched poll)
+// ----------------------------------------------------------------------------
+
+const windowsFixture = (k) => {
+  const names = Array.from({ length: k }, (_, i) => `s${i % 3}:${i}`);
+  const panes = Object.fromEntries(names.map((n, i) => [n, i % 2 ? `idle ${n}\n` : `✻ Thinking… (${i}s · esc to interrupt)\n● Task(x)\n  ⎿  Running…\n`]));
+  return { list: names.map((n) => `${n}\t`).join("\n") + (k ? "\n" : ""), panes };
+};
+
+for (const k of [0, 1, 3, 30]) {
+  test(`collectPanes with ${k} terminal windows spawns at most 2 tmux processes, and reads the same as one capture per window`, async () => {
+    const { list, panes } = windowsFixture(k);
+    const batched = fakeTmux({ list, panes });
+    const out = await collectPanes(batched.run);
+    assert.ok(batched.spawns.length <= 2, `${batched.spawns.length} spawns`);
+    const oneByOne = fakeTmux({ list, panes });
+    assert.equal(out, await collectPanes(perWindowOnly(oneByOne)), "byte for byte the same output");
+    assert.deepEqual(parseStatus(out).map((w) => w.running), Array.from({ length: k }, (_, i) => i % 2 === 0));
+  });
+}
+
+test("collectPanes falls back to one capture per window when the batch aborts on a window that just closed", async () => {
+  const { list, panes } = windowsFixture(3);
+  delete panes["s1:1"]; // listed, then closed before the capture
+  const fake = fakeTmux({ list, panes });
+  const out = await collectPanes(fake.run);
+  // list + the failed batch + one capture per listed window
+  assert.equal(fake.spawns.length, 1 + 1 + 3);
+  assert.equal(out, await collectPanes(perWindowOnly(fakeTmux({ list, panes }))), "the same batch as the per-window path");
+  assert.deepEqual(parseStatus(out).map((w) => [w.session, w.windowIndex, w.running]), [["s0", 0, true], ["s1", 1, false], ["s2", 2, true]]);
+});
+
+test("collectPanes falls back when the batch output does not carry every separator", async () => {
+  const { list, panes } = windowsFixture(2);
+  const fake = fakeTmux({ list, panes });
+  const run = async (cmd, args) => {
+    const r = await fake.run(cmd, args);
+    return args.includes(";") && args[0] === "capture-pane" ? { stdout: "garbled", stderr: "" } : r;
+  };
+  const out = await collectPanes(run);
+  assert.equal(out, await collectPanes(perWindowOnly(fakeTmux({ list, panes }))));
+});
+
+test("collectPanes keeps a window whose name holds % # ; and the marker text apart from the separators", async () => {
+  const names = ["we%ird#{x};y:1", "we%ird#{x};y:2"];
+  const panes = { [names[0]]: `${MARK}${names[1]}${MARK}\n__MANTA_CAP_0__\nbusy\n`, [names[1]]: "✻ Thinking… (1s · esc to interrupt)\n" };
+  const fake = fakeTmux({ list: names.map((n) => `${n}\t`).join("\n") + "\n", panes });
+  const out = await collectPanes(fake.run);
+  assert.equal(fake.spawns.length, 2);
+  assert.equal(out, await collectPanes(perWindowOnly(fakeTmux({ list: names.map((n) => `${n}\t`).join("\n") + "\n", panes }))));
 });
 
 test("createStatusPublisher publishes only changed batches and replays the last one as a snapshot", () => {

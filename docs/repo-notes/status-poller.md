@@ -10,6 +10,16 @@ then parses the captured text. No SSH hop — the server IS the box. Publishes
 `WindowStatus[]` batches on the in-process bus; the desktop consumes them over
 `GET /events` SSE.
 
+**One tmux process per question, not one per window** (#59). Every spawn costs the
+server's main thread a fork whose price grows with the server's memory (12 ms at
+0.8 GB), so a tick is 2 processes: the `list-windows`, then ALL the captures in
+one `capture-pane -t T … ; display-message -p <sep><i> ; …` invocation. tmux stops a
+`;` chain at the first failing command, so one window closed between list and
+capture fails the batch; that tick falls back to one capture per window. `listProjects`
+likewise asks `list-sessions ; display-message ; list-windows` in one process (random
+separator per call). Keep new tmux queries batched the same way; `run()` treats a
+`;` chain as read-only only when every command in it is.
+
 Detection rules — these are **heuristics over Claude's TUI rendering**, not
 a contract. They will break the next time Claude rewords its status line:
 

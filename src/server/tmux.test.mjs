@@ -36,6 +36,7 @@ import {
   _resetOwnedSessionsCache,
   _setOwnedSessionsPath,
 } from "./tmux.mjs";
+import { answerListing } from "./fixtures/fakeTmuxListing.mjs";
 
 // Install a fake tmux transport that records every command and returns a
 // window index of 0 for creation commands (matching `-P -F '#{window_index}'`).
@@ -58,6 +59,8 @@ function installFakeTmux() {
   const cmds = [];
   _setRun(async (cmd, args) => {
     cmds.push({ cmd, args });
+    const listing = answerListing(args);
+    if (listing) return listing;
     // new-session / new-window with -P -F print the window index on stdout.
     if (args.includes("new-window") || args.includes("new-session")) {
       return { stdout: "0\n", stderr: "" };
@@ -505,8 +508,9 @@ test("listProjects THROWS on a tmux lost-server fault, not empty", async () => {
 test("listProjects THROWS when only the window query faults", async () => {
   _resetOwnedSessionsCache();
   _setRun(async (cmd, args) => {
-    if (args.includes("list-sessions")) return { stdout: "alpha\t1\n", stderr: "" };
-    throw new Error("tmux exited 1: lost server");
+    // the one listing process fails as a whole when its window query does: nothing of it is kept
+    if (args.includes("list-windows")) throw new Error("tmux exited 1: lost server");
+    return { stdout: "", stderr: "" };
   });
   try {
     await assert.rejects(() => listProjects(), /lost server/);
@@ -868,13 +872,7 @@ test("listProjects stamps mantaOwned + reconciles orphan sidecar entries", async
     // for a reconciliation test. Replace it with a fake that reports
     // "alpha" as live and nothing else.
     _setRun(async (cmd, args) => {
-      if (args.includes("list-sessions")) {
-        return { stdout: "alpha\t1\n", stderr: "" };
-      }
-      if (args.includes("list-windows")) {
-        return { stdout: "", stderr: "" };
-      }
-      return { stdout: "", stderr: "" };
+      return answerListing(args, { sessions: "alpha\t1\n", windows: "" }) ?? { stdout: "", stderr: "" };
     });
     try {
       const projects = await listProjects();
@@ -910,16 +908,7 @@ test("listProjects hides a session whose defaultCwd is the install home (BET-995
     _resetOwnedSessionsCache();
     _setOwnedSessionsPath(ownedPath);
     _setRun(async (cmd, args) => {
-      if (args.includes("list-sessions")) {
-        return { stdout: "install-home\t1\nwork\t1\n", stderr: "" };
-      }
-      if (args.includes("list-windows")) {
-        return {
-          stdout: `install-home\t1\tmain\t1\t${installHome}\nwork\t1\tmain\t1\t${workDir}\n`,
-          stderr: "",
-        };
-      }
-      return { stdout: "", stderr: "" };
+      return answerListing(args, { sessions: "install-home\t1\nwork\t1\n", windows: `install-home\t1\tmain\t1\t${installHome}\nwork\t1\tmain\t1\t${workDir}\n` }) ?? { stdout: "", stderr: "" };
     });
     try {
       // The box's own session (cwd == install home) is dropped; a real
@@ -953,13 +942,7 @@ test("killSession prunes the sidecar entry (eager, before listProjects)", async 
     // `listProjects()` reconciliation would empty the sidecar too,
     // hiding the eager-prune behavior under test.
     _setRun(async (cmd, args) => {
-      if (args.includes("list-sessions")) {
-        return { stdout: "beta\t1\n", stderr: "" };
-      }
-      if (args.includes("list-windows")) {
-        return { stdout: "", stderr: "" };
-      }
-      return { stdout: "", stderr: "" };
+      return answerListing(args, { sessions: "beta\t1\n", windows: "" }) ?? { stdout: "", stderr: "" };
     });
     try {
       await killSession("alpha");
@@ -991,13 +974,7 @@ test("renameSession keeps ownership under the new name", async () => {
     // Fake reports the renamed session as alive so the post-rename
     // `listProjects()` reconciliation doesn't drop the entry.
     _setRun(async (cmd, args) => {
-      if (args.includes("list-sessions")) {
-        return { stdout: "alpha-renamed\t1\n", stderr: "" };
-      }
-      if (args.includes("list-windows")) {
-        return { stdout: "", stderr: "" };
-      }
-      return { stdout: "", stderr: "" };
+      return answerListing(args, { sessions: "alpha-renamed\t1\n", windows: "" }) ?? { stdout: "", stderr: "" };
     });
     try {
       await renameSession({ oldName: "alpha", newName: "alpha-renamed" });

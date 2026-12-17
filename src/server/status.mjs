@@ -9,6 +9,7 @@
 // live status line (spinner glyph + verb + ellipsis + parenthesised duration),
 // countSubagents looks for Task(…) followed by ⎿  Running… within 3 lines.
 
+import { randomBytes } from "node:crypto";
 import { run } from "./tmux.mjs";
 import { startPoller } from "./startPoller.mjs";
 
@@ -83,13 +84,14 @@ export function parseStatus(stdout) {
 // Enumerate all windows (session:index), then capture each pane's last N
 // lines, bracketed by MARK sentinels so parseStatus can demux them.
 //
-// Desktop does this in one shell pipeline over SSH; here we can't do that
-// in a single run() call (no shell). Instead:
-//   1. list-windows -a  → "session\twindowIndex" lines
-//   2. capture-pane -p -S -N for each window, bounded-concurrency parallel
-//      (CAPTURE_CONCURRENCY workers), results reassembled in `targets` order
-//      so parseStatus's MARK-delimited demux stays stable regardless of
-//      which capture resolves first.
+// Desktop does this in one shell pipeline over SSH; here there is no shell, so:
+//   1. list-windows -a  → "session\twindowIndex" lines (one process)
+//   2. every terminal window's capture-pane -p -S -N in ONE process, `;`-joined
+//      (each spawn costs the server's main thread more the bigger it is).
+//      If that process fails, one process per window instead, bounded-concurrency
+//      parallel (CAPTURE_CONCURRENCY workers).
+//   Either way results are reassembled in `targets` order so parseStatus's
+//   MARK-delimited demux stays stable.
 
 // Chat-mode windows (stamped with `@manta-session-id`) are skipped: their pane
 // runs `sleep infinity`, so a capture is always blank, and their status comes
@@ -107,27 +109,38 @@ export function terminalTargets(listStdout) {
     .map((w) => w.target);
 }
 
-export async function collectPanes(runFn = run) {
-  // Step 1: list all windows, with each one's chat-session stamp.
-  let winStdout;
+// Every target's pane in one tmux invocation: `capture-pane … ; display-message -p <sep><i> ; …`. tmux stops at the first
+// command that fails, so one dead window fails the whole batch. The separator is random per call and carries the target's
+// position (a session name could hold anything, `%` included, which `display-message` would expand). Returns the
+// captures aligned with `targets`, or null when the batch failed or its output doesn't parse (caller falls back).
+async function captureBatch(runFn, targets) {
+  const sep = `__MANTA_CAP_${randomBytes(8).toString("hex")}__`;
+  const args = [];
+  targets.forEach((t, i) => {
+    if (i > 0) args.push(";");
+    args.push("capture-pane", "-t", t, "-p", "-S", String(-CAPTURE_LINES), ";", "display-message", "-p", `${sep}${i}`);
+  });
+  let stdout;
   try {
-    const r = await runFn("tmux", [
-      "list-windows", "-a",
-      "-F", "#{session_name}:#{window_index}\t#{@manta-session-id}",
-    ]);
-    winStdout = r.stdout;
+    ({ stdout } = await runFn("tmux", args));
   } catch {
-    // No tmux server running or no sessions — return empty.
-    return "";
+    return null;
   }
+  const out = [];
+  let pos = 0;
+  for (let i = 0; i < targets.length; i++) {
+    const marker = `${sep}${i}\n`;
+    const at = stdout.indexOf(marker, pos);
+    if (at < 0) return null;
+    out.push(stdout.slice(pos, at));
+    pos = at + marker.length;
+  }
+  return out;
+}
 
-  const targets = terminalTargets(winStdout);
-
-  if (targets.length === 0) return "";
-
-  // Step 2: capture each pane, bounded-concurrency parallel. Results are
-  // written into an index-aligned array, not pushed as promises resolve, so
-  // the final join is always in `targets` order.
+// One process per window, bounded-concurrency parallel. Results are written into an index-aligned array, not pushed as
+// promises resolve, so the final join is always in `targets` order.
+async function capturePerWindow(runFn, targets) {
   const captured = new Array(targets.length).fill("");
   let next = 0;
   async function worker() {
@@ -150,6 +163,31 @@ export async function collectPanes(runFn = run) {
   }
   const poolSize = Math.min(CAPTURE_CONCURRENCY, targets.length);
   await Promise.all(Array.from({ length: poolSize }, () => worker()));
+  return captured;
+}
+
+export async function collectPanes(runFn = run) {
+  // Step 1: list all windows, with each one's chat-session stamp.
+  let winStdout;
+  try {
+    const r = await runFn("tmux", [
+      "list-windows", "-a",
+      "-F", "#{session_name}:#{window_index}\t#{@manta-session-id}",
+    ]);
+    winStdout = r.stdout;
+  } catch {
+    // No tmux server running or no sessions — return empty.
+    return "";
+  }
+
+  const targets = terminalTargets(winStdout);
+
+  if (targets.length === 0) return "";
+
+  // Step 2: capture every pane in ONE tmux process. If that fails (a window closed between the list and the capture
+  // aborts the rest of the batch), fall back for this tick to one process per window, so a vanished window costs only
+  // its own capture.
+  const captured = (await captureBatch(runFn, targets)) ?? (await capturePerWindow(runFn, targets));
 
   const chunks = [];
   for (let i = 0; i < targets.length; i++) {
