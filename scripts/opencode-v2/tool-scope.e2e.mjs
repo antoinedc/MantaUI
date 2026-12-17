@@ -50,7 +50,8 @@ try {
     binary: await ensureBinary({ log: console.log }),
     plugins: [PLUGIN_DIR],
     config: { provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } } },
-    env: { ANTHROPIC_API_KEY: "mock", MANTA_SERVER_URL: fake.url, MANTA_BOX_TOKEN: TOKEN },
+    // the Code Mode trial moves tools out of the request for half the sessions (codemode.e2e.mjs proves that); this proves the tool scoping alone
+    env: { ANTHROPIC_API_KEY: "mock", MANTA_SERVER_URL: fake.url, MANTA_BOX_TOKEN: TOKEN, MANTA_CODEMODE_TRIAL: "0" },
   });
   /** One turn in a fresh session; returns the tool names of the main request (the one that carries tools) it sent. */
   async function toolsOf(answer) {

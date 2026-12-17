@@ -11,9 +11,11 @@ import { installBriefing } from "./lib/briefing.ts";
 import { createDefaultLead } from "./lib/lead.ts";
 import { createDefaultShellCap } from "./lib/shellCap.ts";
 import { createDefaultToolScope } from "./lib/toolScope.ts";
+import { createDefaultCodeMode, trialEnabled } from "./lib/codemode.ts";
 import { createDefaultWebGuard, refuseWebTool, WEB_TOOLS } from "./lib/webGuard.ts";
 import { resolveToolContext, type ExecuteContextLike } from "./lib/context.ts";
 import { allTools } from "./tools/index.ts";
+import { CODE_MODE_NAMESPACE, isCodeModeTool } from "./tools/codemode.ts";
 
 export default Plugin.define({
   id: "manta",
@@ -34,11 +36,28 @@ export default Plugin.define({
       webGuardRegistered = false;
     }
 
+    // The Code Mode trial (lib/codemode.ts): decided once, here, so the registration below and the hook agree for the life of this process.
+    const codeModeTrial = trialEnabled();
+
     // Transforms replay on every registry rebuild, so the callback only does
     // synchronous registration over data captured here.
     await ctx.tool.transform((editor: any) => {
       if (!webGuardRegistered) for (const name of WEB_TOOLS) editor.update(name, refuseWebTool);
       for (const def of allTools) {
+        // The rare tools (tools/codemode.ts) get a SECOND registration, reachable only through `execute` as `tools.manta.<name>`. Which copy
+        // a session sees is lib/codemode.ts's call, per request; with the trial off there is no second copy and nothing changes.
+        if (codeModeTrial && isCodeModeTool(def.name)) {
+          editor.add({
+            name: def.name,
+            description: def.description,
+            input: def.input,
+            options: { codemode: true, namespace: CODE_MODE_NAMESPACE },
+            async execute(input: unknown, context: ExecuteContextLike) {
+              const toolContext = await resolveToolContext(ctx, context);
+              return { content: await def.execute(input, toolContext) };
+            },
+          });
+        }
         editor.add({
           name: def.name,
           description: def.description,
@@ -71,9 +90,11 @@ export default Plugin.define({
       if (typeof ctx?.session?.hook === "function") {
         const lead = createDefaultLead();
         const toolScope = createDefaultToolScope();
+        const codeMode = createDefaultCodeMode(codeModeTrial);
         let briefing: { onContext(event: any): Promise<void> } | null = null;
         await ctx.session.hook("context", async (event: any) => {
-          await Promise.all([lead.onContext(event).catch(() => {}), toolScope.onContext(event).catch(() => {})]);
+          const [, answered] = await Promise.all([lead.onContext(event).catch(() => {}), toolScope.onContext(event).catch(() => false)]);
+          codeMode.onContext(event, { answered: answered === true }); // after the scoping: it needs to know whether the box answered
           await briefing?.onContext(event).catch(() => {});
         });
         // the briefing owns the compaction hook and the event stream; the lead and the tool scoping listen to the same stream

@@ -56,6 +56,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `tool-delegate` — delegate.mjs, background jobs, job cap, worktrees, Fleet task rows
 - `tool-routines` — routines.mjs, routine_* tools
 - `tool-app-control` — appControl.mjs, manta_* tools
+- `tool-codemode` — Code Mode for the rare Manta tools, tools/codemode.ts, the session arm, codemode-arms.jsonl
 - `opencode-v2-upgrade` — upgradeV2*.mjs, history DB readers, dbTasks, main-thread work
 - `cwd-inheritance` — creating a tmux window or opencode session, ~ in a cwd
 - `chat-inbox` — sending while the agent works, pending card, Stop

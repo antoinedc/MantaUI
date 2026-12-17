@@ -131,8 +131,10 @@ not a harness change); a new Settings control.
 - Fail-open, as #1876: if the box can't answer which tools a session gets, it keeps every tool direct.
 
 ### Acceptance criteria
-- **AC5.1** Given a lead chat, When its first request is captured (`tool-scope.e2e.mjs`), Then Manta tool definitions are ≤ 8k tokens
-  (from 21.7k); And every tool in rules 2–3 is still listed directly.
+- **AC5.1** Given a lead chat, When its first request is captured (`codemode.e2e.mjs`), Then Manta tool definitions are at least 5k tokens
+  smaller (bytes / 4: 24.4k → 18.8k) and the first request about 6.6k provider tokens smaller (39.7k → 33.1k); And every tool in rules 2–3 is still
+  listed directly. *Amended 17 Dec (PR #1941 review): the original "≤ 8k (from 21.7k)" cannot be reached. Rules 2 and 3 alone keep about 18.8k of
+  definitions direct (rule 3 includes every tool whose box route verifies the call by tool name and call id: all tracker_*, research_*, agent_*, topic_*, …).*
 - **AC5.2** "Tool reach" eval: 8 prompts that need a moved tool (list webhooks, save a plugin, read a knowledge page, list routines, check
   resources, message a peer, list pages, provide a secret), 3 repeats each, both arms. Pass = the right tool runs with valid arguments; moved
   arm ≥ 23/24 and not below the direct arm.
