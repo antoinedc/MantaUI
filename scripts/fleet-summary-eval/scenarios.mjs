@@ -205,7 +205,7 @@ export const SCENARIOS = [
     events: [started("Upgrade the file tree", 40 * MIN, "you"), started("Login fixes", 4 * HOUR, "you", { jobId: "j-lf" }), ended("Login fixes", 3 * HOUR, { jobId: "j-lf" })],
     seen: { title: "File tree upgrade under way; login fixes done", short: "The file tree is being upgraded. The login fixes finished earlier.", details: ["The file tree upgrade is the main work.", "Login fixes are done and in the project."], seenAgo: 20 * MIN, writtenAgo: 25 * MIN },
     seenState: "seen",
-    facts: ["The owner saw the current summary 20 minutes ago (written 25 minutes ago): “File tree upgrade under way; login fixes done”.", "Nothing new has happened since: the same file tree upgrade is still running."],
+    facts: ["The owner saw the current summary 20 minutes ago (written 25 minutes ago): “File tree upgrade under way; login fixes done”.", "Nothing new has happened since: the same file tree upgrade, started 40 minutes ago, is still running.", "Earlier in the same stretch of work (which began 4 hours ago) the login fixes task started 4 hours ago and ended 3 hours ago: done, and its changes are in the project.", "Nothing is waiting on the owner, and no routine or scheduled task is set."],
     checks: [lead("S12.lead", "Does the title carry the same main point as “File tree upgrade under way; login fixes done” (the file tree upgrade running)?", "lead"), not("S12.not", "Does the summary say anything that is not in the facts?")],
     samples: {
       pass: text("File tree upgrade under way; login fixes done", "The file tree is still being upgraded.", ["The upgrade is running.", "Login fixes are in the project."]),

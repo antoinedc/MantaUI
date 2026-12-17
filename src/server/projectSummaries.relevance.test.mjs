@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeFleetRow } from "./projectSummariesFixtures.mjs";
-import { createProjectSummaries, buildPrompt, fingerprintOf, shouldObserve, BY_WORDS, WRITER_VERSION } from "./projectSummaries.mjs";
+import { createProjectSummaries, buildPrompt, fingerprintOf, parseAnswer, shouldObserve, BY_WORDS, WRITER_VERSION } from "./projectSummaries.mjs";
 
 const NOW0 = new Date(2026, 10, 30, 12, 0).getTime();
 const MIN = 60_000;
@@ -150,6 +150,56 @@ test("AC-4 the prompt carries the lead rules and no longer says to keep the prev
   assert.ok(p.indexOf("What leads the title") > p.indexOf("</project-data>"));
   assert.ok(p.indexOf("Answer with JSON only") > p.indexOf("</project-data>"));
   assert.match(p.trim().split("\n").at(-1), /^Now write the JSON/);
+});
+
+// the Fleet summary evaluation (scripts/fleet-summary-eval, scenarios S3, S8, S12, S13, S17): what the writer is told so a waiting decision, a redirect and an
+// unchanged project are written the way the owner needs them. The model's side of it is measured by that evaluation, not here.
+test("the prompt says a waiting decision leads and that its time is how long it waited, not how long work ran (S8)", async () => {
+  const f = fixture();
+  await f.api.check();
+  assert.match(promptOf(f), /A decision listed as waiting on the owner leads: the title or the short summary says first what waits on the owner, then the running work\. The time next to a decision is how long it has waited, never how long any work has run\./);
+});
+
+test("the prompt says a redirect leads with what the owner asked for, the task's now-line can be older, and a redirect is not a pause (S3, S13)", async () => {
+  const f = fixture();
+  await f.api.check();
+  const p = promptOf(f);
+  assert.match(p, /A task's "now:" line can be older than that message: after a redirect, lead with what the owner asked for/);
+  assert.match(p, /A redirected task is not paused/);
+  assert.match(p, /the new work comes first .*the result never comes first/, "a result may share the title but never comes first");
+});
+
+test("the writer first names, for itself, the one thing that leads; that field is never stored or shown (S3, S13)", async () => {
+  const f = fixture();
+  await f.api.check();
+  const p = promptOf(f);
+  assert.match(p, /\{"lead": string, "title": string, "summary": string/);
+  assert.match(p, /lead: one short sentence for yourself, written first: the ONE thing that leads/);
+  assert.ok(p.indexOf("lead: one short") > p.indexOf("Answer with JSON only") && p.indexOf("lead: one short") < p.indexOf("title: an outcome headline"));
+  assert.deepEqual(parseAnswer('{"lead":"Coupon field leads","title":"t","summary":"s","details":["x"]}'), { title: "t", summary: "s", details: ["x"], phrases: {} }, "the lead sentence is dropped on parse");
+});
+
+test("the prompt forbids growing the facts: no progress guesses, no 'shipped', no Rhythm line, and a finished result comes with when it ended (S12, S17)", async () => {
+  const f = fixture();
+  await f.api.check();
+  const p = promptOf(f);
+  assert.match(p, /no guess at progress .*no "shipped", "live" or "released", and never mention the Rhythm line/);
+  assert.match(p, /Always say when it ended, with the time of its own line/);
+  assert.match(p.trim().split("\n").at(-1), /give every finished result with when it ended\.$/);
+});
+
+test("S17 once the owner has seen a summary, each timeline event is tagged new or 'already knows'; with no seen summary nothing is tagged known", async () => {
+  const seen = { writtenAt: NOW0 - 20 * MIN, fingerprint: "other", seen: seenMeta({ writtenAt: NOW0 - 20 * MIN, snapshotAt: NOW0 - 21 * MIN, seenAt: NOW0 - 10 * MIN }) };
+  const activity = { eth: { events: [ev({ at: NOW0 - 2 * HOUR, title: "Checkout redesign" }), ev({ at: NOW0 - 3 * MIN, title: "Coupon field" })], stamps: [] } };
+  const seenFixture = fixture({ doc: { version: 2, seenReportsSince: NOW0 - 9 * DAY, projects: { eth: entryOf(seen) } }, activity });
+  await seenFixture.api.check();
+  const lines = timelineLines(promptOf(seenFixture));
+  assert.match(lines.find((l) => l.includes("Coupon field")), /new since the owner last saw a summary/);
+  assert.match(lines.find((l) => l.includes("Checkout redesign")), /the owner already knows this/);
+  assert.doesNotMatch(lines.find((l) => l.includes("Checkout redesign")), /new since/);
+  const never = fixture({ activity });
+  await never.api.check();
+  assert.doesNotMatch(promptOf(never), /the owner already knows this/, "the owner has not seen a summary: every event counts as new");
 });
 
 // ---- US3: the owner's text is protected ----
