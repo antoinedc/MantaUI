@@ -114,3 +114,27 @@ test("the reset time is told in the box's time zone, as 'Mon 21 Dec 23:02'", () 
   assert.equal(formatResetTime(RESETS_S * 1000, "Europe/Paris"), "Mon 21 Dec 23:02");
   assert.equal(formatResetTime(RESETS_S * 1000, "UTC"), "Mon 21 Dec 22:02");
 });
+
+test("a free model is never plan-limited: no refusal on it is recorded and the meter's 100 % does not apply to it, while a paid model of the same plan is", () => {
+  const { w, limits } = make();
+  const reset = NOW + 3 * 3_600_000;
+  w.windows = { fetchedAt: NOW, windows: [{ kind: "weekly", pct: 100, resetsAt: reset }] };
+  assert.equal(limits.limitOf("opencode-go", null, "glm-5-free").limited, false);
+  assert.equal(limits.limitOf("opencode-go", null, "glm-5").limited, true);
+  const refusal = { name: "ApiError", httpStatus: 429, data: { message: "Too Many Requests", responseBody: JSON.stringify({ error: { resets_in_seconds: 600 } }) } };
+  w.windows = null;
+  assert.equal(limits.noteFailure({ adapterId: "opencode-go", errorName: "ApiError", errorMessage: "Too Many Requests", error: refusal, modelID: "glm-5-free" }), null, "a refusal on a free model records nothing");
+  assert.equal(limits.limitOf("opencode-go", null, "glm-5").limited, false);
+  assert.equal(limits.noteFailure({ adapterId: "opencode-go", errorName: "ApiError", errorMessage: "Too Many Requests", error: refusal, modelID: "glm-5" })?.limited, true);
+  assert.equal(limits.limitOf("opencode-go", null, "glm-5-free").limited, false, "even with the paid model's wall on record");
+  assert.equal(limits.limitOfModel("opencode-go/glm-5-free").limited, false);
+});
+
+test("a fresh poller reading under 100 % says room (with when it was taken); no reading, or an old one, says nothing: never room", () => {
+  const { w, limits } = make();
+  assert.deepEqual(limits.limitOf("openai"), { limited: false }, "no reading");
+  w.windows = { fetchedAt: NOW - 1000, windows: [{ kind: "weekly", pct: 40, resetsAt: NOW + 1e9 }] };
+  assert.deepEqual(limits.limitOf("openai"), { limited: false, roomAt: NOW - 1000 });
+  w.windows = { fetchedAt: NOW - 31 * 60_000, windows: [{ kind: "weekly", pct: 40, resetsAt: NOW + 1e9 }] };
+  assert.deepEqual(limits.limitOf("openai"), { limited: false }, "an old reading");
+});

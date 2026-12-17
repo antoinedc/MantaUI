@@ -32,8 +32,8 @@ function fakesOf(w) {
   return {
     launch: async (spec) => { w.launches.push(spec); const out = await w.launchResult(spec); if (out?.ok) startJob(spec); return out; },
     jobById: async (id) => w.jobs.get(id) ?? null,
-    limitForHandler: async (slug) => w.limits.get(slug) ?? null,
-    postToManta: async (post) => { if (!w.chat) return { ok: false, code: "NO_CHAT" }; w.posts.push(post); return { ok: true }; },
+    limitForHandler: async (slug) => w.limits.get(slug) ?? (w.roomAt != null ? { limited: false, roomAt: w.roomAt } : null), // (no limit on record and no reading: nothing is known)
+    postToManta: async (post) => { if (!w.chat) return { ok: false, code: "NO_CHAT" }; w.posts.push({ ...post, at: w.now }); return { ok: true }; },
     ask: async (prompt, opts) => { w.asks.push(prompt); w.askOpts.push(opts); return { ok: false, code: "budget" }; },
     log: { warn: (m) => w.warnings.push(m), info: (m) => w.lines.push(m) },
   };
@@ -228,6 +228,7 @@ test("a limit that lifts before its reset time (the meter reads below 100 %) sta
   await w.engine.dispatchDue();
   w.limits.clear();
   w.now += 2 * HOUR;
+  w.roomAt = w.now; // a poller reading taken now, after the rows were parked, says the plan has room
   await w.engine.dispatchDue();
   assert.equal(w.launches.length, 0, "started within the spread, not all in one second");
   w.now += LIMIT_JITTER_MAX_MS;
@@ -285,7 +286,7 @@ test("AC-B2: a label round is launched at most once an hour and at most four tim
   assert.equal(w.launches.length, 2, "no third launch from this world's point of view: the round already has " + LAUNCHES_PER_ROUND);
   const held = w.engine.item(id).held;
   assert.equal(held.reason, "user-visible");
-  assert.match(held.text, /already started 4 times in this round.*stalled: the last one/);
+  assert.match(held.text, /"L1" on #1 stopped 4 times \(tried again 3 times\), the last time because: stalled: the last one/);
   assert.equal(events(w, id, "held").length, 1, "held once");
 });
 
@@ -321,4 +322,104 @@ test("Fleet says a plan-limit wait with its end and whose plan; the long-wait no
   w.now += 5 * HOUR;
   await w.engine.tick();
   assert.equal(w.engine.takeNotes(P), null, "no 'has waited N h' note for a wait the lead was told about in one post");
+});
+
+/** Closes the engine and store of a world and opens new ones over the same file, as a restart does: the in-memory limit fact is gone (`w.limits` is emptied by the caller). */
+function restart(w) {
+  w.engine.stop();
+  w.store.close();
+  Object.assign(w, w.make());
+}
+
+test("a restart mid-episode keeps the parked rows parked and says nothing: the lost limit fact and a missing meter reading are never room; the real reset is told once", async (t) => {
+  const w = world(t);
+  w.limits.set("h1", CODEX);
+  await fiveItems(w);
+  await w.engine.dispatchDue();
+  assert.equal(w.posts.length, 2);
+  const parkedAt = (id) => w.engine.dispatchRows(id)[0].next_at;
+  const before = sqlAll(w, "SELECT dispatch_id AS id, next_at AS at FROM dispatch WHERE state='waiting' ORDER BY id");
+  restart(w);
+  w.limits.clear(); // the boot pass: no limit on record, the meter has not read yet
+  for (const minutes of [1, 5, 11, 30, 90]) {
+    w.now = T0 + minutes * MIN;
+    await w.engine.tick();
+    await w.engine.dispatchDue();
+  }
+  assert.equal(w.launches.length, 0, "nothing is released within the spread");
+  assert.deepEqual(sqlAll(w, "SELECT dispatch_id AS id, next_at AS at FROM dispatch WHERE state='waiting' ORDER BY id"), before, "every row still waits for the stored reset time");
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_limit").n, 5, "still on the book");
+  assert.equal(w.posts.length, 2, "no false 'has reset', no second 'at its limit'");
+  assert.equal(w.posts.filter((p) => /has reset/.test(p.text)).length, 0);
+  // a reading that was taken BEFORE the rows were parked says nothing about now
+  w.roomAt = T0 - 1;
+  w.now = T0 + 3 * HOUR;
+  await w.engine.tick();
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_limit").n, 5);
+  // the stored reset time passes: the rows start within the spread and each project is told once
+  w.roomAt = null;
+  w.now = RESETS + 1;
+  await w.engine.tick();
+  assert.equal(w.posts.filter((p) => /has reset/.test(p.text)).length, 2);
+  w.now = RESETS + LIMIT_JITTER_MAX_MS;
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 5);
+  void parkedAt;
+});
+
+test("a reading taken after the rows were parked that shows room releases them even across a restart; the reset is told", async (t) => {
+  const w = world(t);
+  w.limits.set("h1", CODEX);
+  await fiveItems(w);
+  await w.engine.dispatchDue();
+  restart(w);
+  w.limits.clear();
+  w.now = T0 + 2 * HOUR;
+  w.roomAt = w.now;
+  await w.engine.tick();
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_limit").n, 0);
+  assert.equal(w.posts.filter((p) => /has reset/.test(p.text)).length, 2);
+});
+
+test("a limit that is on again after its reset was told clears the told flag, so the real reset is told; and a limit that flaps is told at most once an hour per project, reset posts included", async (t) => {
+  const w = world(t);
+  w.launchResult = () => ({ ok: false, code: "BUDGET", error: "wait" }); // released rows are refused again: the item stays waiting through the flapping
+  const id = await itemIn(w, P, "Flaps");
+  await label(w, P, id);
+  w.limits.set("h1", CODEX);
+  await w.engine.dispatchDue();
+  assert.equal(w.posts.length, 1);
+  const flag = () => sql(w, "SELECT reset_posted_at AS at FROM tracker_limit_post WHERE project_slug=?", P).at;
+  // lifted after the hour: the reset is told and the flag is set
+  w.now += 61 * MIN;
+  w.limits.clear();
+  w.roomAt = w.now;
+  await w.engine.tick();
+  assert.equal(w.posts.length, 2);
+  assert.ok(flag() != null, "told");
+  // on again (the same reset time): the flag is cleared
+  w.now += MIN;
+  w.roomAt = null;
+  w.limits.set("h1", CODEX);
+  await w.engine.tick();
+  assert.equal(flag(), null, "that reset was not the real one");
+  // flapping for three hours: never more than one post an hour for the project
+  for (let n = 0; n < 18; n += 1) {
+    w.now += 10 * MIN;
+    if (n % 2 === 0) { w.limits.clear(); w.roomAt = w.now; } else { w.roomAt = null; w.limits.set("h1", CODEX); }
+    await w.engine.tick();
+  }
+  const times = w.posts.filter((p) => p.project === P).map((p) => p.at);
+  for (let n = 1; n < times.length; n += 1) assert.ok(times[n] - times[n - 1] >= HOUR, `posts ${n - 1} and ${n} are ${(times[n] - times[n - 1]) / MIN} minutes apart`);
+  assert.ok(times.length <= 5, `${times.length} posts in about four hours`);
+  // the real reset, with the limit on until then: told once
+  w.roomAt = null;
+  w.limits.set("h1", CODEX);
+  await w.engine.tick();
+  const lastIsLimited = w.engine.lastLimitPostAt(P);
+  assert.equal(lastIsLimited, Math.max(...times), "the book says when the project was last told");
+  w.limits.clear();
+  w.now = RESETS + 1;
+  await w.engine.tick();
+  assert.equal(w.posts.filter((p) => p.project === P && /has reset/.test(p.text)).at(-1).at, RESETS + 1);
 });

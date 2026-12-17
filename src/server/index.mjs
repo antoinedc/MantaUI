@@ -3178,7 +3178,7 @@ const trackerEngine = createTrackerEngine({
   limitForHandler: async (slug, { provider } = {}) => {
     const model = await trackerHost.modelOf(slug);
     const limit = model ? providerLimits.limitOfModel(model) : provider ? providerLimits.limitOf(provider) : { limited: false };
-    return limit.limited ? limit : null;
+    return limit.limited ? limit : Number.isFinite(limit.roomAt) ? { limited: false, roomAt: limit.roomAt } : null;
   },
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,

@@ -14,7 +14,7 @@
 //
 // Pure + dependency-injected. Tests: providerLimits.test.mjs.
 
-import { classifyLimitSignal } from "./usageStopper.mjs";
+import { classifyLimitSignal, isMeterExemptModel } from "./usageStopper.mjs";
 import { windowAppliesToModel } from "../shared/seatChoice.mjs";
 
 /** The name a person reads for each usage adapter (the usage engine's own ids are `claude`, `codex`, `kimi`, `opencode-go`). */
@@ -88,11 +88,12 @@ export function createProviderLimits({ windowsOf = () => null, adapterForProvide
 
   /**
    * Is this provider's plan at its limit right now? `seatId` reads that seat's own meter; `modelID` lets a model-scoped window apply only to its model.
-   * @returns {{ limited: false } | { limited: true, provider: string, label: string, resetsAt: number, source: "refusal"|"meter" }}
+   * @returns {{ limited: false, roomAt?: number } | { limited: true, provider: string, label: string, resetsAt: number, source: "refusal"|"meter" }}
    */
   function limitOf(providerID, seatId = null, modelID = null) {
     const adapter = adapterOf(providerID);
     if (!adapter) return { limited: false };
+    if (isMeterExemptModel(adapter, modelID)) return { limited: false }; // a model the plan's meter says nothing about (a free model keeps working at the cap)
     const m = meter(adapter, seatId, modelID);
     const entry = entries.get(adapter);
     if (entry) {
@@ -102,7 +103,8 @@ export function createProviderLimits({ windowsOf = () => null, adapterForProvide
     const live = entries.get(adapter);
     if (live) return result(adapter, live.resetsAt, "refusal");
     if (m?.limited) return result(adapter, m.resetsAt, "meter");
-    return { limited: false };
+    // `roomAt`: a fresh poller reading says the plan has room (taken at that time). No reading is not room: it says nothing.
+    return m && !m.limited ? { limited: false, roomAt: m.fetchedAt } : { limited: false };
   }
 
   /**
@@ -112,7 +114,7 @@ export function createProviderLimits({ windowsOf = () => null, adapterForProvide
    */
   function noteFailure({ providerID, adapterId, errorName, errorMessage, error, seatId = null, modelID = null } = {}) {
     const adapter = adapterOf(adapterId ?? providerID);
-    if (!adapter) return null;
+    if (!adapter || isMeterExemptModel(adapter, modelID)) return null;
     if (!classifyLimitSignal({ provider: adapter, errorName, errorMessage, error })) return null;
     const t = now();
     const resetsAt = parseResetsAt(error, t) ?? (() => { const m = meter(adapter, seatId, modelID); return m?.limited ? m.resetsAt : null; })();

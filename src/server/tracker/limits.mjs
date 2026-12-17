@@ -68,13 +68,24 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
     run("INSERT INTO tracker_wait(dispatch_id,kind,reason,since,last_at) VALUES (?,?,?,?,?) ON CONFLICT(dispatch_id) DO UPDATE SET kind=excluded.kind, reason=excluded.reason, last_at=excluded.last_at", d.id, "limit", limitReason(limit, formatTime), now(), now());
     const before = get("SELECT resets_at FROM tracker_limit WHERE dispatch_id=?", d.id);
     const project_slug = project ?? get("SELECT i.project_slug AS p FROM item i WHERE i.id=?", d.item_id)?.p;
-    run("INSERT INTO tracker_limit(dispatch_id,project_slug,provider,provider_label,resets_at,told_at) VALUES (?,?,?,?,?,NULL) ON CONFLICT(dispatch_id) DO UPDATE SET provider=excluded.provider, provider_label=excluded.provider_label, resets_at=excluded.resets_at, told_at=CASE WHEN tracker_limit.resets_at=excluded.resets_at THEN tracker_limit.told_at ELSE NULL END", d.id, project_slug, limit.provider, limit.label, limit.resetsAt);
+    run("INSERT INTO tracker_limit(dispatch_id,project_slug,provider,provider_label,resets_at,told_at,parked_at) VALUES (?,?,?,?,?,NULL,?) ON CONFLICT(dispatch_id) DO UPDATE SET provider=excluded.provider, provider_label=excluded.provider_label, parked_at=CASE WHEN tracker_limit.resets_at=excluded.resets_at THEN COALESCE(tracker_limit.parked_at, excluded.parked_at) ELSE excluded.parked_at END, told_at=CASE WHEN tracker_limit.resets_at=excluded.resets_at THEN tracker_limit.told_at ELSE NULL END, resets_at=excluded.resets_at", d.id, project_slug, limit.provider, limit.label, limit.resetsAt, now());
+    // work parked again for an episode whose reset was already told: that reset was not the real one, so the real one is told when it comes
+    run("UPDATE tracker_limit_post SET reset_posted_at=NULL WHERE project_slug=? AND provider=? AND resets_at=? AND reset_posted_at IS NOT NULL", project_slug, limit.provider, episodeOf(limit.resetsAt));
     const key = `${d.id}:${limit.resetsAt}`;
     if (!said.has(key) && before?.resets_at !== limit.resetsAt) {
       said.add(key);
       log.info?.(`[supervise] breaker item=${project_slug}#${number ?? get("SELECT number FROM item WHERE id=?", d.item_id)?.number} provider=${limit.provider} wait-until=${new Date(nextAt).toISOString()}`);
     }
     return nextAt;
+  }
+
+  /**
+   * Is a parked row let go? Only on evidence the wall is down: its stored reset time has passed, or a poller reading TAKEN AFTER it was parked says
+   * the plan has room. No reading, an unreadable one or a limit fact lost at a restart is never room. `room`: what `limitForHandler` answered now.
+   */
+  function releasable(row, room) {
+    if (row.resetsAt <= now()) return true;
+    return !!room && room.limited === false && Number.isFinite(room.roomAt) && room.roomAt > (row.parkedAt ?? 0);
   }
 
   /** A row no longer waits for a limit (it starts, ended, or the limit is gone): off the book. */
@@ -90,7 +101,7 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
 
   /** Every row on the book that a post may name. */
   function parked() {
-    return all(`SELECT tl.dispatch_id AS dispatchId, tl.project_slug AS project, tl.provider AS provider, tl.provider_label AS label, tl.resets_at AS resetsAt, tl.told_at AS toldAt,
+    return all(`SELECT tl.dispatch_id AS dispatchId, tl.parked_at AS parkedAt, tl.project_slug AS project, tl.provider AS provider, tl.provider_label AS label, tl.resets_at AS resetsAt, tl.told_at AS toldAt,
         i.number AS number, l.name AS labelName, d.handler AS handler
       FROM tracker_limit tl JOIN dispatch d ON d.id=tl.dispatch_id JOIN item i ON i.id=d.item_id JOIN label l ON l.id=d.label_id
       WHERE d.state='waiting' AND i.state_category IN ('open','active') AND i.held IS NULL ORDER BY tl.project_slug, i.number`); // (an item held for the user is not waiting for the plan)
@@ -114,7 +125,7 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
       if (!groups.has(key)) groups.set(key, { project: r.project, provider: r.provider, label: r.label, resetsAt: r.resetsAt, episode: episodeOf(r.resetsAt), rows: [] });
       groups.get(key).rows.push(r);
     }
-    const lastPostOf = (project) => Number(get("SELECT MAX(COALESCE(last_post_at,0)) AS at FROM tracker_limit_post WHERE project_slug=?", project)?.at ?? 0);
+    const lastPostOf = lastPostAt;
     const told = new Set();
     for (const g of groups.values()) {
       if (!g.rows.some((r) => r.toldAt == null)) continue;
@@ -129,7 +140,7 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
       }
       if (!out?.ok) continue; // no chat of the project is open: asked again at the next pass
       h.tx(() => {
-        run("INSERT INTO tracker_limit_post(project_slug,provider,resets_at,provider_label,last_post_at,posts,items,until_at,reset_posted_at) VALUES (?,?,?,?,?,1,?,?,NULL) ON CONFLICT(project_slug,provider,resets_at) DO UPDATE SET last_post_at=excluded.last_post_at, posts=tracker_limit_post.posts+1, items=excluded.items, until_at=excluded.until_at",
+        run("INSERT INTO tracker_limit_post(project_slug,provider,resets_at,provider_label,last_post_at,posts,items,until_at,reset_posted_at) VALUES (?,?,?,?,?,1,?,?,NULL) ON CONFLICT(project_slug,provider,resets_at) DO UPDATE SET last_post_at=excluded.last_post_at, posts=tracker_limit_post.posts+1, items=excluded.items, until_at=excluded.until_at, reset_posted_at=NULL",
           g.project, g.provider, g.episode, g.label, t, JSON.stringify(items), g.resetsAt);
         for (const r of g.rows) run("UPDATE tracker_limit SET told_at=? WHERE dispatch_id=?", t, r.dispatchId);
       });
@@ -145,9 +156,10 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
         const row = get("SELECT d.state AS state, i.state_category AS cat, i.held AS held FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.id=?", it.dispatchId);
         return row && ["waiting", "claimed", "launched"].includes(row.state) && ["open", "active"].includes(row.cat) && !row.held;
       });
+      if (items.length && t - lastPostOf(ep.project_slug) < LIMIT_POST_EVERY_MS) continue; // the hour's one post of this project is spent (a limit that flaps is not told every time); tried again later
       if (items.length) {
         let out;
-        try { out = await postToManta({ project: ep.project_slug, messageId: messageId(ep.project_slug, ep.provider, ep.resets_at, "reset", 0), text: resetPostText({ label: ep.provider_label, items }) }); } catch (e) {
+        try { out = await postToManta({ project: ep.project_slug, messageId: messageId(ep.project_slug, ep.provider, ep.resets_at, "reset", ep.last_post_at), text: resetPostText({ label: ep.provider_label, items }) }); } catch (e) {
           log.warn?.(`[tracker] couldn't tell the lead chat of ${ep.project_slug} the ${ep.provider_label} limit has reset: ${e?.message ?? e}`);
           continue;
         }
@@ -155,10 +167,15 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
         posted += 1;
         log.info?.(`[supervise] tell-lead project=${ep.project_slug} provider=${ep.provider} items=${items.length} reset=${new Date(ep.resets_at).toISOString()}`);
       }
-      run("UPDATE tracker_limit_post SET reset_posted_at=? WHERE project_slug=? AND provider=? AND resets_at=?", t, ep.project_slug, ep.provider, ep.resets_at);
+      run("UPDATE tracker_limit_post SET reset_posted_at=?, last_post_at=CASE WHEN ? THEN ? ELSE last_post_at END WHERE project_slug=? AND provider=? AND resets_at=?", t, items.length ? 1 : 0, t, ep.project_slug, ep.provider, ep.resets_at);
     }
     return { posted };
   }
 
-  return { park, forget, sweepGone, parked, postDue };
+  /** When this project's lead chat was last told anything about a plan limit (0: never). Every kind of post of the book counts, so a caller adding another kind can share the one hourly cap. */
+  function lastPostAt(project) {
+    return Number(get("SELECT MAX(COALESCE(last_post_at,0)) AS at FROM tracker_limit_post WHERE project_slug=?", project)?.at ?? 0);
+  }
+
+  return { park, forget, releasable, sweepGone, parked, postDue, lastPostAt, postEveryMs: LIMIT_POST_EVERY_MS };
 }
