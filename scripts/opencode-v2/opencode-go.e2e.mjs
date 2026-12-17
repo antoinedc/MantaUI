@@ -91,8 +91,10 @@ const mock = await (async () => {
       /* not JSON */
     }
     const path = req.url.split("?")[0];
+    // OpenAI-format requests carry the key as a Bearer token; the Anthropic SDK sends it as x-api-key.
     const auth = String(req.headers.authorization ?? "");
-    const authOk = auth === `Bearer ${FAKE_KEY}`;
+    const apiKey = String(req.headers["x-api-key"] ?? "");
+    const authOk = auth === `Bearer ${FAKE_KEY}` || apiKey === FAKE_KEY;
     if (req.method === "GET" && path === "/inference/go/v1/usage") {
       usageRequests.push({ authOk });
       if (!authOk) {
@@ -116,7 +118,7 @@ const mock = await (async () => {
     requests.push({
       path,
       model: body.model,
-      authScheme: auth.split(" ")[0] || null,
+      authScheme: auth ? auth.split(" ")[0] : apiKey ? "x-api-key" : null,
       authOk,
       opencodeSession: req.headers["x-opencode-session"] ?? null,
       opencodeClient: req.headers["x-opencode-client"] ?? null,
@@ -244,8 +246,8 @@ const cleanup = async () => {
 };
 
 // A turn: a session on `model`, one prompt, wait until the assistant message settles (text or error).
-async function turn(model, text = "Reply with exactly: one") {
-  const sid = (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "opencode-go", id: model } })).data.id;
+async function turn(model, text = "Reply with exactly: one", existingSid = null) {
+  const sid = existingSid ?? (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "opencode-go", id: model } })).data.id;
   await api("POST", `/api/session/${sid}/prompt`, { text });
   const settled = await until(
     `a settled turn on ${model}`,
@@ -327,8 +329,9 @@ try {
     const from = mock.requests.length;
     const r = await turn(idOf(m));
     const seen = mock.requests.slice(from).filter((x) => x.path.endsWith(pathPart) && !x.cap);
+    const scheme = label === "OpenAI-format" ? "Bearer" : "x-api-key";
     check(`AC4: a turn on the ${label} Go model (${idOf(m)}) streams a reply`, r.text?.trim() === "one", JSON.stringify(r.error ?? r.text));
-    check(`AC4: the mock saw ${pathPart} with x-opencode-session and the stored key as a Bearer token`, seen.length > 0 && seen.every((x) => x.opencodeSession && x.authScheme === "Bearer" && x.authOk), JSON.stringify(seen.slice(0, 2)));
+    check(`AC4: the mock saw ${pathPart} with x-opencode-session and the stored key (${scheme})`, seen.length > 0 && seen.every((x) => x.opencodeSession && x.authScheme === scheme && x.authOk), JSON.stringify(seen.slice(0, 2)));
   }
 
   // ---- usage meters (AC5, AC6) ----
@@ -358,8 +361,10 @@ try {
   check("AC8: with room in every window the same model is not excluded", marginalCost({ model: goModel, account: accountFor(roomy), nowMs: Date.now() }).exhausted === false);
 
   // ---- the cap: enrol, then resume (AC7) ----
+  // A conversation that has already run on the Go model (the engine learns a conversation's provider from its steps), then hits the cap.
+  const warm = await turn(idOf(openaiModel));
   mock.state.cap = true;
-  const capTurn = await turn(idOf(openaiModel));
+  const capTurn = await turn(idOf(openaiModel), "Reply with exactly: two", warm.sid);
   mock.state.cap = false;
   check("AC7: the Go cap turn ended in an error (the 429)", !!capTurn.error, JSON.stringify(capTurn.text));
   console.log(`[e2e] the cap error as V2 reports it: ${JSON.stringify(capTurn.error)}`);
