@@ -184,6 +184,22 @@ export function patchUnitText(text, { bin, env = {} } = {}) {
   return out;
 }
 
+/**
+ * Make the unit carry `NoNewPrivileges=yes` in [Service] (replace any other value, else insert right
+ * after the header). Without it an agent's shell can `sudo` to root on a box that has passwordless
+ * sudo, which every public-path install requires. Idempotent; text without a [Service] section is
+ * returned unchanged (nothing safe to anchor on).
+ */
+export function ensureNoNewPrivileges(text) {
+  const out = String(text ?? "");
+  if (!/^\[Service\]$/m.test(out)) return out;
+  const lines = out.split("\n");
+  const idx = lines.findIndex((l) => /^NoNewPrivileges\s*=/.test(l));
+  if (idx >= 0) lines[idx] = "NoNewPrivileges=yes";
+  else lines.splice(lines.findIndex((l) => l === "[Service]") + 1, 0, "NoNewPrivileges=yes");
+  return lines.join("\n");
+}
+
 // -------------------------------------------------------------------- the rest
 
 /** Which supervisor runs opencode on this box. */
@@ -237,10 +253,12 @@ export function createOpencodeService({
   async function configureSystemd(variant, { db }) {
     const password = variant === "v2" ? await readPassword() : null;
     const current = await read(unitPath);
-    const patched = patchUnitText(current, {
-      bin: opencodeBinPath(variant, home),
-      env: { ...serviceEnvFor(variant, { password, db }), OPENCODE_DISABLE_AUTOUPDATE: variant === "v2" ? "true" : null },
-    });
+    const patched = ensureNoNewPrivileges(
+      patchUnitText(current, {
+        bin: opencodeBinPath(variant, home),
+        env: { ...serviceEnvFor(variant, { password, db }), OPENCODE_DISABLE_AUTOUPDATE: variant === "v2" ? "true" : null },
+      }),
+    );
     const changed = patched !== current;
     if (changed) {
       // 0600: the unit carries OPENCODE_PASSWORD.

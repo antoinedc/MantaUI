@@ -2,7 +2,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readOpencodePassword, createOpencodeService, detectSupervisor, patchUnitText, serviceEnvFor, unitEnvValue, unitExecBin } from "./upgradeV2Service.mjs";
+import { readOpencodePassword, createOpencodeService, detectSupervisor, ensureNoNewPrivileges, patchUnitText, serviceEnvFor, unitEnvValue, unitExecBin } from "./upgradeV2Service.mjs";
 
 const UNIT = `[Unit]
 Description=opencode
@@ -54,6 +54,26 @@ describe("patchUnitText", () => {
   });
   test("text with no [Service] section is returned unchanged", () => {
     assert.equal(patchUnitText("nothing here", { bin: "/b" }), "nothing here");
+  });
+});
+
+describe("ensureNoNewPrivileges (agent shells must not be able to sudo to root)", () => {
+  test("adds the directive inside [Service] when the unit has none", () => {
+    const out = ensureNoNewPrivileges(UNIT);
+    assert.match(out.split("[Install]")[0].split("[Service]")[1], /^NoNewPrivileges=yes$/m);
+    assert.equal(out.replace(/^NoNewPrivileges=yes\n/m, ""), UNIT, "nothing else changed");
+  });
+  test("turns an existing NoNewPrivileges=no (or =false) into yes without duplicating the line", () => {
+    for (const v of ["no", "false", "0"]) {
+      const out = ensureNoNewPrivileges(UNIT.replace("Restart=on-failure", `Restart=on-failure\nNoNewPrivileges=${v}`));
+      assert.equal(out.match(/^NoNewPrivileges=/gm).length, 1, v);
+      assert.match(out, /^NoNewPrivileges=yes$/m, v);
+    }
+  });
+  test("is idempotent, and leaves text with no [Service] section unchanged", () => {
+    const once = ensureNoNewPrivileges(UNIT);
+    assert.equal(ensureNoNewPrivileges(once), once);
+    assert.equal(ensureNoNewPrivileges("[Unit]\nDescription=x\n"), "[Unit]\nDescription=x\n");
   });
 });
 
@@ -125,6 +145,34 @@ describe("systemd controller", () => {
     assert.equal(unitExecBin(text), "/home/u/.opencode/bin/opencode-v1");
     for (const k of ["OPENCODE_PASSWORD", "OPENCODE_DB", "OPENCODE_DISABLE_AUTOUPDATE"]) assert.equal(unitEnvValue(text, k), null, k);
     assert.equal(unitEnvValue(text, "ANTHROPIC_CLI_VERSION"), "2.1.257");
+  });
+  test("configure() adds NoNewPrivileges=yes for BOTH variants, so every box converges and an unchanged unit is not rewritten", async () => {
+    for (const variant of ["v1", "v2"]) {
+      const io = fakeIO();
+      const svc = createOpencodeService({ platform: "linux", ...io.opts });
+      assert.equal(await svc.configure(variant, { db: null }), true, variant);
+      assert.match(io.files.get("UNIT"), /^NoNewPrivileges=yes$/m, variant);
+      assert.deepEqual(io.execs.at(-1), ["systemctl", "--user", "daemon-reload"], variant);
+      io.execs.length = 0;
+      assert.equal(await svc.configure(variant, { db: null }), false, `${variant}: second run is a no-op`);
+      assert.deepEqual(io.execs, []);
+    }
+  });
+  test("configure() converges a unit that is otherwise already current (only the directive is missing)", async () => {
+    const io = fakeIO();
+    const svc = createOpencodeService({ platform: "linux", ...io.opts });
+    await svc.configure("v2", { db: null });
+    io.files.set("UNIT", io.files.get("UNIT").replace(/^NoNewPrivileges=yes\n/m, ""));
+    io.execs.length = 0;
+    assert.equal(await svc.configure("v2", { db: null }), true);
+    assert.match(io.files.get("UNIT"), /^NoNewPrivileges=yes$/m);
+    assert.deepEqual(io.execs, [["systemctl", "--user", "daemon-reload"]]);
+  });
+  test("setEnv does not add the directive (it touches only the keys it is given)", async () => {
+    const io = fakeIO();
+    const svc = createOpencodeService({ platform: "linux", ...io.opts });
+    await svc.setEnv({ TZ: "UTC" });
+    assert.doesNotMatch(io.files.get("UNIT"), /NoNewPrivileges/);
   });
   test("start/stop use systemctl --user on opencode-serve", async () => {
     const io = fakeIO();

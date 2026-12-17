@@ -4531,6 +4531,12 @@ test("install.sh: scripts/systemd/*.service carries @@AGENT_PATH@@ placeholder (
   }
 });
 
+test("opencode-serve.service template sets NoNewPrivileges=yes in [Service] (fresh installs; agent shells must not sudo to root)", () => {
+  const unit = scriptFile("systemd", "opencode-serve.service");
+  const service = unit.split(/^\[Service\]$/m)[1].split(/^\[Install\]$/m)[0];
+  assert.match(service, /^NoNewPrivileges=yes$/m);
+});
+
 test("install.sh: opencode-serve gets background subagents, on every supervisor, on every run", () => {
   // opencode gates `task(background: true)` and the
   // POST /experimental/session/:id/background detach endpoint behind this env

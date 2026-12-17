@@ -75,6 +75,12 @@ Environment=OPENCODE_DISABLE_AUTOUPDATE=true
 # tracks a CLI the box already keeps current, instead of a constant that would
 # need a release every time Anthropic moves the floor.
 Environment=ANTHROPIC_CLI_VERSION=@@ANTHROPIC_CLI_VERSION@@
+# Agent shells run as children of this unit. Without this, `sudo` works for them
+# on any box with passwordless sudo (every public-path install needs it), i.e.
+# an agent command can become root. The kernel then refuses setuid/sudo escalation
+# for this process tree. Existing boxes get the line from
+# src/server/upgradeV2Service.mjs (ensureNoNewPrivileges) on update.
+NoNewPrivileges=yes
 Restart=on-failure
 RestartSec=2
 # Give opencode a moment to flush pending SSE frames on stop before SIGKILL.
