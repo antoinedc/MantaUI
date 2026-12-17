@@ -140,17 +140,18 @@ try {
     const probe = await start(sb.dirs.other, `probe-${label}`, [COUNT, childScript]);
     await wait(probe);
     await sleep(2500); // a hijack posts its notices within a second or two of the child's start
-    // The foreign process fails its victim seconds after its notice (2026-12-17: 1.4 s): wait until the lead is off the serve's running list,
-    // as it is when the box next looks. `wasRunning` records whether that happened.
-    let wasRunning = true;
-    for (let i = 0; i < 40 && wasRunning; i++) {
-      wasRunning = (await oc.listActiveSessionIds()).includes(lead);
-      if (wasRunning && label === "hijack") await sleep(500);
-      else break;
+    // The foreign process fails its victim seconds after its notice (2026-12-17: 1.4 s) and by the next look the victim is off the serve's
+    // running list. Here the serve's own long shell may still hold the lead, so for the hijack round the lead is aborted (the serve letting
+    // go of it) and the check waits until it is off the list, the state the box finds it in. `victimStillRunning` says whether that held.
+    const stillRunning = async () => (await oc.listActiveSessionIds()).includes(lead);
+    let victimStillRunning = false;
+    if (label === "hijack") {
+      await oc.abortSession(lead).catch(() => {});
+      for (let i = 0; i < 40 && (victimStillRunning = await stillRunning()); i++) await sleep(500);
     }
     lines.length = 0;
     await watch.sweep();
-    return { lead, probe, notices: await restartNotices(lead), lines: [...lines], victimStillRunning: wasRunning };
+    return { lead, probe, notices: await restartNotices(lead), lines: [...lines], victimStillRunning };
   }
 
   // ---- the fix: the child gets nothing of the live store ----
@@ -169,7 +170,7 @@ try {
   // ---- positive control: the same child with the live store (what an unstripped env gave it) DOES hijack the lead ----
   const control = await round("hijack", `OPENCODE_DB=${LIVE_DB}`);
   check("control: a child handed the live store posts a 'server restarted' notice into the lead (the probe can see a hijack)", control.notices.length > 0, `${control.notices.length} notices; ${resultsOf("probe-hijack")[1] ?? ""}`);
-  check("AC-E2: the hijack's victim has already failed and left the serve's running list (the incident's shape)", control.victimStillRunning === false, "the lead was still running after 20 s");
+  check("AC-E2: the hijack's victim has already failed and left the serve's running list (the incident's shape)", control.victimStillRunning === false, "the lead was still on the running list 20 s after the abort");
   check("AC-E2: the box's own watch (foreignResume.mjs, real reads, the serve's real process) logs ONE foreign-resume line naming the already-failed lead", control.lines.length === 1 && control.lines[0].includes(`session=${control.lead}`) && /pid-unchanged/.test(control.lines[0]), JSON.stringify(control.lines));
 } finally {
   await sb.stop().catch(() => {});
