@@ -449,6 +449,7 @@ export async function parseCaptureNotes(answer, aliases, { sessionID, isUserAuth
  *                    optional — without it handoff summaries are not used and a delivered preamble is not stripped)
  *   isUserAuthored   (messageID) → boolean            prompt-origin record (§9.2)
  *   getSession       (id) → session|null              for the exclusion rules
+ *   sessionState     (id) → "found"|"missing"|"unknown"   optional; after a failed read, only "missing" ends tracking
  *   now, log, idleMs, minUserMessages (tests)
  */
 export function createCapture(deps = {}) {
@@ -533,6 +534,26 @@ export function createCapture(deps = {}) {
     } catch {
       /* best effort */
     }
+  }
+
+  /**
+   * After a failed read: is the conversation CONFIRMED gone (a definitive "missing" from `sessionState`, i.e. a 404 on the session
+   * itself)? Then stop tracking it for good — retrying a deleted session only burns reads and log lines. Anything else (found,
+   * unknown, a failing lookup, no lookup wired) is NOT proof: the caller keeps its retry.
+   */
+  async function confirmedDeleted(sessionID) {
+    let state;
+    try {
+      state = await deps.sessionState?.(sessionID);
+    } catch (e) {
+      log("[knowledge] capture: could not confirm session deletion:", e?.message ?? e);
+      return false;
+    }
+    if (state !== "missing") return false;
+    log(`[knowledge] capture: ${sessionID} no longer exists; no longer tracking it`);
+    excluded.delete(sessionID);
+    forget(sessionID);
+    return true;
   }
 
   /** true | false | "unknown" — a lookup that fails is NOT "not excluded": the tick is skipped and retried. */
@@ -664,6 +685,7 @@ export function createCapture(deps = {}) {
           if (countUsers((await loadSpan(false)).messages) >= need) markBacklog(sessionID, st, t);
           else stopTracking();
         } catch (e) {
+          if (await confirmedDeleted(sessionID)) return { captured: false, notes: 0, skipped: "session-deleted" };
           log("[knowledge] capture read failed:", e?.message ?? e);
         }
       }
@@ -682,6 +704,7 @@ export function createCapture(deps = {}) {
     try {
       span = await loadSpan(inBacklog);
     } catch (e) {
+      if (await confirmedDeleted(sessionID)) return { captured: false, notes: 0, skipped: "session-deleted" };
       st.retryAt = t + RETRY_MS;
       log("[knowledge] capture read failed:", e?.message ?? e);
       return { captured: false, notes: 0, skipped: "read-failed" };
