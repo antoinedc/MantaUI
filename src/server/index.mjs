@@ -219,6 +219,7 @@ import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
+import { createProviderLimits } from "./providerLimits.mjs";
 import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
 import { createUsageResumeEngine } from "./usageResume.mjs";
 import { createProviderHealth } from "./providerHealth.mjs";
@@ -1105,7 +1106,25 @@ void stoppedReconciler
 // (re-checked on the failure via the EXISTING usage adapters) enrols a
 // conversation into the stoppedStore. observeEvent is called from the pump
 // below. Scope: the three subscription providers only.
+// The shared "is this plan at its limit, until when" fact (providerLimits.mjs, spec 2026-12-17 §4.L): fed by the poller's windows and by every
+// failed turn that is a plan limit, first-call refusals included. It informs the tracker's breaker; it never picks or swaps a model.
+const providerLimits = createProviderLimits({
+  adapterForProviderID,
+  windowsOf: (adapterId, seatId) => {
+    const snap = (seatId ? listSeatSnapshots() : listSnapshots()).find((x) => x.provider === adapterId && (!seatId || x.seatId === seatId));
+    return snap ? { windows: snap.windows, fetchedAt: snap.fetchedAt } : null;
+  },
+});
 const usageStopEngine = createUsageStopEngine({
+  limits: providerLimits,
+  // a refusal on a task's very first call has no step event to name its model: the task's own record does
+  resolveModel: async (sessionId) => {
+    const job = ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.childSessionID === sessionId);
+    const model = typeof job?.model === "string" ? job.model : null;
+    const cut = model ? model.indexOf("/") : -1;
+    return cut > 0 ? { providerID: model.slice(0, cut), modelID: model.slice(cut + 1) } : null;
+  },
+  seatOf: (sessionId) => seatAssigner.sessionAssignment(sessionId)?.assignment?.seatId ?? null,
   upsert: (input) => upsertStopped(input, { publish: (evt) => bus.publish(evt) }),
   recheckAtLimit: (adapterId) => recheckAdapterAtLimit(adapterId),
   // Multi-account: a turn that hit a rate/usage limit forces a fresh usage poll
@@ -3155,6 +3174,13 @@ const trackerEngine = createTrackerEngine({
   jobById: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
   ask: (prompt, opts) => trackerAsk(prompt, opts),
   isInfrastructureEnd: (job) => retryableEnd(job) || job?.error === LOST_RUN_MESSAGE, // a failed end a retry may help (tracker/engine.mjs), plus a run the box lost
+  // a plan at its limit with a known reset time is waited for, never launched into (and the project's lead chat is told once); no model is ever swapped
+  limitOfJob: (job) => providerLimits.limitOfJob(job),
+  limitForHandler: async (slug, { provider } = {}) => {
+    const model = await trackerHost.modelOf(slug);
+    const limit = model ? providerLimits.limitOfModel(model) : provider ? providerLimits.limitOf(provider) : { limited: false };
+    return limit.limited ? limit : Number.isFinite(limit.roomAt) ? { limited: false, roomAt: limit.roomAt } : null;
+  },
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,
   mantaDecision: trackerHost.mantaDecision,

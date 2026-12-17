@@ -575,10 +575,13 @@ test("a handler that finishes without closing its label holds the item; a task c
   assert.equal(w.launches.length, 1, "not before its delay");
   w.now += 15 * MIN;
   await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 1, "the delay is 15 minutes, but a label round is never launched twice within an hour");
+  w.now += 45 * MIN;
+  await w.engine.dispatchDue();
   assert.equal(w.launches.length, 2);
   await w.engine.jobEnded(endJob(w, w.launches[1], { status: "failed", endReason: "stalled" }));
   assert.equal(w.engine.dispatchRows(id)[0].state, "waiting", "a second retry");
-  w.now += 45 * MIN;
+  w.now += 60 * MIN; // (its own delay is 45 minutes: the hour's spacing is the longer)
   await w.engine.dispatchDue();
   await w.engine.jobEnded(endJob(w, w.launches[2], { status: "failed", endReason: "time-limit" }));
   w.now += 120 * MIN;
@@ -600,7 +603,7 @@ test("a handler that finishes without closing its label holds the item; a task c
   assert.equal(events(w, other).length, before);
 });
 
-test("a task that died at once with nothing done (a plan's usage limit) is retried in 15 minutes, not held; one that did work, or a plain failure, is not retried", async (t) => {
+test("a task that died at once with nothing done (a plan's usage limit, with no reset time on record) is retried after an hour, not held; one that did work, or a plain failure, is not retried", async (t) => {
   const w = world(t);
   const id = await idOf(w);
   await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
@@ -608,7 +611,7 @@ test("a task that died at once with nothing done (a plan's usage limit) is retri
   const dead = { status: "failed", error: "The usage limit has been reached", jobProgress: { usage: { tokens: 0 } } };
   await w.engine.jobEnded(endJob(w, w.launches[0], dead));
   const row = w.engine.dispatchRows(id)[0];
-  assert.deepEqual([row.state, row.next_at, row.relaunched], ["waiting", w.now + 15 * MIN, 1]);
+  assert.deepEqual([row.state, row.next_at, row.relaunched], ["waiting", w.now + 60 * MIN, 1], "the delay is 15 minutes; the hour's spacing between launches of one label round is the longer");
   assert.equal(w.engine.item(id).held, null, "not a question for the user");
   assert.equal(events(w, id, "work-ended").at(-1).data.includes('"retry":1'), true);
   // work was done (tokens spent): a failure after that is not a quota wall, so no blind retry; the same for a failed end that left a result
@@ -630,7 +633,7 @@ test("a task that never started (the session was never created) is retried", asy
   const { w, id } = await itemBuilding(t);
   await w.engine.jobEnded(endJob(w, w.launches[0], { status: "failed", endReason: "never-started", error: "The task's session was never created; nothing was started" }));
   assert.equal(w.engine.dispatchRows(id)[0].state, "waiting");
-  assert.equal(w.engine.dispatchRows(id)[0].next_at, w.now + 15 * MIN);
+  assert.equal(w.engine.dispatchRows(id)[0].next_at, w.now + 60 * MIN);
 });
 
 test("a retry the background budget refuses waits and is not counted as another failure; a done end is untouched", async (t) => {
@@ -725,7 +728,7 @@ test("a failed end is judged only once the task store can be read: an unreadable
   w.restart();
   await w.engine.tick();
   assert.deepEqual([w.engine.dispatchRows(id)[0].state, w.engine.dispatchRows(id)[0].relaunched], ["waiting", 1], "the task provably did nothing: retried");
-  w.now += 15 * MIN;
+  w.now += 60 * MIN;
   await Promise.all([w.engine.dispatchDue(), w.engine.dispatchDue()]);
   assert.equal(w.launches.length, 2, "the original and exactly one retry");
 });
@@ -836,12 +839,12 @@ test("the oldest label launches first, whatever each row's own due time is", asy
   const a = await idOf(w, "Older item");
   await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
   await w.engine.dispatchDue();
-  // the older row's task is cut off: its retry is due in 15 minutes, later than the newer row's own time below
+  // the older row's task is cut off: its retry is due in an hour (the spacing of launches), later than the newer row's own time below
   await w.engine.jobEnded(endJob(w, w.launches[0], { status: "failed", endReason: "stalled" }));
   w.now += 5 * MIN;
   const b = await idOf(w, "Newer item");
   await w.engine.label(you, { item: b, add: ["L2"], note: "n" });
-  w.now += 15 * MIN;
+  w.now += 60 * MIN;
   await w.engine.dispatchDue();
   assert.deepEqual(w.launches.slice(1).map((l) => l.itemId), [a, b], "the older item's retry went before the newer item");
 });

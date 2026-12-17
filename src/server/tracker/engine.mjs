@@ -9,6 +9,8 @@ import { RequestError } from "../requests/errors.mjs";
 import { can, canOnOwnItem, WHY_NOT } from "./rights.mjs";
 import { EMPTY_SETUP } from "./setup.mjs";
 import { LEVEL_WORDS, checkQuestions } from "./settle.mjs";
+import { LAUNCHES_PER_ROUND, LAUNCH_SPACING_MS, createLimitBook, jitterOf } from "./limits.mjs";
+import { formatResetTime } from "../providerLimits.mjs";
 import { ACT_KINDS, ASK_REASONS, BATCH_MAX, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
 
 export const HOUR = 3_600_000;
@@ -44,8 +46,8 @@ export function retryableEnd(job) {
 /** A queued task that has waited this long is said to Manta, once per item per `WAIT_NOTE_EVERY_MS`. */
 export const WAIT_NOTE_AFTER_MS = 2 * HOUR;
 export const WAIT_NOTE_EVERY_MS = 12 * HOUR;
-/** Why a launch didn't start (`tracker_wait.kind`), as a fact the launch refusal carries: the background budget said wait, every task slot was busy, or something else (the sentence it gave). */
-export const WAIT_KINDS = Object.freeze({ BUDGET: "budget", SLOTS: "slots", OTHER: "other" });
+/** Why a launch didn't start (`tracker_wait.kind`), as a fact the launch refusal carries: the background budget said wait, every task slot was busy, the handler's plan is at its limit until a known time (`limits.mjs`), or something else (the sentence it gave). */
+export const WAIT_KINDS = Object.freeze({ BUDGET: "budget", SLOTS: "slots", LIMIT: "limit", OTHER: "other" });
 const waitKindOf = (code) => (code === "BUDGET" ? WAIT_KINDS.BUDGET : code === "CAPACITY" ? WAIT_KINDS.SLOTS : WAIT_KINDS.OTHER);
 /** A follow-up turn that still isn't in the handler's session this long after it was claimed (and the session is idle) is given up: the item is held. */
 export const NUDGE_GIVE_UP_MS = 5 * 60_000;
@@ -129,6 +131,9 @@ export function createTrackerEngine({
   instructionsFor = async () => "",
   ask = async () => ({ ok: false, code: "unavailable" }),
   isInfrastructureEnd = retryableEnd, // (job) → does a failed end deserve another try (see RETRY_DELAYS_MS)
+  limitOfJob = () => null, // (job) → `{ provider, label, resetsAt }` when a failed task ended on its provider's plan limit with a known reset time (providerLimits.mjs), else null
+  limitForHandler = async () => null, // (handlerSlug, { provider }) → the same, when the handler's own model is on a plan at its limit NOW (an agent's pin; with none, the provider a row was parked for); `{ limited:false, roomAt }` when a poller reading taken at `roomAt` says the plan has room; null when nothing is known (never read as room)
+  formatTime = (ms) => formatResetTime(ms), // (ms) → "Mon 21 Dec 23:02" in the box's time zone
   landed = null, // (project, versions[{commitSha, branch, directory}]) → are all of them in the project's default branch (squash merges included)
   onChange = () => {},
   log = noopLog,
@@ -139,6 +144,7 @@ export function createTrackerEngine({
   if (!requestStore?.trackerHandle) throw new Error("createTrackerEngine: requestStore.trackerHandle is required");
   const h = requestStore.trackerHandle();
   const { get, all, run } = h;
+  const limitBook = createLimitBook({ h, now: () => now(), formatTime, log });
 
   // ---------------------------------------------------------------------------------------------------------------------------
   // rows and views
@@ -615,8 +621,10 @@ export function createTrackerEngine({
     const last = lastChased(i.id);
     return Math.max(i.deadline_at, last == null ? 0 : last + windowFor(i));
   }
+  /** SQL: an item none of whose waiting launches waits for a plan limit (a known, days-long wait is not "stuck": nothing chases it, nothing holds it). */
+  const NOT_LIMIT_WAITING = "NOT EXISTS (SELECT 1 FROM tracker_limit tl JOIN dispatch dl ON dl.id=tl.dispatch_id WHERE dl.item_id=item.id AND dl.state='waiting')";
   function chaseCandidates(project = null, at = now()) {
-    return all("SELECT * FROM item WHERE state_category IN ('open','active') AND deadline_at IS NOT NULL AND held IS NULL AND (priority IS NULL OR priority<>'low') AND (? IS NULL OR project_slug=?) AND project_slug IS NOT NULL ORDER BY deadline_at", project, project)
+    return all(`SELECT * FROM item WHERE state_category IN ('open','active') AND deadline_at IS NOT NULL AND held IS NULL AND (priority IS NULL OR priority<>'low') AND (? IS NULL OR project_slug=?) AND project_slug IS NOT NULL AND ${NOT_LIMIT_WAITING} ORDER BY deadline_at`, project, project)
       .filter((i) => !hidden(i) && chaseAt(i) <= at);
   }
   function nextWake() {
@@ -629,7 +637,7 @@ export function createTrackerEngine({
     const handed = get(`SELECT MIN(json_extract(held,'$.manta.since')) AS at FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL AND ${HELD_FOR_MANTA}`)?.at;
     if (handed != null) wakes.push(handed + MANTA_HOLD_DAYS_MS);
     for (const d of launchable(100, { onlyDue: false })) wakes.push(d.next_at);
-    for (const i of all("SELECT * FROM item WHERE state_category IN ('open','active') AND deadline_at IS NOT NULL AND held IS NULL AND (priority IS NULL OR priority<>'low') AND project_slug IS NOT NULL")) wakes.push(chaseAt(i));
+    for (const i of all(`SELECT * FROM item WHERE state_category IN ('open','active') AND deadline_at IS NOT NULL AND held IS NULL AND (priority IS NULL OR priority<>'low') AND project_slug IS NOT NULL AND ${NOT_LIMIT_WAITING}`)) wakes.push(chaseAt(i));
     return wakes.length ? Math.min(...wakes) : null;
   }
   function rearm() {
@@ -975,6 +983,14 @@ export function createTrackerEngine({
     return h.tx(() => {
       const d = get(`SELECT d.* ${FROM_ROWS} WHERE d.id=? AND ${ELIGIBLE}`, dispatchId, 1, now(), now());
       if (!d) return null;
+      const gate = launchGate(d);
+      if (gate?.exhausted) {
+        const i = itemRow(d.item_id), lab = labelRow(d.label_id);
+        const why = get("SELECT json_extract(data,'$.error') AS error FROM item_event WHERE item_id=? AND kind='work-ended' AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=? ORDER BY seq DESC LIMIT 1", d.item_id, lab.name, d.round)?.error;
+        holdRetriesUsed(i, lab, d, gate.count - 1, { error: why }, { kind: "system", id: "dispatcher" }, null); // the same hold as retries used up: one function writes both
+        return null;
+      }
+      if (gate?.until) { run("UPDATE dispatch SET next_at=? WHERE id=? AND state='waiting'", gate.until, d.id); return null; }
       // The admission classification is made now, with the claim, and kept on the row: what the launch was admitted as is what its usage is
       // booked against, whatever is linked to the item later.
       run("UPDATE dispatch SET state='claimed', claimed_at=?, attempts=attempts+1, background=? WHERE id=? AND state='waiting'", now(), humanLinked(d.item_id) ? 0 : 1, d.id);
@@ -982,6 +998,20 @@ export function createTrackerEngine({
     });
   }
   const backoff = (attempts) => Math.min(BACKOFF_MAX_MS, 30_000 * 2 ** Math.min(attempts, 5));
+  /** The launches an item's label round has had (`work-started` events of this label and round: a handoff names no label). */
+  const startsOf = (itemId, labelName, round) => all("SELECT at FROM item_event WHERE item_id=? AND kind='work-started' AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=? ORDER BY seq", itemId, labelName, round).map((r) => Number(r.at));
+  /**
+   * The cap on launches, whatever the reason (a retry, a back-off, a limit that lifted): a label round of one item is launched at most
+   * `LAUNCHES_PER_ROUND` times and never twice within `LAUNCH_SPACING_MS`. `{ exhausted, count }`, `{ until }`, or null.
+   */
+  function launchGate(d) {
+    const starts = startsOf(d.item_id, labelRow(d.label_id).name, d.round);
+    if (starts.length >= LAUNCHES_PER_ROUND) return { exhausted: true, count: starts.length };
+    const last = starts.at(-1);
+    return last != null && last + LAUNCH_SPACING_MS > now() ? { until: last + LAUNCH_SPACING_MS } : null;
+  }
+  /** When a task that was launched may be launched again after a retry delay: not before that delay, and not within the spacing of its last launch. */
+  const retryAt = (d, delay) => Math.max(now() + delay, (startsOf(d.item_id, labelRow(d.label_id).name, d.round).at(-1) ?? 0) + LAUNCH_SPACING_MS);
 
   function promptFor(i, lab, round, note) {
     const allowed = parse(lab.next).map((id) => labelRow(id)?.name).filter(Boolean);
@@ -1012,6 +1042,7 @@ export function createTrackerEngine({
   /** Launches what is due. Safe to call concurrently and from stale candidate lists: each row is claimed by `claimRow`, and the launch carries ids minted when the label committed. */
   async function dispatchDue() {
     const results = [];
+    await applyLimits(); // a row whose handler's plan is at its limit waits for the reset: it is never launched to find out
     for (const row of launchable()) {
       if (dispatching.has(row.id)) continue;
       const claim = claimRow(row.id);
@@ -1020,7 +1051,54 @@ export function createTrackerEngine({
       try { results.push(await launchRow(claim)); } finally { dispatching.delete(row.id); }
     }
     wrote({ kick: false });
+    await tellLeads();
     return results;
+  }
+
+  /**
+   * Plan limits (spec 2026-12-17 §4.B), before anything is launched: every waiting row whose handler's own model is on a plan at its limit
+   * is put to wait until the reset time (plus its own spread), whatever it was waiting for before (the budget's "exhausted" rows of a
+   * limited plan included); every row on the book whose limit has lifted is made due again, spread over the next minutes. Never swaps a
+   * model: the handler stays the one the row names. A handler whose limit can't be read is launched as before.
+   */
+  async function applyLimits() {
+    const UNKNOWN = Symbol("unknown");
+    const seen = new Map(); // `${handler}|${provider}` → its limit now, null (none), or UNKNOWN (couldn't be read)
+    const limitOf = async (handler, provider) => {
+      const key = `${handler}|${provider ?? ""}`;
+      if (!seen.has(key)) {
+        try { seen.set(key, (await limitForHandler(handler, { provider })) ?? null); } catch (e) { log.warn?.(`[tracker] couldn't read the plan limit of ${handler}: ${e?.message ?? e}`); seen.set(key, UNKNOWN); }
+      }
+      return seen.get(key);
+    };
+    // every waiting row of a live item, whether it could start now or not (a held item, a hidden one or one behind a running task is parked too: when it is let go it is already waiting for the reset)
+    const waiting = all("SELECT d.* FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='waiting' AND d.handler<>'manta' AND i.state_category IN ('open','active') ORDER BY d.rowid LIMIT 2000");
+    const onBook = all("SELECT d.*, tl.provider AS provider, tl.resets_at AS resetsAt, tl.parked_at AS parkedAt FROM tracker_limit tl JOIN dispatch d ON d.id=tl.dispatch_id WHERE d.state='waiting' AND d.handler<>'manta'");
+    const limits = new Map(); // row id → its handler's limit now
+    for (const d of waiting) if (d.handler !== "manta") limits.set(d.id, await limitOf(d.handler, null));
+    const onBookNow = new Map();
+    for (const d of onBook) onBookNow.set(d.id, await limitOf(d.handler, d.provider));
+    h.tx(() => {
+      for (const d of waiting) {
+        const limit = limits.get(d.id);
+        const fresh = limit && limit !== UNKNOWN && limit.limited ? get("SELECT * FROM dispatch WHERE id=? AND state='waiting'", d.id) : null;
+        if (fresh) limitBook.park(fresh, limit);
+      }
+      limitBook.sweepGone();
+      // rows on the book whose wall is down: their stored reset time has passed, or a poller reading taken after they were parked says the plan has room.
+      // They start again, spread over the next minutes. No reading (a restart loses the in-memory fact), an unreadable one or a limit still on: left as they are.
+      for (const d of onBook) {
+        const room = onBookNow.get(d.id);
+        if (limits.get(d.id)?.limited) continue; // parked again for a limit that is on now (its stored time was the old one)
+        if (room === UNKNOWN || room?.limited || !limitBook.releasable({ resetsAt: d.resetsAt, parkedAt: d.parkedAt }, room)) continue;
+        run("UPDATE dispatch SET next_at=MIN(next_at, ?) WHERE id=? AND state='waiting'", now() + jitterOf(d.id), d.id);
+        limitBook.forget(d.id);
+      }
+    });
+  }
+  /** The lead chats are told what waits for a limit, and when it has reset (limits.mjs). Never throws into a pass. */
+  async function tellLeads() {
+    try { await limitBook.postDue(postToManta); } catch (e) { log.warn?.(`[tracker] telling the lead chats about a plan limit failed: ${e?.message ?? e}`); }
   }
 
   async function launchRow(claim) {
@@ -1200,8 +1278,13 @@ export function createTrackerEngine({
         }
         if (job.status !== "failed" || !isInfrastructureEnd(job)) return;
         const tries = Number(d.relaunched) || 0;
-        if (tries < RETRY_DELAYS_MS.length) {
-          run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, now() + RETRY_DELAYS_MS[tries], mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+        const limited = limitOfJob(job);
+        if (limited) { // it died on its plan's limit: it waits for the reset, it is not a retry (and the lead is told)
+          run("UPDATE dispatch SET state='waiting', attempts=0, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+          limitBook.park(get("SELECT * FROM dispatch WHERE id=?", d.id), limited, { project: i.project_slug, number: i.number });
+          event(i.id, "work-limited", actor, { label: lab.name, round: d.round, provider: limited.provider, until: limited.resetsAt, jobId: row.job_id });
+        } else if (tries < RETRY_DELAYS_MS.length) {
+          run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, retryAt(d, RETRY_DELAYS_MS[tries]), mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
           event(i.id, "work-retried", actor, { label: lab.name, round: d.round, retry: tries + 1, in: RETRY_DELAYS_MS[tries], jobId: row.job_id });
         } else holdRetriesUsed(i, lab, d, tries, job, actor, null);
       });
@@ -1222,7 +1305,7 @@ export function createTrackerEngine({
     const t = now();
     h.tx(() => run("DELETE FROM tracker_wait WHERE dispatch_id NOT IN (SELECT id FROM dispatch WHERE state='waiting')"));
     const rows = all(`SELECT w.dispatch_id AS did, w.kind AS kind, w.reason AS reason, w.since AS since, d.item_id AS itemId FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id JOIN item i ON i.id=d.item_id
-      WHERE d.state='waiting' AND i.held IS NULL AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND w.since<=? ORDER BY w.since`, t - WAIT_NOTE_AFTER_MS);
+      WHERE d.state='waiting' AND w.kind<>'limit' AND i.held IS NULL AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND w.since<=? ORDER BY w.since`, t - WAIT_NOTE_AFTER_MS);
     const said = new Set();
     for (const r of rows) {
       if (said.has(r.itemId) || !wantedEpisode(get("SELECT * FROM dispatch WHERE id=?", r.did))) continue;
@@ -1254,21 +1337,26 @@ export function createTrackerEngine({
       const actor = { kind: "system", id: "dispatcher", jobId: job.id };
       const lab = labelRow(d.label_id);
       const infra = job.status === "failed" && isInfrastructureEnd(job);
+      // a task that did nothing because its plan is at its limit (with a reset time on record) waits for that time: no retry is spent, no hold is written
+      const limited = infra ? limitOfJob(job) : null;
       // "still open" means THIS round's label: a label closed and added again is a later round's, with a launch of its own
       const open = () => get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", i.id, lab.id, d.round);
       const tries = Number(fresh.relaunched) || 0; // retries already made (rows from before the count read 0 or 1)
-      const relaunch = infra && tries < RETRY_DELAYS_MS.length && open();
-      const exhausted = infra && !relaunch && tries >= RETRY_DELAYS_MS.length;
+      const relaunch = infra && !limited && tries < RETRY_DELAYS_MS.length && open();
+      const exhausted = infra && !limited && !relaunch && tries >= RETRY_DELAYS_MS.length;
       run("UPDATE dispatch SET state='ended' WHERE id=?", d.id);
-      const ended = event(i.id, "work-ended", actor, { label: lab.name, round: d.round, status: job.status, jobId: job.id, ...(relaunch ? { relaunch: true, retry: tries + 1, in: RETRY_DELAYS_MS[tries] } : {}) });
+      const ended = event(i.id, "work-ended", actor, { label: lab.name, round: d.round, status: job.status, jobId: job.id, ...(job.status === "failed" ? { error: oneLine(job.error || job.endReason || "", 160) } : {}), ...(relaunch ? { relaunch: true, retry: tries + 1, in: RETRY_DELAYS_MS[tries] } : {}), ...(limited && open() ? { limit: limited.provider, until: limited.resetsAt } : {}) });
       // A code version is a commit the work left that its checkout didn't have when it started (the same fact the request path records):
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
       // makes the item's code version, so a parallel handler's commit never runs another label's rule.
       const moved = job.endHead && (job.worktree ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
       if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null, endStatus: job.status }, seats, { labelId: lab.id, round: d.round });
       const stillOpen = open();
-      if (stillOpen && relaunch) {
-        run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, now() + RETRY_DELAYS_MS[tries], mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+      if (stillOpen && limited) {
+        run("UPDATE dispatch SET state='waiting', attempts=0, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+        limitBook.park(get("SELECT * FROM dispatch WHERE id=?", d.id), limited, { project: i.project_slug, number: i.number });
+      } else if (stillOpen && relaunch) {
+        run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=?, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", tries + 1, retryAt(d, RETRY_DELAYS_MS[tries]), mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
       } else if (stillOpen && exhausted && !itemRow(i.id).held && !isClosed(itemRow(i.id))) {
         event(i.id, "end-checked", actor, { dispatchId: d.id, jobId: job.id }); // judged here: the later look at ended rows must not hold it again once the user answers
         holdRetriesUsed(i, lab, d, tries, job, actor, ended);
@@ -2280,8 +2368,8 @@ export function createTrackerEngine({
       if (r.state === "launched" && runningJobIds?.has(r.jobId)) taskRunning.add(r.itemId);
     }
     // why a queued task hasn't started, and since when (only a launch that was refused has a reason): the oldest per project is told to the page
-    const waitOf = new Map(); // item id → { since, kind } of its oldest refused waiting launch
-    for (const r of all("SELECT d.item_id AS itemId, w.since AS since, w.kind AS kind FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id WHERE d.state='waiting' ORDER BY w.since DESC")) waitOf.set(r.itemId, { since: Number(r.since), kind: r.kind });
+    const waitOf = new Map(); // item id → { since, kind } of its oldest refused waiting launch (a plan limit also says until when, and whose plan)
+    for (const r of all("SELECT d.item_id AS itemId, w.since AS since, w.kind AS kind, tl.resets_at AS until, tl.provider_label AS label FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id LEFT JOIN tracker_limit tl ON tl.dispatch_id=w.dispatch_id WHERE d.state='waiting' ORDER BY w.since DESC")) waitOf.set(r.itemId, { since: Number(r.since), kind: r.kind, ...(r.kind === WAIT_KINDS.LIMIT && r.until != null ? { until: Number(r.until), label: r.label } : {}) });
     const mantaLabel = new Map(); // label id → is it a label only Manta handles
     const isManta = (l) => { if (!mantaLabel.has(l.id)) mantaLabel.set(l.id, handlerOf(l, {}) === "manta"); return mantaLabel.get(l.id); };
     const out = {};
@@ -2408,7 +2496,7 @@ export function createTrackerEngine({
       await recover();
       await settleHandlerEnds();
       await retryStrandedEnds();
-      await dispatchDue();
+      await dispatchDue(); // (parks what waits for a plan limit and tells the lead chats)
       noteLongWaits();
       await runSortBatches();
       await runChaseBatches();
@@ -2432,6 +2520,8 @@ export function createTrackerEngine({
     // reads for the callers that are not tools (Fleet, tests)
     item: (id) => { const i = itemRow(id); return i ? view(i, { detail: true }) : null; },
     dispatchRows: (itemId) => all("SELECT * FROM dispatch WHERE (? IS NULL OR item_id=?) ORDER BY rowid", itemId ?? null, itemId ?? null),
+    /** When the project's lead chat was last told about a plan limit (0: never), for any kind of post: the one hourly cap is shared. */
+    lastLimitPostAt: (project) => limitBook.lastPostAt(project),
     deadlineOf: (itemId) => itemRow(itemId)?.deadline_at ?? null,
     nextWake,
   };
