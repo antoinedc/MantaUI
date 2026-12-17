@@ -177,7 +177,7 @@ export async function sweepStaleWorktrees({
         }
         throw e;
       }
-      if (st.isSymbolicLink() || !st.isDirectory()) return "not-a-folder";
+      if (!st.isDirectory()) return "not-a-folder"; // (lstat: a symlink is never a directory)
       ctx.real = await f.realpath(job.worktree);
       if (protectedPaths.some((p) => isAtOrInside(p, ctx.real))) return "protected";
       if (area.some((a) => isAtOrInside(a, ctx.real))) return "active-area";
