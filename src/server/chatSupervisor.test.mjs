@@ -4,6 +4,7 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fakeClock } from "./fixtures/fakeClock.mjs";
+import { emptySupervisorState } from "./chatSupervisorStore.mjs";
 import { classifyEnd, createChatSupervisor, describePending, wakeText, WAKE_DELAYS_MS, MAX_WAKES_PER_HOUR } from "./chatSupervisor.mjs";
 
 const SEC = 1000;
@@ -22,8 +23,8 @@ const QUOTA = { name: "ApiError", data: { message: "The usage limit has been rea
 const ABORTED = { name: "MessageAbortedError", data: { message: "The operation was aborted." } };
 
 /** A supervisor with everything faked. `state` is what the box's stores say; tests change it between steps. */
-function rig({ chat = { kind: "project", project: "envie" }, pending = { results: ["owner review"] }, limit = null, armed = false, mantaId = MANTA, lastEnd = null, candidates = [] } = {}) {
-  const clock = fakeClock();
+function rig({ file = null, clock: sharedClock = null, chat = { kind: "project", project: "envie" }, pending = { results: ["owner review"] }, limit = null, armed = false, mantaId = MANTA, lastEnd = null, candidates = [] } = {}) {
+  const clock = sharedClock ?? fakeClock();
   const state = { chat, pending, limit, armed, mantaId, lastEnd, supervised: { [LEAD]: chat }, running: new Set(), candidates };
   const delivered = [];
   const lines = [];
@@ -50,6 +51,7 @@ function rig({ chat = { kind: "project", project: "envie" }, pending = { results
     abortSession: async (sid) => void aborted.push(sid),
     isRunningNow: async (sid) => state.running.has(sid),
     candidates: async () => state.candidates,
+    store: file ? { load: () => structuredClone(file.data), save: async (d) => { if (file.failSave) throw new Error("disk full"); file.data = structuredClone(d); } } : null,
     now: clock.now,
     setTimeoutFn: clock.setTimeoutFn,
     clearTimeoutFn: clock.clearTimeoutFn,
@@ -596,4 +598,159 @@ describe("the user's own Manta conversation is reported through notify, never to
 
 test("the wake delays are 1, 5 and 30 minutes", () => {
   assert.deepEqual([...WAKE_DELAYS_MS], [MIN, 5 * MIN, 30 * MIN]);
+});
+
+/** A fake of the durable file: what `save` wrote is what the next instance's `load` reads. */
+const newFile = () => ({ data: emptySupervisorState(), failSave: false });
+
+describe("review 1: a user's Stop survives a restart of manta-server", () => {
+  test("Stop, then a fresh supervisor instance adopts the stored interrupted end: 0 wakes, 0 reports, in a day", async () => {
+    const file = newFile();
+    const first = rig({ file });
+    first.sup.noteUserStop(LEAD);
+    await first.sup.noteUserStop(LEAD); // resolves once the file is written
+    assert.ok(file.data.stops[LEAD], "the Stop is in the file");
+    // manta-server restarts: a new instance, the same clock and file; opencode's store holds the interrupted end the Stop left
+    const second = rig({ file, clock: first.clock, candidates: [LEAD] });
+    second.state.lastEnd = { outcome: "interrupted", at: first.clock.now() + 2 * SEC, succeededAt: null };
+    await second.sup.adopt();
+    await second.clock.advance(24 * HOUR);
+    assert.deepEqual([second.delivered.length, second.lines.length, second.notified.length], [0, 0, 0]);
+  });
+  test("a Stop pressed on a chat that was already down (its end is older than the Stop) is the user's after a restart too", async () => {
+    const file = newFile();
+    const first = rig({ file });
+    const endAt = first.clock.now() - 10 * MIN;
+    await first.clock.advance(MIN);
+    await first.sup.noteUserStop(LEAD);
+    const second = rig({ file, clock: first.clock, candidates: [LEAD] });
+    second.state.lastEnd = { outcome: "failed", error: NO_ROUTE, at: endAt, succeededAt: null };
+    await second.sup.adopt();
+    await second.clock.advance(HOUR);
+    assert.equal(second.delivered.length, 0);
+  });
+  test("the Stop outlives the 10-minute memory limit and 600 other chats: it is still the user's an hour later", async () => {
+    const file = newFile();
+    const r = rig({ file, candidates: [LEAD] });
+    await r.sup.noteUserStop(LEAD);
+    for (let i = 0; i < 600; i++) {
+      const sid = `ses_other_${i}`;
+      r.state.supervised[sid] = { kind: "project", project: "p" };
+      await r.turn(sid, { error: AUTH_401 });
+    }
+    await r.clock.advance(HOUR);
+    await r.sup.sweep();
+    r.state.lastEnd = { outcome: "interrupted", at: r.clock.now() - HOUR + 30 * SEC, succeededAt: null };
+    await r.sup.adopt();
+    await r.clock.advance(HOUR);
+    assert.equal(r.toLead().length, 0);
+  });
+  test("control: with no Stop on record the same stored interrupt is woken", async () => {
+    const r = rig({ file: newFile(), candidates: [LEAD] });
+    r.state.lastEnd = { outcome: "interrupted", at: r.clock.now() - 5 * SEC, succeededAt: null };
+    await r.sup.adopt();
+    await r.clock.advance(MIN);
+    assert.equal(r.toLead().length, 1);
+  });
+  test("the user writing again clears the Stop, in the file too: a later interrupt is judged as any other", async () => {
+    const file = newFile();
+    const first = rig({ file });
+    await first.sup.noteUserStop(LEAD);
+    first.sup.noteUserPrompt(LEAD);
+    await first.clock.advance(0);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(file.data.stops[LEAD], undefined);
+    const second = rig({ file, clock: first.clock, candidates: [LEAD] });
+    second.state.lastEnd = { outcome: "interrupted", at: first.clock.now() + SEC, succeededAt: null };
+    await second.sup.adopt();
+    await second.clock.advance(MIN);
+    assert.equal(second.toLead().length, 1);
+  });
+  test("a file that can't be written is said (a warning), never swallowed silently, and the Stop still holds in this process", async () => {
+    const file = newFile();
+    file.failSave = true;
+    const warns = [];
+    const clock = fakeClock();
+    const sup = createChatSupervisor({ isSupervised: async () => ({ kind: "project" }), pendingWork: async () => ({ results: ["x"] }), deliver: async () => {}, store: { load: () => file.data, save: async () => { throw new Error("disk full"); } }, now: clock.now, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn, log: () => {}, warn: (...a) => warns.push(a.join(" ")) });
+    await sup.noteUserStop(LEAD);
+    assert.match(warns.join("\n"), /couldn't save the supervisor's file.*disk full/);
+  });
+});
+
+describe("review 2: budgets and the escalation survive a restart", () => {
+  async function escalatedFile() {
+    const file = newFile();
+    const first = rig({ file });
+    await first.turn(LEAD, { error: AUTH_401 }); // for the user: escalated at once
+    await first.clock.advance(0); // the write of the file settles
+    assert.equal(first.toManta().length, 1);
+    assert.equal(file.data.chats[LEAD].incident.escalated, true);
+    return { file, first };
+  }
+  test("escalate, restart: the same end is not reported again and not woken (store read after the restart)", async () => {
+    const { file, first } = await escalatedFile();
+    const second = rig({ file, clock: first.clock, candidates: [LEAD] });
+    second.state.lastEnd = { outcome: "failed", error: AUTH_401, at: first.clock.now() + 500, succeededAt: null };
+    await second.sup.adopt();
+    await second.sup.sweep();
+    await second.clock.advance(48 * HOUR);
+    assert.deepEqual([second.delivered.length, second.notified.length, second.lines.length], [0, 0, 0]);
+  });
+  test("after a normal turn the escalated record is over: the next failure is a new incident and is judged again", async () => {
+    const { file, first } = await escalatedFile();
+    const second = rig({ file, clock: first.clock });
+    await second.turn(LEAD); // back to normal
+    await new Promise((r) => setImmediate(r));
+    assert.equal(file.data.chats[LEAD].incident, undefined);
+    await second.turn(LEAD, { error: NO_ROUTE });
+    await second.clock.advance(61 * SEC);
+    assert.equal(second.toLead().length, 1);
+  });
+  test("a restart in the middle of an incident keeps the wakes it had used: 2 more, not 3 more", async () => {
+    const file = newFile();
+    const first = rig({ file });
+    await first.turn(LEAD, { error: NO_ROUTE });
+    await first.clock.advance(61 * SEC); // wake 1
+    await first.turn(LEAD, { error: NO_ROUTE });
+    await first.clock.advance(5 * MIN + SEC); // wake 2
+    assert.equal(first.toLead().length, 2);
+    const second = rig({ file, clock: first.clock, candidates: [LEAD] });
+    second.state.lastEnd = { outcome: "failed", error: NO_ROUTE, at: first.clock.now() - 2 * SEC, succeededAt: null };
+    await second.sup.adopt();
+    await second.clock.advance(31 * MIN); // wake 3
+    await second.turn(LEAD, { error: NO_ROUTE });
+    await second.clock.advance(HOUR);
+    assert.equal(second.toLead().length, 1, "one wake left, not three");
+    assert.equal(second.toManta().length, 1, "then the one report");
+  });
+  test("the hourly budget is carried over: 6 wakes in the file leave none for the next incident an hour-less minutes later", async () => {
+    const file = newFile();
+    const first = rig({ file });
+    for (let i = 0; i < MAX_WAKES_PER_HOUR; i++) {
+      await first.turn(LEAD, { error: NO_ROUTE });
+      await first.clock.advance(2 * MIN);
+      await first.turn(LEAD);
+    }
+    assert.equal(first.toLead().length, MAX_WAKES_PER_HOUR);
+    const second = rig({ file, clock: first.clock });
+    await second.turn(LEAD, { error: NO_ROUTE });
+    await second.clock.advance(HOUR / 2);
+    assert.equal(second.toLead().length, 0, "the budget was not reset by the restart");
+  });
+});
+
+describe("review 3: memory", () => {
+  test("a chat whose abnormal end is older than 12 hours is dropped from memory; a plan-limit wait whose reset is still ahead is kept", async () => {
+    const r = rig();
+    const other = "ses_other";
+    r.state.supervised[other] = { kind: "project", project: "p" };
+    await r.turn(LEAD, { error: AUTH_401 });
+    r.state.limit = { limited: true, label: "Codex", resetsAt: r.clock.now() + 4 * 24 * HOUR };
+    await r.turn(other, { error: QUOTA });
+    assert.ok(r.sup.snapshot(LEAD) && r.sup.snapshot(other));
+    await r.clock.advance(13 * HOUR);
+    await r.sup.sweep();
+    assert.equal(r.sup.snapshot(LEAD), null, "history");
+    assert.ok(r.sup.snapshot(other), "its wake at the reset is still armed");
+  });
 });
