@@ -289,16 +289,18 @@ test("AC-B2: a label round is launched at most once an hour and at most four tim
   assert.equal(events(w, id, "held").length, 1, "held once");
 });
 
-test("a known plan limit is not chased: an item waiting for it for days is neither asked about nor held as stuck, while a stalled item of a plan with room still is", async (t) => {
-  const w = world(t);
-  w.limits.set("h1", CODEX);
+test("a known plan limit is not chased: an active item that went back to waiting for it for days is neither asked about nor held as stuck, while a stalled item of a plan with room still is", async (t) => {
+  const w = world(t, { limitOfJob: () => CODEX });
   const waits = await itemIn(w, P, "Waits for the plan");
   const stalls = await itemIn(w, P, "Stalled elsewhere");
   for (const id of [waits, stalls]) await w.engine.set(as(P), { item: id, priority: "normal" });
   await label(w, P, waits, "L1");
   await label(w, P, stalls, "L2");
-  await w.engine.dispatchDue();
-  assert.equal(w.launches.length, 1, "only the plan with room launched");
+  await w.engine.dispatchDue(); // both start (the item becomes active); the first then dies on the plan's limit
+  assert.equal(w.launches.length, 2);
+  await w.engine.jobEnded(endJob(w, w.launches.find((l) => l.itemId === waits), { status: "failed", error: "The usage limit has been reached", jobProgress: { usage: { tokens: 0 } } }));
+  assert.equal(w.engine.dispatchRows(waits)[0].state, "waiting");
+  w.limits.set("h1", CODEX);
   w.now += 3 * 24 * HOUR;
   await w.engine.tick();
   await w.engine.tick();
