@@ -91,6 +91,16 @@ export function matchTarget(rawUrl: string, method: string): Provider | null {
   return null;
 }
 
+/** The Codex endpoint as a WebSocket (`experimental.ws.handshake`): the seat target of OpenAI's primary requests. `matchTarget` stays HTTP-only. */
+export function isCodexSocket(rawUrl: unknown): boolean {
+  try {
+    const u = new URL(String(rawUrl));
+    return u.protocol === "wss:" && u.hostname === "chatgpt.com" && u.pathname.startsWith("/backend-api/codex/");
+  } catch {
+    return false;
+  }
+}
+
 /** The OpenAI API (API-key) Responses endpoint: not a seat target, only the R2 body rewrite applies. */
 export function isOpenAIResponses(rawUrl: string, method: string): boolean {
   try {
@@ -840,13 +850,52 @@ export function createExchange(deps: ExchangeDeps) {
     }
   }
 
-  // ---- OpenAI WebSocket frames (observation only) -------------------------
+  // ---- OpenAI WebSocket: the handshake is signed, the frames are only observed ------------------
   //
   // OpenCode 2.0.30 sends a session's OpenAI Responses requests over a WebSocket (`experimental.ws.*` hooks), so they never reach
-  // `onRequest`: the fingerprint log saw only the compaction / title requests that fall back to HTTP. A frame is the same JSON
-  // body (`response.create`); a frame with `previous_response_id` carries only the messages added since the last response.
-  // These two never change a frame, never throw, and `onWsReceive` does nothing for the many text-delta frames of a response.
+  // `onRequest`. A socket's identity is fixed when it opens (a frame carries no headers), so the seat is applied in
+  // `experimental.ws.handshake`, which OpenCode runs before EVERY request: same seat decision as HTTP, and a seat move changes the
+  // headers, which makes OpenCode open a new socket. The live login leaves the headers untouched, so the socket (and its
+  // continuation) is kept.
+  //
+  // A frame is the same JSON body (`response.create`); a frame with `previous_response_id` carries only the messages added since
+  // the last response. `onWsSend` / `onWsReceive` never change a frame, never throw, and `onWsReceive` does nothing for the many
+  // text-delta frames of a response.
   const wsOpen = new Map<string, string>(); // session id -> fingerprint id of the request waiting for its response
+  const wsSeat = new Map<string, string>(); // session id -> the seat its last handshake was signed with (absent: the live login)
+  const MANAGED_WS_HEADERS = ["authorization", "chatgpt-account-id", "x-openai-internal-codex-residency"];
+
+  /** Never throws: any failure leaves the handshake as OpenCode built it (Codex fails open, as on HTTP). */
+  async function onWsHandshake(event: any): Promise<void> {
+    try {
+      if (!isCodexSocket(event?.url)) return;
+      const sessionID = event.sessionID;
+      if (typeof sessionID !== "string" || !sessionID || !event.headers || typeof event.headers !== "object") return;
+      const ids: RequestIds = {
+        sessionID,
+        parentSessionID: await parentOf(sessionID),
+        model: typeof event.model?.id === "string" && event.model.id ? event.model.id : null,
+      };
+      const identity = (await pickDecision("codex", ids)).identity;
+      wsSeat.delete(sessionID);
+      if (!identity?.creds) return; // the live login (or no answer): OpenCode's headers go out untouched
+      const signed = codexHeaders(new Headers(event.headers), identity.creds);
+      const headers: Record<string, string> = {};
+      for (const [name, value] of Object.entries(event.headers as Record<string, string>)) {
+        if (!MANAGED_WS_HEADERS.includes(name.toLowerCase())) headers[name] = value; // drops other-case duplicates of the three below
+      }
+      for (const name of MANAGED_WS_HEADERS) {
+        const value = signed.get(name);
+        if (value !== null) headers[name] = value;
+      }
+      event.headers = headers;
+      wsSeat.set(sessionID, identity.seatId ?? "seat");
+      if (wsSeat.size > MAX_PARENT_CACHE) wsSeat.delete(wsSeat.keys().next().value as string);
+      log("ws_signed", { sessionID, seatId: identity.seatId, tokenSha12: sha12(identity.creds.accessToken), model: ids.model });
+    } catch (e) {
+      log("ws_handshake_error", { msg: String((e as any)?.message ?? e) });
+    }
+  }
 
   const frameText = (frame: unknown): string | null => {
     if (typeof frame === "string") return frame;
@@ -865,13 +914,12 @@ export function createExchange(deps: ExchangeDeps) {
       const older = wsOpen.get(event.sessionID);
       if (older) deps.fingerprintResult?.(older, { status: null, read: null, write: null, input: null }); // its response never completed
       wsOpen.delete(event.sessionID);
-      // the WebSocket handshake is signed by OpenCode's own login (the plugin has no hook there): "live"
       const id = deps.fingerprint({
         sessionID: event.sessionID,
         kind: event.kind ?? null,
         provider: "codex",
         model,
-        seat: "live",
+        seat: wsSeat.get(event.sessionID) ?? "live", // the seat the handshake was signed with; none: OpenCode's own login
         incoming: text,
         outgoing: text,
         agent: typeof event.agent === "string" ? event.agent : null,
@@ -907,5 +955,5 @@ export function createExchange(deps: ExchangeDeps) {
     }
   }
 
-  return { onRequest, onResponse, onWsSend, onWsReceive };
+  return { onRequest, onResponse, onWsHandshake, onWsSend, onWsReceive };
 }

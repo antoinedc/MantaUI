@@ -863,6 +863,122 @@ describe("exchange (request + response hooks)", () => {
     assert.equal(e2.request, o2);
   });
 
+  describe("codex WebSocket handshake (experimental.ws.handshake, tracker #63)", () => {
+    const WS = "wss://chatgpt.com/backend-api/codex/responses";
+    const seatFile = (name, token, accountId = "acct-9") => {
+      const file = join(stateRoot, ".manta-secrets", "accounts", "codex", name, "auth.json");
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify({ openai: { type: "oauth", access: token, accountId, expires: Date.now() + 9e6 } }));
+      return file;
+    };
+    const ownHeaders = () => ({ authorization: "Bearer opencode-own", "chatgpt-account-id": "acct-own", originator: "opencode" });
+    const handshake = (over = {}) => ({ url: WS, headers: ownHeaders(), sessionID: "ws-s", kind: "primary", model: { providerID: "openai", id: "gpt-6.2-sol" }, ...over });
+    const seatOf = (file) => async () => ({ seatId: "seat-w", live: false, credentialFile: file });
+    const sha = exchange.sha12;
+
+    test("a session on a non-live Codex seat is signed with that seat's token and account (compared by sha12)", async () => {
+      const file = seatFile("seat-w", "WS-SEAT-TOKEN");
+      const e = handshake();
+      await make(fakeResolver({ seatFor: seatOf(file) })).onWsHandshake(e);
+      assert.equal(sha(e.headers.authorization.replace("Bearer ", "")), sha("WS-SEAT-TOKEN"));
+      assert.equal(e.headers["ChatGPT-Account-Id"] ?? e.headers["chatgpt-account-id"], "acct-9");
+      assert.equal(e.headers.originator, "opencode", "other headers are kept");
+      assert.equal(e.url, WS, "the URL is never touched");
+    });
+
+    test("a mixed-case account header that OpenCode sent ends up as ONE header", async () => {
+      const file = seatFile("seat-w", "WS-SEAT-TOKEN");
+      const e = handshake({ headers: { Authorization: "Bearer opencode-own", "ChatGPT-ACCOUNT-ID": "acct-own", "chatgpt-account-id": "acct-own-2" } });
+      await make(fakeResolver({ seatFor: seatOf(file) })).onWsHandshake(e);
+      const names = Object.keys(e.headers).map((k) => k.toLowerCase());
+      assert.equal(names.filter((n) => n === "chatgpt-account-id").length, 1);
+      assert.equal(names.filter((n) => n === "authorization").length, 1);
+      const h = new Headers(e.headers);
+      assert.equal(h.get("authorization"), "Bearer WS-SEAT-TOKEN");
+      assert.equal(h.get("chatgpt-account-id"), "acct-9");
+    });
+
+    test("the live login (this box: one seat that IS OpenCode's login) leaves the headers byte-identical", async () => {
+      const e = handshake();
+      const before = JSON.stringify(e.headers);
+      const headersObject = e.headers;
+      await make(fakeResolver()).onWsHandshake(e);
+      assert.equal(e.headers, headersObject, "same object, not rebuilt");
+      assert.equal(JSON.stringify(e.headers), before);
+    });
+
+    test("an unreachable seat service leaves OpenCode's own headers: no throw", async () => {
+      const e = handshake();
+      const before = JSON.stringify(e.headers);
+      await make(fakeResolver({ seatFor: async () => null })).onWsHandshake(e);
+      assert.equal(JSON.stringify(e.headers), before);
+    });
+
+    test("a resolver that throws leaves OpenCode's own headers: no throw", async () => {
+      const e = handshake();
+      const before = JSON.stringify(e.headers);
+      await make(fakeResolver({ seatFor: async () => { throw new Error("boom"); } })).onWsHandshake(e);
+      assert.equal(JSON.stringify(e.headers), before);
+    });
+
+    test("only the Codex endpoint is signed: API-key OpenAI, Azure, a loopback redirect and the plain https URL are left alone", async () => {
+      const file = seatFile("seat-w", "WS-SEAT-TOKEN");
+      const ex = make(fakeResolver({ seatFor: seatOf(file) }));
+      for (const url of ["wss://api.openai.com/v1/responses", "wss://x.openai.azure.com/openai/v1/responses", "ws://127.0.0.1:9/backend-api/codex/responses", "https://chatgpt.com/backend-api/codex/responses", "not a url"]) {
+        const e = handshake({ url });
+        const before = JSON.stringify(e.headers);
+        await ex.onWsHandshake(e);
+        assert.equal(JSON.stringify(e.headers), before, url);
+      }
+    });
+
+    test("an event with no session id is left alone", async () => {
+      const file = seatFile("seat-w", "WS-SEAT-TOKEN");
+      const e = handshake({ sessionID: undefined });
+      const before = JSON.stringify(e.headers);
+      await make(fakeResolver({ seatFor: seatOf(file) })).onWsHandshake(e);
+      assert.equal(JSON.stringify(e.headers), before);
+    });
+
+    test("the seat decision gets the session, its parent and the model, as on HTTP", async () => {
+      const seen = [];
+      const ex = make(fakeResolver({ seatFor: async (_p, ids) => (seen.push(ids), { seatId: null, live: true }) }), undefined, { parentOf: async () => "parent-s" });
+      await ex.onWsHandshake(handshake());
+      assert.deepEqual(seen, [{ sessionID: "ws-s", parentSessionID: "parent-s", model: "gpt-6.2-sol" }]);
+    });
+
+    test("a move to another seat signs the next handshake with the new seat's token", async () => {
+      const a = seatFile("seat-a", "TOKEN-A", "acct-a");
+      const b = seatFile("seat-b", "TOKEN-B", "acct-b");
+      let file = a;
+      const ex = make(fakeResolver({ seatFor: async () => ({ seatId: file === a ? "seat-a" : "seat-b", live: false, credentialFile: file }) }));
+      const first = handshake();
+      await ex.onWsHandshake(first);
+      file = b;
+      const second = handshake();
+      await ex.onWsHandshake(second);
+      assert.equal(first.headers.authorization, "Bearer TOKEN-A");
+      assert.equal(second.headers.authorization, "Bearer TOKEN-B");
+      assert.equal(new Headers(second.headers).get("chatgpt-account-id"), "acct-b");
+    });
+
+    test("the frame log names the seat the handshake used (live when it signed nothing); no token reaches the log", async () => {
+      const file = seatFile("seat-w", "WS-SEAT-TOKEN");
+      const lines = [];
+      const logged = [];
+      const ex = make(fakeResolver({ seatFor: seatOf(file) }), undefined, {
+        log: (tag, f) => lines.push(JSON.stringify({ tag, ...f })),
+        fingerprint: (input) => void logged.push(input.seat),
+      });
+      const ctx = { sessionID: "ws-s", kind: "primary", model: { id: "gpt-6.2-sol" } };
+      await ex.onWsHandshake(handshake());
+      ex.onWsSend({ ...ctx, frame: '{"type":"response.create"}' });
+      ex.onWsSend({ ...ctx, sessionID: "other", frame: '{"type":"response.create"}' });
+      assert.deepEqual(logged, ["seat-w", "live"]);
+      assert.ok(!lines.join("\n").includes("WS-SEAT-TOKEN"));
+    });
+  });
+
   test("tokens are never logged: log fields carry only a sha12", async () => {
     const lines = [];
     const ex = make(fakeResolver(), undefined, { log: (tag, f) => lines.push(JSON.stringify({ tag, ...f })) });
@@ -1506,5 +1622,25 @@ describe("plugin entry", () => {
     assert.deepEqual(order.slice(0, 4), ["http.request:anthropic", "http.response:anthropic", "http.request:openai", "http.response:openai"]);
     assert.equal(order[4], "provider.transform");
     assert.ok(order.includes("context:anthropic") && order.includes("title:anthropic"));
+  });
+
+  test("setup registers the OpenAI WebSocket handshake hook before the frame hooks; one that fails to register stops nothing", async () => {
+    const order = [];
+    const ctx = {
+      provider: { transform: async () => {} },
+      session: {
+        hook: async (kind, _fn, opts) => {
+          if (kind === "experimental.ws.handshake") throw new Error("unknown hook");
+          order.push(`${kind}:${opts?.providerID}`);
+        },
+        get: async () => ({}),
+      },
+    };
+    await pluginEntry.setup(ctx);
+    assert.deepEqual(order.slice(-2), ["experimental.ws.send:openai", "experimental.ws.receive:openai"]);
+    const ok = [];
+    await pluginEntry.setup({ ...ctx, session: { ...ctx.session, hook: async (kind, _fn, opts) => ok.push(`${kind}:${opts?.providerID}`) } });
+    const ws = ok.filter((k) => k.startsWith("experimental.ws."));
+    assert.deepEqual(ws, ["experimental.ws.handshake:openai", "experimental.ws.send:openai", "experimental.ws.receive:openai"]);
   });
 });

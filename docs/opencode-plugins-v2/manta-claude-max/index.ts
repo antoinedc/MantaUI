@@ -104,11 +104,17 @@ export default Plugin.define({
       );
     }
 
-    // OpenAI's primary requests travel over a WebSocket, which the http hooks never see: log them from the frame hooks (observation
-    // only). A hook name this OpenCode does not know must never stop the plugin, so each is registered on its own.
-    for (const name of ["experimental.ws.send", "experimental.ws.receive"] as const) {
+    // OpenAI's primary requests travel over a WebSocket, which the http hooks never see: the handshake (run before every request)
+    // is signed with the conversation's Codex seat, and the frame hooks only log (observation). A hook name this OpenCode does not
+    // know must never stop the plugin, so each is registered on its own, the handshake first.
+    const wsHooks = {
+      "experimental.ws.handshake": (event: any) => exchange.onWsHandshake(event),
+      "experimental.ws.send": (event: any) => exchange.onWsSend(event),
+      "experimental.ws.receive": (event: any) => exchange.onWsReceive(event),
+    };
+    for (const [name, handler] of Object.entries(wsHooks)) {
       try {
-        await ctx.session.hook(name, (event: any) => (name === "experimental.ws.send" ? exchange.onWsSend(event) : exchange.onWsReceive(event)), { providerID: "openai" });
+        await ctx.session.hook(name, handler, { providerID: "openai" });
       } catch (e) {
         log("ws_hook_error", { name, msg: String((e as any)?.message ?? e) });
       }
