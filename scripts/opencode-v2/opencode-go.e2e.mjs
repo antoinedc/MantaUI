@@ -248,12 +248,13 @@ const cleanup = async () => {
 // A turn: a session on `model`, one prompt, wait until the assistant message settles (text or error).
 async function turn(model, text = "Reply with exactly: one", existingSid = null) {
   const sid = existingSid ?? (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "opencode-go", id: model } })).data.id;
+  const known = new Set(((await api("GET", `/api/session/${sid}/message?order=asc&limit=200`)).data ?? []).map((m) => m.id));
   await api("POST", `/api/session/${sid}/prompt`, { text });
   const settled = await until(
     `a settled turn on ${model}`,
     async () => {
       const msgs = (await api("GET", `/api/session/${sid}/message?order=asc&limit=200`)).data ?? [];
-      const asst = msgs.filter((m) => m.type === "assistant");
+      const asst = msgs.filter((m) => m.type === "assistant" && !known.has(m.id));
       const withError = asst.find((m) => m.error);
       if (withError) return { sid, error: withError.error, msgs };
       const done = asst.find((m) => (m.content ?? []).some((c) => c.type === "text" && c.text?.trim()) && m.time?.completed);
