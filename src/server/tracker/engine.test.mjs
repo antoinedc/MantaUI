@@ -3244,6 +3244,9 @@ async function handlerAsked(t, extra = {}) {
   return { w, id, spec };
 }
 
+/** A world whose lead chat takes a post: an answer on the sorter's route is carried out by the lead. */
+const answering = (t) => world(t, { postToManta: async () => ({ ok: true }) });
+
 test("AC-1: an inline answer clears the hold, is recorded as the user's, and rides on the queued task's prompt; no chat gets a message", async (t) => {
   const { posts, postToManta } = noChatPosts();
   const w = world(t, { postToManta });
@@ -3279,7 +3282,7 @@ test("AC-2: the answer to a question a handler asked, with its step still open a
 });
 
 test("a step's task is told of the user's answers newer than the step's previous round, never an older one again", async (t) => {
-  const w = world(t, { postToManta: async () => ({ ok: true }) });
+  const w = answering(t);
   const id = await idOf(w);
   const chaser = { kind: "chaser", id: "x" };
   await w.engine.set(chaser, { item: id, ask: { reason: "scope", text: "First question?" } });
@@ -3473,7 +3476,7 @@ test("AC-7: dismissing a question about a step only Manta handles closes the ste
 });
 
 test("AC-8: an answer for a question that has moved on is refused STALE with the reason, and nothing is written", async (t) => {
-  const w = world(t, { postToManta: async () => ({ ok: true }) });
+  const w = answering(t);
   const id = await idOf(w);
   const chaser = { kind: "chaser", id: "x" };
   await w.engine.set(chaser, { item: id, ask: { reason: "scope", text: "First question?" } });
