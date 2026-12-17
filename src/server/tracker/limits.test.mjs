@@ -26,6 +26,19 @@ const RESETS = T0 + 4 * 24 * HOUR; // the plan is at its limit for 4 days
 const CODEX = { limited: true, provider: "codex", label: "Codex", resetsAt: RESETS, source: "refusal" };
 const fmt = (ms) => formatResetTime(ms, "UTC");
 
+/** The engine's fakes: a launch that records the spec and starts a job, a chat that may be closed, and the plan limit of each handler (what `limitForHandler` answers). */
+function fakesOf(w) {
+  const startJob = (spec) => { w.jobs.set(spec.ids.jobId, { id: spec.ids.jobId, status: "running", tracker: spec.tracker }); };
+  return {
+    launch: async (spec) => { w.launches.push(spec); const out = await w.launchResult(spec); if (out?.ok) startJob(spec); return out; },
+    jobById: async (id) => w.jobs.get(id) ?? null,
+    limitForHandler: async (slug) => w.limits.get(slug) ?? null,
+    postToManta: async (post) => { if (!w.chat) return { ok: false, code: "NO_CHAT" }; w.posts.push(post); return { ok: true }; },
+    ask: async (prompt, opts) => { w.asks.push(prompt); w.askOpts.push(opts); return { ok: false, code: "budget" }; },
+    log: { warn: (m) => w.warnings.push(m), info: (m) => w.lines.push(m) },
+  };
+}
+
 function world(t, extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-tracker-limit-"));
   const path = join(dir, "state.sqlite");
@@ -33,29 +46,16 @@ function world(t, extra = {}) {
   const make = (overrides = {}) => {
     const store = createRequestStore({ path, now: () => w.now });
     const engine = createTrackerEngine({
-      requestStore: store, setup: async () => SETUP, now: () => w.now, autoKick: false, formatTime: fmt,
-      capabilities: async () => [{ slug: "h1", duties: ["handle L1"] }, { slug: "h2", duties: ["handle L2"] }],
-      hasSeat: async () => true,
+      ...fakesOf(w),
+      requestStore: store, now: () => w.now, autoKick: false, formatTime: fmt, setup: async () => SETUP,
+      capabilities: async () => [{ slug: "h2", duties: ["handle L2"] }, { slug: "h1", duties: ["handle L1"] }],
       ensureTrackerSession: async (project, existing) => existing ?? `ses_tracker_${project}`,
-      launch: async (spec) => {
-        w.launches.push(spec);
-        const out = await w.launchResult(spec);
-        if (out?.ok) w.jobs.set(spec.ids.jobId, { id: spec.ids.jobId, status: "running", tracker: spec.tracker });
-        return out;
-      },
-      jobById: async (id) => w.jobs.get(id) ?? null,
-      ask: async (prompt, opts) => { w.asks.push(prompt); w.askOpts.push(opts); return { ok: false, code: "budget" }; },
-      // the plan limit of a handler's own model, now (never a model chosen here)
-      limitForHandler: async (slug) => w.limits.get(slug) ?? null,
-      postToManta: async (post) => { if (!w.chat) return { ok: false, code: "NO_CHAT" }; w.posts.push(post); return { ok: true }; },
       setTimer: () => ({ unref() {} }), clearTimer: () => {},
-      log: { warn: (m) => w.warnings.push(m), info: (m) => w.lines.push(m) },
       ...extra, ...overrides,
     });
     return { store, engine };
   };
-  const first = make();
-  w.store = first.store; w.engine = first.engine; w.make = make;
+  Object.assign(w, make(), { make });
   t.after(() => { w.engine.stop(); w.store.close(); rmSync(dir, { recursive: true, force: true }); });
   return w;
 }
