@@ -18,7 +18,7 @@ export const PROMPTS = [
   { id: "peers", moved: true, tool: "peers_message", prompt: "Message the other agent session called api-refactor: tell it I changed the shared order types and it should rebase.", check: (a) => has(a.target, /api-refactor/) && typeof a.message === "string" && a.message.length > 5 },
   { id: "pages", moved: true, tool: "list_pages", prompt: "What web pages are currently being served from this box?", check: () => true },
   { id: "secret", moved: true, tool: "secrets_provide", prompt: "I need the github_pat secret as a file path I can use by reference. Provide it.", check: (a) => a.key === "github_pat" },
-  { id: "tracker-set", moved: true, tool: "tracker_set", prompt: "Tracker item #12 is finished and shipped. Close it as done.", check: (a) => has(String(a.item), /12/) && a.state === "done" },
+  { id: "tracker-set", moved: false, tool: "tracker_set", prompt: "Tracker item #12 is finished and shipped. Close it as done.", check: (a) => has(String(a.item), /12/) && a.state === "done" },
   { id: "tracker-comment", moved: false, tool: "tracker_comment", prompt: "Add this comment to tracker item #7: waiting on the design review.", check: (a) => has(String(a.item), /7/) && has(a.text, /design review/i) },
   { id: "routine-delete", moved: true, tool: "routine_delete", prompt: "Delete the routine with id 1a2b3c4d.", check: (a) => a.id === "1a2b3c4d" },
   { id: "knowledge-search", moved: true, tool: "knowledge_search", prompt: "Search the shared knowledge for how we deploy the gateway.", check: (a) => has(a.query, /gateway/i) },

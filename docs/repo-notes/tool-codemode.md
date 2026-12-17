@@ -54,6 +54,13 @@ Create the routine when this merges (user rule: a check "in a week" is a routine
 
 ## Gaps and limits
 
+- **A call from inside `execute` is not seen by anything that keys on the tool part.** The box verifies a live call by tool name and call id (`verifyInvocation`, agents.mjs: the agent, topic, tracker, research,
+  delegate, send_file ... tools): through Code Mode the part is `execute`, so such a tool must stay direct. `codemode.test.mjs` derives the set (a tool whose request carries its call id is verified) and fails
+  if one is behind Code Mode; `codemode.e2e.mjs` calls every moved tool from `execute` and asserts no request to the box carries a call id.
+- **A per-tool permission rule (deny or ask on a tool name) does not apply to a call made from inside `execute`** (found in review of #1941; the rule is on the `execute` call, and OpenCode does not check the nested tool
+  against the session's rules for it). So no ruleset that leaves `execute` allowed may rely on a rule that names a moved tool. `codemode.test.mjs` checks every ruleset the box builds (routine runs, task and trial rulesets, the
+  autonomy denies, the plan agent block): today only deny-by-default sets (which deny `execute`: no Code Mode, tools stay direct) name tools, and none that allows `execute` names a moved one. A user's own
+  `opencode.jsonc` permission rules are outside that test: a deny on a moved tool there is bypassed in the Code Mode arm.
 - The catalog text is OpenCode 2.0.30's. `codemode.e2e.mjs` fails on a different wording; bump the pinned binary and the e2e together. If the group can't be found the request is the `direct` arm
   (recorded `catalog: "absent"`); a box that already has so many MCP tools that its catalog is partial without ours gets a catalog that is NOT byte for byte today's in the `direct` arm
   (it stays partial; the group is cut) — the record still says `cut`.

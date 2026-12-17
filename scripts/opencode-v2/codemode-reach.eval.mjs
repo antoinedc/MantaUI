@@ -8,7 +8,7 @@
 // tool names exactly as the box sends them: PascalCase, `mcp_`-prefixed):
 //   direct    MANTA_CODEMODE_TRIAL=0: every Manta tool listed directly (today)
 //   codemode  the trial on, sessions whose id gives the Code Mode arm: the rare tools behind `execute` (tools.manta.<name>)
-// Each prompt needs one Manta tool (11 need a moved one, 5 need one that stays direct). Pass = the right tool ran with arguments that satisfy its schema
+// Each prompt needs one Manta tool (10 need a moved one, 6 need one that stays direct). Pass = the right tool ran with arguments that satisfy its schema
 // and the prompt, reached the way its arm reaches it (codemodeReachCore.mjs). Also measured per arm: model calls per run, prompt tokens per call, first call.
 //
 // SAFETY (the user's real Claude login must never break; same rules as claude-max.e2e.mjs): the sandbox gets an ACCESS-TOKEN-ONLY copy of the login with the

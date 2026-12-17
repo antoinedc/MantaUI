@@ -12,14 +12,14 @@ Used on >= 1% of lead-chat calls (stay direct): `agent_handoff` 13.07%, `schedul
 `tracker_comment` 0.42, `media_show` 0.32, `routine_create` 0.31, `knowledge_search` 0.29, `routine_update` 0.29, `knowledge_note` 0.26, `routine_list` 0.24, `secrets_provide` 0.24, `knowledge_read` 0.23, `peers_message` 0.23, …; about 25 Manta tools were never called.
 The same table for tasks (not Code Mode: their rules deny `execute`): `progress_report` 5.6%, `todo_write` 2.6%, `tracker_read` 1.2%, `tracker_label` 1.0%, then under 1%.
 
-Placement (`CODE_MODE_TOOLS`, 42 tools): forge_rules_* (4), knowledge_* (3), manta_* (4), peers_* (3), plugin_* (6), research_fetch / read / search / library_find, progress_report, plan_render, resource_snapshot,
-routine_delete / list / run, secrets_list / provide, session_link / unlink, stop_page, list_pages, tracker_duty / file / set / suggest, webhook_list / remove. None of them is used on >= 1% of lead-chat calls
+Placement (`CODE_MODE_TOOLS`, 34 tools after the review fix, section 6): forge_rules_* (4), knowledge_* (3), manta_* (4), peers_* (3), plugin_* (6), progress_report, plan_render, resource_snapshot,
+routine_delete / list / run, secrets_list / provide, session_link / unlink, stop_page, list_pages, webhook_list / remove. None of them is used on >= 1% of lead-chat calls
 (the tool prints a violation and exits 1 if one is).
 
-Stays direct (the other 42 of 84): the 8 above by use; by name (rules 2 and 3): todo_write, send_file, serve_page, media_begin / save / show, routine_create / update / report, delegate and its four siblings, handoff, notify,
+Stays direct (the other 50 of 84): the 8 above by use; by name (rules 2 and 3): todo_write, send_file, serve_page, media_begin / save / show, routine_create / update / report, delegate and its four siblings, handoff, notify,
 every agent_* and skills_installed, topic_*, request_context / request_report, research_library_save, webhook_create (an autonomy rule denies it by name); `widget_show` (the global guidance sends the model to its long description);
 `tracker_comment` (a direct neighbour passes for it: section 4). Differences from the spec's list: `routine_update` stays direct (the renderer draws a card for it by name: `routineToolParts.ts`);
-`research_*` and `progress_report` move in a chat and stay direct in a task (a task's rules deny `execute`, so a moved tool there would be unreachable: section 2).
+`progress_report` moves in a chat and stays direct in a task (a task's rules deny `execute`, so a moved tool there would be unreachable: section 2). `research_*` and `tracker_*` first moved and came back: section 6.
 
 ## 2. What 2.0.30 supports (spike, real binary)
 
@@ -76,3 +76,21 @@ and `tracker_set` 2/3 outside the 8). AC5.3 (routing eval R1-R4 not lower): that
 
 - Haiku-class models miss a hidden tool whose neighbour is visible. Leads run bigger models; tasks (where Haiku-class models do run) have no Code Mode. If a lead ever runs a small model, the trial report shows it per arm.
 - 1 prompt per tool, 3 repeats: it catches "the model never finds the tool", not a 2% rate.
+
+## 6. Review fix (PR #1941): tools the box verifies by call id come back to direct; re-measured
+
+The box checks a live call by its tool part's name and call id (`verifyInvocation`, agents.mjs: `bindResearcher`, the tracker's `trackerCaller`). Through Code Mode the only part is `execute`, so it refused
+`tracker_file`, `tracker_set`, `tracker_suggest`, `tracker_duty`, `research_fetch`, `research_read`, `research_search`, `research_library_find`. They are direct again (`KEPT_DIRECT_BY_NAME`), and `codemode.test.mjs`
+now DERIVES the verified set (every tool is run with a call id against a recording `fetch`: a tool whose request carries it is verified) instead of trusting a list; `codemode.e2e.mjs` calls every moved tool from `execute`
+and asserts nothing sent to the box carries a call id.
+
+| | trial off / "direct" | "codemode" | change |
+|---|---:|---:|---:|
+| tools in the request | 89 | 55 | -34 |
+| Manta tool definitions (bytes / 4) | 24,351 | 18,798 | -5,553 |
+| Code Mode block (catalog) | 1,613 | 2,587 | +974 |
+| whole request (bytes / 4) | 29,930 | 25,356 | -4,574 (-15.3%) |
+| first call, provider tokens (Sonnet 5.5, 6 runs per arm) | 39,718 | 33,070 | -6,648 (-16.7%) |
+
+The tool split changed only for these 8 (tracker_set is no longer a "moved" prompt of the eval); the section 4 results were measured with them hidden, so they are a worst case for the 8 that came back.
+The 34 tools still behind Code Mode: none is verified by call id (derived), none is keyed by name, none is used on >= 1% of lead-chat calls.

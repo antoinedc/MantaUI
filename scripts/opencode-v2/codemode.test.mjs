@@ -12,6 +12,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { transpileTree } from "./ts-loader.mjs";
 import { shellCapArmOf } from "../../src/server/shellCapTrial.mjs";
+import { buildReadOnlyAgentRuleset, buildArchitectRuleset, buildWorktreeAgentRuleset, buildPermissionRuleset, WORKTREE_AGENT_GRANTS } from "../../src/server/delegate.mjs";
+import { buildTrialRuleset } from "../../src/server/agentTrials.mjs";
+import { buildRoutineRuleset } from "../../src/server/routines.mjs";
+import { jobRules, ACTION_KINDS } from "../../src/server/autonomy.mjs";
+import { mantaPlanAgentBlock } from "../../src/server/providers.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
@@ -99,12 +104,110 @@ describe("AC5.1: what a lead chat's Manta tool definitions weigh", () => {
   const tokens = (names) => Math.round(names.reduce((n, name) => n + Buffer.byteLength(JSON.stringify({ name, description: allTools.find((t) => t.name === name).description, input_schema: allTools.find((t) => t.name === name).input })), 0) / 4);
   const lead = ALL.filter((n) => !SCOPED_OUT.includes(n));
 
-  test("the Code Mode arm carries at least 8,000 tokens fewer tool definitions than the direct arm, and every tool kept by name or by use is still in it", () => {
+  test("the Code Mode arm carries at least 5,000 tokens fewer tool definitions than the direct arm, and every tool kept by name or by use is still in it", () => {
     const before = tokens(lead);
     const after = tokens(lead.filter((n) => !CODE_MODE_TOOLS.includes(n)));
-    assert.ok(before - after >= 8000, `saves ${before - after} tokens (${before} -> ${after})`);
+    assert.ok(before - after >= 5000, `saves ${before - after} tokens (${before} -> ${after})`);
     for (const n of [...KEPT_DIRECT_BY_NAME, ...KEPT_DIRECT_BY_USE].filter((x) => !SCOPED_OUT.includes(x))) assert.ok(lead.includes(n) && !CODE_MODE_TOOLS.includes(n), n);
   });
+});
+
+// What the box verifies by tool name and call id is DERIVED, not listed: a route can only check the call id the tool sends it (`verifyInvocation` in
+// agents.mjs: the live running tool part with this `callID`; through Code Mode the only part is `execute`, so the box refuses). Every tool is run with a
+// call id it can recognise against a recording `fetch`, and the tools whose request carries that id are the verified ones.
+describe("tools the box verifies by call id are never behind Code Mode (derived from what each tool sends)", () => {
+  const CALL = "call_SENTINEL_9f3a";
+  const sample = (schema) => {
+    const out = {};
+    for (const [k, p] of Object.entries(schema?.properties ?? {})) {
+      if (!(schema.required ?? []).includes(k)) continue;
+      out[k] = Array.isArray(p.enum) ? p.enum[0] : p.type === "boolean" ? false : p.type === "integer" || p.type === "number" ? 1 : p.type === "array" ? Array.from({ length: p.minItems ?? 0 }, () => "x") : p.type === "object" ? {} : "x";
+    }
+    return out;
+  };
+  /** name → the requests (url + body text) the tool made when run with CALL as its call id */
+  async function requestsOfEveryTool() {
+    const realFetch = globalThis.fetch;
+    const seen = [];
+    globalThis.fetch = async (url, init = {}) => {
+      seen.push(`${url} ${init.body ?? ""}`);
+      return new Response("{}", { status: 200 });
+    };
+    const out = new Map();
+    try {
+      for (const t of allTools) {
+        seen.length = 0;
+        try {
+          await t.execute(sample(t.input), { sessionID: "ses_s", messageID: "msg_m", callID: CALL, directory: "/d" });
+        } catch {
+          /* a tool may refuse the placeholder input after it has asked the box: only what it sent matters */
+        }
+        out.set(t.name, [...seen]);
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    return out;
+  }
+
+  test("a tool whose request carries its call id is not behind Code Mode; the derivation finds the tools the box is known to verify", async () => {
+    const sent = await requestsOfEveryTool();
+    const verified = [...sent].filter(([, reqs]) => reqs.some((r) => r.includes(CALL))).map(([n]) => n);
+    for (const n of ["agent_handoff", "agent_change", "topic_start", "tracker_label", "tracker_set", "tracker_file", "tracker_suggest", "tracker_duty", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "delegate", "serve_page", "send_file"]) {
+      assert.ok(verified.includes(n), `the derivation should find ${n} (it sends its call id): the check itself is broken`);
+    }
+    for (const n of verified) assert.ok(!CODE_MODE_TOOLS.includes(n), `${n} sends its call id (the box verifies the call by name and id) but is behind Code Mode`);
+  });
+
+  test("every tool behind Code Mode asks the box at least once (so the derivation says something about it) and sends no call id", async () => {
+    const sent = await requestsOfEveryTool();
+    for (const n of CODE_MODE_TOOLS) {
+      const reqs = sent.get(n);
+      assert.ok(reqs.length > 0, `${n} made no request: the derivation cannot vouch for it`);
+      assert.ok(!reqs.some((r) => r.includes(CALL)), n);
+    }
+  });
+});
+
+// A permission rule on a tool does not apply to a call made from inside `execute`; so no ruleset that leaves `execute` allowed may rely on a rule that
+// names a moved tool. Rules are the box's own generated sets (last match wins, as OpenCode resolves them) and the config blocks Manta writes.
+describe("no rule set that allows `execute` names a tool behind Code Mode", () => {
+  const globRe = (g) => new RegExp(`^${String(g).replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, ".*")}$`);
+  const effect = (rules, permission, resource = "*") => rules.reduce((e, r) => (globRe(r.permission).test(permission) && globRe(r.pattern).test(resource) ? r.action : e), "allow"); // default allow, last match wins
+  const namesMoved = (rules) => rules.filter((r) => r.permission !== "*" && CODE_MODE_TOOLS.some((n) => globRe(r.permission).test(n)));
+  const never = Object.fromEntries(ACTION_KINDS.map((k) => [k, "never"]));
+  const home = "/h";
+  const asRules = (permissionBlock) => Object.entries(permissionBlock).flatMap(([permission, v]) => (typeof v === "string" ? [{ permission, pattern: "*", action: v }] : Object.entries(v).map(([pattern, action]) => ({ permission, pattern, action }))));
+
+  /** Every ruleset the box builds for a session, and the config blocks it writes, in Manta's spelling. `denyByDefault`: it opens with the catch-all deny. */
+  const SETS = {
+    "a routine run (read)": { rules: buildRoutineRuleset("read") },
+    "a routine run (edit)": { rules: buildRoutineRuleset("edit") },
+    "a read-only agent task": { rules: buildReadOnlyAgentRuleset({ agentDir: "/h/.manta/agents/x", home }), denyByDefault: true },
+    "the Architect's task": { rules: buildArchitectRuleset({ policy: never, agentDir: "/h/.manta/agents/architect", home, sessionID: "ses_a" }), denyByDefault: true },
+    "a worktree agent task": { rules: buildWorktreeAgentRuleset({ home }), denyByDefault: true },
+    "a granted job (edit and shell)": { rules: buildPermissionRuleset(WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), { home }), denyByDefault: true },
+    "a trial case (worktree)": { rules: buildTrialRuleset({ isolation: "worktree", dir: "/h/.manta/trials/t", home, policy: never, sessionID: "ses_t" }), denyByDefault: true },
+    "a trial case (own folder)": { rules: buildTrialRuleset({ isolation: "none", dir: "/h/.manta/trials/t", home, policy: never, sessionID: "ses_t" }), denyByDefault: true },
+    "the autonomy denies appended to a job (every kind 'never')": { rules: jobRules(never, { home, agentDir: null, sessionID: "ses_j" }) },
+    "a session created with every tool denied": { rules: [{ permission: "*", pattern: "*", action: "deny" }], denyByDefault: true },
+    "the plan agent's config block": { rules: asRules(mantaPlanAgentBlock("/p.md").permission) },
+  };
+
+  test("the check sees a rule on a moved tool next to an allowed `execute` (it is not vacuous)", () => {
+    const bad = [{ permission: "*", pattern: "**", action: "allow" }, { permission: "routine_run", pattern: "*", action: "deny" }];
+    assert.equal(effect(bad, "execute"), "allow");
+    assert.deepEqual(namesMoved(bad).map((r) => r.permission), ["routine_run"]);
+    assert.deepEqual(namesMoved([{ permission: "routine_*", pattern: "*", action: "deny" }]).length, 1, "a glob that covers a moved tool counts");
+    assert.equal(namesMoved([{ permission: "delegate", pattern: "*", action: "deny" }]).length, 0, "a direct tool does not");
+  });
+
+  for (const [name, { rules, denyByDefault }] of Object.entries(SETS)) {
+    test(name, () => {
+      if (denyByDefault) assert.equal(effect(rules, "execute"), "deny", "a deny-by-default ruleset denies `execute`: the session has no Code Mode, so its tools stay direct");
+      if (effect(rules, "execute") === "allow") assert.deepEqual(namesMoved(rules).map((r) => `${r.permission} ${r.action}`), [], "`execute` is allowed and a rule names a moved tool: that rule would not apply through Code Mode");
+    });
+  }
 });
 
 // ------------------------------------------------------------------------------------------------------ the arm

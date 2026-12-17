@@ -165,12 +165,13 @@ try {
   check('arm "codemode": OpenCode\'s own tools and `execute` are still there', ["read", "edit", "shell", "grep", "glob", "execute"].every((n) => cNames.includes(n)));
   const inCatalog = CODE_MODE_TOOLS.filter((n) => cBlock.includes(`tools.${CODE_MODE_NAMESPACE}.${n}(`));
   const partial = /The catalog is partial/.test(cBlock);
+  check('arm "codemode": the tool scoping still removes what the box drops (the Architect\'s agent_propose) while the lead\'s agent_handoff stays', !cNames.includes("agent_propose") && !dNames.includes("agent_propose") && cNames.includes("agent_handoff"), JSON.stringify({ codemode: cNames.filter((n) => /^agent_/.test(n)), direct: dNames.filter((n) => /^agent_/.test(n)) }));
   check('arm "codemode": the catalog holds the `manta` group', cBlock.includes(`- ${CODE_MODE_NAMESPACE} (`));
   check('arm "codemode": every moved tool is reachable: listed in the catalog, or the catalog says to `search` for it', inCatalog.length === CODE_MODE_TOOLS.length || partial, `${inCatalog.length}/${CODE_MODE_TOOLS.length} listed, partial=${partial}`);
   numbers.samples = { codeModeBlockHead: cBlock.slice(0, 1500), mantaGroup: cBlock.slice(cBlock.indexOf(`- ${CODE_MODE_NAMESPACE} (`), cBlock.indexOf(`- ${CODE_MODE_NAMESPACE} (`) + 2500), refBlockHead: refBlock.slice(0, 900) };
   numbers.codemode = { tools: cNames.length, mantaToolTokens: tokens(mantaBytes(c.main)), codeModeBlockTokens: tokens(Buffer.byteLength(cBlock)), requestTokens: tokens(sizeOf(c.main.body)), catalogListed: inCatalog.length, catalogPartial: partial };
 
-  check('arm "codemode": the whole request is at least 7,000 tokens smaller than the "direct" arm\'s (the catalog it adds is paid for)', numbers.direct.requestTokens - numbers.codemode.requestTokens >= 7000, JSON.stringify({ direct: numbers.direct.requestTokens, codemode: numbers.codemode.requestTokens }));
+  check('arm "codemode": the whole request is at least 4,000 tokens smaller than the "direct" arm\'s (the catalog it adds is paid for)', numbers.direct.requestTokens - numbers.codemode.requestTokens >= 4000, JSON.stringify({ direct: numbers.direct.requestTokens, codemode: numbers.codemode.requestTokens }));
 
   // the prompt cache: a second session of the same arm sends the same tools and the same Code Mode block (a block that differed would be written to the cache again)
   const c2 = await turn(on, { arm: "codemode" });
@@ -204,6 +205,18 @@ try {
   const nested = (part?.state?.metadata?.toolCalls ?? []).map((x) => x.tool);
   check("  ...the transcript names the nested tool", nested.includes(`${CODE_MODE_NAMESPACE}.webhook_list`), JSON.stringify(nested));
   numbers.nestedToolName = nested;
+
+  // no moved tool's box route requires its own call id: the box verifies a call by its tool part's name and id (agents.mjs verifyInvocation), and through
+  // Code Mode the only part is `execute`. Every moved tool is called from `execute`; what reaches the box must carry no call id.
+  const sampleArgs = (schema) => Object.fromEntries(Object.entries(schema?.properties ?? {}).filter(([k]) => (schema.required ?? []).includes(k)).map(([k, p]) => [k, Array.isArray(p.enum) ? p.enum[0] : p.type === "boolean" ? false : p.type === "integer" || p.type === "number" ? 1 : p.type === "array" ? Array.from({ length: p.minItems ?? 0 }, () => "x") : p.type === "object" ? {} : "x"]));
+  const cases = Object.fromEntries(CODE_MODE_TOOLS.map((n) => [n, sampleArgs(allTools.find((t) => t.name === n).input)]));
+  fakeUrl.reset();
+  const allMoved = await turn(on, { arm: "codemode", text: `RUNCODE const cases = ${JSON.stringify(cases)}; const out = {}; for (const [n, a] of Object.entries(cases)) { try { out[n] = String(await tools.${CODE_MODE_NAMESPACE}[n](a)).slice(0, 40); } catch (e) { out[n] = "ERR " + String(e).slice(0, 40); } } return JSON.stringify(Object.keys(out).length);` });
+  const toBox = fakeUrl.requests.filter((q) => q.pathname !== "/api/agents/tool-set" && q.pathname !== "/api/agents/lead-brief" && !q.pathname.startsWith("/api/knowledge/briefing"));
+  const carryingCallId = toBox.filter((q) => /callID/i.test(`${q.url} ${JSON.stringify(q.body ?? "")}`));
+  const allMovedPart = (await allMoved.api("GET", `/api/session/${allMoved.sid}/message`)).data.flatMap((m) => m.content ?? []).find((p) => p.type === "tool" && p.name === "execute");
+  check("every moved tool was called from `execute` (the run saw all of them)", allMovedPart?.state?.status === "completed" && String(allMovedPart.state.content?.[0]?.text ?? "").includes(String(CODE_MODE_TOOLS.length)), JSON.stringify(allMovedPart?.state).slice(0, 300));
+  check("no moved tool's request to the box carries a call id (the box verifies a call by its tool part's id; through Code Mode there is none)", toBox.length >= CODE_MODE_TOOLS.length && carryingCallId.length === 0, JSON.stringify({ requests: toBox.length, moved: CODE_MODE_TOOLS.length, carrying: carryingCallId.map((q) => q.pathname) }));
 
   // `search` inside `execute` (what a partial catalog sends the model to): what it returns for a moved tool
   const s = await turn(on, { arm: "codemode", text: `RUNCODE return JSON.stringify(search({ query: "peers message" }))` });

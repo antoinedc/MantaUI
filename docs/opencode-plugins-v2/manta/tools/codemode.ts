@@ -18,8 +18,7 @@
 //                           routine_report 1.1%, schedule_list 1.1% (lead); progress_report 5.6%, todo_write 2.6%, tracker_read 1.2%,
 //                           tracker_label 1.0% (task)
 //   stays direct by name    see KEPT_DIRECT_BY_NAME below
-//   moves (all < 1%)        the list in CODE_MODE_TOOLS; the biggest: research_search/fetch/read/library_find 0.1% each, tracker_file/set/suggest/
-//                           0.5-0.6%, routine_list/run/delete, knowledge_*, secrets_*, peers_*, plugin_*, webhook_list/remove, forge_rules_*
+//   moves (all < 1%)        the list in CODE_MODE_TOOLS: routine_list/run/delete, knowledge_*, secrets_*, peers_*, plugin_*, webhook_list/remove, forge_rules_*, manta_*, ...
 
 /** The Code Mode namespace the moved tools live under: the model calls `tools.manta.<name>(…)`. */
 export const CODE_MODE_NAMESPACE = "manta";
@@ -48,10 +47,6 @@ export const CODE_MODE_TOOLS: readonly string[] = [
   "plugin_save",
   "plugin_status",
   "progress_report",
-  "research_fetch",
-  "research_library_find",
-  "research_read",
-  "research_search",
   "resource_snapshot",
   "routine_delete",
   "routine_list",
@@ -61,10 +56,6 @@ export const CODE_MODE_TOOLS: readonly string[] = [
   "session_link",
   "session_unlink",
   "stop_page",
-  "tracker_duty",
-  "tracker_file",
-  "tracker_set",
-  "tracker_suggest",
   "webhook_list",
   "webhook_remove",
 ];
@@ -74,8 +65,9 @@ export const CODE_MODE_TOOLS: readonly string[] = [
  * when one of them is moved). Kept next to the list it constrains so a reader sees both.
  *   renderer   todo_write (the pinned checklist), send_file, serve_page, media_begin/save/show (inline media), routine_create / routine_update /
  *              routine_report (the routine cards), delegate* (the job cards), handoff, agent_handoff, agent_start_task, notify
- *   box        every agent_* (the live call is verified by its tool name), topic_* (same), request_context / request_report, research_library_save
- *              (the research library records by call), webhook_create (an autonomy rule denies it by name)
+ *   box        every tool whose route verifies the live call by tool name and call id (`verifyInvocation`): every agent_*, topic_*, tracker_*,
+ *              research_*, request_context / request_report, delegate / send_file / serve_page ...; the test derives this set from what each tool
+ *              sends (a call id), so a tool that gains the check fails it. webhook_create stays by an autonomy rule that denies it by name
  *   guidance   widget_show: the global guidance sends the model to its long description for the sizing rules, and a Code Mode catalog cuts
  *              a description to 120 characters
  */
@@ -115,6 +107,16 @@ export const KEPT_DIRECT_BY_NAME: readonly string[] = [
   "research_library_save",
   "webhook_create",
   "widget_show",
+  // the box checks the live call by tool name and call id (agents.mjs `verifyInvocation`: `bindResearcher`, the tracker's `trackerCaller`): through
+  // Code Mode the only part in the transcript is `execute`, so the box refuses them. Derived, not listed by hand, in codemode.test.mjs.
+  "research_fetch",
+  "research_library_find",
+  "research_read",
+  "research_search",
+  "tracker_duty",
+  "tracker_file",
+  "tracker_set",
+  "tracker_suggest",
 ];
 
 /** Tools that stay direct only because they are used on >= 1% of a lead chat's model calls (the rest of the used ones are in the list above). */
