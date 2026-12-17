@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { createAgentsEngine, checkDraft, parseAgentMd, parseTrackerDuties, buildCreateMd, editAgentMd } from "./agents.mjs";
 import { CAP_ERROR } from "./delegate.mjs";
 import { createBackgroundBudget } from "./backgroundBudget.mjs";
@@ -419,6 +420,74 @@ test("with answers kept (recheck > 0): an item with two versions is not closed o
     git(repo, "branch", "-D", "topic-a");
     assert.equal(await landed(a, b), false, "B landed, but the kept answer for A is read again and A is not on the default branch");
     assert.equal(await landed(b), true, "B alone is landed");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, { extra: { trackerLandedRecheckMs: 60_000 } }));
+
+/** The git subcommands the process starts while `fn` runs, e.g. ["rev-parse", "merge-base"] (counted on node's child_process channel, so any spawn is seen). */
+async function gitSpawnsDuring(fn) {
+  const seen = [];
+  const onSpawn = ({ process: child }) => queueMicrotask(() => { if (child.spawnfile === "git") seen.push(child.spawnargs.slice(1).filter((a, i, all) => a !== "-C" && all[i - 1] !== "-C")[0]); });
+  subscribe("child_process", onSpawn);
+  try { await fn(); await new Promise((r) => setImmediate(r)); } finally { unsubscribe("child_process", onSpawn); }
+  return seen;
+}
+
+test("the landed answer is kept against the default branch's TIP, not a timer: asked again on the same tip it costs one tip read; a moved tip is checked in full; a commit that landed on it ships", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-tip-"));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    commit(repo, "a.txt", "one\n", "base");
+    git(repo, "checkout", "-qb", "topic");
+    const work = commit(repo, "t.txt", "t\n", "topic work");
+    git(repo, "checkout", "-q", "main");
+    const ask = (...shas) => f.host.landed(RONDA, shas.map((commitSha) => ({ directory: repo, branch: null, commitSha })));
+    let answer;
+    const first = await gitSpawnsDuring(async () => { answer = await ask(work); });
+    assert.equal(answer, false);
+    assert.ok(first.includes("cherry"), `the first ask runs the whole check: ${first}`);
+    const again = await gitSpawnsDuring(async () => { answer = await ask(work); });
+    assert.equal(answer, false);
+    assert.deepEqual(again, ["rev-parse"], "same tip: one tip read and nothing else");
+    // main moves (somebody else's commit): the tip is new, so the commit is checked in full once
+    commit(repo, "other.txt", "o\n", "unrelated work on main");
+    const moved = await gitSpawnsDuring(async () => { answer = await ask(work); });
+    assert.equal(answer, false);
+    assert.ok(moved.includes("cherry") && moved.includes("merge-base"), `a new tip is a full check: ${moved}`);
+    assert.deepEqual(await gitSpawnsDuring(async () => { answer = await ask(work); }), ["rev-parse"], "and then kept on the new tip");
+    // the topic lands on main: a moved tip again, and now the answer is yes
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge topic", "topic");
+    assert.equal(await ask(work), true, "landed on the new tip");
+    // a kept 'landed' needs no re-check on the tip it was found on
+    assert.deepEqual(await gitSpawnsDuring(async () => { answer = await ask(work); }), [], "a kept landed version costs no git call");
+    assert.equal(answer, true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, { extra: { trackerLandedRecheckMs: 60_000 } }));
+
+test("items of one tracker pass share each repository's tip read; a git failure is never kept as 'not landed'", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-pass-"));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    commit(repo, "a.txt", "one\n", "base");
+    git(repo, "checkout", "-qb", "t1");
+    const one = commit(repo, "1.txt", "1\n", "work 1");
+    git(repo, "checkout", "-q", "main"); git(repo, "checkout", "-qb", "t2");
+    const two = commit(repo, "2.txt", "2\n", "work 2");
+    git(repo, "checkout", "-q", "main");
+    const ask = (sha, tips) => f.host.landed(RONDA, [{ directory: repo, branch: null, commitSha: sha }], { tips });
+    const pass = new Map();
+    await ask(one, pass); // (resolves the branch name too)
+    const second = await gitSpawnsDuring(async () => { await ask(two, pass); });
+    assert.equal(second.filter((c) => c === "rev-parse").length, 1, `the tip of this pass is already read; only the squash probe's own tree lookup is left: ${second}`);
+    assert.equal(second.filter((c) => c === "symbolic-ref" || c === "remote").length, 0, "nor the branch name");
+    // a commit git can't find (an object this repository never had): no answer, and nothing kept for the tip
+    const missing = "1234567890abcdef1234567890abcdef12345678";
+    assert.equal(await f.host.landed(RONDA, [{ directory: repo, branch: null, commitSha: missing }]), false);
+    const retry = await gitSpawnsDuring(async () => { assert.equal(await f.host.landed(RONDA, [{ directory: repo, branch: null, commitSha: missing }]), false); });
+    assert.ok(retry.includes("merge-base"), `a failed check is asked again on the same tip: ${retry}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, { extra: { trackerLandedRecheckMs: 60_000 } }));
 

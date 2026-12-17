@@ -161,6 +161,11 @@ Spec `docs/superpowers/specs/2026-12-17-send-responsiveness.md` (step 2). manta-
   `chat-supervisor`, `foreign-resume`, `stopped-reconcile` (hand-rolled timers; the others are not timed yet). **A tick or handler that blocks in a native call** (a big `JSON.parse`,
   a sync sqlite read) is timed correctly as long as it, not the queue, is slow, but its duration lands on whoever was running, and every other request's wait is invisible here.
   A name is never a body, header, token or query value; names per kind are capped (80, the rest `(other)`).
+- **Child-process spawns on the `[mem]` line** (#60, `memoryGauge.mjs`): `spawns=<n>/min top=git+merge-base:200,git+cherry:90,tmux+list-windows:60` — every asynchronous spawn the server
+  starts since the previous line (counted on node's `child_process` diagnostics channel; `spawnSync` is not published, so not counted), the three busiest by command and subcommand
+  (never arguments: no paths, no branch names). Each spawn costs the main thread ~12 ms at ~1 GB RSS, so a timer-driven caller shows up here the day it ships. Revisit a spawner helper
+  process if it stays above ~150/min after #59. The git verdicts behind most of the spawns are kept against commit tips, not timers: the tracker's landed sweep per (commit, default-branch
+  tip), Fleet's branch verdicts per (branch, pushed branch, HEAD, origin/HEAD) tips (`defaultBranchTips`, one call); a curator pass reads its pages' base commits with one `lastCommitsFor`.
 - **Automatic CPU profile of a freeze** (`src/server/blockProfiler.mjs`; decisions in `blockWatchdog.mjs`, the worker thread in `blockWatchdog.worker.mjs`, files in `cpuProfile.mjs`): the main
   thread stamps a heartbeat every 200 ms into shared memory; a worker thread (`connectToMainThread`) starts the V8 profiler on the frozen main thread once the stamp is **1.5 s** stale
   (2 ms sampling) and stops it when the stamp moves. A freeze of 2 s or more is logged as ONE `[cpu-profile] main thread frozen 5.2s …; top self time: fn file:line 41% | … ; file=<path>` line

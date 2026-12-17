@@ -144,7 +144,7 @@ export function createTrackerEngine({
   limitOfJob = () => null, // (job) → `{ provider, label, resetsAt }` when a failed task ended on its provider's plan limit with a known reset time (providerLimits.mjs), else null
   limitForHandler = async () => null, // (handlerSlug, { provider }) → the same, when the handler's own model is on a plan at its limit NOW (an agent's pin; with none, the provider a row was parked for); `{ limited:false, roomAt }` when a poller reading taken at `roomAt` says the plan has room; null when nothing is known (never read as room)
   formatTime = (ms) => formatResetTime(ms), // (ms) → "Mon 21 Dec 23:02" in the box's time zone
-  landed = null, // (project, versions[{commitSha, branch, directory}]) → are all of them in the project's default branch (squash merges included)
+  landed = null, // (project, versions[{commitSha, branch, directory}], {tips}) → are all of them in the project's default branch (squash merges included)
   onChange = () => {},
   log = noopLog,
   autoKick = true,
@@ -1839,12 +1839,13 @@ export function createTrackerEngine({
   async function shippedSweep() {
     if (typeof landed !== "function") return 0;
     let n = 0;
+    const tips = new Map(); // shared by every item of this pass: a repository's default-branch tip is read once, not once per item
     for (const i of shipCandidates().map(withSeq)) {
       const seen = new Map();
       for (const r of all("SELECT data FROM item_event WHERE item_id=? AND kind='code-version' ORDER BY seq", i.id)) { const v = parse(r.data); if (v.commitSha) seen.set(v.commitSha, { commitSha: v.commitSha, branch: v.branch ?? null, directory: v.directory ?? null }); }
       const versions = [...seen.values()];
       let ok = false;
-      try { ok = (await landed(i.project_slug, versions)) === true; } catch (e) { log.warn?.(`[tracker] couldn't check whether #${i.number} landed: ${e?.message ?? e}`); }
+      try { ok = (await landed(i.project_slug, versions, { tips })) === true; } catch (e) { log.warn?.(`[tracker] couldn't check whether #${i.number} landed: ${e?.message ?? e}`); }
       if (!ok) continue;
       const done = transact(() => {
         // the answer is about the item as it was when asked: a label added, a drop, a hold or a comment since means it is not applied

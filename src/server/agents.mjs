@@ -303,6 +303,12 @@ const gitStdout = (args, env = {}) =>
   new Promise((resolve) => {
     execFile("git", args, { timeout: BRANCH_CHECK_MS, env: { ...process.env, ...env } }, (err, stdout) => resolve(err ? null : String(stdout).trim()));
   });
+/** One git call's outcome: `{ ok, code, out }` (`code` null when it never ran to an exit: too slow, no git). Lets a caller tell "no" from "couldn't tell". */
+const gitResult = (args, env = {}) =>
+  new Promise((resolve) => {
+    execFile("git", args, { timeout: BRANCH_CHECK_MS, env: { ...process.env, ...env } }, (err, stdout) =>
+      resolve({ ok: !err, code: !err ? 0 : typeof err.code === "number" ? err.code : null, out: String(stdout ?? "").trim() }));
+  });
 const SQUASH_IDENTITY = { GIT_AUTHOR_NAME: "manta", GIT_AUTHOR_EMAIL: "manta@localhost", GIT_COMMITTER_NAME: "manta", GIT_COMMITTER_EMAIL: "manta@localhost" };
 
 /**
@@ -312,14 +318,20 @@ const SQUASH_IDENTITY = { GIT_AUTHOR_NAME: "manta", GIT_AUTHOR_EMAIL: "manta@loc
  * The one object that writes is unreferenced (git collects it); nothing else in the repository changes.
  */
 export async function squashLanded(directory, tip, target) {
-  const g = (args, env) => gitStdout(["-C", directory, ...args], env);
+  return (await squashState(directory, tip, target)) === true;
+}
+
+/** `squashLanded`, but `null` when git could not answer (a failure or a timeout is not a "no": a caller that remembers answers must not keep it). */
+async function squashState(directory, tip, target) {
+  const g = (args, env) => gitResult(["-C", directory, ...args], env);
   const base = await g(["merge-base", target, tip]);
-  const tree = base ? await g(["rev-parse", `${tip}^{tree}`]) : null;
-  if (!base || !tree) return false;
-  const probe = await g(["commit-tree", tree, "-p", base, "-m", "squash probe"], SQUASH_IDENTITY);
-  if (!probe) return false;
-  const out = await g(["cherry", target, probe]);
-  return typeof out === "string" && out.startsWith("-");
+  if (!base.ok) return base.code === 1 ? false : null; // exit 1: the two share no history, so nothing was merged
+  const tree = base.out ? await g(["rev-parse", `${tip}^{tree}`]) : null;
+  if (!tree?.ok || !tree.out) return null;
+  const probe = await g(["commit-tree", tree.out, "-p", base.out, "-m", "squash probe"], SQUASH_IDENTITY);
+  if (!probe.ok || !probe.out) return null;
+  const cherry = await g(["cherry", target, probe.out]);
+  return cherry.ok ? cherry.out.startsWith("-") : null;
 }
 
 /**
@@ -358,6 +370,22 @@ export async function defaultBranchState({ directory, branch } = {}) {
     }
   }
   return "unmerged";
+}
+
+
+/**
+ * Where the four things a branch verdict depends on stand, read in ONE git call: the branch (local and pushed), the checkout's HEAD and the
+ * remote's default branch. The same text means the same verdict, so an "unmerged" answer is kept until this text changes. null when git
+ * can't say (not a repository, too slow, an unsafe name): the caller then runs the full check. Never throws.
+ */
+export async function defaultBranchTips({ directory, branch } = {}) {
+  if (typeof directory !== "string" || !directory || typeof branch !== "string" || !branch || branch.startsWith("-") || /[\s\x00-\x1f]/.test(branch)) return null;
+  const names = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`, "refs/remotes/origin/HEAD"];
+  const r = await gitResult(["-C", directory, "show-ref", "--head", ...names]);
+  if (!r.ok) return null;
+  const wanted = new Set(["HEAD", ...names]);
+  const lines = r.out.split("\n").map((l) => l.trim().split(" ")).filter(([sha, name]) => /^[0-9a-f]{40,64}$/.test(sha ?? "") && wanted.has(name)).map(([sha, name]) => `${name} ${sha}`);
+  return lines.length > 0 ? lines.sort().join("\n") : null;
 }
 
 
@@ -1370,6 +1398,7 @@ export function createAgentsEngine({
   now = Date.now,
   home = homedir(),
   branchState = defaultBranchState, // ({directory, branch}) → "landed" | "unmerged" | "unknown": is a task's branch still waiting to land
+  branchTips = defaultBranchTips, // ({directory, branch}) → text | null: where the branch, HEAD and the remote's default branch stand (one git call); an unchanged text keeps an "unmerged" answer
   branchWaitMs = 60_000, // how long the weekly check-up's fact sheet waits for the branch checks it queued (pages never wait)
   skillRoots = [join(homedir(), ".config", "opencode", "skills"), join(homedir(), ".agents", "skills"), join(homedir(), ".claude", "skills")], // skills installed on the box besides the team's own
   lsRemote = defaultLsRemote, // (owner/repo) → { head } | null: where an upstream skill repository is now
@@ -6922,7 +6951,7 @@ export function createAgentsEngine({
   // "landed" is remembered for good, "unmerged" is asked again after BRANCH_RECHECK_MS, a failure after BRANCH_UNKNOWN_RETRY_MS. At most
   // BRANCH_CHECK_CONCURRENCY checks run at a time. A check that changes what a page would show raises the Fleet hint, so the page re-reads.
   const landedBranches = new Set(); // "<dir>\0<branch>\0<job id>": landed for good
-  const branchAnswers = new Map(); // same key → { at, verdict: "unmerged" | "unknown" }, oldest first
+  const branchAnswers = new Map(); // same key → { at, verdict: "unmerged" | "unknown", tips (what an "unmerged" answer rests on) }, oldest first
   const branchQueue = [];
   const branchQueued = new Set();
   let branchRunning = 0;
@@ -6940,9 +6969,22 @@ export function createAgentsEngine({
       branchRunning++;
       void (async () => {
         let verdict = "unknown";
+        let tips = null;
         try {
-          const s = await branchState({ directory: job.parentDirectory, branch: job.branch });
-          verdict = s === "landed" || s === "unmerged" ? s : "unknown";
+          // The answer depends only on the tips read here, so an "unmerged" one whose tips are unchanged is still true: one git call, not ~10.
+          // (read before the full check: a tip that moves during it makes the next read differ)
+          try {
+            tips = await branchTips({ directory: job.parentDirectory, branch: job.branch });
+          } catch (e) {
+            log.warn?.(`[agents] couldn't read a task's branch tips: ${e?.message ?? e}`);
+          }
+          const prior = branchAnswers.get(key);
+          if (tips != null && prior?.verdict === "unmerged" && prior.tips === tips) {
+            verdict = "unmerged";
+          } else {
+            const s = await branchState({ directory: job.parentDirectory, branch: job.branch });
+            verdict = s === "landed" || s === "unmerged" ? s : "unknown";
+          }
         } catch (e) {
           log.warn?.(`[agents] couldn't check a task's branch: ${e?.message ?? e}`);
         }
@@ -6953,7 +6995,7 @@ export function createAgentsEngine({
           while (landedBranches.size > BRANCH_LANDED_MAX) landedBranches.delete(landedBranches.values().next().value);
         } else {
           branchAnswers.delete(key); // re-inserted last: the map stays oldest-first
-          branchAnswers.set(key, { at: now(), verdict });
+          branchAnswers.set(key, { at: now(), verdict, tips: verdict === "unmerged" ? tips : null });
           while (branchAnswers.size > BRANCH_CACHE_MAX) branchAnswers.delete(branchAnswers.keys().next().value);
         }
         branchQueued.delete(key);
@@ -9129,11 +9171,14 @@ export function createAgentsEngine({
     }
   }
   // The tracker asks whether an item's work landed on every pass, and each answer spawns several git processes from this large
-  // process (a main-thread cost on a busy box). A version that landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped), so that
-  // answer is kept; "not yet" is asked again after `trackerLandedRecheckMs`, and the default branch of a repository is reused for as long.
+  // process (a main-thread cost on a busy box). Whether a commit is in a branch depends on two commit ids only: the commit and the tip of the
+  // default branch. So an answer is kept against the TIP it was found on, not for a time: a commit found not landed on tip T is not asked
+  // about again while the default branch still stands at T (and a landed one is not re-verified on the tip it was verified on). A pass reads
+  // each repository's tip once, one git call. A version that landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped).
+  // `trackerLandedRecheckMs` is now only how long the NAME of a repository's default branch is reused; 0 (tests) keeps nothing.
   const LANDED_VERSIONS_MAX = 5_000;
-  const landedVersions = new Set(); // `${directory}\0${commitSha}`, oldest first
-  const notLandedAt = new Map(); // same key → when it was last found not landed (on that target)
+  const landedVersions = new Map(); // `${directory}\0${commitSha}` → the `ref@tip` it was found landed on, oldest first
+  const notLandedOn = new Map(); // same key → the `ref@tip` it was found NOT landed on, oldest first
   const targetRefCache = new Map(); // directory → { at, ref }
   let landedPrunedAt = 0;
   /**
@@ -9141,9 +9186,10 @@ export function createAgentsEngine({
    * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
    * "not landed yet", never a read of the local branch. Each version is the recorded commit itself: an ancestor of that
    * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
-   * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing.
+   * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing. `tips` (optional) is a Map the caller shares
+   * between the items of one pass, so a repository's tip is read once per pass.
    */
-  async function trackerLanded(project, versions) {
+  async function trackerLanded(project, versions, { tips = new Map() } = {}) {
     if (!Array.isArray(versions) || versions.length === 0) return false;
     pruneLandedCaches();
     const cachedPositives = [];
@@ -9155,54 +9201,87 @@ export function createAgentsEngine({
         cachedPositives.push(v);
         continue; // 0 = nothing is kept (tests)
       }
-      const seen = notLandedAt.get(key);
-      if (seen != null && Date.now() - seen < trackerLandedRecheckMs) return false;
+      const target = await targetTip(v.directory, tips);
+      if (!target) return false; // can't tell: not landed yet, and nothing is remembered about it
+      if (trackerLandedRecheckMs > 0 && notLandedOn.get(key) === target.marker) return false;
       checkedNow = true;
-      const target = await cachedDefaultTargetRef(v.directory);
-      if (!target) return false;
-      if (await landedOn(v, target)) {
-        rememberLanded(key);
-        notLandedAt.delete(key);
+      const verdict = await landedVerdict(v, target.tip);
+      if (verdict === "landed") {
+        rememberLanded(key, target.marker);
+        notLandedOn.delete(key);
         continue;
       }
-      notLandedAt.set(key, Date.now());
+      if (verdict === "not" && trackerLandedRecheckMs > 0) rememberNotLanded(key, target.marker); // a git failure is no "not landed": asked again next pass
       return false;
     }
-    // The verdict just became "landed" through a version that was checked now: the kept answers it rests on were found true at some earlier time, and the
-    // default branch may have been rewound or force-pushed since. They are read again before the item is closed on them.
+    // The verdict just became "landed" through a version that was checked now: the kept answers it rests on were found true on some earlier tip,
+    // and the default branch may have been rewound or force-pushed since. A kept answer is read again on the tip as it is now (not when that is the very
+    // tip it was found on) before the item is closed on it.
     if (checkedNow) {
       for (const v of cachedPositives) {
         const key = `${v.directory}\0${v.commitSha}`;
-        const target = await defaultTargetRef(v.directory);
-        targetRefCache.set(v.directory, { at: Date.now(), ref: target });
-        if (target && (await landedOn(v, target))) continue;
+        const target = await targetTip(v.directory, tips, { freshRef: true });
+        if (target && landedVersions.get(key) === target.marker) continue;
+        const verdict = target ? await landedVerdict(v, target.tip) : null;
+        if (verdict === "landed") {
+          rememberLanded(key, target.marker);
+          continue;
+        }
         landedVersions.delete(key);
-        notLandedAt.set(key, Date.now());
+        if (verdict === "not") rememberNotLanded(key, target.marker);
         return false;
       }
     }
     return true;
   }
-  const landedOn = async (v, target) => (await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, target])) === 0 || (await squashLanded(v.directory, v.commitSha, target));
-  function rememberLanded(key) {
-    landedVersions.delete(key);
-    landedVersions.add(key);
-    if (landedVersions.size > LANDED_VERSIONS_MAX) landedVersions.delete(landedVersions.values().next().value); // the oldest goes
+  /** "landed" | "not" | "unknown" (git couldn't say): is the commit in `tip` (a commit id), as an ancestor or squash-merged? */
+  async function landedVerdict(v, tip) {
+    const ancestor = await gitResult(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, tip]);
+    if (ancestor.ok) return "landed";
+    if (ancestor.code !== 1) return "unknown"; // exit 1 is the real "no"; anything else is a failure
+    const squashed = await squashState(v.directory, v.commitSha, tip);
+    return squashed === null ? "unknown" : squashed ? "landed" : "not";
   }
-  /** Expired "not yet" answers and default-branch reads are dropped, so neither map grows with every item and repository ever asked about. */
+  /**
+   * The default branch of a repository and where it stands: `{ ref, tip, marker }`, or null when it can't be told (no verified default branch, a
+   * git failure). One git call when the branch's name is still kept; shared between the items of a pass through `tips`.
+   */
+  function targetTip(directory, tips, { freshRef = false } = {}) {
+    const memo = freshRef ? `${directory}\0fresh` : directory;
+    if (!tips.has(memo)) tips.set(memo, readTargetTip(directory, freshRef));
+    return tips.get(memo);
+  }
+  async function readTargetTip(directory, freshRef) {
+    const tipOf = async (ref) => {
+      const sha = await gitStdout(["-C", directory, "rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+      return sha && /^[0-9a-f]{40,64}$/.test(sha) ? { ref, tip: sha, marker: `${ref}@${sha}` } : null;
+    };
+    const c = targetRefCache.get(directory);
+    if (!freshRef && trackerLandedRecheckMs > 0 && c && Date.now() - c.at < trackerLandedRecheckMs) {
+      if (!c.ref) return null;
+      const kept = await tipOf(c.ref);
+      if (kept) return kept;
+    }
+    const ref = await defaultTargetRef(directory); // the name is read again: it isn't kept, or its branch is gone
+    targetRefCache.set(directory, { at: Date.now(), ref });
+    return ref ? tipOf(ref) : null;
+  }
+  function rememberLanded(key, marker) {
+    landedVersions.delete(key);
+    landedVersions.set(key, marker);
+    if (landedVersions.size > LANDED_VERSIONS_MAX) landedVersions.delete(landedVersions.keys().next().value); // the oldest goes
+  }
+  function rememberNotLanded(key, marker) {
+    notLandedOn.delete(key);
+    notLandedOn.set(key, marker);
+    if (notLandedOn.size > LANDED_VERSIONS_MAX) notLandedOn.delete(notLandedOn.keys().next().value);
+  }
+  /** Expired default-branch names are dropped, so the map doesn't grow with every repository ever asked about. */
   function pruneLandedCaches() {
     const t = Date.now();
     if (t - landedPrunedAt < Math.max(trackerLandedRecheckMs, 1)) return;
     landedPrunedAt = t;
-    for (const [k, at] of notLandedAt) if (t - at >= trackerLandedRecheckMs) notLandedAt.delete(k);
     for (const [k, c] of targetRefCache) if (t - c.at >= trackerLandedRecheckMs) targetRefCache.delete(k);
-  }
-  async function cachedDefaultTargetRef(directory) {
-    const c = targetRefCache.get(directory);
-    if (c && Date.now() - c.at < trackerLandedRecheckMs) return c.ref;
-    const ref = await defaultTargetRef(directory);
-    targetRefCache.set(directory, { at: Date.now(), ref });
-    return ref;
   }
   async function defaultTargetRef(directory) {
     const remote = await gitStdout(["-C", directory, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);

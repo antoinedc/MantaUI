@@ -7,7 +7,8 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, cp, symlink, lstat } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createAgentsEngine, pruneChangeRecords, fleetRecap, refreshDay, AgentError, CHANGE_KEEP_MS, CHANGE_MAX, AGENT_CHANGE_OFF, AGENTS_TMUX_SESSION } from "./agents.mjs";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { createAgentsEngine, defaultBranchTips, pruneChangeRecords, fleetRecap, refreshDay, AgentError, CHANGE_KEEP_MS, CHANGE_MAX, AGENT_CHANGE_OFF, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { baseEngineDeps } from "./fixtures/agentEngineDeps.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
@@ -50,6 +51,7 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
     used: {},
     branches: {}, // branch → "landed" | "unknown" (anything else: unmerged)
     branchCalls: [],
+    tipCalls: [],
     scan: (text) => !text.includes("hunter2secret"),
   };
   const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
@@ -60,6 +62,10 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
         w.branchCalls.push(i);
         if (w.branchGate) await w.branchGate;
         return w.branchState ? w.branchState(i) : (w.branches[i.branch] ?? "unmerged");
+      },
+      branchTips: async (i) => {
+        w.tipCalls.push(i);
+        return w.branchTips ? w.branchTips(i) : null; // null: git can't say, so every re-check is a full one (the default of these tests)
       },
       oc: { listMessages: async () => [], readSession: async () => ({ state: "found", session: { id: "ses", directory: "/repo/site" } }) },
       delegate: {
@@ -944,6 +950,96 @@ test("branch verdicts: unmerged is asked again only after minutes (and the old a
     assert.deepEqual(await inProject(f), { m: "yes", u: "unknown" });
   } finally {
     await f.cleanup();
+  }
+});
+
+test("branch verdicts: an unmerged branch whose tips have not moved is re-checked with ONE tip read, not the full check; a moved tip runs the full check", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [job({ id: "m", filesChanged: 2, branch: "b/m", ...endedAt(0) })];
+    let tips = "refs/heads/b/m aaa\nHEAD bbb\nrefs/remotes/origin/HEAD bbb";
+    f.w.branchTips = () => tips;
+    await inProject(f);
+    await f.engine.branchChecksIdle();
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 1], "the first check reads the tips and runs the full check");
+    f.w.clock = T0 + 6 * 60_000; // past BRANCH_RECHECK_MS
+    assert.deepEqual(await inProject(f), { m: "no" }, "the old answer is served meanwhile");
+    await f.engine.branchChecksIdle();
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 2], "nothing moved: one tip read, no full check");
+    f.w.clock = T0 + 12 * 60_000;
+    await inProject(f);
+    await f.engine.branchChecksIdle();
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 3], "still kept on the next re-check (the tip text is compared, not a clock)");
+    // somebody merged it: the remote's default branch moved
+    tips = "refs/heads/b/m aaa\nHEAD bbb\nrefs/remotes/origin/HEAD ccc";
+    f.w.branches = { "b/m": "landed" };
+    f.w.clock = T0 + 18 * 60_000;
+    await inProject(f);
+    await f.engine.branchChecksIdle();
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [2, 4], "a moved tip is a full check");
+    assert.deepEqual(await inProject(f), { m: "yes" });
+    // a failed read of the tips never keeps an answer: the full check runs again
+    const g = await fixture();
+    try {
+      await g.engine.init();
+      g.w.jobs = [job({ id: "u", filesChanged: 2, branch: "b/u", ...endedAt(0) })];
+      await inProject(g);
+      await g.engine.branchChecksIdle();
+      g.w.clock = T0 + 6 * 60_000;
+      await inProject(g);
+      await g.engine.branchChecksIdle();
+      assert.equal(g.w.branchCalls.length, 2, "tips unreadable (null): asked in full, as before");
+    } finally {
+      await g.cleanup();
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("branch tips: ONE git call names where the branch, its pushed copy, HEAD and origin/HEAD stand; the text changes when any of them moves and only then", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "branch-tips-"));
+  const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe" }).toString().trim();
+  const commitFile = async (name) => { await writeFile(join(dir, name), name); git("add", "."); git("commit", "-qm", name); return git("rev-parse", "HEAD"); };
+  const spawnsDuring = async (fn) => {
+    let n = 0;
+    const onSpawn = () => { n++; };
+    subscribe("child_process", onSpawn);
+    try { return [await fn(), n]; } finally { unsubscribe("child_process", onSpawn); }
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    const base = await commitFile("a.txt");
+    git("checkout", "-qb", "feat/x");
+    await commitFile("b.txt");
+    git("checkout", "-q", "main");
+    git("update-ref", "refs/remotes/origin/main", base);
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    const read = () => defaultBranchTips({ directory: dir, branch: "feat/x" });
+    const [first, spawned] = await spawnsDuring(read);
+    assert.equal(spawned, 1, "one git process");
+    assert.match(first, /^HEAD [0-9a-f]{40}\nrefs\/heads\/feat\/x [0-9a-f]{40}\nrefs\/remotes\/origin\/HEAD [0-9a-f]{40}$/);
+    assert.equal(await read(), first, "nothing moved: the same text");
+    git("update-ref", "refs/remotes/origin/feat/x", git("rev-parse", "feat/x"));
+    const pushed = await read();
+    assert.notEqual(pushed, first, "the pushed copy of the branch appeared");
+    git("checkout", "-q", "feat/x");
+    await commitFile("c.txt");
+    const moved = await read();
+    assert.notEqual(moved, pushed, "a new commit on the branch (HEAD is on it too)");
+    git("checkout", "-q", "main");
+    const home = await read();
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "feat/x"));
+    assert.notEqual(await read(), home, "origin/HEAD moved");
+    git("branch", "-D", "feat/x");
+    assert.doesNotMatch(await read(), /refs\/heads\/feat\/x /, "a deleted branch is no tip");
+    assert.equal(await defaultBranchTips({ directory: join(dir, "nowhere"), branch: "x" }), null, "not a repository: no text");
+    assert.equal(await defaultBranchTips({ directory: dir, branch: "--evil" }), null);
+    assert.equal(await defaultBranchTips({ directory: "", branch: "x" }), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
