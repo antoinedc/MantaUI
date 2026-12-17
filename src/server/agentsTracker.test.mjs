@@ -2,7 +2,7 @@
 // take (`tracker_duties`), and the dispatcher's one launch. Fakes for opencode, the delegate and the project registry; nothing live.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile, readFile, realpath } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -815,6 +815,20 @@ test("routines' chat: a project's chat is the topics chat while it exists, else 
     assert.equal(f.world.newWindows.length, 2);
   } finally { await f.cleanup(); }
 });
+
+test("routineFolderOf: a project's folder gives that project's folder; a folder in no project, Manta's own folder (the Box project has none) and a project whose folders are gone give null", () => run(async (f) => {
+  const folder = f.folders[RONDA];
+  assert.equal(await f.engine.routineFolderOf(folder), await realpath(folder));
+  assert.equal(await f.engine.routineFolderOf("/nowhere/x"), null, "a folder in no project");
+  assert.equal(await f.engine.routineFolderOf(""), null);
+  const mantaHome = join(f.world.home, ".manta", "agents", "manta", "home");
+  await mkdir(mantaHome, { recursive: true });
+  f.world.dirSlug.set(mantaHome, "box");
+  f.world.projects.set("box", { slug: "box", canonicalId: "box", displayName: "Box", paths: [] });
+  assert.equal(await f.engine.routineFolderOf(mantaHome), null, "Manta's home maps to a project that has no folder");
+  f.world.projects.get(RONDA).paths = [join(f.base, "projects", "gone")];
+  assert.equal(await f.engine.routineFolderOf(folder), null, "a project with no usable folder left");
+}));
 
 test("routines' chat: two runs of a project that has no chat yet, started together, make ONE chat and both get it as their parent", async () => {
   const holder = { f: null };

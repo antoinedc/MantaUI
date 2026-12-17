@@ -9310,6 +9310,17 @@ export function createAgentsEngine({
     return { slug, name: found.error ? slug : found.name };
   }
   /**
+   * The folder a routine in `directory` runs in: the usable folder of the project that owns it (the lookup its launch makes), or null when the folder
+   * belongs to no project or to one with no folder on this box (Manta's own folders: the "Box" project). Throws when the registry can't be read.
+   */
+  async function routineFolderOf(directory) {
+    if (typeof directory !== "string" || !directory) return null;
+    const found = await registry?.identify?.(directory);
+    if (!found?.slug || !PROJECT_RE.test(found.slug)) return null;
+    const project = await chatProject(found.slug);
+    return project.error ? null : project.folder;
+  }
+  /**
    * The chat a routine's findings go to, `{ sessionId, chatName }`. A project: the topics project chat's live session while it exists, else the
    * most recently active chat Manta leads in the project, else a new chat with Manta in the project's folder (made the way Needs you's "Open
    * conversation" makes one, and reused by every later run). A folder in no project (`project` null): the most recently active chat Manta leads in
@@ -9532,6 +9543,7 @@ export function createAgentsEngine({
     openChat,
     openProjectChat,
     routineProjectOf,
+    routineFolderOf,
     routineChat,
     clearChat,
     chats,
