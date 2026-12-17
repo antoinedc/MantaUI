@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { readRequestFacts, requestTitleOfChild, requestTitleOfMessage } from "./requestFacts.mjs";
+import { readRequestFacts, requestTitleOfChild, requestTitleOfMessage, sourceMessageOfChild } from "./requestFacts.mjs";
 
 const NOW = Date.UTC(2026, 11, 10);
 const DAY = 24 * 3600_000;
@@ -104,5 +104,30 @@ test("the title of the request whose source message is this message: matched on 
     assert.equal(requestTitleOfMessage("msg_a", { path: join(tmpdir(), "no-such-dir-topics", "state.sqlite") }), null);
   } finally {
     s.done();
+  }
+});
+
+test("a launch also counted as work on a second request is still the first request's job: the sorter never files it under two", () => {
+  const dir = mkdtempSync(join(tmpdir(), "topics-reqfacts-link-"));
+  const path = join(dir, "state.sqlite");
+  const store = createRequestStore({ path, now: () => NOW });
+  try {
+    store.enroll({ sessionId: "lead", projectSlug: "envie-0123456789", enabled: true, sinceAt: 0 });
+    const ask = (id, text, at) => {
+      store.reserveHuman({ sessionId: "lead", messageId: id, text, createdAt: at }); store.delivered({ sessionId: "lead", messageId: id, origin: "user" });
+      const [i] = store.classify({ sessionId: "lead", messageId: id, intents: [{ kind: "new", title: text, span: { start: 0, end: text.length, quote: text } }] });
+      return { requestId: i.requestId, source: { userMessageId: id, start: 0, end: text.length, quote: text } };
+    };
+    const old = ask("m-old", "Go ahead", NOW - 2 * DAY), fresh = ask("m-new", "The new ask", NOW - DAY);
+    const op = store.reserveOperation({ sessionId: "lead", messageId: "asst", callId: "c1", agent: "dev", source: old.source, requestId: old.requestId, requestRevision: 1, intent: {}, direct: true, namedByCall: true, turnMessageId: "m-new", before: NOW });
+    assert.equal(store.readList({ sessionId: "lead" }).requests.find((r) => r.request.requestId === fresh.requestId).attempts.count, 1, "the link exists");
+    store.close();
+    const facts = Object.fromEntries(readRequestFacts({ path, now: NOW }).requests.map((r) => [r.id, r]));
+    assert.deepEqual(facts[old.requestId].childSessions, [op.childSessionId]);
+    assert.deepEqual(facts[fresh.requestId].childSessions, [], "the second request holds no child session in the sorting plan");
+    assert.equal(requestTitleOfChild(op.childSessionId, { path }), "Go ahead");
+    assert.equal(sourceMessageOfChild(op.childSessionId, { path }), "m-old");
+  } finally {
+    store.close(); rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -36,7 +36,7 @@ export async function verifyRequestCall(listMessages, tool, input, { replay = fa
   return { callerAgent: msg.info.agent ?? "", model: msg.info.providerID && msg.info.modelID ? { providerID: msg.info.providerID, modelID: msg.info.modelID } : null, startedAt: part.state?.time?.start ?? null, turnMessageId: typeof msg.info.parentID === "string" && msg.info.parentID ? msg.info.parentID : null };
 }
 
-export function createDeliveryJournal(store, path = statePath("requests", "state.sqlite")) {
+export function createDeliveryJournal(store, path = statePath("requests", "state.sqlite"), { now = Date.now, warn = console.warn } = {}) {
   let db;
   function open() {
     if (!db) {
@@ -102,6 +102,19 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
         d.prepare("UPDATE attempt SET status='paused' WHERE id=?").run(a.id);
         d.prepare("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,request_id,request_revision,source_span,intent,agent,status,attempt_id,child_session_id,job_id,launch_message_id,result_message_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(operationId, canonical(["job-resume", key, operationId]), old.input_hash, old.enrollment_id, old.request_id, old.request_revision, old.source_span, old.intent, old.agent, "prepared", attemptId, childSessionId, job.id, launchMessageId, job.completionMessageId);
         d.prepare("INSERT INTO attempt (id,operation_id,request_id,request_revision,session_id,agent,inputs,status) VALUES (?,?,?,?,?,?,?,?)").run(attemptId, operationId, a.request_id, a.request_revision, childSessionId, a.agent, a.inputs, "prepared");
+        // The paused attempt may also count as work on a second request (a launch that cited an older message); its successor must too,
+        // or that request reads as "no work" the moment the job resumes. A failed copy only loses the second request's count.
+        d.exec("SAVEPOINT resume_links");
+        try {
+          for (const l of d.prepare("SELECT request_id,request_revision FROM request_attempt_link WHERE attempt_id=?").all(a.id)) {
+            d.prepare("INSERT OR IGNORE INTO request_attempt_link(attempt_id,request_id,request_revision,linked_at) VALUES (?,?,?,?)").run(attemptId, l.request_id, l.request_revision, now());
+            d.prepare("INSERT OR IGNORE INTO request_journal(request_id,type,item_id) VALUES (?,'attempt-link',?)").run(l.request_id, attemptId);
+          }
+        } catch (err) {
+          d.exec("ROLLBACK TO resume_links");
+          warn("[requests] couldn't carry a resumed job's second request link over:", err?.code ?? err?.message ?? "error");
+        }
+        d.exec("RELEASE resume_links");
         const rec = { operationId, key, jobId: job.id, parentOperationId: old.id, actor: "agent", requestTracking: { ...job.requestTracking, operationId, attemptId } };
         d.prepare("INSERT INTO request_delivery VALUES ('resume',?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data").run(key, JSON.stringify(rec));
         d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
@@ -113,7 +126,7 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
 }
 
 export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, moveSession, moveWait = {}, isLed = async () => false, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now, warn = console.warn }) {
-  const journal = createDeliveryJournal(store, path);
+  const journal = createDeliveryJournal(store, path, { now, warn });
   const snapshots = suppliedSnapshots ?? createSnapshots({ root: snapshotRoot, journal, now, warn });
   const owners = new Set();
   let onChanged = () => {};
@@ -344,12 +357,15 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
         } catch (e) { warn("[requests] couldn't read the continued task:", e?.code ?? e?.message); }
       }
       const before = Number.isSafeInteger(verified.startedAt) ? verified.startedAt : now();
-      const target = store.attachTarget({ sessionId: input.sessionID, source: hint.source, requestId: hint.requestId, turnMessageId: verified.turnMessageId, before, project: input.project || null, title: input.title || "" });
+      const target = store.attachTarget({ sessionId: input.sessionID, source: hint.source, requestId: hint.requestId, turnMessageId: verified.turnMessageId, before, project: input.project || null, title: input.title || "",
+        // Only what the call itself carried counts as a citation; a source or request taken from a continued job names nothing.
+        named: { source: input.source != null, requestId: input.requestId != null } });
       if (!target.requestId) return fallback(target.reason);
       const acceptedInput = { ...input, source: target.source, requestId: target.requestId, requestRevision: target.requestRevision };
       const facts = { key, hash, tool, input, acceptedInput, verified, attachedBy: target.why };
       try {
-        const op = store.reserveOperation({ sessionId: input.sessionID, messageId: input.messageID, callId: input.callID, agent: input.agent || input.subagent_type || "general", source: target.source, requestId: target.requestId, requestRevision: target.requestRevision, inputEvidenceIds: input.inputEvidenceIds, continuationOperationId, dispatchRecord: facts, intent: { tool, input: publicInput(input) }, direct: true });
+        const op = store.reserveOperation({ sessionId: input.sessionID, messageId: input.messageID, callId: input.callID, agent: input.agent || input.subagent_type || "general", source: target.source, requestId: target.requestId, requestRevision: target.requestRevision, inputEvidenceIds: input.inputEvidenceIds, continuationOperationId, dispatchRecord: facts, intent: { tool, input: publicInput(input) }, direct: true,
+          namedByCall: target.byCaller, turnMessageId: verified.turnMessageId, before });
         rec = { ...facts, operationId: op.operationId };
       } catch (e) {
         // A reservation that did commit (a stop right after it) is the call's operation: continue it rather than start another.

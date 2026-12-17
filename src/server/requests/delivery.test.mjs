@@ -5,13 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch } from "./delivery.mjs";
+import { DatabaseSync } from "node:sqlite";
 import { git } from "./snapshots.mjs";
 import { writeFile, readFile, symlink, stat } from "node:fs/promises";
 
 async function world(t, extra = {}) {
   const root = await mkdtemp(join(tmpdir(), "request-delivery-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
+  const warnings = [];
+  const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10, warn: (...a) => warnings.push(a.join(" ")) });
   store.enroll({ sessionId: "lead", projectSlug: "pilot-1234567890", enabled: true });
   store.reserveHuman({ sessionId: "lead", messageId: "human", text: "Build the seeded table", createdAt: 10 });
   store.delivered({ sessionId: "lead", messageId: "human", origin: "user" });
@@ -19,7 +21,6 @@ async function world(t, extra = {}) {
   const args = { agent: "dev", title: "Sort table", brief: "Implement both directions", source };
   const body = { ...args, sessionID: "lead", messageID: "assistant", callID: "call" };
   const messages = [{ info: { id: "assistant", role: "assistant", agent: "build" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "call", state: { status: "running", input: args, time: { start: 11 } } }] }];
-  const warnings = [];
   const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), listMessages: async () => messages, warn: (...a) => warnings.push(a.join(" ")),
     isLed: async (sid) => sid === "lead", snapshotRoot: join(root, "snapshots"), repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic" }), ...extra });
   t.after(() => { delivery.close(); store.close(); });
@@ -958,4 +959,91 @@ test("while an operation is still waiting to bind to a request, no request count
   assert.equal(w.delivery.journal.requestSettled(request.requestId), false);
   await w.delivery.maintain();
   assert.equal(w.delivery.journal.get("snapshot", "old-job").pruned, undefined);
+});
+
+// ---- #40: a launch that cites an older message also counts as work on the newest waiting request
+// The 11-Dec story: the day-1 ask is classified, a new ask arrives, and the lead's turn for the new ask names the old message.
+const newAsk = "Add the other thing";
+async function secondAsk(w, { classify = true } = {}) {
+  w.store.reserveHuman({ sessionId: "lead", messageId: "human2", text: newAsk, createdAt: 12 });
+  w.store.delivered({ sessionId: "lead", messageId: "human2", origin: "user" });
+  if (classify) w.store.classify({ sessionId: "lead", messageId: "human2", intents: [{ kind: "new", title: newAsk, span: { start: 0, end: newAsk.length, quote: newAsk } }] });
+  w.messages[0].info.parentID = "human2"; // the turn answers the new ask
+}
+const requestsOf = (w) => Object.fromEntries(w.store.readList({ sessionId: "lead", limit: 50 }).requests.map((r) => [r.title, r]));
+const linkRows = (w) => { const d = new DatabaseSync(join(w.root, "state.sqlite")); try { return d.prepare("SELECT attempt_id,request_id FROM request_attempt_link").all().map((r) => ({ ...r })); } finally { d.close(); } };
+
+test("#40 a launch naming the day-1 message through the real dispatch step gives the day-2 ask the job too, once, whatever the agents are called", async (t) => {
+  const facts = [];
+  for (const agent of ["dev", "zeta-12"]) {
+    const w = await world(t); w.classify(); await secondAsk(w);
+    const c = counter();
+    const input = call(w, { ...w.args, agent }, "citing");
+    const first = await w.delivery.dispatch({ tool: "agent_handoff", input, launch: trackedLaunch(c) });
+    assert.equal(first.status, "started", JSON.stringify(first));
+    const { "Sort table": A, [newAsk]: B } = requestsOf(w);
+    assert.equal(first.request.requestId, A.request.requestId, "the attempt is under the cited request");
+    assert.deepEqual(B.work.running.map((r) => r.attemptId), [first.attemptId]);
+    assert.deepEqual(A.work.running.map((r) => r.attemptId), [first.attemptId]);
+    assert.deepEqual([B.attempts.count, A.attempts.count, B.state], [1, 1, "awaiting_answer"]);
+    assert.deepEqual(linkRows(w), [{ attempt_id: first.attemptId, request_id: B.request.requestId }]);
+    // An identical replay returns the first result and links nothing more.
+    const again = await w.delivery.dispatch({ tool: "agent_handoff", input, launch: trackedLaunch(c) });
+    assert.equal(again.operationId, first.operationId);
+    assert.equal(c.inputs.length, 1);
+    assert.equal(linkRows(w).length, 1);
+    facts.push({ A: [A.work.running.length, A.work.finishedCount, A.attempts.count], B: [B.work.running.length, B.work.finishedCount, B.attempts.count], links: linkRows(w).length });
+  }
+  assert.deepEqual(facts[1], facts[0], "other agent names, the same facts");
+});
+
+test("#40 a link that can't be recorded never stops the launch: it starts on the cited request, the reply has no error, one line is logged", async (t) => {
+  const w = await world(t); w.classify(); await secondAsk(w);
+  const d = new DatabaseSync(join(w.root, "state.sqlite"));
+  d.exec("CREATE TRIGGER link_fails BEFORE INSERT ON request_attempt_link BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"); d.close();
+  const c = counter();
+  const reply = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, w.args, "link-fails"), launch: trackedLaunch(c) });
+  assert.equal(reply.status, "started", JSON.stringify(reply));
+  assert.equal("error" in reply, false);
+  assert.equal(c.untracked.length, 0, "still a tracked launch");
+  assert.equal(reply.request.requestId, requestsOf(w)["Sort table"].request.requestId);
+  assert.equal(w.warnings.filter((x) => x.startsWith("[requests]")).length, 1);
+  assert.equal(requestsOf(w)[newAsk].attempts.count, 0);
+});
+
+test("#40 a continuation that names nothing makes no link; the same call naming the old message does", async (t) => {
+  let jobs = [];
+  const w = await world(t, { readJobs: async () => jobs }); w.classify();
+  const c = counter();
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, w.args, "first"), launch: trackedLaunch(c) });
+  assert.equal(first.status, "started", JSON.stringify(first));
+  jobs = [{ id: first.jobId, parentSessionID: "lead", status: "done", requestTracking: { operationId: first.operationId, request: first.request } }];
+  await secondAsk(w);
+  const { source: _s, ...bare } = w.args;
+  const continued = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...bare, continueJob: first.jobId }, "continues"), launch: trackedLaunch(c) });
+  assert.equal(continued.status, "started", JSON.stringify(continued));
+  assert.equal(continued.request.requestId, first.request.requestId, "it continues on the request of the job it continues");
+  assert.deepEqual(linkRows(w), [], "it cites nothing, so the new ask isn't linked");
+  const naming = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, continueJob: first.jobId }, "continues-naming"), launch: trackedLaunch(c) });
+  assert.equal(naming.status, "started", JSON.stringify(naming));
+  assert.deepEqual(linkRows(w).map((l) => l.attempt_id), [naming.attemptId]);
+});
+
+test("#40 a resumed job's new attempt keeps the second request's link, so that request doesn't drop back to no work", async (t) => {
+  const w = await world(t); w.classify(); await secondAsk(w);
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, w.args, "to-resume"), launch: trackedLaunch(counter()) });
+  assert.equal(first.status, "started", JSON.stringify(first));
+  const B = () => requestsOf(w)[newAsk];
+  assert.equal(B().work.running.length, 1);
+  const job = { id: first.jobId, attempt: 1, childSessionID: first.childSessionId, completionMessageId: "msg-complete", requestTracking: { request: first.request, operationId: first.operationId, attemptId: first.attemptId } };
+  const resumed = w.delivery.journal.reserveResume(job);
+  const successor = resumed.requestTracking.attemptId;
+  assert.notEqual(successor, first.attemptId);
+  assert.deepEqual(B().work.running.map((r) => r.attemptId), [successor], "the new attempt counts; the paused one doesn't");
+  assert.equal(B().attempts.count, 2);
+  assert.deepEqual(linkRows(w).map((l) => l.attempt_id).sort(), [first.attemptId, successor].sort());
+  assert.deepEqual(w.store.readEvidence({ request: { projectSlug: "pilot-1234567890", requestId: B().request.requestId } }).items.map((i) => i.type), ["revision", "attempt-link", "attempt-link"]);
+  // Reserving the same resume again copies nothing twice.
+  w.delivery.journal.reserveResume(job);
+  assert.equal(linkRows(w).length, 2);
 });

@@ -13,8 +13,8 @@ const PROJECT = "pilot-0123456789";
 function world(t) {
   const dir = mkdtempSync(join(tmpdir(), "manta-requests-"));
   const path = join(dir, "requests", "state.sqlite");
-  const w = { now: 1_000, commits: 0, path };
-  const make = () => createRequestStore({ path, now: () => w.now, onCommit: () => w.commits++ });
+  const w = { now: 1_000, commits: 0, path, warnings: [] };
+  const make = () => createRequestStore({ path, now: () => w.now, onCommit: () => w.commits++, warn: (...a) => w.warnings.push(a.join(" ")) });
   let store = make();
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   w.reopen = () => { store.close(); store = make(); return store; };
@@ -681,4 +681,281 @@ test("a store created now has the tracker's tables and no safety copy to make", 
   assert.ok(check.prepare("SELECT name FROM sqlite_master WHERE name='dispatch'").get());
   check.close();
   assert.deepEqual(readdirSync(join(w.path, "..")).filter((n) => n.includes(".pre-v")), []);
+});
+
+// ---- #40: a launch that cites an older message also counts as work on the newest waiting request
+function ask(s, messageId, text, at, { classify = true, project } = {}) {
+  s.reserveHuman({ sessionId: "lead", messageId, text, createdAt: at });
+  s.delivered({ sessionId: "lead", messageId, origin: "user" });
+  if (!classify) return null;
+  return classifyAsk(s, messageId, text, project);
+}
+function classifyAsk(s, messageId, text, project) {
+  const [i] = s.classify({ sessionId: "lead", messageId, intents: [{ kind: "new", title: text, ...(project ? { project } : {}), span: { start: 0, end: text.length, quote: text } }] });
+  return { ref: { projectSlug: PROJECT, requestId: i.requestId }, source: { userMessageId: messageId, start: 0, end: text.length, quote: text } };
+}
+let callSeq = 0;
+// A launch of the lead that names `cited`; `turn` is the message its turn answers, `before` the moment the tool call started.
+function citing(s, cited, { turn = null, before = 10_000, named = true, agent = "dev", callId = `call-${++callSeq}` } = {}) {
+  return s.reserveOperation({ sessionId: "lead", messageId: "assistant-1", callId, agent, source: cited.source, requestId: cited.ref.requestId, requestRevision: 1, intent: {}, direct: true, namedByCall: named, turnMessageId: turn, before });
+}
+const rowOf = (s, h) => s.readList({ sessionId: "lead", limit: 50 }).requests.find((r) => r.request.requestId === h.ref.requestId);
+const raw = (w, sql, ...args) => { const d = new DatabaseSync(w.path); try { return d.prepare(sql).all(...args).map((r) => ({ ...r })); } finally { d.close(); } };
+const links = (w) => raw(w, "SELECT attempt_id,request_id FROM request_attempt_link ORDER BY rowid");
+function started(s, op) { s.transitionOperation(op.operationId, "launching"); s.transitionOperation(op.operationId, "started"); }
+
+test("#40 the 11-Dec replay: the lead names the day-1 message, and the day-2 ask shows the job too", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-1009", "Go ahead", 100), b = ask(s, "m-1508", "Build the new thing", 500);
+  const op = citing(s, a, { turn: "m-1508" });
+  assert.equal(op.request.requestId, a.ref.requestId, "the attempt stays under the request the call cited");
+  const [A, B] = [rowOf(s, a), rowOf(s, b)];
+  assert.deepEqual(B.work.running.map((r) => r.attemptId), [op.attemptId], "the waiting ask lists the job as its work");
+  assert.deepEqual(A.work.running.map((r) => r.attemptId), [op.attemptId], "the cited request keeps it");
+  assert.equal(B.attempts.count, 1);
+  assert.deepEqual(B.attempts.current.map((x) => x.attemptId), [op.attemptId]);
+  assert.equal(B.state, "awaiting_answer", "linking work answers nothing");
+  assert.equal(raw(w, "SELECT COUNT(*) AS n FROM attempt")[0].n, 1, "one job, one attempt");
+  assert.equal(raw(w, "SELECT COUNT(*) AS n FROM operation")[0].n, 1);
+  assert.deepEqual(links(w), [{ attempt_id: op.attemptId, request_id: b.ref.requestId }]);
+  // The timeline of the waiting ask shows the attempt as it is: it still names the request the call cited.
+  const items = s.readEvidence({ request: b.ref }).items;
+  assert.deepEqual(items.map((i) => i.type), ["revision", "attempt-link"]);
+  assert.equal(items[1].item.attemptId, op.attemptId);
+  assert.equal(items[1].item.request.requestId, a.ref.requestId);
+  assert.deepEqual(s.readEvidence({ request: a.ref }).items.map((i) => i.type), ["revision", "attempt"]);
+  // Paged one at a time, the link is neither lost nor repeated.
+  const seen = []; let next = null;
+  do { const p = s.readEvidence({ request: b.ref, limit: 1, cursor: next }); seen.push(...p.items.map((i) => i.type)); next = p.nextCursor; } while (next);
+  assert.deepEqual(seen, ["revision", "attempt-link"]);
+  assert.equal(s.readDetail(b.ref).request.evidence.at(-1).type, "attempt-link");
+});
+
+test("#40 readers that must ignore the link do: reports, code versions and the model's context stay with the cited request", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Go ahead", 100), b = ask(s, "m-b", "Build the new thing", 500);
+  const op = citing(s, a, { turn: "m-b" });
+  started(s, op);
+  assert.equal(s.scopeForReport({ sessionId: op.childSessionId }).request.requestId, a.ref.requestId, "the job reports on the request it cited");
+  assert.throws(() => s.recordEvidence({ request: b.ref, requestRevision: 1, attemptId: op.attemptId, sourceKey: "cv", kind: "code-version", summary: "v", payload: { commitSha: "a".repeat(40) }, observedAt: 1 }), { code: "not_found" });
+  s.recordEvidence({ request: a.ref, requestRevision: 1, attemptId: op.attemptId, sourceKey: "cv", kind: "code-version", summary: "v", payload: { commitSha: "a".repeat(40) }, observedAt: 1 });
+  assert.equal(rowOf(s, a).work.latestCodeVersion.commitSha, "a".repeat(40));
+  assert.equal(rowOf(s, b).work.latestCodeVersion, null, "one code version is not the result of two requests");
+  const child = s.context({ sessionId: op.childSessionId });
+  assert.deepEqual(child.requests.map((r) => r.request.requestId), [a.ref.requestId]);
+  assert.ok(!JSON.stringify(child).includes(b.ref.requestId), "the model's own context never names the second request");
+  assert.equal(rowOf(s, b).work.finishedCount, 0);
+  s.transitionOperation(op.operationId, "terminal");
+  assert.equal(rowOf(s, b).work.finishedCount, 1, "finished work counts for the second request");
+  assert.deepEqual(rowOf(s, b).work.running, []);
+});
+
+test("#40 no link when the launch names the newest message or the box picked the request", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Newer ask", 500);
+  citing(s, a, { turn: "m-b", named: false });
+  assert.deepEqual(links(w), [], "a request the box picked itself is never linked");
+  citing(s, b, { turn: "m-b" });
+  assert.deepEqual(links(w), [], "naming the newest waiting message: only that request");
+});
+
+test("#40 an ask that arrives after the cut-off, while the lead is still working on an earlier one, is never linked", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Newer ask", 500);
+  const late = ask(s, "m-late", "An ask sent mid-turn", 900);
+  const op = citing(s, a, { turn: "m-b" });
+  assert.deepEqual(links(w), [{ attempt_id: op.attemptId, request_id: b.ref.requestId }], "b is still the newest waiting request at the turn's message");
+  assert.deepEqual(rowOf(s, late).work.running, []);
+  assert.equal(rowOf(s, late).attempts.count, 0);
+});
+
+test("#40 a request that already has work or an answer is never linked, and the next-newest waiting one is not either", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Middle ask", 300), c = ask(s, "m-c", "Newest ask", 500);
+  const own = citing(s, c, { turn: "m-c" }); // c has work of its own now
+  assert.deepEqual(links(w), []);
+  citing(s, a, { turn: "m-c" });
+  assert.deepEqual(links(w), [], "c has work, so nothing is linked, and b isn't linked in its place");
+  assert.equal(rowOf(s, b).attempts.count, 0);
+  assert.ok(own.attemptId);
+  // An answer: the newest request is answered, so it isn't waiting and the old cited request is the only candidate.
+  const w2 = world(t), s2 = w2.store;
+  s2.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a2 = ask(s2, "m-a", "Old ask", 100), b2 = ask(s2, "m-b", "Newer ask", 500);
+  s2.saveAnswers({ key: "ans", sessionId: "lead", source: { messageId: "r", createdAt: 600, completedAt: 601, observedAt: 602 }, answers: [{ request: b2.ref, requestRevision: 1, receiptIds: [], coverage: "answer", findings: [{ partId: "p", start: 0, end: 1, quote: "x" }] }] });
+  citing(s2, a2, { turn: "m-b" });
+  assert.deepEqual(links(w2), []);
+});
+
+test("#40 a request about another project is not linked", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Other project ask", 500, { project: "tenanture-1b2c3d4e5f" });
+  citing(s, a, { turn: "m-b" });
+  assert.deepEqual(links(w), []);
+  assert.equal(rowOf(s, b).attempts.count, 0);
+});
+
+test("#40 a long-running request keeps getting work without linking anything when no newer ask is waiting", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Long ask", 100);
+  finish(s, citing(s, a)); finish(s, citing(s, a));
+  const b = ask(s, "m-b", "Newer ask", 500);
+  s.saveAnswers({ key: "ans", sessionId: "lead", source: { messageId: "r", createdAt: 600, completedAt: 601, observedAt: 602 }, answers: [{ request: b.ref, requestRevision: 1, receiptIds: [], coverage: "answer", findings: [{ partId: "p", start: 0, end: 1, quote: "x" }] }] });
+  citing(s, a, { turn: "m-b" });
+  assert.deepEqual(links(w), []);
+  assert.equal(rowOf(s, a).work.finishedCount, 2);
+  assert.equal(rowOf(s, a).attempts.count, 3);
+});
+
+test("#40 two launches in one turn: the first links the waiting ask, the second finds it already has work", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Newer ask", 500);
+  const first = citing(s, a, { turn: "m-b" }), second = citing(s, a, { turn: "m-b" });
+  assert.deepEqual(links(w), [{ attempt_id: first.attemptId, request_id: b.ref.requestId }]);
+  assert.equal(rowOf(s, a).attempts.count, 2);
+  assert.equal(rowOf(s, b).attempts.count, 1);
+  assert.notEqual(second.attemptId, first.attemptId);
+});
+
+test("#40 a newer ask that isn't classified yet blocks the link: it must not land on an older waiting request", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Middle ask", 300);
+  ask(s, "m-c", "The real, newest ask", 500, { classify: false });
+  citing(s, a, { turn: "m-c" });
+  assert.deepEqual(links(w), [], "neither the unclassified ask nor the older waiting one gets the job");
+  assert.equal(rowOf(s, b).attempts.count, 0);
+  // Once it is classified the same launch finds it as the newest waiting request.
+  const c = classifyAsk(s, "m-c", "The real, newest ask");
+  const op = citing(s, a, { turn: "m-c" });
+  assert.deepEqual(links(w), [{ attempt_id: op.attemptId, request_id: c.ref.requestId }]);
+  assert.equal(rowOf(s, b).attempts.count, 0);
+});
+
+test("#40 the cut-off: an absent turn message means the call's start; a turn that isn't a person's message makes no link", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Newer ask", 500);
+  citing(s, a, { turn: "scheduled-prompt-1", before: 10_000 });
+  assert.deepEqual(links(w), [], "the turn's message isn't a delivered human message (a scheduled prompt): nothing was read, so nothing is linked");
+  citing(s, a, { turn: null, before: 400 });
+  assert.deepEqual(links(w), [], "b was sent after the call started");
+  citing(s, a, { turn: "m-a", before: 10_000 });
+  assert.deepEqual(links(w), [], "the turn answers the old message: b arrived after it");
+  citing(s, a, { turn: null, before: Number.NaN });
+  assert.deepEqual(links(w), [], "no known cut-off, no link");
+  const op = citing(s, a, { turn: null, before: 10_000 });
+  assert.deepEqual(links(w), [{ attempt_id: op.attemptId, request_id: b.ref.requestId }], "with no turn message the call's start is the cut-off");
+});
+
+test("#40 a link that can't be written rolls back alone: the launch still binds to the cited request and one line is logged", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Newer ask", 500);
+  s.available();
+  const d = new DatabaseSync(w.path);
+  d.exec("CREATE TRIGGER link_fails BEFORE INSERT ON request_attempt_link BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+  const op = citing(s, a, { turn: "m-b" });
+  assert.equal(op.request.requestId, a.ref.requestId);
+  assert.equal(op.status, "prepared");
+  assert.deepEqual(links(w), []);
+  assert.equal(rowOf(s, a).attempts.count, 1, "the attempt and its timeline entry are kept");
+  assert.deepEqual(s.readEvidence({ request: b.ref }).items.map((i) => i.type), ["revision"], "the failed link left no timeline entry");
+  assert.equal(w.warnings.length, 1);
+  assert.match(w.warnings[0], /^\[requests\]/);
+  d.exec("DROP TRIGGER link_fails"); d.close();
+  citing(s, a, { turn: "m-b" });
+  assert.equal(links(w).length, 1, "the next launch links normally");
+});
+
+test("#40 an identical replay returns the first result and adds no second link, whatever the decision's facts are by then", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Newer ask", 500);
+  const first = citing(s, a, { turn: "m-b", callId: "same-call" });
+  const again = citing(s, a, { turn: "m-b", callId: "same-call" });
+  const changedFacts = citing(s, a, { turn: null, before: 1, named: false, callId: "same-call" });
+  assert.equal(again.operationId, first.operationId);
+  assert.equal(changedFacts.operationId, first.operationId, "the decision's facts aren't part of the fingerprint");
+  assert.deepEqual(links(w), [{ attempt_id: first.attemptId, request_id: b.ref.requestId }]);
+  assert.equal(raw(w, "SELECT COUNT(*) AS n FROM request_journal WHERE type='attempt-link'")[0].n, 1);
+});
+
+test("#40 a launch that never started doesn't make its request read as worked on, and its link doesn't block the next one", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Newer ask", 500);
+  const first = citing(s, a, { turn: "m-b" });
+  s.transitionOperation(first.operationId, "never_started");
+  assert.deepEqual(rowOf(s, b).work.running, [], "a never-started attempt isn't running work");
+  const second = citing(s, a, { turn: "m-b" });
+  assert.deepEqual(links(w).map((l) => l.attempt_id), [first.attemptId, second.attemptId], "b had no work, so it was linked again");
+  assert.deepEqual(rowOf(s, b).work.running.map((r) => r.attemptId), [second.attemptId]);
+  // The same holds for the waiting request's own attempt.
+  const w2 = world(t), s2 = w2.store;
+  s2.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a2 = ask(s2, "m-a", "Old ask", 100), b2 = ask(s2, "m-b", "Newer ask", 500);
+  s2.transitionOperation(citing(s2, b2, { turn: "m-b" }).operationId, "never_started");
+  const op = citing(s2, a2, { turn: "m-b" });
+  assert.deepEqual(links(w2), [{ attempt_id: op.attemptId, request_id: b2.ref.requestId }]);
+});
+
+test("#40 the box's own pick and a continuation that names nothing are not citations", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100); ask(s, "m-b", "Newer ask", 500);
+  const call = { sessionId: "lead", turnMessageId: "m-b", before: 10_000 };
+  assert.equal(s.attachTarget({ ...call, source: a.source }).byCaller, true);
+  assert.equal(s.attachTarget({ ...call, requestId: a.ref.requestId }).byCaller, true);
+  assert.equal(s.attachTarget({ ...call, source: a.source, named: { source: false, requestId: false } }).byCaller, false, "a source taken from a continued job names nothing");
+  assert.equal(s.attachTarget({ ...call, requestId: a.ref.requestId, named: { source: true, requestId: false } }).byCaller, false);
+  assert.equal(s.attachTarget(call).byCaller, false, "the most recent ask is the box's pick");
+});
+
+test("#40 an older store gains the link table on open: schema stays 4, no row is rewritten, no safety copy, a second open changes nothing", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100); ask(s, "m-b", "Newer ask", 500);
+  finish(s, citing(s, a, { turn: null }));
+  s.close();
+  // A schema 4 store as the build before this change left it: no link table.
+  const old = new DatabaseSync(w.path);
+  old.exec("DROP INDEX request_attempt_link_request; DROP TABLE request_attempt_link");
+  assert.equal(old.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'request_attempt_link%'").get().n, 0);
+  const dump = () => JSON.stringify(["request", "request_revision", "source", "operation", "attempt", "request_journal", "request_answer", "evidence"].map((n) => old.prepare(`SELECT * FROM ${n} ORDER BY rowid`).all()));
+  const before = dump(), revision = old.prepare("SELECT revision FROM meta").get().revision;
+  assert.equal(old.prepare("PRAGMA user_version").get().user_version, 4);
+  const copies = []; const reopened = createRequestStore({ path: w.path, now: () => 1_000, copyStore: () => copies.push("copy") });
+  t.after(() => reopened.close());
+  reopened.available();
+  assert.equal(old.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('request_attempt_link','request_attempt_link_request')").get().n, 2);
+  assert.equal(old.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.equal(dump(), before, "no existing row is rewritten");
+  assert.equal(old.prepare("SELECT revision FROM meta").get().revision, revision);
+  assert.deepEqual(copies, [], "no safety copy");
+  assert.ok(reopened.readList({ sessionId: "lead" }).requests.every((r) => r.work.running.length === 0), "an empty link table reads as before");
+  reopened.close();
+  createRequestStore({ path: w.path, now: () => 1_000, copyStore: () => copies.push("copy") }).available();
+  assert.equal(dump(), before);
+  assert.equal(old.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.deepEqual(copies, []);
+  old.close();
+});
+
+test("#40 the timeline never fails on an entry type this build doesn't know", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100);
+  const d = new DatabaseSync(w.path);
+  d.prepare("INSERT INTO request_journal(request_id,type,item_id) VALUES (?,?,?)").run(a.ref.requestId, "from-a-newer-build", "x-1");
+  d.close();
+  assert.deepEqual(s.readEvidence({ request: a.ref }).items.map((i) => [i.type, i.item.itemId ?? null]), [["revision", null], ["from-a-newer-build", "x-1"]]);
 });

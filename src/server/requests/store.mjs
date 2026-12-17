@@ -33,7 +33,7 @@ function exactSpan(text, span) {
 
 /** Lazy factory: construction never creates a store. Unsupported/corrupt/newer
  * schemas throw on use; they are never replaced with an empty database. */
-export function createRequestStore({ path = statePath("requests", "state.sqlite"), now = Date.now, onCommit = () => {}, copyStore = copyStoreBeforeV3 } = {}) {
+export function createRequestStore({ path = statePath("requests", "state.sqlite"), now = Date.now, onCommit = () => {}, copyStore = copyStoreBeforeV3, warn = console.warn } = {}) {
   let db;
   function open() {
     if (db) return db;
@@ -138,7 +138,9 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE INDEX IF NOT EXISTS request_answer_scope ON request_answer(request_id,seq);
         CREATE TABLE IF NOT EXISTS request_mutation (id TEXT PRIMARY KEY, input_hash TEXT NOT NULL, result TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS request_label (request_id TEXT PRIMARY KEY, implicit INTEGER NOT NULL DEFAULT 0, project TEXT, explicit INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS request_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, type TEXT NOT NULL, item_id TEXT NOT NULL, UNIQUE(type,item_id));`);
+        CREATE TABLE IF NOT EXISTS request_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, type TEXT NOT NULL, item_id TEXT NOT NULL, UNIQUE(type,item_id));
+        CREATE TABLE IF NOT EXISTS request_attempt_link (attempt_id TEXT NOT NULL, request_id TEXT NOT NULL, request_revision INTEGER NOT NULL, linked_at INTEGER NOT NULL, PRIMARY KEY(attempt_id,request_id));
+        CREATE INDEX IF NOT EXISTS request_attempt_link_request ON request_attempt_link(request_id);`);
       // Older v1 checkpoints already contain immutable uncertain outputs. Add
       // server-issued selectors without rewriting their accepted JSON/hash.
       for (const s of d.prepare("SELECT s.enrollment_id,s.message_id,j.value AS intent FROM source s JOIN json_each(s.classification) j LEFT JOIN request_clarification c ON c.message_id=s.message_id AND c.start=json_extract(j.value,'$.span.start') AND c.end=json_extract(j.value,'$.span.end') WHERE json_extract(j.value,'$.kind')='uncertain' AND c.id IS NULL").all()) {
@@ -315,8 +317,20 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
   }) }; }
   // The plain facts of a request's work, newest first where "latest": counts of running and finished work, the newest code version and
   // the newest report. Derived from stored facts only; nothing here is a state tracking acts on.
+  // The attempts that count as a request's work: its own, plus those linked to it (a launch that cited an older message also counts
+  // as work on the newest request still waiting for work; see `linkWaitingRequest`). `current` keeps the ones on its current revision.
+  // Only the work counts and the timeline read this. Report authority, code versions and the model's request context stay on the
+  // attempt's own request, and so does the topic sorter (topics/requestFacts.mjs): none of them may read the link table.
+  function attemptsOf(r, { current = false, newestFirst = false, limit = -1 } = {}) {
+    const own = current ? "AND a.request_revision=?" : "", linked = current ? "AND l.request_revision=?" : "";
+    const args = current ? [r.id, r.revision, r.id, r.revision] : [r.id, r.id];
+    return all(`SELECT * FROM (
+      SELECT a.*,a.rowid AS rid FROM attempt a WHERE a.request_id=? ${own}
+      UNION ALL SELECT a.*,a.rowid AS rid FROM attempt a JOIN request_attempt_link l ON l.attempt_id=a.id WHERE l.request_id=? ${linked}
+    ) ORDER BY rid ${newestFirst ? "DESC" : ""} LIMIT ?`, ...args, limit);
+  }
   function workOf(r) {
-    const attempts = all("SELECT id,agent,status,started_at FROM attempt WHERE request_id=? ORDER BY rowid", r.id);
+    const attempts = attemptsOf(r);
     const newest = (kind) => get("SELECT * FROM evidence WHERE request_id=? AND kind=? ORDER BY seq DESC LIMIT 1", r.id, kind);
     const version = newest("code-version"), report = newest("report");
     const latestReport = report ? (() => { const d = parse(report.data); return { id: report.id, label: d.payload?.label ?? null, firstLine: d.summary ?? "", agent: d.payload?.agent ?? null, recordedAt: report.recorded_at }; })() : null;
@@ -325,22 +339,27 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       finishedCount: attempts.filter((a) => a.status === "terminal").length,
       latestCodeVersion: version ? { id: version.id, commitSha: parse(version.data).payload?.commitSha ?? null, attemptId: version.attempt_id, agent: version.attempt_id ? get("SELECT agent FROM attempt WHERE id=?", version.attempt_id)?.agent ?? null : null, recordedAt: version.recorded_at } : null,
       latestReport,
-      unknownStart: Boolean(get("SELECT 1 AS x FROM operation WHERE request_id=? AND status='unknown' LIMIT 1", r.id)),
+      unknownStart: Boolean(get("SELECT 1 AS x FROM operation WHERE request_id=? AND status='unknown' LIMIT 1", r.id) ?? get("SELECT 1 AS x FROM operation o JOIN request_attempt_link l ON l.attempt_id=o.attempt_id WHERE l.request_id=? AND o.status='unknown' LIMIT 1", r.id)),
     };
   }
   function wireRow(r) {
     const answer = get("SELECT * FROM request_answer WHERE request_id=? AND request_revision=? ORDER BY seq DESC LIMIT 1", r.id, r.revision);
-    const current = all("SELECT * FROM attempt WHERE request_id=? AND request_revision=? ORDER BY rowid DESC LIMIT 20", r.id, r.revision);
+    const current = attemptsOf(r, { current: true, newestFirst: true, limit: 20 });
     return { ...row(r), state: answer ? (parse(answer.data).coverage === "partial" ? "partial" : "answer_available") : "awaiting_answer",
       currentAnswer: answer ? answerRead(answer) : null, delivery: null, work: workOf(r),
-      attempts: { count: Number(get("SELECT COUNT(*) AS n FROM attempt WHERE request_id=?", r.id).n), current: current.map((a) => ({ ...attemptRead(a), jobId: get("SELECT job_id FROM operation WHERE id=?", a.operation_id)?.job_id ?? null, sourceAvailable: true })) },
+      attempts: { count: Number(get("SELECT (SELECT COUNT(*) FROM attempt WHERE request_id=?)+(SELECT COUNT(*) FROM request_attempt_link WHERE request_id=?) AS n", r.id, r.id).n), current: current.map((a) => ({ ...attemptRead(a), jobId: get("SELECT job_id FROM operation WHERE id=?", a.operation_id)?.job_id ?? null, sourceAvailable: true })) },
       sourceAvailable: true };
   }
   // The timeline holds every fact of a request in the order it was recorded: its revisions, its answers and files, its work and the evidence.
   function journalItem(j) {
     if (j.type === "evidence") return evidenceRead(get("SELECT * FROM evidence WHERE id=?", j.item_id));
-    if (j.type === "attempt") return attemptRead(get("SELECT * FROM attempt WHERE id=?", j.item_id));
+    // An `attempt-link` is the same attempt record as the attempt's own entry: it still names the request the launch cited.
+    if (j.type === "attempt" || j.type === "attempt-link") return attemptRead(get("SELECT * FROM attempt WHERE id=?", j.item_id));
     if (j.type === "answer") { const a = get("SELECT * FROM request_answer WHERE id=?", j.item_id); return answerRead(a); }
+    // An entry type this build doesn't know is shown as a bare stub: a timeline never fails on a newer build's entry. (A build older than
+    // this change reads every unknown type as a revision and throws, so a downgraded box can't read the detail or evidence of a request
+    // that holds an `attempt-link` entry.)
+    if (j.type !== "revision") return { type: j.type, itemId: j.item_id };
     const [requestId, revision] = j.item_id.split("#"), rr = get("SELECT * FROM request_revision WHERE request_id=? AND revision=?", requestId, Number(revision));
     const span = parse(rr.source_span);
     return { requestRevision: rr.revision, title: rr.title, objective: rr.objective, quote: span.quote, createdAt: get("SELECT created_at FROM source WHERE message_id=?", span.userMessageId)?.created_at ?? null };
@@ -351,6 +370,59 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     const rows = all("SELECT * FROM request_journal WHERE request_id=? AND seq>? ORDER BY seq LIMIT ?", r.id, p.last, limit + 1);
     return { v: 1, projectionRevision: p.revision, asOf: p.asOf, items: rows.slice(0, limit).map((j) => ({ type: j.type, sequence: j.seq, item: journalItem(j) })),
       nextCursor: rows.length > limit ? signCursor({ ...p, v: 1, filter, limit, last: rows[limit - 1].seq }) : null };
+  }
+  // ---- a launch that cites an older message also counts as work on the newest waiting request
+  // The lead sometimes answers a new ask but names an earlier message, so the work binds to the earlier request and the new ask reads as
+  // "no work". The cited attachment stays; this adds ONE link from the same attempt to the newest request still waiting for work. The
+  // rule reads only message times, answers, attempts, links, project labels and ids.
+  const messageOf = (r) => { const id = parse(r.source_span).userMessageId; return { id, at: get("SELECT created_at FROM source WHERE message_id=?", id)?.created_at ?? r.created_at }; };
+  const earlier = (a, b) => a.at < b.at || (a.at === b.at && a.id < b.id);
+  // The request the launch's turn would have read as newest and still waiting: the first request, walking back from the cut-off through
+  // the same 50 delivered messages `attachTarget` scans, whose current revision's message this is and which has no answer. `null` when
+  // the cut-off is unknown, or when a message that might be the real ask isn't classified yet (its work must not land on an older one).
+  function newestWaiting(e, { turnMessageId, before }) {
+    let cutAt, cutId = null;
+    if (turnMessageId == null) {
+      if (!Number.isSafeInteger(before)) return null;
+      cutAt = before;
+    } else {
+      // The turn answers a message tracking doesn't hold as a delivered human message (a scheduled prompt, a webhook): nothing was read.
+      const turn = get("SELECT created_at,message_id FROM source WHERE message_id=? AND enrollment_id=? AND state='delivered'", turnMessageId, e.id);
+      if (!turn) return null;
+      cutAt = turn.created_at; cutId = turn.message_id;
+    }
+    const recent = all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' AND (created_at<? OR (created_at=? AND (? IS NULL OR message_id<=?))) ORDER BY created_at DESC,message_id DESC LIMIT 50", e.id, cutAt, cutAt, cutId, cutId);
+    for (const s of recent) {
+      if (!s.classification) return null;
+      for (const i of resolvedIntents(s).filter((x) => x.kind !== "follow_up" && x.requestId).reverse()) {
+        const r = get("SELECT * FROM request WHERE id=? AND enrollment_id=?", i.requestId, e.id);
+        if (!r || parse(r.source_span).userMessageId !== s.message_id) continue;
+        if (get("SELECT 1 AS x FROM request_answer WHERE request_id=? AND request_revision=? LIMIT 1", r.id, r.revision)) continue;
+        return r;
+      }
+    }
+    return null;
+  }
+  const hasWork = (requestId) => Boolean(
+    get("SELECT 1 AS x FROM attempt WHERE request_id=? AND status<>'never_started' LIMIT 1", requestId)
+    ?? get("SELECT 1 AS x FROM request_attempt_link l JOIN attempt a ON a.id=l.attempt_id WHERE l.request_id=? AND a.status<>'never_started' LIMIT 1", requestId));
+  function link(attemptId, r) {
+    run("INSERT OR IGNORE INTO request_attempt_link(attempt_id,request_id,request_revision,linked_at) VALUES (?,?,?,?)", attemptId, r.id, r.revision, now());
+    run("INSERT OR IGNORE INTO request_journal(request_id,type,item_id) VALUES (?,'attempt-link',?)", r.id, attemptId);
+  }
+  // Called inside the transaction that binds the attempt to `p`. The decision and the write sit in a savepoint: a failure rolls back the
+  // link only, is logged once, and the launch still binds to `p` (tracking never blocks a launch).
+  function linkWaitingRequest(e, p, attemptId, facts) {
+    const d = open();
+    d.exec("SAVEPOINT stale_citation");
+    try {
+      const n = newestWaiting(e, facts);
+      if (n && n.id !== p.id && earlier(messageOf(p), messageOf(n)) && !hasWork(n.id) && (projectOf(n.id) ?? n.project_slug) === (projectOf(p.id) ?? p.project_slug)) link(attemptId, n);
+    } catch (err) {
+      d.exec("ROLLBACK TO stale_citation");
+      warn("[requests] couldn't also attach a launch to the newest waiting request; it stays on the request it cited:", err?.code ?? err?.message ?? "error");
+    }
+    d.exec("RELEASE stale_citation");
   }
   return {
     available() { open(); return true; },
@@ -765,7 +837,9 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       };
     },
     // `direct`: the server already chose the request (attachTarget); bind to it without re-reading the source's classification.
-    reserveOperation({ sessionId, messageId, callId, agent, source, inputEvidenceIds = [], requestId, requestRevision, continuationOperationId = null, dispatchRecord = null, intent = {}, direct = false }) {
+    // `namedByCall`, `turnMessageId` and `before` (direct launches only) feed the one decision of `linkWaitingRequest`. They are facts of this
+    // call, not of its input, so they stay out of the fingerprint: a replay can't be refused because the decision would differ.
+    reserveOperation({ sessionId, messageId, callId, agent, source, inputEvidenceIds = [], requestId, requestRevision, continuationOperationId = null, dispatchRecord = null, intent = {}, direct = false, namedByCall = false, turnMessageId = null, before = null }) {
       requireString(agent, 100);
       if (!direct && !source) refuse("REQUEST_REQUIRED", "Call request_context and pass source");
       requireString(messageId, 200); requireString(callId, 200);
@@ -793,6 +867,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         run("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,source_span,intent,agent,status) VALUES (?,?,?,?,?,?,?,?)", id, key, h, e.id, json(source), json(full), agent, "pending_binding");
         const o = get("SELECT * FROM operation WHERE id=?", id);
         const result = r ? bind(o, r) : operation(o);
+        if (direct && namedByCall && r) linkWaitingRequest(e, r, result.attemptId, { turnMessageId, before });
         if (dispatchRecord) run("INSERT INTO request_delivery VALUES ('dispatch',?,?)", dispatchRecord.key, json({ ...dispatchRecord, operationId: id }));
         return result;
       });
@@ -800,14 +875,16 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     // Best-effort choice of the request a launch attaches to; never a refusal. In order: the caller's source (its latest revision
     // when it moved on), the caller's request, the most recent human ask carrying a new/revise request (one for the named project
     // first; the message the launching turn answers, when known, instead of the newest), else an implicit request made from the latest delivered human message. `{ reason }` when nothing can attach.
-    attachTarget({ sessionId, source = null, requestId = null, turnMessageId = null, before = null, project = null, title: titleText = "" }) {
+    // `named` says which of `source` / `requestId` the call itself carried (not one taken from a job it continues); the result's
+    // `byCaller` is true only when the request was chosen by one of those. The caller of a launch uses it to tell a citation from a pick.
+    attachTarget({ sessionId, source = null, requestId = null, turnMessageId = null, before = null, project = null, title: titleText = "", named = { source: true, requestId: true } }) {
       return tx(() => {
         const e = enrollmentOf(sessionId);
         if (!e?.enabled) return { reason: "tracking is off for this conversation" };
         // An explicit project labels the chosen request (it wins over inference), except a fallback ask already about another project.
-        const pick = (r, why, chosen = true) => {
+        const pick = (r, why, chosen = true, byCaller = false) => {
           if (project && (chosen || !projectOf(r.id))) labelProject(r.id, project, { explicit: true });
-          return { requestId: r.id, requestRevision: r.revision, source: parse(r.source_span), why };
+          return { requestId: r.id, requestRevision: r.revision, source: parse(r.source_span), why, byCaller };
         };
         const requestOf = (id) => (typeof id === "string" ? get("SELECT * FROM request WHERE id=? AND enrollment_id=?", id, e.id) : null);
         const asksOf = (s) => resolvedIntents(s).filter((i) => i.kind !== "follow_up" && i.requestId);
@@ -818,11 +895,11 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
             const asks = asksOf(s), exact = asks.filter((i) => i.span.start === source.start && i.span.end === source.end);
             const chosen = exact.length === 1 ? exact[0] : asks.length === 1 ? asks[0] : null;
             const r = requestOf(chosen?.requestId);
-            if (r) return pick(r, r.revision === chosen.requestRevision ? "the caller's source" : "the latest revision of the caller's request");
+            if (r) return pick(r, r.revision === chosen.requestRevision ? "the caller's source" : "the latest revision of the caller's request", true, named.source);
           }
         }
-        const named = requestOf(requestId);
-        if (named) return pick(named, "the caller's request");
+        const namedRequest = requestOf(requestId);
+        if (namedRequest) return pick(namedRequest, "the caller's request", true, named.requestId);
         const recent = all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' AND (? IS NULL OR created_at<=?) ORDER BY created_at DESC,message_id DESC LIMIT 50", e.id, before, before);
         if (project) {
           for (const s of recent) for (const i of s.classification ? asksOf(s).reverse() : []) {
