@@ -43,6 +43,7 @@ export function startBlockProfiler({
     worker = new Worker(workerUrl, {
       workerData: { beat: sab, dir, thresholdMs, startAfterMs, pollMs, maxWindowMs, samplingIntervalUs, limits: { ...DEFAULT_LIMITS, ...limits } },
       resourceLimits: { maxOldGenerationSizeMb: 128 },
+      execArgv: [], // the watchdog needs none of the main thread's flags (an inherited one the worker does not accept would stop it at start)
     });
     worker.unref();
     worker.on("message", (m) => {
