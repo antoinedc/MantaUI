@@ -78,6 +78,25 @@ to a request, nothing more. A reservation or tracked preparation that
 fails before the launch boundary also falls back to untracked; an unconfirmed
 launch past it stays `START_UNKNOWN` and is never relaunched.
 
+**A launch that cites an older message also counts as work on the newest waiting
+request** (spec `2026-12-17-stale-source-dual-attachment.md` and its tech-check
+addendum). When the call itself named the source or the request (`byCaller`; a
+source taken from a continued job names nothing), `reserveOperation` decides once,
+inside the transaction that binds the attempt, whether to add one row to
+`request_attempt_link` (one attempt, two requests; the attempt stays under the
+cited request). It links only the newest request still waiting at the cut-off (the
+turn's message, else the call's start) that has no answer and no work (an attempt
+that never started is no work), is about the same project and has a later message
+than the cited request. It makes no link when the turn's message is not a delivered
+human message, or when any message between that request and the cut-off is not
+classified yet. The link write runs in a savepoint: a failure rolls back the link
+only and is logged. A resumed job's new attempt copies its links. Only the work
+counts (`work`, `attempts`) and the timeline (`attempt-link` entries, the same
+attempt record) read the link; report authority, code versions, `context()`,
+snapshot retention and the topic sorter (`topics/requestFacts.mjs`) must not join
+the table. A downgraded box cannot read the timeline of a request holding an
+`attempt-link` entry (its reader throws on an unknown entry type).
+
 Still refused, because none of it is tracking: the launch path's own
 permission/ownership checks (incl. `continueJob`), resuming an unknown, foreign
 or changed-intent `resumeOperationId`, and a different input under a replayed call key.

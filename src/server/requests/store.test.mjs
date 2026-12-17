@@ -801,6 +801,16 @@ test("#40 a request about another project is not linked", (t) => {
   assert.equal(rowOf(s, b).attempts.count, 0);
 });
 
+test("#40 naming a message newer than every waiting request links nothing", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask, still waiting", 100), b = ask(s, "m-b", "Newer ask, already answered", 500);
+  s.saveAnswers({ key: "ans", sessionId: "lead", source: { messageId: "r", createdAt: 600, completedAt: 601, observedAt: 602 }, answers: [{ request: b.ref, requestRevision: 1, receiptIds: [], coverage: "answer", findings: [{ partId: "p", start: 0, end: 1, quote: "x" }] }] });
+  citing(s, b, { turn: "m-b" });
+  assert.deepEqual(links(w), [], "a is the only waiting request but is older than the one the launch cited");
+  assert.equal(rowOf(s, a).attempts.count, 0);
+});
+
 test("#40 a long-running request keeps getting work without linking anything when no newer ask is waiting", (t) => {
   const w = world(t), s = w.store;
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
