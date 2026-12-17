@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import {
   TEMP_GC_MAX_AGE_MS,
   createActiveAreas,
-  defaultTempRoots,
+  configuredTempRoots,
   parseUnixSocketPaths,
   resolveTempRoots,
   scanHeldPaths,
@@ -26,13 +26,14 @@ const NONE_HELD = async () => ({ supported: true, paths: new Set(), processes: 1
 const NO_AREAS = async () => [];
 
 async function sandbox() {
-  const base = await realpath(await mkdtemp(join(tmpdir(), "tempgc-test-")));
-  const root = join(base, "root");
-  await mkdir(root);
+  const top = await realpath(await mkdtemp(join(tmpdir(), "tempgc-test-")));
+  const base = join(top, "b");
+  const root = join(base, "scratch"); // 4+ levels deep, like a real scratch folder
+  await mkdir(root, { recursive: true });
   const outside = join(base, "outside");
   await mkdir(outside);
   await writeFile(join(outside, "precious.txt"), "keep me");
-  return { base, root, outside, done: () => rm(base, { recursive: true, force: true }) };
+  return { base, root, outside, done: () => rm(top, { recursive: true, force: true }) };
 }
 
 /** A file `ageH` hours old (parent folders created, and aged too, so only the FILE times differ in the tests that need it). */
@@ -50,9 +51,19 @@ async function age(path, ageH) {
 }
 const exists = (p) => lstat(p).then(() => true, () => false);
 
+/**
+ * lstat as it would answer for files that were really written long ago. The status-change time can't be set from user space (utimes
+ * bumps it to now), so the aged fixtures report ctime = mtime; the tests that are about ctime use the real lstat.
+ */
+async function agedLstat(path) {
+  const st = await lstat(path);
+  return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { ctimeMs: st.mtimeMs });
+}
+
 function run(s, over = {}) {
   const lines = [];
-  return sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, held: NONE_HELD, log: (l) => lines.push(l), ...over }).then((r) => ({ ...r, lines }));
+  const { fs: fsOver, ...rest } = over;
+  return sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, held: NONE_HELD, log: (l) => lines.push(l), fs: { lstat: agedLstat, ...fsOver }, ...rest }).then((r) => ({ ...r, lines }));
 }
 
 test("removes an entry whose whole tree is older than 48 h, and reports the bytes freed", async () => {
@@ -191,13 +202,190 @@ test("resolves a folder that is a symlink to its real path, once, and skips a mi
   }
 });
 
-test("default folders: opencode's own temp folder, plus MANTA_TEMP_GC_DIRS", () => {
-  assert.deepEqual(defaultTempRoots({ env: {}, tmp: "/tmp" }), ["/tmp/opencode"]);
-  assert.deepEqual(defaultTempRoots({ env: { MANTA_TEMP_GC_DIRS: "/mnt/v/opencode-tmp:/mnt/v/other" }, tmp: "/var/tmp" }), [
-    "/var/tmp/opencode",
-    "/mnt/v/opencode-tmp",
-    "/mnt/v/other",
-  ]);
+test("the folders swept are exactly the ones MANTA_TEMP_GC_DIRS names: none named, none swept (never /tmp/opencode by default)", () => {
+  assert.deepEqual(configuredTempRoots({ env: {} }), []);
+  assert.deepEqual(configuredTempRoots({ env: { MANTA_TEMP_GC_DIRS: "" } }), []);
+  assert.deepEqual(configuredTempRoots({ env: { MANTA_TEMP_GC_DIRS: "/mnt/v/c/opencode-tmp:/mnt/v/c/other" } }), ["/mnt/v/c/opencode-tmp", "/mnt/v/c/other"]);
+});
+
+test("with no folder named the sweeper does nothing at all: no timer, no log line, nothing deleted", async () => {
+  const lines = [];
+  const gc = startTempFolderGc({ candidates: [], activeAreas: NO_AREAS, projectFolders: async () => [], held: NONE_HELD, bootDelayMs: 1, intervalMs: 10, log: (l) => lines.push(l) });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(await gc.runNow(), null);
+  gc.stop();
+  assert.deepEqual(lines, []);
+});
+
+test("refuses `/home`, `/usr` and the volume's parent `/mnt/HC_Volume_105783934/dev-cache`: too few levels", async () => {
+  const { roots, refused } = await resolveTempRoots(["/home", "/usr", "/mnt/HC_Volume_105783934/dev-cache"]);
+  assert.deepEqual(roots, []);
+  assert.equal(refused.length, 3);
+  for (const r of refused) assert.match(r.reason, /fewer than 4 levels/);
+});
+
+test("refuses a folder that contains the home folder, the system temp folder or a project folder, and accepts a sibling", async () => {
+  const s = await sandbox();
+  try {
+    const c = s.root; // 4 levels deep, so only the containment rule is under test
+    const proj = join(c, "p", "proj");
+    const fakeHome = join(c, "h", "home");
+    const fakeTmp = join(c, "t", "tmp");
+    const ok = join(c, "ok");
+    for (const d of [proj, fakeHome, fakeTmp, ok]) await mkdir(d, { recursive: true });
+    const guard = { home: fakeHome, tmp: fakeTmp, projectFolders: async () => [proj] };
+    const out = await resolveTempRoots([join(c, "p"), join(c, "h"), join(c, "t"), proj, ok], guard);
+    assert.deepEqual(out.roots, [ok]);
+    assert.equal(out.refused.length, 4);
+    assert.match(out.refused[0].reason, /proj/);
+    assert.match(out.refused[1].reason, /home/);
+    assert.match(out.refused[2].reason, /tmp/);
+    assert.match(out.refused[3].reason, /proj/);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a project list that can't be read refuses every folder", async () => {
+  const s = await sandbox();
+  try {
+    const out = await resolveTempRoots([s.root], {
+      projectFolders: async () => {
+        throw new Error("tmux not answering");
+      },
+    });
+    assert.deepEqual(out.roots, []);
+    assert.match(out.refused[0].reason, /could not read the project folders \(tmux not answering\)/);
+  } finally {
+    await s.done();
+  }
+});
+
+test("never deletes an entry that is a git checkout or contains one (a .git folder or file, at any depth)", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "checkout/.git/HEAD", { ageH: 100 });
+    await put(s.root, "checkout/src/f.txt", { ageH: 100 });
+    await put(s.root, "wrapper/deep/repo/.git", { ageH: 100 }); // a worktree's .git FILE
+    await put(s.root, "wrapper/deep/repo/f.txt", { ageH: 100 });
+    await put(s.root, "plain/f.txt", { ageH: 100 });
+    for (const d of ["checkout/.git", "checkout/src", "checkout", "wrapper/deep/repo", "wrapper/deep", "wrapper", "plain"]) await age(join(s.root, d), 100);
+    const r = await run(s);
+    assert.equal(await exists(join(s.root, "checkout/src/f.txt")), true);
+    assert.equal(await exists(join(s.root, "wrapper/deep/repo/f.txt")), true);
+    assert.equal(await exists(join(s.root, "plain")), false);
+    assert.equal(r.skipped["git-checkout"], 2);
+    assert.equal(r.removed, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("never deletes an entry that contains a .keep-temp-gc file, at any depth", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "keepme/a/b/.keep-temp-gc", { ageH: 100, size: 0 });
+    await put(s.root, "keepme/a/b/f.txt", { ageH: 100 });
+    await put(s.root, "other/f.txt", { ageH: 100 });
+    for (const d of ["keepme/a/b", "keepme/a", "keepme", "other"]) await age(join(s.root, d), 100);
+    const r = await run(s);
+    assert.equal(await exists(join(s.root, "keepme/a/b/f.txt")), true);
+    assert.equal(await exists(join(s.root, "other")), false);
+    assert.equal(r.skipped.kept, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a folder that is itself a checkout, or carries the keep file, is left whole", async () => {
+  for (const marker of [".git", ".keep-temp-gc"]) {
+    const s = await sandbox();
+    try {
+      await put(s.root, marker, { ageH: 100, size: 1 });
+      const f = await put(s.root, "old/f.txt", { ageH: 100 });
+      await age(join(s.root, "old"), 100);
+      await run(s);
+      assert.equal(await exists(f), true, marker);
+    } finally {
+      await s.done();
+    }
+  }
+});
+
+test("a file written after the scan is never deleted: the delete step looks at every file's age again, and the entry is left 'changed'", async () => {
+  const s = await sandbox();
+  try {
+    await put(s.root, "busy/old1.txt", { ageH: 100 });
+    await put(s.root, "busy/sub/old2.txt", { ageH: 100 });
+    for (const d of ["busy/sub", "busy"]) await age(join(s.root, d), 100);
+    let fresh;
+    // `held` is read after the scan and before the first delete: the moment a process could write into an entry that looked idle
+    const r = await run(s, {
+      held: async () => {
+        fresh = await put(s.root, "busy/sub/written-after-scan.txt", { ageH: 0 });
+        return NONE_HELD();
+      },
+    });
+    assert.equal(await exists(fresh), true);
+    assert.equal(r.removed, 0);
+    assert.equal(r.skipped.changed, 1);
+    assert.equal(await exists(join(s.root, "busy")), true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a top-level file written after the scan is not deleted either", async () => {
+  const s = await sandbox();
+  try {
+    const p = await put(s.root, "lone.log", { ageH: 100 });
+    const r = await run(s, {
+      held: async () => {
+        await utimes(p, new Date(), new Date());
+        return NONE_HELD();
+      },
+    });
+    assert.equal(await exists(p), true);
+    assert.equal(r.skipped.changed, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a keep file that appears after the scan stops the delete too", async () => {
+  const s = await sandbox();
+  try {
+    const f = await put(s.root, "late/f.txt", { ageH: 100 });
+    await age(join(s.root, "late"), 100);
+    const r = await run(s, {
+      held: async () => {
+        await put(s.root, "late/.keep-temp-gc", { ageH: 100, size: 0 });
+        return NONE_HELD();
+      },
+    });
+    assert.equal(await exists(f), true);
+    assert.equal(r.skipped.changed, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("age is the LATER of modified and status-changed time: a file with an old mtime but a fresh ctime (unpacked or copied) is new", async () => {
+  const s = await sandbox();
+  try {
+    // utimes sets the mtime to 100 h ago and, as the kernel always does, the ctime to now: exactly an unpacked file
+    const p = await put(s.root, "unpacked/f.txt", { ageH: 100 });
+    await age(join(s.root, "unpacked"), 100);
+    const real = await run(s, { fs: { lstat } });
+    assert.equal(await exists(p), true);
+    assert.equal(real.skipped.recent, 1);
+    // the same tree, with ctime as old as mtime: it goes
+    const aged = await run(s);
+    assert.equal(await exists(p), false);
+    assert.equal(aged.removed, 1);
+  } finally {
+    await s.done();
+  }
 });
 
 test("keeps an entry an open file of a live process is in (real /proc)", { skip: !hasProc }, async () => {
@@ -207,13 +395,13 @@ test("keeps an entry an open file of a live process is in (real /proc)", { skip:
     const p = await put(s.root, "held/f.txt", { ageH: 100 });
     await age(join(s.root, "held"), 100);
     fh = await open(p, "r");
-    const r = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, log: () => {} });
+    const r = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, fs: { lstat: agedLstat }, log: () => {} });
     assert.equal(await exists(p), true);
     assert.equal(r.skipped["in-use"], 1);
     assert.equal(r.removed, 0);
     await fh.close();
     fh = null;
-    const r2 = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, log: () => {} });
+    const r2 = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, fs: { lstat: agedLstat }, log: () => {} });
     assert.equal(await exists(p), false, "once closed it is swept");
     assert.equal(r2.removed, 1);
   } finally {
@@ -231,7 +419,7 @@ test("keeps an entry a live process has as its working directory (real /proc)", 
   const child = spawn("sleep", ["30"], { cwd, stdio: "ignore" });
   try {
     await new Promise((r) => child.once("spawn", r));
-    const r = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, log: () => {} });
+    const r = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, fs: { lstat: agedLstat }, log: () => {} });
     assert.equal(await exists(p), true);
     assert.equal(r.skipped["in-use"], 1);
   } finally {
@@ -251,7 +439,7 @@ test("keeps an entry holding a unix socket a process is listening on (real /proc
     const old = new Date(Date.now() - 100 * HOUR);
     await utimes(sock, old, old);
     await age(join(s.root, "sockdir"), 100);
-    const r = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, log: () => {} });
+    const r = await sweepTempFolders({ roots: [s.root], activeAreas: NO_AREAS, fs: { lstat: agedLstat }, log: () => {} });
     assert.equal(await exists(sock), true);
     assert.equal(r.skipped["in-use"], 1);
   } finally {
@@ -427,11 +615,10 @@ test("skips an entry that contains another filesystem (a mount)", async () => {
     const p = await put(s.root, "has-mount/m/f.txt", { ageH: 100 });
     await age(join(s.root, "has-mount/m"), 100);
     await age(join(s.root, "has-mount"), 100);
-    const realLstat = lstat;
     const r = await run(s, {
       fs: {
         lstat: async (x) => {
-          const st = await realLstat(x);
+          const st = await agedLstat(x);
           return x === join(s.root, "has-mount", "m") ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, { dev: st.dev + 1 }) : st;
         },
       },
@@ -576,7 +763,7 @@ test("works in batches: never more than `batch` file-system calls at once, and g
       if (spinning) setImmediate(spin);
     };
     spin();
-    const r = await run(s, { batch: 16, fs: { lstat: wrap(fsp.lstat), unlink: wrap(fsp.unlink), readdir: wrap(fsp.readdir), rmdir: wrap(fsp.rmdir) } });
+    const r = await run(s, { batch: 16, fs: { lstat: wrap(agedLstat), unlink: wrap(fsp.unlink), readdir: wrap(fsp.readdir), rmdir: wrap(fsp.rmdir) } });
     spinning = false;
     assert.equal(r.removed, 1);
     assert.ok(peak <= 16, `peak concurrency ${peak}`);
@@ -597,7 +784,7 @@ test("startTempFolderGc runs once shortly after boot, before the first hour is u
   try {
     await put(s.root, "old/f.txt", { ageH: 100 });
     const lines = [];
-    const gc = startTempFolderGc({ candidates: [s.root], activeAreas: NO_AREAS, held: NONE_HELD, bootDelayMs: 5, intervalMs: 3_600_000, log: (l) => lines.push(l) });
+    const gc = startTempFolderGc({ candidates: [s.root], activeAreas: NO_AREAS, projectFolders: async () => [], fs: { lstat: agedLstat }, held: NONE_HELD, bootDelayMs: 5, intervalMs: 3_600_000, log: (l) => lines.push(l) });
     await until(() => lines.length >= 1);
     gc.stop();
     assert.match(lines[0], /removed 1 entries/);
@@ -611,7 +798,7 @@ test("startTempFolderGc then runs on its interval, and not after stop()", async 
   const s = await sandbox();
   try {
     const lines = [];
-    const gc = startTempFolderGc({ candidates: [s.root], activeAreas: NO_AREAS, held: NONE_HELD, bootDelayMs: 3_600_000, intervalMs: 30, log: (l) => lines.push(l) });
+    const gc = startTempFolderGc({ candidates: [s.root], activeAreas: NO_AREAS, projectFolders: async () => [], fs: { lstat: agedLstat }, held: NONE_HELD, bootDelayMs: 3_600_000, intervalMs: 30, log: (l) => lines.push(l) });
     await until(() => lines.length >= 2);
     gc.stop();
     const n = lines.length;
@@ -628,7 +815,7 @@ test("startTempFolderGc refuses unsafe folders with a warning and still sweeps t
     await put(s.root, "old/f.txt", { ageH: 100 });
     const warns = [];
     const lines = [];
-    const gc = startTempFolderGc({ candidates: [s.root, "/"], activeAreas: NO_AREAS, held: NONE_HELD, bootDelayMs: 5, intervalMs: 3_600_000, log: (l) => lines.push(l), warn: (...a) => warns.push(a.join(" ")) });
+    const gc = startTempFolderGc({ candidates: [s.root, "/"], activeAreas: NO_AREAS, projectFolders: async () => [], fs: { lstat: agedLstat }, held: NONE_HELD, bootDelayMs: 5, intervalMs: 3_600_000, log: (l) => lines.push(l), warn: (...a) => warns.push(a.join(" ")) });
     await until(() => lines.length >= 1);
     gc.stop();
     assert.ok(warns.some((w) => /not sweeping \/: /.test(w)), warns.join("|"));
@@ -640,5 +827,5 @@ test("startTempFolderGc refuses unsafe folders with a warning and still sweeps t
 
 test("index.mjs starts the sweeper with the running-work readers", () => {
   const src = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
-  assert.match(src, /startTempFolderGc\(\{[\s\S]*?activeAreas: createActiveAreas\(\{[\s\S]*?loadJobs: loadDelegateJobsShared[\s\S]*?listActiveSessionIds: oc\.listActiveSessionIds[\s\S]*?sessionDirectory: oc\.cachedSessionDirectory/);
+  assert.match(src, /startTempFolderGc\(\{[\s\S]*?activeAreas: createActiveAreas\(\{[\s\S]*?loadJobs: loadDelegateJobsShared[\s\S]*?listActiveSessionIds: oc\.listActiveSessionIds[\s\S]*?sessionDirectory: oc\.cachedSessionDirectory[\s\S]*?projectFolders: async \(\) => \(await tmux\.listProjects\(\)\)/);
 });

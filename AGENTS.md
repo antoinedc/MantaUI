@@ -48,7 +48,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `terminal` — Terminal.tsx, xterm, PTY, tmux config, mouse
 - `auto-rename-oneshots` — a model one-shot (title, summary, label); hidden-session rule
 - `web-push` — push, desktop presence, notification routing
-- `temp-folder-gc` — tempFolderGc.mjs, opencode's scratch folder, MANTA_TEMP_GC_DIRS
+- `temp-folder-gc` — tempFolderGc.mjs, the MANTA_TEMP_GC_DIRS scratch folders
 - `tool-schedule` — schedule.mjs, schedule_* tools, cron
 - `tool-serve-page` — servePage.mjs, serve_page, pages CSP
 - `tool-peers` — peers.mjs, peers_* tools

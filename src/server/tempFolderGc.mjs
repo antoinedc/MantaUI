@@ -1,13 +1,19 @@
 // tempFolderGc.mjs — keeps opencode's scratch folder from filling the disk (tracker item #67).
 //
-// WHY. opencode hands every run a temp folder (`<tmpdir>/opencode`; on a box whose TMPDIR points at a big volume that folder lives there).
-// Entries are per-run scratch and useless once the run ends, but nothing removed them: one dev box grew ~7 GB a week and filled its disk.
+// WHY. opencode hands every run a scratch folder; on a box whose scratch lives on a big volume it is per-run junk that nothing removed:
+// one dev box grew ~7 GB a week and filled its disk.
 //
-// WHAT IT DELETES. Only TOP-LEVEL entries of a configured folder, and only when the WHOLE entry is idle: the newest modification time of
-// any file or link anywhere inside it (not the folder's own, which a single nested write never moves) is older than 48 h. A directory's own
-// mtime is ignored on purpose: it is bumped by every delete, so a half-removed entry would otherwise look fresh for another 48 h.
+// WHICH FOLDERS. ONLY the ones named in MANTA_TEMP_GC_DIRS (PATH-style list). With none named the sweeper does nothing: `/tmp/opencode` and
+// any other shared scratch folder where people keep working files (checkouts, reports, scripts) is never swept unless a box names it.
 //
-// WHAT IT NEVER DELETES. The folder itself; anything outside it (a symlink is removed as a link, never followed — neither the entry itself
+// WHAT IT DELETES. Only TOP-LEVEL entries of a configured folder, and only when the WHOLE entry is idle: the newest time of any file or
+// link anywhere inside it — the later of its modification and its status-change time, so an unpacked or copied file that kept an old mtime
+// still counts as new — is older than 48 h. A directory's own mtime is ignored on purpose: it is bumped by every delete, so a half-removed
+// entry would otherwise look fresh for another 48 h. Age is checked AGAIN on every file at delete time: a file written after the scan stops
+// the delete, and the entry is left as "changed".
+//
+// WHAT IT NEVER DELETES. An entry that is a git checkout or contains one (a `.git` file or folder), or contains a `.keep-temp-gc` file;
+// the folder itself; anything outside it (a symlink is removed as a link, never followed — neither the entry itself
 // nor one nested inside); an entry that a live process holds (its working directory, an open file, or a bound unix socket, read from /proc);
 // an entry that holds the working area of a running task or busy session; an entry owned by another user; an entry containing another
 // filesystem (a mount). If the work areas or the process list cannot be read the run deletes nothing — it never guesses.
@@ -29,7 +35,11 @@ export const TEMP_GC_MAX_RUN_MS = 45 * 1000;
 export const TEMP_GC_MAX_NODES = 400_000;
 export const TEMP_GC_MAX_FREED_BYTES = 8 * 1024 ** 3;
 export const TEMP_GC_BATCH = 64;
-/** Extra folders to sweep, separated like PATH. For a box whose scratch folder is not `<tmpdir>/opencode`; not a user setting. */
+/** A folder to sweep must have at least this many path levels: `/mnt/vol/dev-cache` (3) is a parent of other things; `/mnt/vol/dev-cache/scratch` (4) is a scratch folder. */
+export const TEMP_GC_MIN_ROOT_DEPTH = 4;
+/** An entry containing a file with this name is never deleted. */
+export const TEMP_GC_KEEP_FILE = ".keep-temp-gc";
+/** The folders to sweep, separated like PATH. The only way a folder gets swept; an ops seam, not a user setting. */
 export const TEMP_GC_DIRS_ENV = "MANTA_TEMP_GC_DIRS";
 
 const gb = 1024 ** 3;
@@ -38,46 +48,64 @@ const humanBytes = (n) => (n >= gb ? `${(n / gb).toFixed(1)} GB` : `${(n / mb).t
 const isGone = (e) => e?.code === "ENOENT" || e?.code === "ENOTDIR";
 const yieldToLoop = () => new Promise((r) => setImmediate(r));
 
-/** The folders swept by default: opencode's own temp folder, plus whatever `MANTA_TEMP_GC_DIRS` names. */
-export function defaultTempRoots({ env = process.env, tmp = tmpdir() } = {}) {
-  const extra = String(env?.[TEMP_GC_DIRS_ENV] ?? "")
+/** The folders to sweep: exactly what `MANTA_TEMP_GC_DIRS` names. None named, none swept. */
+export function configuredTempRoots({ env = process.env } = {}) {
+  return String(env?.[TEMP_GC_DIRS_ENV] ?? "")
     .split(delimiter)
     .map((s) => s.trim())
     .filter(Boolean);
-  return [join(tmp, "opencode"), ...extra];
 }
 
+const pathDepth = (p) => p.split(sep).filter(Boolean).length;
+const isAtOrInside = (inner, outer) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+
 /**
- * Resolve candidate folders to real paths and refuse the ones that must never be swept: a relative path, `/`, the home folder and the
- * system temp folder itself (sweeping those would delete everything of the user's). A folder that does not exist is skipped silently.
+ * Resolve candidate folders to real paths and refuse the ones that must never be swept: a relative path; one with fewer than
+ * `TEMP_GC_MIN_ROOT_DEPTH` levels (`/home`, `/usr`, a volume's parent); one that is, or contains, the filesystem root, the home folder, the
+ * system temp folder or any project folder (sweeping those would delete the user's work). A folder that does not exist is skipped silently.
+ * `projectFolders` is read each time and a failure to read it refuses every folder: a guard that can't be checked is not skipped.
  * @returns {Promise<{roots: string[], refused: {path: string, reason: string}[]}>}
  */
-export async function resolveTempRoots(candidates, { home = homedir(), tmp = tmpdir(), realpathFn = realpath } = {}) {
+export async function resolveTempRoots(candidates, { home = homedir(), tmp = tmpdir(), projectFolders = async () => [], realpathFn = realpath } = {}) {
   const roots = [];
   const refused = [];
-  const never = new Set();
-  for (const p of ["/", home, tmp]) {
+  const real = async (p) => {
     try {
-      never.add(await realpathFn(p));
+      return await realpathFn(p);
     } catch {
-      never.add(resolve(p));
+      return resolve(p);
     }
+  };
+  let protectedPaths;
+  try {
+    protectedPaths = [];
+    for (const p of ["/", home, tmp, ...((await projectFolders()) ?? [])]) {
+      if (typeof p === "string" && isAbsolute(p)) protectedPaths.push(await real(p));
+    }
+  } catch (e) {
+    return { roots, refused: (candidates ?? []).map((c) => ({ path: String(c), reason: `could not read the project folders (${e?.message ?? e})` })) };
   }
   for (const c of candidates ?? []) {
     if (typeof c !== "string" || !isAbsolute(c)) {
       refused.push({ path: String(c), reason: "not an absolute path" });
       continue;
     }
-    let real;
+    if (pathDepth(resolve(c)) < TEMP_GC_MIN_ROOT_DEPTH) {
+      refused.push({ path: c, reason: `too close to the filesystem root (fewer than ${TEMP_GC_MIN_ROOT_DEPTH} levels)` });
+      continue;
+    }
+    let path;
     try {
-      real = await realpathFn(c);
+      path = await realpathFn(c);
     } catch (e) {
       if (isGone(e)) continue;
       refused.push({ path: c, reason: `unreadable: ${e?.message ?? e}` });
       continue;
     }
-    if (never.has(real)) refused.push({ path: c, reason: "is the filesystem root, the home folder or the system temp folder" });
-    else if (!roots.includes(real)) roots.push(real);
+    const inside = protectedPaths.find((p) => isAtOrInside(p, path));
+    if (pathDepth(path) < TEMP_GC_MIN_ROOT_DEPTH) refused.push({ path: c, reason: `resolves to ${path}, too close to the filesystem root` });
+    else if (inside) refused.push({ path: c, reason: `is, or contains, ${inside} (the filesystem root, the home folder, the system temp folder or a project folder)` });
+    else if (!roots.includes(path)) roots.push(path);
   }
   return { roots, refused };
 }
@@ -211,6 +239,10 @@ export async function sweepTempFolders({
   let firstError = null;
   let heldInfo = null;
   const nodeBytes = (st) => (typeof st.blocks === "number" ? st.blocks * 512 : st.size);
+  // The later of modified and status-changed: unpacked or copied files keep an old mtime but get a fresh ctime.
+  const touched = (st) => Math.max(st.mtimeMs, st.ctimeMs ?? 0);
+  // A folder that is, or contains, a git checkout, or carries the keep file, is somebody's working folder.
+  const protectedBy = (names) => (names.includes(TEMP_GC_KEEP_FILE) ? "kept" : names.includes(".git") ? "git-checkout" : null);
 
   const finish = () => {
     const parts = Object.entries(res.skipped).map(([k, v]) => `${k}=${v}`);
@@ -253,8 +285,8 @@ export async function sweepTempFolders({
       else if (st.dev !== rootDev) m.verdict = "mount";
       else if (!st.isDirectory()) {
         m.files++;
-        if (st.mtimeMs > m.newest) m.newest = st.mtimeMs;
-        if (st.mtimeMs > cutoff) m.verdict = "recent";
+        if (touched(st) > m.newest) m.newest = touched(st);
+        if (touched(st) > cutoff) m.verdict = "recent";
       }
     };
     visit(topStat);
@@ -269,6 +301,8 @@ export async function sweepTempFolders({
         if (isGone(e)) continue;
         throw e;
       }
+      m.verdict = protectedBy(names);
+      if (m.verdict) return m;
       for (let i = 0; i < names.length; i += batch) {
         if (now() > phase1Deadline || visited > maxNodes) {
           m.verdict = "budget";
@@ -295,12 +329,15 @@ export async function sweepTempFolders({
     return m;
   }
 
-  // Remove a tree bottom-up in batches; symlinks are unlinked, never followed. Returns "done" | "budget" | "changed".
+  // Remove a tree bottom-up in batches; symlinks are unlinked, never followed. Every file is judged again as it is reached: one touched
+  // since the cutoff (written after the scan), or a keep file / checkout that appeared, stops the delete. Returns "done" | "budget" | "changed".
   async function removeTree(dir) {
     const names = await f.readdir(dir);
+    if (protectedBy(names)) return "changed";
     for (let i = 0; i < names.length; i += batch) {
       if (now() > deadline || res.freedBytes >= maxFreedBytes) return "budget";
       const sts = await lstatBatch(dir, names.slice(i, i + batch));
+      if (sts.some((x) => !x.st.isDirectory() && touched(x.st) > cutoff)) return "changed";
       await Promise.all(
         sts
           .filter((s) => !s.st.isDirectory())
@@ -327,6 +364,15 @@ export async function sweepTempFolders({
       if (e?.code === "ENOTEMPTY") return "changed";
       if (!isGone(e)) throw e;
     }
+    return "done";
+  }
+
+  // A top-level file or link entry: looked at again right before it goes.
+  async function removeFile(path) {
+    const st = await f.lstat(path);
+    if (touched(st) > cutoff) return "changed";
+    await f.unlink(path);
+    res.freedBytes += nodeBytes(st);
     return "done";
   }
 
@@ -361,6 +407,11 @@ export async function sweepTempFolders({
       names = await f.readdir(root);
     } catch (e) {
       if (!isGone(e)) skip("error");
+      continue;
+    }
+    if (protectedBy(names)) {
+      skip(protectedBy(names), names.length);
+      res.scanned += names.length;
       continue;
     }
     // Oldest top-level time first: those are the likely deletions, and the budget then runs out on the busy entries, not the stale ones.
@@ -445,7 +496,7 @@ export async function sweepTempFolders({
         continue;
       }
       try {
-        const r = c.st.isDirectory() ? await removeTree(c.path) : (await f.unlink(c.path), (res.freedBytes += nodeBytes(c.st)), "done");
+        const r = c.st.isDirectory() ? await removeTree(c.path) : await removeFile(c.path);
         if (r === "done") res.removed++;
         else skip(r);
       } catch (e) {
@@ -462,8 +513,9 @@ export async function sweepTempFolders({
  * @returns {{ stop: () => void, runNow: () => Promise<unknown> }}
  */
 export function startTempFolderGc({
-  candidates = defaultTempRoots(),
+  candidates = configuredTempRoots(),
   activeAreas,
+  projectFolders,
   intervalMs = TEMP_GC_INTERVAL_MS,
   bootDelayMs = TEMP_GC_BOOT_DELAY_MS,
   log = (l) => console.log(l),
@@ -471,12 +523,15 @@ export function startTempFolderGc({
   ...sweepOpts
 } = {}) {
   if (typeof activeAreas !== "function") throw new Error("startTempFolderGc: activeAreas is required");
+  if (typeof projectFolders !== "function") throw new Error("startTempFolderGc: projectFolders is required");
+  // No folder named: nothing to do, no timer, no log line.
+  if (!Array.isArray(candidates) || candidates.length === 0) return { stop() {}, runNow: async () => null };
   let running = false;
   const run = async () => {
     if (running) return null;
     running = true;
     try {
-      const { roots, refused } = await resolveTempRoots(candidates);
+      const { roots, refused } = await resolveTempRoots(candidates, { projectFolders });
       for (const r of refused) warn(`[temp-gc] not sweeping ${r.path}: ${r.reason}`);
       return await sweepTempFolders({ ...sweepOpts, roots, activeAreas, log });
     } finally {
