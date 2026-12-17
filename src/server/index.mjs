@@ -116,6 +116,7 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep } from "./outbox.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
+import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
 import {
   uploadVoiceNote,
   retryTranscript,
@@ -598,6 +599,20 @@ const { stop: stopOutboxPoller } = startOutboxPoller(bus, { intervalMs: 3000 });
 const { stop: stopUploadCleanupPoller } = startUploadCleanupPoller({
   configGet: local.configGet,
   uploadRoot: uploadRoot(),
+});
+
+// Temp-folder GC (tracker #67, src/server/tempFolderGc.mjs): ONLY the folders named in MANTA_TEMP_GC_DIRS are swept (none named: nothing happens;
+// /tmp/opencode is never swept unless named). One bounded async sweep a minute after boot and then hourly removes top-level entries whose whole
+// tree has been idle for 48 h, never one a live process or a running task / busy session is in, a git checkout, or one with a .keep-temp-gc file.
+// A folder that is, or contains, home, the system temp folder or a project folder is refused. One `[temp-gc]` journal line per run; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopTempFolderGc } = startTempFolderGc({
+  activeAreas: createActiveAreas({
+    loadJobs: loadDelegateJobsShared,
+    listActiveSessionIds: oc.listActiveSessionIds,
+    sessionDirectory: oc.cachedSessionDirectory,
+  }),
+  projectFolders: async () => (await tmux.listProjects()).flatMap((p) => [p.defaultCwd, ...(p.windows ?? []).map((w) => w.paneCurrentPath)]),
 });
 
 // The Summary model (cold-cache handoff spec, Part A): the connected model that
