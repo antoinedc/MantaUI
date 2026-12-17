@@ -54,6 +54,7 @@ import {
   buildOptimisticUserMessage,
   shouldForceReconnect,
   authProviderSeatId,
+  isKeyOnlyAuthProvider,
   shouldReconnectOnAppStateChange,
   runWithConcurrency,
   chooseUpdateSkewVariant,
@@ -2938,7 +2939,7 @@ describe("selectUsageSnapshot", () => {
 
   it("returns null when no snapshot covers the providerID", () => {
     const anthropic = usageSnapshot({ providerIDs: ["anthropic"] });
-    expect(selectUsageSnapshot([anthropic], "kimi-for-coding")).toBeNull();
+    expect(selectUsageSnapshot([anthropic], "kimi-code-plan-cn")).toBeNull();
   });
 
   it("returns null for an empty snapshot array", () => {
@@ -4562,7 +4563,15 @@ describe("authProviderSeatId", () => {
     expect(authProviderSeatId("openai")).toBe("codex");
   });
   it("has no seat panel for Kimi or anything else", () => {
-    for (const v of ["kimi-for-coding", "", "foo", null, undefined]) expect(authProviderSeatId(v)).toBeUndefined();
+    for (const v of ["kimi-code-plan-cn", "kimi-code-plan-global", "", "foo", null, undefined]) expect(authProviderSeatId(v)).toBeUndefined();
+  });
+});
+
+describe("isKeyOnlyAuthProvider", () => {
+  it("is true for both Kimi For Coding regions and nothing else (the retired id included)", () => {
+    expect(isKeyOnlyAuthProvider("kimi-code-plan-cn")).toBe(true);
+    expect(isKeyOnlyAuthProvider("kimi-code-plan-global")).toBe(true);
+    for (const v of ["kimi-for-coding", "anthropic", "openai", "", null, undefined]) expect(isKeyOnlyAuthProvider(v)).toBe(false);
   });
 });
 

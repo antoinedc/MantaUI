@@ -1752,7 +1752,7 @@ export function authProviderSeatId(providerID: string | null | undefined): SeatP
 
 /** A banner provider that signs in with an API key and has no seat panel (Kimi). */
 export function isKeyOnlyAuthProvider(providerID: string | null | undefined): boolean {
-  return providerID === "kimi-for-coding";
+  return providerID === "kimi-code-plan-cn" || providerID === "kimi-code-plan-global";
 }
 
 // ===== Background delegation job rows (BET-381) =====

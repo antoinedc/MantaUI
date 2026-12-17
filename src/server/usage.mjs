@@ -127,7 +127,7 @@ export const ADAPTERS = [
   ...loadAccountReaders(),
 ];
 
-// Map an opencode providerID ("anthropic" | "openai" | "kimi-for-coding") to
+// Map an opencode providerID ("anthropic" | "openai" | "kimi-code-plan-cn" | "kimi-code-plan-global") to
 // its usage adapter id ("claude" | "codex" | "kimi"). The two namespaces differ
 // on purpose (see the UsageSnapshot.providerIDs note); the usage-stopped
 // classifier keys on the ADAPTER id, so a session's providerID must be mapped

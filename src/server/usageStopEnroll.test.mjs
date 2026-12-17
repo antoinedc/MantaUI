@@ -117,7 +117,7 @@ test("a session with no observed step (unknown provider) never enrols", async ()
 
 test("a kimi refusal maps to the kimi adapter and its window", async () => {
   const { engine, upserts } = harness({ atLimit: false });
-  engine.observeEvent(stepEvent("s1", "kimi-for-coding", "kimi-k2"));
+  engine.observeEvent(stepEvent("s1", "kimi-code-plan-global", "kimi-for-coding"));
   await engine.observeEvent(errorEvent("s1", "Error", "reached your usage limit for this billing cycle"));
   assert.equal(upserts.length, 1);
   assert.equal(upserts[0].provider, "kimi");

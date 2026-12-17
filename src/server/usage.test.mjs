@@ -244,13 +244,14 @@ test("ADAPTERS registers the three code adapters plus each shipped descriptor re
   }
 });
 
-// This repo's real opencode providerID for Kimi is "kimi-for-coding" — NOT
-// "moonshot" or "kimi" — everywhere else in the codebase (src/server/
-// subscriptionProviders.mjs, src/renderer/chatUtils.ts). Pinning the exact
-// array (not just "contains") so a stray extra id can't silently creep back
-// in and never match the active model in BET-USAGE-B's dial.
-test("kimi adapter's providerIDs is exactly [\"kimi-for-coding\"]", () => {
-  assert.deepEqual(kimiAdapter.providerIDs, ["kimi-for-coding"]);
+// opencode 2.0.30 lists Kimi For Coding as one provider per region
+// ("kimi-code-plan-cn" = kimi.com, "kimi-code-plan-global" = kimi.ai) — NOT
+// "kimi-for-coding" (a 404 there; that string is now only a MODEL id) and not
+// "moonshot" / "kimi". Pinning the exact array (not just "contains") so a stray
+// extra id can't silently creep back in and never match the active model in
+// BET-USAGE-B's dial.
+test("kimi adapter's providerIDs is exactly the two Kimi For Coding region ids", () => {
+  assert.deepEqual(kimiAdapter.providerIDs, ["kimi-code-plan-cn", "kimi-code-plan-global"]);
 });
 
 // ----------------------------------------------------------------------------
@@ -931,6 +932,41 @@ test("kimi adapter: detect() requires a non-empty key", async () => {
   assert.equal(await kimiAdapter.detect({ readKey: async () => "key" }), true);
   assert.equal(await kimiAdapter.detect({ readKey: async () => null }), false);
   assert.equal(await kimiAdapter.detect({ readKey: async () => "" }), false);
+});
+
+test("kimi adapter: a kimi.ai-only user is detected and read from the kimi.ai endpoint with their key", async () => {
+  const keys = { "kimi-code-plan-global": "global-key" };
+  const readKey = async (providerID) => keys[providerID] ?? "";
+  assert.equal(await kimiAdapter.detect({ readKey }), true);
+  const calls = [];
+  const snap = await kimiAdapter.fetch({
+    readKey,
+    fetchImpl: async (url, init) => {
+      calls.push({ url, auth: init.headers.Authorization });
+      return fakeResponse(200, { usage: { limit: 100, used: 10 } });
+    },
+  });
+  assert.deepEqual(calls, [{ url: "https://api.kimi.ai/coding/v1/usages", auth: "Bearer global-key" }]);
+  assert.equal(snap.provider, "kimi");
+});
+
+test("kimi adapter: a kimi.com user is read from the kimi.com endpoint, and kimi.com wins when both regions have a key", async () => {
+  const readKey = async (providerID) => (providerID === "kimi-code-plan-cn" ? "cn-key" : "global-key");
+  const calls = [];
+  await kimiAdapter.fetch({
+    readKey,
+    fetchImpl: async (url, init) => {
+      calls.push({ url, auth: init.headers.Authorization });
+      return fakeResponse(200, { usage: { limit: 100, used: 10 } });
+    },
+  });
+  assert.deepEqual(calls, [{ url: "https://api.kimi.com/coding/v1/usages", auth: "Bearer cn-key" }]);
+});
+
+test("kimi adapter: no key in either region → detect false and fetch refuses", async () => {
+  const readKey = async () => "";
+  assert.equal(await kimiAdapter.detect({ readKey }), false);
+  await assert.rejects(kimiAdapter.fetch({ readKey, fetchImpl: async () => { throw new Error("must not call"); } }), /no Kimi Code API key/);
 });
 
 // ----------------------------------------------------------------------------

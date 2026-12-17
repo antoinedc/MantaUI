@@ -61,10 +61,10 @@ final class ProviderConnectTests: XCTestCase {
         let status = try decode(ProviderAuthStatusReply.self, #"""
         {"action":"status","providers":[
           {"id":"anthropic","label":"Claude","plan":"Claude Pro / Max","console":null,"docs":"https://claude.com/pricing","connected":true,"managedExternally":true,"managedBy":"the Claude CLI on this box"},
-          {"id":"kimi-for-coding","label":"Kimi","console":"https://www.kimi.com/code/console","connected":false},
+          {"id":"kimi-code-plan-cn","label":"Kimi (kimi.com)","console":"https://www.kimi.com/code/console","connected":false},
           {"nope":true}]}
         """#)
-        XCTAssertEqual(status.providers.map(\.id), ["anthropic", "kimi-for-coding"], "a malformed row is skipped")
+        XCTAssertEqual(status.providers.map(\.id), ["anthropic", "kimi-code-plan-cn"], "a malformed row is skipped")
         XCTAssertTrue(status.providers[0].managedExternally)
         XCTAssertEqual(status.providers[0].managedBy, "the Claude CLI on this box")
         XCTAssertEqual(status.providers[1].console, "https://www.kimi.com/code/console")
@@ -144,37 +144,40 @@ final class ProviderConnectTests: XCTestCase {
     private let statuses = [
         SubscriptionStatus(id: "anthropic", label: "Claude", connected: true),
         SubscriptionStatus(id: "openai", label: "Codex", connected: false),
-        SubscriptionStatus(id: "kimi-for-coding", label: "Kimi", connected: false),
+        SubscriptionStatus(id: "kimi-code-plan-cn", label: "Kimi (kimi.com)", connected: false),
+        SubscriptionStatus(id: "kimi-code-plan-global", label: "Kimi (kimi.ai)", connected: false),
     ]
 
     func testSectionPlanFollowsTheBoxOrderAndAttachesSeats() {
         let plan = AccountsSectionPlan.build(statuses: statuses, seatProviders: [seatView("claude")], endpoints: [], focus: nil)
-        XCTAssertEqual(plan.subscriptions.map(\.canonicalId), ["anthropic", "openai", "kimi-for-coding"])
-        XCTAssertEqual(plan.subscriptions.map(\.title), ["Claude", "Codex", "Kimi"])
+        XCTAssertEqual(plan.subscriptions.map(\.canonicalId), ["anthropic", "openai", "kimi-code-plan-cn", "kimi-code-plan-global"])
+        XCTAssertEqual(plan.subscriptions.map(\.title), ["Claude", "Codex", "Kimi (kimi.com)", "Kimi (kimi.ai)"])
         XCTAssertEqual(plan.subscriptions[0].seats?.provider, "claude")
         XCTAssertNil(plan.subscriptions[1].seats)
         XCTAssertFalse(plan.isEmpty)
     }
 
     func testFocusAcceptsEveryAliasAndMovesTheSectionFirst() {
-        for alias in ["kimi", "kimi-for-coding"] {
+        for alias in ["kimi", "kimi-code-plan-cn"] {
             let plan = AccountsSectionPlan.build(statuses: statuses, seatProviders: [], endpoints: [], focus: alias)
-            XCTAssertEqual(plan.subscriptions.first?.canonicalId, "kimi-for-coding", alias)
+            XCTAssertEqual(plan.subscriptions.first?.canonicalId, "kimi-code-plan-cn", alias)
         }
+        let globalPlan = AccountsSectionPlan.build(statuses: statuses, seatProviders: [], endpoints: [], focus: "kimi-code-plan-global")
+        XCTAssertEqual(globalPlan.subscriptions.first?.canonicalId, "kimi-code-plan-global")
         for alias in ["codex", "openai"] {
             let plan = AccountsSectionPlan.build(statuses: statuses, seatProviders: [], endpoints: [], focus: alias)
             XCTAssertEqual(plan.subscriptions.first?.canonicalId, "openai", alias)
         }
         for alias in ["claude", "anthropic"] {
             let plan = AccountsSectionPlan.build(statuses: statuses, seatProviders: [], endpoints: [], focus: alias)
-            XCTAssertEqual(plan.subscriptions.map(\.canonicalId), ["anthropic", "openai", "kimi-for-coding"], alias)
+            XCTAssertEqual(plan.subscriptions.map(\.canonicalId), ["anthropic", "openai", "kimi-code-plan-cn", "kimi-code-plan-global"], alias)
         }
         let unknown = AccountsSectionPlan.build(statuses: statuses, seatProviders: [], endpoints: [], focus: "nope")
-        XCTAssertEqual(unknown.subscriptions.map(\.canonicalId), ["anthropic", "openai", "kimi-for-coding"])
+        XCTAssertEqual(unknown.subscriptions.map(\.canonicalId), ["anthropic", "openai", "kimi-code-plan-cn", "kimi-code-plan-global"])
         XCTAssertNil(AccountsSectionPlan.normalizeFocus(nil))
         XCTAssertNil(AccountsSectionPlan.normalizeFocus("  "))
         XCTAssertEqual(AccountsSectionPlan.normalizeFocus("claude"), "anthropic")
-        XCTAssertEqual(AccountsSectionPlan.normalizeFocus("kimi"), "kimi-for-coding")
+        XCTAssertEqual(AccountsSectionPlan.normalizeFocus("kimi"), "kimi-code-plan-cn")
         XCTAssertEqual(AccountsSectionPlan.normalizeFocus("something"), "something")
     }
 
@@ -204,7 +207,7 @@ final class ProviderConnectTests: XCTestCase {
 
     func testConnectRoute() {
         // Kimi has no seats concept: connect without any fetch.
-        XCTAssertEqual(ConnectRoute.decide(statusId: "kimi-for-coding", seatProviderId: nil, fresh: nil), .connect)
+        XCTAssertEqual(ConnectRoute.decide(statusId: "kimi-code-plan-cn", seatProviderId: nil, fresh: nil), .connect)
 
         // A first-load failure blocks, even though the store still holds its initial empty list.
         XCTAssertEqual(
@@ -238,7 +241,7 @@ final class ProviderConnectTests: XCTestCase {
         )
         XCTAssertEqual(SeatProviderMap.statusId(forSeatProvider: "claude"), "anthropic")
         XCTAssertEqual(SeatProviderMap.seatProvider(forStatusId: "openai"), "codex")
-        XCTAssertNil(SeatProviderMap.seatProvider(forStatusId: "kimi-for-coding"))
+        XCTAssertNil(SeatProviderMap.seatProvider(forStatusId: "kimi-code-plan-cn"))
     }
 
     // MARK: - Flow transitions

@@ -53,7 +53,7 @@ async function mountCard(statuses: () => Record<string, unknown>[], onAuth?: (re
   return providerAuth;
 }
 
-const kimi = (connected: boolean) => ({ id: "kimi-for-coding", label: "Kimi", plan: "", console: "https://kimi.example/keys", docs: "", connected });
+const kimi = (connected: boolean, id = "kimi-code-plan-cn", label = "Kimi (kimi.com)") => ({ id, label, plan: "", console: "https://kimi.example/keys", docs: "", connected });
 
 describe("Accounts → Kimi recovery (Disconnect, then Connect with a replacement key)", () => {
   it("connected row offers Disconnect (not Connect); confirming disconnects and the row then offers Connect", async () => {
@@ -69,15 +69,23 @@ describe("Accounts → Kimi recovery (Disconnect, then Connect with a replacemen
     await click(buttonByText(h!, "Disconnect"));
     await click(buttonByText(h!, "Disconnect")); // the inline confirm
     expect(auth.mock.calls.map((c) => c[0].action)).toContain("disconnect");
-    expect(auth.mock.calls.find((c) => c[0].action === "disconnect")![0].id).toBe("kimi-for-coding");
+    expect(auth.mock.calls.find((c) => c[0].action === "disconnect")![0].id).toBe("kimi-code-plan-cn");
     expect(buttonByText(h!, "Connect")).toBeTruthy();
   });
 
   it("says on the row that Disconnect then Connect with a new key is the way back", async () => {
     await mountCard(() => [kimi(true)]);
-    expect(h!.container.querySelector('[data-testid="key-reconnect-hint-kimi-for-coding"]')?.textContent).toContain(
+    expect(h!.container.querySelector('[data-testid="key-reconnect-hint-kimi-code-plan-cn"]')?.textContent).toContain(
       "Disconnect and Connect again with a new key",
     );
+  });
+
+  it("the global Kimi row gets the same hint and disconnects under its own id", async () => {
+    const auth = await mountCard(() => [kimi(true, "kimi-code-plan-global", "Kimi (kimi.ai)")]);
+    expect(h!.container.querySelector('[data-testid="key-reconnect-hint-kimi-code-plan-global"]')).toBeTruthy();
+    await click(buttonByText(h!, "Disconnect"));
+    await click(buttonByText(h!, "Disconnect"));
+    expect(auth.mock.calls.find((c) => c[0].action === "disconnect")![0].id).toBe("kimi-code-plan-global");
   });
 
   it("the key hint is Kimi-only (not on a plain connected Claude row) and not shown once disconnected", async () => {
@@ -100,7 +108,7 @@ describe("Accounts → Kimi recovery (Disconnect, then Connect with a replacemen
     });
     await click(buttonByText(h!, "Save"));
     const keyCall = auth.mock.calls.find((c) => c[0].action === "key");
-    expect(keyCall?.[0]).toEqual({ action: "key", id: "kimi-for-coding", key: "sk-new" });
+    expect(keyCall?.[0]).toEqual({ action: "key", id: "kimi-code-plan-cn", key: "sk-new" });
   });
 });
 
