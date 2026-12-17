@@ -1218,6 +1218,20 @@ export function createTrackerEngine({
     return d ? { project: d.project, itemId: d.item_id, labelId: d.label_id, round: d.round } : null;
   }
 
+  /**
+   * The launch row a session handles right now, from the tracker's own record (a row is never pruned, unlike the task list's copy of a finished task):
+   * `{ dispatchId, itemId, number, project, labelId, round, handler, jobId, state, open }` — `open`: the label's round is still open — or null. Only
+   * the row's CURRENT session counts (a retry mints a new one, which retires the old); a row still waiting has no session yet. Read-only; what the
+   * caller may do is decided where the call is verified, and `label` rechecks the round inside its transaction.
+   */
+  function roundOfSession(sessionId) {
+    if (typeof sessionId !== "string" || !sessionId) return null;
+    const d = get("SELECT d.*, i.number AS number, i.project_slug AS project FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.session_id=? AND d.state<>'waiting'", sessionId);
+    if (!d) return null;
+    const open = !!get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", d.item_id, d.label_id, d.round);
+    return { dispatchId: d.id, itemId: d.item_id, number: d.number, project: d.project, labelId: d.label_id, round: d.round, handler: d.handler, jobId: d.job_id, state: d.state, open };
+  }
+
   /** The launch is confirmed (or found already made). Only the claim that made it can say so: a row that moved on (ended, relaunched with new ids) is left alone. */
   function started(dispatchId, jobId) {
     return h.tx(() => {
@@ -2685,7 +2699,7 @@ export function createTrackerEngine({
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,
-    ensureProject, takeNotes, fleetView, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
+    ensureProject, takeNotes, fleetView, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, roundOfSession, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
     /** Boot: settle what a restart left, then run a pass (which re-arms the timer). */
     async start() { await tick(); },
     stop() { disposed = true; if (timer) { clearTimer(timer); timer = null; } },
