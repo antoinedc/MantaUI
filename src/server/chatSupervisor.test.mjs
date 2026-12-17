@@ -663,7 +663,7 @@ describe("review 1: a user's Stop survives a restart of manta-server", () => {
     const second = rig({ file, clock: first.clock, candidates: [LEAD] });
     second.state.lastEnd = { outcome: "interrupted", at: first.clock.now() + SEC, succeededAt: null };
     await second.sup.adopt();
-    await second.clock.advance(MIN);
+    await second.clock.advance(MIN + 2 * SEC);
     assert.equal(second.toLead().length, 1);
   });
   test("a file that can't be written is said (a warning), never swallowed silently, and the Stop still holds in this process", async () => {

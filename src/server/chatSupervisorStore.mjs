@@ -36,6 +36,6 @@ export function sanitizeSupervisorState(raw) {
 export function createSupervisorStore({ path = statePath("chat-supervisor.json") } = {}) {
   return {
     load: () => sanitizeSupervisorState(readJsonSync(path, null)),
-    save: (state) => writeJsonAtomic(path, JSON.stringify(state)),
+    save: async (state) => writeJsonAtomic(path, JSON.stringify(state)),
   };
 }
