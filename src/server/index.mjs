@@ -3064,6 +3064,7 @@ const agentsEngine = createAgentsEngine({
   trackerAgentLine: (slug) => trackerEngine.agentLine(slug), // the agent page's one line
   trackerTakeNotes: (project) => trackerEngine.takeNotes(project), // the one-line notes Manta says in the project's next chat reply
   trackerStillWanted: (spec) => trackerEngine.stillWanted(spec), // after an approval: is the tracker launch still wanted
+  trackerRoundOf: (sessionId) => trackerEngine.roundOfSession(sessionId), // the handler of a round, from the tracker's own launch row (outlives the task list's record)
   trackerMantaTurn: (messageId) => trackerEngine.mantaTurn(messageId), // a lead's turn that answers the tracker's own question to Manta
   checkupSummaries,
   topicsLead: {

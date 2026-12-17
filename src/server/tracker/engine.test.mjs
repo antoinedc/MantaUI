@@ -1110,6 +1110,25 @@ test("a late label from the session that handled this label's round is accepted 
   assert.equal(w.launches.at(-1).label.name, "L3", "and the next label's handler starts");
 });
 
+test("roundOfSession names the launch row whose CURRENT session it is, with its handler, job and whether the round is still open; a retired session, an unknown one and a waiting row name nothing", async (t) => {
+  const { w, id, spec } = await heldWithoutNext(t);
+  const dispatch = sql(w, "SELECT id FROM dispatch WHERE job_id=?", spec.ids.jobId).id;
+  const expected = { dispatchId: dispatch, itemId: id, number: 1, project: P, labelId: spec.label.id, round: 1, handler: spec.handler, jobId: spec.ids.jobId, state: "ended", open: true };
+  assert.deepEqual(w.engine.roundOfSession(spec.ids.childSessionId), expected, "the task has ended and nothing else remembers it: the row still does");
+  assert.equal(w.engine.roundOfSession("ses_nobody"), null);
+  assert.equal(w.engine.roundOfSession(""), null);
+  assert.equal(w.engine.roundOfSession(undefined), null);
+  // closing the step leaves the row, and says so: the round is no longer open
+  await w.engine.label(lateOf(spec), { item: id, next: "L3", note: "verdict" });
+  assert.equal(w.engine.roundOfSession(spec.ids.childSessionId).open, false);
+  // a retry mints a new session on the row: the old one is retired, the new one (not launched yet: the row waits) names nothing
+  sql(w, "UPDATE dispatch SET state='waiting', session_id='ses_new' WHERE id=?", dispatch);
+  assert.equal(w.engine.roundOfSession(spec.ids.childSessionId), null, "retired");
+  assert.equal(w.engine.roundOfSession("ses_new"), null, "a row that waits has no session yet");
+  sql(w, "UPDATE dispatch SET state='launched' WHERE id=?", dispatch);
+  assert.equal(w.engine.roundOfSession("ses_new").jobId, spec.ids.jobId);
+});
+
 test("a late label from another session, for an older round, or on an item held for another reason is refused", async (t) => {
   const { w, id, spec } = await heldWithoutNext(t);
   // another session (a job that never handled this label's round)
