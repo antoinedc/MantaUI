@@ -53,3 +53,60 @@ test("it runs once: a second signal, or the other signal, does not flush or exit
   assert.equal(flushed, 1);
   assert.deepEqual(exits, [143]);
 });
+
+test("the drain runs first and is waited for; the flush and the exit come after it", async () => {
+  const proc = fakeProc();
+  const exits = [];
+  const order = [];
+  let finishDrain;
+  installShutdownFlush(
+    {
+      drain: () => new Promise((resolve) => { order.push("drain:start"); finishDrain = () => { order.push("drain:end"); resolve(); }; }),
+      flush: async () => void order.push("flush"),
+    },
+    { proc, exit: (c) => exits.push(c) },
+  );
+  proc.emit("SIGTERM");
+  await settle();
+  assert.deepEqual(order, ["drain:start"], "no flush and no exit while requests are still draining");
+  assert.deepEqual(exits, []);
+  finishDrain();
+  await settle();
+  assert.deepEqual(order, ["drain:start", "drain:end", "flush"]);
+  assert.deepEqual(exits, [143]);
+});
+
+test("a drain that throws is reported and the flush and the exit still happen", async () => {
+  const proc = fakeProc();
+  const exits = [];
+  let flushed = 0;
+  const warnings = [];
+  const realWarn = console.warn;
+  console.warn = (...a) => warnings.push(a.join(" "));
+  try {
+    installShutdownFlush({ drain: async () => { throw new Error("socket stuck"); }, flush: async () => void flushed++ }, { proc, exit: (c) => exits.push(c) });
+    proc.emit("SIGTERM");
+    await settle();
+  } finally {
+    console.warn = realWarn;
+  }
+  assert.equal(flushed, 1);
+  assert.deepEqual(exits, [143]);
+  assert.match(warnings.join("\n"), /drain failed: socket stuck/);
+});
+
+test("the flush cap starts after the drain, so a long drain does not eat the flush's time", async () => {
+  const proc = fakeProc();
+  const timers = [];
+  let finishDrain;
+  installShutdownFlush(
+    { drain: () => new Promise((r) => (finishDrain = r)), flush: () => new Promise(() => {}) },
+    { proc, exit: () => {}, setTimer: (fn, ms) => (timers.push([fn, ms]), timers.length), clearTimer: () => {}, capMs: 3_000 },
+  );
+  proc.emit("SIGTERM");
+  await settle();
+  assert.equal(timers.length, 0);
+  finishDrain();
+  await settle();
+  assert.deepEqual(timers.map(([, ms]) => ms), [3_000]);
+});

@@ -40,7 +40,7 @@ import {
   validateRepoTable,
   optimizerCacheTtlMs,
 } from "../shared/optimizerPolicy.mjs";
-import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, settleJsonWrites } from "./jsonStore.mjs";
 import * as tmux from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
 import * as oc from "./opencode.mjs";
@@ -161,6 +161,7 @@ import { createAccountsManager } from "./accountsManager.mjs";
 import { createLimitSignalHandler } from "./seatLimitSignal.mjs";
 import { createSeatAssigner, seatMoveActivityEntry } from "./seatAssignment.mjs";
 import { installShutdownFlush } from "./shutdownFlush.mjs";
+import { createDrain } from "./drain.mjs";
 import { createUsageCalibration } from "./usageCalibration.mjs";
 import { createSeatAttribution } from "./seatAttribution.mjs";
 import { createAccountsRouteHandler, ACCOUNTS_ROUTE_PATHS } from "./accountsRoute.mjs";
@@ -976,8 +977,13 @@ seatAssigner.start();
 // restart does not forget the last placements, then exit (shutdownFlush.mjs).
 // The background budget's current-hour refusal rows are coalesced in memory: write them too (it is created further down,
 // so a signal this early finds nothing to flush — the settled-promise wrapper swallows that).
+// A restart first drains the HTTP surface (drain.mjs: in-flight requests finish, sockets close with a reconnect hint), then
+// flushes. `httpDrain` is created where the listeners are (below); a signal before that has nothing to drain.
+let httpDrain = null;
 installShutdownFlush({
-  flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())()]),
+  drain: () => httpDrain?.drain(),
+  // Also waits for the store writes already started (jsonStore.mjs), so a background write queued just before the signal lands.
+  flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites()]),
 });
 // Multi-account phase 3: the `accounts:*` RPC surface (list, mode, active seat,
 // rename, remove, add-a-seat sign-in). The sign-in flows are the EXISTING ones —
@@ -6125,7 +6131,9 @@ const upgradeRoutes = createUpgradeRoutes(upgradeV2);
 // Never blocks startup and never throws into it.
 upgradeV2.boot().catch((e) => console.warn("[upgrade] boot hook failed:", e?.message ?? e));
 
-const server = createServer(handleRequest);
+// The stop is graceful (drain.mjs): the listeners below are registered with the drain, and every request goes through its wrapper.
+httpDrain = createDrain({ wsClients: () => wss.clients });
+const server = httpDrain.attach(createServer(httpDrain.wrap(handleRequest)));
 
 // ---------- WebSocket: /events live stream + /pty terminal bridge ----------
 //
@@ -6221,7 +6229,7 @@ server.listen(PORT, HOST, () => {
 // bound (a tailnet without IPv6, a host with it disabled) must never take the
 // working IPv4 listener down with it.
 for (const tailnetHost of parseTailnetHosts(TAILNET_HOST)) {
-  const tailnetServer = createServer(handleRequest);
+  const tailnetServer = httpDrain.attach(createServer(httpDrain.wrap(handleRequest)));
   tailnetServer.on("upgrade", handleUpgrade);
   // IPv6 literals need brackets in a URL, but NOT when handed to listen().
   const display = tailnetHost.includes(":") ? `[${tailnetHost}]` : tailnetHost;

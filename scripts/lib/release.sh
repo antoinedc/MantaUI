@@ -828,6 +828,96 @@ ensure_server_kill_policy() {
 }
 
 # ---------------------------------------------------------------------------
+# Graceful restarts (send-responsiveness spec, step 7)
+# ---------------------------------------------------------------------------
+#
+# manta-server drains on SIGTERM (src/server/drain.mjs): it stops accepting, lets the requests in flight finish for up to
+# 15 s, closes its sockets, flushes its stores, then exits. Two unit settings have to agree with that, and both are patched
+# into an INSTALLED unit here (self-update never re-renders units), before the restart the update already does:
+#   * TimeoutStopSec must exceed the drain (15 s) plus the flush (3 s): 20 s. At the old 10 s systemd would SIGKILL a drain.
+#   * the Cloudflare tunnel unit must not `Requires=` the server: a Requires= propagates every `systemctl restart
+#     manta-server` to the tunnel, which drops and re-establishes its connections on each deploy. Wants= keeps the start
+#     ordering (After= stays) and the tunnel survives a server restart.
+
+# ensure_stop_timeout_text — echo unit text whose [Service] TimeoutStopSec is at least $2 seconds. Idempotent, and an
+# operator's longer (or non-numeric: `infinity`, `2min`) value is never lowered or rewritten.
+# $1 = full unit file text, $2 = minimum seconds. Behaviour, exhaustively:
+#   * `TimeoutStopSec=<n>` or `<n>s` with n < minimum -> that line becomes `TimeoutStopSec=<minimum>`
+#   * a value >= minimum, or one that is not a plain number of seconds -> echo unchanged, byte for byte
+#   * no TimeoutStopSec line -> `TimeoutStopSec=<minimum>` inserted right after [Service]
+#   * no [Service] section -> echo unchanged
+ensure_stop_timeout_text() {
+  local text="$1" min="$2" line value
+  line="$(printf '%s\n' "$text" | grep -E '^TimeoutStopSec=' | head -n1)"
+  if [ -n "$line" ]; then
+    value="${line#TimeoutStopSec=}"
+    value="${value%s}"
+    case "$value" in
+      ''|*[!0-9]*) printf '%s' "$text"; return 0 ;;
+    esac
+    if [ "$value" -ge "$min" ]; then
+      printf '%s' "$text"
+      return 0
+    fi
+    printf '%s' "$text" | sed -E "s/^TimeoutStopSec=.*\$/TimeoutStopSec=${min}/"
+    return 0
+  fi
+  if ! printf '%s\n' "$text" | grep -q '^\[Service\]'; then
+    printf '%s' "$text"
+    return 0
+  fi
+  printf '%s' "$text" | sed "/^\[Service\]\$/a TimeoutStopSec=${min}"
+  return 0
+}
+
+# ensure_tunnel_decoupled_text — echo tunnel unit text in which a hard dependency on manta-server (`Requires=`, `BindsTo=`
+# or `PartOf=` naming only manta-server[.service]) becomes `Wants=manta-server.service`. Idempotent; every other line,
+# including After=, is untouched. A dependency line that names other units too is left alone (not ours to split).
+ensure_tunnel_decoupled_text() {
+  local text="$1"
+  printf '%s' "$text" | sed -E 's/^(Requires|BindsTo|PartOf)=manta-server(\.service)?[[:space:]]*$/Wants=manta-server.service/'
+}
+
+# _patch_unit_file <unit> <patched-text-function> <what> [args…] — shared by the two patchers below: rewrite the installed unit
+# only when the transform changes it, then daemon-reload. Never fatal (the worst case is the pre-existing behaviour).
+_patch_unit_file() {
+  local unit="$1" fn="$2" what="$3" current patched
+  shift 3
+  [ -f "$unit" ] || return 0
+  if ! current="$(cat "$unit")"; then
+    warn "$what: could not read $unit"
+    return 0
+  fi
+  patched="$("$fn" "$current" "$@")" || return 0
+  if [ "$patched" = "$current" ]; then
+    return 0
+  fi
+  if ! printf '%s' "$patched" > "$unit"; then
+    warn "$what: could not write $unit"
+    return 0
+  fi
+  if ! systemctl --user daemon-reload; then
+    warn "$what: daemon-reload failed for $unit"
+    return 0
+  fi
+  log "$what: patched $unit"
+  return 0
+}
+
+# ensure_server_stop_timeout — the installed manta-server unit gets TimeoutStopSec >= 20 (see above).
+# $1 = unit path, default ~/.config/systemd/user/manta-server.service. Missing unit (macOS, nohup) -> nothing.
+ensure_server_stop_timeout() {
+  _patch_unit_file "${1:-$HOME/.config/systemd/user/manta-server.service}" ensure_stop_timeout_text "manta-server stop timeout (graceful drain)" 20
+}
+
+# ensure_tunnel_decoupled — the installed Cloudflare tunnel unit stops depending on the server's restarts (see above).
+# $1 = unit path, default ~/.config/systemd/user/manta-tunnel.service. Most boxes front the server with Caddy and have no
+# such unit: then nothing happens.
+ensure_tunnel_decoupled() {
+  _patch_unit_file "${1:-$HOME/.config/systemd/user/manta-tunnel.service}" ensure_tunnel_decoupled_text "manta-tunnel decoupled from manta-server restarts"
+}
+
+# ---------------------------------------------------------------------------
 # Heap snapshot when manta-server runs out of memory (2026-11-30)
 # ---------------------------------------------------------------------------
 #

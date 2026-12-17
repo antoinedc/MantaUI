@@ -59,8 +59,11 @@ Environment=PATH=@@AGENT_PATH@@
 KillMode=process
 Restart=on-failure
 RestartSec=2
-# Give the server a moment to flush on stop before SIGKILL.
-TimeoutStopSec=10
+# On SIGTERM the server drains (src/server/drain.mjs): it stops accepting, lets the requests in flight finish for up to 15 s,
+# closes its sockets and flushes its stores (up to 3 s), then exits. systemd SIGKILLs after this long, so it has to exceed
+# that: 15 + 3 + margin. A CRASH is not delayed by it: only a stop waits, Restart=on-failure above is unchanged.
+# Existing boxes are patched in place by ensure_server_stop_timeout (scripts/lib/release.sh).
+TimeoutStopSec=20
 
 [Install]
 WantedBy=default.target
