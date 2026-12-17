@@ -236,7 +236,9 @@ function startChild() {
     waiters.push(check);
     check();
   });
-  const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+  const exit = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+  // Bounded: a process that does not exit fails the test instead of hanging the run.
+  const exited = Promise.race([exit, sleep(15_000).then(() => { throw new Error(`the process did not exit; output: ${out}`); })]);
   return { child, until, exited, output: () => out };
 }
 
