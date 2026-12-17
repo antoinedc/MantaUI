@@ -378,8 +378,9 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
   const messageOf = (r) => { const id = parse(r.source_span).userMessageId; return { id, at: get("SELECT created_at FROM source WHERE message_id=?", id)?.created_at ?? r.created_at }; };
   const earlier = (a, b) => a.at < b.at || (a.at === b.at && a.id < b.id);
   // The request the launch's turn would have read as newest and still waiting: the first request, walking back from the cut-off through
-  // the same 50 delivered messages `attachTarget` scans, whose current revision's message this is and which has no answer. `null` when
-  // the cut-off is unknown, or when a message that might be the real ask isn't classified yet (its work must not land on an older one).
+  // the same 50 delivered messages `attachTarget` scans, whose current revision's message this is. `null` when that request has an answer
+  // (it stops there, it doesn't fall back to an older waiting one), when the cut-off is unknown, or when a message that might be the real
+  // ask isn't classified yet (its work must not land on an older one).
   function newestWaiting(e, { turnMessageId, before }) {
     let cutAt, cutId = null;
     if (turnMessageId == null) {
@@ -397,7 +398,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       for (const i of resolvedIntents(s).filter((x) => x.kind !== "follow_up" && x.requestId).reverse()) {
         const r = get("SELECT * FROM request WHERE id=? AND enrollment_id=?", i.requestId, e.id);
         if (!r || parse(r.source_span).userMessageId !== s.message_id) continue;
-        if (get("SELECT 1 AS x FROM request_answer WHERE request_id=? AND request_revision=? LIMIT 1", r.id, r.revision)) continue;
+        // The newest ask the turn read is already answered: nothing is waiting there, and the rule never falls back to an older one.
+        if (get("SELECT 1 AS x FROM request_answer WHERE request_id=? AND request_revision=? LIMIT 1", r.id, r.revision)) return null;
         return r;
       }
     }

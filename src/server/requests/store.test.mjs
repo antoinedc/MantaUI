@@ -792,6 +792,17 @@ test("#40 a request that already has work or an answer is never linked, and the 
   assert.deepEqual(links(w2), []);
 });
 
+test("#40 the newest ask is answered: the rule stops there and does not walk back to an older waiting ask", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Cited ask", 100), older = ask(s, "m-w", "Older ask, still waiting", 300), newest = ask(s, "m-r", "Newest ask, answered", 500);
+  s.saveAnswers({ key: "ans", sessionId: "lead", source: { messageId: "r", createdAt: 600, completedAt: 601, observedAt: 602 }, answers: [{ request: newest.ref, requestRevision: 1, receiptIds: [], coverage: "answer", findings: [{ partId: "p", start: 0, end: 1, quote: "x" }] }] });
+  citing(s, a, { turn: "m-r" });
+  assert.deepEqual(links(w), [], "the newest ask has an answer, so nothing is linked");
+  assert.equal(rowOf(s, older).attempts.count, 0, "the older waiting ask doesn't get the job in its place");
+  assert.equal(rowOf(s, newest).attempts.count, 0);
+});
+
 test("#40 a request about another project is not linked", (t) => {
   const w = world(t), s = w.store;
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
@@ -884,6 +895,27 @@ test("#40 a link that can't be written rolls back alone: the launch still binds 
   d.exec("DROP TRIGGER link_fails"); d.close();
   citing(s, a, { turn: "m-b" });
   assert.equal(links(w).length, 1, "the next launch links normally");
+});
+
+test("#40 a link whose timeline entry fails after the link row is written rolls back: no link row is left, the launch still binds to the cited request", (t) => {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true, sinceAt: 0 });
+  const a = ask(s, "m-a", "Old ask", 100), b = ask(s, "m-b", "Newer ask", 500);
+  s.available();
+  const d = new DatabaseSync(w.path);
+  // The link row is the first write and succeeds; the second write (its timeline entry) fails, so only a rollback removes the first.
+  d.exec("CREATE TRIGGER link_entry_fails BEFORE INSERT ON request_journal WHEN NEW.type='attempt-link' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+  const op = citing(s, a, { turn: "m-b" });
+  d.close();
+  assert.equal(op.request.requestId, a.ref.requestId);
+  assert.equal(op.status, "prepared");
+  assert.deepEqual(links(w), [], "the half-written link row is rolled back");
+  assert.equal(rowOf(s, a).attempts.count, 1, "the attempt is kept");
+  assert.deepEqual(s.readEvidence({ request: a.ref }).items.map((i) => i.type), ["revision", "attempt"], "the attempt's own timeline entry is kept");
+  assert.deepEqual(s.readEvidence({ request: b.ref }).items.map((i) => i.type), ["revision"]);
+  assert.equal(rowOf(s, b).attempts.count, 0);
+  assert.equal(w.warnings.length, 1);
+  assert.match(w.warnings[0], /^\[requests\]/);
 });
 
 test("#40 an identical replay returns the first result and adds no second link, whatever the decision's facts are by then", (t) => {
