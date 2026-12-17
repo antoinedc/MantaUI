@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, stat, readdir, rm, writeFile, mkdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readJsonSync, writeJsonAtomic, removeStaleTempFiles, removeStaleTempFilesUnder, createDiskFullReporter, createStoreBackup } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFiles, removeStaleTempFilesUnder, createDiskFullReporter, createStoreBackup } from "./jsonStore.mjs";
 
 async function tmpDir() {
   const dir = await mkdtemp(join(tmpdir(), "manta-jsonstore-test-"));
@@ -244,4 +244,32 @@ test("createStoreBackup: no store yet is nothing to lose; a failed copy leaves n
   const ok = await createStoreBackup(path, { now: () => DAY1, freeBytes: async () => 1000 + 64, headroomBytes: 64 }).ensure();
   assert.equal(ok.ok, true, "exactly enough room is enough");
   await rm(dir, { recursive: true, force: true });
+});
+
+test("settleJsonWrites waits for a write that was started and not awaited (a shutdown must not drop it)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jsonstore-settle-"));
+  try {
+    const file = join(dir, "later.json");
+    const started = writeJsonAtomic(file, JSON.stringify({ n: 1 })); // not awaited, like a background store write
+    await settleJsonWrites();
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { n: 1 });
+    await started;
+    await settleJsonWrites(); // nothing pending: returns
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("settleJsonWrites does not throw for a write that failed; the caller still gets the failure", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jsonstore-settle-fail-"));
+  try {
+    const blocker = join(dir, "file");
+    await writeFile(blocker, "x");
+    const failed = writeJsonAtomic(join(blocker, "child.json"), "{}"); // the parent is a file: ENOTDIR
+    const outcome = failed.then(() => null, (e) => e);
+    await settleJsonWrites();
+    assert.ok(await outcome, "the writer's own promise rejected");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

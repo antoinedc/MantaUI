@@ -72,7 +72,7 @@ test("compactJobsStore removes the temp files an interrupted write left, but not
   utimesSync(other, old, old);
   const res = await compactJobsStore({ storePath: path, now: () => NOW });
   assert.equal(res.leftovers, 1);
-  assert.deepEqual(readdirSync(d).filter((n) => !n.includes(".pre-compact-")).sort(), ["delegate-jobs.json", "delegate-jobs.json.tmp-2-2-b", "routines.json.tmp-1-1-a"], "only this store's stale leftover went");
+  assert.deepEqual(readdirSync(d).filter((n) => !n.includes(".pre-compact-")).sort(), ["delegate-jobs.json", "delegate-jobs.json.live", "delegate-jobs.json.tmp-2-2-b", "routines.json.tmp-1-1-a"], "only this store's stale leftover went (the live progress file is part of the store)");
   rmSync(d, { recursive: true });
 });
 

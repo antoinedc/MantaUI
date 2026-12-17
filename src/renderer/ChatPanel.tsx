@@ -2410,7 +2410,8 @@ export function ChatPanel({
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
       }
-      void refreshTaskQuestions();
+      // awaited: the card keeps reading "Sending…" until the list no longer holds the question (the box lists it no more once it has the answer)
+      await refreshTaskQuestions();
     },
     [replyQuestion, setSendError, refreshTaskQuestions],
   );
@@ -2423,7 +2424,7 @@ export function ChatPanel({
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
       }
-      void refreshTaskQuestions();
+      await refreshTaskQuestions();
     },
     [rejectQuestion, setSendError, refreshTaskQuestions],
   );

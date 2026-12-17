@@ -6,8 +6,9 @@
 // call is a fake over one in-memory world; nothing live.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
+import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
+import { shellCapArmOf } from "./shellCapTrial.mjs";
 import { sessionExclusion } from "./knowledge/sessionMap.mjs";
 import {
   countsTowardCap,
@@ -74,12 +75,7 @@ function world({ jobs: seed = [], git = true } = {}) {
   const jobs = seed.map((j) => ({ ...j }));
   const calls = { create: [], move: [], send: [], window: [], kill: [], del: [], synth: [], abort: [], rmWorktree: [], addWorktree: [], stamp: [] };
   const log = []; // the order the network / tmux calls happened in
-  const sessions = new Map([[PARENT, { id: PARENT, directory: REPO, agent: "build" }]]);
-  const active = new Set();
-  const inboxes = new Map();
-  const timelines = new Map();
-  const messages = new Map();
-  const windows = [{ index: 0, opencodeSessionId: PARENT, paneCurrentPath: REPO }];
+  const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
   const records = new Map(); // parent synthetic records, deduped by id like V2 does (U2)
   const fail = { create: null, move: null, send: null, window: null, synth: [], dirty: false, addWorktree: null };
   const state = { now: T0, nextWindow: 5, git, moveLag: 0, pendingMove: null, readPolls: 0 };
@@ -1067,6 +1063,33 @@ test("C1 resume: a FRESH child the same way (create → move → window → send
   assert.equal(w.calls.kill[0].windowIndex, oldWindow);
   assert.equal(job.launch.restore, undefined, "the swap is complete");
   assert.deepEqual(w.calls.del, [], "the paused attempt's child is left alone");
+});
+
+// ---- the shell-output cap trial (token savings 6): the arm is fixed by the job's own session id, recorded on the job and stamped on its child ----
+
+test("shell cap trial: a launched job records its arm (from its own session id) and its child session carries the same stamp", async () => {
+  const w = world();
+  for (let i = 0; i < 4; i++) {
+    const id = await start(w, { name: `trial ${i}`, prompt: `trial job ${i}` });
+    const job = w.job(id);
+    assert.equal(job.shellCap, shellCapArmOf(job.childSessionID), "the record says the arm its own session id gives");
+    assert.equal(job.shellCapTask, job.id, "a task's first round is its own key");
+    assert.deepEqual(w.calls.create.at(-1).metadata, { manta: { shellCap: job.shellCap, shellCapTask: job.id, shellCapRound: job.id } }, "the child carries it, where the plugin reads it");
+  }
+});
+
+test("shell cap trial: a resumed job keeps the arm its record has (it does not change with the fresh child's id); a job from before the trial gets no stamp", async () => {
+  for (const arm of ["on", "off", undefined]) {
+    const w = world();
+    const id = await pausedJob(w);
+    const expected = { manta: arm ? { shellCap: arm, shellCapTask: id, shellCapRound: id } : {} };
+    if (arm) w.job(id).shellCap = arm;
+    else delete w.job(id).shellCap;
+    const res = await resumeJob(id, w.deps);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(w.calls.create.at(-1).metadata, expected, `record arm ${arm}`);
+    assert.equal(w.job(id).shellCap, arm, "the record is unchanged");
+  }
 });
 
 test("C1 resume: the cap refuses a resume (retriable) and the job stays paused", async () => {
@@ -3831,6 +3854,11 @@ async function tqWorld() {
   return w;
 }
 const closeTq = (w) => rm(w.tqRoot, { recursive: true, force: true });
+// an answer and the delivery that follows its response (a refusal has no delivery)
+const answerSettled = async (tq, id, answers) => {
+  const ack = await tq.answer(id, answers);
+  return ack.done ? ack.done : ack;
+};
 const tqTask = async (extra = {}) => {
   const w = await tqWorld();
   const id = await start(w, autonomyInput(w, { isolation: "none", ...extra }));
@@ -3853,7 +3881,7 @@ test("question (non-blocking): the question is captured and answered with the pl
   await closeTq(w);
 });
 
-test("question (non-blocking): every case the new path can't take falls back to today's — no free-text field, a failed reply, a 4th open question", async () => {
+test("question (non-blocking): every case the new path can't take falls back to today's — no free-text field, a 4th open question; a refused reply for a settled form is NOT one (the question stays open)", async () => {
   const { w, id, child } = await tqTask();
   // no free text
   assert.deepEqual(await w.engine.handleQuestion(FORM(child, { fields: [{ ...FORM(child).fields[0], custom: false }] })), { captured: true });
@@ -3862,13 +3890,14 @@ test("question (non-blocking): every case the new path can't take falls back to 
   assert.equal(w.calls.rejected.length, 1);
   assert.deepEqual(w.calls.replied, []);
   assert.equal(w.job(id).askedUser, true);
-  // a failed reply
+  // a refused reply for a form that is no longer pending (spec 2026-12-17 §4.D1): the question is kept open, the task is neither blocked nor interrupted
   const { w: b, id: bid } = await tqTask();
   b.fail.reply = new Error("down");
   assert.deepEqual(await b.engine.handleQuestion(FORM(b.job(bid).childSessionID)), { captured: true });
-  assert.ok(b.job(bid).decision);
-  assert.equal(b.tq.hasOpen(bid), false, "the stored question was taken back");
-  assert.equal(b.calls.rejected.length, 1);
+  assert.equal(b.job(bid).decision, undefined, "no decision: the old path was not taken");
+  assert.equal(b.tq.hasOpen(bid), true, "the stored question stays open");
+  assert.equal(b.calls.rejected.length, 0);
+  assert.deepEqual(b.calls.abort, []);
   // a 4th open question
   const { w: c, id: cid } = await tqTask();
   const asked = (id, n) => FORM(c.job(cid).childSessionID, { id, fields: [{ ...FORM("x").fields[0], description: `Distinct question ${n}?` }] });
@@ -3936,7 +3965,7 @@ test("AC-5 question (plain job): a job that ends its own turn after asking is do
   const question = j.waiting[0].question;
   assert.ok(plain.calls.synth[0].body.text.includes(waitingLine([{ question }])), plain.calls.synth[0].body.text);
   const [open] = await plain.tq.listOpen({});
-  const sent = await plain.tq.answer(open.id, [["Create @pricing-copy"]]);
+  const sent = await answerSettled(plain.tq, open.id, [["Create @pricing-copy"]]);
   assert.equal(sent.ok, true, JSON.stringify(sent));
   assert.equal(sent.question.delivery, "continue", "a finished job's answer is a new round of it");
   assert.equal(plain.jobs.filter((x) => x.continues === pid).length, 1);
@@ -3956,7 +3985,7 @@ test("AC-7 question (routine run): a routine run's job (#1931) captures its ques
   const [q] = await w.tq.listOpen({});
   assert.deepEqual([q.owner.kind, q.jobId, q.rootJobId], ["job", id, id]);
   w.active.add(child);
-  const sent = await w.tq.answer(q.id, [["Create @pricing-copy"]]);
+  const sent = await answerSettled(w.tq, q.id, [["Create @pricing-copy"]]);
   assert.equal(sent.ok, true, JSON.stringify(sent));
   assert.equal(sent.question.delivery, "steer", "a running run is steered, exactly as a task is");
   await closeTq(w);
@@ -4155,7 +4184,7 @@ test("end to end: an answer steered into a running task that ended without consu
   const { w, id, child } = await tqTask();
   await w.engine.handleQuestion(FORM(child));
   const [asked] = await w.tq.listOpen({});
-  const answered = await w.tq.answer(asked.id, [["Add to @conversion-cro"]]);
+  const answered = await answerSettled(w.tq, asked.id, [["Add to @conversion-cro"]]);
   assert.equal(answered.ok, true, JSON.stringify(answered));
   assert.equal(answered.question.delivery, "steer");
   const steered = w.calls.send.at(-1);
@@ -4202,7 +4231,7 @@ test("end to end: an answer after the task finished continues it (no steer); the
   await w.engine.observeRaw(raw("session.execution.succeeded", child));
   assert.equal(w.job(id).completionDelivery, "delivered", "ended with the question open: an ordinary result");
   const [asked] = await w.tq.listOpen({});
-  const res = await w.tq.answer(asked.id, [["Create @pricing-copy"]]);
+  const res = await answerSettled(w.tq, asked.id, [["Create @pricing-copy"]]);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(res.question.delivery, "continue");
   assert.equal(w.jobs.filter((j) => j.continues === id).length, 1);

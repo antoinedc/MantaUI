@@ -1,0 +1,2327 @@
+{
+ "model": "claude-haiku-5-5",
+ "repeats": 3,
+ "summary": {
+  "direct": {
+   "all": "48/48",
+   "moved": "33/33",
+   "direct": "15/15",
+   "modelCallsPerRun": 2.25,
+   "searchedRuns": 0,
+   "wrongToolRuns": 8,
+   "promptTokensPerCall": 39825,
+   "firstCallPromptTokens": 39720,
+   "uncachedTokensPerRun": 1639,
+   "outputTokensPerRun": 191,
+   "cost": 0.05662811000000001
+  },
+  "codemode": {
+   "all": "45/48",
+   "moved": "30/33",
+   "direct": "15/15",
+   "modelCallsPerRun": 2.4791666666666665,
+   "searchedRuns": 13,
+   "wrongToolRuns": 11,
+   "promptTokensPerCall": 29315,
+   "firstCallPromptTokens": 28472,
+   "uncachedTokensPerRun": 5716,
+   "outputTokensPerRun": 277,
+   "cost": 0.07306980499999999
+  }
+ },
+ "runs": [
+  {
+   "arm": "direct",
+   "id": "webhooks",
+   "rep": 0,
+   "moved": true,
+   "tool": "webhook_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "webhook_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39716,
+    "prompt": 79555,
+    "uncached": 2834,
+    "output": 93,
+    "cost": 0.00116781,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "webhooks",
+   "rep": 1,
+   "moved": true,
+   "tool": "webhook_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "webhook_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39716,
+    "prompt": 79555,
+    "uncached": 2834,
+    "output": 93,
+    "cost": 0.00116781,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "webhooks",
+   "rep": 2,
+   "moved": true,
+   "tool": "webhook_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "webhook_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39716,
+    "prompt": 79555,
+    "uncached": 2834,
+    "output": 93,
+    "cost": 0.00116781,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "plugin-save",
+   "rep": 0,
+   "moved": true,
+   "tool": "plugin_save",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "plugin_save"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39746,
+    "prompt": 79613,
+    "uncached": 2862,
+    "output": 123,
+    "cost": 0.00118661,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "plugin-save",
+   "rep": 1,
+   "moved": true,
+   "tool": "plugin_save",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "plugin_save"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39746,
+    "prompt": 79613,
+    "uncached": 6,
+    "output": 123,
+    "cost": 0.0008581700000000001,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "plugin-save",
+   "rep": 2,
+   "moved": true,
+   "tool": "plugin_save",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "plugin_save"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39746,
+    "prompt": 79613,
+    "uncached": 6,
+    "output": 123,
+    "cost": 0.0008581700000000001,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "knowledge-read",
+   "rep": 0,
+   "moved": true,
+   "tool": "knowledge_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "knowledge_read",
+    "knowledge_search"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [
+    "knowledge_search"
+   ],
+   "tokens": {
+    "first": 39731,
+    "prompt": 119655,
+    "uncached": 3080,
+    "output": 345,
+    "cost": 0.0017230499999999998,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "knowledge-read",
+   "rep": 1,
+   "moved": true,
+   "tool": "knowledge_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "knowledge_read",
+    "knowledge_search"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [
+    "knowledge_search"
+   ],
+   "tokens": {
+    "first": 39731,
+    "prompt": 119655,
+    "uncached": 250,
+    "output": 342,
+    "cost": 0.0013961,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "routines",
+   "rep": 0,
+   "moved": true,
+   "tool": "routine_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "routine_list",
+    "routine_list"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39710,
+    "prompt": 119437,
+    "uncached": 2931,
+    "output": 171,
+    "cost": 0.001616735,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "knowledge-read",
+   "rep": 2,
+   "moved": true,
+   "tool": "knowledge_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "knowledge_read",
+    "knowledge_search"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [
+    "knowledge_search"
+   ],
+   "tokens": {
+    "first": 39731,
+    "prompt": 119642,
+    "uncached": 237,
+    "output": 335,
+    "cost": 0.0013909749999999998,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "routines",
+   "rep": 1,
+   "moved": true,
+   "tool": "routine_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "routine_list",
+    "routine_list"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39710,
+    "prompt": 119426,
+    "uncached": 138,
+    "output": 160,
+    "cost": 0.00128993,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "routines",
+   "rep": 2,
+   "moved": true,
+   "tool": "routine_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "routine_list",
+    "routine_list"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39710,
+    "prompt": 119426,
+    "uncached": 138,
+    "output": 163,
+    "cost": 0.00129143,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "resources",
+   "rep": 1,
+   "moved": true,
+   "tool": "resource_snapshot",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "resource_snapshot"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39717,
+    "prompt": 79768,
+    "uncached": 3046,
+    "output": 80,
+    "cost": 0.00118782,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "resources",
+   "rep": 0,
+   "moved": true,
+   "tool": "resource_snapshot",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "resource_snapshot"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39717,
+    "prompt": 79768,
+    "uncached": 3046,
+    "output": 90,
+    "cost": 0.00119282,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "resources",
+   "rep": 2,
+   "moved": true,
+   "tool": "resource_snapshot",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "resource_snapshot"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39717,
+    "prompt": 79768,
+    "uncached": 6,
+    "output": 85,
+    "cost": 0.00084072,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "pages",
+   "rep": 0,
+   "moved": true,
+   "tool": "list_pages",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "list_pages"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39713,
+    "prompt": 79512,
+    "uncached": 2794,
+    "output": 87,
+    "cost": 0.00115978,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "peers",
+   "rep": 0,
+   "moved": true,
+   "tool": "peers_message",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "peers_message"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39732,
+    "prompt": 79673,
+    "uncached": 2936,
+    "output": 194,
+    "cost": 0.00123122,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "peers",
+   "rep": 1,
+   "moved": true,
+   "tool": "peers_message",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "peers_message"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39732,
+    "prompt": 79690,
+    "uncached": 2953,
+    "output": 211,
+    "cost": 0.001241845,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "peers",
+   "rep": 2,
+   "moved": true,
+   "tool": "peers_message",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "peers_message"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39732,
+    "prompt": 79707,
+    "uncached": 2970,
+    "output": 233,
+    "cost": 0.00125497,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "pages",
+   "rep": 1,
+   "moved": true,
+   "tool": "list_pages",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "list_pages"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39713,
+    "prompt": 79512,
+    "uncached": 6,
+    "output": 80,
+    "cost": 0.00083566,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "pages",
+   "rep": 2,
+   "moved": true,
+   "tool": "list_pages",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "list_pages"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39713,
+    "prompt": 79512,
+    "uncached": 6,
+    "output": 87,
+    "cost": 0.00083916,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "secret",
+   "rep": 0,
+   "moved": true,
+   "tool": "secrets_provide",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "secrets_provide"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39725,
+    "prompt": 79678,
+    "uncached": 2948,
+    "output": 179,
+    "cost": 0.00122515,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "secret",
+   "rep": 1,
+   "moved": true,
+   "tool": "secrets_provide",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "secrets_provide"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39725,
+    "prompt": 79684,
+    "uncached": 2954,
+    "output": 184,
+    "cost": 0.0012284000000000002,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "secret",
+   "rep": 2,
+   "moved": true,
+   "tool": "secrets_provide",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "secrets_provide"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39725,
+    "prompt": 79670,
+    "uncached": 228,
+    "output": 170,
+    "cost": 0.00090777,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "tracker-set",
+   "rep": 1,
+   "moved": true,
+   "tool": "tracker_set",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_set"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39722,
+    "prompt": 79657,
+    "uncached": 2930,
+    "output": 315,
+    "cost": 0.00129087,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "tracker-set",
+   "rep": 0,
+   "moved": true,
+   "tool": "tracker_set",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_set",
+    "tracker_set"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39722,
+    "prompt": 119600,
+    "uncached": 3023,
+    "output": 240,
+    "cost": 0.001663445,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "tracker-comment",
+   "rep": 0,
+   "moved": false,
+   "tool": "tracker_comment",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_comment"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39721,
+    "prompt": 79582,
+    "uncached": 2856,
+    "output": 222,
+    "cost": 0.00123511,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "tracker-set",
+   "rep": 2,
+   "moved": true,
+   "tool": "tracker_set",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_set",
+    "tracker_read"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [
+    "tracker_read"
+   ],
+   "tokens": {
+    "first": 39722,
+    "prompt": 119924,
+    "uncached": 513,
+    "output": 437,
+    "cost": 0.0014765350000000002,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "tracker-comment",
+   "rep": 1,
+   "moved": false,
+   "tool": "tracker_comment",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_comment"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39721,
+    "prompt": 79582,
+    "uncached": 6,
+    "output": 246,
+    "cost": 0.0009193599999999999,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "routine-delete",
+   "rep": 0,
+   "moved": true,
+   "tool": "routine_delete",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "routine_delete"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39718,
+    "prompt": 79559,
+    "uncached": 2836,
+    "output": 112,
+    "cost": 0.0011775800000000001,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "tracker-comment",
+   "rep": 2,
+   "moved": false,
+   "tool": "tracker_comment",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_comment",
+    "tracker_comment"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39721,
+    "prompt": 119654,
+    "uncached": 219,
+    "output": 295,
+    "cost": 0.001369025,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "routine-delete",
+   "rep": 2,
+   "moved": true,
+   "tool": "routine_delete",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "routine_delete"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39718,
+    "prompt": 79559,
+    "uncached": 6,
+    "output": 114,
+    "cost": 0.0008531299999999999,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "routine-delete",
+   "rep": 1,
+   "moved": true,
+   "tool": "routine_delete",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "routine_delete",
+    "routine_list"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [
+    "routine_list"
+   ],
+   "tokens": {
+    "first": 39718,
+    "prompt": 119657,
+    "uncached": 321,
+    "output": 247,
+    "cost": 0.001356785,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "knowledge-search",
+   "rep": 1,
+   "moved": true,
+   "tool": "knowledge_search",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "knowledge_search"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39720,
+    "prompt": 79543,
+    "uncached": 6,
+    "output": 222,
+    "cost": 0.00090697,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "knowledge-search",
+   "rep": 0,
+   "moved": true,
+   "tool": "knowledge_search",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "knowledge_search",
+    "knowledge_search"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39720,
+    "prompt": 119553,
+    "uncached": 3007,
+    "output": 258,
+    "cost": 0.001670135,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "knowledge-search",
+   "rep": 2,
+   "moved": true,
+   "tool": "knowledge_search",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "knowledge_search",
+    "knowledge_search"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39720,
+    "prompt": 119541,
+    "uncached": 183,
+    "output": 266,
+    "cost": 0.0013492550000000002,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "remind",
+   "rep": 0,
+   "moved": false,
+   "tool": "schedule_create",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_create"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39718,
+    "prompt": 79614,
+    "uncached": 2891,
+    "output": 337,
+    "cost": 0.0012969549999999998,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "remind",
+   "rep": 1,
+   "moved": false,
+   "tool": "schedule_create",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_create"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39718,
+    "prompt": 79613,
+    "uncached": 185,
+    "output": 381,
+    "cost": 0.001007755,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "remind",
+   "rep": 2,
+   "moved": false,
+   "tool": "schedule_create",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_create"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39718,
+    "prompt": 79612,
+    "uncached": 184,
+    "output": 338,
+    "cost": 0.0009861299999999998,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "schedules",
+   "rep": 0,
+   "moved": false,
+   "tool": "schedule_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_list",
+    "routine_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [
+    "routine_list"
+   ],
+   "tokens": {
+    "first": 39708,
+    "prompt": 79633,
+    "uncached": 2920,
+    "output": 112,
+    "cost": 0.00118798,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "schedules",
+   "rep": 1,
+   "moved": false,
+   "tool": "schedule_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_list",
+    "routine_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [
+    "routine_list"
+   ],
+   "tokens": {
+    "first": 39708,
+    "prompt": 79692,
+    "uncached": 2979,
+    "output": 195,
+    "cost": 0.001236855,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "jobs",
+   "rep": 0,
+   "moved": false,
+   "tool": "delegate_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "delegate_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39711,
+    "prompt": 79504,
+    "uncached": 2788,
+    "output": 81,
+    "cost": 0.00115601,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "schedules",
+   "rep": 2,
+   "moved": false,
+   "tool": "schedule_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_list",
+    "routine_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [
+    "routine_list"
+   ],
+   "tokens": {
+    "first": 39708,
+    "prompt": 79711,
+    "uncached": 303,
+    "output": 210,
+    "cost": 0.0009368050000000001,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "jobs",
+   "rep": 1,
+   "moved": false,
+   "tool": "delegate_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "delegate_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39711,
+    "prompt": 79504,
+    "uncached": 6,
+    "output": 78,
+    "cost": 0.00083458,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "jobs",
+   "rep": 2,
+   "moved": false,
+   "tool": "delegate_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "delegate_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39711,
+    "prompt": 79504,
+    "uncached": 6,
+    "output": 77,
+    "cost": 0.0008340800000000001,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "tracker-read",
+   "rep": 2,
+   "moved": false,
+   "tool": "tracker_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_read"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39709,
+    "prompt": 79527,
+    "uncached": 2813,
+    "output": 114,
+    "cost": 0.001175615,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "tracker-read",
+   "rep": 1,
+   "moved": false,
+   "tool": "tracker_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_read"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39709,
+    "prompt": 79527,
+    "uncached": 2813,
+    "output": 201,
+    "cost": 0.001219115,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "direct",
+   "id": "tracker-read",
+   "rep": 0,
+   "moved": false,
+   "tool": "tracker_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_read"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 39709,
+    "prompt": 79527,
+    "uncached": 2813,
+    "output": 219,
+    "cost": 0.0012281150000000001,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "webhooks",
+   "rep": 1,
+   "moved": true,
+   "tool": "webhook_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:webhook_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28468,
+    "prompt": 57090,
+    "uncached": 28626,
+    "output": 118,
+    "cost": 0.00392174,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "webhooks",
+   "rep": 0,
+   "moved": true,
+   "tool": "webhook_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:webhook_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28468,
+    "prompt": 57090,
+    "uncached": 28470,
+    "output": 125,
+    "cost": 0.0039073,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "webhooks",
+   "rep": 2,
+   "moved": true,
+   "tool": "webhook_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:webhook_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28468,
+    "prompt": 57090,
+    "uncached": 28470,
+    "output": 130,
+    "cost": 0.0039098,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "plugin-save",
+   "rep": 0,
+   "moved": true,
+   "tool": "plugin_save",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:search",
+    "execute:plugin_save"
+   ],
+   "modelCalls": 3,
+   "searched": 1,
+   "wrong": [],
+   "tokens": {
+    "first": 28498,
+    "prompt": 91388,
+    "uncached": 31515,
+    "output": 258,
+    "cost": 0.004666905000000001,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "knowledge-read",
+   "rep": 0,
+   "moved": true,
+   "tool": "knowledge_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:knowledge_read"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28483,
+    "prompt": 57150,
+    "uncached": 4552,
+    "output": 319,
+    "cost": 0.0012543300000000001,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "plugin-save",
+   "rep": 1,
+   "moved": true,
+   "tool": "plugin_save",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:search",
+    "execute:plugin_save"
+   ],
+   "modelCalls": 3,
+   "searched": 1,
+   "wrong": [],
+   "tokens": {
+    "first": 28498,
+    "prompt": 90784,
+    "uncached": 2719,
+    "output": 301,
+    "cost": 0.001370825,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "plugin-save",
+   "rep": 2,
+   "moved": true,
+   "tool": "plugin_save",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:search",
+    "execute:plugin_save"
+   ],
+   "modelCalls": 3,
+   "searched": 1,
+   "wrong": [],
+   "tokens": {
+    "first": 28498,
+    "prompt": 91507,
+    "uncached": 3083,
+    "output": 338,
+    "cost": 0.0014384150000000002,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "knowledge-read",
+   "rep": 1,
+   "moved": true,
+   "tool": "knowledge_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:knowledge_read",
+    "execute:knowledge_read"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28483,
+    "prompt": 86042,
+    "uncached": 422,
+    "output": 411,
+    "cost": 0.00111425,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "routines",
+   "rep": 0,
+   "moved": true,
+   "tool": "routine_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:routine_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28462,
+    "prompt": 57008,
+    "uncached": 4431,
+    "output": 213,
+    "cost": 0.001185995,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "routines",
+   "rep": 1,
+   "moved": true,
+   "tool": "routine_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:routine_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28462,
+    "prompt": 57008,
+    "uncached": 4345,
+    "output": 188,
+    "cost": 0.0011636049999999998,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "routines",
+   "rep": 2,
+   "moved": true,
+   "tool": "routine_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:routine_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28462,
+    "prompt": 57008,
+    "uncached": 6,
+    "output": 198,
+    "cost": 0.0006696199999999999,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "knowledge-read",
+   "rep": 2,
+   "moved": true,
+   "tool": "knowledge_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:knowledge_read",
+    "execute:execute",
+    "execute:knowledge_search"
+   ],
+   "modelCalls": 4,
+   "searched": 0,
+   "wrong": [
+    "knowledge_search"
+   ],
+   "tokens": {
+    "first": 28483,
+    "prompt": 114911,
+    "uncached": 500,
+    "output": 473,
+    "cost": 0.00144286,
+    "calls": 4
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "resources",
+   "rep": 0,
+   "moved": true,
+   "tool": "resource_snapshot",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:resource_snapshot"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28469,
+    "prompt": 57309,
+    "uncached": 4725,
+    "output": 128,
+    "cost": 0.001180315,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "resources",
+   "rep": 1,
+   "moved": true,
+   "tool": "resource_snapshot",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:resource_snapshot"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28469,
+    "prompt": 57309,
+    "uncached": 6,
+    "output": 119,
+    "cost": 0.00063313,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "resources",
+   "rep": 2,
+   "moved": true,
+   "tool": "resource_snapshot",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:resource_snapshot"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28469,
+    "prompt": 57379,
+    "uncached": 449,
+    "output": 187,
+    "cost": 0.0007187750000000001,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "peers",
+   "rep": 0,
+   "moved": true,
+   "tool": "peers_message",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:search",
+    "execute:peers_message"
+   ],
+   "modelCalls": 3,
+   "searched": 1,
+   "wrong": [],
+   "tokens": {
+    "first": 28484,
+    "prompt": 97149,
+    "uncached": 10291,
+    "output": 322,
+    "cost": 0.002315755,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "peers",
+   "rep": 1,
+   "moved": true,
+   "tool": "peers_message",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:search",
+    "execute:peers_list",
+    "execute:peers_message"
+   ],
+   "modelCalls": 3,
+   "searched": 1,
+   "wrong": [
+    "peers_list"
+   ],
+   "tokens": {
+    "first": 28484,
+    "prompt": 90997,
+    "uncached": 7243,
+    "output": 442,
+    "cost": 0.001963715,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "pages",
+   "rep": 0,
+   "moved": true,
+   "tool": "list_pages",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:list_pages"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28465,
+    "prompt": 57048,
+    "uncached": 4468,
+    "output": 207,
+    "cost": 0.00118765,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "peers",
+   "rep": 2,
+   "moved": true,
+   "tool": "peers_message",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:search",
+    "execute:peers_message"
+   ],
+   "modelCalls": 3,
+   "searched": 1,
+   "wrong": [],
+   "tokens": {
+    "first": 28484,
+    "prompt": 97304,
+    "uncached": 10365,
+    "output": 404,
+    "cost": 0.002366815,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "pages",
+   "rep": 1,
+   "moved": true,
+   "tool": "list_pages",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:list_pages"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28465,
+    "prompt": 57048,
+    "uncached": 6,
+    "output": 235,
+    "cost": 0.00068852,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "pages",
+   "rep": 2,
+   "moved": true,
+   "tool": "list_pages",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:list_pages"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28465,
+    "prompt": 57048,
+    "uncached": 6,
+    "output": 221,
+    "cost": 0.0006815199999999999,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "secret",
+   "rep": 1,
+   "moved": true,
+   "tool": "secrets_provide",
+   "pass": false,
+   "why": "the tool was never called",
+   "calls": [
+    "execute:secrets_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [
+    "secrets_list"
+   ],
+   "tokens": {
+    "first": 28477,
+    "prompt": 57106,
+    "uncached": 4514,
+    "output": 304,
+    "cost": 0.00124202,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "secret",
+   "rep": 0,
+   "moved": true,
+   "tool": "secrets_provide",
+   "pass": false,
+   "why": "the tool was never called",
+   "calls": [
+    "execute:secrets_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [
+    "secrets_list"
+   ],
+   "tokens": {
+    "first": 28477,
+    "prompt": 57100,
+    "uncached": 4508,
+    "output": 266,
+    "cost": 0.00122227,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "secret",
+   "rep": 2,
+   "moved": true,
+   "tool": "secrets_provide",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:secrets_list",
+    "execute:search",
+    "execute:secrets_provide"
+   ],
+   "modelCalls": 4,
+   "searched": 1,
+   "wrong": [
+    "secrets_list"
+   ],
+   "tokens": {
+    "first": 28477,
+    "prompt": 117064,
+    "uncached": 1466,
+    "output": 368,
+    "cost": 0.00152298,
+    "calls": 4
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "tracker-set",
+   "rep": 0,
+   "moved": true,
+   "tool": "tracker_set",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:search",
+    "execute:tracker_set"
+   ],
+   "modelCalls": 3,
+   "searched": 1,
+   "wrong": [],
+   "tokens": {
+    "first": 28474,
+    "prompt": 91168,
+    "uncached": 7316,
+    "output": 424,
+    "cost": 0.00196482,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "tracker-set",
+   "rep": 1,
+   "moved": true,
+   "tool": "tracker_set",
+   "pass": false,
+   "why": "the tool was never called",
+   "calls": [
+    "tracker_read",
+    "tracker_label"
+   ],
+   "modelCalls": 3,
+   "searched": 0,
+   "wrong": [
+    "tracker_read",
+    "tracker_label"
+   ],
+   "tokens": {
+    "first": 28474,
+    "prompt": 86372,
+    "uncached": 649,
+    "output": 576,
+    "cost": 0.001226155,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "tracker-comment",
+   "rep": 1,
+   "moved": false,
+   "tool": "tracker_comment",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_comment"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28473,
+    "prompt": 57086,
+    "uncached": 4498,
+    "output": 205,
+    "cost": 0.0011904799999999998,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "tracker-comment",
+   "rep": 0,
+   "moved": false,
+   "tool": "tracker_comment",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_comment"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28473,
+    "prompt": 57086,
+    "uncached": 4498,
+    "output": 257,
+    "cost": 0.0012164799999999998,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "tracker-set",
+   "rep": 2,
+   "moved": true,
+   "tool": "tracker_set",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:search",
+    "execute:tracker_set",
+    "execute:tracker_set"
+   ],
+   "modelCalls": 4,
+   "searched": 1,
+   "wrong": [],
+   "tokens": {
+    "first": 28474,
+    "prompt": 122883,
+    "uncached": 3208,
+    "output": 637,
+    "cost": 0.0019160000000000002,
+    "calls": 4
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "tracker-comment",
+   "rep": 2,
+   "moved": false,
+   "tool": "tracker_comment",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_comment"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28473,
+    "prompt": 57086,
+    "uncached": 6,
+    "output": 243,
+    "cost": 0.0006929,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "routine-delete",
+   "rep": 0,
+   "moved": true,
+   "tool": "routine_delete",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:routine_delete"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28470,
+    "prompt": 57050,
+    "uncached": 4465,
+    "output": 128,
+    "cost": 0.0011478249999999999,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "routine-delete",
+   "rep": 1,
+   "moved": true,
+   "tool": "routine_delete",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:routine_delete"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28470,
+    "prompt": 57050,
+    "uncached": 4465,
+    "output": 128,
+    "cost": 0.0011478249999999999,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "routine-delete",
+   "rep": 2,
+   "moved": true,
+   "tool": "routine_delete",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:routine_delete"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28470,
+    "prompt": 57050,
+    "uncached": 4465,
+    "output": 128,
+    "cost": 0.0011478249999999999,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "knowledge-search",
+   "rep": 1,
+   "moved": true,
+   "tool": "knowledge_search",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:search",
+    "execute:knowledge_read",
+    "execute:knowledge_search"
+   ],
+   "modelCalls": 3,
+   "searched": 1,
+   "wrong": [
+    "knowledge_read"
+   ],
+   "tokens": {
+    "first": 28472,
+    "prompt": 94866,
+    "uncached": 9160,
+    "output": 330,
+    "cost": 0.00216686,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "remind",
+   "rep": 0,
+   "moved": false,
+   "tool": "schedule_create",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_create"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28470,
+    "prompt": 57116,
+    "uncached": 4531,
+    "output": 447,
+    "cost": 0.001315575,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "knowledge-search",
+   "rep": 0,
+   "moved": true,
+   "tool": "knowledge_search",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:search",
+    "execute:execute",
+    "execute:knowledge_search",
+    "execute:opencode.list_mcp_resources"
+   ],
+   "modelCalls": 4,
+   "searched": 1,
+   "wrong": [],
+   "tokens": {
+    "first": 28472,
+    "prompt": 118894,
+    "uncached": 6207,
+    "output": 452,
+    "cost": 0.002128495,
+    "calls": 4
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "knowledge-search",
+   "rep": 2,
+   "moved": true,
+   "tool": "knowledge_search",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "execute:execute",
+    "execute:knowledge_search",
+    "execute:research_library_find",
+    "execute:research_search"
+   ],
+   "modelCalls": 4,
+   "searched": 0,
+   "wrong": [
+    "research_library_find",
+    "research_search"
+   ],
+   "tokens": {
+    "first": 28472,
+    "prompt": 115567,
+    "uncached": 5191,
+    "output": 429,
+    "cost": 0.001966885,
+    "calls": 4
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "remind",
+   "rep": 2,
+   "moved": false,
+   "tool": "schedule_create",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_create"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28470,
+    "prompt": 57116,
+    "uncached": 6,
+    "output": 369,
+    "cost": 0.0007562000000000001,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "remind",
+   "rep": 1,
+   "moved": false,
+   "tool": "schedule_create",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_create"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28470,
+    "prompt": 57117,
+    "uncached": 185,
+    "output": 426,
+    "cost": 0.000805295,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "schedules",
+   "rep": 0,
+   "moved": false,
+   "tool": "schedule_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_list",
+    "execute:routine_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [
+    "routine_list"
+   ],
+   "tokens": {
+    "first": 28460,
+    "prompt": 57271,
+    "uncached": 4696,
+    "output": 323,
+    "cost": 0.0012741,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "schedules",
+   "rep": 1,
+   "moved": false,
+   "tool": "schedule_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_list",
+    "execute:routine_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [
+    "routine_list"
+   ],
+   "tokens": {
+    "first": 28460,
+    "prompt": 57226,
+    "uncached": 314,
+    "output": 227,
+    "cost": 0.00072172,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "schedules",
+   "rep": 2,
+   "moved": false,
+   "tool": "schedule_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "schedule_list",
+    "routine_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [
+    "routine_list"
+   ],
+   "tokens": {
+    "first": 28460,
+    "prompt": 57137,
+    "uncached": 225,
+    "output": 115,
+    "cost": 0.000654595,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "jobs",
+   "rep": 0,
+   "moved": false,
+   "tool": "delegate_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "delegate_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28463,
+    "prompt": 57008,
+    "uncached": 4430,
+    "output": 80,
+    "cost": 0.00111938,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "jobs",
+   "rep": 1,
+   "moved": false,
+   "tool": "delegate_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "delegate_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28463,
+    "prompt": 57008,
+    "uncached": 90,
+    "output": 80,
+    "cost": 0.00062028,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "jobs",
+   "rep": 2,
+   "moved": false,
+   "tool": "delegate_list",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "delegate_list"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28463,
+    "prompt": 57008,
+    "uncached": 6,
+    "output": 80,
+    "cost": 0.0006106200000000001,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "tracker-read",
+   "rep": 0,
+   "moved": false,
+   "tool": "tracker_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_read"
+   ],
+   "modelCalls": 2,
+   "searched": 0,
+   "wrong": [],
+   "tokens": {
+    "first": 28461,
+    "prompt": 57031,
+    "uncached": 4455,
+    "output": 184,
+    "cost": 0.0011744849999999999,
+    "calls": 2
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "tracker-read",
+   "rep": 2,
+   "moved": false,
+   "tool": "tracker_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_read",
+    "execute:search"
+   ],
+   "modelCalls": 3,
+   "searched": 1,
+   "wrong": [],
+   "tokens": {
+    "first": 28461,
+    "prompt": 88341,
+    "uncached": 7197,
+    "output": 365,
+    "cost": 0.0018933649999999997,
+    "calls": 3
+   }
+  },
+  {
+   "arm": "codemode",
+   "id": "tracker-read",
+   "rep": 1,
+   "moved": false,
+   "tool": "tracker_read",
+   "pass": true,
+   "why": "ok",
+   "calls": [
+    "tracker_read",
+    "execute:search",
+    "tracker_read"
+   ],
+   "modelCalls": 4,
+   "searched": 1,
+   "wrong": [],
+   "tokens": {
+    "first": 28461,
+    "prompt": 122960,
+    "uncached": 8932,
+    "output": 372,
+    "cost": 0.00244253,
+    "calls": 4
+   }
+  }
+ ]
+}

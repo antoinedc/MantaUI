@@ -7619,6 +7619,8 @@ export function createAgentsEngine({
       // typing, a reply that failed): captured ones are not pending any more and are listed as questions. A job's or a trial's session never keeps one.
       const covered = new Set(out.map((q) => q.id));
       try {
+        // a question whose placeholder reply is still being retried is already a stored question (listed above in needsYou): its pending form isn't a second card
+        const awaitingReply = new Set((await taskQuestions?.pendingReplyFormIds?.()) ?? []);
         const everyone = (scanned ?? (await scan())).entries.filter((e) => !e.info.error);
         const lead = everyone.find((e) => e.info.role === "lead");
         // the agents' own conversations were read above (the Architect's is never listed): the box-wide read below is for every other session
@@ -7626,7 +7628,7 @@ export function createAgentsEngine({
         for (const q of (await oc.listQuestions?.()) ?? []) {
           const first = Array.isArray(q?.questions) ? q.questions[0] : null;
           const text = String(first?.question || first?.header || "").trim();
-          if (!q?.id || !text || covered.has(String(q.id)) || agentChats.has(q.sessionID) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
+          if (!q?.id || !text || covered.has(String(q.id)) || awaitingReply.has(String(q.id)) || agentChats.has(q.sessionID) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
           const options = (Array.isArray(first?.options) ? first.options : []).map((o) => String(o?.label ?? "").trim()).filter(Boolean);
           out.push({ id: String(q.id), slug: lead?.slug ?? "manta", agentName: lead?.info.name ?? "Manta", sessionId: q.sessionID, question: text, options, askedAt: now() });
         }
@@ -9269,6 +9271,22 @@ export function createAgentsEngine({
     return out;
   }
   /**
+   * Is this a chat Manta leads, and whose? For the chat supervisor (src/server/chatSupervisor.mjs): `{ kind: "manta" }` for the lead's own conversation (a chat in the
+   * agents' folder), `{ kind: "project", project }` for a chat in a project's folder (`project` null when no registered project owns it), null for a chat that is
+   * not led (a task, a trial, a specialist's own chat). THROWS when a fact can't be read: the caller asks again at the chat's next end.
+   */
+  async function supervisedChat(sessionID) {
+    const lead = await leadEntry();
+    if (!lead) return null;
+    const c = await classify(sessionID, lead);
+    if (c.kind === "unknown") throw new Error(`couldn't tell whether ${sessionID} is a chat Manta leads`);
+    if (c.kind !== "led") return null;
+    const dir = typeof c.session?.directory === "string" ? resolvePath(c.session.directory) : "";
+    const rootDir = resolvePath(root);
+    if (dir === rootDir || dir.startsWith(`${rootDir}/`)) return { kind: "manta" };
+    return { kind: "project", project: await trackerProjectOf(c.session?.directory) };
+  }
+  /**
    * Needs you's "Open conversation" for a question Manta holds: the most recently active chat Manta leads (in the project, when it is known),
    * else a new chat with Manta: in the project's folder (its own workspace when one is open, else the agents' one), or, for an item nobody
    * placed yet, in the box's home folder (the chat is where Manta places it). `{ tmuxSession, windowIndex }`, or an AgentError with a sentence.
@@ -9308,6 +9326,17 @@ export function createAgentsEngine({
     if (!slug) return null;
     const found = await chatProject(slug);
     return { slug, name: found.error ? slug : found.name };
+  }
+  /**
+   * The folder a routine in `directory` runs in: the usable folder of the project that owns it (the lookup its launch makes), or null when the folder
+   * belongs to no project or to one with no folder on this box (Manta's own folders: the "Box" project). Throws when the registry can't be read.
+   */
+  async function routineFolderOf(directory) {
+    if (typeof directory !== "string" || !directory) return null;
+    const found = await registry?.identify?.(directory);
+    if (!found?.slug || !PROJECT_RE.test(found.slug)) return null;
+    const project = await chatProject(found.slug);
+    return project.error ? null : project.folder;
   }
   /**
    * The chat a routine's findings go to, `{ sessionId, chatName }`. A project: the topics project chat's live session while it exists, else the
@@ -9519,7 +9548,11 @@ export function createAgentsEngine({
     }
     return null;
   }
-  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  /** The model an agent is pinned to (`provider/model`), or null when it has none (it then runs on the model it is given). */
+  async function trackerModelOf(slug) {
+    return (await find(slug))?.meta?.model ?? null;
+  }
+  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,
@@ -9532,6 +9565,7 @@ export function createAgentsEngine({
     openChat,
     openProjectChat,
     routineProjectOf,
+    routineFolderOf,
     routineChat,
     clearChat,
     chats,
@@ -9629,6 +9663,7 @@ export function createAgentsEngine({
     openDecisionTest,
     leadConversation,
     ledChatsByProject,
+    supervisedChat,
     checkup,
     checkupHighlights,
   };

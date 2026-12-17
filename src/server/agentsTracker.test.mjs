@@ -2,7 +2,7 @@
 // take (`tracker_duties`), and the dispatcher's one launch. Fakes for opencode, the delegate and the project registry; nothing live.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile, readFile, realpath } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -486,6 +486,20 @@ test("ledChatsByProject: the same chat the tracker posts a project's question in
   assert.equal(f.world.prompts.at(-1).sessionId, found[RONDA]);
 }));
 
+test("supervisedChat: a chat in a project's folder is that project's, one in the lead's own home is Manta's conversation, a live task's or a specialist's chat is not led; a read that fails throws", () => { let w = null; return run(async (f) => {
+  w = f.world;
+  f.world.sessions.ses_conv = { id: "ses_conv", directory: join(f.root, "manta", "home") };
+  f.world.sessions.ses_spec = { id: "ses_spec", directory: join(f.root, "dev", "home") };
+  f.world.sessions.ses_loose = { id: "ses_loose", directory: join(f.base, "elsewhere") };
+  assert.deepEqual(await f.engine.supervisedChat("ses_lead"), { kind: "project", project: RONDA });
+  assert.deepEqual(await f.engine.supervisedChat("ses_conv"), { kind: "manta" });
+  assert.deepEqual(await f.engine.supervisedChat("ses_loose"), { kind: "project", project: null }, "a chat Manta leads whose folder no project owns");
+  assert.equal(await f.engine.supervisedChat("ses_spec"), null, "a specialist's own conversation");
+  assert.equal(await f.engine.supervisedChat("ses_job"), null, "a live task's session");
+  assert.equal(await f.engine.supervisedChat("ses_gone"), null, "a session that does not exist");
+  await assert.rejects(f.engine.supervisedChat("ses_boom"), /couldn't tell whether ses_boom is a chat Manta leads/);
+}, { oc: { readSession: async (sid) => { if (sid === "ses_boom") throw new Error("opencode down"); return w.sessions[sid] ? { state: "found", session: w.sessions[sid] } : { state: "missing" }; } } }); });
+
 test("a continued handoff that names an item links it, like a new one; a tracker that is down never stops either", async () => {
   const links = [];
   await run(async (f) => {
@@ -702,8 +716,8 @@ test("Needs you counts only the tracker's real asks and the bookkeeping holds se
       clock.now += 25 * 3_600_000;
       await tracker.tick();
       const after = await f.engine.needsYou();
-      assert.deepEqual(after.itemWaits.map((w) => [w.itemId, w.afterManta]), [[asked, undefined], [looping, true]], "sent back with the mark");
-      assert.equal(after.count, 2);
+      assert.deepEqual(after.itemWaits.map((w) => w.itemId), [asked], "the looping item went to the project's lead, never to the user");
+      assert.equal(after.count, 1);
     }, { extra: { trackerFleetView: (opts) => tracker.fleetView(opts) } });
   } finally {
     tracker.stop();
@@ -816,6 +830,20 @@ test("routines' chat: a project's chat is the topics chat while it exists, else 
   } finally { await f.cleanup(); }
 });
 
+test("routineFolderOf: a project's folder gives that project's folder; a folder in no project, Manta's own folder (the Box project has none) and a project whose folders are gone give null", () => run(async (f) => {
+  const folder = f.folders[RONDA];
+  assert.equal(await f.engine.routineFolderOf(folder), await realpath(folder));
+  assert.equal(await f.engine.routineFolderOf("/nowhere/x"), null, "a folder in no project");
+  assert.equal(await f.engine.routineFolderOf(""), null);
+  const mantaHome = join(f.world.home, ".manta", "agents", "manta", "home");
+  await mkdir(mantaHome, { recursive: true });
+  f.world.dirSlug.set(mantaHome, "box");
+  f.world.projects.set("box", { slug: "box", canonicalId: "box", displayName: "Box", paths: [] });
+  assert.equal(await f.engine.routineFolderOf(mantaHome), null, "Manta's home maps to a project that has no folder");
+  f.world.projects.get(RONDA).paths = [join(f.base, "projects", "gone")];
+  assert.equal(await f.engine.routineFolderOf(folder), null, "a project with no usable folder left");
+}));
+
 test("routines' chat: two runs of a project that has no chat yet, started together, make ONE chat and both get it as their parent", async () => {
   const holder = { f: null };
   const tmux = chatMakingTmux(holder, 25); // the window takes a moment: a second lookup in that moment must wait, not make its own
@@ -895,4 +923,17 @@ test("a question to Manta from an inline answer makes a chat in the project's fo
   assert.deepEqual(await f.host.postToManta({ project: RONDA, messageId: "msg_q3", text: "again", createChat: true }), { ok: true });
   assert.equal(f.world.newWindows.length, made);
   assert.equal(f.world.prompts.at(-1).sessionId, "ses_lead");
+}));
+
+test("AC-B4: a tracker launch runs on the model the agent is pinned to and no other, and the host says which that is (it is what a plan limit is read for)", () => run(async (f) => {
+  const file = join(f.root, "dev", "agent.md");
+  const text = await readFile(file, "utf8");
+  const spec = { handler: "dev", project: RONDA, label: { id: "lbl_1", name: "L1" }, number: 7, title: "Fix the table", prompt: "p", ids: PREMINT, trackerSessionId: "ses_tracker", tracker: { itemId: "itm_7", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_7", project: RONDA } };
+  assert.equal(await f.host.modelOf("dev"), null, "an agent with no pin has no model of its own");
+  await f.host.launch(spec);
+  assert.equal("model" in f.world.started[0], false, "none is named for it");
+  await writeFile(file, text.replace(/^---\n/, "---\nmodel: openai/gpt-6.2-sol\n"));
+  assert.equal(await f.host.modelOf("dev"), "openai/gpt-6.2-sol");
+  await f.host.launch({ ...spec, ids: { ...PREMINT, jobId: "job_other" } });
+  assert.equal(f.world.started[1].model, "openai/gpt-6.2-sol", "the pin, exactly");
 }));

@@ -8,6 +8,9 @@
 
 import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
+import { startBlockProfiler } from "./blockProfiler.mjs";
+import { resolveProfileDir } from "./cpuProfile.mjs";
+import { latency, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
 import { readFile, stat, mkdir, rm } from "node:fs/promises";
@@ -40,7 +43,7 @@ import {
   validateRepoTable,
   optimizerCacheTtlMs,
 } from "../shared/optimizerPolicy.mjs";
-import { readJsonSync, writeJsonAtomic, removeStaleTempFilesUnder } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFilesUnder } from "./jsonStore.mjs";
 import { startScratchLinkKeeper } from "./scratchLink.mjs";
 import * as tmux from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
@@ -114,6 +117,7 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep } from "./outbox.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
+import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
 import {
   uploadVoiceNote,
   retryTranscript,
@@ -150,6 +154,7 @@ import { createRoutineRunPersonReader } from "./routineRunPerson.mjs";
 import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
+import { createFolderNotice, startFolderNotice } from "./routineFolderNotice.mjs";
 import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
@@ -161,10 +166,12 @@ import { createAccountsManager } from "./accountsManager.mjs";
 import { createLimitSignalHandler } from "./seatLimitSignal.mjs";
 import { createSeatAssigner, seatMoveActivityEntry } from "./seatAssignment.mjs";
 import { installShutdownFlush } from "./shutdownFlush.mjs";
+import { createDrain } from "./drain.mjs";
 import { createUsageCalibration } from "./usageCalibration.mjs";
 import { createSeatAttribution } from "./seatAttribution.mjs";
 import { createAccountsRouteHandler, ACCOUNTS_ROUTE_PATHS } from "./accountsRoute.mjs";
 import { createSeatRetryWatch, lastUserModelFromMessages } from "./seatRetryWatch.mjs";
+import { createModelRetryLog } from "./modelRetryLog.mjs";
 import {
   createCapJob,
   getJob,
@@ -176,7 +183,7 @@ import {
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
 import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
-import { buildTitleInstruction } from "./jobTitle.mjs";
+import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
   readProgressRecord,
@@ -210,15 +217,21 @@ import { createFleetHint } from "./fleetHints.mjs";
 import { createRequestsEngine } from "./requests/engine.mjs";
 import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
 import { createRequestStore } from "./requests/store.mjs";
-import { createTrackerEngine, retryableEnd } from "./tracker/engine.mjs";
+import { createTrackerEngine, liveJobIds, retryableEnd } from "./tracker/engine.mjs";
 import { createTrackerRoute } from "./tracker/routes.mjs";
 import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
-import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
+import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped, loadStoppedState } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
+import { createProviderLimits } from "./providerLimits.mjs";
+import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
+import { createChatSupervisor } from "./chatSupervisor.mjs";
+import { createSupervisorStore } from "./chatSupervisorStore.mjs";
+import { createPendingWork, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
+import { classifyLimitSignal } from "./usageStopper.mjs";
 import { createUsageResumeEngine } from "./usageResume.mjs";
 import { createProviderHealth } from "./providerHealth.mjs";
 import {
@@ -262,6 +275,7 @@ import { makeTrackerAsk } from "./tracker/ask.mjs";
 import { cutRules } from "./tracker/settle.mjs";
 import { createCapturedSettler } from "./settleCaptured.mjs";
 import { createChatQuestionCapture } from "./chatQuestionCapture.mjs";
+import { createAbortedQuestionKeeper, createMissedQuestionSweep } from "./chatQuestionRescue.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
@@ -561,7 +575,7 @@ async function syncTick() {
   if (syncInFlight) return;
   syncInFlight = true;
   try {
-    await syncState.refreshNow();
+    await latency.time("poller", "sync-state", () => syncState.refreshNow());
   } finally {
     syncInFlight = false;
   }
@@ -586,6 +600,20 @@ const { stop: stopOutboxPoller } = startOutboxPoller(bus, { intervalMs: 3000 });
 const { stop: stopUploadCleanupPoller } = startUploadCleanupPoller({
   configGet: local.configGet,
   uploadRoot: uploadRoot(),
+});
+
+// Temp-folder GC (tracker #67, src/server/tempFolderGc.mjs): ONLY the folders named in MANTA_TEMP_GC_DIRS are swept (none named: nothing happens;
+// /tmp/opencode is never swept unless named). One bounded async sweep a minute after boot and then hourly removes top-level entries whose whole
+// tree has been idle for 48 h, never one a live process or a running task / busy session is in, a git checkout, or one with a .keep-temp-gc file.
+// A folder that is, or contains, home, the system temp folder or a project folder is refused. One `[temp-gc]` journal line per run; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopTempFolderGc } = startTempFolderGc({
+  activeAreas: createActiveAreas({
+    loadJobs: loadDelegateJobsShared,
+    listActiveSessionIds: oc.listActiveSessionIds,
+    sessionDirectory: oc.cachedSessionDirectory,
+  }),
+  projectFolders: async () => (await tmux.listProjects()).flatMap((p) => [p.defaultCwd, ...(p.windows ?? []).map((w) => w.paneCurrentPath)]),
 });
 
 // The Summary model (cold-cache handoff spec, Part A): the connected model that
@@ -703,10 +731,15 @@ let requestsEngine = null;
 // are excluded by `noteUserPrompt`, assigned where the budget is created (it needs engines built further down). 0 after a restart.
 let lastUserPromptAt = 0;
 let noteUserPrompt = null;
+// The chat supervisor (level 1 of the supervision tree, src/server/chatSupervisor.mjs): built further down; every hook below is a no-op until then.
+let chatSupervisor = null;
 oc.setPromptOrigins({
   record: (a) => {
     try {
-      if (a?.origin === "user" && typeof a.sessionID === "string") noteUserPrompt?.(a.sessionID);
+      if (a?.origin === "user" && typeof a.sessionID === "string") {
+        noteUserPrompt?.(a.sessionID);
+        chatSupervisor?.noteUserPrompt(a.sessionID); // the user wrote: a Stop is over and an incident is theirs
+      }
     } catch {
       /* presence bookkeeping never fails a prompt */
     }
@@ -820,6 +853,11 @@ const routinesEngine = createRoutinesEngine({
   chats: {
     projectOf: (directory) => agentsEngine.routineProjectOf(directory),
     open: (input) => agentsEngine.routineChat(input),
+  },
+  // a routine's folder must belong to a project with a folder on this box (a refusal at create / folder change; read at call time like the rest)
+  projectFolderOf: async (directory) => {
+    if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet");
+    return agentsEngine.routineFolderOf(directory);
   },
   jobsOf: async (sessionId) => ((await delegateEngine.loadRecords()) ?? []).filter((j) => j.parentSessionID === sessionId),
   // the work-tracker items a run filed: its report links them (the tracker engine is built further down, read at call time)
@@ -967,8 +1005,13 @@ seatAssigner.start();
 // restart does not forget the last placements, then exit (shutdownFlush.mjs).
 // The background budget's current-hour refusal rows are coalesced in memory: write them too (it is created further down,
 // so a signal this early finds nothing to flush — the settled-promise wrapper swallows that).
+// A restart first drains the HTTP surface (drain.mjs: in-flight requests finish, sockets close with a reconnect hint), then
+// flushes. `httpDrain` is created where the listeners are (below); a signal before that has nothing to drain.
+let httpDrain = null;
 installShutdownFlush({
-  flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())()]),
+  drain: () => httpDrain?.drain(),
+  // Also waits for the store writes already started (jsonStore.mjs), so a background write queued just before the signal lands.
+  flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites()]),
 });
 // Multi-account phase 3: the `accounts:*` RPC surface (list, mode, active seat,
 // rename, remove, add-a-seat sign-in). The sign-in flows are the EXISTING ones —
@@ -1030,6 +1073,11 @@ const { stop: stopUsagePoller, tick: usagePollerTick } = startUsagePoller(bus, {
   onUnauthorized: usageOnUnauthorized,
   onSeatSignedOut: (args) => claudeSeatHealth.onSignedOut(args),
   onSeatOk: (args) => claudeSeatHealth.onSeatOk(args),
+  // A Go key the usage call rejects (401 / 403) reaches the Accounts row and Auto through the account health.
+  onReading: ({ adapterId, ...reading }) => {
+    const providerID = providerIDForAdapter(adapterId);
+    return providerID ? providerHealth.noteUsageRead({ providerID, ...reading }) : undefined;
+  },
 });
 
 // Usage-stop resume engine (BET-1048): watches the ARMED entries in the
@@ -1101,7 +1149,25 @@ void stoppedReconciler
 // (re-checked on the failure via the EXISTING usage adapters) enrols a
 // conversation into the stoppedStore. observeEvent is called from the pump
 // below. Scope: the three subscription providers only.
+// The shared "is this plan at its limit, until when" fact (providerLimits.mjs, spec 2026-12-17 §4.L): fed by the poller's windows and by every
+// failed turn that is a plan limit, first-call refusals included. It informs the tracker's breaker; it never picks or swaps a model.
+const providerLimits = createProviderLimits({
+  adapterForProviderID,
+  windowsOf: (adapterId, seatId) => {
+    const snap = (seatId ? listSeatSnapshots() : listSnapshots()).find((x) => x.provider === adapterId && (!seatId || x.seatId === seatId));
+    return snap ? { windows: snap.windows, fetchedAt: snap.fetchedAt } : null;
+  },
+});
 const usageStopEngine = createUsageStopEngine({
+  limits: providerLimits,
+  // a refusal on a task's very first call has no step event to name its model: the task's own record does
+  resolveModel: async (sessionId) => {
+    const job = ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.childSessionID === sessionId);
+    const model = typeof job?.model === "string" ? job.model : null;
+    const cut = model ? model.indexOf("/") : -1;
+    return cut > 0 ? { providerID: model.slice(0, cut), modelID: model.slice(cut + 1) } : null;
+  },
+  seatOf: (sessionId) => seatAssigner.sessionAssignment(sessionId)?.assignment?.seatId ?? null,
   upsert: (input) => upsertStopped(input, { publish: (evt) => bus.publish(evt) }),
   recheckAtLimit: (adapterId) => recheckAdapterAtLimit(adapterId),
   // Multi-account: a turn that hit a rate/usage limit forces a fresh usage poll
@@ -1493,7 +1559,11 @@ const delegateEngine = createDelegateEngine({
   deleteSession: (sid) => oc.deleteSessionRaw(sid),
   // N7 result to the parent: an admission like any other (§6.1) — a replaced
   // parent's result lands in its successor, a fenced one is held.
-  postSynthetic: (sid, body) => handoffEngine.admitSynthetic(sid, body),
+  postSynthetic: async (sid, body) => {
+    const posted = await handoffEngine.admitSynthetic(sid, body);
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result"); // a result reached the chat: if its last turn ended badly it is woken
+    return posted;
+  },
   // §6.3: a job whose own session has a pending `send` handoff does not settle
   // yet; a parent's job list spans its whole replacement chain.
   deferSettlement: (sid) => handoffEngine.hasPendingSend(sid),
@@ -1545,7 +1615,11 @@ const taskQuestions = createTaskQuestions({
   // replaced is followed to its live end. Steered into a running turn, else sent as an ordinary message that starts one.
   sessions: {
     isBusy: async (sid) => (await oc.listActiveSessionIds()).includes(handoffEngine.resolveAdmissionTarget(sid).target),
-    send: (args) => handoffEngine.admitPrompt(args),
+    send: async (args) => {
+      const sent = await handoffEngine.admitPrompt(args);
+      void chatSupervisor?.noteArrival(sent?.deliveredTo ?? args.sessionId, "answer"); // the user's answer reached the chat
+      return sent;
+    },
     exists: (sid) => oc.sessionExists(handoffEngine.resolveAdmissionTarget(sid).target),
     liveEnd: async (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
   },
@@ -2624,6 +2698,17 @@ void stopInternalSessionPruner;
 const stopMemoryGauge = startMemoryGauge();
 void stopMemoryGauge;
 
+// Send-responsiveness spec, step 2 (see the box). `[latency] rpc|http|poller 60s | name n= p50= p95= max= sum= | ...` once a minute: how long each
+// rpc channel, plain HTTP route and background sweep took (src/server/latencyStats.mjs). And an automatic CPU profile of any main-thread freeze
+// over 2 s (src/server/blockProfiler.mjs): one `[cpu-profile]` line with the top 10 functions, the file in MANTA_PROFILE_DIR (else the config's
+// trialDir, else ~/.manta), capped, rotated and written only when the disk has room (docs/repo-notes/release-box-runtime.md).
+// eslint-disable-next-line no-unused-vars
+const stopLatencyReporter = startLatencyReporter();
+void stopLatencyReporter;
+// eslint-disable-next-line no-unused-vars
+const stopBlockProfiler = startBlockProfiler({ dir: resolveProfileDir(process.env, await local.configGet()) });
+void stopBlockProfiler;
+
 // Out-of-memory forensics (src/server/heapSnapshots.mjs): sweep the snapshot directory (newest 1, 14 days), log the one a previous crash left,
 // and ask V8 for ONE snapshot near the heap limit — only when the disk has heap limit x 1.5 + 1 GB free (else one line says why).
 // The service starts node with --diagnostic-dir only. Private (0700), never uploaded. Never throws.
@@ -2769,7 +2854,12 @@ const agentsEngine = createAgentsEngine({
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
   trackerLink: (link) => trackerEngine.linkWork(link), // a handoff that names an item is linked to it (the engine is built further down)
-  postPrompt: (args) => handoffEngine.admitPrompt(args), // the tracker's question to Manta goes through the same admission as every message into a chat
+  // the tracker's question to Manta (and the limit post) goes through the same admission as every message into a chat; a chat whose last turn ended badly is told by the supervisor
+  postPrompt: async (args) => {
+    const posted = await handoffEngine.admitPrompt(args);
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? args.sessionId, "post");
+    return posted;
+  },
   trackerFleetView: (opts) => trackerEngine.fleetView(opts), // Fleet and Needs you read what the tracker holds (the engine is built further down)
   trackerWaitAnswer: (input) => trackerEngine.answerWait(input), // Needs you: the user's inline answer to a question the tracker holds
   trackerWaitDismiss: (input) => trackerEngine.dismissWait(input),
@@ -2869,6 +2959,24 @@ const agentsEngine = createAgentsEngine({
 // a queued launch (a chat's handoff that found the box full) gets its autonomy / ownership checks back from the agents engine when it starts
 delegateEngine.setQueueRestorer(agentsEngine.restoreQueuedInput);
 agentsEngineRef.current = agentsEngine;
+// Routines that point at a folder no project owns (Manta's own folder, mostly) are listed once in the user's Manta conversation (src/server/routineFolderNotice.mjs).
+const FOLDER_NOTICE_PATH = statePath("routines-folder-notice.json");
+startFolderNotice(
+  createFolderNotice({
+    find: async () => {
+      if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet");
+      return routinesEngine.routinesWithoutProjectFolder();
+    },
+    load: async () => readJsonSync(FOLDER_NOTICE_PATH, null),
+    save: (state) => writeJsonAtomic(FOLDER_NOTICE_PATH, JSON.stringify(state)),
+    post: async ({ text, messageId }) => {
+      const conversation = await agentsEngine.leadConversation();
+      if (!conversation?.sessionId) return { posted: false };
+      await handoffEngine.admitPrompt({ sessionId: conversation.sessionId, text, messageID: messageId, delivery: "queue", origin: "routine" });
+      return { posted: true };
+    },
+  }),
+);
 // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line (src/server/topics/leadRoutes.mjs)
 const topicsLeadRoutes = createTopicsLeadRoutes({
   engine: () => topicsLeadRef.current,
@@ -3131,8 +3239,17 @@ const trackerEngine = createTrackerEngine({
     return created.id;
   },
   jobById: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
+  // the tasks live now (running, or queued for a slot): a queued launch of an item a chat handed to one of them does not start beside it
+  runningJobs: async () => liveJobIds(await delegateEngine.loadRecordsStrict()),
   ask: (prompt, opts) => trackerAsk(prompt, opts),
   isInfrastructureEnd: (job) => retryableEnd(job) || job?.error === LOST_RUN_MESSAGE, // a failed end a retry may help (tracker/engine.mjs), plus a run the box lost
+  // a plan at its limit with a known reset time is waited for, never launched into (and the project's lead chat is told once); no model is ever swapped
+  limitOfJob: (job) => providerLimits.limitOfJob(job),
+  limitForHandler: async (slug, { provider } = {}) => {
+    const model = await trackerHost.modelOf(slug);
+    const limit = model ? providerLimits.limitOfModel(model) : provider ? providerLimits.limitOf(provider) : { limited: false };
+    return limit.limited ? limit : Number.isFinite(limit.roomAt) ? { limited: false, roomAt: limit.roomAt } : null;
+  },
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,
   mantaDecision: trackerHost.mantaDecision,
@@ -3175,6 +3292,11 @@ process.once("exit", () => requestArtifacts.dispose());
 push.setRequestAttachmentReader((sid) => requestDeliveryRegistration.delivery.isDurablyAttached(sid));
 startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false });
 rpcHandlers = buildHandlers({
+  // the user's Stop is recorded before the interrupt is sent: the end that follows is theirs, never woken (chatSupervisor.mjs)
+  noteUserStop: async (sid) => {
+    const live = handoffEngine.resolveAdmissionTarget(sid).target;
+    await Promise.all([chatSupervisor?.noteUserStop(sid), live !== sid ? chatSupervisor?.noteUserStop(live) : null]); // durable before the interrupt goes out
+  },
   usageCalibration,
   agents: agentsEngine,
   requests: requestsEngine,
@@ -3521,6 +3643,8 @@ function observeLifecycleEvent(evt, raw) {
   } catch (e) {
     console.warn("[usage-stop] observeEvent failed:", e?.message ?? e);
   }
+  // Level 1 of the chat supervision tree: how each turn ended (after the usage-stop engine, which notes a plan limit's reset time).
+  chatSupervisor?.observeEvent(evt);
   try {
     void seatRetryWatch.observeEvent(evt);
   } catch (e) {
@@ -3600,6 +3724,17 @@ async function resyncAfterReconnect() {
   }
 }
 
+// One journal line per opencode model-request retry and one outcome line (src/server/modelRetryLog.mjs). It only logs: opencode owns the retrying.
+const modelRetryLog = createModelRetryLog({
+  kindOf: async (sid) => {
+    if (delegateEngine.ownsSession(sid)) return "job";
+    const r = await oc.readSession(sid);
+    if (r.state !== "found") return "other";
+    if (r.session?.metadata?.manta?.routineId) return "routine";
+    return r.session?.parentID ? "subagent" : "chat";
+  },
+});
+
 /** Everything the pump does with an event once the background jobs', trials' and captured chat questions' own handling is out of the way. */
 function pumpRest(raw) {
   if (raw?.type !== "permission.asked") interpretEvent(raw);
@@ -3616,6 +3751,7 @@ function pumpRest(raw) {
   knowledgeEngine.observeRaw(raw);
   // Architect trials: how a test run's session ended
   agentTrials.observeRaw(raw);
+  void modelRetryLog.observeRaw(raw); // logs only; never rejects
   for (const evt of lifecycleAdapter.adapt(raw)) {
     // "Idle" proves every earlier submission has been enqueued (command correlation).
     if (evt.type === "session.idle" && evt.properties?.sessionID) {
@@ -3646,8 +3782,90 @@ const captureChatQuestion = createChatQuestionCapture({
   projectOf: async (directory) => (await knowledgeEngine.registry?.identify(directory))?.slug ?? null,
 });
 
+// A question the box could not capture stays a pending form; if its turn dies with it, the question is still the user's (spec 2026-12-17 §4.D3).
+const abortedQuestions = createAbortedQuestionKeeper({ keep: (form) => captureChatQuestion.keepAborted(form) });
+// A pending question form the box never captured (a dropped `form.created`, an event stream that was down) is captured within ~2 minutes (spec 2026-12-17 §4.D2).
+const missedQuestions = createMissedQuestionSweep({
+  listSessionIds: () => oc.listActiveSessionIds(),
+  listForms: (sid) => oc.listQuestionForms(sid, { strict: true }),
+  isOwned: (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
+  isCaptured: (formID) => taskQuestions.hasForm(formID),
+  capture: async (form) => {
+    const captured = await captureChatQuestion(form);
+    if (!captured) abortedQuestions.noteUncaptured(form);
+    return captured;
+  },
+  log: console,
+});
+startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false });
+// Level 1 of the chat supervision tree (spec 2026-12-17 §4.C, src/server/chatSupervisor.mjs): a lead chat whose last turn ended abnormally and that still
+// has work in flight is woken (1, 5, 30 min; at its own plan's reset) or reported once to the user's Manta conversation. Reads only what the box holds;
+// never calls a model, never picks one.
+{
+  const loadSupervisorJobs = async () => (await delegateEngine.loadRecordsStrict()) ?? [];
+  const mantaItemChats = async () => {
+    const projects = trackerEngine.fleetView().projects ?? {};
+    const slugs = Object.entries(projects).filter(([, p]) => (p.work?.manta ?? []).some((m) => m.count > 0)).map(([slug]) => slug);
+    return slugs.length ? agentsEngine.ledChatsByProject(slugs) : {};
+  };
+  chatSupervisor = createChatSupervisor({
+    isSupervised: (sid) => agentsEngine.supervisedChat(sid),
+    readLastEnd: (sid) => oc.readLastTurnEnd(sid),
+    pendingWork: createPendingWork({
+      loadJobs: loadSupervisorJobs,
+      listSchedules: (ids) => listJobs(ids),
+      chainOf: (sid) => handoffEngine.chainOf(sid),
+      completionOwnerOf: delegateCompletionOwnerOf,
+      titleOf: jobDisplayTitle,
+      // the tracker items waiting on a step only Manta handles, for the project's own lead chat (the chat the tracker posts those steps into)
+      trackerItems: async (project, sid) => {
+        try {
+          if ((await agentsEngine.ledChatsByProject([project]))[project] !== sid) return 0;
+          return (trackerEngine.fleetView().projects?.[project]?.work?.manta ?? []).reduce((n, m) => n + m.count, 0);
+        } catch (e) {
+          console.warn("[supervise] couldn't read the tracker items of", project, e?.message ?? e);
+          return 0;
+        }
+      },
+    }),
+    deliver: (args) => promptDelivery.deliver(args),
+    limitFor: createLimitFor({
+      modelOfSession: (sid) => usageStopEngine.modelOfSession(sid),
+      seatOf: (sid) => seatAssigner.sessionAssignment(sid)?.assignment?.seatId ?? null,
+      classifyLimit: classifyLimitSignal,
+      limitOf: (adapterId, seatId, modelID) => providerLimits.limitOf(adapterId, seatId, modelID),
+    }),
+    // a chat the user armed in the usage-stopped list is woken by the usage-resume engine at the reset
+    isResumeArmed: (sid) => loadStoppedState().records.some((r) => r?.conversation === sid && r.armed === true),
+    mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
+    notify: (a) => void push.fireNotify({ title: a.title, message: a.message }),
+    abortSession: (sid) => oc.abortSession(sid),
+    isRunningNow: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
+    store: createSupervisorStore(), // the user's Stops and each chat's budgets and escalated end survive a restart
+    candidates: createCandidates({
+      loadJobs: loadSupervisorJobs,
+      listSchedules: () => listJobs(undefined),
+      completionOwnerOf: delegateCompletionOwnerOf,
+      mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
+      mantaItemChats,
+      liveEnd: (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
+    }),
+  });
+  chatSupervisor.start();
+}
+// A "restart" notice in a session while opencode-serve did not restart: another process took it over. Read by a 30 s sweep of the sessions the
+// serve is running (the foreign process's notice never reaches the event stream); logged only (src/server/foreignResume.mjs).
+const foreignResume = createForeignResumeWatch({
+  serveUptimeMs: () => readServeUptimeMs({ supervisor: opencodeService.supervisor }),
+  listRunning: () => oc.listActiveSessionIds(),
+  readSynthetics: (sid) => oc.listRawTimeline(sid, { type: "synthetic", maxPages: 1, limit: 20 }),
+  onForeignResume: (sid) => chatSupervisor?.noteForeignResume(sid), // a wake event and an incident for the chat supervisor
+});
+foreignResume.start();
+
 // eslint-disable-next-line no-unused-vars
 const stopOpencodePump = oc.subscribeEvents((raw) => {
+  abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
   // (installation.update-available no longer exists on V2; the forwarder stays
   // inert and dedup-gated, so it is a no-op for every event.)
@@ -3690,7 +3908,10 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
         return false;
       })
       .then((captured) => {
-        if (!captured) pumpRest(raw); // the old path: shown as a pending question, exactly as before
+        if (!captured) {
+          abortedQuestions.noteUncaptured(form); // if its turn dies with it unanswered, the question is stored then
+          pumpRest(raw); // the old path: shown as a pending question, exactly as before
+        }
       });
     return;
   }
@@ -3699,10 +3920,13 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
   // Enqueues may have been missed: open command windows can no longer prove
   // anything, and an in-flight inbox hydration is stale.
   onDisconnect: () => {
+    foreignResume.onDisconnect();
     commandCorrelator.noteDisconnect();
     streamInterp.inboxDisconnected();
   },
   onConnect: ({ reconnect }) => {
+    foreignResume.onConnect();
+    void chatSupervisor?.noteReconnect(); // the first connect and every reconnect: look at the chats the box has work for (it never saw them end)
     requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
     // opencode may have restarted outside Manta: its provider catalogue is no longer trustworthy.
     if (reconnect) oc.invalidateProvidersCache({ restarted: true });
@@ -3992,6 +4216,7 @@ async function handleVoiceRetry(req, res, id) {
 const handleRequest = async (req, res) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
   const path = url.pathname;
+  trackHttpLatency(req, res, path);
 
   // The Capacitor shell loads from http://localhost and calls this server
   // cross-origin. Allow any origin (the server is the user's own box) and
@@ -5958,7 +6183,9 @@ const upgradeRoutes = createUpgradeRoutes(upgradeV2);
 // Never blocks startup and never throws into it.
 upgradeV2.boot().catch((e) => console.warn("[upgrade] boot hook failed:", e?.message ?? e));
 
-const server = createServer(handleRequest);
+// The stop is graceful (drain.mjs): the listeners below are registered with the drain, and every request goes through its wrapper.
+httpDrain = createDrain({ wsClients: () => wss.clients });
+const server = httpDrain.attach(createServer(httpDrain.wrap(handleRequest)));
 
 // ---------- WebSocket: /events live stream + /pty terminal bridge ----------
 //
@@ -6054,7 +6281,7 @@ server.listen(PORT, HOST, () => {
 // bound (a tailnet without IPv6, a host with it disabled) must never take the
 // working IPv4 listener down with it.
 for (const tailnetHost of parseTailnetHosts(TAILNET_HOST)) {
-  const tailnetServer = createServer(handleRequest);
+  const tailnetServer = httpDrain.attach(createServer(httpDrain.wrap(handleRequest)));
   tailnetServer.on("upgrade", handleUpgrade);
   // IPv6 literals need brackets in a URL, but NOT when handed to listen().
   const display = tailnetHost.includes(":") ? `[${tailnetHost}]` : tailnetHost;

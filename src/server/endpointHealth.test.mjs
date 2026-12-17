@@ -30,6 +30,7 @@ import {
 } from "./endpointAttempts.mjs";
 import { MIN_RATE_LIMIT_BACKOFF_MS, MAX_RATE_LIMIT_BACKOFF_MS } from "./usage.mjs";
 import { withTmpDir } from "./fixtures/stateStoreTestFixtures.mjs";
+import { modelUsability } from "../shared/modelRouter.mjs";
 
 
 // The FULL pipeline harness: a recorder (S2's attempts store, tmp path) with
@@ -723,5 +724,77 @@ test("retryIn reports the provider's longest active deadline, null when none", a
     await h.record(attempt({ endpointKey: "anthropic/b", httpStatus: 429, retryAfterMs: 120_000, attemptId: "ri-2" }));
     const ms = h.engine.retryIn("anthropic");
     assert.ok(ms > 100_000 && ms <= 120_000, `the longest deadline wins (${ms})`);
+  });
+});
+
+// ---- a usage read that a provider's key fails (OpenCode Go): account evidence ----
+
+const GO = "opencode-go";
+const goModel = { providerID: GO, id: "glm-5.3" };
+// What the router reads: the account state from the engine, per provider.
+const autoCan = (h) => modelUsability(goModel, { health: { [GO]: h.engine.providerState(GO) } }, h.clock.t).usable;
+
+test("a usage 401 makes the account unauthorized at once (no second strike), Auto skips every Go model, and a good reading clears it", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    assert.equal(autoCan(h), true);
+    await h.engine.noteUsageRead({ providerID: GO, ok: false, status: 401, message: "Unauthorized" });
+    assert.equal(h.engine.providerState(GO), PROVIDER_HEALTH_STATE.UNAUTHORIZED);
+    assert.equal(h.engine.register.accounts[GO].source, "usage");
+    assert.equal(h.engine.register.accounts[GO].reason.message, null, "a 401 reads as the shared reconnect words, not the provider's \"Unauthorized\"");
+    assert.equal(autoCan(h), false, "Auto drops the provider's models");
+    assert.equal(modelUsability({ providerID: GO, id: "kimi-k3" }, { health: { [GO]: h.engine.providerState(GO) } }, 0).usable, false, "every Go model, not one");
+    await h.engine.noteUsageRead({ providerID: GO, ok: true });
+    assert.equal(h.engine.providerState(GO), PROVIDER_HEALTH_STATE.OK);
+    assert.equal(autoCan(h), true);
+  });
+});
+
+test("a usage 403 makes the account unauthorized and keeps the provider's own message; recovery clears it", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.engine.noteUsageRead({ providerID: GO, ok: false, status: 403, message: "OpenCode Go subscription required." });
+    assert.equal(h.engine.providerState(GO), PROVIDER_HEALTH_STATE.UNAUTHORIZED);
+    assert.equal(h.engine.register.accounts[GO].reason.message, "OpenCode Go subscription required.");
+    assert.equal(autoCan(h), false);
+    await h.engine.noteUsageRead({ providerID: GO, ok: true });
+    assert.equal(autoCan(h), true);
+    assert.deepEqual(h.engine.register.accounts, {});
+  });
+});
+
+test("a usage failure that is not a 401 / 403 is no evidence, and a good reading never clears a state a turn set or a billing state", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.engine.noteUsageRead({ providerID: GO, ok: false, status: 503 });
+    await h.engine.noteUsageRead({ providerID: GO, ok: false, status: null });
+    assert.equal(h.engine.providerState(GO), PROVIDER_HEALTH_STATE.OK);
+    // A 402 from a turn: the usage path does not overwrite it, nor clear it.
+    await h.record(attempt({ endpointKey: `${GO}/glm-5.3`, httpStatus: 402, attemptId: "go-402" }));
+    await h.engine.noteUsageRead({ providerID: GO, ok: false, status: 401 });
+    assert.equal(h.engine.providerState(GO), PROVIDER_HEALTH_STATE.OUT_OF_CREDIT);
+    await h.engine.noteUsageRead({ providerID: GO, ok: true });
+    assert.equal(h.engine.providerState(GO), PROVIDER_HEALTH_STATE.OUT_OF_CREDIT);
+    // Two turn 401s arm unauthorized; a good usage reading is not evidence against them.
+    await h.engine.resetProvider(GO);
+    await h.record(attempt({ endpointKey: `${GO}/glm-5.3`, httpStatus: 401, attemptId: "go-401a" }));
+    await h.record(attempt({ endpointKey: `${GO}/glm-5.3`, httpStatus: 401, attemptId: "go-401b" }));
+    assert.equal(h.engine.providerState(GO), PROVIDER_HEALTH_STATE.UNAUTHORIZED);
+    await h.engine.noteUsageRead({ providerID: GO, ok: true });
+    assert.equal(h.engine.providerState(GO), PROVIDER_HEALTH_STATE.UNAUTHORIZED);
+  });
+});
+
+test("a repeated usage 401 keeps the original since and does not rewrite the store; the state survives a reload", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.engine.noteUsageRead({ providerID: GO, ok: false, status: 401 });
+    const since = h.engine.register.accounts[GO].since;
+    h.clock.t += 60_000;
+    await h.engine.noteUsageRead({ providerID: GO, ok: false, status: 401 });
+    assert.equal(h.engine.register.accounts[GO].since, since);
+    assert.equal(h.engine.register.accounts[GO].lastFailureAt, since, "an identical report is not rewritten");
+    await h.engine.reload();
+    assert.equal(h.engine.providerState(GO), PROVIDER_HEALTH_STATE.UNAUTHORIZED);
   });
 });

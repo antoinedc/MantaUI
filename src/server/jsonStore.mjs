@@ -82,7 +82,24 @@ function lockForPath(path) {
 //
 // A write that fails (a full disk is the usual cause) removes its own temp file before it rethrows: before item #78 a failed save left
 // one behind on every attempt, 978 zero-byte files in nine days. `io` is the test seam for the three fs calls and the full-disk report.
-export async function writeJsonAtomic(path, data, { mode, io: ioOverride } = {}) {
+export function writeJsonAtomic(path, data, opts) {
+  const write = writeJsonAtomicNow(path, data, opts);
+  pendingWrites.add(write);
+  const done = () => pendingWrites.delete(write);
+  write.then(done, done);
+  return write;
+}
+
+// Writes started and not yet renamed into place. A shutdown waits for them (`settleJsonWrites`) so a background store write
+// queued just before the SIGTERM lands instead of being dropped with the process.
+const pendingWrites = new Set();
+
+/** Resolves once every write started so far has finished (or failed: a failed write is its caller's to report). */
+export async function settleJsonWrites() {
+  await Promise.allSettled([...pendingWrites]);
+}
+
+async function writeJsonAtomicNow(path, data, { mode, io: ioOverride } = {}) {
   const io = { ...defaultIo, ...ioOverride };
   await lockForPath(path).runExclusive(async () => {
     await mkdir(dirname(path), { recursive: true });

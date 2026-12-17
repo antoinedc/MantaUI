@@ -1,0 +1,172 @@
+window: last 7 days to 2026-12-17T00:13:27.006Z; kinds: lead chat, task
+
+lead chat: 12794 model calls
+  shell                        6846   53.51%
+  agent_handoff                1672   13.07%
+  schedule_create               296    2.31%
+  schedule_cancel               274    2.14%
+  tracker_read                  258    2.02%
+  tracker_label                 212    1.66%
+  box_read                      178    1.39%
+  schedule_list                 145    1.13%
+  routine_report                144    1.13%
+  question                      137    1.07%
+  serve_page                    109    0.85%
+  subagent                      106    0.83%
+  delegate_list                 105    0.82%
+  tracker_file                   81    0.63%
+  tracker_set                    79    0.62%
+  tracker_suggest                68    0.53%
+  tracker_comment                60    0.47%
+  read                           50    0.39%
+  execute                        48    0.38%
+  media_show                     44    0.34%
+  edit                           43    0.34%
+  grep                           40    0.31%
+  routine_create                 40    0.31%
+  knowledge_search               37    0.29%
+  routine_update                 37    0.29%
+  knowledge_note                 33    0.26%
+  delegate_stop                  31    0.24%
+  routine_list                   31    0.24%
+  secrets_provide                31    0.24%
+  write                          31    0.24%
+  knowledge_read                 29    0.23%
+  peers_message                  29    0.23%
+  send_file                      27    0.21%
+  handoff                        23    0.18%
+  plugin_run                     22    0.17%
+  secrets_list                   22    0.17%
+  websearch                      21    0.16%
+  models                         18    0.14%
+  plugin_status                  18    0.14%
+  webfetch                       18    0.14%
+task: 111954 model calls
+  shell                       90225   80.59%
+  read                         8546    7.63%
+  progress_report              6215    5.55%
+  edit                         3052    2.73%
+  todo_write                   2857    2.55%
+  grep                         2515    2.25%
+  write                        2045    1.83%
+  tracker_read                 1287    1.15%
+  patch                        1161    1.04%
+  tracker_label                1133    1.01%
+  research_fetch                821    0.73%
+  tracker_file                  704    0.63%
+  skill                         407    0.36%
+  websearch                     371    0.33%
+  research_library_find         345    0.31%
+  request_context               317    0.28%
+  research_library_save         195    0.17%
+  request_report                190    0.17%
+  glob                          189    0.17%
+  research_search               141    0.13%
+  tracker_comment               116    0.10%
+  webfetch                      104    0.09%
+  question                       36    0.03%
+  knowledge_search               33    0.03%
+  research_read                  31    0.03%
+  tracker_suggest                30    0.03%
+  agent_trial_wait               23    0.02%
+  knowledge_read                 16    0.01%
+  routine_report                 16    0.01%
+  handoff                        15    0.01%
+  box_read                       14    0.01%
+  agent_read                     10   <0.01%
+  tracker_set                     8   <0.01%
+  bash                            6   <0.01%
+  agent_trial                     5   <0.01%
+  resource_snapshot               5   <0.01%
+  models                          3   <0.01%
+  peers_message                   3   <0.01%
+  execute                         2   <0.01%
+  mcp_Shell                       2   <0.01%
+
+Manta tools: placement and use (share of model calls)
+  agent_handoff              direct     lead  13.07%  task      0%
+  agent_projects             direct     lead   0.05%  task      0%
+  agent_start_task           direct     lead      0%  task      0%
+  agent_change               direct     lead   0.03%  task      0%
+  agent_propose              direct     lead      0%  task      0%
+  agent_trial                direct     lead      0%  task  <0.01%
+  agent_trial_wait           direct     lead      0%  task   0.02%
+  agent_trial_read           direct     lead      0%  task      0%
+  skills_installed           direct     lead      0%  task  <0.01%
+  agent_read                 direct     lead      0%  task  <0.01%
+  box_read                   direct     lead   1.39%  task   0.01%
+  delegate                   direct     lead   0.09%  task      0%
+  delegate_list              direct     lead   0.82%  task      0%
+  delegate_send              direct     lead   0.07%  task      0%
+  delegate_extend            direct     lead      0%  task      0%
+  delegate_stop              direct     lead   0.24%  task      0%
+  forge_rules_save           code mode  lead      0%  task      0%
+  forge_rules_get            code mode  lead      0%  task      0%
+  forge_rules_list           code mode  lead      0%  task      0%
+  forge_rules_docs           code mode  lead      0%  task      0%
+  handoff                    direct     lead   0.18%  task   0.01%
+  knowledge_note             code mode  lead   0.26%  task      0%
+  knowledge_search           code mode  lead   0.29%  task   0.03%
+  knowledge_read             code mode  lead   0.23%  task   0.01%
+  manta_compact_session      code mode  lead      0%  task      0%
+  manta_switch_model         code mode  lead      0%  task      0%
+  manta_rename_session       code mode  lead      0%  task      0%
+  manta_list_sessions        code mode  lead   0.04%  task      0%
+  media_save                 direct     lead      0%  task      0%
+  media_begin                direct     lead      0%  task      0%
+  media_show                 direct     lead   0.34%  task      0%
+  notify                     direct     lead   0.04%  task      0%
+  peers_list                 code mode  lead   0.02%  task  <0.01%
+  peers_inspect              code mode  lead   0.04%  task      0%
+  peers_message              code mode  lead   0.23%  task  <0.01%
+  plan_render                code mode  lead      0%  task      0%
+  plugin_list                code mode  lead   0.02%  task  <0.01%
+  plugin_get                 code mode  lead   0.02%  task      0%
+  plugin_save                code mode  lead      0%  task      0%
+  plugin_run                 code mode  lead   0.17%  task      0%
+  plugin_status              code mode  lead   0.14%  task      0%
+  plugin_docs                code mode  lead      0%  task      0%
+  progress_report            code mode  lead   0.05%  task   5.55%
+  research_fetch             code mode  lead   0.13%  task   0.73%
+  research_read              code mode  lead  <0.01%  task   0.03%
+  research_search            code mode  lead      0%  task   0.13%
+  research_library_find      code mode  lead   0.06%  task   0.31%
+  research_library_save      direct     lead   0.02%  task   0.17%
+  request_context            direct     lead  <0.01%  task   0.28%
+  request_report             direct     lead      0%  task   0.17%
+  resource_snapshot          code mode  lead   0.03%  task  <0.01%
+  routine_create             direct     lead   0.31%  task      0%
+  routine_list               code mode  lead   0.24%  task  <0.01%
+  routine_update             direct     lead   0.29%  task  <0.01%
+  routine_run                code mode  lead      0%  task      0%
+  routine_delete             code mode  lead  <0.01%  task      0%
+  routine_report             direct     lead   1.13%  task   0.01%
+  schedule_create            direct     lead   2.31%  task      0%
+  schedule_list              direct     lead   1.13%  task      0%
+  schedule_cancel            direct     lead   2.14%  task      0%
+  secrets_list               code mode  lead   0.17%  task  <0.01%
+  secrets_provide            code mode  lead   0.24%  task      0%
+  session_link               code mode  lead      0%  task      0%
+  session_unlink             code mode  lead      0%  task      0%
+  send_file                  direct     lead   0.21%  task      0%
+  serve_page                 direct     lead   0.85%  task      0%
+  stop_page                  code mode  lead      0%  task      0%
+  list_pages                 code mode  lead   0.04%  task      0%
+  todo_write                 direct     lead      0%  task   2.55%
+  topic_start                direct     lead   0.09%  task      0%
+  topic_suggest              direct     lead   0.04%  task      0%
+  topic_done                 direct     lead   0.09%  task      0%
+  topic_title                direct     lead      0%  task      0%
+  tracker_file               code mode  lead   0.63%  task   0.63%
+  tracker_read               direct     lead   2.02%  task   1.15%
+  tracker_suggest            code mode  lead   0.53%  task   0.03%
+  tracker_comment            direct     lead   0.47%  task   0.10%
+  tracker_label              direct     lead   1.66%  task   1.01%
+  tracker_set                code mode  lead   0.62%  task  <0.01%
+  tracker_duty               code mode  lead      0%  task      0%
+  webhook_create             direct     lead      0%  task      0%
+  webhook_list               code mode  lead      0%  task      0%
+  webhook_remove             code mode  lead      0%  task      0%
+  widget_show                direct     lead      0%  task      0%
+
+no tool used on >= 1% of lead-chat calls is behind Code Mode

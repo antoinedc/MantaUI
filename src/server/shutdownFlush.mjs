@@ -6,12 +6,15 @@
 // LAST listener, and any other listener (a library's, a later addition) would
 // silently turn a stop into a hang. Runs once however many signals arrive, and
 // the flush is capped so a stuck disk cannot hold a shutdown up.
+//
+// `target.drain` (optional, drain.mjs) runs FIRST: stop accepting, let the requests in flight finish, close the sockets.
+// It bounds itself (its own deadline) and only ever runs on these two signals, so a crash never waits on it.
 
 export const SHUTDOWN_FLUSH_CAP_MS = 3_000;
 const EXIT_CODES = { SIGINT: 130, SIGTERM: 143 };
 
 /**
- * @param {{flush: () => Promise<unknown>}} target
+ * @param {{flush: () => Promise<unknown>, drain?: () => Promise<unknown>}} target
  * @param {{proc?: {once: Function}, exit?: (code: number) => void, setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout, capMs?: number}} [deps]
  */
 export function installShutdownFlush(target, { proc = process, exit = (code) => process.exit(code), setTimer = setTimeout, clearTimer = clearTimeout, capMs = SHUTDOWN_FLUSH_CAP_MS } = {}) {
@@ -21,15 +24,20 @@ export function installShutdownFlush(target, { proc = process, exit = (code) => 
       if (ran) return;
       ran = true;
       let exited = false;
+      let cap = null;
       const finish = () => {
         if (exited) return;
         exited = true;
-        clearTimer(cap);
+        if (cap !== null) clearTimer(cap);
         exit(EXIT_CODES[signal]);
       };
-      const cap = setTimer(finish, capMs);
       Promise.resolve()
-        .then(() => target.flush())
+        .then(() => target.drain?.())
+        .catch((e) => console.warn("[shutdown] drain failed:", e?.message ?? e))
+        .then(() => {
+          cap = setTimer(finish, capMs);
+          return target.flush();
+        })
         .then(finish, finish);
     });
   }

@@ -85,5 +85,7 @@ export function createProviderHealth({
     retryIn: (providerID) => health.retryIn(providerID),
     /** Recovery path #4: a supported provider's reader reporting funds. */
     deliverSnapshots: (snapshots) => health.deliverSnapshots(snapshots),
+    /** A 401 / 403 (or a good reading) on a provider's usage call, as account evidence. */
+    noteUsageRead: (reading) => health.noteUsageRead(reading),
   };
 }

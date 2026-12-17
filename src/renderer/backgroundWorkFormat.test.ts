@@ -144,6 +144,7 @@ describe("window kinds and names", () => {
     expect(planName({ adapter: "claude" })).toBe("Claude");
     expect(planName({ adapter: "codex" })).toBe("ChatGPT");
     expect(planName({ adapter: "kimi" })).toBe("Kimi");
+    expect(planName({ adapter: "opencode-go" })).toBe("OpenCode Go");
     expect(planName({ adapter: "zed" })).toBe("Zed");
     expect(planName({ adapter: "claude", planLabel: "Claude Max" })).toBe("Claude Max");
   });

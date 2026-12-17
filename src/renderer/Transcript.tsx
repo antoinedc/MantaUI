@@ -100,8 +100,8 @@ export type TranscriptContext = {
   activeTodos: Array<Record<string, unknown>> | null;
   onDismissTodos?: () => void;
   questions: QuestionRequest[];
-  onReplyQuestion: (q: QuestionRequest, answers: string[][]) => void;
-  onRejectQuestion: (q: QuestionRequest) => void;
+  onReplyQuestion: (q: QuestionRequest, answers: string[][]) => void | Promise<void>;
+  onRejectQuestion: (q: QuestionRequest) => void | Promise<void>;
   // The plan_exit card (the Build/Delegate/Keep-planning ask), rendered in the
   // tail the same way as question cards. Built by ChatPanel (closures over the
   // plan data + session); Transcript just mounts it.
@@ -384,6 +384,22 @@ export function WorkingIndicator({
   );
 }
 
+/**
+ * One question card of the tail. A press shows "Sending…" / "Dismissing…" and disables both buttons in the same render, before the handler's call is
+ * made, and the card stays that way until the call is over: a second press is impossible, not ignored. A card that is answered leaves the list while
+ * it is busy; one that stays (the call failed: the send-error line says why) is pressable again.
+ */
+function PendingQuestionCard({ q, onReply, onReject }: { q: QuestionRequest; onReply: TranscriptContext["onReplyQuestion"]; onReject: TranscriptContext["onRejectQuestion"] }) {
+  const [busy, setBusy] = useState<"submit" | "dismiss" | null>(null);
+  const press = (kind: "submit" | "dismiss", call: () => void | Promise<void>) => {
+    setBusy(kind);
+    void Promise.resolve()
+      .then(call)
+      .finally(() => setBusy(null));
+  };
+  return <QuestionCard request={q} busy={busy} onReply={(answers) => press("submit", () => onReply(q, answers))} onReject={() => press("dismiss", () => onReject(q))} />;
+}
+
 // ===== Footer: transcript tail =====
 //
 // Renders everything that appeared after the message rows inside the old
@@ -448,11 +464,7 @@ export function TranscriptTail({ context }: { context: TranscriptContext }) {
             // gets its own boundary so a bad card degrades to an inline error
             // while its siblings still render.
             <ErrorBoundary key={q.id}>
-              <QuestionCard
-                request={q}
-                onReply={(answers) => context.onReplyQuestion(q, answers)}
-                onReject={() => context.onRejectQuestion(q)}
-              />
+              <PendingQuestionCard q={q} onReply={context.onReplyQuestion} onReject={context.onRejectQuestion} />
             </ErrorBoundary>
           ))}
         </div>
@@ -514,8 +526,8 @@ export type TranscriptProps = {
   widgetsByMessageId: Map<string, import("./chatUtils").WidgetEntry>;
   pendingVoiceNote: PendingVoiceNote | null;
   onRetryVoiceNote: (noteId: string) => void;
-  onReplyQuestion: (q: QuestionRequest, answers: string[][]) => void;
-  onRejectQuestion: (q: QuestionRequest) => void;
+  onReplyQuestion: (q: QuestionRequest, answers: string[][]) => void | Promise<void>;
+  onRejectQuestion: (q: QuestionRequest) => void | Promise<void>;
   // The plan_exit card, mounted in the tail (see TranscriptContext.planCard).
   planCard?: React.ReactNode;
   // The running / uncertain / failed background-run cards (v2-next N5), built

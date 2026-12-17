@@ -64,3 +64,59 @@ export function attribute(losses, lines) {
 
 /** The section a line blames; "none" = the request's prefix was identical to the previous one's, "start" = nothing to compare with. */
 export const sectionOf = (line) => (line ? String(line.diff) : "no fingerprint");
+
+/** The cause labels of a cache loss, in the order the report prints them. */
+export const CAUSES = [
+  "seat move",
+  "restart / reload",
+  "tools changed",
+  "system block",
+  "history edited (tool output pruned)",
+  "history edited (other)",
+  "model or effort change",
+  "parallel request",
+  "first request seen",
+  "none-explained",
+  "no fingerprint",
+];
+
+/**
+ * The cause label of a loss, from its fingerprint line. `earlier` = the session's earlier line of the same kind (any process), when
+ * the caller has it: a `start` line that has an earlier line from ANOTHER process or plugin setup is a restart / reload; a `start`
+ * with nothing earlier is simply the first request the log saw. A prefix identical to the previous request's ("none") is
+ * "parallel request" when another request of the session was still waiting for its response, else none-explained.
+ */
+export function causeOf(line, earlier = null) {
+  if (!line) return "no fingerprint";
+  switch (String(line.diff)) {
+    case "seat":
+      return "seat move";
+    case "tools":
+      return "tools changed";
+    case "billing":
+      return "system block";
+    case "model":
+    case "effort":
+      return "model or effort change";
+    case "messages":
+      return line.tool === true ? "history edited (tool output pruned)" : "history edited (other)";
+    case "start":
+      return earlier && (earlier.proc !== line.proc || earlier.gen !== line.gen) ? "restart / reload" : "first request seen";
+    case "none":
+      return Number(line.par) > 0 ? "parallel request" : "none-explained";
+    default:
+      return String(line.diff).startsWith("system[") ? "system block" : "none-explained";
+  }
+}
+
+/** For each line, the session's previous line of the same kind (by time), or null: what `causeOf` needs to tell a restart from a first request. */
+export function withEarlier(lines) {
+  const last = new Map();
+  const out = new Map();
+  for (const l of lines.slice().sort((a, b) => a.t - b.t)) {
+    const key = `${l.sid}\u0000${l.kind ?? ""}`;
+    out.set(l, last.get(key) ?? null);
+    last.set(key, l);
+  }
+  return out;
+}
