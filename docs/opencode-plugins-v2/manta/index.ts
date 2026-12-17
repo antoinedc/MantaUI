@@ -9,6 +9,7 @@
 import { Plugin } from "@opencode/plugin";
 import { installBriefing } from "./lib/briefing.ts";
 import { createDefaultLead } from "./lib/lead.ts";
+import { createDefaultShellCap } from "./lib/shellCap.ts";
 import { createDefaultToolScope } from "./lib/toolScope.ts";
 import { createDefaultCodeMode, trialEnabled } from "./lib/codemode.ts";
 import { createDefaultWebGuard, refuseWebTool, WEB_TOOLS } from "./lib/webGuard.ts";
@@ -108,6 +109,17 @@ export default Plugin.define({
       }
     } catch {
       /* no briefing / lead brief for this instance */
+    }
+
+    // A very long shell result is capped as it arrives (token savings 6), for the trial's "on" arm only (lib/shellCap.ts). Optional and
+    // fail-open: with no hook on this instance the shell result simply stays as OpenCode built it.
+    try {
+      if (typeof ctx?.tool?.hook === "function") {
+        const shellCap = createDefaultShellCap(ctx);
+        await ctx.tool.hook("execute.after", (event: any) => shellCap.afterExecute(event));
+      }
+    } catch {
+      /* no shell cap for this instance */
     }
   },
 });

@@ -101,6 +101,7 @@ import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS 
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
+import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
 
 const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
 
@@ -5282,7 +5283,9 @@ export async function continueJob(id, input, deps = {}) {
     return startJob({ ...old, ...input, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
       prompt: input.prompt, permission: old.basePermission ?? old.permission, model: input.model ?? old.launch?.model,
       ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
-      isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none" }, deps);
+      isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none",
+      // the shell-output cap trial: a follow-up round stays in its task's arm (a fresh session id must not re-draw it)
+      shellCapFrom: { arm: old.shellCap, task: old.shellCapTask } }, deps);
   }
   return wireResult(await continueJobRecord(id, input, deps));
 }
@@ -6308,6 +6311,9 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...(architect ? { architect: { rootJobId: jobId, attempt: 1, mode: architectModeOf(architectMode) } } : {}),
       // the task this round belongs to (agent screens §6.1): its own id for the first round; continuations and resumes copy it
       rootJobId: jobId,
+      // the shell-output cap trial's arm (from this job's own session id, or its task's first round's for a tracked follow-up) and task key
+      // (shellCapTrial.mjs); a resume keeps them, and `launchDelegate` stamps them on the child
+      ...shellCapStampOf({ from: input?.shellCapFrom, childSessionId: childSessionID, jobId }),
       // this launch placed the agent in a project it had no seat in (the run card says so)
       ...(seatAddedOf(input?.seatAdded) ? { seatAdded: seatAddedOf(input.seatAdded) } : {}),
       // what an agent's task says about who asked and where it is placed (see `askerFieldsOf`), and the seat it owes once its launch is confirmed
@@ -6479,7 +6485,8 @@ async function launchDelegate(job, deps) {
       // OpenCode copies the parent's metadata onto a child created without its own, so a task started under a hidden parent (the tracker's
       // conversation, stamped `manta.internal`) would itself read as internal: the knowledge pin refuses such a session, and a launch
       // that must be pinned to its project is then undone. A job's child is its own session, whoever its parent is.
-      metadata: { manta: job.routine ? { routineId: job.routine.routineId, runId: job.routine.runId } : {} },
+      // the shell-output cap trial's stamp (shellCapTrial.mjs); the plugin reads `shellCap` from here
+      metadata: { manta: { ...(job.routine ? { routineId: job.routine.routineId, runId: job.routine.runId } : {}), ...shellCapMetadataOf(job) } },
       agent: job.agent,
       model: job.launch.model ?? undefined,
       // a job never waits on a person: a question it asks is answered at once with a note and kept for the user (the server captures it)

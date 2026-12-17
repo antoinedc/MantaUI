@@ -72,3 +72,15 @@ export function timelineFakes({ timelines, inboxes }) {
     listInbox: async (sid) => inboxes.get(sid) ?? [],
   };
 }
+
+/** The in-memory collections every delegate test world starts from: the parent chat's session and window, nothing else yet. */
+export function worldMaps({ parent, repo }) {
+  return {
+    sessions: new Map([[parent, { id: parent, directory: repo, agent: "build" }]]),
+    active: new Set(),
+    inboxes: new Map(),
+    timelines: new Map(),
+    messages: new Map(),
+    windows: [{ index: 0, opencodeSessionId: parent, paneCurrentPath: repo }],
+  };
+}
