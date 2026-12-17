@@ -2060,6 +2060,15 @@ export async function listQuestions(sessionId, opts) {
   return forms.map(questionFromForm).filter((q) => !sessionId || q.sessionID === sessionId);
 }
 
+/** Pending question forms exactly as opencode holds them (the capture sweep captures one the box never saw `form.created` for: the reply needs its fields).
+ *  @param {string} [sessionId]
+ *  @param {{ strict?: boolean, signal?: AbortSignal }} [opts]
+ */
+export async function listQuestionForms(sessionId, opts) {
+  const forms = (await fetchPendingList(sessionId ? (c, o) => c.session.form.list({ sessionID: sessionId }, o) : (c, o) => c.form.list(undefined, o), "listQuestionForms", opts)).filter(isQuestionForm);
+  return forms.filter((f) => !sessionId || f.sessionID === sessionId);
+}
+
 async function findForm(requestId, sessionId) {
   if (sessionId) {
     const f = await ocCall("getForm", (c, o) => c.session.form.get({ sessionID: sessionId, formID: requestId }, o));
