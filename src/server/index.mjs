@@ -263,6 +263,7 @@ import { makeTrackerAsk } from "./tracker/ask.mjs";
 import { cutRules } from "./tracker/settle.mjs";
 import { createCapturedSettler } from "./settleCaptured.mjs";
 import { createChatQuestionCapture } from "./chatQuestionCapture.mjs";
+import { createAbortedQuestionKeeper, createMissedQuestionSweep } from "./chatQuestionRescue.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
@@ -3667,6 +3668,22 @@ const captureChatQuestion = createChatQuestionCapture({
   projectOf: async (directory) => (await knowledgeEngine.registry?.identify(directory))?.slug ?? null,
 });
 
+// A question the box could not capture stays a pending form; if its turn dies with it, the question is still the user's (spec 2026-12-17 §4.D3).
+const abortedQuestions = createAbortedQuestionKeeper({ keep: (form) => captureChatQuestion.keepAborted(form) });
+// A pending question form the box never captured (a dropped `form.created`, an event stream that was down) is captured within ~2 minutes (spec 2026-12-17 §4.D2).
+const missedQuestions = createMissedQuestionSweep({
+  listSessionIds: () => oc.listActiveSessionIds(),
+  listForms: (sid) => oc.listQuestionForms(sid, { strict: true }),
+  isOwned: (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
+  isCaptured: (formID) => taskQuestions.hasForm(formID),
+  capture: async (form) => {
+    const captured = await captureChatQuestion(form);
+    if (!captured) abortedQuestions.noteUncaptured(form);
+    return captured;
+  },
+  log: console,
+});
+startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false });
 // A "restart" notice in a session while opencode-serve did not restart: another process took it over. Read by a 30 s sweep of the sessions the
 // serve is running (the foreign process's notice never reaches the event stream); logged only (src/server/foreignResume.mjs).
 const foreignResume = createForeignResumeWatch({
@@ -3678,6 +3695,7 @@ foreignResume.start();
 
 // eslint-disable-next-line no-unused-vars
 const stopOpencodePump = oc.subscribeEvents((raw) => {
+  abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
   // (installation.update-available no longer exists on V2; the forwarder stays
   // inert and dedup-gated, so it is a no-op for every event.)
@@ -3720,7 +3738,10 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
         return false;
       })
       .then((captured) => {
-        if (!captured) pumpRest(raw); // the old path: shown as a pending question, exactly as before
+        if (!captured) {
+          abortedQuestions.noteUncaptured(form); // if its turn dies with it unanswered, the question is stored then
+          pumpRest(raw); // the old path: shown as a pending question, exactly as before
+        }
       });
     return;
   }

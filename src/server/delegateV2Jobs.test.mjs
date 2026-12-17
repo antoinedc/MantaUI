@@ -3876,7 +3876,7 @@ test("question (non-blocking): the question is captured and answered with the pl
   await closeTq(w);
 });
 
-test("question (non-blocking): every case the new path can't take falls back to today's — no free-text field, a failed reply, a 4th open question", async () => {
+test("question (non-blocking): every case the new path can't take falls back to today's — no free-text field, a 4th open question; a refused reply for a settled form is NOT one (the question stays open)", async () => {
   const { w, id, child } = await tqTask();
   // no free text
   assert.deepEqual(await w.engine.handleQuestion(FORM(child, { fields: [{ ...FORM(child).fields[0], custom: false }] })), { captured: true });
@@ -3885,13 +3885,14 @@ test("question (non-blocking): every case the new path can't take falls back to 
   assert.equal(w.calls.rejected.length, 1);
   assert.deepEqual(w.calls.replied, []);
   assert.equal(w.job(id).askedUser, true);
-  // a failed reply
+  // a refused reply for a form that is no longer pending (spec 2026-12-17 §4.D1): the question is kept open, the task is neither blocked nor interrupted
   const { w: b, id: bid } = await tqTask();
   b.fail.reply = new Error("down");
   assert.deepEqual(await b.engine.handleQuestion(FORM(b.job(bid).childSessionID)), { captured: true });
-  assert.ok(b.job(bid).decision);
-  assert.equal(b.tq.hasOpen(bid), false, "the stored question was taken back");
-  assert.equal(b.calls.rejected.length, 1);
+  assert.equal(b.job(bid).decision, undefined, "no decision: the old path was not taken");
+  assert.equal(b.tq.hasOpen(bid), true, "the stored question stays open");
+  assert.equal(b.calls.rejected.length, 0);
+  assert.deepEqual(b.calls.abort, []);
   // a 4th open question
   const { w: c, id: cid } = await tqTask();
   const asked = (id, n) => FORM(c.job(cid).childSessionID, { id, fields: [{ ...FORM("x").fields[0], description: `Distinct question ${n}?` }] });

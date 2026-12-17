@@ -7619,6 +7619,8 @@ export function createAgentsEngine({
       // typing, a reply that failed): captured ones are not pending any more and are listed as questions. A job's or a trial's session never keeps one.
       const covered = new Set(out.map((q) => q.id));
       try {
+        // a question whose placeholder reply is still being retried is already a stored question (listed above in needsYou): its pending form isn't a second card
+        const awaitingReply = new Set((await taskQuestions?.pendingReplyFormIds?.()) ?? []);
         const everyone = (scanned ?? (await scan())).entries.filter((e) => !e.info.error);
         const lead = everyone.find((e) => e.info.role === "lead");
         // the agents' own conversations were read above (the Architect's is never listed): the box-wide read below is for every other session
@@ -7626,7 +7628,7 @@ export function createAgentsEngine({
         for (const q of (await oc.listQuestions?.()) ?? []) {
           const first = Array.isArray(q?.questions) ? q.questions[0] : null;
           const text = String(first?.question || first?.header || "").trim();
-          if (!q?.id || !text || covered.has(String(q.id)) || agentChats.has(q.sessionID) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
+          if (!q?.id || !text || covered.has(String(q.id)) || awaitingReply.has(String(q.id)) || agentChats.has(q.sessionID) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
           const options = (Array.isArray(first?.options) ? first.options : []).map((o) => String(o?.label ?? "").trim()).filter(Boolean);
           out.push({ id: String(q.id), slug: lead?.slug ?? "manta", agentName: lead?.info.name ?? "Manta", sessionId: q.sessionID, question: text, options, askedAt: now() });
         }
