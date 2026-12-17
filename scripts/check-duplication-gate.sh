@@ -70,7 +70,10 @@ fi
 
 echo "duplication-gate: scanning ${#CHANGED[@]} changed file(s) (min-tokens 70, STRICT)"
 OUT_DIR="$(mktemp -d)"
-npx --yes jscpd --config .jscpd.json "${CHANGED[@]}" --output "$OUT_DIR" \
+# env -u: when the suite itself runs under `npx -p node@24 -c "npm test"` (Freestyle),
+# npm exports npm_config_call/npm_config_package and this inner npx exits EUSAGE —
+# no report, so the gate silently PASSes. Drop them for this call only.
+env -u npm_config_call -u npm_config_package npx --yes jscpd --config .jscpd.json "${CHANGED[@]}" --output "$OUT_DIR" \
   >/dev/null 2>&1 || true
 
 REPORT="$OUT_DIR/jscpd-report.json"
