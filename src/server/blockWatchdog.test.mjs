@@ -18,6 +18,8 @@ const busyProfile = (startTimeUs) => ({
   timeDeltas: Array.from({ length: 3000 }, () => 1000),
 });
 
+const BASE_MS = 1000; // the fake clock starts here, so that no heartbeat is the 0n that means "not started"
+
 function harness({ verdict = { ok: true } } = {}) {
   let now = 0n;
   const beat = new BigInt64Array(new SharedArrayBuffer(8));
@@ -56,16 +58,16 @@ function harness({ verdict = { ok: true } } = {}) {
     writes,
     starts: () => sent.filter((m) => m === "Profiler.start").length,
     lines: () => posts.filter((p) => p.type === "log").map((p) => p.line),
-    /** The main thread heartbeats at `ms`. */
+    /** The main thread heartbeats at `ms` (test time, from 0). */
     beatAt(ms) {
-      now = BigInt(ms) * NS;
+      now = BigInt(ms + BASE_MS) * NS;
       beat[0] = now;
       wd.tick();
     },
     /** The main thread is stuck since its last beat; the watchdog polls every 100 ms until `untilMs`. */
     async stuckUntil(untilMs) {
-      for (let t = Number(now / NS); t <= untilMs; t += 100) {
-        if (now < BigInt(t) * NS) now = BigInt(t) * NS;
+      for (let t = Number(now / NS) - BASE_MS; t <= untilMs; t += 100) {
+        if (now < BigInt(t + BASE_MS) * NS) now = BigInt(t + BASE_MS) * NS;
         wd.tick();
         await wd.idle();
       }
