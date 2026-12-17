@@ -180,3 +180,57 @@ test("N3: a path kept out of the store because of a secret is read as its COMMIT
   assert.equal(await store.read(rel), "cleaned edit\n");
   assert.equal(await store.read("projects/p-0123456789/none.md"), null);
 });
+
+// ---- lastCommitsFor: the pages' base commits in one git call (#60) ----
+
+async function pagesFixture(wrap = (r) => r, opts = {}) {
+  const dir = await tmpDir("knowledge-bases-");
+  const base = execGitRunner(dir);
+  const calls = [];
+  const git = wrap({ run: (args, o) => (calls.push(args), base.run(args, o)) }, base);
+  const store = createKnowledgeStore({ dir, git, ...opts });
+  await store.init();
+  const P = "projects/p-0123456789";
+  await store.commit({ path: `${P}/a.md`, content: "a1\n", message: "a1" });
+  await store.commit({ path: `${P}/b.md`, content: "b1\n", message: "b1" });
+  await store.commit({ path: `${P}/a.md`, content: "a2\n", message: "a2" });
+  await store.commit({ path: `${P}/old.md`, content: "old\n", message: "old" });
+  // a page renamed outside the store's API (a person's own commit)
+  const ident = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  await base.run(["mv", `${P}/old.md`, `${P}/renamed.md`]);
+  await base.run(["commit", "-qm", "rename"], { env: ident });
+  await store.commit({ path: `${P}/é.md`, content: "accent\n", message: "accent" });
+  await store.commit({ path: `${P}/c.md`, content: "c1\n", message: "c1" });
+  calls.length = 0;
+  return { store, calls, P };
+}
+
+test("lastCommitsFor answers every page as lastCommitFor does (a rename, a quoted name, a never-committed page) from one git call", async () => {
+  const { store, calls, P } = await pagesFixture();
+  const rels = [`${P}/a.md`, `${P}/b.md`, `${P}/renamed.md`, `${P}/old.md`, `${P}/c.md`, `${P}/never.md`];
+  const batch = await store.lastCommitsFor(rels);
+  assert.equal(calls.length, 1, `one git call for ${rels.length} pages, saw: ${JSON.stringify(calls)}`);
+  assert.equal(calls[0][0], "log");
+  assert.equal(batch.size, rels.length);
+  for (const rel of rels) assert.equal(batch.get(rel), await store.lastCommitFor(rel), rel);
+  assert.equal(batch.get(`${P}/never.md`), null);
+  assert.equal(batch.get(`${P}/a.md`) !== batch.get(`${P}/b.md`), true, "a.md was touched after b.md");
+  assert.ok(batch.get(`${P}/old.md`), "the deleted old name's last commit is the rename that removed it");
+  assert.equal((await store.lastCommitsFor([])).size, 0);
+  await assert.rejects(() => store.lastCommitsFor(["../outside.md"]), /escapes/);
+});
+
+test("lastCommitsFor asks a page on its own when the walk did not reach it or git could not answer the batch", async () => {
+  // a window of 2 commits: only the commits for c.md and é.md are inside it
+  const narrow = await pagesFixture((r) => r, { lastCommitsWindow: 2 });
+  const rels = [`${narrow.P}/a.md`, `${narrow.P}/c.md`, `${narrow.P}/é.md`, `${narrow.P}/never.md`];
+  narrow.calls.length = 0;
+  const out = await narrow.store.lastCommitsFor(rels);
+  const asked = narrow.calls.splice(0);
+  assert.equal(asked.filter((c) => c.includes("-1")).length, 3, "on their own: a.md (outside the window), é.md (a name git prints quoted) and never.md (the walk did not end); c.md came from the batch");
+  for (const rel of rels) assert.equal(out.get(rel), await narrow.store.lastCommitFor(rel), rel);
+  const broken = await pagesFixture((r) => ({ run: (args, o) => (args.includes("--name-only") ? Promise.reject(new Error("boom")) : r.run(args, o)) }));
+  const out2 = await broken.store.lastCommitsFor([`${broken.P}/a.md`, `${broken.P}/never.md`]);
+  assert.equal(out2.get(`${broken.P}/a.md`), await broken.store.lastCommitFor(`${broken.P}/a.md`));
+  assert.equal(out2.get(`${broken.P}/never.md`), null);
+});

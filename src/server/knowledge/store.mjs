@@ -79,10 +79,13 @@ function parseLog(out) {
 }
 const LOG_FORMAT = `--format=%H${SEP}%an${SEP}%at${SEP}%s${SEP}%b${REC}`;
 
+const LAST_COMMITS_WINDOW = 400;
+const PLAIN_PAGE_PATH = /^[\w./ -]+$/; // a name git prints as it is (no quoting): the only kind "not in the window" can be read as "never committed" for
+
 /**
- * deps: dir, git (runner), scan (secret scanner, optional), now.
+ * deps: dir, git (runner), scan (secret scanner, optional), now; `lastCommitsWindow` is a test seam (how many commits `lastCommitsFor` reads).
  */
-export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = console.warn } = {}) {
+export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = console.warn, lastCommitsWindow = LAST_COMMITS_WINDOW } = {}) {
   const mutex = createMutex();
   const commitHooks = [];
   const userCommitHooks = [];
@@ -276,6 +279,34 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
       const out = await tryRun(["log", "-1", "--format=%H", "--", rel]);
       return out && out.trim() ? out.trim() : null;
     },
+    /**
+     * `lastCommitFor` for many pages in ONE git call (a curator pass asked ~100 times, one process each, from the server's main thread): the
+     * newest commits that touched any of `rels`, newest first, give each page the first commit that names it. A page the window did not reach
+     * (more commits than the window touched these pages since, or a name git prints quoted) is asked on its own, so the answer is
+     * always the one `lastCommitFor` gives; a page no commit ever touched is null. `Map<rel, sha | null>`.
+     */
+    async lastCommitsFor(rels) {
+      const wanted = [...new Set(rels)];
+      for (const rel of wanted) inside(rel);
+      const found = new Map();
+      if (wanted.length === 0) return found;
+      const out = await tryRun(["log", "-n", String(lastCommitsWindow), "--no-renames", "--format=%x01%H", "--name-only", "--", ...wanted]);
+      let exhausted = false;
+      if (out !== null) {
+        const chunks = out.split("\x01").slice(1);
+        exhausted = chunks.length < lastCommitsWindow; // the walk ended: history held no more commits touching these pages
+        const want = new Set(wanted);
+        for (const chunk of chunks) {
+          const [sha, ...names] = chunk.split("\n");
+          for (const name of names) if (want.has(name) && !found.has(name)) found.set(name, sha.trim());
+        }
+      }
+      for (const rel of wanted) {
+        if (found.has(rel)) continue;
+        found.set(rel, exhausted && PLAIN_PAGE_PATH.test(rel) ? null : await this.lastCommitFor(rel));
+      }
+      return found;
+    },
     async dirty() {
       return dirtyPaths();
     },
@@ -464,6 +495,7 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
     read: (rel) => tx.read(rel),
     exists: (rel) => tx.exists(rel),
     lastCommitFor: (rel) => tx.lastCommitFor(rel),
+    lastCommitsFor: (rels) => tx.lastCommitsFor(rels),
     commit: (spec) => withLock((t) => t.commit(spec)),
     commitDirtyAsUser: () => withLock((t) => t.commitDirtyAsUser()),
     revert: (sha, opts) => withLock((t) => t.revert(sha, opts)),
