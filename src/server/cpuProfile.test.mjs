@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readdir, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_LIMITS, formatProfileLine, mayProfile, resolveProfileDir, summarizeProfile, writeProfile } from "./cpuProfile.mjs";
+import { DEFAULT_LIMITS, estimateStartCostMs, formatProfileLine, mayProfile, resolveProfileDir, summarizeProfile, writeProfile } from "./cpuProfile.mjs";
 
 const tmp = () => mkdtemp(join(tmpdir(), "cpuprofile-"));
 const GB = 1024 ** 3;
@@ -38,13 +38,26 @@ test("formatProfileLine: one line with the freeze, the top functions and the fil
   const summary = summarizeProfile(PROFILE, 10);
   const ok = formatProfileLine({ blockedMs: 5200, summary, file: "/data/cpu-x.cpuprofile", bytes: 1572864 });
   assert.equal(ok.includes("\n"), false);
+  assert.match(formatProfileLine({ blockedMs: 5200, startCostMs: 490, summary, file: null, why: "x" }), /^\[cpu-profile\] main thread frozen 5\.2s \(starting the profiler cost 490ms, not counted\); sampled/);
   assert.match(ok, /^\[cpu-profile\] main thread frozen 5\.2s; sampled 0\.0s \(4 samples\); top self time: sweepEverything server\/delegate\.mjs:42 66\.7% \| \(idle\) 33\.3%; file=\/data\/cpu-x\.cpuprofile \(1\.5MB\)$/);
   assert.match(formatProfileLine({ blockedMs: 5200, summary, file: null, bytes: 9e6, why: "too big" }), /file=not written \(too big\)$/);
 });
 
-test("resolveProfileDir: MANTA_PROFILE_DIR wins, else a folder under the state home", () => {
-  assert.equal(resolveProfileDir({ MANTA_PROFILE_DIR: " /mnt/vol/profiles " }), "/mnt/vol/profiles");
+test("resolveProfileDir: MANTA_PROFILE_DIR wins, then cpu-profiles inside the configured big-disk folder (absolute only), else the state home", () => {
+  assert.equal(resolveProfileDir({ MANTA_PROFILE_DIR: " /mnt/vol/profiles " }, { trialDir: "/mnt/big" }), "/mnt/vol/profiles");
+  assert.equal(resolveProfileDir({}, { trialDir: " /mnt/big/agent-trials " }), "/mnt/big/agent-trials/cpu-profiles");
+  assert.match(resolveProfileDir({}, { trialDir: "relative/dir" }), /\.manta[/\\]cpu-profiles$/);
+  assert.match(resolveProfileDir({}, null), /\.manta[/\\]cpu-profiles$/);
   assert.match(resolveProfileDir({}), /\.manta[/\\]cpu-profiles$/);
+});
+
+test("estimateStartCostMs: the main thread's own cost is ack minus V8's startTime (the wait for the interrupt is not ours); a clock that does not line up falls back to the whole wait", () => {
+  const ms = (n) => BigInt(n) * 1_000_000n;
+  // posted at 1000 ms, the interrupt was served at 1800 ms (V8 stamps startTime then, in µs), the ack came at 2300 ms: cost 500, wait 800
+  assert.equal(estimateStartCostMs({ postedNs: ms(1000), ackNs: ms(2300), startTimeUs: 1_800_000 }), 500);
+  // startTime from another clock (here: far in the past) -> the whole post-to-ack time, an upper bound
+  assert.equal(estimateStartCostMs({ postedNs: ms(1000), ackNs: ms(2300), startTimeUs: 5 }), 1300);
+  assert.equal(estimateStartCostMs({ postedNs: ms(1000), ackNs: ms(2300), startTimeUs: undefined }), 1300);
 });
 
 test("mayProfile: yes with room; no inside the cooldown (also for an attempt that wrote nothing); no past the daily cap; no without room", async () => {

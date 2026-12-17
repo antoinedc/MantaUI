@@ -4,12 +4,15 @@
 // names WHO: a watchdog worker (blockWatchdog.worker.mjs) sees the main thread's heartbeat stop, samples the frozen thread through an
 // inspector session, and when the freeze lasts past the threshold writes the profile and logs one `[cpu-profile]` line with the top 10
 // functions by self time. Bounds and the privacy rule are in cpuProfile.mjs; the directory is `MANTA_PROFILE_DIR` (the box's data volume),
-// else `~/.manta/cpu-profiles`, and nothing is written there when the filesystem has under 5 GiB free.
+// else `cpu-profiles` inside the config's `trialDir` (the box's big-disk folder), else `~/.manta/cpu-profiles`. With under 5 GiB free
+// there the sampling and the log line still happen, only the file is skipped.
 //
-// COST. A heartbeat stamp every 200 ms on the main thread and one shared-memory read every 200 ms in the worker. The profiler runs only
-// during a freeze that is already over a second long, and not at all inside the cooldown. Never throws; a failure is one log line.
+// COST. A heartbeat stamp every 200 ms on the main thread and one shared-memory read every 200 ms in the worker. Starting the profiler is
+// itself main-thread work, about 0.5 s at a 470 MB heap (measured), so it starts only once the heartbeat has been stale for 1.5 s and at most
+// once per 5 minutes, kept or not; that cost is taken out of the freeze length it reports. Never throws; a failure is one log line.
 
 import { Worker } from "node:worker_threads";
+import { START_AFTER_MS, START_GAP_MS } from "./blockWatchdog.mjs";
 import { DEFAULT_LIMITS, resolveProfileDir } from "./cpuProfile.mjs";
 
 export const BLOCK_THRESHOLD_MS = 2000;
@@ -25,12 +28,12 @@ export function startBlockProfiler({
   warn = (line) => console.warn(line),
   env = process.env,
   thresholdMs = BLOCK_THRESHOLD_MS,
-  startAfterMs = 1000,
+  startAfterMs = START_AFTER_MS,
   heartbeatMs = 200,
   pollMs = 200,
   maxWindowMs = 15_000,
   samplingIntervalUs = 2000,
-  minGapMs = 3000,
+  minGapMs = START_GAP_MS,
   limits = {},
   workerUrl = WORKER_URL,
 } = {}) {

@@ -9,7 +9,7 @@
 // PRIVACY. A V8 CPU profile holds function names, script URLs and line numbers and timings: no heap contents, no request data, no secrets.
 
 import { chmod, mkdir, readdir, rename, stat, statfs, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 
 export const PROFILE_DIRNAME = "cpu-profiles";
@@ -27,10 +27,15 @@ export const DEFAULT_LIMITS = Object.freeze({
   minFreeBytes: 5 * 1024 ** 3,
 });
 
-/** `MANTA_PROFILE_DIR` (the box's data volume, set in the service unit), else `<state home>/.manta/cpu-profiles`. */
-export function resolveProfileDir(env = process.env) {
+/**
+ * Where profiles go: `MANTA_PROFILE_DIR`; else, when the box has a big-disk folder configured (`trialDir` in ~/.manta/config.json, the only
+ * existing setting that names one; absolute paths only), `cpu-profiles` inside it; else `<state home>/.manta/cpu-profiles`.
+ */
+export function resolveProfileDir(env = process.env, config = null) {
   const v = typeof env?.MANTA_PROFILE_DIR === "string" ? env.MANTA_PROFILE_DIR.trim() : "";
-  return v || statePath(PROFILE_DIRNAME);
+  if (v) return v;
+  const big = typeof config?.trialDir === "string" ? config.trialDir.trim() : "";
+  return big && isAbsolute(big) ? join(big, PROFILE_DIRNAME) : statePath(PROFILE_DIRNAME);
 }
 
 const IDLE_NAMES = new Set(["(idle)"]);
@@ -75,12 +80,25 @@ export function summarizeProfile(profile, topN = 10) {
   return { totalMs: totalUs / 1000, idleMs: idleUs / 1000, samples: samples.length, top };
 }
 
+/**
+ * What starting the profiler cost the main thread, in ms. V8 stamps `profile.startTime` (µs, the same monotonic clock as `hrtime`) when the
+ * start command begins to RUN on the main thread, i.e. after any wait for the interrupt to be served; the ack comes back when it is done. So
+ * ack − startTime is the main thread's own cost (measured 0.5 s at a 470 MB heap). If that clock does not line up (not within the ack time
+ * we measured), fall back to the whole post → ack time, which is an upper bound.
+ */
+export function estimateStartCostMs({ postedNs, ackNs, startTimeUs }) {
+  const whole = Number(ackNs - postedNs) / 1e6;
+  const own = Number(ackNs) / 1e6 - Number(startTimeUs) / 1e3;
+  return Number.isFinite(own) && own >= 0 && own <= whole + 50 ? own : Math.max(0, whole);
+}
+
 /** The one journal line for a taken profile. `file` is the path written, or null with `why` (too large, no room, write failed). */
-export function formatProfileLine({ blockedMs, summary, file, bytes, why }) {
+export function formatProfileLine({ blockedMs, startCostMs = 0, summary, file, bytes, why }) {
   const top = summary.top.map((f) => `${f.name}${f.where ? ` ${f.where}` : ""} ${f.pct}%`).join(" | ");
   const size = bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`;
   const where = file ? `file=${file} (${size})` : `file=not written (${why})`;
-  return `[cpu-profile] main thread frozen ${(blockedMs / 1000).toFixed(1)}s; sampled ${(summary.totalMs / 1000).toFixed(1)}s (${summary.samples} samples); top self time: ${top || "none"}; ${where}`;
+  const cost = startCostMs >= 50 ? ` (starting the profiler cost ${Math.round(startCostMs)}ms, not counted)` : "";
+  return `[cpu-profile] main thread frozen ${(blockedMs / 1000).toFixed(1)}s${cost}; sampled ${(summary.totalMs / 1000).toFixed(1)}s (${summary.samples} samples); top self time: ${top || "none"}; ${where}`;
 }
 
 const NAME_RE = /^cpu-\d{8}T\d{6}Z-\d+ms\.cpuprofile$/;
@@ -111,6 +129,7 @@ async function profileFiles(dir) {
  * @returns {Promise<{ok:true}|{ok:false, reason:"cooldown"|"daily-cap"|"no-room"|"unusable", detail:string}>}
  */
 export async function mayProfile({ dir, now = Date.now(), lastAttemptAt = 0, limits = DEFAULT_LIMITS, statfsFn = statfs } = {}) {
+  if (now - lastAttemptAt < limits.cooldownMs) return { ok: false, reason: "cooldown", detail: `last profile ${Math.round((now - lastAttemptAt) / 1000)}s ago` };
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await chmod(dir, 0o700);

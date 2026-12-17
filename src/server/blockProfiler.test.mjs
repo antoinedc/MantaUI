@@ -69,12 +69,11 @@ test("a second freeze inside the cooldown is not profiled: one file for two free
   assert.equal(lines.length, 1);
 });
 
-test("with no room on the disk nothing is written and one line says why", async () => {
-  const { dir, files, lines } = await run({ spins: [1200, 1200], options: { limits: { minFreeBytes: 1e18 } } });
+test("with no room on the disk only the file is skipped: the profiler still samples and the summary line is logged", async () => {
+  const { files, lines } = await run({ spins: [3000], options: { limits: { minFreeBytes: 1e18 } } });
   assert.deepEqual(files, []);
   assert.equal(lines.length, 1, lines.join("\n"));
-  assert.match(lines[0], /not profiling: free \d+MB at .*needs/);
-  assert.ok(dir);
+  assert.match(lines[0], /top self time: busySpinForTest .*file=not written \(no room: free \d+MB at .*needs/);
 });
 
 test("MANTA_BLOCK_PROFILER=off starts nothing", async () => {

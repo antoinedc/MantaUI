@@ -6,7 +6,8 @@ const index = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
 
 test("index.mjs starts the latency reporter and the freeze profiler once, at boot", () => {
   assert.equal((index.match(/startLatencyReporter\(\)/g) ?? []).length, 1);
-  assert.equal((index.match(/startBlockProfiler\(\)/g) ?? []).length, 1);
+  assert.equal((index.match(/startBlockProfiler\(/g) ?? []).length, 1);
+  assert.match(index, /startBlockProfiler\(\{ dir: resolveProfileDir\(process\.env, await local\.configGet\(\)\) \}\)/);
 });
 
 test("the HTTP entry records every request before any early return (CORS preflight, auth, routes)", () => {

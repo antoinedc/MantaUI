@@ -9,6 +9,7 @@
 import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
 import { startBlockProfiler } from "./blockProfiler.mjs";
+import { resolveProfileDir } from "./cpuProfile.mjs";
 import { latency, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
@@ -2668,13 +2669,13 @@ void stopMemoryGauge;
 
 // Send-responsiveness spec, step 2 (see the box). `[latency] rpc|http|poller 60s | name n= p50= p95= max= sum= | ...` once a minute: how long each
 // rpc channel, plain HTTP route and background sweep took (src/server/latencyStats.mjs). And an automatic CPU profile of any main-thread freeze
-// over 2 s (src/server/blockProfiler.mjs): one `[cpu-profile]` line with the top 10 functions, the file in MANTA_PROFILE_DIR (the data volume),
-// capped, rotated and only when the disk has room (docs/repo-notes/release-box-runtime.md).
+// over 2 s (src/server/blockProfiler.mjs): one `[cpu-profile]` line with the top 10 functions, the file in MANTA_PROFILE_DIR (else the config's
+// trialDir, else ~/.manta), capped, rotated and written only when the disk has room (docs/repo-notes/release-box-runtime.md).
 // eslint-disable-next-line no-unused-vars
 const stopLatencyReporter = startLatencyReporter();
 void stopLatencyReporter;
 // eslint-disable-next-line no-unused-vars
-const stopBlockProfiler = startBlockProfiler();
+const stopBlockProfiler = startBlockProfiler({ dir: resolveProfileDir(process.env, await local.configGet()) });
 void stopBlockProfiler;
 
 // Out-of-memory forensics (src/server/heapSnapshots.mjs): sweep the snapshot directory (newest 1, 14 days), log the one a previous crash left,
