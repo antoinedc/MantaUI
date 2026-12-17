@@ -1392,3 +1392,108 @@ test("drift guard: all THREE supervisors start the server with the heap-snapshot
   assert.match(restartFn, /MANTA_SERVER_RESTARTED_BY_PATCH/, "macOS: skip the kickstart when the reload already restarted the agent");
   assert.equal((su.match(/systemctl --user restart manta-server/g) ?? []).length, 1, "no extra restart");
 });
+
+// ---------------------------------------------------------------------------
+// Graceful restarts (send-responsiveness spec, step 7): the unit settings that go with the server's SIGTERM drain
+// (src/server/drain.mjs): a stop timeout longer than the drain, and a tunnel that is not restarted with the server.
+// ---------------------------------------------------------------------------
+
+function shellText(fn, text, ...args) {
+  return execFileSync(
+    "bash",
+    ["-c", `log(){ :;}; ok(){ :;}; warn(){ :;}; die(){ echo "$*" >&2; exit 1; }\n. '${RELEASE_LIB}'\n${fn} "$UNIT_TEXT" ${args.join(" ")}`],
+    { env: { ...process.env, UNIT_TEXT: text }, encoding: "utf-8" },
+  );
+}
+
+test("ensure_stop_timeout_text: the shipped 10 s becomes 20 s; the line is replaced, not duplicated", () => {
+  const out = shellText("ensure_stop_timeout_text", "[Service]\nKillMode=process\nTimeoutStopSec=10\nRestart=on-failure\n", "20");
+  assert.match(out, /^TimeoutStopSec=20$/m);
+  assert.equal((out.match(/TimeoutStopSec=/g) ?? []).length, 1);
+  assert.match(out, /^Restart=on-failure$/m);
+});
+
+test("ensure_stop_timeout_text: `10s` is raised too; a unit with none gains one right after [Service]", () => {
+  assert.match(shellText("ensure_stop_timeout_text", "[Service]\nTimeoutStopSec=10s\n", "20"), /^TimeoutStopSec=20$/m);
+  const out = shellText("ensure_stop_timeout_text", "[Service]\nExecStart=/x\n", "20");
+  assert.equal(out, "[Service]\nTimeoutStopSec=20\nExecStart=/x\n");
+});
+
+test("ensure_stop_timeout_text: an operator's longer or non-numeric value is never lowered; no [Service] is left alone; idempotent", () => {
+  for (const unit of ["[Service]\nTimeoutStopSec=45\n", "[Service]\nTimeoutStopSec=infinity\n", "[Service]\nTimeoutStopSec=2min\n", "[Unit]\nDescription=x\n"]) {
+    assert.equal(shellText("ensure_stop_timeout_text", unit, "20"), unit, unit);
+  }
+  const once = shellText("ensure_stop_timeout_text", "[Service]\nTimeoutStopSec=10\n", "20");
+  assert.equal(shellText("ensure_stop_timeout_text", once, "20"), once);
+});
+
+test("ensure_tunnel_decoupled_text: Requires= on the server becomes Wants=; After= and everything else stay", () => {
+  const unit = "[Unit]\nDescription=tunnel\nAfter=manta-server.service network-online.target\nWants=network-online.target\nRequires=manta-server.service\n[Service]\nRestart=always\n";
+  const out = shellText("ensure_tunnel_decoupled_text", unit);
+  assert.doesNotMatch(out, /^Requires=/m);
+  assert.match(out, /^Wants=manta-server\.service$/m);
+  assert.match(out, /^After=manta-server\.service network-online\.target$/m);
+  assert.match(out, /^Wants=network-online\.target$/m);
+  assert.match(out, /^Restart=always$/m);
+  assert.equal(shellText("ensure_tunnel_decoupled_text", out), out, "idempotent");
+});
+
+test("ensure_tunnel_decoupled_text: BindsTo= and PartOf= (which also propagate a restart) are decoupled; a line naming other units is left alone", () => {
+  assert.match(shellText("ensure_tunnel_decoupled_text", "[Unit]\nBindsTo=manta-server\n"), /^Wants=manta-server\.service$/m);
+  assert.match(shellText("ensure_tunnel_decoupled_text", "[Unit]\nPartOf=manta-server.service\n"), /^Wants=manta-server\.service$/m);
+  const other = "[Unit]\nRequires=manta-server.service other.service\n";
+  assert.equal(shellText("ensure_tunnel_decoupled_text", other), other);
+});
+
+test("ensure_server_stop_timeout / ensure_tunnel_decoupled: patch the installed unit and daemon-reload; a second run changes nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-graceful-"));
+  const server = join(dir, "manta-server.service");
+  const tunnel = join(dir, "manta-tunnel.service");
+  writeFileSync(server, "[Service]\nKillMode=process\nRestart=on-failure\nRestartSec=2\nTimeoutStopSec=10\n");
+  writeFileSync(tunnel, "[Unit]\nAfter=manta-server.service\nRequires=manta-server.service\n[Service]\nRestart=always\n");
+  try {
+    const first = runUnitPatcher(() => `ensure_server_stop_timeout '${server}'\nensure_tunnel_decoupled '${tunnel}'`);
+    assert.equal(first.status, 0);
+    assert.equal(first.reloaded, true);
+    assert.match(readFileSync(server, "utf8"), /^TimeoutStopSec=20$/m);
+    assert.match(readFileSync(tunnel, "utf8"), /^Wants=manta-server\.service$/m);
+    assert.doesNotMatch(readFileSync(tunnel, "utf8"), /^Requires=/m);
+    const second = runUnitPatcher(() => `ensure_server_stop_timeout '${server}'\nensure_tunnel_decoupled '${tunnel}'`);
+    assert.equal(second.reloaded, false, "an already-patched unit is not rewritten or reloaded");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ensure_server_stop_timeout / ensure_tunnel_decoupled: a box without those units (Caddy front, macOS) is left alone", () => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-graceful-missing-"));
+  try {
+    const r = runUnitPatcher(() => `ensure_server_stop_timeout '${join(dir, "a.service")}'\nensure_tunnel_decoupled '${join(dir, "b.service")}'`);
+    assert.equal(r.status, 0);
+    assert.equal(r.reloaded, false);
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("shipped units: the server waits longer than the drain on a stop but a crash still restarts after 2 s; the tunnel only Wants the server", () => {
+  const server = readFileSync(MANTA_SERVICE_TEMPLATE, "utf8");
+  const stop = server.match(/^TimeoutStopSec=(\d+)$/m);
+  assert.ok(stop && Number(stop[1]) >= 20, "15 s drain + 3 s flush must fit before systemd's SIGKILL");
+  assert.match(server, /^Restart=on-failure$/m, "a crash is restarted as before");
+  assert.match(server, /^RestartSec=2$/m, "and as fast as before");
+  const tunnel = readFileSync(join(__dirname, "../systemd/manta-tunnel.service"), "utf8");
+  assert.match(tunnel, /^Wants=manta-server\.service$/m);
+  assert.match(tunnel, /^After=manta-server\.service/m);
+  assert.doesNotMatch(tunnel, /^(Requires|BindsTo|PartOf)=.*manta-server/m);
+});
+
+test("self-update patches the stop timeout and the tunnel before the restart, and adds no restart", () => {
+  const su = readFileSync(join(__dirname, "../self-update.sh"), "utf8");
+  const restartFn = su.slice(su.indexOf("restart_server() {"), su.indexOf("wait_server_healthy() {"));
+  const restart = restartFn.indexOf("systemctl --user restart manta-server.service");
+  assert.ok(restartFn.indexOf("ensure_server_stop_timeout") > 0 && restartFn.indexOf("ensure_server_stop_timeout") < restart);
+  assert.ok(restartFn.indexOf("ensure_tunnel_decoupled") > 0 && restartFn.indexOf("ensure_tunnel_decoupled") < restart);
+  assert.equal((su.match(/systemctl --user restart manta-/g) ?? []).length, 1, "no extra restart (the tunnel is never restarted by an update)");
+});

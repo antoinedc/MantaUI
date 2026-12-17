@@ -141,7 +141,7 @@ Principle: **show the press at once, acknowledge once the intent is durable, do 
 
 ### 4.5 Restarts
 
-- manta-server handles SIGTERM: stop accepting, let in-flight requests finish (up to the unit's 10 s stop timeout), flush pending store writes, exit. Durable send queue (4.2) means a send acknowledged before the restart is delivered after it.
+- manta-server handles SIGTERM (built, step 7, `src/server/drain.mjs`): stop accepting (a new request gets a readable 503 + Retry-After + CORS), let in-flight requests finish for up to 6 s, end the `/events` streams and close every WebSocket with 1012 (up to 1 s), flush pending store writes (3 s cap), exit. 6 + 1 + 3 = 10 s fits the unit's existing 10 s stop timeout, so a box whose unit was never patched (updated by git and restart) still finishes its flush before systemd's SIGKILL. A crash does not drain. Durable send queue (4.2) means a send acknowledged before the restart is delivered after it.
 - Decouple the tunnel from server restarts (`Requires=` → `Wants=` or a `BindsTo`-free ordering) so a deploy doesn't also drop and re-establish the Cloudflare connections. The installer owns the unit file (`docs/repo-notes/release-box-install.md`); the change goes there, not by hand on the box.
 
 ## 5. Acceptance criteria
@@ -177,7 +177,7 @@ Measured on the live box at today's load (≥10 running jobs, daytime), over one
 4. **opencode pool and wasted reads.** Separate user lane, idle-socket timeout under 10 s, POST retry with id, negative cache for gone locations.
 5. **Chat message acknowledged once queued.** The durable send queue, delivery after the response, `delivered`/`failed` frames.
 6. **Main-thread blockers.** Job-store churn (≤1 write/min), then the top three from the profile.
-7. **Restarts.** SIGTERM drain, tunnel decoupled from the server unit.
+7. **Restarts.** SIGTERM drain (6 s deadline, inside the existing 10 s stop timeout), tunnel decoupled from the server unit.
 
 Steps 1, 3 and 4 are independent and can be built in parallel; 5 depends on 2's latency lines to prove A2; 6 depends on 2.
 
