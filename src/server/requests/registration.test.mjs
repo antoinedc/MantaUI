@@ -57,6 +57,9 @@ test("a delegate job that names a topic starts with it only when the calling cha
   assert.equal(started.length, 1, "a refusal starts nothing");
   assert.equal((await registration.launch.delegate(body)).ok, true);
   assert.equal("topicId" in started[1], false, "no topic named, none carried");
+  assert.equal("itemRef" in started[1], false, "no item named, none carried");
+  assert.equal((await registration.launch.delegate({ ...body, item: " #5 " })).ok, true);
+  assert.deepEqual(started[2].itemRef, { item: "#5", project: null }, "the item the job is for; its project is the one the job runs in");
 });
 
 /** Two overlapping human messages in a tracked chat: a delegate call made while answering the first, after the second had arrived. */
