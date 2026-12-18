@@ -206,14 +206,6 @@ export function _reuseResetStats() {
   return { ...reuseResets };
 }
 
-/** Test-only: zero the counters and stop the once-a-minute line's timer, so a test's own count can't be cut by the minute rolling over. */
-export function _resetReuseResetStats() {
-  reuseResets.retried = 0;
-  reuseResets.failed = 0;
-  if (reuseResetTimer) clearInterval(reuseResetTimer);
-  reuseResetTimer = null;
-}
-
 // Counts are kept in memory and reported as ONE line a minute while there is something to report (no per-request log). The timer
 // is unref'd and stops itself after a quiet minute.
 function noteReuseReset(kind) {

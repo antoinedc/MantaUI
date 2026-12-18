@@ -3036,55 +3036,32 @@ test("pooled transport: the pool's idle timeout is set, and below the 5 s openco
   assert.ok(idle > 0 && idle < 5000, `idle timeout ${idle} ms`);
 });
 
-// A server in its OWN process (so this process's event loop can lag without it noticing) that closes a connection `closeAfterMs`
-// after its last reply, like opencode does. The client's loop is held for `lagMs` across that moment: the close has reached the
-// kernel but this process hasn't read it, so a pooled socket still looks usable. That is the race behind the tracker refusals.
-async function startClosingServer(closeAfterMs) {
-  const { spawn } = await import("node:child_process");
-  const child = spawn(process.execPath, ["-e", `
-    const http = require("node:http");
-    const timers = new WeakMap();
-    const s = http.createServer((req, res) => {
-      clearTimeout(timers.get(req.socket));
-      res.end("ok");
-      timers.set(req.socket, setTimeout(() => req.socket.destroy(), ${closeAfterMs}));
-    });
-    s.listen(0, "127.0.0.1", () => console.log(s.address().port));
-  `], { stdio: ["ignore", "pipe", "inherit"] });
-  const port = await new Promise((resolve, reject) => {
-    child.stdout.once("data", (d) => resolve(Number(String(d).trim())));
-    child.once("error", reject);
-    child.once("exit", (code) => reject(new Error(`closing server exited with ${code}`)));
+test("an idle pooled socket is closed by us after the idle timeout, before any server closes it; a busy one is not", async () => {
+  const { createServer } = await import("node:http");
+  const { createOcAgent, _setOcAgent } = await import("./opencode.mjs");
+  let serverSeesClose = 0;
+  const server = createServer((req, res) => {
+    req.socket.once("close", () => { serverSeesClose += 1; });
+    if (req.url === "/slow") setTimeout(() => res.end("slow"), 400); // silent for longer than the idle timeout: not idle, in use
+    else res.end("ok");
   });
-  return { base: `http://127.0.0.1:${port}`, stop: () => child.kill() };
-}
-
-async function laggyClientLoop({ idleMs, closeAfterMs, lagMs, rounds }) {
-  const { createOcAgent, _setOcAgent, _resetReuseResetStats } = await import("./opencode.mjs");
-  const agent = createOcAgent(idleMs);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const agent = createOcAgent(150);
   _setOcAgent(agent);
-  const srv = await startClosingServer(closeAfterMs);
-  _resetReuseResetStats(); // the once-a-minute line zeroes the counters; start clean so it can't roll over mid-test
-  const before = _reuseResetStats();
+  const free = () => Object.values(agent.freeSockets).flat().length;
   try {
-    await (await _pooledOcRequest(srv.base + "/warm")).text();
-    for (let i = 0; i < rounds; i++) {
-      await new Promise((r) => setTimeout(r, closeAfterMs - 100)); // idle for just under the server's close time
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, lagMs + 100); // the loop lags past it, then asks at once
-      await (await _pooledOcRequest(srv.base + "/ask")).text();
-    }
-    const after = _reuseResetStats();
-    return after.retried - before.retried;
+    assert.equal(await (await _pooledOcRequest(base + "/slow")).text(), "slow", "a request silent for longer than the idle timeout is not cut off");
+    assert.equal(free(), 1, "the finished request's socket is pooled");
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(free(), 0, "…and closed by the client once it has been idle past the timeout");
+    assert.equal(serverSeesClose, 1, "the server saw that connection close");
   } finally {
-    srv.stop();
-    agent.destroy();
     _setOcAgent(null);
+    agent.destroy();
+    server.closeAllConnections?.();
+    server.close();
   }
-}
-
-test("idle pooled sockets are closed by us before the server closes them: a client idling ~N ms between GETs, with a lagging loop, sees no reset", async () => {
-  const resets = await laggyClientLoop({ idleMs: 300, closeAfterMs: 600, lagMs: 300, rounds: 3 });
-  assert.equal(resets, 0);
 });
 
 test("pooled transport: an aborted request is not retried", async () => {
