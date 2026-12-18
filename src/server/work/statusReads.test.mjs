@@ -334,3 +334,13 @@ test("a write in one project reads that project's open items again, not every pr
   assert.deepEqual(asked, [P], "only the project that was written");
   assert.equal(home.projects.find((p) => p.slug === Q).facts.nextUp.title, "In Q", "the other keeps its answer");
 });
+
+test("a run that was lost (its record is gone, nothing says how it ended) is not on the strip as a finished run", async (t) => {
+  const w = statusWorld(t);
+  await w.run();
+  await w.ended("done", { agoMs: 60_000 });
+  w.binder.sweep([]).catch(() => {});
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.sql("SELECT COUNT(*) AS n FROM item_run WHERE status='lost'").n, 1, "the live run was settled as lost");
+  assert.equal((await w.home()).strip.reduce((a, b) => a + b, 0), 1, "only the run that really ended");
+});

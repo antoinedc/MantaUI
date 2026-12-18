@@ -29,9 +29,9 @@ export const SQL = Object.freeze({
       AND NOT EXISTS (SELECT 1 FROM item i WHERE i.id=r.item_id AND i.held IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=r.item_id AND d.state IN ('waiting','claimed'))
     LIMIT ${FAILED_ROWS_MAX}`,
-  // the strip: runs that ended in the last 24 h, counted in SQL by project, hour and status (a few hundred small rows, never the runs themselves);
+  // the strip: runs that ended in the last 24 h, counted in SQL by project and hour, leaving out runs that were lost (a few hundred small rows, never the runs themselves);
   // `item_run_strip` holds exactly these columns, so the range is read from the index alone
-  strip: "SELECT project_slug, CAST((ended_at-?)/3600000 AS INTEGER) AS hour, status, COUNT(*) AS n FROM item_run INDEXED BY item_run_strip WHERE ended_at IS NOT NULL AND ended_at>=? GROUP BY project_slug, hour, status",
+  strip: "SELECT project_slug, CAST((ended_at-?)/3600000 AS INTEGER) AS hour, COUNT(*) AS n FROM item_run INDEXED BY item_run_strip WHERE ended_at IS NOT NULL AND ended_at>=? AND status<>'lost' GROUP BY project_slug, hour",
   // finished since the last look: one COUNT per project over `item_run_done` (the done runs only, by project and time), from its mark (at most 7 days back; none: the last day)
   doneSince: `SELECT p.value AS project_slug, (SELECT COUNT(*) FROM item_run r INDEXED BY item_run_done WHERE r.project_slug=p.value AND r.status='done'
       AND r.ended_at > COALESCE(MAX((SELECT m.last_looked_at FROM project_mark m WHERE m.project_slug=p.value), ?), ?)) AS n FROM json_each(?) p`,
@@ -108,7 +108,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       for (const f of failedRuns) oldestFailed = Math.min(oldestFailed, f.ended_at);
       const finishedSinceLook = doneSince.get(slug) ?? 0;
       const strip = Array(24).fill(0);
-      for (const r of stripRows.get(slug) ?? []) if (r.status !== "lost") strip[Math.max(0, Math.min(23, r.hour))] += r.n;
+      for (const r of stripRows.get(slug) ?? []) strip[Math.max(0, Math.min(23, r.hour))] += r.n;
       const planWaits = (limits.get(slug) ?? []).map((l) => ({ kind: PROVIDER_WAIT, provider: l.label || l.provider, count: l.n, until: l.until }));
       const gateWaits = (gates.get(slug) ?? []).filter((g) => GATE_WAIT[g.kind]).map((g) => ({ kind: GATE_WAIT[g.kind], count: g.n, ...(g.kind === "other" && g.reason ? { reason: String(g.reason).slice(0, 120) } : {}) }));
       const limitRows = planWaits.reduce((n, w) => n + w.count, 0);

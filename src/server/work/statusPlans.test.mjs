@@ -43,7 +43,7 @@ test("A9.1 every statement is bounded: a LIMIT, a time window, a key, or the row
   for (const name of ["failed", "nextUp"]) assert.match(SQL[name].replace(/\s+/g, " "), /LIMIT \d+/, name);
   assert.match(SQL.strip, /ended_at>=\?/);
   assert.match(SQL.doneSince, /ended_at >/);
-  assert.match(SQL.strip, /GROUP BY project_slug, hour, status/, "counted in SQL, not read run by run");
+  assert.match(SQL.strip, /GROUP BY project_slug, hour/, "counted in SQL, not read run by run");
   assert.match(SQL.failed, /ended_at>=\?/);
 });
 
