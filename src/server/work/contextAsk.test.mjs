@@ -24,6 +24,7 @@ function rig({ refuse = null, usage = null, reply = JSON.stringify(ARTIFACT_REPL
   const ask = makeContextAsk(runner, { activeStore: fakeStore(), resolveModel: async () => NANO });
   return { seen, ask };
 }
+const engineOn = (e, ask) => createContextText({ handle: e.fx.handle, ask, gather: async () => bundle(), scanner: cleanScanner, now: () => e.clock.t, warn: () => {} });
 const gateOf = (log = []) => ({ take: () => (log.push("take"), { ok: true }), remainingMs: () => 120_000 });
 
 test("the work type is registered as continuous, fast-band background work", () => {
@@ -78,7 +79,7 @@ test("end to end on the real runner: a row is written from the fake model's repl
   const { ask } = rig({ usage: { input: 800, output: 100, reasoning: 0, cacheRead: 0, cacheWrite: 0 } });
   const e = openEngine();
   try {
-    const engine = createContextText({ handle: e.fx.handle, ask, gather: async () => bundle(), scanner: cleanScanner, now: () => e.clock.t, warn: () => {} });
+    const engine = engineOn(e, ask);
     engine.raise({ key: "a:art_1", itemId: e.itemId });
     await engine.pass();
     const r = e.row("a:art_1");
@@ -91,7 +92,7 @@ test("end to end on the real runner: a budget refusal gives the agent's own word
   const { ask } = rig({ refuse: "window-busy" });
   const e = openEngine();
   try {
-    const engine = createContextText({ handle: e.fx.handle, ask, gather: async () => bundle(), scanner: cleanScanner, now: () => e.clock.t, warn: () => {} });
+    const engine = engineOn(e, ask);
     engine.raise({ key: "a:art_1", itemId: e.itemId });
     await engine.pass();
     assert.deepEqual([engine.read("a:art_1").state, engine.read("a:art_1").text, engine.usage().calls], ["fallback", { agentOwn: "I need you to pick plan A or plan B." }, 0]);
