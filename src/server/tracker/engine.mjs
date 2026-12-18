@@ -45,8 +45,8 @@ export function retryableEnd(job) {
 export const WAIT_NOTE_AFTER_MS = 2 * HOUR;
 export const WAIT_NOTE_EVERY_MS = 12 * HOUR;
 /** Why a launch didn't start (`tracker_wait.kind`), as a fact the launch refusal carries: the background budget said wait, every task slot was busy, or something else (the sentence it gave). */
-export const WAIT_KINDS = Object.freeze({ BUDGET: "budget", SLOTS: "slots", OTHER: "other" });
-const waitKindOf = (code) => (code === "BUDGET" ? WAIT_KINDS.BUDGET : code === "CAPACITY" ? WAIT_KINDS.SLOTS : WAIT_KINDS.OTHER);
+export const WAIT_KINDS = Object.freeze({ BUDGET: "budget", SLOTS: "slots", DISK: "disk", OTHER: "other" });
+const waitKindOf = (code) => (code === "BUDGET" ? WAIT_KINDS.BUDGET : code === "CAPACITY" ? WAIT_KINDS.SLOTS : code === "NO_SPACE" ? WAIT_KINDS.DISK : WAIT_KINDS.OTHER);
 /** A follow-up turn that still isn't in the handler's session this long after it was claimed (and the session is idle) is given up: the item is held. */
 export const NUDGE_GIVE_UP_MS = 5 * 60_000;
 const REPORT_MAX = 600; // the handler's last message, as far as a hold carries it
@@ -1212,9 +1212,12 @@ export function createTrackerEngine({
   const waitedText = (ms) => (ms >= HOUR ? `${Math.round(ms / HOUR)} h` : `${Math.max(1, Math.round(ms / 60_000))} min`);
   const WAIT_BECAUSE = Object.freeze({ [WAIT_KINDS.BUDGET]: "the background budget says wait", [WAIT_KINDS.SLOTS]: "every task slot is busy" });
   /** What a queued task's wait is, in one line: how long (since the first refusal) and why (the last refusal). `w` has `kind`, `reason`, `since`. */
-  const waitSentence = (i, w, t) => `#${i.number} "${oneLine(i.title, 80)}" has waited ${waitedText(t - w.since)} to start (${WAIT_BECAUSE[w.kind] ?? `the last try failed: ${oneLine(w.reason, 120)}`}).`;
+  const waitSentence = (i, w, t) => w.kind === WAIT_KINDS.DISK
+    ? `#${i.number} "${oneLine(i.title, 80)}" can't start: the box's disk is full (${oneLine(w.reason, 160)}). It is tried again by itself and starts once space is freed.`
+    : `#${i.number} "${oneLine(i.title, 80)}" has waited ${waitedText(t - w.since)} to start (${WAIT_BECAUSE[w.kind] ?? `the last try failed: ${oneLine(w.reason, 120)}`}).`;
   /**
-   * A queued task that has been refused for more than `WAIT_NOTE_AFTER_MS` is said to Manta (the existing one-line note, no hold: a held item cannot
+   * A queued task that has been refused for more than `WAIT_NOTE_AFTER_MS` (one refused for want of disk space: from its first refusal, since a
+   * full disk is the box's news, not a queue's) is said to Manta (the existing one-line note, no hold: a held item cannot
    * launch), once per item per `WAIT_NOTE_EVERY_MS`, with the reason of its last refusal. No model call. Waiting rows that ended up not waiting
    * (started, ended, dropped) lose their reason here.
    */
@@ -1222,7 +1225,7 @@ export function createTrackerEngine({
     const t = now();
     h.tx(() => run("DELETE FROM tracker_wait WHERE dispatch_id NOT IN (SELECT id FROM dispatch WHERE state='waiting')"));
     const rows = all(`SELECT w.dispatch_id AS did, w.kind AS kind, w.reason AS reason, w.since AS since, d.item_id AS itemId FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id JOIN item i ON i.id=d.item_id
-      WHERE d.state='waiting' AND i.held IS NULL AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND w.since<=? ORDER BY w.since`, t - WAIT_NOTE_AFTER_MS);
+      WHERE d.state='waiting' AND i.held IS NULL AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND (w.since<=? OR w.kind=?) ORDER BY w.since`, t - WAIT_NOTE_AFTER_MS, WAIT_KINDS.DISK);
     const said = new Set();
     for (const r of rows) {
       if (said.has(r.itemId) || !wantedEpisode(get("SELECT * FROM dispatch WHERE id=?", r.did))) continue;

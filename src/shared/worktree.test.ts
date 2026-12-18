@@ -2,7 +2,42 @@ import { describe, it, expect } from "vitest";
 import {
   deriveWorktree,
   isWorktreeDirtyError,
+  isNoSpaceError,
+  checkoutBytesOf,
 } from "./worktree.mjs";
+
+describe("isNoSpaceError", () => {
+  it("trusts a code first: our own NO_SPACE, the OS's ENOSPC, errno -28", () => {
+    expect(isNoSpaceError(Object.assign(new Error("x"), { code: "NO_SPACE" }))).toBe(true);
+    expect(isNoSpaceError(Object.assign(new Error("x"), { code: "ENOSPC" }))).toBe(true);
+    expect(isNoSpaceError(Object.assign(new Error("x"), { errno: -28 }))).toBe(true);
+  });
+  it("falls back to git's own words, since git reports through stderr text only", () => {
+    expect(isNoSpaceError(new Error("git exited 128: fatal: could not write 'a': No space left on device"))).toBe(true);
+    expect(isNoSpaceError("error: unable to write file x: No space left on device")).toBe(true);
+  });
+  it("is false for any other failure, and for nothing", () => {
+    expect(isNoSpaceError(new Error("git exited 128: fatal: 'x' already exists"))).toBe(false);
+    expect(isNoSpaceError(Object.assign(new Error("x"), { code: "EACCES" }))).toBe(false);
+    expect(isNoSpaceError(null)).toBe(false);
+    expect(isNoSpaceError(undefined)).toBe(false);
+  });
+});
+
+describe("checkoutBytesOf", () => {
+  it("sums the blob sizes of `git ls-tree -r -l` output and skips submodule commits", () => {
+    const out = [
+      "100644 blob 3b18e512dba79e4c8300dd08aeb37f8e728b8dad      12\ta.txt",
+      "100755 blob 9daeafb9864cf43055ae93beb0afd6c7d144bfa4    1000\tdir/with space.sh",
+      "160000 commit 0123456789012345678901234567890123456789       -\tvendor/sub",
+      "120000 blob e69de29bb2d1d6434b8b29ae775ad8c2e48c5391       7\tlink",
+    ].join("\n");
+    expect(checkoutBytesOf(out)).toBe(1019);
+  });
+  it("is 0 for an empty tree", () => {
+    expect(checkoutBytesOf("")).toBe(0);
+  });
+});
 
 describe("deriveWorktree", () => {
   const REPO = "/home/me/projects/myapp";

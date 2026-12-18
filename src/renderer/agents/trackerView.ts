@@ -41,7 +41,7 @@ export function budgetLine(budget: FleetBudgetPause | null | undefined, now: num
   return { lead: off ? "Background work is off." : "Background work is paused.", text: [known ? reason : "", holds].filter(Boolean).join(" ") };
 }
 
-const WAIT_WORDS: Record<string, string> = { budget: "background budget", slots: "all task slots busy" };
+const WAIT_WORDS: Record<string, string> = { budget: "background budget", slots: "all task slots busy", disk: "the box’s disk is full" };
 /**
  * How long the longest-waiting queued task of a project has waited and why, in one phrase: "14 h — background budget". null until it has
  * waited an hour (a refusal that clears itself in minutes is not news) or when the box doesn't say.

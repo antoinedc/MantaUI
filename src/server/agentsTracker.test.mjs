@@ -197,6 +197,8 @@ test("a launch the user declined says so; a launch that names an existing task k
   f.world.approval = "approve";
   f.world.startResult = { ok: false, code: "ALREADY_STARTED", error: "a task with these ids already exists" };
   assert.equal((await f.host.launch(spec)).code, "ALREADY_STARTED");
+  f.world.startResult = { ok: false, code: "NO_SPACE", error: "worktree creation failed: Not enough disk space to check out ronda: needs about 2.4 GB, 0.3 GB free" };
+  assert.equal((await f.host.launch(spec)).code, "NO_SPACE", "a full disk keeps its code, so the tracker can name the wait");
   f.world.startResult = { ok: false, error: CAP_ERROR };
   assert.equal((await f.host.launch(spec)).ok, false);
   assert.match((await f.host.launch({ ...spec, handler: "nobody" })).error, /No agent named @nobody/);

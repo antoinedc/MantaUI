@@ -113,10 +113,11 @@ describe("what each question the tracker holds says", () => {
 
 describe("how long a queued task has waited, and why", () => {
   const H = 3_600_000;
-  const oldest = (hours: number, kind: "budget" | "slots" | "other") => work({ waiting: 1, oldestWait: { since: NOW - hours * H, kind } });
+  const oldest = (hours: number, kind: "budget" | "slots" | "disk" | "other") => work({ waiting: 1, oldestWait: { since: NOW - hours * H, kind } });
   it("says the hours and the reason in plain words", () => {
     expect(waitingPhrase(oldest(14.4, "budget"), NOW)).toBe("14 h — background budget");
     expect(waitingPhrase(oldest(3, "slots"), NOW)).toBe("3 h — all task slots busy");
+    expect(waitingPhrase(oldest(2, "disk"), NOW)).toBe("2 h — the box’s disk is full");
     expect(waitingPhrase(oldest(5, "other"), NOW)).toBe("5 h — couldn’t start");
     expect(waitingPhrase(oldest(60, "budget"), NOW)).toBe("2 days — background budget");
   });

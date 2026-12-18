@@ -4759,7 +4759,7 @@ export interface FleetProjectWork {
   /** The labels the waiting items wait on, most first (at most 3). */
   waitingMarks: Array<{ label: string; count: number }>;
   /** The queued task that has been refused longest: since when (epoch ms) and why it hasn't started. Absent when none of them was refused (a box before this, or all just queued). */
-  oldestWait?: { since: number; kind: "budget" | "slots" | "other" };
+  oldestWait?: { since: number; kind: "budget" | "slots" | "disk" | "other" };
   /** Items in a step only Manta does, by the project's own marker. */
   manta: Array<{ label: string; count: number }>;
   /** Started, nothing open after the last step. */

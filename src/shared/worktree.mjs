@@ -76,3 +76,39 @@ export function isWorktreeDirtyError(stderr) {
     stderr.includes("modified") || stderr.includes("untracked");
   return hasForceHint && hasDirtyHint;
 }
+
+/** The refusal code of a checkout that has no room (or ran out of room): callers and the tracker name the wait by it. */
+export const NO_SPACE = "NO_SPACE";
+
+/** Free space a checkout must leave on the disk besides its own size (the floor agent trials use). */
+export const WORKTREE_DISK_FLOOR_BYTES = 2 * 1024 ** 3;
+
+/**
+ * Did this failure come from a full disk? A code is read first (our own NO_SPACE, the OS's ENOSPC, errno -28); git reports through
+ * its stderr text only, so "No space left on device" is the fallback. The one place that knows these words.
+ *
+ * @param {unknown} err an Error, or the text of one
+ * @returns {boolean}
+ */
+export function isNoSpaceError(err) {
+  if (!err) return false;
+  if (typeof err === "object") {
+    const e = /** @type {{ code?: unknown, errno?: unknown, message?: unknown }} */ (err);
+    if (e.code === NO_SPACE || e.code === "ENOSPC" || e.errno === -28) return true;
+    return /no space left on device/i.test(String(e.message ?? ""));
+  }
+  return /no space left on device/i.test(String(err));
+}
+
+/**
+ * Bytes a checkout of a tree will write: the blob sizes of `git ls-tree -r -l --full-tree <rev>` output
+ * (`<mode> <type> <sha> <size>\t<path>`). A submodule's commit line has no size ("-") and is skipped.
+ *
+ * @param {string} lsTreeOutput
+ * @returns {number}
+ */
+export function checkoutBytesOf(lsTreeOutput) {
+  let total = 0;
+  for (const m of String(lsTreeOutput ?? "").matchAll(/^\S+ blob \S+ +(\d+)\t/gm)) total += Number(m[1]);
+  return total;
+}

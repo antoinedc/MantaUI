@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fsListDirs, parseWorktrees, shouldSkipDir, dedupeRepoHits, sortRepoHits, parseGhAuthStatus, parseCloneProgress, gitPush, gitClone, scanRepos, createScratchProject, configGet, configUpdate, gitAddWorktree, gitRemoveWorktree, gitListWorktrees } from "./local.mjs";
+import { gitRun } from "./gitExec.mjs";
 
 test("parseWorktrees parses `git worktree list --porcelain`", () => {
   const out = parseWorktrees(
@@ -540,6 +541,120 @@ test("gitAddWorktree: a checkout that takes 15 s is given room (120 s), the chea
 test("gitAddWorktree: a git that runs out of time rejects with a message naming git and the subcommand", async () => {
   const { git } = fakeGit({ addNeedsMs: 500_000 });
   await assert.rejects(gitAddWorktree({ cwd: "/repos/big", name: "job-2" }, { git }), /git worktree timed out after 120s/);
+});
+
+// ---- a full disk: no room check passes → nothing is written, no branch is left behind (tracker #58) ---------------------------------
+// The worktree of envie (393 MB) failed on a box with 368 MB free, over and over: each try wrote up to 393 MB, and git kept the branch it
+// had made before the checkout failed, so the next try took the next name. A fake git answers the reads; the real git covers the leak.
+
+const GIB = 1024 ** 3;
+
+function roomGit({ treeBytes = 400 * 1024 ** 2, lsTreeFails = false, addFails = null } = {}) {
+  const calls = [];
+  const git = async (args, opts = {}) => {
+    calls.push({ args, timeoutMs: opts.timeoutMs });
+    if (args.includes("rev-parse")) return { stdout: "/repos/big\n", stderr: "" };
+    if (args.includes("for-each-ref")) return { stdout: "main\n", stderr: "" };
+    if (args.includes("ls-tree")) {
+      if (lsTreeFails) throw new Error("git exited 128: fatal: not a tree object");
+      return { stdout: `100644 blob 3b18e512dba79e4c8300dd08aeb37f8e728b8dad ${String(treeBytes).padStart(9)}\tbig.bin\n`, stderr: "" };
+    }
+    if (args.includes("worktree") && args.includes("add")) {
+      if (addFails) throw addFails;
+      return { stdout: "", stderr: "" };
+    }
+    return { stdout: "", stderr: "" }; // prune, branch -D
+  };
+  return { git, calls, added: () => calls.some((c) => c.args.includes("worktree") && c.args.includes("add")) };
+}
+
+test("gitAddWorktree: less free space than the checkout plus the 2 GiB floor refuses with NO_SPACE, and git never writes", async () => {
+  const f = roomGit({ treeBytes: 393 * 1024 ** 2 });
+  const asked = [];
+  const diskFree = async (dir) => (asked.push(dir), 1.4 * GIB); // 1.4 GiB free: the floor alone is not met
+  await assert.rejects(
+    gitAddWorktree({ cwd: "/repos/big", name: "job-1" }, { git: f.git, diskFree }),
+    (e) => e.code === "NO_SPACE" && /Not enough disk space to check out big: needs about 2\.4 GB, 1\.4 GB free/.test(e.message),
+  );
+  assert.equal(f.added(), false, "git worktree add is never called");
+  assert.deepEqual(asked, ["/repos"], "the free space asked about is the folder the worktree goes in");
+});
+
+test("gitAddWorktree: free space above the checkout plus the floor goes ahead; one byte under does not", async () => {
+  const size = 400 * 1024 ** 2;
+  const ok = roomGit({ treeBytes: size });
+  assert.equal((await gitAddWorktree({ cwd: "/repos/big", name: "job-1" }, { git: ok.git, diskFree: async () => size + 2 * GIB })).branch, "job-1");
+  const no = roomGit({ treeBytes: size });
+  await assert.rejects(gitAddWorktree({ cwd: "/repos/big", name: "job-1" }, { git: no.git, diskFree: async () => size + 2 * GIB - 1 }), { code: "NO_SPACE" });
+});
+
+test("gitAddWorktree: a size or free-space read that fails does not block the launch; the floor still applies to a free-space read that worked", async () => {
+  const noSize = roomGit({ lsTreeFails: true });
+  assert.equal((await gitAddWorktree({ cwd: "/repos/big", name: "a" }, { git: noSize.git, diskFree: async () => 3 * GIB })).branch, "a", "size unknown, floor met");
+  const noFloor = roomGit({ lsTreeFails: true });
+  await assert.rejects(gitAddWorktree({ cwd: "/repos/big", name: "b" }, { git: noFloor.git, diskFree: async () => 1 * GIB }), { code: "NO_SPACE" });
+  const noFree = roomGit();
+  assert.equal((await gitAddWorktree({ cwd: "/repos/big", name: "c" }, { git: noFree.git, diskFree: async () => { throw new Error("statfs failed"); } })).branch, "c");
+});
+
+test("gitAddWorktree: git running out of room during the checkout is marked NO_SPACE; any other failure keeps its own message and has no code", async () => {
+  const full = roomGit({ addFails: new Error("git exited 128: fatal: unable to write file big.bin: No space left on device") });
+  await assert.rejects(gitAddWorktree({ cwd: "/repos/big", name: "d" }, { git: full.git, diskFree: async () => 50 * GIB }), (e) => e.code === "NO_SPACE" && /No space left on device/.test(e.message));
+  const other = roomGit({ addFails: new Error("git exited 128: fatal: invalid reference: main") });
+  await assert.rejects(gitAddWorktree({ cwd: "/repos/big", name: "e" }, { git: other.git, diskFree: async () => 50 * GIB }), (e) => e.code === undefined && /invalid reference/.test(e.message));
+});
+
+// the real git: `worktree add -b` makes the branch, then fails (the disk fills); the wrapper stands for that failure
+async function failingRepo(t, { failWith = "git exited 128: fatal: unable to write file a.txt: No space left on device", mkPath = false, rival = false } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "manta-wt-full-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repo = join(dir, "repo");
+  await mkdir(repo);
+  const sh = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe", encoding: "utf8" });
+  sh("init", "-b", "main");
+  await writeFile(join(repo, "a.txt"), "a");
+  sh("add", ".");
+  sh("commit", "-m", "init");
+  const branches = () => sh("for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").filter(Boolean).sort();
+  const failing = async (args, opts) => {
+    if (args.includes("worktree") && args.includes("add")) {
+      const branch = args[args.indexOf("-b") + 1];
+      const path = args[args.length - 1];
+      sh("branch", branch); // git makes the branch before the checkout
+      if (mkPath) await mkdir(path);
+      throw new Error(rival ? `git exited 128: fatal: a branch named '${branch}' already exists` : failWith);
+    }
+    return gitRun(args, opts);
+  };
+  return { repo, sh, branches, failing, dir };
+}
+
+test("gitAddWorktree: a checkout that fails leaves no branch behind, so the next try gets the same name", async (t) => {
+  const r = await failingRepo(t);
+  await assert.rejects(gitAddWorktree({ cwd: r.repo, name: "task" }, { git: r.failing, diskFree: async () => 50 * GIB }), { code: "NO_SPACE" });
+  assert.deepEqual(r.branches(), ["main"], "the branch the failed call made is gone");
+  const next = await gitAddWorktree({ cwd: r.repo, name: "task" }, { diskFree: async () => 50 * GIB });
+  assert.equal(next.branch, "task", "deriveWorktree gives the same name as before the failure");
+  assert.equal(next.path, join(r.dir, "repo-task"));
+});
+
+test("gitAddWorktree: cleaning up never deletes a branch that was already there, and never masks the original error", async (t) => {
+  const r = await failingRepo(t, { failWith: "git exited 128: fatal: invalid reference" });
+  r.sh("branch", "task"); // someone's branch with the name the caller asked for
+  await assert.rejects(gitAddWorktree({ cwd: r.repo, name: "task" }, { git: r.failing, diskFree: async () => 50 * GIB }), /invalid reference/);
+  assert.deepEqual(r.branches(), ["main", "task"], "task-2 (this call's) is removed, task (not this call's) stays");
+});
+
+test("gitAddWorktree: a branch of the same name that appeared meanwhile (git says it already exists) is not this call's to delete", async (t) => {
+  const r = await failingRepo(t, { rival: true });
+  await assert.rejects(gitAddWorktree({ cwd: r.repo, name: "task" }, { git: r.failing, diskFree: async () => 50 * GIB }), /already exists/);
+  assert.deepEqual(r.branches(), ["main", "task"]);
+});
+
+test("gitAddWorktree: a folder that exists at the worktree's path keeps the branch (it may be someone's checkout)", async (t) => {
+  const r = await failingRepo(t, { mkPath: true });
+  await assert.rejects(gitAddWorktree({ cwd: r.repo, name: "task" }, { git: r.failing, diskFree: async () => 50 * GIB }), { code: "NO_SPACE" });
+  assert.deepEqual(r.branches(), ["main", "task"]);
 });
 
 test("gitRemoveWorktree: a dirty worktree is still refused as { removed:false, reason:'dirty' } with the message gitRun gives", async () => {

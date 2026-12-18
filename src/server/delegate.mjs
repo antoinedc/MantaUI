@@ -47,6 +47,7 @@ import {
 } from "./progress.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { slugifyProjectName } from "../shared/projectName.mjs";
+import { isNoSpaceError, NO_SPACE } from "../shared/worktree.mjs";
 import {
   parseGitStatus,
   summarizeTranscript,
@@ -1593,7 +1594,8 @@ async function prepareWorktree({ input, name, parentDirectory, checkout }, deps)
       return {
         refusal: {
           ok: false,
-          code: "worktree_failed",
+          // a full disk is the box's condition, not the repository's: the tracker names its wait by this code
+          code: isNoSpaceError(e) ? NO_SPACE : "worktree_failed",
           error:
             `worktree creation failed, refusing to fall back to the original repository directory ` +
             `(isolationRequired): ${e?.message ?? e}`,
