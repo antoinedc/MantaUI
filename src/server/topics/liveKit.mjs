@@ -101,6 +101,12 @@ export function makeLive(spec = {}) {
       if (doneAt) live.setDone({ id, at: doneAt, kind: doneKind ?? "done" });
       return id;
     },
+    /** A topic of ANOTHER project's chat (its own thread), for the refusals that keep one project's tools off another's topics. */
+    foreignTopic(id = "t_x") {
+      live.createThread({ project: "other", key: "ses_other", liveSessionId: "ses_other", createdBy: "migration" });
+      live.createTopic({ id, project: "other", threadKey: "ses_other", title: "Elsewhere", createdBy: "manta" });
+      return id;
+    },
     close: () => {
       engine.stop();
       store.close();

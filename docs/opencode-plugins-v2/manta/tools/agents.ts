@@ -167,7 +167,7 @@ export const tools: ToolDef[] = [
             "Required in your own conversation, which has no project. A fix round (continueJob) stays in its task's project.",
         ),
         item: str("Optional: pass the item this work is for (its id or #number); without one the box uses the task it continues, its branch, or files one from your title. An item that isn't in the project refuses the handoff."),
-        topic: str("Optional: the id of a topic of this chat (from the topic note's list) whose work this task continues: a fix round, a retry, the user's follow-up on it. The task then joins that topic instead of opening another."),
+        topic: str("Optional: the id of an existing topic of this chat (from the topic note's list) whose work this task continues: a fix round, a retry, the user's follow-up on it. The task then joins that topic. Leave it out otherwise: topics are retired and no new one is made."),
         ...requestFields(),
       },
       ["continueJob", "model", "project", "item", "topic", ...requestOptional],

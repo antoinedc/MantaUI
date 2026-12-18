@@ -141,7 +141,7 @@ export const createTools = (call = serverCall) => ({
             "of work; the job is also stopped after 15 minutes with no progress. You can add " +
             "time to a running job later with `delegate_extend`.",
         },
-        topic: str("Optional: the id of a topic of this chat (from the topic note's list) whose work this job continues. The job then joins that topic instead of opening another."),
+        topic: str("Optional: the id of an existing topic of this chat (from the topic note's list) whose work this job continues. The job then joins that topic. Leave it out otherwise: topics are retired and no new one is made."),
         item: str("Optional: the tracker item (its id or #number) this job is for. Without one the box files an item from the job's title; give new work a title that names the deliverable."),
         ...requestFields(),
       },
