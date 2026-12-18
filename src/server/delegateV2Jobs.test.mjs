@@ -5544,7 +5544,7 @@ test("A1.9 run item: a binder that fails never holds the launch; the record is p
   fail = false;
   await sweepDelegateJobs(w.deps, { settle: false });
   assert.deepEqual(seen, [[id]]);
-  assert.deepEqual([w.job(id).item.id, "itemPending" in w.job(id), "itemPendingAt" in w.job(id)], ["itm_2", false, false]);
+  assert.deepEqual([w.job(id).item.id, w.job(id).itemPending, w.job(id).itemPendingAt], ["itm_2", undefined, undefined]);
 });
 
 test("run item: a continuing round is bound with ITS own named item and never inherits the earlier round's stamp", async () => {
@@ -5578,13 +5578,16 @@ test("A1.1 run item: with the real binder every launch path makes exactly one ro
   w.deps.bindRun = (job, ctx) => rw.binder.bindRun(job, ctx);
   w.deps.afterJobEnded = async (job) => void rw.binder.runEnded(job);
   const rows = () => Object.fromEntries(rw.rows().map((r) => [r.job_id, [r.how, r.status]]));
-  const first = await start(w, { title: "Fix the parser", agent: "agent-dev", agentName: "Dev" });
+  const first = await start(w, { title: "Fix the parser" });
   assert.deepEqual(rows(), { [first]: ["filed", "running"] });
   assert.equal(w.job(first).item.how, "filed");
   await finishTask(w, first);
   assert.deepEqual(rows(), { [first]: ["filed", "done"] });
   assert.equal(rw.item(w.job(first).item.id).state_category, "open", "R6: nothing runs, the item is open again");
-  const round = (await continueJob(first, { prompt: "next round", sessionID: PARENT }, w.deps)).job;
+  assert.equal(w.job(first).completionDelivery, "delivered");
+  const next = await continueJob(first, { prompt: "next round", sessionID: PARENT }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  const round = next.job;
   assert.deepEqual(rows(), { [first]: ["filed", "done"], [round.id]: ["continues", "running"] });
   assert.equal(rw.item(w.job(round.id).item.id).state_category, "active");
   assert.equal(w.job(round.id).item.id, w.job(first).item.id);
