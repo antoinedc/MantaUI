@@ -8,3 +8,10 @@ Spec `docs/superpowers/specs/2026-12-18-work-modes-backend.md`. This folder hold
 - `queryPlan.mjs` — the load gate: `planProblems(db, statements, { forbid, allowScan })`. Every statement `runItem.mjs` issues is in `SQL`, and `runItemPlan.test.mjs` fails if one scans a busy table. A part that adds statements adds them to its own list and reuses the helper.
 - No label name, step order or agent name is in this code (`tracker/noWorkflowVocabulary.test.mjs` rule).
 - Real-data replay of the rules over a read-only copy: `scripts/work-modes/run-item-replay.mjs`.
+
+## The project feed (W4)
+
+- `feed.mjs` — `createWorkFeed(...)`: `project` (`work:project`: Earlier / Now / Next), `activity` (`work:activity`: a keyset page of the merged feed, a window of at most 7 days) and `item` (`work:item`: the task panel). `feedSql.mjs` lists every statement (and every shape of the activity merge); `feedRpc.mjs` registers the three channels; `feedWiring.mjs` builds the box's feed from the engines' readers.
+- Earlier is a count per kind since the last look (capped 7 days back, else 24 h), never a model. A row's agent and model come from `item_run` (a queued row falls back to the agent's configured model, else null = Auto).
+- Every read starts from an index and is bounded; results are cached per `(read, version)` for at most a minute. `versionOf` is a seam: until W3's per-project hook lands it is the store's `total_changes()`. Other seams, all optional: `lastLooked` (W3's `project_mark`), `statusBlock` (W3's status rule and sentence facts), `liveLine` (the delegate engine's in-memory activity line), `scheduled`, `agentModels`, `capabilityJobs` (not wired: no in-memory list of capability jobs exists).
+- `feedPlans.test.mjs` is the query-plan gate for all of it. Real-data replay over a copy of the store: `scripts/work-modes/feed-replay.mjs`.
