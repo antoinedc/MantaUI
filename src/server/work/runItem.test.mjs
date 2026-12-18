@@ -111,7 +111,7 @@ test("A1.1 the branch of the folder a run starts from belongs to an earlier run 
 test("A1.2 the order holds when the rules disagree: dispatch > named > continues > branch > filing", async (t) => {
   const w = runWorld(t);
   const named = await w.file("Named");
-  const earlier = w.job({ branch: "job/earlier" });
+  const earlier = w.job({ branch: "job/earlier", title: "Earlier work" });
   const { item: earlierItem } = await w.bind(earlier);
   w.branches.set("/wt/earlier", { branch: "job/earlier", isDefault: false });
   const all = { continues: earlier.id, parentDirectory: "/wt/earlier" };
@@ -119,7 +119,7 @@ test("A1.2 the order holds when the rules disagree: dispatch > named > continues
   const a = w.job(all);
   assert.equal((await w.bind(a, { named: { item: `#${named.number}` } })).item.id, named.id);
   // continues beats the branch
-  const otherBranch = w.job({ branch: "job/other" });
+  const otherBranch = w.job({ branch: "job/other", title: "Other work" });
   const { item: otherItem } = await w.bind(otherBranch);
   w.branches.set("/wt/other", { branch: "job/other", isDefault: false });
   const b = w.job({ continues: earlier.id, parentDirectory: "/wt/other" });
