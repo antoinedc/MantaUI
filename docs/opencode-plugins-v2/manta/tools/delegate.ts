@@ -142,9 +142,10 @@ export const createTools = (call = serverCall) => ({
             "time to a running job later with `delegate_extend`.",
         },
         topic: str("Optional: the id of a topic of this chat (from the topic note's list) whose work this job continues. The job then joins that topic instead of opening another."),
+        item: str("Optional: the tracker item (its id or #number) this job is for. Without one the box files an item from the job's title; give new work a title that names the deliverable."),
         ...requestFields(),
       },
-      ["model", "subagent_type", "tools", "maxDurationMinutes", "topic", ...requestOptional],
+      ["model", "subagent_type", "tools", "maxDurationMinutes", "topic", "item", ...requestOptional],
     ),
     async execute(args, context) {
       const res = await call("POST", "/api/delegate", {
@@ -154,6 +155,7 @@ export const createTools = (call = serverCall) => ({
         tools: args.tools,
         maxDurationMinutes: args.maxDurationMinutes,
         ...(args.topic ? { topic: args.topic } : {}),
+        ...(args.item ? { item: args.item } : {}),
         sessionID: context.sessionID,
         directory: context.directory,
         messageID: context.messageID,

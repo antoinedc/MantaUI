@@ -1220,7 +1220,7 @@ export async function adoptExistingSession(input, deps = {}) {
   const { childSessionID, owner, parentSessionID = null, sessionParentID = null, name, prompt = "", model = null, origin, runStartedAt } = input ?? {};
   if (!childSessionID || !owner?.tmuxSession) return { ok: false, error: "childSessionID and an owning workspace are required" };
 
-  return withSessionResources(childSessionID, () =>
+  const adopted = await withSessionResources(childSessionID, () =>
     jobsLock.runExclusive(async () => {
       const jobs = await load();
       const records = jobs.filter((j) => j.childSessionID === childSessionID);
@@ -1320,6 +1320,9 @@ export async function adoptExistingSession(input, deps = {}) {
       return { ok: true, job };
     }),
   );
+  // an adopted session that continues a run (or was started from one's session) belongs to that run's item; any other is no launch of ours
+  if (adopted?.ok && adopted.job) adopted.job = await bindRunFor(adopted.job, deps, { adopted: true });
+  return adopted;
 }
 
 /**
@@ -2410,6 +2413,7 @@ export async function sweepDelegateJobs(deps = {}, { settle = true } = {}) {
     if (settle) await reconcileV2Jobs(deps);
     await retryPendingDeliveries(deps);
     await reconcileTaskQuestions(deps);
+    await sweepRunItems(deps);
 
     const jobs = await peekJobs(deps); // (looked at, never changed: the shared snapshot)
     if (jobs.length === 0) return;
@@ -3344,6 +3348,8 @@ export async function resumeJob(id, deps = {}) {
   });
 
   if (!reg.ok) return reg;
+  // (the same record, so its run is already bound; a record from before runs had items is bound now)
+  reg.job = await bindRunFor(reg.job, deps, { named: reg.job.itemRef });
   // Fresh child the same way a first launch makes one (create → move → window →
   // prompt); the job id, result id and worktree are unchanged.
   try {
@@ -3694,6 +3700,43 @@ async function patchJob(id, patch, deps = {}, { onlyIf } = {}) {
     });
     return next;
   });
+}
+
+/**
+ * Binds a record that was just made to its tracker item (src/server/work/runItem.mjs; spec 2026-12-18-work-modes-backend §1.3): called after the
+ * record is saved and before the first network call, outside the jobs lock. It never refuses or delays a launch. The answer is stamped on the
+ * record: `item` (its id, number, project and the rule that chose it), `itemSkip` for work that is no run of a project, or `itemPending` when
+ * the item store couldn't be used (the 60 s sweep binds it later). `ctx.named` is the item this launch names. Returns the record as stamped.
+ */
+async function bindRunFor(job, deps, ctx = {}) {
+  if (!job || job.id == null) return job;
+  let stamp;
+  try {
+    const out = typeof deps.bindRun === "function" ? await deps.bindRun(job, ctx) : null;
+    if (!out) return job; // (no binder wired: nothing is tracked)
+    if (out.skip && ctx.adopted) return job; // (an adopted session is no launch of ours: nothing to stamp, and one of these starts for every subagent)
+    stamp = out.item ? { item: out.item, itemPending: undefined, itemPendingAt: undefined } : { itemSkip: true, itemPending: undefined, itemPendingAt: undefined };
+  } catch (e) {
+    console.warn(`[work] couldn't bind ${job.id} to an item; the sweep will:`, e?.message ?? e);
+    stamp = { itemPending: true, itemPendingAt: (deps.now ?? Date.now)() };
+  }
+  try {
+    return (await patchJob(job.id, stamp, deps)) ?? { ...job, ...stamp };
+  } catch (e) {
+    console.warn(`[work] couldn't stamp the item on ${job.id}:`, e?.message ?? e);
+    return { ...job, ...stamp };
+  }
+}
+
+/** The 60 s sweep's part of the run table: rows of finished or lost records are settled, records with no item are bound (`deps.workSweep`). */
+async function sweepRunItems(deps) {
+  if (typeof deps.workSweep !== "function") return;
+  try {
+    const { stamps = [] } = (await deps.workSweep(await peekJobs(deps))) ?? {};
+    for (const s of stamps) await patchJob(s.id, s.patch, deps);
+  } catch (e) {
+    console.warn("[work] the run sweep failed:", e?.message ?? e);
+  }
 }
 
 /**
@@ -5561,7 +5604,7 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, ...inherited } = old;
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
       // the model this round is sent on: the named one, else the one the task last ran on (nothing pinned when it named none)
       const roundModel = namedModel ?? toDeliverModel(old.launch?.model) ?? parseModelString(old.requestedModel ?? old.model);
@@ -5582,6 +5625,8 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
         ...(input?.allowPr === false ? { allowPr: false } : {}),
         // the topic and turn of THIS round (not the earlier round's)
         ...topicStampOf(input),
+        // the item this round names, when it names one (else the box takes the item of the run it continues)
+        ...(typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {}),
         status: "running",
         createdAt: t,
         startedAt: t,
@@ -5630,6 +5675,7 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
       return { ok: true, job: started };
     });
     if (!reg.ok) return reg;
+    reg.job = await bindRunFor(reg.job, deps, { named: input?.itemRef });
     if (reg.queued) {
       void startQueued(deps).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));
       return reg;
@@ -6564,6 +6610,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     return refusal;
   });
   if (!reg.ok) return reg;
+  // its item, before the first network call (a queued record has one too; a duplicate of a record that waits already has its own)
+  if (!reg.duplicate) reg.job = await bindRunFor(reg.job, deps, { named: input?.itemRef });
   if (reg.queued) {
     // (older queued work may be waiting only because this call came first: the pass starts whatever a free slot can take)
     void startQueued(deps).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));

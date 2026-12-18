@@ -265,7 +265,8 @@ import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
 import { createDeliveryBridge, registerRequestDelivery } from "./requests/registration.mjs";
 import { createHandoffHandler } from "./handoffRoute.mjs";
-import { createAgentsEngine } from "./agents.mjs";
+import { checkedOutBranch, createAgentsEngine } from "./agents.mjs";
+import { createRunBinder } from "./work/runItem.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
 import { createHandoffClusters, createClusterStore } from "./handoffClusters.mjs";
@@ -853,6 +854,11 @@ const routinesEngine = createRoutinesEngine({
     projectOf: (directory) => agentsEngine.routineProjectOf(directory),
     open: (input) => agentsEngine.routineChat(input),
   },
+  // the item a routine names (`item` on routine_create / routine_update) must be one of the project that owns its folder
+  itemIdOf: async ({ directory, item }) => {
+    const project = await agentsEngine.routineProjectOf(directory);
+    return (project && trackerEngine.workSeam.itemNamed(project.slug, item)?.id) ?? null;
+  },
   // a routine's folder must belong to a project with a folder on this box (a refusal at create / folder change; read at call time like the rest)
   projectFolderOf: async (directory) => {
     if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet");
@@ -1419,6 +1425,7 @@ const backgroundBudget = createBackgroundBudget({
 let architectJobEndedSink = null;
 let agentLearningSink = null; // set once the agents engine exists (Architect v2 §5.1)
 let trackerJobEndedSink = null; // set once the work-item tracker exists: a task its dispatcher started has ended
+let runItemSink = null; // set once the work-item tracker exists: binds every run of a project to its item (src/server/work/runItem.mjs)
 let architectJobPausedSink = null;
 // Agents Phase 3 (src/server/autonomy.mjs): the user's CURRENT autonomy policy, read strictly from `~/.manta/config.json`
 // (throws when the file can't be read or parsed, so the caller refuses instead of guessing). Shared by the delegate
@@ -1465,8 +1472,12 @@ const delegateEngine = createDelegateEngine({
   },
   // Agent screens §5.4: the one hook every Manta-owned task that ended (finished, failed, stopped) goes through, after its proposals
   // were released — it settles a refresh routine's run, and tells the Fleet page something changed.
+  // every run of a project has an item (spec 2026-12-18-work-modes-backend §1.3): bound when its record is made, settled when it ends and by the 60 s sweep
+  bindRun: (job, ctx) => runItemSink?.bindRun(job, ctx),
+  workSweep: (records) => runItemSink?.sweep(records),
   afterJobEnded: async (job) => {
     bus.publish({ kind: "agentFleet", payload: {} });
+    try { runItemSink?.runEnded(job); } catch (e) { console.warn("[work] recording the end of a run failed (the sweep settles it):", e?.message ?? e); }
     await routinesEngine.settleFromJob(job);
     // Architect v2 §5.1: a finished agent task is read for the user's corrections 30 minutes from now (never blocks, never throws)
     if (agentLearningSink) await Promise.resolve(agentLearningSink(job)).catch((e) => console.warn("[agent-learning] noting a finished task failed:", e?.message ?? e));
@@ -2844,7 +2855,7 @@ const agentsEngine = createAgentsEngine({
   handoffClusters,
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
-  trackerLink: (link) => trackerEngine.linkWork(link), // a handoff that names an item is linked to it (the engine is built further down)
+  trackerHasItem: ({ item, project }) => !!trackerEngine.workSeam.itemNamed(project, item), // a launch that names an item must name one of its project (the engine is built further down)
   // the tracker's question to Manta (and the limit post) goes through the same admission as every message into a chat; a chat whose last turn ended badly is told by the supervisor
   postPrompt: async (args) => {
     const posted = await handoffEngine.admitPrompt(args);
@@ -3269,6 +3280,21 @@ settleCapturedRef.current = createCapturedSettler({
   settle: (id, decision) => taskQuestions.settle(id, decision),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
+runItemSink = createRunBinder({
+  seam: trackerEngine.workSeam,
+  identify: async (directory) => (await knowledgeEngine.registry?.identify?.(directory)) ?? null,
+  branchOf: (directory) => checkedOutBranch(directory),
+  log: console,
+});
+// once: a row for every run the tracker already linked (a store that can't be read is tried again at the next boot)
+void (async () => {
+  try {
+    const out = runItemSink.backfill((await delegateEngine.loadRecordsStrict()) ?? []);
+    if (!out.already) console.log(`[work] backfilled ${out.rows} runs`);
+  } catch (e) {
+    console.warn("[work] the run backfill couldn't run; it will at the next boot:", e?.message ?? e);
+  }
+})();
 const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
 // boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
 void trackerEngine.start().catch((e) => console.error("[tracker] boot pass failed:", e?.message ?? e));
@@ -4802,7 +4828,7 @@ const handleRequest = async (req, res) => {
 
   // ---------- Agent chat tasks (docs/superpowers/specs/2026-11-28-agent-chat-tasks.md §6.2) ----------
   // POST /api/agents/chat-projects body {sessionID, messageID, callID, offset?} → {ok:true, agent, projects, total, offset, nextOffset} | {ok:false, error}
-  // POST /api/agents/chat-start    body {sessionID, messageID, callID, project, title, brief, continueJob?} → {ok:true, jobId, project, seatAdded, branch, isolation} | {ok:false, error}
+  // POST /api/agents/chat-start    body {sessionID, messageID, callID, project, title, brief, continueJob?, item?} → {ok:true, jobId, project, seatAdded, branch, isolation} | {ok:false, error}
   // A refusal is HTTP 200 (the tool relays the sentence). Consumer is the `manta` plugin (agent_projects / agent_start_task).
   if (path === "/api/agents/chat-projects" || path === "/api/agents/chat-start") {
     try {

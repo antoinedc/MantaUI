@@ -323,6 +323,33 @@ export async function squashLanded(directory, tip, target) {
 }
 
 /**
+ * The ref of a repository's DEFAULT branch: the remote's (`origin/HEAD`), or the only local `main` / `master` of a repository with NO remote.
+ * null when it can't be verified (a remote whose default branch is unknown): the local branches say nothing about what the others can see.
+ */
+export async function defaultTargetRef(directory) {
+  const remote = await gitStdout(["-C", directory, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
+  if (remote && (await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", remote])) === 0) return remote;
+  // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
+  // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
+  // (a remote list git couldn't give is unverified too)
+  if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
+  const locals = [];
+  for (const b of ["main", "master"]) if ((await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", `refs/heads/${b}`])) === 0) locals.push(`refs/heads/${b}`);
+  return locals.length === 1 ? locals[0] : null;
+}
+
+/**
+ * The branch checked out in a folder, for the run binder's "same branch" rule (spec 2026-12-18-work-modes-backend §1.2 R3b): `{ branch, isDefault }`,
+ * or null when the folder is no repository or its HEAD is detached (nothing is guessed).
+ */
+export async function checkedOutBranch(directory) {
+  const branch = await gitStdout(["-C", directory, "symbolic-ref", "--short", "-q", "HEAD"]);
+  if (!branch) return null;
+  const target = await defaultTargetRef(directory);
+  return { branch, isDefault: !!target && target.replace(/^refs\/(?:heads|remotes\/origin)\//, "") === branch };
+}
+
+/**
  * Where a task's branch stands in the repository it was started from: "landed" (the branch is gone, or its tip is already in the
  * checkout's HEAD or the remote's default branch, or its change was squash-merged there), "unmerged", or "unknown" (not a repository,
  * git failed or was too slow: no verdict). Git only reads the repository (a squash check adds one unreferenced object); bounded;
@@ -813,7 +840,7 @@ const CHAT_START_VERIFY = {
   tool: "agent_start_task",
   couldnt: CHAT_COULDNT_VERIFY,
   notLead: OWN_CHAT_ONLY,
-  matches: (given, b) => ["project", "title", "brief", "continueJob"].every((k) => same(given[k], b[k])),
+  matches: (given, b) => ["project", "title", "brief", "continueJob", "item"].every((k) => same(given[k], b[k])),
 };
 // Why a chat Manta doesn't lead isn't led, when the box knows: appended to the refusal so the lead can tell the user (`withWhy`).
 const NOT_LED_WHY = {
@@ -1039,6 +1066,7 @@ const MECHANICS = [
   "- A question you put to the user with the `question` tool does not stop you: it returns at once with a note, the user sees it in Needs you, and the answer arrives later as a new message. Keep working on what doesn't depend on it (results and steps for other work keep coming in); when nothing is left to do without the answer, end your turn.",
   "- Tasks you handed off are yours to manage, whatever part of this conversation started them (before a handoff or a clear too): `delegate_list` shows them, `delegate_stop` ends one (a queued one is simply taken away), and `delegate_send` sends a message to a running task to change what it does. Do it when the user asks; never tell them to use the sidebar for it.",
   "- When the user says a tracker item of this project is finished, superseded or cancelled, close or drop it yourself with `tracker_set` (state `done` or `dropped`, with a one-line reason); `tracker_label` with `remove` and a note closes one of its steps. Don't ask the sorter to do it with `tracker_suggest`. Priority, owner and merging stay with the sorter.",
+  "- Name the item (`item`) on every handoff that continues known work; give new work a title that names the deliverable. Without an item the box uses the task you continue or its branch, else files one from your title.",
   "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project. A task runs in the project of this chat unless you name another with `project` (an id from `agent_projects`; in your own conversation you must name one). The task gets that project's folder and notes (in a git repository, its own branch), and its result comes back here.",
   "- Leave `model` empty on `agent_handoff` so the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hits a usage limit. A fix round keeps the model the task last ran on unless you set a new one.",
   `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in one question call (all questions of that turn at once, recommended option first, using the block's options; state its "Concern:" plainly). Don't answer on the user's behalf or pick an option because you agree. Once the user answers, send the answer back to the same task with \`agent_handoff\` and \`continueJob: <jobId>\`. A teammate's own question appears to the user as a card in this chat; don't ask it again or answer it, since the server sends the answer to the task.`,
@@ -1350,7 +1378,7 @@ export function createAgentsEngine({
   trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLandedRecheckMs = 60_000, // how long a "not landed" answer (and a repository's default branch) is reused before git is asked again; tests pass 0
-  trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
+  trackerHasItem = null, // ({ item, project }) → boolean: is this item (`#n` or `itm_…`) one of the project's? A launch that names one that isn't is refused (the run binder attaches every run to its item)
   trackerFleetView = null, // ({ runningJobIds }) → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
   trackerWaitAnswer = null, // (input) → { ok, route }: the user's inline answer to a question the tracker holds (Needs you); throws RequestError (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
@@ -2962,6 +2990,11 @@ export function createAgentsEngine({
     const blockedByAutonomy = await autonomyRefusal({ writer, handoff: true });
     if (blockedByAutonomy) return refuse(blockedByAutonomy);
 
+    // an item the handoff names must be one of the project the task runs in, checked before anything starts (the box would otherwise file the work elsewhere)
+    const itemProject = stored ? await storedProjectId(stored) : target ? target.id : await projectKeyForRun(taskFolderFor(agent, directory));
+    const missingItem = await namedItemRefusal(b.item, itemProject);
+    if (missingItem) return refuse(missingItem);
+
     const title = b.title.trim().slice(0, 80);
     const name = requestTitle(title, slug);
 
@@ -2977,13 +3010,13 @@ export function createAgentsEngine({
         requestedBy: "manta",
         allowPr: false,
         ...topicFieldsOf(b, verified),
+        ...(b.item ? { itemRef: { item: b.item, project: itemProject } } : {}),
         ...(named.model ? { model: named.model } : {}), // none: the round keeps the model the task last ran on
         ...(architect ? { architect: { mode: roundMode } } : {}),
         queueIfFull: true, // a full box queues the round (the same task, session and branch) instead of refusing it
       });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
       if (res.duplicate) return { ok: true, jobId: res.job.id, agentName: agent.meta.name, queued: true, position: res.position };
-      await linkNamedItem(b.item, await storedProjectId(stored), res.job);
       return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
     }
 
@@ -3024,7 +3057,7 @@ export function createAgentsEngine({
       allowPr: false,
       ...(architect ? { architect: { mode: roundMode } } : {}),
       ...topicFieldsOf(b, verified),
-      ...(b.item && projectKey ? { itemRef: { item: b.item, project: projectKey } } : {}),
+      ...(b.item ? { itemRef: { item: b.item, project: projectKey || itemProject } } : {}),
       ...seatStamp(seated),
       // a task placed in another project than its chat: the record names it (Fleet shows it there) and its knowledge pin must be that project's
       ...(target ? { project: { slug: target.id, name: target.name }, startedFrom: "lead-handoff", knowledgeProject: target.id } : {}),
@@ -3047,7 +3080,6 @@ export function createAgentsEngine({
     if (res.duplicate) return { ok: true, jobId: res.job.id, agentName: agent.meta.name, queued: true, position: res.position };
     if (target) await countLaunchForProject(slug, target.id);
     else await countLaunch(slug, directory);
-    await linkNamedItem(b.item, target ? target.id : (await registry?.identify?.(directory))?.slug ?? null, res.job);
     if (isBuiltInDev(agent)) {
       let project = target ? target.id : "";
       if (!target) {
@@ -3063,15 +3095,27 @@ export function createAgentsEngine({
   }
 
   /**
-   * A handoff (new or a continued round) that names a tracker item is linked to it, with the request the task came from when there is one. The
-   * task is already running: a tracker that can't be reached never undoes or delays it.
+   * The sentence refusing a launch that names an item the project doesn't have, or null (nothing named, no tracker wired, or the item exists).
+   * The run binder attaches the work to the named item when it starts; this check is what makes a wrong number an error instead of a guess.
    */
-  async function linkNamedItem(item, project, job) {
-    if (!item || typeof trackerLink !== "function") return;
+  async function namedItemRefusal(item, project) {
+    if (!item || typeof trackerHasItem !== "function") return null;
+    let found = false;
     try {
-      await trackerLink({ item, project, jobId: job.id, requestId: job.requestTracking?.request?.requestId ?? null });
+      found = project ? !!(await trackerHasItem({ item, project })) : false;
     } catch (e) {
-      log.warn?.(`[agents] couldn't link the task ${job.id} to ${item}: ${e?.message ?? e}`);
+      log.warn?.(`[agents] couldn't check item ${item}, so the task starts and the box binds it later: ${e?.message ?? e}`); // (a tracker that can't be read never stops work)
+      return null;
+    }
+    return found ? null : `No item ${/^\d+$/.test(item) ? `#${item}` : item} in this project. Pass an existing item, or none and the box will file one.`;
+  }
+
+  /** The project a folder belongs to (its registry slug), or null when it can't be told. */
+  async function projectKeyForRun(directory) {
+    try {
+      return (await registry?.identify?.(directory))?.slug ?? null;
+    } catch {
+      return null;
     }
   }
 
@@ -3400,6 +3444,7 @@ export function createAgentsEngine({
       title: typeof input?.title === "string" ? input.title : "",
       brief: typeof input?.brief === "string" ? input.brief : "",
       continueJob: typeof input?.continueJob === "string" ? input.continueJob : "",
+      item: typeof input?.item === "string" ? input.item.trim() : "",
     };
     const refuse = (error) => ({ ok: false, error });
     const bound = await bindChat(b, CHAT_START_VERIFY);
@@ -3432,6 +3477,9 @@ export function createAgentsEngine({
     // 3. something to hand over
     const title = b.title.trim().slice(0, 80);
     if (!b.brief.trim() || !title) return refuse("Write a brief and a title");
+    const missingItem = await namedItemRefusal(b.item, project.id); // an item the task names must be one of this project's
+    if (missingItem) return refuse(missingItem);
+    const itemRef = b.item ? { itemRef: { item: b.item, project: project.id } } : {};
 
     // 4. the model of the message that made the call, else the agent's own, else the default chain
     let model;
@@ -3461,7 +3509,7 @@ export function createAgentsEngine({
     const name = requestTitle(title, slug);
     if (stored) {
       // (a full box queues the round: `chatOwner` lets `restoreQueuedInput` rebuild the ownership check when it starts)
-      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug } });
+      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug }, ...itemRef });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
       return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: res.job.branch ?? null, isolation, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
     }
@@ -3496,6 +3544,7 @@ export function createAgentsEngine({
       project: { slug: project.id, name: project.name },
       startedFrom: "agent-chat",
       knowledgeProject: project.id,
+      ...itemRef,
       ...(seated ? {} : { seatOwed: { project: project.id, projectName: project.name } }),
       admit,
       ...specialistAutonomy({ writer, handoff: true }),
@@ -9203,17 +9252,6 @@ export function createAgentsEngine({
     const ref = await defaultTargetRef(directory);
     targetRefCache.set(directory, { at: Date.now(), ref });
     return ref;
-  }
-  async function defaultTargetRef(directory) {
-    const remote = await gitStdout(["-C", directory, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
-    if (remote && (await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", remote])) === 0) return remote;
-    // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
-    // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
-    // (a remote list git couldn't give is unverified too)
-    if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
-    const locals = [];
-    for (const b of ["main", "master"]) if ((await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", `refs/heads/${b}`])) === 0) locals.push(`refs/heads/${b}`);
-    return locals.length === 1 ? locals[0] : null;
   }
   /**
    * The chats Manta leads, most recently active first, across every workspace's windows (activity is the session's own last update, not the
