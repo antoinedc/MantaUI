@@ -1,0 +1,155 @@
+// `work:counts` and `work:home` (spec docs/superpowers/specs/2026-12-18-work-modes-backend.md §4 and §6): each project's status, its counts, the facts the status
+// sentence is built from, and the 24-hour strip of runs finished per hour.
+//
+// Load rule (§0.3, §9): nothing here opens the job store, the routines store or the opencode database. Every statement below starts from an index and is
+// bounded; `SQL` lists them all so `statusPlans.test.mjs` can run EXPLAIN QUERY PLAN on each. One snapshot answers both reads for the whole box. It is kept until
+// a write moves the box's version, the Needs-you counts change, the hour turns (the strip), a failure leaves its 24 hours, or a minute has passed (the project
+// list and names are read from the registry, which has no hint here).
+import { statusOf } from "./statusRule.mjs";
+
+export const HOUR_MS = 3_600_000;
+export const DAY_MS = 24 * HOUR_MS;
+/** How far back "finished since you last looked" reaches, and the window when nothing was ever looked at is the last day. */
+export const SINCE_LOOK_CAP_MS = 7 * DAY_MS;
+export const FAILED_WINDOW_MS = DAY_MS;
+/** The longest a snapshot is kept without a hint (the registry's project list is the only input with none). */
+export const MAX_AGE_MS = 60_000;
+const ENDED_ROWS_MAX = 20_000; // the 7-day range of finished runs (900 today); a box past this undercounts, never stalls
+const FAILED_ROWS_MAX = 500;
+
+export const SQL = Object.freeze({
+  // the runs in flight: the partial index holds only these (at most the box's job cap, plus the queued ones)
+  live: "SELECT project_slug, status, COUNT(*) AS n FROM item_run WHERE status IN ('queued','running') GROUP BY project_slug, status",
+  // failed in the last 24 h and nothing picked it up: no newer run on the item, no hold on it, no row of it waiting or claimed
+  failed: `SELECT r.project_slug AS project_slug, r.ended_at AS ended_at FROM item_run r
+    WHERE r.status='failed' AND r.ended_at IS NOT NULL AND r.ended_at>=?
+      AND NOT EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=r.item_id AND n.created_at>r.ended_at)
+      AND NOT EXISTS (SELECT 1 FROM item i WHERE i.id=r.item_id AND i.held IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=r.item_id AND d.state IN ('waiting','claimed'))
+    LIMIT ${FAILED_ROWS_MAX}`,
+  // runs that ended in the window, newest first: one range of `item_run_ended_at` for the strip and the finished-since-look counts
+  ended: `SELECT project_slug, status, ended_at FROM item_run WHERE ended_at IS NOT NULL AND ended_at>=? ORDER BY ended_at DESC LIMIT ${ENDED_ROWS_MAX}`,
+  // waits on a plan limit: one row per provider, from `tracker_limit` (one row per waiting task: bounded by the tasks that wait)
+  limits: `SELECT tl.project_slug AS project_slug, tl.provider AS provider, tl.provider_label AS label, MIN(tl.resets_at) AS until, COUNT(*) AS n
+    FROM tracker_limit tl JOIN dispatch d ON d.id=tl.dispatch_id JOIN item i ON i.id=d.item_id
+    WHERE d.state='waiting' AND i.state_category IN ('open','active') GROUP BY tl.project_slug, tl.provider, tl.provider_label`,
+  // waits on the box's own gates (the background budget, a free slot, other): `tracker_wait` has one row per waiting task
+  waits: `SELECT i.project_slug AS project_slug, w.kind AS kind, COUNT(*) AS n FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id JOIN item i ON i.id=d.item_id
+    WHERE d.state='waiting' AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND w.kind<>'limit' GROUP BY i.project_slug, w.kind`,
+  // tracker rows waiting to launch that nothing holds back: the dispatcher will start them (`dispatch_state` is the waiting rows only)
+  launchable: `SELECT i.project_slug AS project_slug, COUNT(*) AS n FROM dispatch d JOIN item i ON i.id=d.item_id
+    WHERE d.state='waiting' AND d.handler<>'manta' AND i.project_slug IS NOT NULL AND i.state_category IN ('open','active') AND i.held IS NULL AND (i.not_before IS NULL OR i.not_before<=?)
+      AND NOT EXISTS (SELECT 1 FROM tracker_wait w WHERE w.dispatch_id=d.id) AND NOT EXISTS (SELECT 1 FROM tracker_limit tl WHERE tl.dispatch_id=d.id)
+    GROUP BY i.project_slug`,
+  // the best open item of a project that nothing is already waiting to start: `item_project` is the project's items by state
+  nextUp: `SELECT id, number, title FROM item WHERE project_slug=? AND state_category='open' AND held IS NULL AND (not_before IS NULL OR not_before<=?)
+      AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=item.id AND d.state IN ('waiting','claimed','launched'))
+    ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 4 ELSE 3 END, number LIMIT 1`,
+  marks: "SELECT project_slug, last_looked_at FROM project_mark LIMIT 1000",
+});
+
+const PROVIDER_WAIT = "plan";
+const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots" });
+
+/**
+ * @param {object} deps
+ * @param {{ all: Function, get: Function }} deps.handle the request store's `trackerHandle()`
+ * @param {{ box: () => number }} deps.versions
+ * @param {{ get: () => Promise<{ stamp: number, counts: { byProject: Record<string, number>, total: number } }> }} deps.needs
+ * @param {() => { byProject: Record<string, number>, total: number }} deps.readyCounts
+ * @param {() => Promise<Array<{ slug: string, name: string }>>} deps.projects the registry's projects, in its order
+ * @param {() => number} [deps.now]
+ */
+export function createStatusReads({ handle, versions, needs, readyCounts, projects, now = Date.now }) {
+  let kept = null; // { key, expiresAt, snapshot }
+  let inflight = null;
+
+  const by = (rows) => { const m = new Map(); for (const r of rows) { const k = r.project_slug; if (!m.has(k)) m.set(k, []); m.get(k).push(r); } return m; };
+
+  async function build(needsNow, version) {
+    const t = now();
+    const list = await projects();
+    const hourEnd = Math.floor(t / HOUR_MS) * HOUR_MS + HOUR_MS;
+    const stripStart = hourEnd - 24 * HOUR_MS;
+    const live = by(handle.all(SQL.live));
+    const failed = by(handle.all(SQL.failed, t - FAILED_WINDOW_MS));
+    const ended = by(handle.all(SQL.ended, t - SINCE_LOOK_CAP_MS));
+    const limits = by(handle.all(SQL.limits));
+    const gates = by(handle.all(SQL.waits));
+    const launchable = new Map(handle.all(SQL.launchable, t).map((r) => [r.project_slug, r.n]));
+    const marks = new Map(handle.all(SQL.marks).map((r) => [r.project_slug, r.last_looked_at]));
+    const ready = readyCounts();
+    const count = (rows, status) => rows?.find((r) => r.status === status)?.n ?? 0;
+
+    let oldestFailed = Infinity;
+    const out = [];
+    for (const { slug, name } of list) {
+      const running = count(live.get(slug), "running");
+      const queued = count(live.get(slug), "queued");
+      const failedRuns = failed.get(slug) ?? [];
+      for (const f of failedRuns) oldestFailed = Math.min(oldestFailed, f.ended_at);
+      const lastLookedAt = marks.get(slug) ?? null;
+      const since = lastLookedAt == null ? t - DAY_MS : Math.max(lastLookedAt, t - SINCE_LOOK_CAP_MS);
+      const finished = (ended.get(slug) ?? []);
+      const finishedSinceLook = finished.filter((r) => r.status === "done" && r.ended_at > since).length;
+      const strip = Array(24).fill(0);
+      for (const r of finished) if (r.ended_at >= stripStart && r.status !== "lost") strip[Math.min(23, Math.floor((r.ended_at - stripStart) / HOUR_MS))] += 1;
+      const planWaits = (limits.get(slug) ?? []).map((l) => ({ kind: PROVIDER_WAIT, provider: l.label || l.provider, count: l.n, until: l.until }));
+      const gateWaits = (gates.get(slug) ?? []).filter((g) => GATE_WAIT[g.kind]).map((g) => ({ kind: GATE_WAIT[g.kind], count: g.n }));
+      const limitRows = planWaits.reduce((n, w) => n + w.count, 0);
+      const waitRows = (gates.get(slug) ?? []).reduce((n, g) => n + g.n, 0);
+      const needsHere = needsNow.counts.byProject[slug] ?? 0;
+      const status = statusOf({ needs: needsHere, failed: failedRuns.length, running, queued, waiting: waitRows, limits: limitRows, launchable: launchable.get(slug) ?? 0 });
+      const next = handle.get(SQL.nextUp, slug, t);
+      out.push({
+        slug, name, status, strip, running, needs: needsHere, ready: ready.byProject[slug] ?? 0,
+        facts: {
+          running, queued, finishedSinceLook, needs: needsHere, ready: ready.byProject[slug] ?? 0, failedOpen: failedRuns.length,
+          waits: [...planWaits, ...gateWaits], nextUp: next ? { itemId: next.id, number: next.number, title: next.title } : null,
+        },
+      });
+    }
+    const sum = (f) => out.reduce((n, p) => n + f(p), 0);
+    const waits = new Map();
+    for (const w of out.flatMap((p) => p.facts.waits)) {
+      const key = `${w.kind}\u0000${w.provider ?? ""}`;
+      const had = waits.get(key);
+      waits.set(key, had ? { ...had, count: had.count + w.count, ...(w.until != null ? { until: Math.min(had.until ?? Infinity, w.until) } : {}) } : { ...w });
+    }
+    const box = {
+      needs: needsNow.counts.total, ready: ready.total,
+      facts: { running: sum((p) => p.running), queued: sum((p) => p.facts.queued), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()], nextUp: null },
+    };
+    return {
+      version,
+      expiresAt: Math.min(t + MAX_AGE_MS, hourEnd, oldestFailed + FAILED_WINDOW_MS),
+      counts: { box: { needs: box.needs, ready: box.ready }, projects: Object.fromEntries(out.map((p) => [p.slug, { status: p.status.state, needs: p.needs, ready: p.ready, running: p.running }])) },
+      home: { box, projects: out.map((p) => ({ slug: p.slug, name: p.name, status: p.status.state, facts: p.facts, strip: p.strip })) },
+      rule: Object.fromEntries(out.map((p) => [p.slug, p.status])),
+    };
+  }
+
+  /** The snapshot of the box now: kept until something it was built from moves (see the header). */
+  async function snapshot() {
+    const version = versions.box(); // read before the build: a write during it leaves the snapshot older than the box, so the next read builds again
+    const needsNow = await needs.get();
+    const key = `${version}:${needsNow.stamp}`;
+    if (kept && kept.key === key && now() < kept.expiresAt) return kept;
+    if (inflight?.key === key) return inflight.promise;
+    const promise = (async () => {
+      const built = await build(needsNow, version);
+      kept = { key, ...built };
+      return kept;
+    })().finally(() => { if (inflight?.promise === promise) inflight = null; });
+    inflight = { key, promise };
+    return promise;
+  }
+
+  return {
+    snapshot,
+    async counts() { const s = await snapshot(); return { version: s.version, ...s.counts }; },
+    async home() { const s = await snapshot(); return { version: s.version, ...s.home }; },
+    /** One project's status block (`state` and the rule table with its counts): what the project page's pill explains (W4 reads it). */
+    async statusOf(slug) { return (await snapshot()).rule[slug] ?? null; },
+  };
+}

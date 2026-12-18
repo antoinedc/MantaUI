@@ -22,8 +22,11 @@ export const WORK_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS item_run_ended_at ON item_run(ended_at) WHERE ended_at IS NOT NULL;
   CREATE INDEX IF NOT EXISTS item_run_branch  ON item_run(project_slug, branch) WHERE branch IS NOT NULL;
   CREATE INDEX IF NOT EXISTS item_run_session ON item_run(session_id);
+  CREATE INDEX IF NOT EXISTS item_run_failed  ON item_run(ended_at) WHERE status='failed'; -- the status rule's "failed in the last 24 h": only failed runs are in it
   CREATE INDEX IF NOT EXISTS item_link_ref    ON item_link(kind, ref);
-  CREATE TABLE IF NOT EXISTS work_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);`;
+  CREATE INDEX IF NOT EXISTS item_next        ON item(project_slug, priority, number) WHERE state_category='open' AND held IS NULL; -- "next up": the best open item of a project, by priority
+  CREATE TABLE IF NOT EXISTS work_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS project_mark (project_slug TEXT PRIMARY KEY, last_looked_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);`;
 
 /** Creates the run table, its indexes and `work_meta` on an open request-store handle that is already at schema 4 (it needs `item_link`). */
 export function ensureWorkSchema(db) {

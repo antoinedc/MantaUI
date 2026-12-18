@@ -670,8 +670,8 @@ export function createTrackerEngine({
     timer?.unref?.();
   }
   /** After a write: tell the listeners, re-arm the timer, and (unless the writer is the dispatcher itself) launch what is due now. */
-  function wrote({ kick = true } = {}) {
-    try { onChange(); } catch (e) { log.warn?.(`[tracker] change hook failed: ${e?.message ?? e}`); }
+  function wrote({ kick = true, projects = null } = {}) {
+    try { onChange(projects ? { projects } : undefined); } catch (e) { log.warn?.(`[tracker] change hook failed: ${e?.message ?? e}`); }
     rearm();
     if (kick && autoKick && !kickPending && launchable(1).length) {
       kickPending = true;
@@ -2693,7 +2693,7 @@ export function createTrackerEngine({
    */
   const workSeam = {
     get, all, run, itemRow, event, insertItem, ensureProject, oneLine, normalise,
-    tx: (fn) => { const out = h.tx(fn); wrote({ kick: false }); return out; },
+    tx: (fn, { projects = null } = {}) => { const out = h.tx(fn); wrote({ kick: false, projects }); return out; }, // `projects`: the projects the write touched (the change hook's argument), when the caller knows
     /** The item a launch names (`#n` or `itm_…`) in a project, or null. */
     itemNamed(project, ref) {
       try {
