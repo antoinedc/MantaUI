@@ -204,6 +204,10 @@ As built (W2): the id tie-break is `DESC` on every list index so a keyset page i
 | A PR exists for a run's branch | (1) `work.runEnded` when `code_version` is set and the job has a branch; (2) a bounded catch-up pass every 10 min over runs ended in the last 24 h with a branch, a code version and no PR artifact yet (≤ 20 branches per pass, oldest first) | `kind=link`, `source=pull-request`, `title` = PR title, `payload.pr = {repo, number, state}`, `version_key = pr:<repo>#<n>`; only for an **open** PR; a closed or merged PR later sets nothing (it stays as history) |
 | `deliver` | new route, §2.4 | per its arguments |
 
+- **As built (W6), PR artifacts:** `src/server/work/pullArtifacts.mjs`.
+  - Open PRs include drafts (a background job opens at most a draft); `payload.pr.state` says which. `onRunEnded` is called from the delegate engine's `afterJobEnded` (index.mjs), not awaited; W1's `work.runEnded` can call it instead.
+  - The run source of the catch-up pass is `endedRuns` (today the delegate engine's records, a shared snapshot); W1 swaps it for an `item_run` query. The project, item and request come from `runs.producerOf(session, {jobId})`.
+  - The catch-up pass asks never-asked branches first, then the one asked longest ago, then the oldest run, so a branch that never gets a PR can't starve the others; a branch is asked about at most once per 30 minutes; a run that already has a PR artifact (`book.jobsWith`) is not asked about; a run with no known project spends no forge call.
 - Every writer is idempotent on `source_key`.
 - A writer failure is logged and never changes the tool's answer (rule 0.5). A sweep does **not** retry it, because the tool call has its own record in the transcript (accepted loss, counted in the gate).
 
@@ -215,6 +219,12 @@ As built (W2): the id tie-break is `DESC` on every list index so a keyset page i
 - **Answer:** `{ok, id, title}`. The model mentions it in one sentence.
 - **Guidance:** one line in the lead brief and the specialist job boilerplate (`buildJobPrompt`): "When the founder asks for text to paste or a document to read, deliver it with `deliver`; mention it in one sentence." This is a `GUIDANCE.md` edit with history.
 - Listed in `V2_ONLY` (`scripts/opencode-v2/plugin-pack.test.mjs`). It is not in any tool-scope group: jobs and the lead both need it.
+- **As built (W6):**
+  - Box side `src/server/work/deliver.mjs`, composed in `wiring.mjs`; the route is in `createArtifactToolRoutes`. Errors are plain sentences (400 bad argument, 403 unverifiable call, 409 conversation in no project, 503 couldn't read opencode), never a silent success.
+  - The producer is bound by `recorder.bindProducer`, the same as `send_file`. A `file` is copied to the outbox through `pushArtifact` with no receipt capture (the call is a `deliver` call, not a `send_file` one), silently (`announce:false`); the path must resolve (symlinks too) inside the session's folder.
+  - `body` is written to `statePath("artifacts", <id>.md)` before the row (the book's `record` takes the id); the file is removed again when the row can't be recorded or the call was a retry.
+  - A retried call is answered with the first call's `{ok, id, title}`. `deliver` is kept direct by name in `tools/codemode.ts` (it sends its call id) and denied in agent trials.
+  - The guidance line is not in `GUIDANCE.md` (since 16 Dec that file carries only boundaries no tool states): it is in the tool description, in the lead brief's handoff mechanics (`agents.mjs` `MECHANICS`) and in the specialist job prompt (`buildJobPrompt`).
 
 ### 2.5 Seen and dismiss
 
