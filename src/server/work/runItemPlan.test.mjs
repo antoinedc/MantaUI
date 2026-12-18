@@ -50,5 +50,5 @@ test("the run table and its indexes are made once, survive a restart and leave t
   const reopened = createRequestStore({ path: w.path }).trackerHandle();
   assert.equal(reopened.get("SELECT value FROM work_meta WHERE key='k'").value, "v");
   assert.equal(reopened.get("PRAGMA user_version").user_version, 4);
-  assert.equal(reopened.all("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'item_run%'").length, 6);
+  assert.equal(reopened.all("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'item_run%'").length, 7);
 });
