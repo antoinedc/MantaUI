@@ -8,7 +8,7 @@ import { SQL as MARK_SQL, TOPICS_SQL } from "./projectMark.mjs";
 import { planOf, planProblems } from "./queryPlan.mjs";
 import { statusWorld } from "./statusWorld.mjs";
 
-const BUSY = ["item_run", "item_event", "item", "item_link", "dispatch", "item_label", "artifact", "project_mark"];
+const BUSY = ["item_run", "item_event", "item", "item_link", "dispatch", "item_label", "artifact"];
 // the live runs: a partial index that holds only the runs in flight (at most the box's job cap and its queue)
 const LIVE_INDEX = ["item_run_live"];
 
@@ -31,11 +31,11 @@ test("A9.1 each status statement starts from the index the spec names for it", (
   assert.ok(!planOf(h, SQL.ended).some((s) => /TEMP B-TREE/.test(s)), "newest first comes from the index, with no sort");
 });
 
-test("A9.1 the only whole-table reads are of the two wait tables, which hold a row per waiting task only", (t) => {
+test("A9.1 the only whole-table reads are of the two wait tables (a row per waiting task) and the marks (a row per project)", (t) => {
   const h = statusWorld(t).store.trackerHandle();
   const scans = [];
   for (const [name, sql] of Object.entries(SQL)) for (const step of planOf(h, sql)) if (/^SCAN /.test(step) && !step.includes("item_run_live")) scans.push(`${name}: ${step.split(" ").slice(0, 2).join(" ")}`);
-  assert.deepEqual(scans.sort(), ["limits: SCAN tl", "waits: SCAN w"]);
+  assert.deepEqual(scans.sort(), ["limits: SCAN tl", "marks: SCAN project_mark", "waits: SCAN w"]);
 });
 
 test("A9.1 every statement is bounded: a LIMIT, a time window, a key, or the rows of waiting tasks", () => {
