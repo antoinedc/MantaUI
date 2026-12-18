@@ -916,19 +916,39 @@ test("BET-493: a distinct-device claim leaves the primary (desktop) and existing
 test("pairMintRefusal: POST with X-Manta-Pair: 1 and no Origin is allowed; anything else is refused with its status", async () => {
   const { pairMintRefusal, PAIR_HEADER } = await import("./auth.mjs");
   assert.equal(PAIR_HEADER, "x-manta-pair");
-  const ok = { method: "POST", headers: { "x-manta-pair": "1" } };
+  const boxToken = HEX32;
+  const bearer = { authorization: `Bearer ${boxToken}` };
+  const ok = { method: "POST", boxToken, headers: { "x-manta-pair": "1", ...bearer } };
   assert.equal(pairMintRefusal(ok), null);
-  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", "user-agent": "curl/8" } }), null);
+  assert.equal(pairMintRefusal({ ...ok, headers: { ...ok.headers, "user-agent": "curl/8" } }), null);
   // a GET (the old form, and what a page's <img>/fetch could send) is 405
-  assert.deepEqual(pairMintRefusal({ method: "GET", headers: { "x-manta-pair": "1" } }), { status: 405, error: "use POST with the X-Manta-Pair: 1 header", allow: "POST" });
-  assert.equal(pairMintRefusal({ method: "GET", headers: {} }).status, 405);
-  assert.equal(pairMintRefusal({ method: "DELETE", headers: { "x-manta-pair": "1" } }).status, 405);
+  assert.deepEqual(pairMintRefusal({ method: "GET", boxToken, headers: { "x-manta-pair": "1", ...bearer } }), { status: 405, error: "use POST with the X-Manta-Pair: 1 header", allow: "POST" });
+  assert.equal(pairMintRefusal({ method: "GET", boxToken, headers: {} }).status, 405);
+  assert.equal(pairMintRefusal({ method: "DELETE", boxToken, headers: { "x-manta-pair": "1", ...bearer } }).status, 405);
   // a POST without the header (a plain form post from a web page) is refused
-  assert.equal(pairMintRefusal({ method: "POST", headers: {} }).status, 403);
-  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "0" } }).status, 403);
-  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "yes" } }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", boxToken, headers: { ...bearer } }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", boxToken, headers: { "x-manta-pair": "0", ...bearer } }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", boxToken, headers: { "x-manta-pair": "yes", ...bearer } }).status, 403);
   // a browser always sends Origin on a cross-origin request; the CLI never does
-  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", origin: "https://evil.example" } }).status, 403);
-  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", origin: "null" } }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", boxToken, headers: { "x-manta-pair": "1", origin: "https://evil.example", ...bearer } }).status, 403);
+  assert.equal(pairMintRefusal({ method: "POST", boxToken, headers: { "x-manta-pair": "1", origin: "null", ...bearer } }).status, 403);
   assert.deepEqual(pairMintRefusal(), pairMintRefusal({}));
+});
+
+test("pairMintRefusal: minting needs the box token — any other local process is refused with 401 (#77)", async () => {
+  const { pairMintRefusal } = await import("./auth.mjs");
+  const boxToken = HEX32;
+  const other = "b".repeat(32);
+  const base = { method: "POST", boxToken };
+  const withAuth = (authorization) => ({ ...base, headers: { "x-manta-pair": "1", ...(authorization === undefined ? {} : { authorization }) } });
+  // the two requests an unprivileged local process can make with no file read: no token, a wrong token
+  assert.equal(pairMintRefusal(withAuth(undefined)).status, 401);
+  assert.equal(pairMintRefusal(withAuth("")).status, 401);
+  assert.equal(pairMintRefusal(withAuth(`Bearer ${other}`)).status, 401);
+  assert.equal(pairMintRefusal(withAuth("Bearer not-a-token")).status, 401);
+  assert.equal(pairMintRefusal(withAuth(`Bearer ${boxToken}`)), null);
+  // fails closed when the server has no token to compare with
+  assert.equal(pairMintRefusal({ method: "POST", headers: { "x-manta-pair": "1", authorization: `Bearer ${boxToken}` } }).status, 401);
+  // the refusal body names the fix, class 2 (plain, no internals)
+  assert.match(pairMintRefusal(withAuth(undefined)).error, /box token/);
 });

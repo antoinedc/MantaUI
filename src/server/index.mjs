@@ -4011,7 +4011,7 @@ const handleRequest = async (req, res) => {
   }
 
   // ---------- Auth pairing handshake (UNAUTHENTICATED, rate-limited) ----------
-  // POST   /auth/pair            → {pairing_code, box_id, expiresAt}   (header `X-Manta-Pair: 1`, no Origin; GET → 405)
+  // POST   /auth/pair            → {pairing_code, box_id, expiresAt}   (header `X-Manta-Pair: 1`, `Authorization: Bearer <box token>`, no Origin; GET → 405, no/wrong token → 401)
   //                                Mint a one-time, ~5-min code. The desktop
   //                                shows it (and encodes box_id+code in a QR
   //                                for mobile).
@@ -4049,14 +4049,14 @@ const handleRequest = async (req, res) => {
     }
     try {
       if (path === "/auth/pair") {
-        const refusal = pairMintRefusal({ method: req.method, headers: req.headers });
+        const refusal = pairMintRefusal({ method: req.method, headers: req.headers, boxToken: boxAuth.box_token });
         if (refusal) {
           if (refusal.allow) res.setHeader("Allow", refusal.allow);
           respondJson(res, refusal.status, { error: refusal.error });
           return;
         }
-        // Minting a code is LOCAL-ONLY (the `manta pair` CLI / SSH forward).
-        // Remote-reachable minting would let anyone claim the box_token in two
+        // Minting a code is LOCAL-ONLY and needs the box token (the `manta pair` CLI, run on the box;
+        // `ssh box manta pair` from elsewhere). Remote-reachable minting would let anyone claim the box_token in two
         // requests. Loopback alone is insufficient — cloudflared proxies public
         // traffic from 127.0.0.1 — so also reject proxy-injected forwarding
         // headers. See isLocalDirectRequest in auth.mjs (reused via
