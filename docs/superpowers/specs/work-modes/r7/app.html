@@ -314,7 +314,12 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 .achat{display:grid;grid-template-columns:30px 1fr auto;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0 12px 38px}
 .achat .akind{width:30px;height:30px}
 .chip.ok{background:var(--ok-bg);color:var(--ok);margin-left:6px}
-.atitle{all:unset;cursor:pointer;font-weight:550;border-radius:4px;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color .15s}.atitle:hover{color:var(--brand);text-decoration-color:currentColor}.atitle:focus-visible{outline:2px solid var(--brand);outline-offset:2px}.q .atitle{font:inherit}.dayh{font:600 12px var(--sans);color:var(--tx3);padding:14px 18px 6px;border-top:1px solid var(--line)}.dayh:first-child{border-top:0}.dayh+.arow{border-top:0}</style></head><body>
+.atitle{all:unset;cursor:pointer;font-weight:550;border-radius:4px;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color .15s}.atitle:hover{color:var(--brand);text-decoration-color:currentColor}.atitle:focus-visible{outline:2px solid var(--brand);outline-offset:2px}.q .atitle{font:inherit}.dayh{font:600 12px var(--sans);color:var(--tx3);padding:14px 18px 6px;border-top:1px solid var(--line)}.dayh:first-child{border-top:0}.dayh+.arow{border-top:0}.fgroups{display:grid;gap:8px;margin:20px 0 20px;padding:12px 14px;background:var(--surface);border:1px solid var(--line);border-radius:12px}
+.frow{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.frow+.frow{border-top:1px solid var(--line);padding-top:8px}
+.flab{width:64px;font:600 12px var(--sans);color:var(--tx3)}
+.fgroups .cstates{margin:0}.cstates .n{color:var(--tx3);font-weight:500;margin-left:5px}.cstates button[aria-pressed=true] .n{color:inherit;opacity:.7}
+.dayc{margin:0 0 16px}.dayc .dayh{border-top:0;padding:12px 18px 4px}
+</style></head><body>
 <div id="boot" aria-hidden="true"><span class="ml" style="width:92px;height:92px"><svg width="92" height="92" viewBox="0 0 92 92"><circle class="o" cx="46.0" cy="46.0" r="44.50" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-dasharray="78.29 201.31"/><circle class="i" cx="46.0" cy="46.0" r="34.71" fill="none" stroke="var(--brand)" stroke-opacity=".4" stroke-width="3" stroke-linecap="round" stroke-dasharray="47.98 170.11"/></svg><span class="mark" style="width:46px;height:30px"></span></span></div>
 <div class="mock" role="note"><b>Round 7 mockup · one file</b><span>Studies:</span><a href="#needs" style="color:#F0ABFC">Card</a><a href="#composer" style="color:#F0ABFC">Composer</a><button type="button" id="dk" aria-pressed="false">Dark</button><button type="button" id="clear" aria-pressed="false" title="Simulate: every decision answered">All answered</button></div>
 <div class="win">
@@ -373,7 +378,7 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 <main class="screen" id="artifacts" hidden style="height:100vh">
  <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a><a role="tab" aria-selected="true" href="#artifacts">Artifacts</a><a role="tab" aria-selected="false" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" href="#" title="Today's file explorer, unchanged">File explorer</a></div><span class="new">New</span></div>
  <div class="page"><h1>Artifacts</h1><p class="lede">Everything the agents made for you in Envie: links, text to paste, files and reports. Each one links back to its task and to the message that asked for it.</p>
-  <div class="cstates" id="afil" role="group" aria-label="Filter by kind" style="margin-top:20px"><button aria-pressed="true" data-k="all">All</button><button aria-pressed="false" data-k="text">Text</button><button aria-pressed="false" data-k="link">Links</button><button aria-pressed="false" data-k="file">Files</button><button aria-pressed="false" data-k="report">Reports</button></div>
+  <div class="fgroups" style="margin-top:20px"><div class="frow"><span class="flab">Type</span><div class="cstates" id="afil" role="group" aria-label="Type"><button aria-pressed="true" data-k="all">All</button><button aria-pressed="false" data-k="text">Text</button><button aria-pressed="false" data-k="link">Links</button><button aria-pressed="false" data-k="file">Files</button><button aria-pressed="false" data-k="report">Reports</button></div></div></div>
   <div class="card rdlist" data-scope="all"></div>
   <p class="small muted" style="margin-top:10px">Images, plans and links pasted in the conversation stay in the conversation's Artifacts panel, as today.</p></div>
 </main>
@@ -381,11 +386,10 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 <main class="screen" id="artifacts-all" hidden style="height:100vh">
  <div class="top"><b>Artifacts</b><span class="new">New</span></div>
  <div class="page"><h1>Artifacts</h1>
-  <div id="gfil" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:20px 0 16px">
-   <div class="cstates" role="group" aria-label="Project" style="margin:0"><button aria-pressed="false" data-p="Envie">Envie</button><button aria-pressed="false" data-p="Ronda">Ronda</button><button aria-pressed="false" data-p="MantaUI">MantaUI</button></div>
-   <div class="cstates" role="group" aria-label="Type" style="margin:0"><button aria-pressed="false" data-k="text">Text</button><button aria-pressed="false" data-k="link">Links</button><button aria-pressed="false" data-k="file">Files</button><button aria-pressed="false" data-k="report">Reports</button></div>
-   <button class="btn ghost" id="gclear" hidden>Clear filters</button></div>
-  <div class="card" id="gall"></div></div>
+  <div id="gfil" class="fgroups">
+   <div class="frow"><span class="flab">Project</span><div class="cstates" role="group" aria-label="Project"><button aria-pressed="true" data-p="*">All</button><button aria-pressed="false" data-p="Envie">Envie</button><button aria-pressed="false" data-p="Ronda">Ronda</button><button aria-pressed="false" data-p="MantaUI">MantaUI</button></div></div>
+   <div class="frow"><span class="flab">Type</span><div class="cstates" role="group" aria-label="Type"><button aria-pressed="true" data-k="*">All</button><button aria-pressed="false" data-k="text">Text</button><button aria-pressed="false" data-k="link">Links</button><button aria-pressed="false" data-k="file">Files</button><button aria-pressed="false" data-k="report">Reports</button></div><button class="btn ghost" id="gclear" hidden style="margin-left:auto">Clear filters</button></div></div>
+  <div id="gall"></div></div>
 </main>
 <!-- SESSIONS -->
 <main class="screen" id="sessions" hidden style="height:100vh">
@@ -731,10 +735,13 @@ function arow(a,scope){return `<div class="arow ${a.seen&&(scope==='home'||scope
 let gP=new Set(),gK=new Set();
 const fDay=new Intl.DateTimeFormat(undefined,{dateStyle:'medium'});
 function dayLabel(d){const y=new Date(NOWD);y.setDate(y.getDate()-1);return d.toDateString()===NOWD.toDateString()?'Today':d.toDateString()===y.toDateString()?'Yesterday':fDay.format(d)}
-function renderGlobal(){const l=$('#gall');const list=A.filter(a=>(!gP.size||gP.has(a.p))&&(!gK.size||gK.has(a.k))).sort((x,y)=>y.at-x.at);let h='',last='';
- list.forEach(a=>{const dl=dayLabel(a.at);if(dl!==last){h+=`<div class="dayh">${dl}</div>`;last=dl}h+=arow(a,'global')});
- l.innerHTML=h||'<p class="muted" style="padding:16px 18px;margin:0">No artifacts match these filters.</p>';
- $$('#gfil [data-p]').forEach(b=>b.setAttribute('aria-pressed',gP.has(b.dataset.p)));$$('#gfil [data-k]').forEach(b=>b.setAttribute('aria-pressed',gK.has(b.dataset.k)));$('#gclear').hidden=!(gP.size||gK.size)}
+function renderGlobal(){const okP=a=>!gP.size||gP.has(a.p),okK=a=>!gK.size||gK.has(a.k);const list=A.filter(a=>okP(a)&&okK(a)).sort((x,y)=>y.at-x.at);const days=[];
+ list.forEach(a=>{const dl=dayLabel(a.at);if(!days.length||days[days.length-1].l!==dl)days.push({l:dl,r:[]});days[days.length-1].r.push(a)});
+ $('#gall').innerHTML=days.map(d=>`<section class="card dayc" aria-label="${d.l}"><div class="dayh">${d.l}</div>${d.r.map(a=>arow(a,'global')).join('')}</section>`).join('')||'<div class="card"><p class="muted" style="padding:16px 18px;margin:0">No artifacts match these filters.</p></div>';
+ $$('#gfil [data-p]').forEach(b=>{const v=b.dataset.p;b.setAttribute('aria-pressed',v==='*'?!gP.size:gP.has(v));const n=A.filter(a=>okK(a)&&(v==='*'||a.p===v)).length;b.innerHTML=(v==='*'?'All':v)+`<span class="n">${n}</span>`});
+ $$('#gfil [data-k]').forEach(b=>{const v=b.dataset.k;b.setAttribute('aria-pressed',v==='*'?!gK.size:gK.has(v));const n=A.filter(a=>okP(a)&&(v==='*'||a.k===v)).length;b.innerHTML=(v==='*'?'All':KL[v])+`<span class="n">${n}</span>`});
+ $('#gclear').hidden=!(gP.size||gK.size)}
+const KL={text:'Text',link:'Links',file:'Files',report:'Reports'};
 function renderArt(){$$('.rdlist').forEach(l=>{const sc=l.dataset.scope;const list=sc==='all'?A.filter(a=>a.p==='Envie'&&(afilter==='all'||a.k===afilter)):A.filter(a=>(!a.seen||a._fading)&&(sc==='home'||a.p==='Envie'));l.innerHTML=list.map(a=>arow(a,sc)).join('')||(sc==='all'?'<p class="muted" style="padding:16px 18px;margin:0">Nothing of this kind yet.</p>':'')});
  const n=A.filter(a=>!a.seen&&a.p==='Envie').length;$$('.readybadge').forEach(b=>{b.textContent=n;b.hidden=!n});$$('.chip.ok.ready').forEach(b=>{b.textContent=n+' ready';b.hidden=!n});
  $$('.readysec').forEach(s=>s.hidden=!$('.arow',s));if($('#gall'))renderGlobal()}
@@ -753,8 +760,8 @@ function openActx(id){const a=A.find(x=>x.id===id),c=CXA[id];$('#ctx').innerHTML
 $$('.achat [data-ic]').forEach(e=>e.innerHTML=akic(e.dataset.ic));$$('.achat [data-sub]').forEach(e=>e.textContent=sub(A.find(a=>a.id===e.dataset.sub)));
 document.addEventListener('click',e=>{const p=e.target.closest('[data-prim]');if(p){prim(p.dataset.prim);if(p.closest('.achat'))p.textContent='Copied';return}const c=e.target.closest('[data-actx]');if(c){openActx(c.dataset.actx);return}const s=e.target.closest('[data-seen]');if(s){seen(s.dataset.seen);return}
  const u=e.target.closest('[data-upd]');if(u){const who=u.dataset.upd;setTimeout(()=>{const t=$('#cmpManta textarea');t.value=`Update ${who} to `;t.focus();t.setSelectionRange(t.value.length,t.value.length);$('#cmpManta')._c.val=t.value},60)}});
-$$('#gfil [data-p],#gfil [data-k]').forEach(b=>b.onclick=()=>{const set=b.dataset.p?gP:gK,v=b.dataset.p||b.dataset.k;set.has(v)?set.delete(v):set.add(v);renderGlobal()});$('#gclear').onclick=()=>{gP.clear();gK.clear();renderGlobal()};
-$$('#afil button').forEach(b=>b.onclick=()=>{afilter=b.dataset.k;$$('#afil button').forEach(x=>x.setAttribute('aria-pressed',x===b));renderArt()});
+$$('#gfil [data-p],#gfil [data-k]').forEach(b=>b.onclick=()=>{const set=b.dataset.p?gP:gK,v=b.dataset.p||b.dataset.k;if(v==='*')set.clear();else set.has(v)?set.delete(v):set.add(v);renderGlobal()});$('#gclear').onclick=()=>{gP.clear();gK.clear();renderGlobal()};
+$$('#afil button').forEach(b=>{const v=b.dataset.k,n=A.filter(a=>a.p==='Envie'&&(v==='all'||a.k===v)).length;b.innerHTML=b.textContent+`<span class="n">${n}</span>`;b.onclick=()=>{afilter=v;$$('#afil button').forEach(x=>x.setAttribute('aria-pressed',x===b));renderArt()}});
 renderArt();
 
 </script></body></html>

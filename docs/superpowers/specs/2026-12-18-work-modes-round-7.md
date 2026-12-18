@@ -121,6 +121,7 @@ An artifact is something an agent made **for you to use**, tied to a task and to
   - Unopened artifacts keep their green "new" dot, as on Home.
   - Dismiss stays in the Ready sections only.
 - **Empty state:** one quiet line, "No artifacts match these filters."
+- **Layout:** the filters sit in one bordered panel with two labelled rows, **Project** and **Type**, each with an "All" chip and live counts per chip; the project Artifacts tab's type filter uses the same row. Each day (Today, Yesterday, then locale dates) is its own card, with its header inside and space between cards.
 - **Backend read (New):** `artifacts:list` across projects.
   - **Filters:** `projects[]` and `kinds[]`, both optional.
   - **Order:** newest first by `created_at`.
