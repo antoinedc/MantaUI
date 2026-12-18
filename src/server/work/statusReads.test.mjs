@@ -339,8 +339,7 @@ test("a run that was lost (its record is gone, nothing says how it ended) is not
   const w = statusWorld(t);
   await w.run();
   await w.ended("done", { agoMs: 60_000 });
-  w.binder.sweep([]).catch(() => {});
-  await new Promise((r) => setImmediate(r));
+  await w.binder.sweep([]);
   assert.equal(w.sql("SELECT COUNT(*) AS n FROM item_run WHERE status='lost'").n, 1, "the live run was settled as lost");
   assert.equal((await w.home()).strip.reduce((a, b) => a + b, 0), 1, "only the run that really ended");
 });
