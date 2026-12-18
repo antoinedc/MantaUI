@@ -25,13 +25,13 @@ test("a session lookup that can't answer makes the backfill wait and ask again; 
     const { work } = workFor(fx, { readSession: async () => (state === "unknown" ? { state: "unknown" } : { state: "found", session: { directory: "/x" } }) });
     const first = await work.backfill();
     assert.equal(first.status, "deferred");
-    assert.equal(fx.book.meta.get("artifact_backfill"), null, "not marked done");
-    assert.equal(fx.book.all({}).rows.length, 0);
+    assert.equal(work.book.meta.get("artifact_backfill"), null, "not marked done");
+    assert.equal(work.book.all({}).rows.length, 0);
     state = "found";
     const second = await work.backfill();
     assert.equal(second.status, "done");
-    assert.equal(fx.book.all({}).rows.length, 1, "the artifact is there once the session could be placed");
-    assert.equal(fx.book.all({}).rows[0].project, "envie");
+    assert.equal(work.book.all({}).rows.length, 1, "the artifact is there once the session could be placed");
+    assert.equal(work.book.all({}).rows[0].project, "envie");
   } finally { fx.close(); }
 });
 
