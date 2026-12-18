@@ -48,7 +48,7 @@
 +# Item #78: the two filesystems are judged and reclaimed SEPARATELY. The volume has its own list (regrowable
 +# npm/pnpm caches, docker builder cache); root has its own (a real /tmp/opencode, old /tmp entries, regrowable
 +# ~/.cache dirs) - what grows on root used to have no reclaimer at all. Each run also checks that /tmp/opencode
-+# is still the link to the volume (it never moves live scratch itself: the manta server re-links it while idle),
++# is still the link to the volume (it never moves live scratch itself, nor does the manta server: a deleted link is restored by the server, a real folder is re-linked by hand),
 +# and when a filesystem is STILL low it tells the user (manta /api/notify, at most every 6 h) and writes the
 +# same text to $STATE_DIR/last-alert.txt (the journal is vacuumed, so it is not the only record).
  VOL=${VOL:-/mnt/HC_Volume_105783934}
@@ -79,7 +79,7 @@
 +root_scratch_is_real_dir() { [ -d "$SCRATCH_LINK" ] && [ ! -L "$SCRATCH_LINK" ]; }
 +
 +# Invariant (every run, low or not): /tmp/opencode is a link to the volume's opencode-tmp. A real folder is logged, not moved:
-+# live jobs write there. The manta server re-links it at boot and every 10 min while nobody uses it, from the one-line record
++# live jobs write there. The manta server puts a DELETED link back at boot and every 10 min, from the one-line record
 +# below, which this guard keeps (the volume folder is what only this script knows).
 +INVARIANT_MSG=""
 +if [ -d "$SCRATCH_TARGET" ] && [ ! -f "$SCRATCH_RECORD" ] && [ -d "$(dirname "$SCRATCH_RECORD")" ]; then

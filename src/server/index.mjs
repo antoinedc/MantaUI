@@ -884,7 +884,7 @@ const { stop: stopRoutinesPoller } = startRoutinesPoller(routinesEngine);
 removeStaleTempFilesUnder(statePath())
   .then((n) => n > 0 && console.log(`[boot] removed ${n} leftover temp file(s) of failed saves from ${statePath()}`))
   .catch((e) => console.warn("[boot] sweep of leftover temp files failed:", e?.message ?? e));
-// Item #78: keeps /tmp/opencode on the data volume (restores the link when it is lost; moves a real folder there only while nobody uses it).
+// Item #78: puts the /tmp/opencode link to the data volume back when it is deleted (never moves a real folder: live jobs write there).
 startScratchLinkKeeper();
 
 // Deferred mobile-push deliveries (BET-1044): every 30s, resolve notifications
