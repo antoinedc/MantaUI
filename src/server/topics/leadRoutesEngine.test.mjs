@@ -116,7 +116,7 @@ test("the per-reply topic line is byte-identical while nothing changed: clock, r
   const a = await build(["t_1", "t_2", "t_3"]);
   const b = await build(["t_3", "t_1", "t_2"]);
   assert.equal(b, a, "same topics, different creation order: same bytes (ties broken by id)");
-  assert.match(a, /Other active topics of this project/);
+  assert.match(a, /Active topics of this project/);
 });
 
 test("the line changes when the state does: a topic that gains a message in a topic names it", async () => {

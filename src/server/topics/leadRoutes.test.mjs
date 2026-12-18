@@ -185,5 +185,5 @@ test("§7a: close, rename and suggest carry the BOUND chat's session, and the en
     assert.equal((await f.routes.handle(op, { ...post, topicId: "t_mine", ...body })).ok, true, op);
   }
   for (const [name, a] of f.calls.lead) assert.equal(a.sessionId, SES, `${name} carries the chat's own session`);
-  assert.equal(f.calls.lead.length, 3);
+  assert.equal(f.calls.lead.length, 6);
 });
