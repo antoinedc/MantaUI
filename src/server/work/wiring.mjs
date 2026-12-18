@@ -1,0 +1,68 @@
+// Composition of the artifact record for the box: the book on the request store's connection, the producer lookup, the recorder the file and
+// page tools call, the one-time backfill and the retention pass. index.mjs only supplies the box's own readers.
+import { rm } from "node:fs/promises";
+import { statePath } from "../../shared/paths.mjs";
+import { createArtifactBook } from "./artifactBook.mjs";
+import { createRunLookup } from "./runLookup.mjs";
+import { createArtifactRecorder, turnFromMessage } from "./artifactRecorder.mjs";
+import { backfillArtifacts } from "./artifactBackfill.mjs";
+
+/** The opencode reads the recorder makes (the producing message, the session's folder) wait at most this long. */
+export const OPENCODE_READ_TIMEOUT_MS = 2000;
+
+/** Run `fn(signal)`; reject if it takes longer than `ms` (and abort what it started). */
+export async function withTimeout(fn, ms, what) {
+  const ac = new AbortController();
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => { ac.abort(); reject(new Error(`${what} timed out after ${ms} ms`)); }, ms); });
+  try { return await Promise.race([fn(ac.signal), late]); } finally { clearTimeout(timer); }
+}
+
+/**
+ * Which project is this session's folder in? `null` ONLY when that is the answer: the session is gone, has no folder, or its folder is no
+ * project. When the box can't tell (opencode couldn't answer, the registry isn't up) it THROWS: a caller that treated "couldn't ask" as "no
+ * project" would drop the artifact (live) or mark the backfill finished too early (boot).
+ */
+export function createSessionPlacer({ readSession, ready, identify }) {
+  return async function projectOfSession(sessionID, { signal } = {}) {
+    const read = await readSession(sessionID, { signal });
+    if (read?.state === "missing") return null;
+    if (read?.state !== "found") throw new Error("couldn't read the session to place it");
+    const directory = read.session?.directory;
+    if (typeof directory !== "string" || !directory) return null;
+    await ready?.();
+    return (await identify(directory))?.slug ?? null;
+  };
+}
+
+export const artifactBodyPath = (id) => statePath("artifacts", `${id}.md`);
+
+/**
+ * @param {{ store: { trackerHandle(): object }, getMessage: (sessionID: string, messageID: string) => Promise<object|null>,
+ *   isUserAuthored: (messageID: string, o: {sessionID: string}) => boolean|Promise<boolean>,
+ *   readSession: (sessionID: string, o?: {signal?: AbortSignal}) => Promise<{state: string, session?: object}>, ready?: () => Promise<unknown>, identify: (directory: string) => Promise<{slug?: string}|null>,
+ *   publish: (evt: object) => void, listFiles: () => Promise<object[]>, loadPages: () => object[], pageUrl: (subdomain: string) => string|null,
+ *   projectName?: (slug: string) => string, timeoutMs?: number }} deps
+ */
+export function createArtifactWork({ store, getMessage, isUserAuthored, readSession, ready, identify, publish, listFiles, loadPages, pageUrl, projectName, timeoutMs = OPENCODE_READ_TIMEOUT_MS }) {
+  const place = createSessionPlacer({ readSession, ready, identify });
+  const projectOfSession = (sessionID) => withTimeout((signal) => place(sessionID, { signal }), timeoutMs, "placing a session");
+  const handle = store.trackerHandle();
+  const book = createArtifactBook({ handle, publish, projectName, bodyPath: artifactBodyPath, removeBody: (id) => rm(artifactBodyPath(id), { force: true }) });
+  const runs = createRunLookup({ handle });
+  const recorder = createArtifactRecorder({
+    book, runs, projectOfSession,
+    turnOf: ({ sessionID, messageID }) => withTimeout(async () => turnFromMessage(await getMessage(sessionID, messageID), { sessionID, isUserAuthored }), timeoutMs, "reading the producing message"),
+  });
+  let backfilled = false; // once it has finished (or was done on an earlier boot) the poller costs nothing
+  return {
+    book, runs, recorder,
+    async backfill() {
+      if (backfilled) return { status: "already-done" };
+      const out = await backfillArtifacts({ book, runs, listFiles, loadPages, pageUrl, projectOfSession });
+      backfilled = out.status !== "deferred";
+      return out;
+    },
+    prune: () => book.prune(),
+  };
+}

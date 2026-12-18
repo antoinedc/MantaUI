@@ -192,7 +192,7 @@ export async function pushArtifact(
   }
   const row = await statRow(dest, safe, sessionID, Date.now());
   if (capture) await capture.complete({ expiresAt: row.expiresAt });
-  return { ok: true, row };
+  return { ok: true, row, ...(capture ? { receiptId: capture.receiptId } : {}) };
 }
 
 // Remove expired artifacts (TTL past) and prune now-empty session dirs.
