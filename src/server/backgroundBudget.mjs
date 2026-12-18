@@ -80,6 +80,8 @@ export const WORK_CLASS = Object.freeze({
   "tracker-task": CLASS.ESSENTIAL,
   // sorting the existing conversations into topics (consolidated work, plan mode): a bounded batch of cheap calls that nobody waits for
   "topic-sorting": CLASS.BATCH,
+  // the short note under a Context link of an artifact or a decision card (work modes W5a): written once when the thing appears, so it is continuous work; below the tracker's own, and when the budget refuses the panel shows the agent's own words
+  "context-text": CLASS.CONTINUOUS,
 });
 export const WORK_TYPES = Object.freeze(Object.keys(WORK_CLASS));
 /** Router band that prices a model with no price of its own (§5.5). */
@@ -94,6 +96,7 @@ export const WORK_BANDS = Object.freeze({
   "tracker-triage": "fast",
   "tracker-task": "balanced",
   "topic-sorting": "fast",
+  "context-text": "fast",
   "curator-notes": "balanced",
   "curator-rules": "deep",
   "curator-skills": "deep",

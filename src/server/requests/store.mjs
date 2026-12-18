@@ -11,6 +11,7 @@ import { RequestError, refuse, requireObject, requireString } from "./errors.mjs
 import { copyStoreBeforeV3, migrateEvidenceToV3, rebuildJournalV3 } from "./schema3.mjs";
 import { migrateToV4 } from "./schema4.mjs";
 import { ensureArtifactSchema } from "../work/artifactSchema.mjs";
+import { ensureContextSchema } from "../work/contextSchema.mjs";
 
 export const REQUEST_SCHEMA_VERSION = 4;
 /** The only kinds of evidence tracking records: plain facts, none of which unlocks, blocks or closes anything. */
@@ -148,6 +149,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       }
       if (!d.prepare("PRAGMA table_info(tracker_limit)").all().some((c) => c.name === "parked_at")) d.exec("ALTER TABLE tracker_limit ADD COLUMN parked_at INTEGER"); // (a store an earlier build of the plan-limit book made)
       ensureArtifactSchema(d); // the work-modes artifact record (src/server/work): additive tables and indexes
+      ensureContextSchema(d); // the work-modes context text (src/server/work): additive table and indexes
       d.exec("PRAGMA journal_mode=WAL");
       chmodSync(path, 0o600);
       db = d;
