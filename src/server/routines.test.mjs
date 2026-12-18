@@ -195,7 +195,9 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
     },
   };
   let seq = 0;
+  w.itemIds = { "#3": "itm_three", itm_three: "itm_three" }; // the tracker's items of the routine's project, by the ref a person gives
   w.engine = createRoutinesEngine({
+    itemIdOf: async ({ item }) => w.itemIds[item] ?? null,
     load: async () => {
       if (w.beforeLoad) await w.beforeLoad();
       return w.store ? JSON.parse(JSON.stringify(w.store)) : null;
@@ -2962,6 +2964,23 @@ test("AC-1: a routine in a project starts as a background job of the project cha
   assert.equal(w.run(run.id).jobId, input.premint.jobId);
   assert.equal(w.run(run.id).status, "running");
   assert.equal(runWire(w.run(run.id)).chat, undefined, "the chosen chat stays on the box");
+});
+
+test("A1.1 a routine that names an item runs its job for that item; one that doesn't names none; an item the project doesn't have is refused; an empty item clears it", async () => {
+  const { w, r, run } = await jobRun({ item: "#3" });
+  assert.deepEqual(w.startedJobs[0].itemRef, { item: "itm_three", project: null }, "the stored id, resolved when the routine was made");
+  const stored = w.store.routines.find((x) => x.id === r.id);
+  assert.equal(stored.itemId, "itm_three");
+  await assert.rejects(w.make({ item: "#99" }), /No item #99 in this routine's project/);
+  await w.engine.update(r.id, { item: "" });
+  assert.equal("itemId" in w.store.routines.find((x) => x.id === r.id), false);
+  await w.engine.update(r.id, { item: "#3" });
+  assert.equal(w.store.routines.find((x) => x.id === r.id).itemId, "itm_three");
+  await assert.rejects(w.engine.update(r.id, { item: "#98" }), /No item #98/);
+  assert.equal(w.store.routines.find((x) => x.id === r.id).itemId, "itm_three", "a refused change leaves the routine as it was");
+  const plain = await jobRun();
+  assert.equal("itemRef" in plain.w.startedJobs[0], false);
+  assert.ok(run);
 });
 
 test("AC-1: the run's own session events never settle it: its job does", async () => {

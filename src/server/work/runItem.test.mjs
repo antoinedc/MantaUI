@@ -210,8 +210,17 @@ test("A1.8 R6: after its only run ends an unlabelled item is open; with an open 
   const labelled = w.job({ title: "Labelled work" });
   const { item: l } = await w.bind(labelled);
   await w.engine.label(you(), { item: l.id, add: ["L1"], note: "n" });
+  const h = w.store.trackerHandle();
+  h.run("UPDATE dispatch SET state='ended' WHERE item_id=?", l.id); // (its step is open but nothing waits to launch for it)
   w.end(labelled);
-  assert.equal(w.item(l.id).state_category, "active");
+  assert.equal(w.item(l.id).state_category, "active", "an open label keeps the item going");
+  // a launch still waiting keeps it too, label or not
+  const waiting = w.job({ title: "Waiting work" });
+  const { item: wi } = await w.bind(waiting);
+  await w.engine.label(you(), { item: wi.id, add: ["L1"], note: "n" });
+  h.run("UPDATE item_label SET removed_at=1 WHERE item_id=?", wi.id);
+  w.end(waiting);
+  assert.equal(w.item(wi.id).state_category, "active", "a waiting launch keeps the item going");
 });
 
 test("A1.8 R6 never wakes the sorter or sets a chase window for an item that has a priority", async (t) => {
