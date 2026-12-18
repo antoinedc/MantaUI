@@ -1,0 +1,33 @@
+// The status sentence is built from facts on the client (spec 2026-12-18-work-modes-backend §7). The fixture file pins it for the iOS port too.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { defaultTimeFormat, statusSentence } from "./workWords.mjs";
+
+const fixture = JSON.parse(readFileSync(new URL("./workWords.fixture.json", import.meta.url), "utf8"));
+const fmt = (ms) => `@${ms}`;
+
+for (const c of fixture.cases) {
+  test(`statusSentence: ${c.name}`, () => {
+    assert.equal(statusSentence(c.facts, fmt), c.sentence);
+  });
+}
+
+test("the order is fixed: how it goes, what runs and finished, what waits and until when, what is next", () => {
+  const s = statusSentence({ running: 2, queued: 1, finishedSinceLook: 3, needs: 0, ready: 0, failedOpen: 0, waits: [{ kind: "plan", provider: "Codex", count: 5, until: 7 }], nextUp: { itemId: "i", number: 1, title: "x" } }, fmt);
+  const at = ["moving as planned", "are running", "queued", "waiting for the Codex plan"].map((p) => s.indexOf(p));
+  assert.deepEqual([...at].sort((a, b) => a - b), at);
+  assert.doesNotMatch(s, /Next up/, "an item is next only when nothing waits");
+});
+
+test("the time goes through the client's formatter, and the default one writes the system locale's weekday and time", () => {
+  assert.match(statusSentence({ running: 0, queued: 0, finishedSinceLook: 0, failedOpen: 0, waits: [{ kind: "plan", provider: "Codex", count: 1, until: 99 }], nextUp: null }, (ms) => `<${ms}>`), /until <99>;/);
+  const monday2302 = Date.parse("2026-12-21T23:02:00");
+  assert.equal(defaultTimeFormat(monday2302, "en-GB").replace(/,/g, ""), "Mon 23:02");
+  assert.match(statusSentence({ waits: [{ kind: "plan", provider: "Codex", count: 1, until: monday2302 }] }), /until \w{3},? \d{2}:\d{2}/);
+});
+
+test("missing facts read as zero: an older box's partial answer never throws", () => {
+  assert.equal(statusSentence({}, fmt), "Nothing is running or waiting.");
+  assert.equal(statusSentence(undefined, fmt), "Nothing is running or waiting.");
+});

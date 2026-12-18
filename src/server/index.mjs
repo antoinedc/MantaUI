@@ -272,6 +272,11 @@ import { createDeliveryBridge, registerRequestDelivery } from "./requests/regist
 import { createHandoffHandler } from "./handoffRoute.mjs";
 import { createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
 import { createRunBinder } from "./work/runItem.mjs";
+import { createWorkVersions } from "./work/versions.mjs";
+import { createNeedsCounts } from "./work/needsCounts.mjs";
+import { createNeedsMemo } from "./work/needsMemo.mjs";
+import { createStatusReads } from "./work/statusReads.mjs";
+import { seedProjectMarks } from "./work/projectMark.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
 import { createHandoffClusters, createClusterStore } from "./handoffClusters.mjs";
@@ -3004,6 +3009,9 @@ void agentsEngine
 // 15 minutes and only when something changed. The page never waits on it.
 let agentNames = new Map();
 let summarySessionLookup = null;
+// ONE computation of the Needs-you read per window, shared by the RPC, the project summaries and the status reads' per-project counts (src/server/work/needsMemo.mjs)
+const needsYouMemo = createNeedsMemo({ read: () => agentsEngine.needsYou() });
+bus.subscribe((evt) => needsYouMemo.observe(evt));
 projectSummariesWriter = createProjectSummaries({
   store: createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") }),
   readTasks: async () => {
@@ -3019,7 +3027,7 @@ projectSummariesWriter = createProjectSummaries({
     ]);
     return tasks;
   },
-  readNeeds: () => agentsEngine.needsYou(),
+  readNeeds: () => needsYouMemo.get(),
   agentName: (slug) => agentNames.get(slug) || (slug === "manta" ? "Manta" : slug),
   recentEnded: (slug) => agentsEngine.projectRecentEnded(slug),
   recentEndedAll: () => agentsEngine.recentEndedAll(),
@@ -3229,6 +3237,8 @@ const projectRulesFor = async (project) => {
   if (brief) parts.push(`Manta's brief for this project:\n${brief}`);
   return cutRules(parts.join("\n\n"));
 };
+// the per-project version of the work-modes reads: every writer names the projects it touched; `work.changed {projects, version}` goes out coalesced (src/server/work/versions.mjs)
+const workVersions = createWorkVersions({ publish: BUS_PUBLISH_DEPS.publish });
 const trackerEngine = createTrackerEngine({
   requestStore: requestsEngine.store,
   setup: createSetupReader(), // the box's tracker setup (~/.manta/agents/.tracker.json): what the labels the agents declare may be followed by, and the link rules
@@ -3276,7 +3286,7 @@ const trackerEngine = createTrackerEngine({
   lastReport: trackerHost.lastReport,
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
   chargeBackground: (job) => backgroundBudget.record({ workType: "tracker-task", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
-  onChange: requestHint,
+  onChange: (info) => { requestHint(); needsYouMemo.invalidate(); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
   log: console,
 });
 // a question a session asked with the `question` tool (a chat's, a job's, a subagent's) is looked at right after it is captured; one the settings already answer is settled
@@ -3323,10 +3333,22 @@ const artifactWork = createArtifactWork({
   // PR artifacts: the forge question for a run's branch, and where the catch-up pass reads recent runs (the delegate engine's records, a shared snapshot)
   findOpenPull: openPullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })),
   endedRuns: async (a) => runItemSink.endedRuns(a), // the run table (one indexed read), not the job store
+  onArtifactChange: (project) => workVersions.touch([project]), // Ready counts are part of the status reads
   listFiles: () => listOutbox(),
   loadPages: () => loadPages(),
   pageUrl: (subdomain) => { const base = publicBaseUrl(); return base ? pageUrl(base, subdomain) : null; },
 });
+// the project status reads (work modes W3): `work:counts`, `work:home`, `work:looked`. One snapshot of the box, kept until a write moves its version; the
+// Needs-you counts come from the read the sidebar already pays for (at most one per 15 s, pushed on its own hints), never from a new scan
+const workStatusProjects = async () => {
+  await knowledgeEngine.ready?.();
+  return ((await knowledgeEngine.registry?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug }));
+};
+const needsCounts = createNeedsCounts({ read: () => needsYouMemo.get(), onChange: (projects) => workVersions.touch(projects) });
+bus.subscribe((evt) => needsCounts.hint(evt?.kind));
+try { seedProjectMarks({ handle: requestsEngine.store.trackerHandle(), topicsPath: statePath("topics", "state.sqlite") }); } catch (e) { console.warn("[work] couldn't carry the topics' last-seen times over; it will try again at the next boot:", e?.message ?? e); }
+const workStatusReads = createStatusReads({ handle: requestsEngine.store.trackerHandle(), versions: workVersions, needs: needsCounts, readyCounts: () => artifactWork.book.readyCounts(), projects: workStatusProjects });
+const workStatus = { reads: workStatusReads, handle: requestsEngine.store.trackerHandle(), versions: workVersions, projects: workStatusProjects };
 // the one-time 7-day backfill runs off the request path and asks again each minute until the box knows its public address and every session is placed
 startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifact-backfill" });
 startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
@@ -3356,6 +3378,8 @@ rpcHandlers = buildHandlers({
   agents: agentsEngine,
   requests: requestsEngine,
   artifactBook: artifactWork.book,
+  workStatus,
+  readNeedsYou: () => needsYouMemo.get(),
   topics: topicsEngine,
   researchSources,
   routines: routinesEngine,

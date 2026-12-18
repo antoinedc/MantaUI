@@ -4,6 +4,7 @@
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
 import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
+import { buildWorkStatusHandlers } from "./work/statusRpc.mjs";
 import { RequestError } from "./requests/errors.mjs";
 import { buildTopicChannels } from "./topics/channels.mjs";
 import { respondSafe500 } from "./safeApiError.mjs";
@@ -622,6 +623,10 @@ export function buildHandlers({
   requests = null,
   // The work-modes artifact record (src/server/work/artifactBook.mjs). Null when not wired (tests): its channels then answer 503.
   artifactBook = null,
+  // The work-modes status reads (src/server/work/statusRpc.mjs). Null when not wired (tests): its channels then answer 503.
+  workStatus = null,
+  // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
+  readNeedsYou = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
@@ -2819,6 +2824,8 @@ export function buildHandlers({
     ...buildRequestHandlers(requests),
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
     ...buildArtifactHandlers(artifactBook),
+    // ---- the project status reads (work modes): each project's status and counts, the Home read, and the per-project "last looked" mark ----
+    ...buildWorkStatusHandlers(workStatus),
 
     // ---- topics (consolidated work, phase 3a): the project chat's topics, a message's membership, moving a message, what was seen ----
     ...buildTopicChannels(topics?.live ?? null),
@@ -2872,7 +2879,7 @@ export function buildHandlers({
     "agents:questions": (input) => agentsCall("questions", (a) => a.questions(input)),
     "agents:question-answer": (input) => agentsCall("question-answer", (a) => a.questionAnswer(input)),
     "agents:question-dismiss": (input) => agentsCall("question-dismiss", (a) => a.questionDismiss(input)),
-    "agents:needs-you": () => agentsCall("needs-you", (a) => a.needsYou()),
+    "agents:needs-you": () => agentsCall("needs-you", (a) => (readNeedsYou ? readNeedsYou() : a.needsYou())),
     // Needs you: a tracker question answered, dismissed or read as an item, in place. A refusal is returned as { ok:false, code, error } (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
     "agents:item-wait-answer": (input) => agentsCall("item-wait-answer", (a) => a.itemWaitAnswer(input)),
     "agents:item-wait-dismiss": (input) => agentsCall("item-wait-dismiss", (a) => a.itemWaitDismiss(input)),
