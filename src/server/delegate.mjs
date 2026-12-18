@@ -514,6 +514,9 @@ function genId() {
 // Pure helpers (exported for unit tests)
 // ---------------------------------------------------------------------------
 
+// The one line a specialist is given about `deliver` (work modes W6; the lead brief has the same line in agents.mjs MECHANICS).
+const DELIVER_LINE = "When the founder asks for text to paste or a document to read, deliver it with `deliver`; mention it in one sentence.\n\n";
+
 /**
  * The opening prompt injected into the child session. The git paragraph is
  * omitted entirely when `worktree` is null (parent cwd was not a repo). Do not
@@ -538,6 +541,8 @@ export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly =
     'what you recommend in the question itself (mark the option you recommend "(Recommended)").\n\n';
   // a specialist's task (Agents Phase 3): what needs the user's go-ahead and what is not allowed
   const autonomySection = typeof autonomy === "string" && autonomy.trim() ? `${autonomy.trim()}\n\n` : "";
+  // a specialist's one line on `deliver` (work modes W6): what the user should paste or read is handed over, not left in the transcript
+  const deliverLine = specialist ? DELIVER_LINE : "";
   if (!worktree) {
     return (
       head +
@@ -547,6 +552,7 @@ export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly =
       // (`canRun`: a routine's read-only run still runs commands — only its edit tools are denied)
       (readOnly ? (canRun ? "You can read, search and run commands, but you cannot edit files.\n\n" : "You can read and search, but you cannot edit files or run commands.\n\n") : "") +
       autonomySection +
+      deliverLine +
       budget +
       (readOnly
         ? specialist
@@ -572,6 +578,7 @@ export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly =
         "Do not open pull requests; the lead and the user decide what ships.\n" +
         "Never merge, never force-push, and never touch any other checkout.\n\n") +
     autonomySection +
+    deliverLine +
     budget +
     (specialist ? "When you are done, write a short summary of what you changed and why." : "When you are done, end with a short summary of what you changed and why.")
   );

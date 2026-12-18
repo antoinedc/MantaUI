@@ -3278,6 +3278,7 @@ startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-s
 const artifactWork = createArtifactWork({
   store: requestsEngine.store,
   getMessage: (sessionID, messageID) => oc.getMessage(sessionID, messageID),
+  listMessages: (sessionID, opts) => oc.listMessages(sessionID, opts),
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
   readSession: (sessionID, opts) => oc.readSession(sessionID, opts),
   ready: () => knowledgeEngine.ready?.(),
@@ -3294,7 +3295,7 @@ const artifactWork = createArtifactWork({
 startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifact-backfill" });
 startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
 const requestArtifacts = registerRequestArtifacts({
-  recorder: artifactWork.recorder,
+  recorder: artifactWork.recorder, deliver: artifactWork.deliver,
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
   getProject: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
   readJsonBody: (req) => readJsonBody(req), respondJson, publish: BUS_PUBLISH_DEPS.publish,
