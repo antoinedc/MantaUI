@@ -1480,7 +1480,8 @@ const delegateEngine = createDelegateEngine({
   setWindowOption: (s, i, name, value) => tmux.setWindowOption(s, i, name, value),
   rebaseHolder: (s, i, dir) => tmux.rebaseHolder(s, i, dir),
   gitAddWorktree: (input) => local.gitAddWorktree(input),
-  gitRemoveWorktree: (input) => local.gitRemoveWorktree(input),
+  // the engine removes only the worktrees of runs that ended: Manta's own lock on a running job's worktree is lifted for it
+  gitRemoveWorktree: (input) => local.gitRemoveWorktree(input, { unlockManta: true }),
   gitRun: (args, opts) => gitRun(args, opts),
   // (`opts.signal`: the delegate engine's read limit aborts the request, so a timed-out transcript read does not keep its socket)
   listMessages: (sid, opts) => oc.listMessages(sid, opts),

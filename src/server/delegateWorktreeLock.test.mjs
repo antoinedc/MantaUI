@@ -1,0 +1,323 @@
+// The lock a running background job's worktree carries (worktreeLock.mjs; issue #78: a chat cleanup removed a running job's worktree).
+// The world models git's worktree registry in memory: add (with --lock), list --porcelain, lock, unlock, prune, remove. The real-git
+// behaviour (that a locked worktree refuses `remove --force`) is in worktreeLock.test.mjs.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
+import { startJob, resumeJob, pauseJob, stopJob, continueJob, createDelegateEngine, reconcileV2Jobs, buildCompletionText } from "./delegate.mjs";
+
+const T0 = 1_700_000_000_000;
+const PARENT = "ses_parent";
+const REPO = "/repo";
+const MANTA = (id) => `manta job ${id} running`;
+
+function world() {
+  const jobs = [];
+  const calls = { create: [], move: [], send: [], window: [], kill: [], del: [], synth: [], abort: [], stamp: [], git: [], addWorktree: [], rmWorktree: [] };
+  const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
+  const state = { now: T0, nextWindow: 5, dirty: false, lockFails: false, branchGone: false };
+  // git's worktree registry: path → { branch, locked: reason | null }, and which of those directories exist on disk
+  const registry = new Map();
+  const onDisk = new Set();
+  const porcelain = () =>
+    [`worktree ${REPO}\nHEAD aaa\nbranch refs/heads/main`, ...[...registry].map(([p, w]) => `worktree ${p}\nHEAD bbb\nbranch refs/heads/${w.branch}${w.locked === null ? "" : w.locked === "" ? "\nlocked" : `\nlocked ${w.locked}`}`)].join("\n\n") + "\n";
+
+  const deps = {
+    getWindowOption: async () => "job",
+    sleep: async () => {},
+    ...jobStoreFakes({ jobs, state }),
+    listProjects: listProjectsFake({ windows, cwd: REPO }),
+    newWindow: async (i) => {
+      calls.window.push(i);
+      const idx = state.nextWindow++;
+      windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
+      return { sessionId: i.existingSessionId, windowIndex: idx };
+    },
+    ...windowFakes({ calls, windows }),
+    gitAddWorktree: async ({ cwd, name, lockReason }) => {
+      calls.addWorktree.push({ cwd, name, lockReason });
+      const path = `/wt/${name}`;
+      registry.set(path, { branch: `job/${name}`, locked: typeof lockReason === "string" ? lockReason : null });
+      onDisk.add(path);
+      return { path, branch: `job/${name}` };
+    },
+    // the engine's remover: it lifts Manta's lock, refuses a dirty tree, and refuses any other lock (as git does)
+    gitRemoveWorktree: async (i) => {
+      calls.rmWorktree.push(i);
+      const w = registry.get(i.path);
+      if (w && w.locked !== null) {
+        if (!/^manta job \S+ running$/.test(w.locked)) throw new Error(`git exited 128: fatal: cannot remove a locked working tree, lock reason: ${w.locked}`);
+        w.locked = null;
+      }
+      if (state.dirty) return { removed: false, reason: "dirty" };
+      registry.delete(i.path);
+      onDisk.delete(i.path);
+      return { removed: true };
+    },
+    gitRun: async (args) => {
+      calls.git.push(args);
+      const sub = args.slice(args.indexOf("worktree") + 1);
+      if (args.includes("--verify")) return { stdout: "" };
+      if (args.includes("rev-parse")) return { stdout: "abc123\n" };
+      if (args.includes("diff")) return { stdout: "" };
+      if (args.includes("worktree") && sub[0] === "list") return { stdout: porcelain() };
+      if (args.includes("worktree") && sub[0] === "lock") {
+        if (state.lockFails) throw new Error("git exited 128: fatal: cannot lock");
+        registry.get(sub[sub.length - 1]).locked = sub[sub.indexOf("--reason") + 1];
+        return { stdout: "" };
+      }
+      if (args.includes("worktree") && sub[0] === "unlock") {
+        registry.get(sub[1]).locked = null;
+        return { stdout: "" };
+      }
+      if (args.includes("worktree") && sub[0] === "prune") {
+        for (const [p, w] of registry) if (!onDisk.has(p) && w.locked === null) registry.delete(p);
+        return { stdout: "" };
+      }
+      if (args.includes("worktree") && sub[0] === "add") {
+        if (state.branchGone) throw new Error("git exited 128: fatal: invalid reference: job/gone");
+        const lock = sub.includes("--lock") ? sub[sub.indexOf("--reason") + 1] : null;
+        const [path, branch] = sub.filter((a, i) => i > 0 && !a.startsWith("--") && sub[i - 1] !== "--reason");
+        if (registry.has(path)) throw new Error(`git exited 128: fatal: '${path}' is a missing but locked worktree; use 'add -f -f' to override, or 'unlock' and 'prune' or 'remove' to clear`);
+        registry.set(path, { branch, locked: lock });
+        onDisk.add(path);
+        return { stdout: "" };
+      }
+      return { stdout: "" };
+    },
+    pathExists: (p) => onDisk.has(p),
+    readSession: async (sid) => {
+      const s = sessions.get(sid);
+      return s ? { state: "found", session: structuredClone(s) } : { state: "missing" };
+    },
+    listActiveIds: async () => [...active],
+    listChildSessions: async () => [],
+    ...timelineFakes({ timelines, inboxes }),
+    createChildSession: async (input) => {
+      calls.create.push(input);
+      sessions.set(input.id, { id: input.id, parentID: input.parentID, directory: REPO, agent: input.agent, permissions: input.permission });
+      return { id: input.id };
+    },
+    moveSession: async (sid, directory) => {
+      calls.move.push({ sid, directory });
+      const s = sessions.get(sid);
+      s.directory = directory;
+      s.outcome = "succeeded";
+      s.time = { idle: state.now };
+    },
+    sendChildPrompt: async (input) => {
+      calls.send.push(input);
+      timelines.set(input.sessionId, [...(timelines.get(input.sessionId) ?? []), { type: "user", id: input.messageID }]);
+      active.add(input.sessionId);
+      delete sessions.get(input.sessionId)?.outcome;
+    },
+    deleteSession: async (sid) => void sessions.delete(sid),
+    postSynthetic: async (sid, body) => void calls.synth.push({ sid, body }),
+    listMessages: async (sid) => messages.get(sid) ?? [],
+    clearProgress: async () => {},
+    openCommandWindows: () => [],
+    abortSession: async (sid) => void calls.abort.push(sid),
+    sessionExists: async (sid) => sessions.has(sid),
+    oc: {},
+  };
+  return {
+    deps,
+    calls,
+    registry,
+    onDisk,
+    state,
+    sessions,
+    get jobs() {
+      return jobs;
+    },
+    job: (id) => jobs.find((j) => j.id === id),
+    lockOf: (path) => (registry.has(path) ? registry.get(path).locked : undefined),
+    ...sayAndFinish({ messages, sessions, active, state }),
+  };
+}
+
+const raw = (type, sid) => ({ type, data: { sessionID: sid } });
+const start = async (w, extra = {}) => {
+  const res = await startJob({ prompt: "Fix the bug", name: "fix-the-bug", parentSessionID: PARENT, parentDirectory: REPO, ...extra }, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  return w.job(res.job.id);
+};
+const finishOk = async (w, job) => {
+  w.say(job.childSessionID, "all done");
+  w.finish(job.childSessionID, "succeeded", T0 + 1);
+  await createDelegateEngine(w.deps).observeRaw(raw("session.execution.succeeded", job.childSessionID));
+};
+// run `fn` and hand back what it logged with console.warn
+const warned = async (fn) => {
+  const original = console.warn;
+  const lines = [];
+  console.warn = (...a) => lines.push(a.join(" "));
+  try {
+    await fn();
+  } finally {
+    console.warn = original;
+  }
+  return lines;
+};
+
+test("a started job's worktree is created locked, with a reason that names the job", async () => {
+  const w = world();
+  const job = await start(w);
+  assert.deepEqual(w.calls.addWorktree, [{ cwd: REPO, name: "fix-the-bug", lockReason: MANTA(job.id) }]);
+  assert.equal(w.lockOf(job.worktree), MANTA(job.id));
+});
+
+test("a job that ends done has its worktree removed (Manta's remover lifts its own lock), a dirty one is kept UNLOCKED", async () => {
+  const clean = world();
+  const a = await start(clean);
+  await finishOk(clean, a);
+  assert.equal(clean.job(a.id).status, "done");
+  assert.equal(clean.lockOf(a.worktree), undefined, "clean worktree removed");
+
+  const dirty = world();
+  dirty.state.dirty = true;
+  const b = await start(dirty);
+  await finishOk(dirty, b);
+  assert.equal(dirty.job(b.id).status, "done");
+  assert.equal(dirty.job(b.id).cleanedUp, false);
+  assert.equal(dirty.lockOf(b.worktree), null, "kept for review, so the retention sweep may age it out: no run is in progress");
+});
+
+test("a stopped job's kept worktree is unlocked", async () => {
+  const w = world();
+  w.state.dirty = true;
+  const job = await start(w);
+  assert.equal(w.lockOf(job.worktree), MANTA(job.id));
+  assert.equal((await stopJob(job.id, w.deps)).ok, true);
+  assert.equal(w.job(job.id).status, "stopped");
+  assert.equal(w.lockOf(job.worktree), null);
+});
+
+test("a failed job's kept worktree is unlocked", async () => {
+  const w = world();
+  w.state.dirty = true;
+  const job = await start(w);
+  w.finish(job.childSessionID, "failed", T0 + 1);
+  await createDelegateEngine(w.deps).observeRaw(raw("session.execution.failed", job.childSessionID));
+  assert.equal(w.job(job.id).status, "failed");
+  assert.equal(w.lockOf(job.worktree), null);
+});
+
+test("a paused job's worktree is unlocked, and resuming locks it again", async () => {
+  const w = world();
+  const job = await start(w);
+  await pauseJob(job.id, w.deps);
+  w.finish(job.childSessionID, "interrupted", T0 + 3);
+  await createDelegateEngine(w.deps).observeRaw(raw("session.execution.interrupted", job.childSessionID));
+  assert.equal(w.job(job.id).status, "paused");
+  assert.equal(w.lockOf(job.worktree), null, "parked: no run in progress");
+  const res = await resumeJob(job.id, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.job(job.id).status, "running");
+  assert.equal(w.lockOf(job.worktree), MANTA(job.id));
+});
+
+test("a new round on a finished job whose worktree was kept locks it for the round; when it was cleaned up it comes back locked", async () => {
+  const kept = world();
+  kept.state.dirty = true;
+  const a = await start(kept);
+  await finishOk(kept, a);
+  assert.equal(kept.lockOf(a.worktree), null);
+  const res = await continueJob(a.id, { prompt: "next round", sessionID: PARENT }, kept.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(kept.lockOf(a.worktree), MANTA(res.job.id));
+
+  const gone = world();
+  const b = await start(gone);
+  await finishOk(gone, b);
+  assert.equal(gone.lockOf(b.worktree), undefined, "cleanup removed it");
+  const res2 = await continueJob(b.id, { prompt: "next round", sessionID: PARENT }, gone.deps);
+  assert.equal(res2.ok, true, JSON.stringify(res2));
+  assert.equal(gone.lockOf(b.worktree), MANTA(res2.job.id), "restored by the continuation, locked");
+});
+
+// ---- reconcile (boot and every settle pass) ----
+
+test("reconcile: a running job keeps its lock across a restart", async () => {
+  const w = world();
+  const job = await start(w);
+  const before = w.calls.git.length;
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.lockOf(job.worktree), MANTA(job.id));
+  assert.equal(w.calls.git.slice(before).some((a) => a.includes("lock") || a.includes("unlock")), false, "nothing is locked or unlocked again");
+});
+
+test("reconcile: a running job whose lock is missing gets it; a failure to lock is logged and retried next pass", async () => {
+  const w = world();
+  const job = await start(w);
+  w.registry.get(job.worktree).locked = null;
+  w.state.lockFails = true;
+  const lines = await warned(() => reconcileV2Jobs(w.deps));
+  assert.equal(w.lockOf(job.worktree), null);
+  assert.ok(lines.some((m) => m.includes(job.id) && /locking the worktree/.test(m)), lines.join("\n"));
+  w.state.lockFails = false;
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.lockOf(job.worktree), MANTA(job.id));
+});
+
+test("reconcile: Manta's stale lock on a job that is not running is lifted after a crash; a lock that is not Manta's is left alone", async () => {
+  const w = world();
+  const a = await start(w, { name: "one", prompt: "Fix the first bug" });
+  const b = await start(w, { name: "two", prompt: "Write the second feature" });
+  // both ended while Manta was down: the records are terminal, the worktrees are kept, the locks are still there
+  for (const id of [a.id, b.id]) Object.assign(w.jobs.find((j) => j.id === id), { status: "failed", error: "x", finishedAt: T0, cleanedUp: false, completionDelivery: "delivered" });
+  w.registry.get(b.worktree).locked = "on a usb stick";
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.lockOf(a.worktree), null);
+  assert.equal(w.lockOf(b.worktree), "on a usb stick");
+});
+
+test("reconcile: a running job's worktree that was removed behind its back is put back from its branch, locked, and the job says so", async () => {
+  const w = world();
+  const job = await start(w);
+  // `rm -rf` of the directory: git keeps the locked registration (the lock is why `git worktree prune` does not drop it)
+  w.onDisk.delete(job.worktree);
+  const lines = await warned(() => reconcileV2Jobs(w.deps));
+  assert.equal(w.onDisk.has(job.worktree), true, "the directory is back");
+  assert.equal(w.lockOf(job.worktree), MANTA(job.id));
+  const after = w.job(job.id);
+  assert.equal(after.status, "running");
+  assert.equal(after.worktreeRestoredAt.length, 1);
+  const note = after.jobProgress.milestones.map((m) => m.text).join("\n");
+  assert.match(note, new RegExp(`${job.worktree} was removed mid-run; put back from ${job.branch}`));
+  assert.match(note, /Uncommitted work is gone/);
+  assert.ok(lines.some((m) => m.includes(job.worktree) && m.includes(job.id)), "one log line names the path and the job");
+  // the result the lead reads carries it too
+  assert.match(buildCompletionText({ ...after, status: "done", result: "ok" }), /was removed mid-run/);
+  // a second pass finds nothing to do
+  const n = w.calls.git.length;
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(job.id).worktreeRestoredAt.length, 1);
+  assert.equal(w.calls.git.slice(n).some((a) => a.includes("add")), false);
+});
+
+test("reconcile: a removed worktree whose branch is gone is reported on the job once, not retried every pass", async () => {
+  const w = world();
+  const job = await start(w);
+  w.onDisk.delete(job.worktree);
+  w.state.branchGone = true;
+  const lines = await warned(async () => {
+    await reconcileV2Jobs(w.deps);
+    await reconcileV2Jobs(w.deps);
+  });
+  const after = w.job(job.id);
+  assert.match(after.worktreeRestoreFailed, /invalid reference/);
+  assert.equal(after.status, "running", "the job is not ended for it");
+  assert.match(after.jobProgress.milestones.map((m) => m.text).join("\n"), /could not be put back/);
+  assert.equal(lines.filter((m) => m.includes("could not be restored")).length, 1);
+});
+
+test("reconcile: a job in a folder with no worktree, and a session Manta only observes, are never locked or restored", async () => {
+  const w = world();
+  w.jobs.push(
+    { id: "obs00001", status: "running", engine: "v2", origin: "observed", completionOwner: "opencode", worktree: "/wt/theirs", parentDirectory: REPO, childSessionID: "ses_o", launchState: "running" },
+    { id: "bare0001", status: "running", engine: "v2", origin: "delegate", completionOwner: "manta", worktree: null, parentDirectory: REPO, childSessionID: "ses_b", launchState: "running" },
+  );
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.git.some((a) => a.includes("lock") || a.includes("add") || a.includes("unlock")), false);
+});

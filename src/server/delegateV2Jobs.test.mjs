@@ -4959,6 +4959,7 @@ test("B4 the line is the label of the agent's last request_report; else the firs
   assert.match(labelled.w.calls.synth[0].body.text, /\nIts own line: draft sent to Ana for review\n/);
 
   const plain = await endedWorld([], { say: "Researched three vendors.\nDetails follow." });
+  plain.w.deps.pathExists = () => true; // (this world keeps no disk: the job's worktree is there, so the lock check has nothing to restore)
   await reconcileV2Jobs(plain.w.deps);
   assert.equal(plain.w.job(plain.id).endLine, "Researched three vendors.");
   assert.match(plain.w.calls.synth[0].body.text, /^\[background job "[^"]+" ended\]\nIts own line: Researched three vendors\.\nBranch: [^\n]+\nWorktree: [^\n]+\n\nResearched three vendors\.\nDetails follow\./);
