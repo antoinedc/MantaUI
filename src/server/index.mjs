@@ -116,6 +116,7 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
 import { createArtifactWork } from "./work/wiring.mjs";
+import { createContextWork } from "./work/contextWiring.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
 import {
@@ -3320,6 +3321,10 @@ const artifactWork = createArtifactWork({
 // the one-time 7-day backfill runs off the request path and asks again each minute until the box knows its public address and every session is placed
 startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifact-backfill" });
 startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
+// the context text of artifacts and decisions (work modes W5a): rows are raised by their callers (W5b), written here, one pass a minute
+const contextWork = createContextWork({ store: requestsEngine.store, runner: knowledgeRunner, scanner: createSecretScanner(), publish: BUS_PUBLISH_DEPS.publish });
+startPoller(() => contextWork.text.pass(), { intervalMs: 60_000, label: "context-text", immediate: false });
+startPoller(() => contextWork.text.prune(), { intervalMs: 60 * 60_000, label: "context-text-prune", immediate: false });
 const requestArtifacts = registerRequestArtifacts({
   recorder: artifactWork.recorder,
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
