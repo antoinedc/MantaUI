@@ -36,7 +36,10 @@ test("a due artifact is written once: text, sources, model and tokens are stored
     assert.deepEqual([r.model, r.tokens_in, r.tokens_out, r.written_at, r.from_seq, r.attempts], ["fake/nano", 700, 120, T0, 0, 0]);
     assert.deepEqual(e.published, [{ kind: "needs.context", payload: { key: A } }]);
     await e.engine.pass(); await e.engine.pass();
+    e.engine.raise({ key: A, itemId: e.itemId }); // the same thing appearing again (a retried tool call)
+    await e.engine.pass();
     assert.equal(model.dispatched, 1, "written once");
+    assert.equal(e.row(A).state, "written");
     assert.deepEqual(e.engine.read(A), { state: "written", text: ARTIFACT_REPLY, sources: [{ kind: "item-events", ref: "itm_1", at: T0 }], writtenAt: T0, stale: false });
   } finally { e.close(); }
 });
@@ -400,6 +403,17 @@ test("settled rows are pruned 30 days after they were settled, and not before", 
     e.clock.t += 2 * 24 * HOUR;
     assert.equal(e.engine.prune(), 1);
     assert.equal(e.row(A), undefined);
+  } finally { e.close(); }
+});
+
+test("a row settled before it was written is never asked (the question was answered, the artifact seen)", async () => {
+  const model = fakeModel({ replies: [ARTIFACT_REPLY] });
+  const e = openEngine({ model });
+  try {
+    e.engine.raise({ key: A, itemId: e.itemId });
+    e.engine.settle(A);
+    await e.engine.pass();
+    assert.deepEqual([model.dispatched, e.row(A).state, e.engine.read(A).state], [0, "due", "pending"]);
   } finally { e.close(); }
 });
 
