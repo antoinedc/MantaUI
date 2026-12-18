@@ -51,6 +51,8 @@ import { createPeekHandler, createDownloadHandler } from "./peek.mjs";
 import { createFilePath } from "./filePath.mjs";
 import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
+import { createAgentPublisher } from "./agentPublish.mjs";
+import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
@@ -2190,6 +2192,17 @@ const stopBackgroundBudgetUsageTick = bus.subscribe((evt) => {
 //
 // Transcript search runs in worker threads (transcriptIndex.mjs): the index sync, whose size-cap
 // eviction ends in a 20-60 s/GB FTS5 optimize, must never block this process's event loop.
+// Agents publish and fetch through Manta (agent-isolation spec, FR-015/016): the push runs here, from a Manta-owned copy of the project's
+// repository, with the box's own credentials. The allow-list (branches this route created) and the outcome counts live in one small file.
+const AGENT_PUBLISH_PATH = statePath("agent-publish.json");
+const agentPublisher = createAgentPublisher({
+  git: (args, opts) => gitRun(args, opts),
+  copiesDir: statePath("agent-repos"),
+  store: { read: async () => readJsonSync(AGENT_PUBLISH_PATH, null), write: (s) => writeJsonAtomic(AGENT_PUBLISH_PATH, JSON.stringify(s)) },
+  sessionDirectory: (sid) => oc.getSessionDirectory(sid),
+  jobAllowsPr: (sid) => delegateEngine.jobAllowsPr(sid),
+  forge: { findOpenPullRequest: forgeFindOpenPullRequest, createPullRequest: forgeCreatePullRequest },
+});
 const knowledgeForge = createKnowledgeForgeAdapters({ forgeRepoAccess, resolveToken: forgeResolveToken });
 const knowledgeTranscripts = createTranscriptIndex({
   provenance: internalSessionIds,
@@ -5202,6 +5215,26 @@ const handleRequest = async (req, res) => {
   }
 
   // ---------- Serve page: registered above through requestArtifacts.tools ----------
+
+  // ---------- Agents publish and fetch through Manta (agent-isolation spec §7.2) ----------
+  // POST /api/agent/publish  body {sessionID, messageID, callID, title?, body?} → {ok:true, branch, pushed, pr, note?} | {ok:false, error, message}
+  // POST /api/agent/fetch    body {sessionID, messageID, callID}                → {ok:true, copyPath, updated} | {ok:false, error, message}
+  // Called by the `git_publish` / `git_fetch` opencode tools; the calling chat is verified from its own running tool call.
+  const agentGit = matchAgentGitPath(path);
+  if (agentGit) {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const answer = await agentGitResponse(agentGit.action, await readJsonBody(req), { publisher: agentPublisher, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
+      respondJson(res, answer.status, answer.body);
+    } catch (e) {
+      // class-2 (BET-1460): git_publish / git_fetch opencode tools — relay the message to the model.
+      respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
+    }
+    return;
+  }
 
   // ---------- Single-HTML plan publish (BET-987) ----------
   // POST /api/plan-render  body {sessionID, file}

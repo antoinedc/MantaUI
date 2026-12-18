@@ -383,10 +383,15 @@ export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly =
     (allowPr
       ? "You may open a draft pull\n" +
         "request for it (never a non-draft one without a human confirming), but you may\n" +
-        "never merge, never force-push, and never touch any other checkout.\n\n"
+        "never merge, never force-push, and never touch any other checkout.\n" +
+        // publishing goes through Manta (agent-isolation spec, US-7): it pushes with the owner's credentials, under its own branch rules
+        "To publish it, use the git_publish tool: Manta pushes the branch and opens the draft pull request. Use git_fetch, not git fetch, to get\n" +
+        "the remote's latest work.\n\n"
       : // An instruction, not an enforcement: the shell grants are unchanged, so a job could still run `gh pr create`.
         "Do not open pull requests; the lead and the user decide what ships.\n" +
-        "Never merge, never force-push, and never touch any other checkout.\n\n") +
+        "Never merge, never force-push, and never touch any other checkout.\n" +
+        "To publish the branch (no pull request), use the git_publish tool: Manta pushes it. Use git_fetch, not git fetch, to get the remote's\n" +
+        "latest work.\n\n") +
     autonomySection +
     budget +
     (specialist ? "When you are done, write a short summary of what you changed and why." : "When you are done, end with a short summary of what you changed and why.")
@@ -3456,6 +3461,21 @@ export async function jobStatusOf(sessionId, deps = {}) {
   const mine = jobs.filter((j) => j?.childSessionID === sessionId && completionOwnerOf(j) === "manta");
   if (mine.length === 0) return null;
   return (mine.find((j) => j.status === "running") ?? mine[mine.length - 1]).status ?? null;
+}
+
+/**
+ * May the job whose own session is `sessionId` open pull requests? A session that is no job (a lead chat) may; a job started with
+ * `allowPr: false` may not. A store that can't be read answers no: the branch is still pushed, and the lead decides what ships.
+ */
+export async function jobAllowsPr(sessionId, deps = {}) {
+  let jobs;
+  try {
+    jobs = (await (deps.load ?? loadJobs)()) ?? [];
+  } catch {
+    return false;
+  }
+  const job = newestRecordFor(jobs, sessionId);
+  return !job || job.allowPr !== false;
 }
 
 /** V2 session ids are `ses…`, message ids `msg…`; both are minted here so a lost response stays reconcilable by id. */
@@ -7785,6 +7805,8 @@ export function createDelegateEngine(baseDeps) {
     /** Is `sessionId` the own session of a job that is still running (whoever completes it)? */
     /** The status of the manta-completed job record on `sessionId` (any status), or null. */
     jobStatusOf: (sessionId) => jobStatusOf(sessionId, deps),
+    /** May the job on `sessionId` open pull requests (a session that is no job may)? */
+    jobAllowsPr: (sessionId) => jobAllowsPr(sessionId, deps),
     isRunningJobSession: async (sessionId) => (await runningJobOwner(sessionId, deps)) !== null,
     getJob: (id) => getJob(id, deps),
     // ---- liveness + progress (spec 2026-11-14) ----

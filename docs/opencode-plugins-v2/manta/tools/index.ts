@@ -1,11 +1,12 @@
 // Every Manta tool, in a stable order. One file per V1 tool file
-// (docs/opencode-tools/*.ts) plus the V2-only todo.ts, handoff.ts, knowledge.ts, agents.ts, research.ts and topics.ts.
+// (docs/opencode-tools/*.ts) plus the V2-only todo.ts, handoff.ts, knowledge.ts, agents.ts, research.ts, topics.ts and git.ts.
 
 import type { ToolDef } from "../lib/types.ts";
 import { tools as agents } from "./agents.ts";
 import { tools as boxRead } from "./box-read.ts";
 import { tools as delegate } from "./delegate.ts";
 import { tools as forgeRules } from "./forge-rules.ts";
+import { tools as git } from "./git.ts";
 import { tools as handoff } from "./handoff.ts";
 import { tools as knowledge } from "./knowledge.ts";
 import { tools as mantaApp } from "./manta-app.ts";
@@ -35,6 +36,7 @@ export const allTools: ToolDef[] = [
   ...boxRead,
   ...delegate,
   ...forgeRules,
+  ...git,
   ...handoff,
   ...knowledge,
   ...mantaApp,

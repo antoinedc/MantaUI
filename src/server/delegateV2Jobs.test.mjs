@@ -2481,6 +2481,9 @@ test("buildJobPrompt: allowPr:false replaces the pull-request sentence (a worktr
   assert.doesNotMatch(no, /draft pull/);
   assert.match(no, /Do not open pull requests; the lead and the user decide what ships\./);
   assert.match(no, /never merge, never force-push|Never merge, never force-push/);
+  // either way the branch is published through Manta; only the one with the right says a pull request opens
+  assert.match(yes, /use the git_publish tool: Manta pushes the branch and opens the draft pull request/);
+  assert.match(no, /To publish the branch \(no pull request\), use the git_publish tool/);
   assert.equal(buildJobPrompt({ ...base, allowPr: true }), yes);
 });
 

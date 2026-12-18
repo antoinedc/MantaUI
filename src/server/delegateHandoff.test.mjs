@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { completionOwnerOf, createDelegateEngine, jobStatusOf, listJobs, pauseJob, repointJobSessions, runningJobOwner as ownerOf, saveJobs, settleV2Job, stopJob, sweepDelegateJobs } from "./delegate.mjs";
+import { completionOwnerOf, createDelegateEngine, jobAllowsPr, jobStatusOf, listJobs, pauseJob, repointJobSessions, runningJobOwner as ownerOf, saveJobs, settleV2Job, stopJob, sweepDelegateJobs } from "./delegate.mjs";
 
 const job = (over) => ({ id: "aaaa1111", status: "running", launchState: "running", completionOwner: "opencode", submittedAt: 1, parentSessionID: "ses_parent", childSessionID: "ses_child", ...over });
 function store(seed) {
@@ -240,4 +240,19 @@ test("jobStatusOf: the status of the manta-completed record on the session (any 
   assert.equal(await engine.jobStatusOf("ses_b"), "running", "a running record wins over an older terminal one");
   for (const sid of ["ses_o", "ses_none"]) assert.equal(await engine.jobStatusOf(sid), null, sid);
   assert.equal(await jobStatusOf("ses_a", { load: async () => { throw new Error("EIO"); } }), null);
+});
+
+test("jobAllowsPr: a job started without the right to open pull requests may not; a lead chat and an ordinary job may; an unreadable store says no", async () => {
+  const s = store([
+    job({ id: "a", childSessionID: "ses_a", allowPr: false }),
+    job({ id: "b", childSessionID: "ses_b" }),
+    job({ id: "c", childSessionID: "ses_c", allowPr: false, supersededBy: "c2" }),
+    job({ id: "c2", childSessionID: "ses_c", attempt: 2 }),
+  ]);
+  const engine = createDelegateEngine({ load: s.load, save: s.save, readProgress: async () => null });
+  assert.equal(await engine.jobAllowsPr("ses_a"), false);
+  assert.equal(await engine.jobAllowsPr("ses_b"), true);
+  assert.equal(await engine.jobAllowsPr("ses_c"), true, "the newest round's flag counts");
+  assert.equal(await engine.jobAllowsPr("ses_lead_chat"), true, "no job on the session: a lead chat");
+  assert.equal(await jobAllowsPr("ses_b", { load: async () => { throw new Error("EIO"); } }), false);
 });
