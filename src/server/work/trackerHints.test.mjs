@@ -36,15 +36,18 @@ test("a pass that re-saves rows with the values they have emits no work hint eit
 test("a write of one project invalidates only that project: an item, a launch, a settled end", async (t) => {
   const w = statusWorld(t);
   await w.file("In Q first", Q);
+  w.flushHints();
   w.hints.length = 0;
   const qBefore = w.versions.of(Q);
   const item = await w.file("An item of P", P);
   assert.deepEqual(hintProjects(w).at(-1), [P]);
+  w.flushHints();
   await w.engine.label(you(P), { item: item.id, add: ["L3"], note: "n" });
   await w.engine.dispatchDue(); // claims and launches the row
   assert.ok(w.launches.length >= 1);
   const jobId = w.launches.at(-1).ids.jobId;
   await w.engine.jobEnded({ id: jobId, status: "done", finishedAt: w.now, tracker: w.launches.at(-1).tracker });
+  w.flushHints();
   assert.equal(w.versions.of(Q), qBefore, "Q was never touched");
   assert.ok(w.hints.length >= 2);
   for (const projects of hintProjects(w)) assert.deepEqual(projects, [P], "every hint names the project it is about, and only that");
@@ -53,12 +56,15 @@ test("a write of one project invalidates only that project: an item, a launch, a
 test("a wait and a plan limit written by a pass name their project through the item behind the row", async (t) => {
   const w = statusWorld(t);
   const row = await w.waitingRow(Q);
+  w.flushHints();
   w.hints.length = 0;
   const [pBefore, qBefore] = [w.versions.of(P), w.versions.of(Q)];
   await w.engine.workSeam.tx(() => w.waitRow(row.dispatch.id, "slots"));
   assert.deepEqual(hintProjects(w), [[Q]]);
+  w.flushHints();
   await w.engine.workSeam.tx(() => w.store.trackerHandle().run("INSERT INTO tracker_limit(dispatch_id,project_slug,provider,provider_label,resets_at) VALUES (?,?,?,?,?)", row.dispatch.id, Q, "openai", "Codex", w.now + 1000));
   await w.engine.workSeam.tx(() => w.store.trackerHandle().run("DELETE FROM tracker_wait WHERE dispatch_id=?", row.dispatch.id));
+  w.flushHints();
   assert.equal(w.versions.of(P), pBefore);
   assert.ok(w.versions.of(Q) > qBefore);
   for (const projects of hintProjects(w)) assert.deepEqual(projects, [Q]);
