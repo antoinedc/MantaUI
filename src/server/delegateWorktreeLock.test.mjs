@@ -15,7 +15,7 @@ function world() {
   const jobs = [];
   const calls = { create: [], move: [], send: [], window: [], kill: [], del: [], synth: [], abort: [], stamp: [], git: [], addWorktree: [], rmWorktree: [] };
   const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
-  const state = { now: T0, nextWindow: 5, dirty: false, lockFails: false, branchGone: false };
+  const state = { now: T0, nextWindow: 5, dirty: false, lockFails: false, branchGone: false, removeFails: false };
   // git's worktree registry: path → { branch, locked: reason | null }, and which of those directories exist on disk
   const registry = new Map();
   const onDisk = new Set();
@@ -44,6 +44,7 @@ function world() {
     // the engine's remover: it lifts Manta's lock, refuses a dirty tree, and refuses any other lock (as git does)
     gitRemoveWorktree: async (i) => {
       calls.rmWorktree.push(i);
+      if (state.removeFails) throw new Error("git exited 128: fatal: the cleanup could not run");
       const w = registry.get(i.path);
       if (w && w.locked !== null) {
         if (!/^manta job \S+ running$/.test(w.locked)) throw new Error(`git exited 128: fatal: cannot remove a locked working tree, lock reason: ${w.locked}`);
@@ -191,6 +192,21 @@ test("a stopped job's kept worktree is unlocked", async () => {
   assert.equal((await stopJob(job.id, w.deps)).ok, true);
   assert.equal(w.job(job.id).status, "stopped");
   assert.equal(w.lockOf(job.worktree), null);
+});
+
+test("whatever the cleanup does, the run's end lifts the lock first: a stopped and a finished job whose cleanup fails are unlocked", async () => {
+  for (const end of ["stopped", "done"]) {
+    const w = world();
+    w.state.removeFails = true;
+    const job = await start(w);
+    const lines = await warned(async () => {
+      if (end === "stopped") await stopJob(job.id, w.deps);
+      else await finishOk(w, job);
+    });
+    assert.equal(w.job(job.id).status, end);
+    assert.equal(w.lockOf(job.worktree), null, `${end}: unlocked although the removal failed`);
+    assert.ok(lines.some((m) => /cleanup gitRemoveWorktree failed/.test(m)));
+  }
 });
 
 test("a failed job's kept worktree is unlocked", async () => {
