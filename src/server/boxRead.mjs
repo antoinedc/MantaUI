@@ -15,6 +15,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { describeModel } from "../shared/modelGuide.mjs";
+import { hardenGitArgs } from "./gitHardening.mjs";
 import {
   controlError,
   toControlError,
@@ -1088,7 +1089,7 @@ function previewText(m) {
 
 function runGit(args, cwd, { timeoutMs = 10_000 } = {}) {
   return new Promise((resolve, reject) => {
-    execFile("git", args, { cwd, timeout: timeoutMs }, (err, stdout) => {
+    execFile("git", hardenGitArgs(args), { cwd, timeout: timeoutMs }, (err, stdout) => {
       if (err) {
         const e = new Error(err.stderr?.trim() || err.message);
         e.status = err.code;
