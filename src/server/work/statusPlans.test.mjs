@@ -69,9 +69,7 @@ test("A9.3 the reads work with nothing but the request store: the registry list,
   const w = statusWorld(t);
   await w.run();
   const calls = [];
-  const { createStatusReads } = await import("./statusReads.mjs");
-  const reads = createStatusReads({
-    handle: w.store.trackerHandle(), versions: w.versions, now: () => w.now,
+  const reads = w.readsOver(undefined, {
     needs: { get: async () => { calls.push("needs"); return { stamp: 1, counts: { byProject: {}, total: 0 } }; } },
     readyCounts: () => { calls.push("ready"); return { byProject: {}, total: 0 }; },
     projects: async () => { calls.push("projects"); return w.projectList; },

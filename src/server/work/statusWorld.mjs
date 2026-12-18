@@ -20,6 +20,20 @@ export function statusWorld(t, { projects = [{ slug: P, name: "Project one" }, {
   w.needs = { byProject: {}, total: 0, stamp: 1 };
   w.ready = { byProject: {}, total: 0 };
   w.projectList = projects;
+  /** Status reads over `handle` (a counting wrapper, say) and the world's fixtures; `over` replaces any input. */
+  w.readsOver = (handle = w.store.trackerHandle(), over = {}) => createStatusReads({
+    handle, versions: w.versions, now: () => w.now,
+    needs: { get: async () => ({ stamp: w.needs.stamp, counts: { byProject: w.needs.byProject, total: w.needs.total } }) },
+    readyCounts: () => w.ready,
+    projects: async () => w.projectList,
+    ...over,
+  });
+  w.reads = w.readsOver();
+  /** Lets the hint window pass and sends the trailing hints (the hints are coalesced to one per project per second). */
+  w.flushHints = () => { w.now += 2000; for (const timer of w.timers.splice(0)) timer.fn(); w.now += 2000; };
+  w.needs = { byProject: {}, total: 0, stamp: 1 };
+  w.ready = { byProject: {}, total: 0 };
+  w.projectList = projects;
   w.reads = createStatusReads({
     handle: w.store.trackerHandle(), versions: w.versions, now: () => w.now,
     needs: { get: async () => ({ stamp: w.needs.stamp, counts: { byProject: w.needs.byProject, total: w.needs.total } }) },

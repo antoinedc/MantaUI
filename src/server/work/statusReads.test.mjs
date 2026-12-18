@@ -220,8 +220,7 @@ test("the answer is kept until a write moves the box's version, the Needs-you co
   let reads = 0;
   const h = w.store.trackerHandle();
   const counting = { ...h, all: (...a) => { reads += 1; return h.all(...a); }, get: (...a) => { reads += 1; return h.get(...a); } };
-  const { createStatusReads } = await import("./statusReads.mjs");
-  const reader = createStatusReads({ handle: counting, versions: w.versions, now: () => w.now, needs: { get: async () => ({ stamp: w.needs.stamp, counts: w.needs }) }, readyCounts: () => w.ready, projects: async () => w.projectList });
+  const reader = w.readsOver(counting);
   await reader.home();
   const first = reads;
   assert.ok(first > 0);
@@ -263,8 +262,7 @@ test("the strip moves on when the hour turns, with no write to say so", async (t
 
 test("a read that can't be answered because the Needs-you read failed throws: a status without the person's questions would be wrong", async (t) => {
   const w = statusWorld(t);
-  const { createStatusReads } = await import("./statusReads.mjs");
-  const reader = createStatusReads({ handle: w.store.trackerHandle(), versions: w.versions, now: () => w.now, needs: { get: async () => { throw new Error("needs-you is down"); } }, readyCounts: () => w.ready, projects: async () => w.projectList });
+  const reader = w.readsOver(undefined, { needs: { get: async () => { throw new Error("needs-you is down"); } } });
   await assert.rejects(reader.counts(), /needs-you is down/);
 });
 
@@ -324,8 +322,7 @@ test("a write in one project reads that project's open items again, not every pr
   const h = w.store.trackerHandle();
   const asked = [];
   const counting = { ...h, get: (sql, ...a) => { if (sql.includes("state_category='open'") && sql.includes("ORDER BY CASE priority")) asked.push(a[0]); return h.get(sql, ...a); } };
-  const { createStatusReads } = await import("./statusReads.mjs");
-  const reader = createStatusReads({ handle: counting, versions: w.versions, now: () => w.now, needs: { get: async () => ({ stamp: w.needs.stamp, counts: w.needs }) }, readyCounts: () => w.ready, projects: async () => w.projectList });
+  const reader = w.readsOver(counting);
   await reader.home();
   assert.deepEqual(asked.sort(), [P, Q], "the first read asks for each project");
   asked.length = 0;
