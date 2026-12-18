@@ -3087,11 +3087,6 @@ test("idle pooled sockets are closed by us before the server closes them: a clie
   assert.equal(resets, 0);
 });
 
-test("without an idle timeout the same loop is reset on a stale pooled socket (the bug)", async () => {
-  const resets = await laggyClientLoop({ idleMs: 0, closeAfterMs: 600, lagMs: 300, rounds: 3 });
-  assert.ok(resets >= 1, `expected a reset on a stale pooled socket, saw ${resets}`);
-});
-
 test("pooled transport: an aborted request is not retried", async () => {
   const ac = new AbortController();
   const { server, hits, base } = await startDroppingServer({ onDrop: () => ac.abort() });

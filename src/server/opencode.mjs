@@ -126,14 +126,14 @@ async function withAuth(init) {
 // lagging loop (the box showed `loopMax` of 4 s) while still pooling a burst of calls.
 const OC_IDLE_SOCKET_MS = 3_000;
 
-/** The pool every non-streaming opencode call goes through. `idleMs` 0 = never close an idle socket (tests use it to show the race). */
+/** The pool every non-streaming opencode call goes through; `idleMs` is how long a free socket may sit before we close it. */
 export function createOcAgent(idleMs = OC_IDLE_SOCKET_MS) {
   return new http.Agent({
     keepAlive: true,
     keepAliveMsecs: 10_000,
     maxSockets: 16,
     maxFreeSockets: 16,
-    ...(idleMs > 0 ? { timeout: idleMs } : {}),
+    timeout: idleMs,
   });
 }
 
