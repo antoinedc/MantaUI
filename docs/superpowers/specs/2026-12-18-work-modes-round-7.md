@@ -129,6 +129,22 @@ An artifact is something an agent made **for you to use**, tied to a task and to
   - **Returns:** the row fields (title, kind, project, agent, model, `created_at`, `seen_at`, primary action) and the counts per project and kind, for the chips.
   - It is the same record as §3.6; the per-project tab is this read with one project.
 
+## 7e. Artifact card polish
+
+The impeccable launcher was refused again (permission denied), so I followed its written polish and craft-floor guidance.
+
+**What it flagged:**
+- the project, which matters most on Home and the global screen, was the quietest element (a grey tag);
+- primary buttons had different widths (Copy, Open, Download, Read), so stacked rows didn't line up;
+- Dismiss was a text button whose position moved with the primary's width;
+- selected chips used near-black, not the brand accent.
+
+**What changed:**
+- **Project first:** on Home and the global screen each row starts with the project name (semibold, with its colour square) and a 3 px band in the project's colour on the left edge. Inside a project's own screens the project is implied, so neither is shown.
+- **Fixed action column:** the primary action is an icon plus label at a fixed 116 px width, with icons for Copy, Open, Download and Read. On Home and the project Ready section, Dismiss is an icon-only × in a fixed 32 px slot after it; rows without Dismiss keep the empty slot, so every primary lines up.
+- **Rhythm:** each row is a three-column grid (kind tile, body, actions) with the same padding throughout. Previews are capped at 60 characters per line, and the newdot sits before the title.
+- **Selected chips** (filters and the study switchers) use the Manta blue with white text in light mode and dark text on the lighter blue in dark mode. Both pass AA contrast.
+
 ## 4. Open questions
 
 1. **What counts as "for you":** only artifacts tied to a request you made (recommended), or everything agents deliver?
