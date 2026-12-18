@@ -316,3 +316,21 @@ test("the facts carry the rows ready to start, per project and for the box", asy
   const home = await w.reads.home();
   assert.deepEqual([home.projects[0].facts.launchable, home.projects[1].facts.launchable, home.box.facts.launchable], [2, 1, 3]);
 });
+
+test("a write in one project reads that project's open items again, not every project's", async (t) => {
+  const w = statusWorld(t);
+  await w.file("In P", P);
+  await w.file("In Q", Q);
+  const h = w.store.trackerHandle();
+  const asked = [];
+  const counting = { ...h, get: (sql, ...a) => { if (sql.includes("state_category='open'") && sql.includes("ORDER BY CASE priority")) asked.push(a[0]); return h.get(sql, ...a); } };
+  const { createStatusReads } = await import("./statusReads.mjs");
+  const reader = createStatusReads({ handle: counting, versions: w.versions, now: () => w.now, needs: { get: async () => ({ stamp: w.needs.stamp, counts: w.needs }) }, readyCounts: () => w.ready, projects: async () => w.projectList });
+  await reader.home();
+  assert.deepEqual(asked.sort(), [P, Q], "the first read asks for each project");
+  asked.length = 0;
+  w.versions.touch([P]);
+  const home = await reader.home();
+  assert.deepEqual(asked, [P], "only the project that was written");
+  assert.equal(home.projects.find((p) => p.slug === Q).facts.nextUp.title, "In Q", "the other keeps its answer");
+});

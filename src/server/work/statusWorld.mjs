@@ -16,7 +16,7 @@ export function statusWorld(t, { projects = [{ slug: P, name: "Project one" }, {
   w.timers = [];
   w.versions = createWorkVersions({ publish: (evt) => w.hints.push(evt), now: () => w.now, setTimer: (fn, ms) => { const timer = { fn, ms, unref() {} }; w.timers.push(timer); return timer; } });
   /** Lets the hint window pass and sends the trailing hints (the hints are coalesced to one per project per second). */
-  w.flushHints = () => { w.now += 2000; for (const timer of w.timers.splice(0)) timer.fn(); };
+  w.flushHints = () => { w.now += 2000; for (const timer of w.timers.splice(0)) timer.fn(); w.now += 2000; };
   w.needs = { byProject: {}, total: 0, stamp: 1 };
   w.ready = { byProject: {}, total: 0 };
   w.projectList = projects;

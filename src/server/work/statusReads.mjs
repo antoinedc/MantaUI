@@ -60,7 +60,7 @@ const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots", other: "othe
 /**
  * @param {object} deps
  * @param {{ all: Function, get: Function }} deps.handle the request store's `trackerHandle()`
- * @param {{ box: () => number }} deps.versions
+ * @param {{ box: () => number, of?: (project: string) => number }} deps.versions
  * @param {{ get: () => Promise<{ stamp: number, counts: { byProject: Record<string, number>, total: number } }> }} deps.needs
  * @param {() => { byProject: Record<string, number>, total: number }} deps.readyCounts
  * @param {() => Promise<Array<{ slug: string, name: string }>>} deps.projects the registry's projects, in its order
@@ -68,6 +68,18 @@ const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots", other: "othe
  */
 export function createStatusReads({ handle, versions, needs, readyCounts, projects, now = Date.now }) {
   let kept = null; // { key, expiresAt, snapshot }
+  // "next up" is the one statement that runs once per project (it reads that project's open items), so it is kept per project, against that project's own version:
+  // a write in one project reads one project's items again, not all of them
+  const nextKept = new Map(); // slug → { version, until, value }
+  function nextUpOf(slug, t) {
+    const version = versions.of?.(slug);
+    const had = nextKept.get(slug);
+    if (version != null && had && had.version === version && t < had.until) return had.value;
+    const row = handle.get(SQL.nextUp, slug, t);
+    const value = row ? { itemId: row.id, number: row.number, title: row.title } : null;
+    if (version != null) nextKept.set(slug, { version, until: t + MAX_AGE_MS, value });
+    return value;
+  }
   let inflight = null;
 
   const by = (rows) => { const m = new Map(); for (const r of rows) { const k = r.project_slug; if (!m.has(k)) m.set(k, []); m.get(k).push(r); } return m; };
@@ -103,12 +115,11 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       const waitRows = (gates.get(slug) ?? []).reduce((n, g) => n + g.n, 0);
       const needsHere = needsNow.counts.byProject[slug] ?? 0;
       const status = statusOf({ needs: needsHere, failed: failedRuns.length, running, queued, waiting: waitRows, limits: limitRows, launchable: launchable.get(slug) ?? 0 });
-      const next = handle.get(SQL.nextUp, slug, t);
       out.push({
         slug, name, status, strip, running, needs: needsHere, ready: ready.byProject[slug] ?? 0,
         facts: {
           running, queued, launchable: launchable.get(slug) ?? 0, finishedSinceLook, needs: needsHere, ready: ready.byProject[slug] ?? 0, failedOpen: failedRuns.length,
-          waits: [...planWaits, ...gateWaits], nextUp: next ? { itemId: next.id, number: next.number, title: next.title } : null,
+          waits: [...planWaits, ...gateWaits], nextUp: nextUpOf(slug, t),
         },
       });
     }
