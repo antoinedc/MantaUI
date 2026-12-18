@@ -1,0 +1,267 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openFixture, input } from "./artifactFixture.mjs";
+import { KINDS, RETENTION_MS, ArtifactError } from "./artifactBook.mjs";
+
+const T0 = 1_800_000_000_000;
+const DAY = 24 * 3600 * 1000;
+
+function clock() { const c = { t: T0, now: () => c.t, tick(ms = 1) { c.t += ms; return c.t; } }; return c; }
+
+// ---- A2.4: a newer version supersedes the older, and Ready counts only the newest ----------------------------------------------------------
+test("A2.4 a new version with the same version key supersedes the older one; Ready counts only the newest", () => {
+  const c = clock(); const fx = openFixture({ now: c.now });
+  try {
+    const a = fx.book.record(input({ versionKey: "page:mock", sourceKey: "page:s:m1:c1", forUser: true, createdAt: c.t }));
+    assert.equal(fx.book.ready().counts.total, 1);
+    c.tick(5000);
+    const b = fx.book.record(input({ versionKey: "page:mock", sourceKey: "page:s:m2:c2", forUser: true, createdAt: c.t }));
+    const ready = fx.book.ready();
+    assert.deepEqual(ready.rows.map((r) => r.id), [b.row.id]);
+    assert.equal(ready.counts.total, 1);
+    // an older row arriving later (a backfill order) is the superseded one, not the newest
+    const old = fx.book.record(input({ versionKey: "page:mock", sourceKey: "page:s:m0:c0", createdAt: c.t - 60_000 }));
+    assert.deepEqual(fx.book.ready().rows.map((r) => r.id), [b.row.id]);
+    const all = fx.book.all({ includeOlder: true });
+    assert.equal(all.rows.length, 3);
+    assert.equal(fx.book.all({}).rows.length, 1, "superseded rows are hidden from the default list");
+    assert.ok(a.created && old.created);
+  } finally { fx.close(); }
+});
+
+test("A2.1 recording is idempotent on the source key", () => {
+  const fx = openFixture();
+  try {
+    const first = fx.book.record(input({ sourceKey: "file:s:m:c" }));
+    const again = fx.book.record(input({ sourceKey: "file:s:m:c", title: "changed" }));
+    assert.equal(first.created, true);
+    assert.equal(again.created, false);
+    assert.equal(again.row.id, first.row.id);
+    assert.equal(fx.book.all({}).rows.length, 1);
+  } finally { fx.close(); }
+});
+
+// ---- A2.5: seen and dismiss are idempotent, leave Ready, and the counts match a brute-force count -----------------------------------------
+test("A2.5 seen and dismiss are idempotent and drop the row from Ready", () => {
+  const c = clock(); const fx = openFixture({ now: c.now });
+  try {
+    const [a, b, d] = [1, 2, 3].map((i) => fx.book.record(input({ forUser: true, createdAt: c.t + i })).row);
+    assert.equal(fx.book.ready().counts.total, 3);
+    const s1 = fx.book.seen(a.id);
+    c.tick(10_000);
+    const s2 = fx.book.seen(a.id);
+    assert.equal(s2.row.seenAt, s1.row.seenAt, "a second seen keeps the first time");
+    const x1 = fx.book.dismiss(b.id);
+    c.tick(10_000);
+    const x2 = fx.book.dismiss(b.id);
+    assert.equal(x2.row.dismissedAt, x1.row.dismissedAt);
+    const ready = fx.book.ready();
+    assert.deepEqual(ready.rows.map((r) => r.id), [d.id]);
+    assert.equal(ready.counts.total, 1);
+    assert.equal(s2.row.ready, false);
+    assert.equal(fx.book.all({}).rows.length, 3, "seen and dismissed rows stay in the lists");
+    assert.throws(() => fx.book.seen("art_00000000-0000-0000-0000-000000000000"), { code: "not_found", rpcStatus: 404 });
+    assert.throws(() => fx.book.dismiss("nope"), { code: "invalid_input" });
+  } finally { fx.close(); }
+});
+
+test("A2.5 Ready counts per project and for the box match a brute-force count on 5,000 rows", () => {
+  const c = clock(); const fx = openFixture({ now: c.now });
+  try {
+    const projects = ["envie", "ronda", "mantaui", "capo"];
+    let seed = 7; // mulberry32: deterministic
+    const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const rows = [];
+    fx.handle.tx(() => {
+      for (let i = 0; i < 5000; i++) {
+        const r = { id: `art_${randomUUID()}`, project: projects[Math.floor(rnd() * 4)], kind: KINDS[Math.floor(rnd() * 4)], forUser: rnd() < 0.5,
+          seen: rnd() < 0.4, dismissed: rnd() < 0.1, superseded: rnd() < 0.1, at: T0 - Math.floor(rnd() * 30 * DAY) };
+        rows.push(r);
+        fx.handle.run("INSERT INTO artifact (id,source_key,version_key,project_slug,kind,source,title,payload,for_user,created_at,seen_at,dismissed_at,superseded_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          r.id, `k${i}`, `v${i}`, r.project, r.kind, "send_file", `t${i}`, "{}", r.forUser ? 1 : 0, r.at, r.seen ? r.at : null, r.dismissed ? r.at : null, r.superseded ? "art_x" : null);
+      }
+    });
+    const isReady = (r) => r.forUser && !r.seen && !r.dismissed && !r.superseded;
+    const want = {}; let total = 0;
+    for (const r of rows) if (isReady(r)) { want[r.project] = (want[r.project] ?? 0) + 1; total++; }
+    const box = fx.book.ready();
+    assert.deepEqual(box.counts.byProject, want);
+    assert.equal(box.counts.total, total);
+    assert.equal(box.rows.length, 50, "the box list is capped at 50");
+    for (const p of projects) {
+      const one = fx.book.ready({ project: p });
+      assert.equal(one.rows.length, Math.min(20, want[p]));
+      assert.ok(one.rows.every((r) => r.project === p && r.ready));
+      assert.equal(one.counts.byProject[p], want[p]);
+    }
+    const newest = (a, b) => b.at - a.at || (a.id < b.id ? 1 : -1);
+    const perProject = projects.flatMap((p) => rows.filter((r) => r.project === p && isReady(r)).sort(newest).slice(0, 20));
+    assert.deepEqual(box.rows.map((r) => r.id), perProject.sort(newest).slice(0, 50).map((r) => r.id), "newest first, at most 20 per project");
+  } finally { fx.close(); }
+});
+
+// ---- A2.6: paging and filters ---------------------------------------------------------------------------------------------------------------
+test("A2.6 paging has no duplicate and no gap when rows are inserted between page reads", () => {
+  const c = clock(); const fx = openFixture({ now: c.now });
+  try {
+    const originals = [];
+    for (let i = 0; i < 120; i++) originals.push(fx.book.record(input({ createdAt: T0 - Math.floor(i / 3) * 1000 })).row.id); // groups of 3 share a time
+    const seen = []; let cursor = null; let pages = 0;
+    do {
+      const page = fx.book.all({ limit: 25, ...(cursor ? { before: cursor } : {}) });
+      seen.push(...page.rows.map((r) => r.id));
+      cursor = page.nextCursor; pages++;
+      // between page reads: newer rows arrive, and a row that ties with the cursor's time
+      fx.book.record(input({ createdAt: T0 + pages * 1000 }));
+      fx.book.record(input({ createdAt: T0 - Math.floor((pages * 25) / 3) * 1000 }));
+    } while (cursor);
+    assert.ok(pages >= 5, `read ${pages} pages`);
+    assert.equal(new Set(seen).size, seen.length, "no duplicate");
+    const originalSet = new Set(originals);
+    const fromOriginals = seen.filter((id) => originalSet.has(id));
+    assert.equal(fromOriginals.length, 120, "no gap: every row that existed at the first read arrived");
+    const sorted = [...fx.handle.all("SELECT id FROM artifact WHERE id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC, id DESC", JSON.stringify(fromOriginals))].map((r) => r.id);
+    assert.deepEqual(fromOriginals, sorted, "newest first, ties broken by id");
+  } finally { fx.close(); }
+});
+
+test("A2.6 filters combine any-of within a group and and-across groups; chip counts follow", () => {
+  const c = clock(); const fx = openFixture({ now: c.now });
+  try {
+    const plan = [["envie", "file", 3], ["envie", "link", 2], ["envie", "text", 1], ["ronda", "file", 4], ["ronda", "report", 2], ["capo", "link", 5], ["capo", "file", 1]];
+    let i = 0;
+    for (const [project, kind, n] of plan) for (let k = 0; k < n; k++) fx.book.record(input({ project, kind, createdAt: T0 - (i++) * 1000 }));
+    fx.book.record(input({ project: "envie", kind: "file", createdAt: T0 - RETENTION_MS - DAY })); // outside the window: neither listed nor counted
+    const titleSet = (r) => r.rows.map((x) => `${x.project}/${x.kind}`).sort();
+    const both = fx.book.all({ projects: ["envie", "ronda"], kinds: ["file", "link"] });
+    assert.deepEqual(titleSet(both), [...Array(3).fill("envie/file"), ...Array(2).fill("envie/link"), ...Array(4).fill("ronda/file")].sort());
+    assert.deepEqual(both.counts.byProject, { capo: 6, envie: 5, ronda: 4 }, "per project, for the current kind filter (all projects shown)");
+    assert.deepEqual(both.counts.byKind, { text: 1, link: 2, file: 7, report: 2 }, "per kind, for the current project filter");
+    const kindsOnly = fx.book.all({ kinds: ["report"] });
+    assert.deepEqual(titleSet(kindsOnly), ["ronda/report", "ronda/report"]);
+    assert.deepEqual(kindsOnly.counts.byProject, { capo: 0, envie: 0, ronda: 2 });
+    assert.deepEqual(kindsOnly.counts.byKind, { text: 1, link: 7, file: 8, report: 2 }, "no project filter: every project counts");
+    const none = fx.book.all({ projects: ["envie"], kinds: ["report"] });
+    assert.deepEqual(none.rows, []);
+    assert.equal(fx.book.all({ limit: 100 }).rows.length, 18, "the old row is outside the window");
+  } finally { fx.close(); }
+});
+
+test("filters and cursors are validated with safe sentences", () => {
+  const fx = openFixture();
+  try {
+    for (const bad of [{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { kinds: ["nope"] }, { projects: ["Bad Slug"] }, { projects: "envie" }, { before: "abc" }]) {
+      assert.throws(() => fx.book.all(bad), (e) => e instanceof ArtifactError && e.rpcStatus === 400, JSON.stringify(bad));
+    }
+    assert.throws(() => fx.book.ready({ project: "../x" }), { code: "invalid_input" });
+  } finally { fx.close(); }
+});
+
+// ---- cache and hints ----------------------------------------------------------------------------------------------------------------------
+test("a repeated read is answered from memory until a write changes the store", () => {
+  let calls = 0;
+  const fx = openFixture({ wrapHandle: (h) => ({ ...h, all: (...a) => { calls++; return h.all(...a); }, get: (...a) => { calls++; return h.get(...a); } }) });
+  try {
+    fx.book.record(input({ forUser: true }));
+    calls = 0;
+    const first = fx.book.all({}); const firstReady = fx.book.ready();
+    assert.ok(calls > 0);
+    calls = 0;
+    assert.deepEqual(fx.book.all({}), first);
+    assert.deepEqual(fx.book.ready(), firstReady);
+    assert.equal(calls, 0, "no statement ran for the second read");
+    fx.book.record(input({ forUser: true }));
+    assert.equal(fx.book.ready().counts.total, 2, "a write invalidates");
+  } finally { fx.close(); }
+});
+
+test("100 writes to one project inside a second publish at most 2 artifacts.changed hints", () => {
+  const c = clock(); const sent = []; const timers = [];
+  const fx = openFixture({ now: c.now, publish: (e) => sent.push(e), setTimer: (fn, ms) => { const t = { fn, ms, unref() {} }; timers.push(t); return t; } });
+  try {
+    for (let i = 0; i < 100; i++) { fx.book.record(input({ createdAt: c.t })); c.tick(5); }
+    while (timers.length) timers.shift().fn();
+    assert.ok(sent.length >= 1 && sent.length <= 2, `sent ${sent.length}`);
+    assert.deepEqual(sent[0], { kind: "artifacts.changed", payload: { project: "envie" } });
+    fx.book.record(input({ project: "ronda" }));
+    assert.equal(sent.at(-1).payload.project, "ronda", "another project has its own window");
+    const before = sent.length;
+    fx.book.seen(fx.book.all({}).rows[0].id); fx.book.seen(fx.book.all({}).rows[0].id);
+    while (timers.length) timers.shift().fn();
+    assert.ok(sent.length - before <= 2);
+  } finally { fx.close(); }
+});
+
+test("seen and dismiss publish a hint only when they changed something", () => {
+  const c = clock(); const sent = []; const timers = [];
+  const fx = openFixture({ now: c.now, publish: (e) => sent.push(e), setTimer: (fn) => { timers.push(fn); return { unref() {} }; } });
+  try {
+    const { row } = fx.book.record(input({ forUser: true }));
+    c.tick(5000); sent.length = 0;
+    fx.book.seen(row.id);
+    assert.equal(sent.length, 1);
+    c.tick(5000);
+    fx.book.seen(row.id);
+    assert.equal(sent.length, 1, "a repeated seen is silent");
+  } finally { fx.close(); }
+});
+
+// ---- get ----------------------------------------------------------------------------------------------------------------------------------
+test("get returns the row, a text body and availability; markSeen marks it", async () => {
+  const c = clock(); let dir;
+  const fx = openFixture({ now: c.now, bodyPath: (id) => join(dir, `${id}.md`) });
+  dir = fx.dir;
+  try {
+    const t = fx.book.record(input({ kind: "text", forUser: true, title: "Email draft", payload: { bodyFile: true } })).row;
+    writeFileSync(join(dir, `${t.id}.md`), "Hello there");
+    const got = await fx.book.get({ id: t.id });
+    assert.equal(got.body, "Hello there");
+    assert.equal(got.availability, "available");
+    assert.equal(got.row.seenAt, undefined);
+    assert.equal(got.context, null, "the context text is the context engine's (W5)");
+    const marked = await fx.book.get({ id: t.id, markSeen: true });
+    assert.ok(marked.row.seenAt != null && marked.row.ready === false);
+    const missing = fx.book.record(input({ kind: "report", title: "R" })).row;
+    assert.equal((await fx.book.get({ id: missing.id })).availability, "missing");
+    const link = fx.book.record(input({ kind: "link", payload: { url: "https://x.test/p" }, expiresAt: c.t - 1 })).row;
+    const l = await fx.book.get({ id: link.id });
+    assert.equal(l.availability, "expired");
+    assert.equal(l.row.url, "https://x.test/p");
+    assert.equal(l.row.action, "open");
+    const file = fx.book.record(input({ kind: "file", payload: { path: join(dir, "nope.bin"), name: "nope.bin" }, sessionId: "ses_1" })).row;
+    const f = await fx.book.get({ id: file.id });
+    assert.equal(f.availability, "missing");
+    assert.deepEqual(f.file, { sessionId: "ses_1", name: "nope.bin", mime: null });
+    await assert.rejects(fx.book.get({ id: "art_00000000-0000-0000-0000-000000000000" }), { code: "not_found" });
+  } finally { fx.close(); }
+});
+
+test("the row names its item number and the action its kind implies", () => {
+  const fx = openFixture();
+  try {
+    const itemId = fx.addItem({ number: 42 });
+    const rows = KINDS.map((kind) => fx.book.record(input({ kind, itemId })).row);
+    assert.deepEqual(rows.map((r) => r.action), ["copy", "open", "download", "read"]);
+    assert.ok(rows.every((r) => r.number === 42 && r.itemId === itemId));
+  } finally { fx.close(); }
+});
+
+// ---- retention ----------------------------------------------------------------------------------------------------------------------------
+test("retention removes rows older than 90 days with their bodies, unless they are still Ready", async () => {
+  const c = clock(); const removed = [];
+  const fx = openFixture({ now: c.now, removeBody: (id) => { removed.push(id); } });
+  try {
+    const old = fx.book.record(input({ createdAt: T0 - RETENTION_MS - DAY, forUser: false })).row;
+    const oldReady = fx.book.record(input({ createdAt: T0 - RETENTION_MS - DAY, forUser: true })).row;
+    const fresh = fx.book.record(input({ createdAt: T0 - DAY })).row;
+    const n = await fx.book.prune();
+    assert.equal(n, 1);
+    assert.equal(fx.handle.get("SELECT 1 AS x FROM artifact WHERE id=?", old.id), undefined);
+    assert.ok(fx.handle.get("SELECT 1 AS x FROM artifact WHERE id=?", oldReady.id));
+    assert.ok(fx.handle.get("SELECT 1 AS x FROM artifact WHERE id=?", fresh.id));
+    assert.deepEqual(removed, [old.id], "its body file goes with it");
+  } finally { fx.close(); }
+});

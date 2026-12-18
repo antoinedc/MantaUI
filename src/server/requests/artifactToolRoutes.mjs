@@ -4,8 +4,13 @@ import { pushArtifact } from "../outbox.mjs";
 import { registerPage, unregisterPage, listPages } from "../servePage.mjs";
 import { RequestError } from "./errors.mjs";
 
+// The artifact record is a side effect of a tool that already succeeded: whatever it does, the tool's answer is the one it would have given.
+async function recordAfter(what, write) {
+  try { await write(); } catch (e) { console.warn(`[artifacts] couldn't record ${what}:`, e?.code ?? e?.message ?? e); }
+}
+
 export function createArtifactToolRoutes({ deliveryCapture, readJsonBody, respondJson, getBaseUrl, publish,
-  pushFile = pushArtifact, pages = { registerPage, unregisterPage, listPages } }) {
+  pushFile = pushArtifact, pages = { registerPage, unregisterPage, listPages }, recorder = null }) {
   return async function handleArtifactTools(req, res, url) {
     const file = url.pathname === "/api/outbox/push" && req.method === "POST";
     if (!file && url.pathname !== "/api/serve-page") return false;
@@ -16,11 +21,14 @@ export function createArtifactToolRoutes({ deliveryCapture, readJsonBody, respon
           ttlHours: body?.ttlHours, messageID: body?.messageID, callID: body?.callID,
           announce: body?.notify === true, deliveryCapture,
         });
+        // The artifact record (src/server/work) is written after the tool succeeded; its writer logs its own failures and never changes the answer.
+        if (result.ok && recorder) await recordAfter("a sent file", () => recorder.file({ sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID, notify: body?.notify === true, row: result.row }));
         respondJson(res, result.ok ? 200 : 400, result.ok ? { ok: true, row: result.row } : { error: result.error });
       } else if (req.method === "POST") {
         const body = await readJsonBody(req);
         const result = await pages.registerPage({ subdomain: body?.subdomain, filePath: body?.filePath, ttlHours: body?.ttlHours,
           sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID }, { deliveryCapture, baseUrl: getBaseUrl(), publish });
+        if (result.ok && recorder) await recordAfter("a served page", () => recorder.page({ sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID, filePath: body?.filePath, result }));
         respondJson(res, result.ok ? 200 : 400, result.ok ? { url: result.url, subdomain: result.subdomain, expiresAt: result.expiresAt } : { error: result.error });
       } else if (req.method === "GET") {
         respondJson(res, 200, { pages: pages.listPages({ baseUrl: getBaseUrl() }) });
