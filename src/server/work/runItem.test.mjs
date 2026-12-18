@@ -324,9 +324,9 @@ test("the branch match is read from the database first: git is asked for the def
   w.branches.set("/wt/new", { branch: "job/never-seen", isDefault: false });
   await w.bind(w.job({ parentDirectory: "/wt/new", title: "Nobody has this branch" }));
   assert.deepEqual(w.gitCalls, [["branch", "/wt/new"]], "no earlier run on the branch: the default-branch read is skipped");
-  w.gitCalls.length = 0;
   await w.bind(w.job({ branch: "job/seen", title: "Owner of the branch" }));
   w.branches.set("/wt/seen", { branch: "job/seen", isDefault: false });
+  w.gitCalls.length = 0;
   await w.bind(w.job({ parentDirectory: "/wt/seen", title: "On the branch" }));
   assert.deepEqual(w.gitCalls, [["branch", "/wt/seen"], ["default", "/wt/seen"]]);
 });

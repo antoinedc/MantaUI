@@ -79,7 +79,8 @@ for (const j of records) {
   }
   if (!item) {
     const title = String(j.title || j.name || "Untitled task").replace(/\s+/g, " ").trim().slice(0, 120);
-    const key = j.routine ? `routine:${j.routine.routineId}` : `run:${normalise(title)}`.slice(0, 200);
+    // only a title the launch gave dedupes (a first sentence of the prompt or a name slug names nothing)
+    const key = j.routine ? `routine:${j.routine.routineId}` : j.titleSource === "given" ? `run:${normalise(title)}`.slice(0, 200) : `run:${j.id}`;
     const existing = openByKey.get(`${project}\0${key}`) ?? filed.get(`${project}\0${key}`);
     if (existing) { item = existing.id ?? existing; how = "dedupe"; }
     else {
