@@ -529,9 +529,12 @@ export function createCurator(kc) {
 
   async function reaskStale(stale, vctx, { slug, taskClass, workType }) {
     const pages = [];
+    const contents = new Map();
+    for (const s of stale) contents.set(s.rel, await store.read(s.rel));
+    const lastCommits = await store.lastCommitsFor(stale.filter((s) => contents.get(s.rel) !== null).map((s) => s.rel));
     for (const s of stale) {
-      const content = await store.read(s.rel);
-      const base = content === null ? null : await store.lastCommitFor(s.rel);
+      const content = contents.get(s.rel);
+      const base = content === null ? null : (lastCommits.get(s.rel) ?? null);
       vctx.bases.set(s.rel, base);
       pages.push({ path: s.rel, baseCommit: base, content: content === null ? null : clip(content, PAGE_CHARS) });
     }
@@ -607,9 +610,12 @@ export function createCurator(kc) {
     const bases = new Map();
     const pages = [];
     let used = 0;
+    const contents = new Map();
+    for (const p of paths) contents.set(p, await store.read(p));
+    const lastCommits = await store.lastCommitsFor(paths.filter((p) => contents.get(p) !== null)); // one git call for every page
     for (const p of paths) {
-      const content = await store.read(p);
-      const base = content === null ? null : await store.lastCommitFor(p);
+      const content = contents.get(p);
+      const base = content === null ? null : (lastCommits.get(p) ?? null);
       bases.set(p, base);
       // the runner drops a context block that doesn't fit its token budget, so the pages are budgeted here
       let shown = null;

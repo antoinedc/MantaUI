@@ -314,9 +314,11 @@ export function createTidy(kc) {
     if (new Set(entries.map((e) => e.project)).size < 2) return;
     const bases = new Map();
     const commons = [];
-    for (const path of all.filter((x) => x.startsWith("commons/howto/")).slice(0, 15)) {
+    const howtos = all.filter((x) => x.startsWith("commons/howto/")).slice(0, 15);
+    const lastCommits = await store.lastCommitsFor(howtos);
+    for (const path of howtos) {
       const content = await store.read(path);
-      bases.set(path, await store.lastCommitFor(path));
+      bases.set(path, lastCommits.get(path) ?? null);
       commons.push({ path, baseCommit: bases.get(path), content: String(content).slice(0, 2500) });
     }
     const call = await curator.callModel({
