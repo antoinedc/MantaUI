@@ -428,6 +428,7 @@ export async function moveSession(sessionId, directory, { signal } = {}) {
   const absDir = expandTilde(directory);
   await ocCall("moveSession", (c, o) => c.session.move({ sessionID: sessionId, directory: absDir }, o), { signal, ignoreBody: true });
   rememberSessionDirectory(sessionId, absDir);
+  goneLocations.delete(sessionId); // the session lives in the new folder now: a folder that was gone before the move says nothing about it
 }
 
 // Part types the native iOS client does not need. `slim` drops them from the wire.
