@@ -24,6 +24,7 @@ const seats = await load("seats");
 const creds = await load("creds");
 const codex = await load("codex");
 const exchange = await load("exchange");
+const foreignReasoning = await load("foreignReasoning");
 
 const scratch = mkdtempSync(join(tmpdir(), "manta-cm-test-"));
 after(async () => {
@@ -1514,6 +1515,85 @@ describe("exchange: never signed by OpenCode's own key when the box has seats", 
     const event = { request: original, sessionID: "s1" };
     await make(box, resolverOf({ seatFor: { ok: false, why: "unreachable" } })).onRequest(event);
     assert.equal(event.request, original);
+  });
+});
+
+// A conversation that ran on other providers carries their reasoning in its history. Replayed to Anthropic it
+// is not a valid thinking block, and as plain text it reads as the model's reasoning in the output, which
+// Anthropic refuses with `reasoning_extraction` (every turn, until the model is switched back). Only
+// reasoning Anthropic itself produced (it carries Anthropic's signature or redacted payload) may be replayed.
+describe("foreign reasoning (reasoning_extraction on a model switch)", () => {
+  const reasoning = (text, providerMetadata) => ({ type: "reasoning", text, ...(providerMetadata ? { providerMetadata } : {}) });
+  const text = (t) => ({ type: "text", text: t });
+  const assistant = (...content) => ({ id: "msg_a", role: "assistant", content });
+  const user = (t) => ({ id: "msg_u", role: "user", content: [text(t)] });
+
+  test("reasoning from other providers is dropped; their answers and tool calls stay", () => {
+    const toolCall = { type: "tool-call", id: "call_1", name: "read", input: { path: "a" } };
+    const messages = [
+      user("hi"),
+      assistant(reasoning("deepseek thoughts"), text("answer one"), toolCall),
+      assistant(reasoning("openai thoughts", { openai: { itemId: "rs_1", reasoningEncryptedContent: "enc" } }), text("answer two")),
+      assistant(reasoning("no metadata at all"), text("answer three")),
+    ];
+    const dropped = foreignReasoning.dropForeignReasoning(messages);
+    assert.equal(dropped, 3);
+    assert.deepEqual(messages[1].content, [text("answer one"), toolCall]);
+    assert.deepEqual(messages[2].content, [text("answer two")]);
+    assert.deepEqual(messages[3].content, [text("answer three")]);
+    assert.deepEqual(messages[0].content, [text("hi")], "user messages are never touched");
+  });
+
+  test("Anthropic's own thinking (signed, or redacted) is kept exactly as it was", () => {
+    const signed = reasoning("mine", { anthropic: { signature: "sig_1" } });
+    const redacted = reasoning("", { anthropic: { redactedData: "opaque" } });
+    const messages = [assistant(signed, text("a")), assistant(redacted, text("b"))];
+    const before = JSON.stringify(messages);
+    assert.equal(foreignReasoning.dropForeignReasoning(messages), 0);
+    assert.equal(JSON.stringify(messages), before);
+  });
+
+  test("an empty signature and another provider's `encrypted` payload are not Anthropic's thinking", () => {
+    const messages = [
+      assistant(reasoning("cut off", { anthropic: { signature: "" } }), text("a")),
+      assistant({ type: "reasoning", text: "openai", encrypted: "enc_blob" }, text("b")),
+    ];
+    assert.equal(foreignReasoning.dropForeignReasoning(messages), 2);
+    assert.deepEqual(messages[0].content, [text("a")]);
+    assert.deepEqual(messages[1].content, [text("b")]);
+  });
+
+  test("the metadata is read under the new `native` name too", () => {
+    const messages = [assistant({ type: "reasoning", text: "mine", native: { anthropic: { signature: "sig_1" } } }, text("a"))];
+    assert.equal(foreignReasoning.dropForeignReasoning(messages), 0);
+  });
+
+  test("a history of one provider is one pass: nothing but reasoning is removed, a message left empty stays a message", () => {
+    const messages = [assistant(reasoning("only thoughts")), assistant(text("x"))];
+    assert.equal(foreignReasoning.dropForeignReasoning(messages), 1);
+    assert.deepEqual(messages[0].content, []);
+    assert.deepEqual(messages[1].content, [text("x")]);
+  });
+
+  test("odd input is left alone: no messages, a message without content parts, a part that is not an object", () => {
+    assert.equal(foreignReasoning.dropForeignReasoning(undefined), 0);
+    assert.equal(foreignReasoning.dropForeignReasoning([{ role: "assistant" }, assistant(null, text("x"))]), 0);
+  });
+
+  test("the plugin registers it for every kind of Anthropic request that carries a history, and it strips the real hook event", async () => {
+    const hooks = [];
+    const ctx = {
+      provider: { transform: async () => {} },
+      session: { hook: async (kind, fn, opts) => hooks.push({ kind, fn, providerID: opts?.providerID }), get: async () => ({}) },
+    };
+    await pluginEntry.setup(ctx);
+    for (const kind of ["context", "compaction", "generate", "title"]) {
+      const event = { sessionID: "s1", system: [], messages: [assistant(reasoning("deepseek"), text("a"))] };
+      const mine = hooks.filter((h) => h.kind === kind && h.providerID === "anthropic");
+      assert.ok(mine.length >= 2, `${kind}: identity + foreign reasoning hooks`);
+      for (const h of mine) await h.fn(event);
+      assert.deepEqual(event.messages[0].content, [text("a")], `${kind}: foreign reasoning removed`);
+    }
   });
 });
 

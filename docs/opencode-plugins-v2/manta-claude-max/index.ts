@@ -27,6 +27,7 @@ import { createCredentialReader, liveClaudeCredentialsFile, seatsRootDir } from 
 import { createCacheTtlPolicy, createSessionFactsLookup } from "./lib/cachePolicy.ts";
 import { createExchange, createParentLookup } from "./lib/exchange.ts";
 import { createFingerprinter } from "./lib/fingerprint.ts";
+import { dropForeignReasoning } from "./lib/foreignReasoning.ts";
 import { createSeatResolver, serverBase } from "./lib/seats.ts";
 
 const IDENTITY_HOOK_KINDS = ["context", "compaction", "generate", "title"] as const;
@@ -96,6 +97,18 @@ export default Plugin.define({
             system.unshift({ type: "text", text: SYSTEM_IDENTITY });
           } catch (e) {
             log("context_error", { msg: String((e as any)?.message ?? e) });
+          }
+        },
+        { providerID: "anthropic" },
+      );
+      // Reasoning other providers left in a switched conversation's history must not reach Anthropic (lib/foreignReasoning.ts).
+      await ctx.session.hook(
+        kind,
+        (event: any) => {
+          try {
+            dropForeignReasoning(event.messages);
+          } catch (e) {
+            log("foreign_reasoning_error", { msg: String((e as any)?.message ?? e) });
           }
         },
         { providerID: "anthropic" },
