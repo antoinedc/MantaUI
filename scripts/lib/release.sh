@@ -1136,6 +1136,62 @@ ensure_cli_version_text() {
   return 0
 }
 
+# ensure_no_new_privs_text — echo unit text with `NoNewPrivileges=yes` in
+# [Service]. Agents run their shell commands as children of opencode-serve and
+# public-path boxes have passwordless sudo; NoNewPrivileges makes setuid
+# binaries (sudo) unable to gain root from inside the unit.
+# $1 = full unit file text. Behaviour, exhaustively:
+#   * text already containing any line matching `^NoNewPrivileges=` -> echo
+#     unchanged, byte for byte (an operator's explicit choice wins)
+#   * otherwise -> insert `NoNewPrivileges=yes` right after [Service]
+#   * no [Service] section -> echo unchanged (nothing safe to anchor on)
+ensure_no_new_privs_text() {
+  local text="$1"
+  if printf '%s\n' "$text" | grep -q '^NoNewPrivileges='; then
+    printf '%s' "$text"
+    return 0
+  fi
+  if ! printf '%s\n' "$text" | grep -q '^\[Service\]'; then
+    printf '%s' "$text"
+    return 0
+  fi
+  printf '%s' "$text" | sed '/^\[Service\]$/a NoNewPrivileges=yes'
+  return 0
+}
+
+# ensure_opencode_no_new_privileges — patch the INSTALLED opencode systemd unit
+# in place (+ daemon-reload) so the NEXT restart runs with NoNewPrivileges=yes.
+# Call it BEFORE restarting opencode, like ensure_opencode_cli_version, and for
+# the same reason: self-update.sh never re-renders units, so a template change
+# alone would reach fresh installs only.
+# Linux/systemd only: launchd has no equivalent, and sudo is not the public-path
+# install there.
+# Never fatal: a failure leaves the pre-existing behaviour, warns, returns 0.
+# $1 = systemd unit path, default ~/.config/systemd/user/opencode-serve.service.
+ensure_opencode_no_new_privileges() {
+  local unit="${1:-$HOME/.config/systemd/user/opencode-serve.service}"
+  local current patched
+  [ -f "$unit" ] || return 0
+  if ! current="$(cat "$unit")"; then
+    warn "ensure_opencode_no_new_privileges: could not read $unit"
+    return 0
+  fi
+  patched="$(ensure_no_new_privs_text "$current")" || return 0
+  if [ "$patched" = "$current" ]; then
+    return 0
+  fi
+  if ! printf '%s' "$patched" > "$unit"; then
+    warn "ensure_opencode_no_new_privileges: could not write $unit"
+    return 0
+  fi
+  if ! systemctl --user daemon-reload; then
+    warn "ensure_opencode_no_new_privileges: daemon-reload failed for $unit"
+    return 0
+  fi
+  log "opencode unit patched with NoNewPrivileges=yes ($unit)"
+  return 0
+}
+
 # ensure_opencode_cli_version — patch the INSTALLED opencode service definition
 # in place so the NEXT restart claims a supported Claude Code version, on both
 # supervisors. Call it immediately BEFORE restarting opencode: a supervisor

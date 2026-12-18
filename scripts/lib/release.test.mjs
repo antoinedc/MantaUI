@@ -1049,6 +1049,100 @@ test("ensure_opencode_cli_version: an already-current unit is not rewritten and 
   }
 });
 
+// --- NoNewPrivileges on the opencode unit (#84) --------------------------------
+//
+// Agents run shell commands as children of opencode-serve. Public-path boxes
+// have passwordless sudo, so any agent command could become root. A user unit
+// with NoNewPrivileges=yes makes sudo (setuid) fail. Fresh installs get it from
+// the template; installed boxes get it from ensure_opencode_no_new_privileges
+// before the update's opencode restart. An operator's explicit line wins.
+
+/** Source release.sh and echo ensure_no_new_privs_text "$UNIT_TEXT". */
+function noNewPrivsText(text) {
+  return execFileSync(
+    "bash",
+    ["-c", `log(){ :;}; ok(){ :;}; warn(){ :;}; die(){ echo "$*" >&2; exit 1; }\n. '${RELEASE_LIB}'\nensure_no_new_privs_text "$UNIT_TEXT"`],
+    { env: { ...process.env, UNIT_TEXT: text }, encoding: "utf-8" },
+  );
+}
+
+test("ensure_no_new_privs_text: a unit without it gains ONE NoNewPrivileges=yes right after [Service]", () => {
+  const out = noNewPrivsText(OC_SERVICE_TEXT);
+  assert.equal(out, `[Unit]\nDescription=opencode server\n[Service]\nNoNewPrivileges=yes\nType=simple\nRestart=on-failure\n[Install]\nWantedBy=default.target\n`);
+});
+
+test("ensure_no_new_privs_text: applying twice equals applying once (idempotent)", () => {
+  const once = noNewPrivsText(OC_SERVICE_TEXT);
+  assert.equal(noNewPrivsText(once), once);
+});
+
+test("ensure_no_new_privs_text: an operator's explicit NoNewPrivileges=no is never overridden", () => {
+  const text = `[Service]\nNoNewPrivileges=no\nRestart=on-failure\n`;
+  assert.equal(noNewPrivsText(text), text);
+});
+
+test("ensure_no_new_privs_text: a commented-out line does not count as set", () => {
+  const out = noNewPrivsText(`[Service]\n#NoNewPrivileges=yes\nRestart=on-failure\n`);
+  assert.match(out, /^NoNewPrivileges=yes$/m);
+});
+
+test("ensure_no_new_privs_text: a unit with no [Service] section is left unchanged", () => {
+  const text = `[Unit]\nDescription=no service section\n`;
+  assert.equal(noNewPrivsText(text), text);
+});
+
+function runEnsureOpencodeNoNewPrivileges(unitPath) {
+  return runUnitPatcher(() => `ensure_opencode_no_new_privileges '${unitPath}'`);
+}
+
+test("ensure_opencode_no_new_privileges: a missing unit returns 0 and creates nothing", () => {
+  const missing = join(mkdtempSync(join(tmpdir(), "manta-nnp-missing-")), "nope.service");
+  const r = runEnsureOpencodeNoNewPrivileges(missing);
+  assert.equal(r.status, 0);
+  assert.equal(existsSync(missing), false, "must not create the unit");
+  assert.equal(r.reloaded, false);
+});
+
+test("ensure_opencode_no_new_privileges: patches an installed unit and daemon-reloads", () => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-nnp-"));
+  const unitPath = join(dir, "opencode-serve.service");
+  writeFileSync(unitPath, OC_SERVICE_TEXT);
+  try {
+    const r = runEnsureOpencodeNoNewPrivileges(unitPath);
+    assert.equal(r.status, 0);
+    assert.match(readFileSync(unitPath, "utf8"), /^NoNewPrivileges=yes$/m);
+    assert.equal(r.reloaded, true, "a changed unit must be daemon-reloaded before the restart");
+    assert.match(r.stdout, /NoNewPrivileges=yes/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ensure_opencode_no_new_privileges: an already-patched unit is not rewritten and not reloaded", () => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-nnp-"));
+  const unitPath = join(dir, "opencode-serve.service");
+  const text = `[Service]\nNoNewPrivileges=yes\nRestart=on-failure\n`;
+  writeFileSync(unitPath, text);
+  try {
+    const r = runEnsureOpencodeNoNewPrivileges(unitPath);
+    assert.equal(r.status, 0);
+    assert.equal(readFileSync(unitPath, "utf8"), text, "file must be byte-identical");
+    assert.equal(r.reloaded, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("NoNewPrivileges wiring: the shipped opencode template has it, and self-update patches it before the restart", () => {
+  const tpl = readFileSync(join(__dirname, "../systemd/opencode-serve.service"), "utf8");
+  assert.match(tpl, /^NoNewPrivileges=yes$/m);
+  assert.equal(noNewPrivsText(tpl), tpl, "the template must already be what the patcher would produce");
+  const script = readFileSync(join(__dirname, "../self-update.sh"), "utf8");
+  const call = script.indexOf("ensure_opencode_no_new_privileges\n");
+  assert.ok(call > 0, "self-update.sh must call ensure_opencode_no_new_privileges");
+  assert.ok(call < script.indexOf("systemctl --user restart opencode-serve"), "the patch must land before the restart");
+});
+
 test("drift guard: the shipped opencode template carries the placeholder, and install.sh substitutes it", () => {
   // The two halves of the fix must stay wired together: a template that lost
   // its placeholder, or an installer that stopped substituting one, would ship

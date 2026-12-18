@@ -41,6 +41,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# Agents run their commands as children of this unit. Public-path boxes have
+# passwordless sudo, so without this any agent command could become root.
+# Installed boxes get the same line from self-update.sh
+# (ensure_opencode_no_new_privileges in scripts/lib/release.sh).
+NoNewPrivileges=yes
 ExecStart=@@OPENCODE_BIN@@ serve --port 4096 --hostname 127.0.0.1
 # Same PATH the LaunchAgent plists get — systemd --user services inherit a
 # minimal default PATH that excludes ~/.local/bin (claude CLI) and Homebrew

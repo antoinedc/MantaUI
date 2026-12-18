@@ -517,6 +517,11 @@ restart_opencode() {
   if declare -F ensure_opencode_cli_version >/dev/null 2>&1; then
     ensure_opencode_cli_version
   fi
+  # #84: agents must not be able to become root through passwordless sudo.
+  # Same ordering and same guard as above (patch + daemon-reload before restart).
+  if declare -F ensure_opencode_no_new_privileges >/dev/null 2>&1; then
+    ensure_opencode_no_new_privileges
+  fi
   if command -v systemctl >/dev/null 2>&1; then
     echo "▸ self-update: restarting opencode-serve"
     systemctl --user restart opencode-serve || echo "⚠ self-update: opencode restart failed"
