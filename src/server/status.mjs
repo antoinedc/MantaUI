@@ -9,6 +9,7 @@
 // live status line (spinner glyph + verb + ellipsis + parenthesised duration),
 // countSubagents looks for Task(…) followed by ⎿  Running… within 3 lines.
 
+import { randomBytes } from "node:crypto";
 import { run } from "./tmux.mjs";
 import { startPoller } from "./startPoller.mjs";
 
@@ -107,27 +108,33 @@ export function terminalTargets(listStdout) {
     .map((w) => w.target);
 }
 
-export async function collectPanes(runFn = run) {
-  // Step 1: list all windows, with each one's chat-session stamp.
-  let winStdout;
-  try {
-    const r = await runFn("tmux", [
-      "list-windows", "-a",
-      "-F", "#{session_name}:#{window_index}\t#{@manta-session-id}",
-    ]);
-    winStdout = r.stdout;
-  } catch {
-    // No tmux server running or no sessions — return empty.
-    return "";
+// `capture-pane ; display-message -p <sep> ; capture-pane ; …` in one process: tmux prints each capture followed by a
+// line of ours, so the output splits back into one text per window, in `targets` order. The line is random per call, so
+// text on a window's screen cannot be mistaken for it. Returns null when tmux fails (a window closed); throws when the
+// output does not split into one text per window, which is not something a window closing can cause.
+async function captureBatch(runFn, targets) {
+  const sep = `__MANTA_CAPTURE_${randomBytes(8).toString("hex")}__`;
+  const args = [];
+  for (const target of targets) {
+    if (args.length) args.push(";");
+    args.push("capture-pane", "-t", target, "-p", "-S", String(-CAPTURE_LINES), ";", "display-message", "-p", sep);
   }
+  let stdout;
+  try {
+    ({ stdout } = await runFn("tmux", args));
+  } catch {
+    return null;
+  }
+  const parts = stdout.split(`${sep}\n`);
+  if (parts.length !== targets.length + 1 || parts[targets.length] !== "") {
+    throw new Error("tmux capture batch: the output does not split into one capture per window");
+  }
+  return parts.slice(0, targets.length);
+}
 
-  const targets = terminalTargets(winStdout);
-
-  if (targets.length === 0) return "";
-
-  // Step 2: capture each pane, bounded-concurrency parallel. Results are
-  // written into an index-aligned array, not pushed as promises resolve, so
-  // the final join is always in `targets` order.
+// One capture-pane process per window, bounded-concurrency parallel. Results are written into an index-aligned array,
+// not pushed as promises resolve, so the final join is always in `targets` order.
+async function captureOneByOne(runFn, targets) {
   const captured = new Array(targets.length).fill("");
   let next = 0;
   async function worker() {
@@ -150,6 +157,34 @@ export async function collectPanes(runFn = run) {
   }
   const poolSize = Math.min(CAPTURE_CONCURRENCY, targets.length);
   await Promise.all(Array.from({ length: poolSize }, () => worker()));
+  return captured;
+}
+
+export async function collectPanes(runFn = run) {
+  // Step 1: list all windows, with each one's chat-session stamp.
+  let winStdout;
+  try {
+    const r = await runFn("tmux", [
+      "list-windows", "-a",
+      "-F", "#{session_name}:#{window_index}\t#{@manta-session-id}",
+    ]);
+    winStdout = r.stdout;
+  } catch {
+    // No tmux server running or no sessions — return empty.
+    return "";
+  }
+
+  const targets = terminalTargets(winStdout);
+
+  if (targets.length === 0) return "";
+
+  // Step 2: capture every pane in ONE tmux process (a spawn from the big server process costs ~12 ms of main-thread
+  // time, so one per window every 2 s was the biggest part of the server's process spawning). Falls back to one process
+  // per window when the batch fails (see captureBatch / captureOneByOne).
+  const batch = await captureBatch(runFn, targets);
+  // tmux stops a `a ; b ; c` chain at the first command that fails, so one window closing between the list and the
+  // capture fails the whole batch. Capture them one at a time instead, as before: only that window comes back empty.
+  const captured = batch ?? (await captureOneByOne(runFn, targets));
 
   const chunks = [];
   for (let i = 0; i < targets.length; i++) {
