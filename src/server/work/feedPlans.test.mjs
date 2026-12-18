@@ -23,7 +23,7 @@ test("A9.1 the feed statements start from the indexes the design names", () => w
   // the rare event kinds: a range of (kind, at), never the busy kinds
   for (const name of ["shippedCount", "shippedNames", "decisionsCount", "decisionsNames"]) assert.match(plan(name), /SEARCH e USING (COVERING )?INDEX item_event_kind \(kind=\? AND at>\? AND at<\?\)/, name);
   for (const name of ["checksCount", "checksNames", "failedCount", "failedNames", "failedThenPassedCount"]) assert.match(plan(name), /item_run_ended \(project_slug=\? AND ended_at>\? AND ended_at<\?\)/, name);
-  assert.match(plan("failedThenPassedCount"), /SEARCH n USING (COVERING )?INDEX item_run_item \(item_id=\? AND created_at>\?\)/);
+  assert.match(plan("failedThenPassedCount"), /SEARCH n (EXISTS )?USING (COVERING )?INDEX item_run_item \(item_id=\? AND created_at>\?\)/);
   assert.match(plan("itemRuns"), /item_run_item \(item_id=\?\)/);
   assert.match(plan("itemEvents"), /item_event_item \(item_id=\?\)/);
   assert.match(plan("itemByNumber"), /item_project \(project_slug=\?\)/);
@@ -42,7 +42,7 @@ test("A9.1 every page of every source is an index range already in order: no sor
   }
 }));
 
-test("A9.1 the only sorts are over the live runs and one project's open items, both small by design", () => withStore((h) => {
+test("A9.1 the only sorts are over the live runs, one project's open items, and one item's own labels and request links: all small by design", () => withStore((h) => {
   const sorting = Object.keys(all()).filter((name) => planOf(h, all()[name]).some((d) => /TEMP B-TREE/.test(d)) && !name.endsWith(":count"));
-  assert.deepEqual(sorting.sort(), ["liveRuns", "openItems"]);
+  assert.deepEqual(sorting.sort(), ["itemRequest", "liveRuns", "openItems", "openLabelOf"]);
 }));
