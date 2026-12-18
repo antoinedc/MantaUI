@@ -4,6 +4,7 @@
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
 import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
+import { buildFeedHandlers } from "./work/feedRpc.mjs";
 import { RequestError } from "./requests/errors.mjs";
 import { buildTopicChannels } from "./topics/channels.mjs";
 import { respondSafe500 } from "./safeApiError.mjs";
@@ -622,6 +623,8 @@ export function buildHandlers({
   requests = null,
   // The work-modes artifact record (src/server/work/artifactBook.mjs). Null when not wired (tests): its channels then answer 503.
   artifactBook = null,
+  // The work-modes project feed (src/server/work/feed.mjs): `work:project`, `work:activity`, `work:item`. Null when not wired (tests): they answer 503.
+  workFeed = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
@@ -2819,6 +2822,8 @@ export function buildHandlers({
     ...buildRequestHandlers(requests),
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
     ...buildArtifactHandlers(artifactBook),
+    // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----
+    ...buildFeedHandlers(workFeed),
 
     // ---- topics (consolidated work, phase 3a): the project chat's topics, a message's membership, moving a message, what was seen ----
     ...buildTopicChannels(topics?.live ?? null),

@@ -23,6 +23,8 @@ export const WORK_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS item_run_branch  ON item_run(project_slug, branch) WHERE branch IS NOT NULL;
   CREATE INDEX IF NOT EXISTS item_run_session ON item_run(session_id);
   CREATE INDEX IF NOT EXISTS item_link_ref    ON item_link(kind, ref);
+  CREATE INDEX IF NOT EXISTS item_run_started ON item_run(project_slug, started_at); -- the project feed: runs that began in a time range (W4)
+  CREATE INDEX IF NOT EXISTS request_project  ON request(project_slug, created_at);  -- the project feed: requests in a time range (W4; spec §3.3)
   CREATE TABLE IF NOT EXISTS work_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);`;
 
 /** Creates the run table, its indexes and `work_meta` on an open request-store handle that is already at schema 4 (it needs `item_link`). */

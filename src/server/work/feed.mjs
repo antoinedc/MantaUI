@@ -1,0 +1,358 @@
+// The project feed (spec docs/superpowers/specs/2026-12-18-work-modes-backend.md §3, §3.4): what the project Overview and the task panel read.
+//
+//   project(input)  → work:project   Earlier (a summary built from counts, never a model), Now, Next
+//   activity(input) → work:activity  a keyset page of the merged feed, newest first, a window of at most 7 days
+//   item(input)     → work:item      the task panel: header, now/result, history, artifacts, runs
+//
+// Everything reads the request store through its indexes (feedSql.mjs); nothing here opens the job store, the routines file, the opencode database or
+// a transcript. The few facts that live only in memory elsewhere come in through seams: the activity line of a running job (`liveLine`), the project's
+// routines (`scheduled`, cached 60 s), each agent's configured model (`agentModels`, cached 60 s), the capability jobs (`capabilityJobs`), the last-looked mark
+// (`lastLooked`) and the status block (`statusBlock`). Every read is cached until the store changes (`versionOf`) and for at most a minute.
+import { holdIsForUser } from "../tracker/batch.mjs";
+import { SQL, SOURCES, CAPABILITY, TAGS, relationOf, pageSql, cursorParams, countSql } from "./feedSql.mjs";
+
+const DAY = 86_400_000;
+export const ACTIVITY_WINDOW_MS = 7 * DAY;
+export const EARLIER_DEFAULT_MS = DAY;
+export const PAGE_DEFAULT = 50;
+export const PAGE_MAX = 100;
+export const NOW_MAX = 12;
+export const NEXT_MAX = 12;
+export const OPEN_MAX = 5;
+export const NAMES_MAX = 4;
+export const HISTORY_MAX = 50;
+export const ITEM_RUNS_MAX = 20;
+export const ITEM_ARTIFACTS_MAX = 10;
+export const CACHE_MS = 60_000;
+export const CACHE_ENTRIES = 64;
+const LIVE_RUNS_MAX = 200;
+const WAITING_MAX = 500;
+const NAMES_FETCH = 200;
+const TEXT_MAX = 140;
+const RESULT_TEXT_MAX = 300;
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const CURSOR_RE = /^(\d{1,16}):([a-z])([\w.:-]{1,100})$/;
+const KIND_ORDER = Object.freeze(["shipped", "checks", "decisions", "failed"]); // the template's order; also the tie-break of "the largest kind"
+
+/** A refusal with a safe human sentence (rpc sends `rpcStatus` and the message to the client as is). */
+export class WorkError extends Error {
+  constructor(code, message, status = 400) { super(message); this.name = "WorkError"; this.code = code; this.rpcStatus = status; }
+}
+const bad = (message) => new WorkError("invalid_input", message, 400);
+
+const parse = (s) => { try { return JSON.parse(s) ?? {}; } catch { return {}; } };
+const oneLine = (text, max) => { const t = String(text ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+/** An object without its undefined / null optional fields. */
+const compact = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));
+/** A run's status as a person reads it: a lost run (the box lost its record) is shown as stopped. */
+const statusOf = (s) => (s === "done" || s === "failed" ? s : "stopped");
+
+/** The store's version for the cache: any committed write on the connection moves it. W3's per-project hook replaces it through `versionOf`. */
+export const storeVersion = (handle) => () => Number(handle.get("SELECT total_changes() AS n").n);
+
+function createMemo({ versionOf, now, ttl = CACHE_MS, max = CACHE_ENTRIES }) {
+  const entries = new Map();
+  return function memo(project, key, fn) {
+    const v = versionOf(project);
+    const hit = entries.get(key);
+    if (hit && hit.v === v && now() - hit.at < ttl) { entries.delete(key); entries.set(key, hit); return hit.value; }
+    entries.delete(key);
+    const value = fn();
+    const entry = { v, at: now(), value };
+    entries.set(key, entry);
+    if (value && typeof value.then === "function") value.catch(() => { if (entries.get(key) === entry) entries.delete(key); }); // a failure is not cached
+    while (entries.size > max) entries.delete(entries.keys().next().value);
+    return value;
+  };
+}
+
+/** A value read through an async seam, refreshed at most once per `ttl` (concurrent readers share the one read; a failed read is not kept). */
+function cached(read, { now, ttl = CACHE_MS }) {
+  let entry = null;
+  return () => {
+    if (entry && now() - entry.at < ttl) return entry.value;
+    const mine = { at: now(), value: Promise.resolve().then(read) };
+    entry = mine;
+    mine.value.catch(() => { if (entry === mine) entry = null; });
+    return mine.value;
+  };
+}
+
+/**
+ * @param {object} deps
+ * @param {{ get: Function, all: Function }} deps.handle  the request store's `trackerHandle()`
+ * @param {(project: string) => number} deps.versionOf    changes when the project's data changes (W3's hook; `storeVersion(handle)` until it lands)
+ * @param {{ ofItem: (itemId: string, limit?: number) => object[] }} [deps.artifacts]  the artifact book (the task panel's artifacts)
+ * @param {(project: string) => number|null} [deps.lastLooked]  the project's last-looked mark (W3's `project_mark`); null = never
+ * @param {(project: string) => Promise<{status: object, facts: object}|null>|{status: object, facts: object}|null} [deps.statusBlock]  W3's status rule
+ * @param {(jobId: string) => string|null} [deps.liveLine]  the activity line of a running job, from memory
+ * @param {() => Promise<Array<{project: string, id: string, name: string, nextAt: number|null}>>} [deps.scheduled]  every project's routines with their next run
+ * @param {() => Promise<Record<string, string|null>>} [deps.agentModels]  agent slug → its configured `provider/model`
+ * @param {(q: {project: string, from: number, until: number}) => Array<{id: string, at: number, title: string, status?: string}>} [deps.capabilityJobs]
+ */
+export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked = () => null, statusBlock = null, liveLine = () => null, scheduled = async () => [],
+  agentModels = async () => ({}), capabilityJobs = null, now = Date.now }) {
+  const memo = createMemo({ versionOf, now });
+  const scheduledList = cached(() => scheduled(), { now });
+  const modelsBySlug = cached(() => agentModels(), { now });
+  const slugOf = (input) => {
+    const p = input?.project;
+    if (typeof p !== "string" || !SLUG_RE.test(p)) throw bad("Pass a project");
+    return p;
+  };
+
+  // ---- Now and Next ----------------------------------------------------------------------------------------------------------------------------------
+  const stepOf = (itemId) => (itemId ? handle.get(SQL.openLabelOf, itemId)?.name ?? null : null);
+
+  /** One row per item: a second run on the same item adds to `runs`. The run that has been going longest speaks for the row. */
+  function nowRows(running) {
+    const byItem = new Map();
+    for (const r of running) {
+      const key = r.item_id ?? `job:${r.job_id}`;
+      const group = byItem.get(key);
+      if (group) group.push(r); else byItem.set(key, [r]);
+    }
+    return [...byItem.values()]
+      .map((runs) => { const first = [...runs].sort((a, b) => (a.started_at ?? a.created_at) - (b.started_at ?? b.created_at))[0]; return { first, runs: runs.length }; })
+      .sort((a, b) => (a.first.started_at ?? a.first.created_at) - (b.first.started_at ?? b.first.created_at))
+      .slice(0, NOW_MAX)
+      .map(({ first: r, runs }) => ({
+        itemId: r.item_id, number: r.number ?? null, title: r.item_title ?? r.run_title, runs,
+        agent: r.agent ?? null, agentName: r.agent_name ?? null, model: r.model ?? null, // model null = Auto
+        startedAt: r.started_at ?? r.created_at, line: null, step: stepOf(r.item_id), jobId: r.job_id, sessionId: r.session_id ?? null,
+      }));
+  }
+  const withLines = (rows) => rows.map((r) => ({ ...r, line: liveLine(r.jobId) ?? null }));
+
+  const WAIT_KIND = Object.freeze({ limit: "plan", budget: "budget", slots: "slots" });
+  /** Queued, waits, open, scheduled, in that order (§3.2), at most 12. */
+  async function nextRows(slug, t, liveRows, listedItems) {
+    const models = await modelsBySlug();
+    const modelOf = (agent, requested) => requested ?? (agent ? models[agent] ?? null : null);
+    const queued = [];
+    const queuedItems = new Set();
+    for (const r of liveRows.filter((x) => x.status === "queued")) {
+      queued.push({ kind: "queued", itemId: r.item_id, number: r.number ?? null, title: r.item_title ?? r.run_title, agent: r.agent ?? null, model: modelOf(r.agent, r.model) });
+      if (r.item_id) queuedItems.add(r.item_id);
+    }
+    const waits = new Map();
+    for (const d of handle.all(SQL.waitingDispatches, slug, WAITING_MAX)) {
+      const kind = WAIT_KIND[d.wait_kind];
+      if (kind) { // held by a plan limit, the background budget or a full box: counted in one row, not listed task by task
+        const provider = kind === "plan" ? d.provider_label ?? d.provider ?? null : null;
+        const key = `${kind}:${provider ?? ""}`;
+        const w = waits.get(key) ?? { provider, count: 0, at: null, waitKind: kind };
+        w.count += 1;
+        if (kind === "plan" && d.resets_at != null) w.at = w.at == null ? d.resets_at : Math.min(w.at, d.resets_at);
+        waits.set(key, w);
+      } else if (!queuedItems.has(d.item_id)) {
+        queuedItems.add(d.item_id);
+        queued.push({ kind: "queued", itemId: d.item_id, number: d.number, title: d.title, agent: d.handler ?? null, model: modelOf(d.handler, null) });
+      }
+      listedItems.add(d.item_id);
+    }
+    for (const id of queuedItems) listedItems.add(id);
+    const open = handle.all(SQL.openItems, slug, t, OPEN_MAX + listedItems.size).filter((i) => !listedItems.has(i.id)).slice(0, OPEN_MAX)
+      .map((i) => ({ kind: "open", itemId: i.id, number: i.number, title: i.title }));
+    const routines = (await scheduledList()).filter((r) => r.project === slug && r.nextAt != null).sort((a, b) => a.nextAt - b.nextAt)
+      .map((r) => ({ kind: "scheduled", title: r.name, at: r.nextAt }));
+    // a wait is facts only (what, which plan, how many, until when): the client words it; it has no title of its own
+    const waitRows = [...waits.values()].map((w) => ({ kind: "wait", waitKind: w.waitKind, title: null, ...(w.provider ? { provider: w.provider } : {}), count: w.count, ...(w.at != null ? { at: w.at } : {}) }));
+    return [...queued, ...waitRows, ...open, ...routines].slice(0, NEXT_MAX);
+  }
+
+  // ---- Earlier ---------------------------------------------------------------------------------------------------------------------------------------
+  /** The boundary: the last look, at most 7 days back; without one, the last 24 hours (§3.3). */
+  const earlierSince = (t, lastLookedAt) => Math.max(lastLookedAt ?? t - EARLIER_DEFAULT_MS, t - ACTIVITY_WINDOW_MS);
+
+  function earlierOf(slug, since, t) {
+    const n = (sql, ...args) => Number(handle.get(sql, ...args)?.n ?? 0);
+    const raw = {
+      shipped: n(SQL.shippedCount, since, t, slug),
+      checks: n(SQL.checksCount, slug, since, t),
+      decisions: n(SQL.decisionsCount, since, t, slug),
+      failed: n(SQL.failedCount, slug, since, t),
+    };
+    const counts = { ...Object.fromEntries(Object.entries(raw).filter(([, v]) => v > 0)) }; // a kind with nothing in it is absent
+    if (raw.failed > 0) { const passed = n(SQL.failedThenPassedCount, slug, since, t); if (passed > 0) counts.failedThenPassed = passed; }
+    const total = SOURCES.reduce((sum, s) => sum + n(countSql(s), ...s.params(slug, since, t)), 0) + (capabilityJobs ? capabilityJobs({ project: slug, from: since, until: t }).length : 0);
+    if (total === 0) return null; // nothing since the last look: the row isn't drawn
+    const largest = KIND_ORDER.filter((k) => raw[k] > 0).sort((a, b) => raw[b] - raw[a])[0] ?? null;
+    let names = null;
+    if (largest) {
+      const rows = largest === "shipped" ? handle.all(SQL.shippedNames, since, t, slug, NAMES_FETCH)
+        : largest === "decisions" ? handle.all(SQL.decisionsNames, since, t, slug, NAMES_FETCH)
+        : largest === "checks" ? handle.all(SQL.checksNames, slug, since, t, NAMES_FETCH)
+        : handle.all(SQL.failedNames, slug, since, t, NAMES_FETCH);
+      const seen = new Set();
+      const items = [];
+      for (const r of rows) {
+        if (!r.item_id || seen.has(r.item_id)) continue;
+        seen.add(r.item_id);
+        items.push({ itemId: r.item_id, number: r.number, title: r.title });
+        if (items.length === NAMES_MAX) break;
+      }
+      names = { kind: largest, items, more: Math.max(0, raw[largest] - items.length) };
+    }
+    return { since, counts, names, total };
+  }
+
+  // ---- work:project -------------------------------------------------------------------------------------------------------------------------------------
+  async function buildProject(slug) {
+    const t = now();
+    const lastLookedAt = lastLooked(slug) ?? null;
+    const liveRows = handle.all(SQL.liveRuns, slug, LIVE_RUNS_MAX);
+    const nowList = nowRows(liveRows.filter((r) => r.status === "running"));
+    const listedItems = new Set(liveRows.map((r) => r.item_id).filter(Boolean));
+    const out = {
+      project: slug, version: versionOf(slug),
+      status: null, facts: null,
+      lastLookedAt,
+      earlier: earlierOf(slug, earlierSince(t, lastLookedAt), t),
+      now: nowList,
+      next: await nextRows(slug, t, liveRows, listedItems),
+    };
+    const block = statusBlock ? await statusBlock(slug) : null;
+    if (block) { out.status = block.status ?? null; out.facts = block.facts ?? null; }
+    return out;
+  }
+  async function project(input) {
+    const slug = slugOf(input);
+    const base = await memo(slug, `project:${slug}`, () => buildProject(slug));
+    return { ...base, now: withLines(base.now) }; // the line moves every few seconds, with no store write: it is read from memory on every call
+  }
+
+  // ---- work:activity ------------------------------------------------------------------------------------------------------------------------------------
+  const finite = (v, name) => { if (v == null) return null; if (!Number.isFinite(v) || v < 0) throw bad(`${name} must be a time in milliseconds`); return Math.floor(v); };
+  function parseActivity(input, t) {
+    const slug = slugOf(input);
+    const limit = input.limit == null ? PAGE_DEFAULT : input.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > PAGE_MAX) throw bad(`limit must be a whole number from 1 to ${PAGE_MAX}`);
+    let cursor = null;
+    if (input.cursor != null) {
+      const m = typeof input.cursor === "string" ? CURSOR_RE.exec(input.cursor) : null;
+      if (!m || !(m[2] in TAGS)) throw bad("Invalid cursor");
+      cursor = { at: Number(m[1]), tag: m[2], key: m[3] };
+    }
+    let until = Math.min(finite(input.before, "before") ?? t, t);
+    if (cursor) until = Math.min(until, cursor.at);
+    const from = Math.max(finite(input.after, "after") ?? 0, until - ACTIVITY_WINDOW_MS); // a window is at most 7 days
+    return { slug, limit, cursor, from, until };
+  }
+
+  const rowOf = {
+    shipped: (r) => ({ kind: "shipped", itemId: r.item_id, number: r.number, title: r.title }),
+    answered: (r) => { const d = parse(r.data); return compact({ kind: "answered", itemId: r.item_id, number: r.number, title: r.title, text: d.answer || d.choice ? oneLine(d.answer ?? d.choice, TEXT_MAX) : null }); },
+    asked: (r) => compact({ kind: "asked", itemId: r.item_id, number: r.number, title: r.title, text: parse(r.data).text ? oneLine(parse(r.data).text, TEXT_MAX) : null }),
+    created: (r) => ({ kind: "created", itemId: r.item_id, number: r.number, title: r.title }),
+    closed: (r) => { const d = parse(r.data); return compact({ kind: "closed", itemId: r.item_id, number: r.number, title: r.title, status: d.state === "done" ? "done" : "stopped", text: d.reason ? oneLine(d.reason, TEXT_MAX) : null }); },
+    runStarted: (r) => compact({ kind: "run-started", runKind: r.run_kind, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model }),
+    runEnded: (r) => compact({ kind: "run-ended", runKind: r.run_kind, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model, status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null }),
+    artifact: (r) => compact({ kind: "artifact", itemId: r.item_id, number: r.number, title: r.art_title, artifactId: r.key, agent: r.agent, agentName: r.agent_name, model: r.model }),
+    request: (r) => ({ kind: "request", requestId: r.request_id, title: r.title }),
+  };
+  const compareKeys = (numeric, a, b) => (numeric ? Number(a) - Number(b) : a < b ? -1 : a > b ? 1 : 0);
+  /** Newest first: by time, then source rank, then key (the order the cursor names). */
+  const newest = (a, b) => b.at - a.at || b.rank - a.rank || compareKeys(a.numeric, b.key, a.key);
+
+  function buildActivity({ slug, limit, cursor, from, until }) {
+    if (from > until) return { rows: [], nextCursor: null };
+    const candidates = [];
+    for (const s of SOURCES) {
+      const relation = relationOf(s.rank, cursor);
+      const args = [...s.params(slug, from, until), ...cursorParams(relation, cursor, s.numeric), limit + 1];
+      for (const r of handle.all(pageSql(s, relation), ...args)) candidates.push({ at: r.at, rank: s.rank, key: r.key, tag: s.tag, numeric: s.numeric, row: { at: r.at, ...rowOf[s.name](r) } });
+    }
+    if (capabilityJobs) {
+      for (const c of capabilityJobs({ project: slug, from, until })) {
+        const after = !cursor || c.at < cursor.at || (c.at === cursor.at && (CAPABILITY.rank < TAGS[cursor.tag] || (CAPABILITY.rank === TAGS[cursor.tag] && String(c.id) < cursor.key)));
+        if (c.at >= from && c.at <= until && after) candidates.push({ at: c.at, rank: CAPABILITY.rank, key: String(c.id), tag: CAPABILITY.tag, numeric: false, row: compact({ at: c.at, kind: "check", title: c.title, status: c.status ? statusOf(c.status) : null }) });
+      }
+    }
+    candidates.sort(newest);
+    const page = candidates.slice(0, limit);
+    const last = page.at(-1);
+    return { rows: page.map((c) => c.row), nextCursor: candidates.length > limit && last ? `${last.at}:${last.tag}${last.key}` : null };
+  }
+  async function activity(input) {
+    const f = parseActivity(input && typeof input === "object" ? input : {}, now());
+    return memo(f.slug, `activity:${JSON.stringify([f.slug, f.limit, f.cursor, f.from, f.until])}`, () => buildActivity(f));
+  }
+
+  // ---- work:item ----------------------------------------------------------------------------------------------------------------------------------------
+  function itemRowOf(input) {
+    const ref = input?.item;
+    if (typeof ref === "string" && /^itm_[\w-]{1,80}$/.test(ref)) {
+      const row = handle.get(SQL.itemById, ref);
+      if (row && (input.project == null || row.project_slug === input.project)) return row;
+      throw new WorkError("not_found", "Task not found", 404);
+    }
+    const number = typeof ref === "number" ? ref : typeof ref === "string" && /^#?\d{1,9}$/.test(ref) ? Number(ref.replace("#", "")) : NaN;
+    if (!Number.isInteger(number) || number < 1) throw bad("Pass a task: its id, or its number with the project");
+    const slug = slugOf(input);
+    const row = handle.get(SQL.itemByNumber, slug, number);
+    if (!row) throw new WorkError("not_found", "Task not found", 404);
+    return row;
+  }
+
+  function startedFromOf(itemId) {
+    const q = handle.get(SQL.itemRequest, itemId);
+    if (!q) return null;
+    const messageId = parse(q.span).userMessageId;
+    return typeof messageId === "string" ? { requestId: q.id, sessionId: q.session, messageId } : null;
+  }
+
+  function buildItem(row) {
+    const runs = handle.all(SQL.itemRuns, row.id, ITEM_RUNS_MAX);
+    const held = row.held ? parse(row.held) : null;
+    const waiting = handle.all(SQL.itemWaiting, row.id).some((d) => WAIT_KIND[d.wait_kind]);
+    const running = runs.some((r) => r.status === "running");
+    const closed = row.state_category === "done" || row.state_category === "dropped";
+    const pill = closed ? "done" : held && holdIsForUser(held) ? "needs-you" : running ? "running" : runs.some((r) => r.status === "queued") || waiting ? "waiting" : "next";
+
+    const events = handle.all(SQL.itemEvents, row.id, HISTORY_MAX * 2).map((e) => ({ ...e, actor: parse(e.actor), data: parse(e.data) }));
+    const history = [];
+    for (const r of runs) {
+      const who = { agent: r.agent, agentName: r.agent_name, model: r.model };
+      if (r.started_at != null) history.push(compact({ at: r.started_at, kind: "run-started", ...who, text: oneLine(r.title, TEXT_MAX) }));
+      if (r.ended_at != null) history.push(compact({ at: r.ended_at, kind: "run-ended", ...who, status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null }));
+    }
+    for (const e of events) {
+      const d = e.data;
+      const text = (s) => (s ? oneLine(s, TEXT_MAX) : null);
+      if (e.kind === "created") history.push({ at: e.at, kind: "created" });
+      else if (e.kind === "handler-report") history.push(compact({ at: e.at, kind: "report", text: text(d.note) }));
+      else if (e.kind === "held" && holdIsForUser(d)) history.push(compact({ at: e.at, kind: "asked", text: text(d.text) }));
+      else if (e.kind === "answered" && e.actor.kind === "you") history.push(compact({ at: e.at, kind: "answered", text: text(d.answer ?? d.choice) }));
+      else if (e.kind === "state-set" && (d.state === "done" || d.state === "dropped")) history.push(compact({ at: e.at, kind: "closed", status: d.state === "done" ? "done" : "stopped", text: text(d.reason) }));
+      else if (e.kind === "shipped") history.push({ at: e.at, kind: "shipped" });
+      else if (e.kind === "code-version") history.push({ at: e.at, kind: "version" });
+    }
+    history.sort((a, b) => b.at - a.at);
+
+    const liveRuns = runs.filter((r) => r.status === "running").map((r) => ({ ...r, item_id: row.id, number: row.number, item_title: row.title, run_title: r.title, session_id: r.session_id }));
+    const ended = runs.filter((r) => r.ended_at != null).sort((a, b) => b.ended_at - a.ended_at)[0] ?? null;
+    let result = null;
+    if (ended) {
+      const report = events.find((e) => e.kind === "handler-report" && e.at >= (ended.started_at ?? ended.created_at));
+      const text = report?.data.note ?? ended.end_reason ?? null;
+      result = compact({ status: statusOf(ended.status), at: ended.ended_at, text: text ? oneLine(text, RESULT_TEXT_MAX) : null });
+    }
+    return compact({
+      item: compact({ id: row.id, number: row.number, title: row.title, state: row.state_category, priority: row.priority, held: held ? compact({ reason: held.reason, text: held.text ? oneLine(held.text, 300) : null, since: held.since }) : null }),
+      header: compact({ pill, startedFrom: startedFromOf(row.id) }),
+      now: liveRuns.length ? nowRows(liveRuns)[0] : null,
+      result,
+      history: history.slice(0, HISTORY_MAX),
+      artifacts: artifacts ? artifacts.ofItem(row.id, ITEM_ARTIFACTS_MAX) : [],
+      runs: runs.map((r) => ({ jobId: r.job_id, sessionId: r.session_id ?? null, status: r.status, live: r.status === "running" })),
+    });
+  }
+  async function item(input) {
+    const row = itemRowOf(input && typeof input === "object" ? input : {});
+    const base = memo(row.project_slug, `item:${row.id}`, () => buildItem(row));
+    return base.now ? { ...base, now: withLines([base.now])[0] } : base;
+  }
+
+  return { project, activity, item };
+}
