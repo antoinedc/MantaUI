@@ -6,10 +6,11 @@ import { makeContextAsk } from "./contextAsk.mjs";
 
 /**
  * Which reader gathers the sources of which key: `register("a:", fn)` for artifacts, `register("q:item:", fn)` for the tracker's questions, and so on.
- * The longest registered prefix wins; a key nobody registered for is "gone" (`null`), which the engine settles as the agent's own words.
+ * The longest registered prefix wins; a key nobody registered for is "gone" (`null`, with a warning naming the key: a raised key nobody reads is a
+ * wiring mistake, and the engine settles the row).
  * A reader takes the context row and answers what `createContextText`'s `gather` documents.
  */
-export function createGatherRegistry() {
+export function createGatherRegistry({ warn = console.warn } = {}) {
   const readers = [];
   return {
     register(prefix, reader) {
@@ -20,17 +21,18 @@ export function createGatherRegistry() {
     },
     gather: async (row) => {
       const hit = readers.find(([p]) => row.key.startsWith(p));
-      return hit ? hit[1](row) : null;
+      if (!hit) { warn(`[context-text] no reader is registered for ${row.key}: its row is settled without a text`); return null; }
+      return hit[1](row);
     },
   };
 }
 
 /**
- * @param {{ store: { trackerHandle(): object }, runner: Function, scanner: object, publish: (evt: object) => void, now?: () => number, extraAskDeps?: object }} deps
+ * @param {{ store: { trackerHandle(): object }, runner: Function, scanner: object, publish: (evt: object) => void, now?: () => number, extraAskDeps?: object, warn?: (...a) => void }} deps
  *   `runner`: `createKnowledgeRunner(...)`; `scanner`: `createSecretScanner()`
  */
-export function createContextWork({ store, runner, scanner, publish, now, extraAskDeps }) {
-  const gatherers = createGatherRegistry();
-  const text = createContextText({ handle: store.trackerHandle(), ask: makeContextAsk(runner, extraAskDeps), gather: gatherers.gather, scanner, publish, ...(now ? { now } : {}) });
+export function createContextWork({ store, runner, scanner, publish, now, extraAskDeps, warn }) {
+  const gatherers = createGatherRegistry(warn ? { warn } : {});
+  const text = createContextText({ handle: store.trackerHandle(), ask: makeContextAsk(runner, extraAskDeps), gather: gatherers.gather, scanner, publish, ...(now ? { now } : {}), ...(warn ? { warn } : {}) });
   return { text, gatherers };
 }

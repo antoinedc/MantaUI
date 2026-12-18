@@ -3,9 +3,12 @@
 import "../testStateGuard.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createSecretScanner } from "../knowledge/secretScan.mjs";
 import { raiseContext, createContextText, DAILY_CAP, RETRY_MS, REFRESH_MS } from "./contextText.mjs";
-import { ARTIFACT_REPLY, QUESTION_REPLY, T0, HOUR, bundle, cleanScanner, fakeModel, openEngine } from "./contextFixture.mjs";
+import { ARTIFACT_REPLY, QUESTION_REPLY, T0, HOUR, bundle, cleanScanner, fakeModel, openEngine, scannerOf } from "./contextFixture.mjs";
 
 const A = "a:art_1";
 const Q = "q:item:itm_1:5";
@@ -28,7 +31,7 @@ test("a due artifact is written once: text, sources, model and tokens are stored
   const e = openEngine({ model });
   try {
     e.engine.raise({ key: A, itemId: e.itemId });
-    assert.deepEqual(await e.engine.pass(), { rechecked: 0, written: 1, fallback: 0, kept: 0, errors: 0 });
+    assert.deepEqual(await e.engine.pass(), { rechecked: 0, written: 1, fallback: 0, kept: 0, settled: 0, errors: 0 });
     const r = e.row(A);
     assert.equal(r.state, "written");
     assert.deepEqual(JSON.parse(r.text), ARTIFACT_REPLY);
@@ -119,7 +122,7 @@ test("A5.2 after 2 rejections the row is fallback with the agent's own words, an
     await e.engine.pass();
     assert.equal(model.dispatched, 2, "two asks, no third");
     const r = e.row(A);
-    assert.deepEqual([r.state, r.attempts, r.next_at], ["fallback", 1, Number.MAX_SAFE_INTEGER]);
+    assert.deepEqual([r.state, r.attempts, r.next_at], ["fallback", 2, T0], "final: never retried; next_at is when it became final");
     assert.deepEqual(e.engine.read(A), { state: "fallback", text: { agentOwn: "I need you to pick plan A or plan B." }, sources: [], writtenAt: null, stale: false });
     e.clock.t += 24 * HOUR;
     await e.engine.pass();
@@ -163,7 +166,7 @@ test("A5.3 a budget refusal gives fallback at once, retried once after 30 min, t
     e.clock.t = T0 + RETRY_MS;
     await e.engine.pass();
     r = e.row(A);
-    assert.deepEqual([r.state, r.attempts, r.next_at], ["fallback", 2, Number.MAX_SAFE_INTEGER], "refused again: it stays");
+    assert.deepEqual([r.state, r.attempts, r.next_at], ["fallback", 2, T0 + RETRY_MS], "refused again: it stays");
     e.clock.t += 48 * HOUR;
     model.refuse = null; model.replies.push(ARTIFACT_REPLY);
     await e.engine.pass();
@@ -206,13 +209,51 @@ test("a model call that fails, or a source reader that throws, is treated like a
   } finally { failing.close(); }
 });
 
-test("a row whose item is gone (no sources) is fallback with no words, never asked", async () => {
+test("a row whose reader finds nothing (the item is gone) is settled: never asked, never shown, pruned with the settled rows", async () => {
   const model = fakeModel({ replies: [ARTIFACT_REPLY] });
   const e = openEngine({ model, gather: async () => null });
   try {
     e.engine.raise({ key: A, itemId: e.itemId });
+    const out = await e.engine.pass();
+    assert.deepEqual([out.settled, model.dispatched, e.row(A).settled_at, e.engine.read(A).state], [1, 0, T0, "pending"]);
     await e.engine.pass();
-    assert.deepEqual([e.row(A).state, model.dispatched, e.engine.read(A).text], ["fallback", 0, { agentOwn: null }]);
+    assert.equal(e.row(A).state, "due", "left as it was, and not looked at again");
+    e.clock.t += 31 * 24 * HOUR;
+    assert.equal(e.engine.prune(), 1);
+    assert.equal(e.row(A), undefined);
+  } finally { e.close(); }
+});
+
+test("a written row whose reader then finds nothing is settled too, not left to be re-checked for ever", async () => {
+  let gone = false;
+  const model = fakeModel({ replies: [ARTIFACT_REPLY] });
+  const e = openEngine({ model, gather: async () => (gone ? null : bundle()) });
+  try {
+    e.engine.raise({ key: A, itemId: e.itemId });
+    await e.engine.pass();
+    e.addEvent(); gone = true;
+    e.clock.t = T0 + REFRESH_MS;
+    await e.engine.pass();
+    assert.deepEqual([e.row(A).settled_at, e.engine.read(A).state, model.dispatched], [T0 + REFRESH_MS, "pending", 1]);
+  } finally { e.close(); }
+});
+
+test("a final fallback is pruned 30 days after it became final, not before; a fallback waiting for its retry and a written row are kept", async () => {
+  const e = openEngine({ model: fakeModel({ refuse: "level-cap" }) });
+  try {
+    e.engine.raise({ key: "a:final", itemId: e.itemId });
+    await e.engine.pass(); // refused: waits 30 min
+    e.clock.t += RETRY_MS;
+    await e.engine.pass(); // refused again: final at this time
+    const becameFinal = e.clock.t;
+    e.engine.raise({ key: "a:waiting", itemId: e.itemId });
+    e.clock.t += 29 * 24 * HOUR;
+    assert.equal(e.engine.prune(), 0, "not before 30 days");
+    await e.engine.pass(); // a:waiting is refused for the first time: it waits for its retry
+    assert.deepEqual([e.row("a:final").attempts, e.row("a:waiting").attempts], [2, 1]);
+    e.clock.t = becameFinal + 30 * 24 * HOUR + 1;
+    assert.equal(e.engine.prune(), 1);
+    assert.deepEqual([e.row("a:final"), e.row("a:waiting")?.state], [undefined, "fallback"], "the one waiting for its retry stays");
   } finally { e.close(); }
 });
 
@@ -311,13 +352,43 @@ test("A5.5 the agent's own words are redacted before they are stored as the fall
 
 test("A5.5 a scanner that can't run stops the call (fails closed): no model call, and no unchecked words stored", async () => {
   const model = fakeModel({ replies: [ARTIFACT_REPLY] });
-  const down = { redact: async () => ({ text: "", unavailable: true }) };
+  const down = scannerOf(async () => ({ text: "", unavailable: true }));
   const e = openEngine({ model, scanner: down });
   try {
     e.engine.raise({ key: A, itemId: e.itemId });
     await e.engine.pass();
     assert.equal(model.dispatched, 0);
     assert.deepEqual([e.row(A).state, e.engine.read(A).text], ["fallback", { agentOwn: null }]);
+  } finally { e.close(); }
+});
+
+test("A5.5 a corrupt secrets file stops the call: no model call, and the agent's words are not stored unchecked", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ctx-secrets-"));
+  const secretsPath = join(dir, "secrets.json");
+  writeFileSync(secretsPath, "{ not json");
+  const quiet = console.warn; console.warn = () => {};
+  const model = fakeModel({ replies: [ARTIFACT_REPLY] });
+  const e = openEngine({ model, scanner: createSecretScanner({ secretsPath, loadLint: async () => ({ lintSource: async () => ({ messages: [] }), preset: { meta: { id: "none" } } }) }) });
+  try {
+    e.engine.raise({ key: A, itemId: e.itemId });
+    await e.engine.pass();
+    assert.equal(model.dispatched, 0, "no call is made against a store that couldn't be read");
+    assert.deepEqual([e.row(A).state, e.row(A).attempts, e.engine.read(A).text], ["fallback", 1, { agentOwn: null }]);
+    assert.match(e.warnings.join("\n"), /the secret scanner can't run/);
+  } finally { console.warn = quiet; e.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("A5.5 the secret values are read once per row, not once per text of it", async () => {
+  let reads = 0;
+  const scanner = createSecretScanner({ secretValues: () => (reads++, []), loadLint: async () => ({ lintSource: async () => ({ messages: [] }), preset: { meta: { id: "none" } } }) });
+  const model = fakeModel({ replies: [ARTIFACT_REPLY, ARTIFACT_REPLY] });
+  const many = bundle({ blocks: [...bundle().blocks, { label: "a", text: "one" }, { label: "b", text: "two" }, { label: "c", text: "three" }], options: ["Use plan A", "Use plan B"] });
+  const e = openEngine({ model, scanner, gather: async () => many });
+  try {
+    e.engine.raise({ key: "a:1", itemId: e.itemId }); e.engine.raise({ key: "a:2", itemId: e.itemId });
+    await e.engine.pass();
+    assert.equal(model.dispatched, 2);
+    assert.equal(reads, 2, "one read per row (a row has a request, options and 5 blocks)");
   } finally { e.close(); }
 });
 

@@ -13,7 +13,7 @@
 //  4. the reply must be JSON of the kind's shape, state only facts that are in the prompt, and quote / list only what it was given (contextOutput.mjs).
 //     A reply that fails is asked for once more; the second failure makes the row `fallback`;
 //  5. `fallback` is the asking agent's own words, labelled as such by the panel. It also happens when the budget refuses (retried ONCE after 30 min,
-//     then it stays) and when the box's cap of 60 calls a day is reached.
+//     then it stays) and when the box's cap of 60 calls a day is reached. "A day" is a UTC day (00:00 to 24:00 UTC), whatever the box's time zone.
 // A refresh that fails keeps the old text (stale) rather than replacing good text with the agent's words.
 //
 // `ask(prompt, gate)`: ONE model call at a time. It must take `gate.take()` right before every dispatch and not dispatch when refused; this is
@@ -22,15 +22,19 @@
 import { buildContextPrompt } from "./contextPrompt.mjs";
 import { checkReply } from "./contextOutput.mjs";
 
+/** Calls per box per UTC day (the counter's key is the UTC date, so it resets at 00:00 UTC, not at the box's local midnight). */
 export const DAILY_CAP = 60;
 export const PASS_MAX = 2;
 export const RETRY_MS = 30 * 60_000;
 export const REFRESH_MS = 6 * 3_600_000;
 export const SETTLED_KEEP_MS = 30 * 24 * 3_600_000;
+/** A fallback that will never be retried is kept this long, then pruned (the client shows the agent's own words without it). */
+export const FALLBACK_KEEP_MS = 30 * 24 * 3_600_000;
+/** `attempts` of a fallback that is final; a fallback with 1 attempt is waiting for its one retry. */
+const FINAL = 2;
 export const ASKS_PER_ROW = 2;
 /** What a call may wait, as the runner's allowance (it bounds the wait by the smaller of this and the class's own). */
 export const ASK_WAIT_MS = 120_000;
-const NEVER = Number.MAX_SAFE_INTEGER;
 const OWN_WORDS_MAX = 600;
 const SOURCES_MAX = 20;
 const PRUNE_BATCH = 200;
@@ -43,7 +47,8 @@ export const STATEMENTS = Object.freeze({
   insert: "INSERT OR IGNORE INTO context_text (key,kind,state,sources,next_at,item_id) VALUES (?,?,'due','[]',?,?)",
   byKey: "SELECT * FROM context_text WHERE key=?",
   dueRows: "SELECT * FROM context_text WHERE state='due' AND settled_at IS NULL AND next_at<=? ORDER BY next_at LIMIT ?",
-  retryRows: "SELECT * FROM context_text WHERE state='fallback' AND settled_at IS NULL AND next_at<=? ORDER BY next_at LIMIT ?",
+  retryRows: "SELECT * FROM context_text WHERE state='fallback' AND attempts<2 AND settled_at IS NULL AND next_at<=? ORDER BY next_at LIMIT ?",
+  finalFallbackOld: "SELECT key FROM context_text WHERE state='fallback' AND attempts>=2 AND settled_at IS NULL AND next_at<? ORDER BY next_at LIMIT ?",
   recheckRows: "SELECT * FROM context_text WHERE state='written' AND settled_at IS NULL AND next_at<=? ORDER BY next_at LIMIT ?",
   latestSeq: "SELECT MAX(seq) AS seq FROM item_event WHERE item_id=?",
   write: "UPDATE context_text SET state='written', text=?, sources=?, from_seq=?, attempts=0, next_at=?, written_at=?, model=?, tokens_in=?, tokens_out=? WHERE key=? AND settled_at IS NULL",
@@ -122,16 +127,16 @@ export function createContextText({ handle, ask, gather, scanner, publish = () =
   }
 
   // ---- one row ----
-  async function redacted(text) {
-    const r = await scanner.redact(String(text ?? ""));
+  async function redacted(sc, text) {
+    const r = await sc.redact(String(text ?? ""));
     if (r.unavailable) throw new ScannerUnavailable();
     return r.text;
   }
 
-  async function ownWords(bundle, row) {
+  async function ownWords(sc, bundle, row) {
     const raw = bundle?.agentOwn ?? parse(row.text)?.agentOwn ?? null;
     if (raw == null) return null;
-    try { return clip(await redacted(String(raw).replace(/\s+/g, " ").trim()), OWN_WORDS_MAX); } catch (e) {
+    try { return clip(await redacted(sc, String(raw).replace(/\s+/g, " ").trim()), OWN_WORDS_MAX); } catch (e) {
       if (e instanceof ScannerUnavailable) return null; // never stored unchecked
       throw e;
     }
@@ -139,39 +144,43 @@ export function createContextText({ handle, ask, gather, scanner, publish = () =
 
   const changed = (key) => publish({ kind: "needs.context", payload: { key } });
 
-  async function toFallback(row, { bundle, attempts, retryAt, spent }) {
-    handle.run(STATEMENTS.fallback, JSON.stringify({ agentOwn: await ownWords(bundle, row) }), attempts, retryAt, spent?.model ?? row.model ?? null, spent?.tokensIn ?? row.tokens_in ?? null, spent?.tokensOut ?? row.tokens_out ?? null, row.key);
+  /**
+   * The agent's own words. `retry`: wait 30 min for the one retry (a refusal, a failed call); otherwise it is final and `next_at` is the time it
+   * became final, which is what the 30-day pruning counts from.
+   */
+  async function toFallback(row, { sc, bundle, retry, spent }) {
+    handle.run(STATEMENTS.fallback, JSON.stringify({ agentOwn: await ownWords(sc, bundle, row) }), retry ? row.attempts + 1 : FINAL, retry ? now() + RETRY_MS : now(), spent?.model ?? row.model ?? null, spent?.tokensIn ?? row.tokens_in ?? null, spent?.tokensOut ?? row.tokens_out ?? null, row.key);
     changed(row.key);
     return "fallback";
   }
 
   /** A call that could not be made (budget, provider, scanner, a store that wouldn't read): retried once after 30 min, then it stays fallback. */
-  async function couldNotAsk(row, why, { bundle = null, spent = null } = {}) {
+  async function couldNotAsk(row, why, { sc, bundle = null, spent = null } = {}) {
     warn(`[context-text] ${row.key}: not written (${why})`);
     if (row.written_at != null) { handle.run(STATEMENTS.keepWritten, now() + REFRESH_MS, row.key); return "kept"; } // a refresh: the old text stays
-    const retry = row.attempts < 1;
-    return toFallback(row, { bundle, attempts: row.attempts + 1, retryAt: retry ? now() + RETRY_MS : NEVER, spent });
+    return toFallback(row, { sc, bundle, retry: row.attempts < 1, spent });
   }
 
   async function process(row) {
+    const sc = scanner.snapshot(); // the secret values are read once for this row, not once per text
     let bundle;
-    try { bundle = await gather(row); } catch (e) { return couldNotAsk(row, `its sources couldn't be read: ${e?.message ?? e}`); }
-    if (!bundle) { // what the row is about is gone: there is nothing to describe
-      if (row.written_at != null) { handle.run(STATEMENTS.keepWritten, now() + REFRESH_MS, row.key); return "kept"; }
-      return toFallback(row, { bundle: null, attempts: row.attempts + 1, retryAt: NEVER });
+    try { bundle = await gather(row); } catch (e) { return couldNotAsk(row, `its sources couldn't be read: ${e?.message ?? e}`, { sc }); }
+    if (!bundle) { // what the row is about is gone (the item, the artifact, or nobody reads this kind of key): nothing to describe, now or later
+      handle.run(STATEMENTS.settle, now(), row.key);
+      return "settled";
     }
     let given;
     try {
       const blocks = [];
-      if (bundle.request?.text) blocks.push({ label: "request", text: await redacted(bundle.request.text), max: 1000, ref: bundle.request.messageRef });
-      const options = bundle.options ? await Promise.all(bundle.options.map(redacted)) : [];
+      if (bundle.request?.text) blocks.push({ label: "request", text: await redacted(sc, bundle.request.text), max: 1000, ref: bundle.request.messageRef });
+      const options = bundle.options ? await Promise.all(bundle.options.map((o) => redacted(sc, o))) : [];
       if (options.length) blocks.push({ label: "options", text: options.map((o) => `- ${o}`).join("\n"), max: 800 });
-      for (const b of bundle.blocks ?? []) blocks.push({ label: b.label, text: await redacted(b.text), max: b.max });
+      for (const b of bundle.blocks ?? []) blocks.push({ label: b.label, text: await redacted(sc, b.text), max: b.max });
       const kind = row.kind;
       const built = buildContextPrompt(kind, blocks);
       given = { kind, built, options, request: bundle.request?.text && built.bodies.request ? { text: built.bodies.request, messageRef: bundle.request.messageRef } : null };
     } catch (e) {
-      if (e instanceof ScannerUnavailable) return couldNotAsk(row, "the secret scanner can't run", { bundle });
+      if (e instanceof ScannerUnavailable) return couldNotAsk(row, "the secret scanner can't run", { sc, bundle });
       throw e;
     }
 
@@ -181,13 +190,13 @@ export function createContextText({ handle, ask, gather, scanner, publish = () =
     let prompt = given.built.prompt, last = "";
     for (let tryNo = 1; tryNo <= ASKS_PER_ROW; tryNo++) {
       let r;
-      try { r = await ask(prompt, gate); } catch (e) { return couldNotAsk(row, `the call failed: ${e?.message ?? e}`, { bundle, spent }); }
+      try { r = await ask(prompt, gate); } catch (e) { return couldNotAsk(row, `the call failed: ${e?.message ?? e}`, { sc, bundle, spent }); }
       if (r?.model) spent.model = r.model;
       spent.tokensIn += r?.tokensIn ?? 0;
       spent.tokensOut += r?.tokensOut ?? 0;
       if (!r?.ok) {
-        if (state.capHit) { warn(`[context-text] ${row.key}: the daily cap of ${cap} calls is reached`); return toFallback(row, { bundle, attempts: row.attempts + 1, retryAt: NEVER, spent }); }
-        return couldNotAsk(row, `${r?.code ?? "no answer"}${r?.reason ? `: ${r.reason}` : ""}`, { bundle, spent });
+        if (state.capHit) { warn(`[context-text] ${row.key}: the daily cap of ${cap} calls is reached`); return toFallback(row, { sc, bundle, retry: false, spent }); }
+        return couldNotAsk(row, `${r?.code ?? "no answer"}${r?.reason ? `: ${r.reason}` : ""}`, { sc, bundle, spent });
       }
       const checked = checkReply(given.kind, r.text, { corpus: given.built.corpus, options: given.options, request: given.request });
       if (checked.ok) {
@@ -203,7 +212,7 @@ export function createContextText({ handle, ask, gather, scanner, publish = () =
     }
     // rejected twice: the agent's own words (a refresh keeps its old text)
     if (row.written_at != null) { handle.run(STATEMENTS.keepWritten, now() + REFRESH_MS, row.key); return "kept"; }
-    return toFallback(row, { bundle, attempts: row.attempts + 1, retryAt: NEVER, spent });
+    return toFallback(row, { sc, bundle, retry: false, spent });
   }
 
   /**
@@ -213,7 +222,7 @@ export function createContextText({ handle, ask, gather, scanner, publish = () =
   async function pass() {
     if (busy) return { skipped: true };
     busy = true;
-    const out = { rechecked: 0, written: 0, fallback: 0, kept: 0, errors: 0 };
+    const out = { rechecked: 0, written: 0, fallback: 0, kept: 0, settled: 0, errors: 0 };
     try {
       const t = now();
       for (const r of handle.all(STATEMENTS.recheckRows, t, RECHECK_BATCH)) {
@@ -227,7 +236,7 @@ export function createContextText({ handle, ask, gather, scanner, publish = () =
       for (const row of rows) {
         try {
           const result = await process(row);
-          out[result === "written" ? "written" : result === "kept" ? "kept" : "fallback"]++;
+          out[result]++;
         } catch (e) { // a bug or a store error: the row stays as it is and is looked at again next pass; never silent
           out.errors++;
           warn(`[context-text] ${row.key}: ${e?.stack ?? e}`);
@@ -237,10 +246,12 @@ export function createContextText({ handle, ask, gather, scanner, publish = () =
     } finally { busy = false; }
   }
 
-  /** Retention: settled rows go 30 days after they were settled; call counters of past days go after a week. */
+  /** Retention: settled rows go 30 days after they were settled, a final fallback 30 days after it became final; call counters of past days go after a week. */
   function prune() {
     const t = now();
     const keys = handle.all(STATEMENTS.settledOld, t - SETTLED_KEEP_MS, PRUNE_BATCH).map((r) => r.key);
+    // a fallback that will never be retried: its words are the agent's own, which the client has anyway
+    for (const r of handle.all(STATEMENTS.finalFallbackOld, t - FALLBACK_KEEP_MS, PRUNE_BATCH)) keys.push(r.key);
     for (const key of keys) handle.run(STATEMENTS.deleteByKey, key);
     handle.run(STATEMENTS.oldCounters, CALLS_KEY, dayKey(t - 7 * 86_400_000));
     return keys.length;

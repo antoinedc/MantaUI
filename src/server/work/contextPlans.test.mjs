@@ -28,6 +28,7 @@ test("A9.1 no context statement scans a table; the pass reads the partial due in
       assert.doesNotMatch(plan, /TEMP B-TREE/, `${name} needs no sort`);
     }
     assert.match(planOf(fx, STATEMENTS.settledOld).join(" | "), /context_settled/);
+    assert.match(planOf(fx, STATEMENTS.finalFallbackOld).join(" | "), /SEARCH context_text USING INDEX context_due \(state=\? AND next_at<\?\)/);
     assert.match(planOf(fx, STATEMENTS.latestSeq).join(" | "), /item_event_item/);
     assert.match(planOf(fx, STATEMENTS.byKey).join(" | "), /SEARCH context_text USING INDEX sqlite_autoindex_context_text_\d \(key=\?\)/);
   } finally { fx.close(); }

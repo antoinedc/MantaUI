@@ -279,7 +279,7 @@ CREATE INDEX IF NOT EXISTS context_due ON context_text(state, next_at);
   - `{ what, why, request: {quote, messageRef}, whatToDo, nextWaits? }`, each ≤ 300 characters.
   - **Facts check:** every `#N`, date, time and number in the output must appear in the sources, otherwise the reply is rejected.
 - **Call:** `askThroughRunner(knowledgeRunner, {workType: "context-text", validate})` (`checkupSummaries.mjs:179`). This is a hidden session on the `agent-learning` task class (nano tier, tools denied), as the repo's one-shot rule requires.
-- **Budget:** a new work type `context-text` in `WORK_CLASS` (`backgroundBudget.mjs:64`), class `continuous`, band `fast`, plus a hard cap of **60 calls per box per day** in the writer.
+- **Budget:** a new work type `context-text` in `WORK_CLASS` (`backgroundBudget.mjs:64`), class `continuous`, band `fast`, plus a hard cap of **60 calls per box per day** in the writer. "A day" is a **UTC day** (the counter in `work_meta` is keyed by the UTC date), so it resets at 00:00 UTC whatever the box's time zone.
 - **Fallback** happens when:
   - the budget refuses,
   - the reply fails validation twice, or

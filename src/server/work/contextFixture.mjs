@@ -31,7 +31,9 @@ export const bundle = (over = {}) => ({
   ...over,
 });
 
-export const cleanScanner = { redact: async (text) => ({ text, redacted: 0, unavailable: false }) };
+/** A scanner double (the engine takes `scanner.snapshot()`: one read of the secret values per row). */
+export const scannerOf = (redact) => { const sc = { redact, scan: async () => ({ clean: true, unavailable: false, hits: [] }), snapshot: () => sc }; return sc; };
+export const cleanScanner = scannerOf(async (text) => ({ text, redacted: 0, unavailable: false }));
 
 /**
  * A fake model. `replies`: strings (or functions of the prompt) handed out in order. `refuse`: the budget says no (a reason). Like the real
