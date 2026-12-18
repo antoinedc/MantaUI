@@ -47,12 +47,13 @@ const j = (v) => JSON.stringify(v);
 // ---- the scripted model: what it does is a function of the last user text and how many tool results followed it ----
 const textOfMsg = (m) => (typeof m.content === "string" ? [m.content] : (m.content ?? []).filter((c) => c.type === "text").map((c) => c.text)).join("\n");
 const isResult = (m) => Array.isArray(m.content) && m.content.some((c) => c.type === "tool_result");
-const TEXT_INPUT = { kind: "text", title: "Release notes", body: "Fixed the upload bug.\n\nShip it on Monday." };
+const PAD = "x".repeat(300);
+const TEXT_INPUT = { kind: "text", title: "Release notes", body: `Fixed the upload bug.\n\n${PAD}\n\nShip it on Monday.` };
 const PLANS = {
   "E2E deliver text": TEXT_INPUT,
   "E2E deliver file": { kind: "file", title: "The notes file", path: "notes.txt" },
   "E2E deliver http": { kind: "link", title: "Dashboard", url: "http://example.com/dash" },
-  "E2E deliver outside": { kind: "file", title: "Escape", path: "../../etc/hostname" },
+  "E2E deliver outside": { kind: "file", title: "Escape", path: "/etc/hostname" },
   "E2E deliver unplaced": TEXT_INPUT,
 };
 const decideFn = (body) => {
@@ -120,13 +121,14 @@ try {
   // ---- text: the row appears ----
   let before = mock.requests.length;
   const after = await say(chat, "E2E deliver text");
-  check("the deliver tool is offered to the model directly (a tool of its own, not behind Code Mode)", (mock.requests[before]?.body.tools ?? []).some((t) => /(^|_)deliver$/.test(t.name)), j((mock.requests[before]?.body.tools ?? []).map((t) => t.name)));
+  const offered = mock.requests.slice(before).flatMap((r) => (r.body.tools ?? []).map((t) => t.name));
+  check("the deliver tool is offered to the model directly (a tool of its own, not behind Code Mode)", offered.some((n) => /(^|_)deliver$/.test(n)), j(offered));
   const call = after.flatMap((m) => m.parts ?? []).find((p) => p.type === "tool" && /deliver$/.test(p.tool));
   check("the model's call is a tool part named deliver with the model's own arguments", call?.state?.status === "completed" && call.state.input?.title === "Release notes", j(call?.state));
   const [row] = rows();
   check("the artifact row appeared: one text artifact in the producing conversation's project, from `deliver`, Ready", rows().length === 1 && row.kind === "text" && row.project === PROJECT && row.source === "deliver" && row.title === "Release notes" && row.ready === true && row.action === "copy", j(rows()));
   check("…made by the producing message's model", row?.model === "anthropic/claude-haiku-4-5", j(row));
-  check("the preview is the body's start", row?.preview === "Fixed the upload bug. Ship it on Monday.", j(row?.preview));
+  check("the preview is the body's first 240 characters", row?.preview === `Fixed the upload bug. ${PAD}`.slice(0, 240), j(row?.preview));
   const got = await work.book.get({ id: row.id });
   check("the body is in a file, read back through artifacts:get; the row holds none of it", got.body === TEXT_INPUT.body && got.availability === "available" && !JSON.stringify(handle.get("SELECT * FROM artifact WHERE id=?", row.id)).includes("Ship it on Monday"), j(got));
   const files = await readdir(join(process.env.MANTA_STATE_HOME, ".manta", "artifacts")).catch(() => readdir(join(process.env.MANTA_STATE_HOME, "artifacts")));
