@@ -31,6 +31,7 @@ import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
+import { judgeSessionShells, shellCutOffNote } from "./sessionShells.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
 
 const STORE_PATH = statePath("routines.json");
@@ -918,6 +919,8 @@ export function createRoutinesEngine(deps) {
   let indexReady = false;
   /** runId → ids of forms/permissions currently pending (in memory: a restart re-derives it, see reconcile). */
   const asks = new Map();
+  /** runId → the in-memory cut-off record of a run's own background command (sessionShells.mjs); a restart only restarts its grace. */
+  const lostShells = new Map();
   /** runIds whose startRun I/O is in flight: reconcile leaves them alone. */
   const launching = new Set();
   const pending = new Set();
@@ -2340,7 +2343,8 @@ export function createRoutinesEngine(deps) {
 
   /** The execution ended (event, reconcile or sweep): decide how the run finishes. */
   async function settleRun(runId, { outcome, error } = {}, { retried = false } = {}) {
-    const before = (await readStore()).runs.find((r) => r.id === runId);
+    const store0 = await readStore();
+    const before = store0.runs.find((r) => r.id === runId);
     if (!before || isTerminal(before) || !before.sessionID) return;
     let active;
     try {
@@ -2353,6 +2357,41 @@ export function createRoutinesEngine(deps) {
       if (!retried) setTimer(() => void serial(runId, () => settleRun(runId, { outcome, error }, { retried: true })).catch(() => {}), 2000);
       return;
     }
+    // A background shell command of the run's own that has not reported yet (or whose result the run hasn't answered) means the turn that
+    // just ended is not the run's end: it is woken with the result. An interrupted turn is never waiting for one (a stop, a timeout).
+    let cutOffNotes = [];
+    if (outcome !== "interrupted") {
+      const sid = before.sessionID;
+      let idle;
+      const idleAt = async () => {
+        if (idle === undefined) {
+          const rs = await oc.readSession(sid);
+          if (rs?.state !== "found") throw new Error("the run's session can't be read");
+          idle = rs.session?.time?.idle ?? null;
+        }
+        return idle;
+      };
+      try {
+        const routine = store0.routines.find((r) => r.id === before.routineId);
+        const shells = await judgeSessionShells({
+          id: runId,
+          sessionID: sid,
+          directory: before.worktree ?? routine?.directory ?? undefined,
+          idleAt,
+          lost: lostShells,
+          deps: { listRawTimeline: oc.listRawTimeline, listInbox: oc.listInbox, listShells: oc.listShells, now },
+        });
+        if (shells.hold) return; // the result's wake-up (a new execution event) or the next sweep settles it
+        if (shells.newestReplyAt != null) {
+          const at = await idleAt();
+          if (!(at != null && at > shells.newestReplyAt)) return; // woken for the result, not yet replied to it
+        }
+        if (shells.cutOff.length > 0) cutOffNotes = [shellCutOffNote(shells.cutOff)];
+      } catch (e) {
+        log(`[routines] could not read the background commands of run ${runId}:`, e?.message ?? e);
+        return; // unknown is never "finished": the next event / sweep judges it again
+      }
+    }
     const messages = await oc.listMessages(before.sessionID, { slim: true }).catch(() => null);
     const tokens = sumTokens(messages);
     const wt = before.worktree ? await inspectWorktree(before.worktree) : null;
@@ -2360,7 +2399,7 @@ export function createRoutinesEngine(deps) {
       const run = store.runs.find((r) => r.id === runId);
       if (!run || isTerminal(run)) return null;
       const routine = store.routines.find((r) => r.id === run.routineId);
-      const ctx = { tokens, keepWorktree: !!wt && !wt.clean, touch };
+      const ctx = { tokens, keepWorktree: !!wt && !wt.clean, touch, notes: [...cutOffNotes] };
       if (outcome === "succeeded") {
         if (!run.report && !run.reprompted) {
           run.reprompted = true;
@@ -2369,7 +2408,7 @@ export function createRoutinesEngine(deps) {
         }
         if (!run.report) {
           ctx.report = synthesizeReport(lastAssistantText(messages));
-          ctx.notes = ["The run didn't file a report; this is its last message."];
+          ctx.notes.push("The run didn't file a report; this is its last message.");
         }
         finalize(store, run, "done", null, ctx);
       } else if (outcome === "failed") {

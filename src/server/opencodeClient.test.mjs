@@ -333,6 +333,31 @@ const WIRE = [
     [["GET", "/api/shell/shl_1/output", { cursor: "5", "location[directory]": "/d" }]],
   ],
   [
+    "listShells (location-scoped; reads the session that started each)",
+    {
+      "GET /api/shell": {
+        data: [
+          { id: "shl_1", status: "running", command: "npm test", metadata: { sessionID: "ses_a" } },
+          { id: "shl_2", status: "exited", command: "ls", metadata: {} },
+        ],
+      },
+    },
+    async () => {
+      const rows = await oc.listShells({ directory: "/d" });
+      assert.deepEqual(rows, [
+        { id: "shl_1", status: "running", command: "npm test", sessionID: "ses_a" },
+        { id: "shl_2", status: "exited", command: "ls", sessionID: null },
+      ]);
+    },
+    [["GET", "/api/shell", { "location[directory]": "/d" }]],
+  ],
+  [
+    "removeShell (a 404 is success: it is already gone)",
+    { "DELETE /api/shell/shl_1": null },
+    () => oc.removeShell({ shellID: "shl_1", directory: "/d" }),
+    [["DELETE", "/api/shell/shl_1", { "location[directory]": "/d" }]],
+  ],
+  [
     "listSessions (scoped, paged)",
     { "GET /api/session": (c) => (c.query.cursor ? { data: [] } : { data: Array.from({ length: 100 }, (_, i) => ({ id: `s${i}`, location: { directory: "/d" } })), cursor: { next: "n1" } }) },
     () => oc.listSessions("/d"),
@@ -694,4 +719,19 @@ test("the tsconfig.server.json gate covers the client modules", () => {
   }
   assert.ok(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts.typecheck.includes("tsconfig.server.json"));
   assert.ok(readdirSync(join(ROOT, "src", "server")).includes("opencodeClient.mjs"));
+});
+
+test("removeShell: a shell that is already gone (404) is success; any other refusal throws", async () => {
+  await withV2({ "DELETE /api/shell/shl_gone": () => new Response("not found", { status: 404 }) }, async () => {
+    await oc.removeShell({ shellID: "shl_gone", directory: "/d" });
+  });
+  await withV2({ "DELETE /api/shell/shl_x": () => new Response("boom", { status: 500 }) }, async () => {
+    await assert.rejects(() => oc.removeShell({ shellID: "shl_x", directory: "/d" }), /opencode removeShell 500: boom/);
+  });
+});
+
+test("listShells: a failing list throws (a caller reads that as unknown, never as 'no shells')", async () => {
+  await withV2({ "GET /api/shell": () => new Response("down", { status: 503 }) }, async () => {
+    await assert.rejects(() => oc.listShells({ directory: "/d" }), /opencode listShells 503: down/);
+  });
 });

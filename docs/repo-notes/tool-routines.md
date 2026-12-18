@@ -77,6 +77,14 @@ to/from routines. Key facts:
   card's entry is `via:"auto"` (`afterRoutineCard` records delivered / abandoned). `refreshSent` reads what followed the message (`answerSpanOf` over the
   chat's newest timeline page and the tasks `jobsOf` the chat) on `runGet` and, debounced, when a task starts or ends in that chat (`onJobEvent`).
   Keep-in-sidebar and Follow up are gone (the engine function, the rpc channel and the UI); the `keptInSidebar` field only protects old runs.
+- **A run's own background shell command keeps the run running (tracker #16, same hole as background jobs).** `settleRun` (an execution event, the
+  reconcile or the 60 s sweep) asks the shared `judgeSessionShells` (`sessionShells.mjs`) before it decides a `succeeded` / `failed` turn is the run's
+  end (an `interrupted` one never waits: a stop, a timeout): while a backgrounded command has no result, or the run has not replied to it, the run stays
+  `running` and is NOT re-prompted for a report (the woken turn files it); the wake-up's own execution event, or the next sweep, settles it. A command
+  that is neither listed nor reported ends the run after the 90 s grace with "Its background command … was cut off before it finished." in the run's
+  notes; an unreadable timeline / shell list leaves the run running (logged). The 30-minute run timeout still applies. Not done: a run that times out
+  or is cancelled does not terminate its own command, and the run prompt (a golden text) has no paragraph about it. Tests: `routines.test.mjs`
+  ("background shell: …").
 - **Moved into a chat** (`routines:move-to-chat`): the routine becomes a `schedule.mjs`
   job carrying optional `routineId` + a one-shot `preamble` (its memory); moving back
   deletes the job. An orphaned moved routine (follow-up gone/disabled) is disabled by

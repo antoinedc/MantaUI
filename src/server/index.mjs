@@ -1536,6 +1536,11 @@ const delegateEngine = createDelegateEngine({
   },
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
   listInbox: (sid, opts) => oc.listInbox(sid, opts),
+  // A job's own background shell commands: a job is not finished while one runs (delegate.judgeBackgroundShells);
+  // one that ends without them finishing takes them down with it.
+  listShells: (a) => oc.listShells(a),
+  removeShell: (a) => oc.removeShell(a),
+  readShellOutput: (a) => oc.readShellOutput(a),
   createChildSession: (input) => oc.createSession(input),
   // C1: a delegate job's child is moved into its worktree, then gets its opening
   // prompt DIRECTLY (not through promptDelivery, which swallows the failure the

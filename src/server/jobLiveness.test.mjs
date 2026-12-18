@@ -208,3 +208,31 @@ test("evidence: the content records of the last 15 minutes, and the tools runnin
   assert.deepEqual(ev.toolsAtEnd, [{ name: "bash", runningForMs: MIN, timeoutMs: 5000 }]);
   assert.equal(STALL_WINDOW_MS, 15 * MIN);
 });
+
+// ---- the job's own background shell commands ----
+
+test("a background shell the job waits on is not a stall for 60 minutes of silence; its output restarts the clock", () => {
+  const w = world();
+  w.lv.setBackgroundShells("j1", [{ shellID: "shl_1", command: "npm test\nsecond line", sessionId: "ses_root" }]);
+  assert.equal(w.verdict(16).stalled, false, "the 15-minute rule does not apply while the command runs");
+  assert.equal(w.verdict(60).stalled, false);
+  assert.equal(w.verdict(61).stalled, true, "60 minutes with no output");
+  assert.deepEqual(w.verdict(61).tool, { name: "bash", target: "npm test", ranPastTimeout: false });
+
+  w.lv.noteShellOutput("j1", "shl_1", w.at(50), 120);
+  assert.equal(w.verdict(61).stalled, false);
+  assert.equal(w.verdict(110).stalled, false);
+  assert.equal(w.verdict(111).stalled, true);
+  assert.deepEqual(w.lv.backgroundShells("j1"), [{ shellID: "shl_1", cursor: 120, sessionId: "ses_root" }]);
+});
+
+test("a re-registered shell keeps its clock and cursor; an emptied set is a stall again", () => {
+  const w = world();
+  w.lv.setBackgroundShells("j1", [{ shellID: "shl_1", command: "x" }]);
+  w.lv.noteShellOutput("j1", "shl_1", w.at(30), 7);
+  w.lv.setBackgroundShells("j1", [{ shellID: "shl_1", command: "x" }, { shellID: "shl_2", command: "y" }]);
+  assert.equal(w.lv.backgroundShells("j1").find((s) => s.shellID === "shl_1").cursor, 7);
+  w.lv.setBackgroundShells("j1", []);
+  assert.equal(w.verdict(16).stalled, true);
+  assert.equal(w.lv.setBackgroundShells("nope", [{ shellID: "a" }]), false);
+});
