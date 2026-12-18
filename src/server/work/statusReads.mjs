@@ -2,7 +2,8 @@
 // sentence is built from, and the 24-hour strip of runs finished per hour.
 //
 // Load rule (§0.3, §9): nothing here opens the job store, the routines store or the opencode database. Every statement below starts from an index and is
-// bounded; `SQL` lists them all so `statusPlans.test.mjs` can run EXPLAIN QUERY PLAN on each. One snapshot answers both reads for the whole box. It is kept until
+// bounded; `SQL` lists them all so `statusPlans.test.mjs` can run EXPLAIN QUERY PLAN on each. Runs are never read one by one: the strip and the finished-since-look
+// counts are counted in SQL, from covering indexes (`item_run_strip`, `item_run_done`), so a cold read costs the same at ten times today's history (`statusTiming.test.mjs`). One snapshot answers both reads for the whole box. It is kept until
 // a write moves the box's version, the Needs-you counts change, the hour turns (the strip), a failure leaves its 24 hours, or a minute has passed (the project
 // list and names are read from the registry, which has no hint here).
 import { statusOf } from "./statusRule.mjs";
