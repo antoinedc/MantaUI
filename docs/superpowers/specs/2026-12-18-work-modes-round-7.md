@@ -145,6 +145,11 @@ The impeccable launcher was refused again (permission denied), so I followed its
 - **Rhythm:** each row is a three-column grid (kind tile, body, actions) with the same padding throughout. Previews are capped at 60 characters per line, and the newdot sits before the title.
 - **Selected chips** (filters and the study switchers) use the Manta blue with white text in light mode and dark text on the lighter blue in dark mode. Both pass AA contrast.
 
+## 7f. Project and "unopened"
+
+- **Project band removed.** Where cards mix projects (Home, the global screen), a compact pill (colour square + name, medium weight) sits on the same line as the clickable title. The title truncates with an ellipsis; the pill never does.
+- **The green dot is replaced** by a bolder title plus a small "**New**" in Manta blue just before the action button. Opening, copying or downloading clears both; opened titles drop to regular weight.
+
 ## 4. Open questions
 
 1. **What counts as "for you":** only artifacts tied to a request you made (recommended), or everything agents deliver?

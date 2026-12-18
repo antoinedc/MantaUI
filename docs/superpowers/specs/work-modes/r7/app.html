@@ -310,7 +310,6 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 .arow .pv{margin:8px 0 0;background:var(--sunk);border-radius:8px;padding:8px 10px;font-size:13px;color:var(--tx2);white-space:pre-line;max-height:5.4em;overflow:hidden}
 .arow .acts2{display:flex;gap:6px;align-items:center}
 .arow.seen{opacity:.6;transition:opacity .4s}
-.arow .newdot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:1px}
 .achat{display:grid;grid-template-columns:30px 1fr auto;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0 12px 38px}
 .achat .akind{width:30px;height:30px}
 .chip.ok{background:var(--ok-bg);color:var(--ok);margin-left:6px}
@@ -322,19 +321,19 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 
 /* 7e artifact row */
 .arow{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:14px;align-items:start;padding:16px 18px;border-top:1px solid var(--line);position:relative}
-.arow.withp{box-shadow:inset 3px 0 0 var(--pc)}
+
 .akind{width:36px;height:36px;border-radius:10px}
 .abody{min-width:0}
-.aproj{display:inline-flex;align-items:center;gap:6px;font:600 12.5px var(--sans);color:var(--tx1);margin:0 0 3px}
+.tline{display:flex;align-items:center;gap:8px;min-width:0}.aproj{flex:none;display:inline-flex;align-items:center;gap:6px;font:500 12.5px var(--sans);color:var(--tx1);background:var(--sunk);border:1px solid var(--line);border-radius:99px;padding:2px 9px 2px 8px}
 .aproj i{width:8px;height:8px;border-radius:2px;background:var(--pc)}
-.arow .atitle{display:block;line-height:1.35}
+.arow .atitle{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.4;font-weight:500}.arow .atitle.unread{font-weight:650}.anew{font:600 12px var(--sans);color:var(--brand);margin-right:8px}
 .arow .m{margin-top:3px}
 .arow .pv{max-width:60ch}
 .aact{display:flex;gap:4px;align-items:center}
 .abtn{width:116px;justify-content:center;gap:7px}.abtn svg{flex:none}
 .adis{all:unset;box-sizing:border-box;width:32px;height:32px;display:grid;place-items:center;border-radius:8px;color:var(--tx3);cursor:pointer}
 button.adis:hover{background:var(--hover);color:var(--tx1)}button.adis:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
-.arow .newdot{margin-right:7px}
+
 .achat .acts2 .btn{width:112px;justify-content:center}
 </style></head><body>
 <div id="boot" aria-hidden="true"><span class="ml" style="width:92px;height:92px"><svg width="92" height="92" viewBox="0 0 92 92"><circle class="o" cx="46.0" cy="46.0" r="44.50" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-dasharray="78.29 201.31"/><circle class="i" cx="46.0" cy="46.0" r="34.71" fill="none" stroke="var(--brand)" stroke-opacity=".4" stroke-width="3" stroke-linecap="round" stroke-dasharray="47.98 170.11"/></svg><span class="mark" style="width:46px;height:30px"></span></span></div>
@@ -751,7 +750,7 @@ function sub(a){const [ag,m]=a.by.split(' · ');return `${ag} with ${m} ${when(a
 const PC={Envie:'#D99A16',Ronda:'#5157D6',MantaUI:'#1764D8',Leasebot:'#2E8C84'};
 const PI={text:'<rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M3 10.5V4a1 1 0 0 1 1-1h6.5"/>',link:'<path d="M9 3h4v4M13 3 7.5 8.5M11.5 9.5V13H3V4.5h3.5"/>',file:'<path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13h10"/>',report:'<path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>'};
 function arow(a,scope){const showP=scope==='home'||scope==='global';const dis=(scope==='home'||scope==='project')&&!a.seen;
- return `<div class="arow ${a.seen&&(scope==='home'||scope==='project')?'seen':''} ${showP?'withp':''}" data-a="${a.id}" style="--pc:${PC[a.p]||'var(--line2)'}"><span class="akind" title="${KN[a.k]}">${akic(a.k)}</span><div class="abody">${showP?`<span class="aproj"><i></i>${a.p}</span>`:''}<button class="atitle" data-actx="${a.id}" title="What it is and why it was made">${!a.seen?'<span class="newdot" title="Not opened yet"></span>':''}${a.t}</button><div class="m">${sub(a)}</div>${a.k==='text'?`<div class="pv">${esc2(a.body)}</div>`:''}<p class="small muted" role="status" data-note="${a.id}" style="margin:4px 0 0"></p></div><div class="aact"><button class="btn abtn ${a.seen?'':'p'}" data-prim="${a.id}"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PI[a.k]}</svg>${PA[a.k]}</button>${dis?`<button class="adis" data-seen="${a.id}" title="Dismiss: clear from Ready without opening" aria-label="Dismiss ${esc2(a.t)}"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`:(scope==='home'||scope==='project')?'<span class="adis" aria-hidden="true"></span>':''}</div></div>`}
+ return `<div class="arow ${a.seen&&(scope==='home'||scope==='project')?'seen':''} ${showP?'withp':''}" data-a="${a.id}" style="--pc:${PC[a.p]||'var(--line2)'}"><span class="akind" title="${KN[a.k]}">${akic(a.k)}</span><div class="abody"><div class="tline">${showP?`<span class="aproj"><i></i>${a.p}</span>`:''}<button class="atitle ${a.seen?'':'unread'}" data-actx="${a.id}" title="${esc2(a.t)}: what it is and why it was made">${a.t}</button></div><div class="m">${sub(a)}</div>${a.k==='text'?`<div class="pv">${esc2(a.body)}</div>`:''}<p class="small muted" role="status" data-note="${a.id}" style="margin:4px 0 0"></p></div><div class="aact">${!a.seen?'<span class="anew">New</span>':''}<button class="btn abtn ${a.seen?'':'p'}" data-prim="${a.id}"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PI[a.k]}</svg>${PA[a.k]}</button>${dis?`<button class="adis" data-seen="${a.id}" title="Dismiss: clear from Ready without opening" aria-label="Dismiss ${esc2(a.t)}"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`:(scope==='home'||scope==='project')?'<span class="adis" aria-hidden="true"></span>':''}</div></div>`}
 let gP=new Set(),gK=new Set();
 const fDay=new Intl.DateTimeFormat(undefined,{dateStyle:'medium'});
 function dayLabel(d){const y=new Date(NOWD);y.setDate(y.getDate()-1);return d.toDateString()===NOWD.toDateString()?'Today':d.toDateString()===y.toDateString()?'Yesterday':fDay.format(d)}
