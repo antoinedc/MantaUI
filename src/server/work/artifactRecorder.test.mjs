@@ -24,7 +24,9 @@ function makeRoutes({ recorder, pushFile, pages }) {
     deliveryCapture: null, readJsonBody: async (req) => req.body, getBaseUrl: () => "https://box.test", publish: () => {},
     respondJson: (_res, status, body) => sent.push(JSON.stringify([status, body])), pushFile, pages, recorder,
   });
-  return { sent, run: (method, path, body) => handler({ method, body }, {}, new URL(path, "https://x.test")) };
+  const start = (method, path, body) => handler({ method, body }, {}, new URL(path, "https://x.test"));
+  // `run` waits for the artifact record to settle too (it is written after the answer); `start` returns when the answer is out
+  return { sent, start, idle: () => handler.idle(), run: async (...a) => { await start(...a); await handler.idle(); } };
 }
 const okPush = async (path, sessionID) => ({ ok: true, row: { ...fileRow(), path, sessionID } });
 const okPages = () => ({ registerPage: async ({ subdomain }) => ({ ok: true, url: `https://box.test/pages/${subdomain}/`, subdomain, expiresAt: T0 + 3600_000 }), listPages: () => [], unregisterPage: async () => ({ deleted: true }) });
@@ -53,6 +55,37 @@ test("A2.1 send_file and serve_page each create one row through the tool routes;
     await run("POST", "/api/outbox/push", { ...fileBody, callID: "c3" });
     assert.equal(fx.book.all({ includeOlder: true }).rows.length, 3);
     assert.equal(fx.book.all({}).rows.length, 2, "the new version of report.csv supersedes the old");
+  } finally { fx.close(); }
+});
+
+test("the tool answers first: a slow recorder never holds the answer, and the row follows", async () => {
+  const fx = openFixture({ now: () => T0 });
+  try {
+    fx.enroll({ session: "ses", project: "envie" });
+    let release; const gate = new Promise((r) => { release = r; });
+    const real = recorderFor(fx);
+    const slow = { file: async (a) => { await gate; return real.file(a); }, page: real.page };
+    const { start, idle, sent } = makeRoutes({ recorder: slow, pushFile: okPush, pages: okPages() });
+    const outcome = await Promise.race([start("POST", "/api/outbox/push", { filePath: "/w/a.csv", sessionID: "ses", messageID: "m", callID: "c" }).then(() => "answered"), new Promise((r) => setTimeout(() => r("blocked on the recorder"), 500))]);
+    assert.equal(outcome, "answered");
+    assert.equal(sent.length, 1);
+    assert.equal(fx.book.all({}).rows.length, 0, "not recorded yet");
+    release(); await idle();
+    assert.equal(fx.book.all({}).rows.length, 1);
+  } finally { fx.close(); }
+});
+
+test("the captured receipt id goes into the artifact's payload and never into the tool's answer", async () => {
+  const fx = openFixture({ now: () => T0 });
+  try {
+    fx.enroll({ session: "ses", project: "envie" });
+    const { run, sent } = makeRoutes({ recorder: recorderFor(fx), pushFile: async (path, sessionID) => ({ ...(await okPush(path, sessionID)), receiptId: "rcpt_f" }),
+      pages: { ...okPages(), registerPage: async ({ subdomain }) => ({ ok: true, url: `https://box.test/pages/${subdomain}/`, subdomain, expiresAt: null, receiptId: "rcpt_p" }) } });
+    await run("POST", "/api/outbox/push", { filePath: "/w/a.csv", sessionID: "ses", messageID: "m", callID: "c" });
+    await run("POST", "/api/serve-page", { subdomain: "mock", filePath: "/w/a.html", sessionID: "ses", messageID: "m2", callID: "c2" });
+    const payloads = fx.handle.all("SELECT kind, payload FROM artifact ORDER BY kind").map((r) => [r.kind, JSON.parse(r.payload).receiptId]);
+    assert.deepEqual(payloads, [["file", "rcpt_f"], ["link", "rcpt_p"]]);
+    assert.ok(sent.every((b) => !b.includes("rcpt_")), "the answer is what it always was");
   } finally { fx.close(); }
 });
 

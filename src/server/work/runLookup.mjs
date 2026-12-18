@@ -18,6 +18,9 @@ export const RUN_STATEMENTS = Object.freeze({
   itemOfJob: "SELECT i.id AS id, i.number AS number, i.project_slug AS project FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job' AND l.ref=? LIMIT 1",
   itemById: "SELECT id, number, project_slug AS project FROM item WHERE id=?",
   requestOfItem: "SELECT ref FROM item_link WHERE item_id=? AND kind='request' LIMIT 1",
+  enrollmentOfLead: "SELECT enrollment_id FROM session_scope WHERE session_id=?",
+  enrollmentOfAttempt: "SELECT r.enrollment_id AS enrollment_id FROM attempt a JOIN request r ON r.id=a.request_id WHERE a.session_id=?",
+  receiptsOfEnrollment: "SELECT id, request_id, data FROM request_receipt WHERE enrollment_id=? ORDER BY id LIMIT 200",
   enrolledProject: "SELECT e.project_slug AS project FROM session_scope s JOIN enrollment e ON e.id=s.enrollment_id WHERE s.session_id=?",
 });
 
@@ -42,6 +45,23 @@ export function createRunLookup({ handle }) {
   }
 
   return {
+    /**
+     * The delivery receipts the request store holds for what this session sent or served (`send_file` / `serve_page` while its request was
+     * tracked): `{id, requestId, kind: 'file'|'page', label, messageId}`. One bounded read of the session's enrollment (≤ 200 rows, the same
+     * bound the store's own reader uses); a session with no enrollment has none.
+     */
+    receiptsOf(sessionId) {
+      if (typeof sessionId !== "string" || !sessionId) return [];
+      const enrollment = (handle.get(RUN_STATEMENTS.enrollmentOfLead, sessionId) ?? handle.get(RUN_STATEMENTS.enrollmentOfAttempt, sessionId))?.enrollment_id;
+      if (!enrollment) return [];
+      const out = [];
+      for (const r of handle.all(RUN_STATEMENTS.receiptsOfEnrollment, enrollment)) {
+        let d; try { d = JSON.parse(r.data); } catch { continue; }
+        if (d?.producer?.sessionId !== sessionId) continue;
+        out.push({ id: r.id, requestId: r.request_id ?? null, kind: d.kind, label: d.label ?? null, messageId: d.producer?.messageId ?? null });
+      }
+      return out;
+    },
     producerOf(sessionId) {
       if (typeof sessionId !== "string" || !sessionId) return null;
       const run = (hasRunTable() ? fromRunTable(sessionId) : null) ?? fromToday(sessionId);

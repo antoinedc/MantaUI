@@ -70,7 +70,7 @@ export function createArtifactRecorder({ book, runs, turnOf, projectOfSession, a
   return {
     bindProducer,
     /** After `pushArtifact` returned ok. `row` is the outbox row it returned. */
-    file({ sessionID, messageID, callID, notify, row }) {
+    file({ sessionID, messageID, callID, notify, row, receiptId = null }) {
       return guarded("a sent file", async () => {
         const who = await bindProducer({ sessionID, messageID, source: "send_file", notify });
         if (!who) return null;
@@ -80,14 +80,14 @@ export function createArtifactRecorder({ book, runs, turnOf, projectOfSession, a
           sourceKey: `file:${sessionID}:${ids}`, versionKey: `file:${who.scope}:${name}`,
           project: who.project, itemId: who.itemId, requestId: who.requestId, jobId: who.jobId, sessionId: sessionID,
           kind: "file", source: "send_file", title: name, preview: name,
-          payload: { path: row.path, name, mime: mimeForName(name) ?? "application/octet-stream", size: row.size ?? null },
+          payload: { path: row.path, name, mime: mimeForName(name) ?? "application/octet-stream", size: row.size ?? null, ...(receiptId ? { receiptId } : {}) },
           size: row.size ?? null, agent: who.agent, agentName: who.agentName, model: who.model, forUser: who.forUser,
           createdAt: now(), expiresAt: row.expiresAt ?? null,
         });
       });
     },
     /** After `registerPage` returned ok: `result` is its `{url, subdomain, expiresAt}`. */
-    page({ sessionID, messageID, callID, filePath, result }) {
+    page({ sessionID, messageID, callID, filePath, result, receiptId = null }) {
       return guarded("a served page", async () => {
         const who = await bindProducer({ sessionID, messageID, source: "serve_page" });
         if (!who) return null;
@@ -97,7 +97,7 @@ export function createArtifactRecorder({ book, runs, turnOf, projectOfSession, a
           sourceKey: `page:${sessionID}:${ids}`, versionKey: `page:${result.subdomain}`,
           project: who.project, itemId: who.itemId, requestId: who.requestId, jobId: who.jobId, sessionId: sessionID,
           kind: "link", source: "serve_page", title, preview: null,
-          payload: { url: result.url, subdomain: result.subdomain, expiresAt: result.expiresAt ?? null },
+          payload: { url: result.url, subdomain: result.subdomain, expiresAt: result.expiresAt ?? null, ...(receiptId ? { receiptId } : {}) },
           agent: who.agent, agentName: who.agentName, model: who.model, forUser: who.forUser,
           createdAt: now(), expiresAt: result.expiresAt ?? null,
         });

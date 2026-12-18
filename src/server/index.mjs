@@ -3279,12 +3279,11 @@ const artifactWork = createArtifactWork({
   store: requestsEngine.store,
   getMessage: (sessionID, messageID) => oc.getMessage(sessionID, messageID),
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
-  projectOfSession: async (sessionID) => {
-    const read = await oc.readSession(sessionID);
-    const directory = read?.state === "found" ? read.session?.directory : null;
-    if (typeof directory !== "string" || !directory) return null;
-    await knowledgeEngine.ready?.();
-    return (await knowledgeEngine.registry?.identify(directory))?.slug ?? null;
+  readSession: (sessionID, opts) => oc.readSession(sessionID, opts),
+  ready: () => knowledgeEngine.ready?.(),
+  identify: async (directory) => {
+    if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet"); // not "no project": the backfill must ask again
+    return knowledgeEngine.registry.identify(directory);
   },
   publish: BUS_PUBLISH_DEPS.publish,
   listFiles: () => listOutbox(),

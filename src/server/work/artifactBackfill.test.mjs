@@ -91,3 +91,24 @@ test("a session that couldn't be looked up is asked again; the marker waits, and
     assert.equal(fx.book.all({ limit: 100 }).rows.length, 3, "three rows in all, none twice");
   } finally { fx.close(); }
 });
+
+test("the session's delivery receipt gives the backfilled artifact its request and its receipt id", async () => {
+  const fx = openFixture({ now: () => T0 });
+  try {
+    const enr = fx.enroll({ session: "ses_lead", project: "envie" }); // a chat Manta leads: no attempt, so no request through the run
+    const receipt = (id, kind, label, requestId) => fx.handle.run("INSERT INTO request_receipt VALUES (?,?,?,?,?,?,?)", id, `pk_${id}`, "h", enr, requestId, 1,
+      JSON.stringify({ id, kind, label, producer: { sessionId: "ses_lead", messageId: "m1", callId: `c_${id}` } }));
+    receipt("rcpt_f", "file", "a1.csv", "req_ask"); receipt("rcpt_p", "page", "mock.html", null); receipt("rcpt_other", "file", "other.csv", "req_other");
+    const deps = setup(fx, {
+      listFiles: async () => [{ name: "a1.csv", path: "/ob/ses_lead/a1.csv", size: 1, sessionID: "ses_lead", mtime: T0 - DAY, messageID: "m1", announce: false }],
+      loadPages: () => [{ id: "pg", subdomain: "mock", filePath: "/w/mock.html", sessionID: "ses_lead", createdAt: T0 - DAY, expiresAt: null }],
+    });
+    await backfillArtifacts(deps);
+    const rows = Object.fromEntries(fx.handle.all("SELECT kind, request_id, for_user, payload FROM artifact").map((r) => [r.kind, r]));
+    assert.equal(rows.file.request_id, "req_ask");
+    assert.equal(JSON.parse(rows.file.payload).receiptId, "rcpt_f");
+    assert.equal(rows.file.for_user, 1, "tied to a request");
+    assert.equal(rows.link.request_id, null, "a receipt not bound to a request names none");
+    assert.equal(JSON.parse(rows.link.payload).receiptId, "rcpt_p");
+  } finally { fx.close(); }
+});

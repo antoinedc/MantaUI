@@ -36,7 +36,8 @@ export async function backfillArtifacts({ book, runs, listFiles, loadPages, page
       try { project = await projectOfSession(sessionID); }
       catch (e) { lookupFailed = true; warn("[artifacts] backfill couldn't place a session:", e?.code ?? e?.message ?? e); }
     }
-    const who = project ? { project, itemId: p?.itemId ?? null, requestId: p?.requestId ?? null, jobId: p?.jobId ?? null, requestLinked: p?.requestLinked === true,
+    const receipts = project ? (runs.receiptsOf?.(sessionID) ?? []) : [];
+    const who = project ? { receipts, project, itemId: p?.itemId ?? null, requestId: p?.requestId ?? null, jobId: p?.jobId ?? null, requestLinked: p?.requestLinked === true,
       agent: p?.agent ?? null, agentName: p?.agentName ?? null, model: p?.model ?? null } : null;
     bindings.set(sessionID, who);
     return who;
@@ -51,19 +52,26 @@ export async function backfillArtifacts({ book, runs, listFiles, loadPages, page
     const sessionID = c.file?.sessionID ?? c.page.sessionID;
     const who = sessionID ? await bindingOf(sessionID) : null;
     if (!who) { if (!lookupFailed) skipped.noProject++; continue; }
+    // the session's delivery receipt for this file or page: it names the request the delivery was tracked under, and backs the artifact
+    const wantKind = c.file ? "file" : "page";
+    const wantLabel = c.file ? basename(c.file.name ?? c.file.path) : basename(c.page.filePath ?? "");
+    const receipt = who.receipts.find((r) => r.kind === wantKind && r.label === wantLabel && (!c.file?.messageID || r.messageId === c.file.messageID)) ?? null;
+    const requestId = who.requestId ?? receipt?.requestId ?? null;
+    const requestLinked = who.requestLinked || receipt?.requestId != null;
+    const withReceipt = (payload) => (receipt ? { ...payload, receiptId: receipt.id } : payload);
     const scope = who.itemId ?? who.project;
-    const common = { project: who.project, itemId: who.itemId, requestId: who.requestId, jobId: who.jobId, sessionId: sessionID, source: "backfill",
+    const common = { project: who.project, itemId: who.itemId, requestId, jobId: who.jobId, sessionId: sessionID, source: "backfill",
       agent: who.agent, agentName: who.agentName, model: who.model, seen: true, createdAt: c.at };
     let input;
     if (c.file) {
       const name = basename(c.file.name ?? c.file.path);
       input = { ...common, sourceKey: `backfill:file:${sessionID}:${name}:${Math.trunc(c.file.mtime)}`, versionKey: `file:${scope}:${name}`, kind: "file", title: name, preview: name,
-        payload: { path: c.file.path, name, mime: mimeForName(name) ?? "application/octet-stream", size: c.file.size ?? null }, size: c.file.size ?? null,
-        forUser: who.requestLinked || c.file.announce === true, expiresAt: c.file.expiresAt ?? null };
+        payload: withReceipt({ path: c.file.path, name, mime: mimeForName(name) ?? "application/octet-stream", size: c.file.size ?? null }), size: c.file.size ?? null,
+        forUser: requestLinked || c.file.announce === true, expiresAt: c.file.expiresAt ?? null };
     } else {
       const p = c.page;
       input = { ...common, sourceKey: `backfill:page:${p.id ?? p.subdomain}:${Math.trunc(p.createdAt)}`, versionKey: `page:${p.subdomain}`, kind: "link", title: p.subdomain, preview: null,
-        payload: { url: pageUrl(p.subdomain), subdomain: p.subdomain, expiresAt: p.expiresAt ?? null }, forUser: who.requestLinked, expiresAt: p.expiresAt ?? null };
+        payload: withReceipt({ url: pageUrl(p.subdomain), subdomain: p.subdomain, expiresAt: p.expiresAt ?? null }), forUser: requestLinked, expiresAt: p.expiresAt ?? null };
     }
     if (dryRun) { created[input.kind]++; continue; }
     const out = book.record(input);
