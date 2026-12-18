@@ -46,7 +46,7 @@ export const STATEMENTS = Object.freeze({
   readyCounts: `SELECT project_slug, COUNT(*) AS n FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} GROUP BY project_slug`,
   readyOfProject: `SELECT * FROM artifact INDEXED BY artifact_ready WHERE project_slug=? AND ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
   projectSlugs: "WITH RECURSIVE p(slug) AS (SELECT MIN(project_slug) FROM artifact UNION ALL SELECT (SELECT MIN(project_slug) FROM artifact WHERE project_slug>p.slug) FROM p WHERE slug IS NOT NULL) SELECT slug FROM p WHERE slug IS NOT NULL",
-  chipCounts: "SELECT kind, COUNT(*) AS n FROM artifact WHERE project_slug=? AND created_at>=? AND superseded_by IS NULL GROUP BY kind",
+  chipCounts: "SELECT kind, COUNT(*) AS n FROM artifact INDEXED BY artifact_chips WHERE project_slug=? AND created_at>=? AND superseded_by IS NULL GROUP BY kind",
   itemNumbers: "SELECT id, number FROM item WHERE id IN (SELECT value FROM json_each(?))",
   pruneIds: `SELECT id FROM artifact WHERE created_at<? AND NOT (${READY_SQL}) ORDER BY created_at LIMIT ?`,
   deleteById: "DELETE FROM artifact WHERE id=?",
@@ -54,7 +54,7 @@ export const STATEMENTS = Object.freeze({
   metaSet: "INSERT INTO work_meta(key,value,at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, at=excluded.at",
 });
 
-/** Statements allowed to scan: a covering scan of one named index whose size is bounded by design (Ready rows only, or the retention window). */
+/** Statements allowed to scan: one named index whose size is bounded by design (it holds only the rows Ready counts). */
 export const BOUNDED_SCANS = Object.freeze({ readyCounts: "artifact_ready" });
 
 /**

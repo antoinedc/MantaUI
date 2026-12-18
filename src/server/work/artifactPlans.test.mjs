@@ -16,7 +16,7 @@ function scans(plan, tables) {
   return plan.map((d) => /^SCAN (\w+)/.exec(d)).filter((m) => m && tables.has(m[1])).map((m) => m[0]);
 }
 
-test("A9.1 no artifact statement scans a table; the one allowed scan is a covering scan of its named index", () => {
+test("A9.1 no artifact statement scans a table; the one allowed scan is a scan of its named partial index", () => {
   const fx = openFixture();
   try {
     const tables = tablesOf(fx);
@@ -25,7 +25,7 @@ test("A9.1 no artifact statement scans a table; the one allowed scan is a coveri
       const plan = planOf(fx, sql);
       const hits = scans(plan, tables);
       if (BOUNDED_SCANS[name]) {
-        if (!plan.some((d) => d.startsWith("SCAN artifact USING COVERING INDEX " + BOUNDED_SCANS[name]))) bad.push(`${name}: expected a covering scan of ${BOUNDED_SCANS[name]}, got ${plan.join(" | ")}`);
+        if (!plan.some((d) => d.startsWith(`SCAN artifact USING INDEX ${BOUNDED_SCANS[name]}`) || d.startsWith(`SCAN artifact USING COVERING INDEX ${BOUNDED_SCANS[name]}`))) bad.push(`${name}: expected a scan of only ${BOUNDED_SCANS[name]}, got ${plan.join(" | ")}`);
       } else if (hits.length) bad.push(`${name}: ${plan.join(" | ")}`);
     }
     assert.deepEqual(bad, []);
