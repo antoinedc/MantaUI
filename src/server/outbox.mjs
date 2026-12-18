@@ -145,12 +145,13 @@ async function statRow(path, name, sessionID, now) {
 }
 
 // Copy a local file into the workspace-linked mailbox and return its row. The
-// source is NOT removed (the push is a copy; the AI keeps its working copy).
+// source is NOT removed (the push is a copy; the AI keeps its working copy). `name`: the file name the person sees, when the copy is read from
+// another path than the one the sender named (a resolved symlink).
 // Used by the `send_file` tool via POST /api/outbox/push.
 export async function pushArtifact(
   filePath,
   sessionID,
-  { root = defaultOutboxRoot(), ttlHours, messageID, callID, media, announce, deliveryCapture } = {},
+  { root = defaultOutboxRoot(), ttlHours, messageID, callID, media, announce, deliveryCapture, name } = {},
 ) {
   if (!sessionID || typeof sessionID !== "string" || !sessionID.trim()) {
     return { ok: false, error: "sessionID is required" };
@@ -169,7 +170,7 @@ export async function pushArtifact(
   } catch {
     return { ok: false, error: `Source file "${filePath}" not found or not readable` };
   }
-  const safe = basename(filePath).replace(/["\\/]/g, "_");
+  const safe = basename(typeof name === "string" && name ? name : filePath).replace(/["\\/]/g, "_");
   const destDir = join(root, sessionID);
   await mkdir(destDir, { recursive: true });
   const dest = join(destDir, safe);

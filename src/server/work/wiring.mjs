@@ -1,11 +1,15 @@
 // Composition of the artifact record for the box: the book on the request store's connection, the producer lookup, the recorder the file and
 // page tools call, the one-time backfill and the retention pass. index.mjs only supplies the box's own readers.
-import { rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { statePath } from "../../shared/paths.mjs";
+import { pushArtifact } from "../outbox.mjs";
 import { createArtifactBook } from "./artifactBook.mjs";
 import { createRunLookup } from "./runLookup.mjs";
 import { createArtifactRecorder, turnFromMessage } from "./artifactRecorder.mjs";
 import { backfillArtifacts } from "./artifactBackfill.mjs";
+import { createDeliver } from "./deliver.mjs";
+import { createPullArtifacts } from "./pullArtifacts.mjs";
 
 /** The opencode reads the recorder makes (the producing message, the session's folder) wait at most this long. */
 export const OPENCODE_READ_TIMEOUT_MS = 2000;
@@ -42,9 +46,14 @@ export const artifactBodyPath = (id) => statePath("artifacts", `${id}.md`);
  *   isUserAuthored: (messageID: string, o: {sessionID: string}) => boolean|Promise<boolean>,
  *   readSession: (sessionID: string, o?: {signal?: AbortSignal}) => Promise<{state: string, session?: object}>, ready?: () => Promise<unknown>, identify: (directory: string) => Promise<{slug?: string}|null>,
  *   publish: (evt: object) => void, listFiles: () => Promise<object[]>, loadPages: () => object[], pageUrl: (subdomain: string) => string|null,
- *   projectName?: (slug: string) => string, timeoutMs?: number }} deps
+ *   projectName?: (slug: string) => string, timeoutMs?: number,
+ *   listMessages?: (sessionID: string, o?: object) => Promise<any[]>, pushFile?: Function,
+ *   findOpenPull?: Function, endedRuns?: Function }} deps
+ *   `listMessages` (the calling conversation's transcript) and `pushFile` (the outbox copy) are what the `deliver` tool needs; `findOpenPull` (the forge
+ *   question) and `endedRuns` (the recent ended runs) are what the PR artifacts need (`pulls` is null without them).
  */
-export function createArtifactWork({ store, getMessage, isUserAuthored, readSession, ready, identify, publish, listFiles, loadPages, pageUrl, projectName, timeoutMs = OPENCODE_READ_TIMEOUT_MS }) {
+export function createArtifactWork({ store, getMessage, isUserAuthored, readSession, ready, identify, publish, listFiles, loadPages, pageUrl, projectName, timeoutMs = OPENCODE_READ_TIMEOUT_MS,
+  listMessages = async () => { throw new Error("no transcript reader"); }, pushFile = pushArtifact, findOpenPull = null, endedRuns = null }) {
   const place = createSessionPlacer({ readSession, ready, identify });
   const projectOfSession = (sessionID) => withTimeout((signal) => place(sessionID, { signal }), timeoutMs, "placing a session");
   const handle = store.trackerHandle();
@@ -54,9 +63,22 @@ export function createArtifactWork({ store, getMessage, isUserAuthored, readSess
     book, runs, projectOfSession,
     turnOf: ({ sessionID, messageID }) => withTimeout(async () => turnFromMessage(await getMessage(sessionID, messageID), { sessionID, isUserAuthored }), timeoutMs, "reading the producing message"),
   });
+  // the folder a conversation works in: `null` only when it is gone; a read that can't answer throws (the file isn't delivered from a guess)
+  const sessionFolder = async (sessionID) => {
+    const read = await withTimeout((signal) => readSession(sessionID, { signal }), timeoutMs, "reading the session");
+    if (read?.state === "missing") return null;
+    if (read?.state !== "found") throw new Error("couldn't read the session");
+    return typeof read.session?.directory === "string" && read.session.directory ? read.session.directory : null;
+  };
+  const deliver = createDeliver({
+    book, recorder, listMessages: (sid, opts) => listMessages(sid, opts), sessionFolder, pushFile,
+    writeBody: async (id, text) => { const path = artifactBodyPath(id); await mkdir(dirname(path), { recursive: true }); await writeFile(path, text, "utf8"); },
+    removeBody: (id) => rm(artifactBodyPath(id), { force: true }),
+  });
+  const pulls = findOpenPull && endedRuns ? createPullArtifacts({ book, runs, findOpenPull, endedRuns }) : null;
   let backfilled = false; // once it has finished (or was done on an earlier boot) the poller costs nothing
   return {
-    book, runs, recorder,
+    book, runs, recorder, deliver, pulls,
     async backfill() {
       if (backfilled) return { status: "already-done" };
       const out = await backfillArtifacts({ book, runs, listFiles, loadPages, pageUrl, projectOfSession });

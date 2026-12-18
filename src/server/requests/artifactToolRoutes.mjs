@@ -10,7 +10,7 @@ async function recordAfter(what, write) {
 }
 
 export function createArtifactToolRoutes({ deliveryCapture, readJsonBody, respondJson, getBaseUrl, publish,
-  pushFile = pushArtifact, pages = { registerPage, unregisterPage, listPages }, recorder = null }) {
+  pushFile = pushArtifact, pages = { registerPage, unregisterPage, listPages }, recorder = null, deliver = null }) {
   // The artifact record is written AFTER the answer went out, in the background: the tool never waits on it (it may read opencode).
   const pending = new Set();
   const recordLater = (what, write) => {
@@ -19,9 +19,15 @@ export function createArtifactToolRoutes({ deliveryCapture, readJsonBody, respon
   };
   async function handleArtifactTools(req, res, url) {
     const file = url.pathname === "/api/outbox/push" && req.method === "POST";
-    if (!file && url.pathname !== "/api/serve-page") return false;
+    const delivering = url.pathname === "/api/artifacts/deliver";
+    if (!file && !delivering && url.pathname !== "/api/serve-page") return false;
     try {
-      if (file) {
+      if (delivering) {
+        if (req.method !== "POST") { respondJson(res, 405, { error: "method not allowed" }); return true; }
+        if (!deliver) { respondJson(res, 503, { error: "deliver isn't available on this box" }); return true; }
+        const out = await deliver(await readJsonBody(req));
+        respondJson(res, out.status, out.body);
+      } else if (file) {
         const body = await readJsonBody(req);
         const result = await pushFile(body?.filePath, body?.sessionID, {
           ttlHours: body?.ttlHours, messageID: body?.messageID, callID: body?.callID,

@@ -58,6 +58,9 @@ test("A9.1 the Ready lists read the partial index, the chip counts the narrow on
     assert.match(planOf(fx, STATEMENTS.bySourceKey).join(" | "), /SEARCH artifact USING INDEX sqlite_autoindex_artifact_\d \(source_key=\?\)/);
     assert.match(planOf(fx, STATEMENTS.newerVersion).join(" | "), /artifact_version/);
     assert.match(planOf(fx, STATEMENTS.projectSlugs).join(" | "), /SEARCH artifact USING COVERING INDEX/);
+    // the PR catch-up's "which runs already have a PR artifact": one time range of artifact_time, newest first, no sort
+    assert.match(planOf(fx, STATEMENTS.jobsOfSourceSince).join(" | "), /SEARCH artifact USING INDEX artifact_time \(created_at>\?\)/);
+    assert.doesNotMatch(planOf(fx, STATEMENTS.jobsOfSourceSince).join(" | "), /TEMP B-TREE/);
   } finally { fx.close(); }
 });
 
@@ -78,7 +81,7 @@ test("A9.1 the producer lookups, with and without the run table, answer by key",
 
 test("A9.3 the artifact reads never import the job store, the routines store or the opencode database", async () => {
   const { readFileSync } = await import("node:fs");
-  for (const f of ["artifactBook.mjs", "runLookup.mjs", "artifactRpc.mjs", "artifactSchema.mjs"]) {
+  for (const f of ["artifactBook.mjs", "runLookup.mjs", "artifactRpc.mjs", "artifactSchema.mjs", "deliver.mjs", "pullArtifacts.mjs"]) {
     const src = readFileSync(new URL(`./${f}`, import.meta.url), "utf8");
     const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1]);
     assert.deepEqual(imports.filter((m) => /delegate|routines|opencodeDb|dbTasks|jsonStore/.test(m)), [], `${f} imports`);

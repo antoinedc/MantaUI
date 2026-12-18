@@ -62,19 +62,21 @@ export function createRunLookup({ handle }) {
       }
       return out;
     },
-    producerOf(sessionId) {
-      if (typeof sessionId !== "string" || !sessionId) return null;
-      let run = (hasRunTable() ? fromRunTable(sessionId) : null);
+    /** `jobId` (optional): the run's own id when the caller has it (a run whose item was linked by job id, with no attempt or dispatch to say so). */
+    producerOf(sessionId, { jobId: knownJobId = null } = {}) {
+      const named = typeof sessionId === "string" && sessionId;
+      if (!named && !knownJobId) return null;
+      let run = named && hasRunTable() ? fromRunTable(sessionId) : null;
       // a run in the table: the request its own attempt served is more precise than the item's first request link (read below)
       if (run) run.requestId = handle.get(RUN_STATEMENTS.attemptBySession, sessionId)?.request_id ?? null;
-      else run = fromToday(sessionId);
+      else run = (named ? fromToday(sessionId) : null) ?? (knownJobId ? { jobId: knownJobId } : null);
       let { jobId = null, itemId = null, requestId = null, project = null, agent = null, agentName = null, model = null } = run ?? {};
       let item = null;
       if (!itemId && jobId) item = handle.get(RUN_STATEMENTS.itemOfJob, jobId);
       else if (itemId) item = handle.get(RUN_STATEMENTS.itemById, itemId);
       if (item) { itemId = item.id; project = item.project ?? project; }
       if (itemId && !requestId) requestId = handle.get(RUN_STATEMENTS.requestOfItem, itemId)?.ref ?? null;
-      if (!project) project = handle.get(RUN_STATEMENTS.enrolledProject, sessionId)?.project ?? null;
+      if (!project && named) project = handle.get(RUN_STATEMENTS.enrolledProject, sessionId)?.project ?? null;
       if (!run && !project) return null;
       return { project, itemId, itemNumber: item?.number ?? null, jobId, requestId, requestLinked: requestId != null, agent, agentName, model };
     },

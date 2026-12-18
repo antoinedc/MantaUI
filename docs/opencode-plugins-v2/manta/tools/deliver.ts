@@ -1,0 +1,47 @@
+// V2-only tool (no V1 twin): deliver → POST /api/artifacts/deliver. Thin registrar over the box: the box verifies this exact running call
+// (the call id is sent), binds the producing session to its project, item and run, and records the artifact. Work modes W6, spec
+// docs/superpowers/specs/2026-12-18-work-modes-backend.md §2.4.
+
+// class-2 (BET-1460): the box's refusal goes straight back to the model (lib/server.ts throws it with the message), so it can act on it.
+import { call as serverCall } from "../lib/server.ts";
+import { bool, input, oneOf, str } from "../lib/schema.ts";
+import type { ToolDef } from "../lib/types.ts";
+
+export const createTools = (call = serverCall) => ({
+  deliver: {
+    name: "deliver",
+    description: [
+      "Hand the person something they asked for as a deliverable, instead of leaving it in the chat: text to paste, a document to read, a link",
+      "or a file. It lands in their Ready list and in the project's Artifacts. When the founder asks for text to paste or a document to read,",
+      "deliver it with this tool and mention it in one sentence; don't also paste it into your reply.",
+      "kind 'text' is short text to copy (a message, a snippet, notes; up to 64 KB, in `body`). kind 'report' is a document to read (up to",
+      "256 KB, in `body`, markdown). kind 'link' is an https address in `url`. kind 'file' is a file inside this conversation's folder, in `path`",
+      "(absolute or relative to the folder). `title` (1-120 characters) names it; delivering the same title again replaces the earlier version.",
+      "for_user defaults to true; set it false for working material the person didn't ask for (logs, review screenshots): it is kept in",
+      "Artifacts but not announced as ready. Only for something the person should use; your progress and results go in your normal reply.",
+    ].join(" "),
+    input: input(
+      {
+        kind: oneOf(["text", "report", "link", "file"], "What is delivered: text, report, link or file."),
+        title: str("A short name for it (1-120 characters)."),
+        body: str("The text (kind 'text', up to 64 KB) or the markdown document (kind 'report', up to 256 KB)."),
+        url: str("An https address (kind 'link')."),
+        path: str("A file inside this conversation's folder, absolute or relative to it (kind 'file')."),
+        for_user: bool("Default true. False for working material the person didn't ask for: kept in Artifacts, not announced as ready."),
+      },
+      ["body", "url", "path", "for_user"],
+    ),
+    async execute(args, context) {
+      // exactly the arguments the model gave: the box compares them with the running call's own input
+      const result = await call("POST", "/api/artifacts/deliver", {
+        ...args,
+        sessionID: context.sessionID,
+        messageID: context.messageID,
+        callID: context.callID,
+      });
+      return `Delivered "${result.title ?? args.title}" (${result.id}). It is in the person's Ready list and the project's Artifacts. Mention it in one sentence.`;
+    },
+  },
+} satisfies Record<string, ToolDef>);
+
+export const tools: ToolDef[] = Object.values(createTools());

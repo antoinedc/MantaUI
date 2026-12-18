@@ -175,6 +175,21 @@ test("pushArtifact copies the file under <sessionID>/ and returns its row", asyn
   }
 });
 
+test("pushArtifact with a `name` copies the file under that name (a resolved symlink keeps the name it was asked for)", async () => {
+  const root = await makeOutbox();
+  const src = join(root, "..", "resolved-target.txt");
+  await writeFile(src, "x");
+  try {
+    const res = await pushArtifact(src, "ses_abc", { root, name: "asked-for.txt" });
+    assert.equal(res.ok, true);
+    assert.equal(res.row.name, "asked-for.txt");
+    assert.ok(res.row.path.includes(join("ses_abc", "asked-for.txt")));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(src, { force: true });
+  }
+});
+
 test("pushArtifact rejects a missing file and a blank sessionID", async () => {
   const root = await makeOutbox();
   try {

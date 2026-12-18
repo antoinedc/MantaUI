@@ -685,6 +685,19 @@ test("buildJobPrompt: every job sends a decision to the question tool (it return
   assert.match(buildJobPrompt({ ...base, worktree: null, specialist: true }), /When you are done, write a short summary of what you changed and why\./);
 });
 
+test("W6 buildJobPrompt: a specialist is told, in one line, to deliver what the user should paste or read; a plain job and every other line are untouched", () => {
+  const line = "When the founder asks for text to paste or a document to read, deliver it with `deliver`; mention it in one sentence.";
+  const base = { prompt: "do it", worktree: "/wt", branch: "job/x", ceilingMs: 60_000, autonomy: "## Your limits\nx" };
+  for (const over of [{}, { worktree: null }, { worktree: null, readOnly: true }]) {
+    const spec = buildJobPrompt({ ...base, ...over, specialist: true });
+    assert.equal(spec.split(line).length - 1, 1, JSON.stringify(over));
+    assert.ok(!buildJobPrompt({ ...base, ...over }).includes("`deliver`"), "a plain job gets no deliver line");
+    // the line sits between the limits section and the time budget, and nothing else moved: without it the two stand next to each other as before
+    assert.ok(spec.includes(`## Your limits\nx\n\n${line}\n\nTime: this job is stopped after `), JSON.stringify(over));
+    assert.ok(spec.replace(`${line}\n\n`, "").includes("## Your limits\nx\n\nTime: this job is stopped after "), JSON.stringify(over));
+  }
+});
+
 test("actionLines: exceeded first, then told, then blocked, then the missing-report line; agent entries are marked", () => {
   assert.deepEqual(actionLines({ selfReport: "present" }), []);
   assert.deepEqual(actionLines({ selfReport: "none" }), []);

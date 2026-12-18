@@ -16,7 +16,7 @@ export const SQL = Object.freeze({
   codeVersionRunItem: "SELECT r.item_id AS item_id FROM evidence ev JOIN attempt a ON a.id=ev.attempt_id JOIN operation o ON o.id=a.operation_id JOIN item_run r ON r.job_id=o.job_id WHERE ev.id=? AND ev.kind='code-version' AND r.item_id IS NOT NULL LIMIT 1",
   runItemOfBranch: "SELECT item_id FROM item_run WHERE project_slug=? AND branch=? AND item_id IS NOT NULL ORDER BY rowid DESC LIMIT 1",
   itemByDedupe: "SELECT * FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'') AND dedupe_key=? AND state_category IN ('open','active')",
-  insertRun: "INSERT OR IGNORE INTO item_run(job_id,item_id,project_slug,kind,how,continues,agent,agent_name,model,title,branch,from_branch,session_id,parent_session_id,routine_id,run_id,status,created_at,started_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  insertRun: "INSERT OR IGNORE INTO item_run(job_id,item_id,project_slug,kind,how,continues,agent,agent_name,model,title,branch,from_branch,directory,session_id,parent_session_id,routine_id,run_id,status,created_at,started_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
   linkJob: "INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)",
   linkRequest: "INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'request',?)",
   activate: "UPDATE item SET state_category='active' WHERE id=? AND state_category='open'",
@@ -29,6 +29,7 @@ export const SQL = Object.freeze({
   waitingDispatchOnItem: "SELECT 1 AS x FROM dispatch WHERE item_id=? AND state IN ('waiting','claimed') LIMIT 1",
   setOpen: "UPDATE item SET state_category='open' WHERE id=? AND state_category='active'",
   itemById: "SELECT * FROM item WHERE id=?",
+  endedRunsWithCommits: "SELECT job_id, session_id, branch, code_version, directory, ended_at, agent, agent_name FROM item_run WHERE ended_at>=? AND branch IS NOT NULL AND code_version IS NOT NULL ORDER BY ended_at DESC LIMIT 200",
   metaOf: "SELECT value FROM work_meta WHERE key=?",
   setMeta: "INSERT OR REPLACE INTO work_meta(key,value,at) VALUES (?,?,?)",
 });
@@ -38,7 +39,7 @@ export const BACKFILL_SQL = Object.freeze({
   dispatches: "SELECT job_id, item_id, state, handler, next_at FROM dispatch WHERE state IN ('launched','ended')",
   jobLinks: "SELECT item_id, ref AS job_id FROM item_link WHERE kind='job'",
   itemEvents: "SELECT kind, data, at FROM item_event WHERE item_id=? AND kind IN ('work-started','work-ended') ORDER BY seq",
-  insertRun: "INSERT OR IGNORE INTO item_run(job_id,item_id,project_slug,kind,how,agent,agent_name,model,title,branch,session_id,parent_session_id,routine_id,run_id,status,created_at,started_at,ended_at,end_reason) VALUES (?,?,?,?,'backfill',?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  insertRun: "INSERT OR IGNORE INTO item_run(job_id,item_id,project_slug,kind,how,agent,agent_name,model,title,branch,directory,session_id,parent_session_id,routine_id,run_id,status,created_at,started_at,ended_at,end_reason) VALUES (?,?,?,?,'backfill',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 });
 
 export const BACKFILL_MARKER = "item_run_backfill";
@@ -132,7 +133,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
   function runValues(job, p, itemId) {
     const status = liveStatusOf(job);
     return [job.id, itemId, p.project, p.kind, p.how, job.continues ?? null, job.agent ?? null, job.agentName ?? null, jobModelOf(job), oneLine(job.title || job.name, 200) || "Untitled task",
-      job.branch ?? null, p.fromBranch ?? null, job.childSessionID ?? null, job.parentSessionID ?? null, job.routine?.routineId ?? null, job.routine?.runId ?? null,
+      job.branch ?? null, p.fromBranch ?? null, job.parentDirectory ?? null, job.childSessionID ?? null, job.parentSessionID ?? null, job.routine?.routineId ?? null, job.routine?.runId ?? null,
       status, Number(job.createdAt) || now(), status === "running" ? Number(job.startedAt) || now() : null];
   }
 
@@ -304,7 +305,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
         const createdAt = Number(job?.createdAt) || started?.at || c.dispatch?.next_at || at;
         const result = run(BACKFILL_SQL.insertRun, jobId, c.itemId, item.project_slug, job?.routine ? "routine" : c.kind,
           job?.agent ?? c.dispatch?.handler ?? started?.data.agent ?? null, job?.agentName ?? null, job ? jobModelOf(job) : started?.data.model ?? ended?.data.model ?? null,
-          oneLine(job?.title || job?.name || item.title, 200), job?.branch ?? null, job?.childSessionID ?? null, job?.parentSessionID ?? null, job?.routine?.routineId ?? null, job?.routine?.runId ?? null,
+          oneLine(job?.title || job?.name || item.title, 200), job?.branch ?? null, job?.parentDirectory ?? null, job?.childSessionID ?? null, job?.parentSessionID ?? null, job?.routine?.routineId ?? null, job?.routine?.runId ?? null,
           status, createdAt, Number(job?.startedAt) || started?.at || null, doneAt, job ? oneLine(job.endReason || job.error || "", 160) || null : null);
         rows += Number(result.changes);
       }
@@ -314,5 +315,16 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     return { rows, already: false };
   }
 
-  return { bindRun, runEnded, sweep, backfill, plan };
+  /**
+   * The runs that ended since `since` and left commits on their own branch, as the PR artifacts read them (`pullArtifacts.endedRuns`): one bounded
+   * read of `item_run_ended_at`, never the job store. `code_version` is only set when the head moved off its base, so it stands for both.
+   */
+  function endedRuns({ since }) {
+    return all(SQL.endedRunsWithCommits, since).map((r) => ({
+      jobId: r.job_id, sessionId: r.session_id, branch: r.branch, endHead: r.code_version, baseSha: null, directory: r.directory,
+      finishedAt: r.ended_at, agent: r.agent, agentName: r.agent_name,
+    }));
+  }
+
+  return { bindRun, runEnded, sweep, backfill, plan, endedRuns };
 }

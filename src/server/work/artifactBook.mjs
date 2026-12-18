@@ -47,6 +47,7 @@ export const STATEMENTS = Object.freeze({
   readyOfProject: `SELECT * FROM artifact INDEXED BY artifact_ready WHERE project_slug=? AND ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
   projectSlugs: "WITH RECURSIVE p(slug) AS (SELECT MIN(project_slug) FROM artifact UNION ALL SELECT (SELECT MIN(project_slug) FROM artifact WHERE project_slug>p.slug) FROM p WHERE slug IS NOT NULL) SELECT slug FROM p WHERE slug IS NOT NULL",
   chipCounts: "SELECT kind, COUNT(*) AS n FROM artifact INDEXED BY artifact_chips WHERE project_slug=? AND created_at>=? AND superseded_by IS NULL GROUP BY kind",
+  jobsOfSourceSince: "SELECT job_id FROM artifact WHERE created_at>=? AND source=? AND job_id IS NOT NULL ORDER BY created_at DESC LIMIT ?",
   itemNumbers: "SELECT id, number FROM item WHERE id IN (SELECT value FROM json_each(?))",
   pruneIds: `SELECT id FROM artifact WHERE created_at<? AND NOT (${READY_SQL}) ORDER BY created_at LIMIT ?`,
   deleteById: "DELETE FROM artifact WHERE id=?",
@@ -128,6 +129,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
   /**
    * Record one artifact. Idempotent on `sourceKey`: a retried call changes nothing and returns `created:false`. A newer record with the same
    * `versionKey` supersedes the older ones in the same transaction. `seen:true` (the one-time backfill) records it already seen.
+   * `id` (optional, `art_` + uuid) is for a writer that stored the body file first, under that id.
    */
   function record(input) {
     const t = now();
@@ -135,7 +137,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     const out = handle.tx(() => {
       const existing = handle.get(STATEMENTS.bySourceKey, input.sourceKey);
       if (existing) return { created: false, row: existing };
-      const id = `art_${randomUUID()}`;
+      const id = input.id ?? `art_${randomUUID()}`; // a writer that stores a body file first names the id it wrote the file under
       handle.run(STATEMENTS.insert, id, input.sourceKey, input.versionKey, input.project, input.itemId ?? null, input.requestId ?? null, input.jobId ?? null, input.sessionId ?? null,
         input.kind, input.source, input.title, input.preview ?? null, JSON.stringify(input.payload ?? {}), input.size ?? null,
         input.agent ?? null, input.agentName ?? null, input.model ?? null, input.forUser ? 1 : 0, createdAt, input.expiresAt ?? null, input.seen ? t : null);
@@ -299,12 +301,17 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     return ids.length;
   }
 
+  /** The runs (job ids) that already have an artifact of `source` recorded since `since`: one range of `artifact_time`, at most `limit` rows. */
+  function jobsWith(source, since, limit = 500) {
+    return new Set(handle.all(STATEMENTS.jobsOfSourceSince, since, source, limit).map((r) => r.job_id));
+  }
+
   const meta = {
     get: (key) => handle.get(STATEMENTS.metaGet, key)?.value ?? null,
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, all, get, seen, dismiss, prune, meta, version: () => version, _tx: handle.tx };
+  return { record, ready, all, get, seen, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
