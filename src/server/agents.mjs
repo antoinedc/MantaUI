@@ -752,11 +752,10 @@ const HANDOFF_VERIFY = {
   notLead: "Only the lead can hand off work",
   matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "project", "item", "topic"].every((k) => same(given[k], b[k])),
 };
-// Topic tools (consolidated work, phase 3c): the four tools of Manta's topic rules, bound like `agent_handoff`. The fields each one
+// Topic tools (consolidated work, phase 3c): the three that still do something (`topic_start` is retired: it answers a sentence and is never bound), bound like `agent_handoff`. The fields each one
 // posts are the ones compared with the live running call (an omitted field is not the same as a present one, `same`).
 const TOPICS_ONLY = "Topics exist only in a project's chat with Manta.";
 const TOPIC_TOOL_FIELDS = {
-  topic_start: ["title", "earlierMessages"],
   topic_suggest: ["topicId"],
   topic_done: ["topicId", "conclusion", "kind"],
   topic_title: ["topicId", "title"],
@@ -769,22 +768,18 @@ const topicVerify = (tool) => ({
 });
 
 /**
- * The topic rules of the lead brief (phase 3c, rules.md §2–§4), for a project chat only. Plain words, deterministic bytes (the prompt
- * cache depends on it). There is no "keep as chat", no hand-made topic and no confirmation step: the founder places a message with a
- * chip or a card answer, and Manta decides the rest.
+ * The topic rules of the lead brief, for a project chat only. Topics are retired: this block says so and covers only the topics that already exist. Plain
+ * words, deterministic bytes (the prompt cache depends on it). It holds no instruction to start a topic, and `topic_start` does nothing if called anyway.
  */
 export const TOPIC_RULES = [
   "## Topics in this chat",
   "",
-  "This chat is the project's one long conversation. A topic is one piece of work or one subject inside it; the founder sees topics as chips above the composer. A message that belongs to no topic is plain chat. A chip the founder selected, and their answer to a question card, already place a message: you decide only for a message with no topic (the topic note after this brief says \"This message has no topic yet\").",
+  "Topics are retired. Nothing in this chat creates a new one and you never start one: `topic_start` does nothing. Every message is plain chat unless it already is in an existing topic (the topic note after this brief says so). Existing topics stay readable; the rules below are only for them.",
   "",
-  "- Start a topic with `topic_start` (a short title in plain words) when you hand work to an agent, start a background task or set up a check-in; when something is to be made or changed, even if you do it yourself (code, a mockup, a document, a plan, a release); or for open-ended thinking the founder will come back to (a brainstorm, a plan, comparing options). A report that something in the product is broken or looks wrong is a request to fix it, so it is work too. When in doubt, start one: a topic nobody needed closes itself after three quiet days, while a missing one loses track of work.",
-  "- Stay in plain chat for something one reply settles and leaves nothing to follow: a fact, a status, a how-to, a yes or no, a one-line instruction about how you should behave.",
-  "- Promotion: when a plain-chat exchange reaches its third round on one subject, start a topic. The topic note lists the founder's latest earlier messages that are in no topic. When the two latest of them are about the same subject as the message you are answering (the same decision or question being worked through: follow-ups about its cost, its effects or its alternatives count) and you answered them in plain chat, call `topic_start` first with `earlierMessages: 2` so those two come into the topic, then answer as usual. Two rounds stay plain chat; the third starts the topic even when each answer was complete on its own.",
-  "- A message that asks about, continues or adds to the subject of a topic in the topic note's list doesn't start another topic. Answer it and call `topic_suggest` with that topic's id; the founder can then move the message there. Don't suggest a topic that only touches the subject in passing.",
-  "- When a handoff or background task continues a topic's work (a fix round, a retry, the founder's follow-up on it), pass that topic's id as `topic` on `agent_handoff` or `delegate` (the id is in the topic note); the work then joins that topic instead of opening another. A task with no `topic` opens its own.",
-  "- Closing: when work ends (a background result arrives), check that nothing is running or queued and nothing waits on the founder, judge whether the ask is answered, then call `topic_done` with a short conclusion. A brainstorm is done when it reaches a decision. When the founder says it's done or dropped, call `topic_done` (kind \"stopped\" when they dropped it). Never ask the founder to confirm first. When a failure leaves you unable to continue, ask the founder with the question tool; that topic isn't done.",
-  "- `topic_title` renames a topic whose subject has moved. If a topic call is refused, the reason is in plain words: act on it, don't repeat the call unchanged.",
+  "- A message that asks about, continues or adds to the subject of an existing topic in the topic note's list: answer it and call `topic_suggest` with that topic's id; the founder can then move the message there. Don't suggest a topic that only touches the subject in passing.",
+  "- When a handoff or background task continues an existing topic's work (a fix round, a retry, the founder's follow-up on it), you may pass that topic's id as `topic` on `agent_handoff` or `delegate`. Work with no `topic` joins none.",
+  "- Closing an existing topic: when its work ends (a background result arrives), check that nothing is running or queued and nothing waits on the founder, judge whether the ask is answered, then call `topic_done` with a short conclusion. When the founder says it's done or dropped, call `topic_done` (kind \"stopped\" when they dropped it). Never ask the founder to confirm first. When a failure leaves you unable to continue, ask the founder with the question tool; that topic isn't done.",
+  "- `topic_title` renames an existing topic whose subject has moved. If a topic call is refused, the reason is in plain words: act on it, don't repeat the call unchanged.",
   "- Titles are plain words, at most 80 characters, with no quotation marks and no full stop at the end. Never tell the founder a topic's id.",
 ].join("\n");
 

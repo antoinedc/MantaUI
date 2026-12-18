@@ -2976,8 +2976,6 @@ const topicsLeadRoutes = createTopicsLeadRoutes({
   engine: () => topicsLeadRef.current,
   bind: (body, tool) => agentsEngine.bindTopicCall(body, tool),
   listMessages: (sid, opts) => oc.listMessages(sid, opts),
-  // who typed a message: the engine's own founder test (`core.personTest`, the one rule the migration and the floor use), built fresh for each call
-  backgroundWhy: async (messages) => (await topicsLeadRef.current.core.personTest())(messages),
 });
 // then, once the built-ins are installed, the Architect's own research sources move into the box-wide list (idempotent, never fatal)
 void agentsEngine
