@@ -375,12 +375,10 @@ describe("ChatPanel — topics", () => {
 
   describe("first use: an empty project chat", () => {
     const FIRST = '[data-testid="topics-first-use"]';
-    it("says 'Tell Manta what you need in {project}' with the approved paragraph, instead of the Welcome line", async () => {
+    it("says 'Tell Manta what you need in {project}' with a paragraph that no longer promises topics, instead of the Welcome line", async () => {
       await open({ messages: [], topics: [], memberOver: {} });
       expect(q(FIRST)!.querySelector("h2")!.textContent).toBe("Tell Manta what you need in Envie");
-      expect(q(FIRST)!.querySelector("p")!.textContent).toBe(
-        "Ask a question, or describe a piece of work. Work, plans and brainstorms become topics you can follow above the box; quick questions stay chat.",
-      );
+      expect(q(FIRST)!.querySelector("p")!.textContent).toBe("Ask a question, or describe a piece of work.");
       expect(h!.text()).not.toContain("Welcome. Type a message below to start.");
       expect(q("textarea")).not.toBeNull(); // the composer stays where it was
       expect(qa('[data-testid="topic-status-bar"]')).toHaveLength(0);

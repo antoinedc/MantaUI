@@ -83,7 +83,7 @@ export const delegate = tool({
     topic: z
       .string()
       .optional()
-      .describe("Optional: the id of a topic of this chat (from the topic note's list) whose work this job continues. The job then joins that topic instead of opening another."),
+      .describe("Optional: the id of an existing topic of this chat (from the topic note's list) whose work this job continues. The job then joins that topic. Leave it out otherwise: topics are retired and no new one is made."),
     ...requestFields(),
   },
   execute: (args, context) => {
