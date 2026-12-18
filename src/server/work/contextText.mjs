@@ -163,7 +163,7 @@ export function createContextText({ handle, ask, gather, scanner, publish = () =
     let given;
     try {
       const blocks = [];
-      if (bundle.request?.text) blocks.push({ label: "request", text: await redacted(bundle.request.text), max: 1000 });
+      if (bundle.request?.text) blocks.push({ label: "request", text: await redacted(bundle.request.text), max: 1000, ref: bundle.request.messageRef });
       const options = bundle.options ? await Promise.all(bundle.options.map(redacted)) : [];
       if (options.length) blocks.push({ label: "options", text: options.map((o) => `- ${o}`).join("\n"), max: 800 });
       for (const b of bundle.blocks ?? []) blocks.push({ label: b.label, text: await redacted(b.text), max: b.max });

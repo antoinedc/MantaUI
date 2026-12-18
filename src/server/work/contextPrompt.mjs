@@ -16,7 +16,7 @@ const RULES = [
 
 const SHAPES = {
   artifact: [
-    "Shape: {\"what\": \"what this is\", \"why\": \"why it was made\", \"request\": {\"quote\": \"a verbatim piece of the request source\", \"messageRef\": \"the ref given with it\"} or null when no request source is given, \"whatToDo\": \"what to do with it\", \"nextWaits\": \"what waits on it, optional\"}",
+    "Shape: {\"what\": \"what this is\", \"why\": \"why it was made\", \"request\": {\"quote\": \"a verbatim piece of the request source\", \"messageRef\": \"the ref attribute of the request source\"} or null when no request source is given, \"whatToDo\": \"what to do with it\", \"nextWaits\": \"what waits on it, optional\"}",
   ],
   question: [
     "Shape: {\"ledHere\": [{\"at\": \"the date or time as written in the sources\", \"text\": \"one step that led to this question\"}] (at most 6, oldest first), \"rule\": \"the rule or constraint the sources state, optional\", \"options\": [{\"label\": \"exactly one of the question's own option labels\", \"cost\": \"optional\", \"effect\": \"what choosing it does\", \"recommended\": true or false}], \"ifItWaits\": \"what is blocked and what is not if nobody answers\"}",
@@ -27,7 +27,7 @@ const safe = (s) => String(s).replace(/<\/?source/gi, "< source");
 
 /**
  * @param {"artifact"|"question"} kind
- * @param {Array<{label: string, text: string, max?: number}>} blocks  already redacted
+ * @param {Array<{label: string, text: string, max?: number, ref?: string}>} blocks  already redacted; `ref`: an id the reply must name back (shown in the source's tag, not part of its text)
  * @returns {{prompt: string, corpus: string, bodies: Record<string, string>}}  `corpus`: the text of the blocks as sent; `bodies`: each block's sent text by label
  */
 export function buildContextPrompt(kind, blocks) {
@@ -36,7 +36,7 @@ export function buildContextPrompt(kind, blocks) {
   let room = PROMPT_MAX - head.length - tail.length;
   const parts = [], corpus = [], bodies = {};
   for (const b of blocks) {
-    const open = `\n<source name="${safe(b.label)}">\n`, close = "\n</source>";
+    const open = `\n<source name="${safe(b.label)}"${b.ref ? ` ref="${safe(b.ref)}"` : ""}>\n`, close = "\n</source>";
     const space = room - open.length - close.length;
     if (space < 40) continue;
     let body = safe(b.text).trim();
