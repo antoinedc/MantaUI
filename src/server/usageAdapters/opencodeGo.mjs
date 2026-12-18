@@ -2,9 +2,11 @@
 //
 // Credential: the key the user pasted into the connect card. That flow
 // (`opencode:provider-auth` "key" action) hands it to opencode's OWN credential
-// store; this adapter only READS it back (`readProviderApiKey`, which returns ""
-// on any failure and never throws). No Manta config field, no secrets-store
-// entry. With no key, `detect()` is false: a silent inactive state, not an error.
+// store; this adapter only READS it back (`readProviderApiKeyOrThrow`: "" when no
+// key is stored, a throw when the store cannot be read). No Manta config field,
+// no secrets-store entry. With no key, `detect()` is false: a silent inactive
+// state, not an error. A failed read throws, so the poller carries the last
+// reading instead of treating Go as disconnected.
 //
 // SECURITY: the key goes into one request header and nowhere else — never into
 // an error message, a log line or a returned snapshot.
@@ -18,7 +20,7 @@
 // providerIDs: `"opencode-go"` is the exact opencode provider id (live-checked on
 // the pinned opencode), and the adapter id is the same string — no short alias.
 
-import { readProviderApiKey } from "../opencode.mjs";
+import { readProviderApiKeyOrThrow } from "../opencode.mjs";
 import { normalizeWindow, usageWindowLabel } from "./normalizeWindow.mjs";
 import { httpError } from "./httpError.mjs";
 import { isUsageAtLimit } from "../usageStopper.mjs";
@@ -26,8 +28,10 @@ import { isUsageAtLimit } from "../usageStopper.mjs";
 const USAGE_URL = "https://opencode.ai/inference/go/v1/usage";
 const PROVIDER_ID = "opencode-go";
 
+// Throws when the credential store cannot be read: that is a failed poll (the
+// poller keeps the last reading), not "no key" (which drops it).
 async function defaultReadKey() {
-  return readProviderApiKey(PROVIDER_ID);
+  return readProviderApiKeyOrThrow(PROVIDER_ID);
 }
 
 // Shortest first — the composer dial reports windows[0] as "right now".

@@ -89,6 +89,7 @@ import {
   _normalizeProviderModel,
   claudeCliStatus,
   readProviderApiKey,
+  readProviderApiKeyOrThrow,
   readProviderOAuthToken,
   readAuthedProviderIds,
   setProviderApiKey,
@@ -115,6 +116,8 @@ import { createExaKeySync } from "./exaKeySync.mjs";
 // `({url, query, body}) => body | Response`. Everything not listed is a 599, so
 // an unexpected request fails the test loudly. Every request is recorded.
 // ---------------------------------------------------------------------------
+
+import { opencodeGoAdapter } from "./usageAdapters/opencodeGo.mjs";
 
 const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
 const withMockFetch = (handler, fn) => {
@@ -214,6 +217,31 @@ test("readProviderApiKey returns the ACTIVE key credential, else the first; '' w
   assert.equal(await readProviderApiKey("openai", { listCredentials: creds(list) }), "", "an oauth credential never supplies a key");
   assert.equal(await readProviderApiKey("nobody", { listCredentials: creds(list) }), "");
   assert.equal(await readProviderApiKey("kimi", { listCredentials: async () => { throw new Error("down"); } }), "");
+});
+
+// #96: "no key stored" and "the store could not be read" are different answers.
+// The first is a provider that is not connected; the second must reach the
+// usage poller as a failed poll, or the reading it holds is deleted.
+test("readProviderApiKeyOrThrow: the key, or '' when none is stored; a credential store that cannot be read throws", async () => {
+  const list = [{ id: "c1", integrationID: "kimi", active: true, value: { type: "key", key: "k-live" } }];
+  assert.equal(await readProviderApiKeyOrThrow("kimi", { listCredentials: creds(list) }), "k-live");
+  assert.equal(await readProviderApiKeyOrThrow("nobody", { listCredentials: creds(list) }), "");
+  await assert.rejects(
+    readProviderApiKeyOrThrow("kimi", { listCredentials: async () => { throw new Error("down"); } }),
+    /down/,
+  );
+});
+
+test("opencode-go usage adapter: a failed credential read throws (a failed poll), no stored key is simply not connected", async () => {
+  await withV2({ "GET /api/credential": () => new Response("boom", { status: 500 }) }, async () => {
+    await assert.rejects(opencodeGoAdapter.detect(), "an unreadable credential store is not 'not connected'");
+  });
+  await withV2({ "GET /api/credential": { data: [] } }, async () => {
+    assert.equal(await opencodeGoAdapter.detect(), false);
+  });
+  await withV2({ "GET /api/credential": { data: [{ id: "c1", integrationID: "opencode-go", active: true, value: { type: "key", key: "k" } }] } }, async () => {
+    assert.equal(await opencodeGoAdapter.detect(), true);
+  });
 });
 
 test("readProviderOAuthToken returns the access token of an oauth credential only", async () => {

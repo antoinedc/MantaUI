@@ -320,3 +320,29 @@ test("seat windows carry `tone` on seatSnapshots and in the usage.updated frame,
   assert.deepEqual(tones(poller.seatSnapshots), [["over", "under"], ["danger", "under"]]);
   assert.deepEqual(published[1].payload.snapshots[0].windows[0].tone, "danger");
 });
+
+// #96: a seat whose credential read FAILS keeps its last reading (a failed poll);
+// only a seat that answers "no credential" is dropped.
+test("a seat whose detect() throws keeps its last reading; a seat with no credential is dropped", async () => {
+  const adapter = makeSeatAdapter({ "tok-1": { pct5h: 100, exhausted: true }, "tok-2": { pct5h: 30 } });
+  let broken = false;
+  const detect = adapter.detect;
+  adapter.detect = async (deps) => {
+    if (broken && deps?.token === "tok-1") throw new Error("credential store unreachable");
+    return detect(deps);
+  };
+  const { poller } = newPoller(adapter, seatsOf(plan("auto", "seat-1", seatDef(1), seatDef(2))));
+  await poller.tick();
+  assert.deepEqual(poller.seatSnapshots.map((s) => s.seatId), ["seat-1", "seat-2"]);
+
+  broken = true;
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await poller.tick();
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(poller.seatSnapshots.map((s) => s.seatId), ["seat-1", "seat-2"], "seat-1 is still there");
+  assert.equal(poller.seatSnapshots[0].windows[0].pct, 100);
+});
