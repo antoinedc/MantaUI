@@ -21,7 +21,7 @@ const forbidden = (name) => () => {
   throw new Error(`the sorting plan must never call ${name}`);
 };
 
-/** `sortingRetired`: the box as it runs (topics retired: no planner, no plan applied). The sorting's own tests build it with the sorting ON, as `false`. */
+/** `sortingRetired`: `true`/`false` pass the option; "unset" passes nothing, so the engine's own default decides (what the box runs). The sorting's own tests build it with the sorting ON, as `false`. */
 async function box({ now, onDbTask, windowStatus = () => ({}), postSynthetic, sortingRetired = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "topics-wiring-"));
   const fx = await createFixtureDb({
@@ -52,7 +52,7 @@ async function box({ now, onDbTask, windowStatus = () => ({}), postSynthetic, so
     summaryModel: { resolveCheapWriter: forbidden("the writer (nothing here needs the model)") },
     oc: { generateTextStrict: forbidden("oc.generateTextStrict") },
     backgroundBudget: { check: forbidden("backgroundBudget.check"), record: forbidden("backgroundBudget.record") },
-    options: { store: createTopicStore({ path: join(dir, "topics", "state.sqlite") }), requestStorePath: requestPath, reportFile: join(dir, "topics", "migration-report.md"), delayMs: 0, log: () => {}, sortingRetired, ...(now ? { now } : {}) },
+    options: { store: createTopicStore({ path: join(dir, "topics", "state.sqlite") }), requestStorePath: requestPath, reportFile: join(dir, "topics", "migration-report.md"), delayMs: 0, log: () => {}, ...(sortingRetired === "unset" ? {} : { sortingRetired }), ...(now ? { now } : {}) },
   });
   return { dir, engine, requestPath, calls, done: () => { engine.stop(); engine.store.close(); db.close(); fx.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
@@ -96,6 +96,23 @@ test("topics are retired: the box as it runs plans nothing and applies no plan, 
     await b.engine.sweep();
     assert.equal(b.engine.store.appliedRun(), null, "nothing was applied");
     assert.equal(topics(), before, "no topic row was written");
+  } finally {
+    b.done();
+  }
+});
+
+test("the production default is retired: an engine built WITHOUT the sortingRetired option plans nothing and applies no plan", async () => {
+  const b = await box({ sortingRetired: "unset" });
+  try {
+    b.engine.start();
+    for (let i = 0; i < 5; i++) await b.engine.sweep();
+    assert.equal(b.engine.store.latestRun(), null, "no plan run was started");
+    await b.engine.planner.runToCompletion(); // a finished plan made by hand
+    const before = b.engine.store.rowCounts().topic;
+    assert.deepEqual(await b.engine.live.applyLatest(), { applied: 0, failed: 0, runId: null });
+    await b.engine.sweep();
+    assert.equal(b.engine.store.appliedRun(), null, "the saved plan was not applied");
+    assert.equal(b.engine.store.rowCounts().topic, before, "no topic row was written");
   } finally {
     b.done();
   }
