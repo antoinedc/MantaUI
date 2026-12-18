@@ -116,6 +116,7 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
 import { createArtifactWork } from "./work/wiring.mjs";
+import { openPullFinder, runOfJob, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
 import { createContextWork } from "./work/contextWiring.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
@@ -1423,6 +1424,7 @@ const backgroundBudget = createBackgroundBudget({
 let architectJobEndedSink = null;
 let agentLearningSink = null; // set once the agents engine exists (Architect v2 §5.1)
 let trackerJobEndedSink = null; // set once the work-item tracker exists: a task its dispatcher started has ended
+let pullArtifactsSink = null; // set once the artifact record exists (work modes W6): a task that ended may have left a PR to record
 let architectJobPausedSink = null;
 // Agents Phase 3 (src/server/autonomy.mjs): the user's CURRENT autonomy policy, read strictly from `~/.manta/config.json`
 // (throws when the file can't be read or parsed, so the caller refuses instead of guessing). Shared by the delegate
@@ -1476,6 +1478,9 @@ const delegateEngine = createDelegateEngine({
     if (agentLearningSink) await Promise.resolve(agentLearningSink(job)).catch((e) => console.warn("[agent-learning] noting a finished task failed:", e?.message ?? e));
     // a task the tracker's dispatcher started: its end is recorded on the item (and a launch that threw is settled at the next sweep if this fails)
     if (job?.tracker && trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job)).catch((e) => console.warn("[tracker] recording a finished task failed:", e?.message ?? e));
+    // a run that left commits while a PR is open for its branch records a link artifact (work modes W6). One forge question, never waited on: the
+    // 10-minute catch-up pass finds what this misses.
+    if (pullArtifactsSink) void pullArtifactsSink(job).catch((e) => console.warn("[pull-artifacts] couldn't record a PR for a finished task:", e?.message ?? e));
   },
   // BET-1377: stamp the job's window owner as "job" (see tmux.stampOwner).
   stampOwner: (sessionName, windowIndex, owner) =>
@@ -3279,6 +3284,7 @@ startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-s
 const artifactWork = createArtifactWork({
   store: requestsEngine.store,
   getMessage: (sessionID, messageID) => oc.getMessage(sessionID, messageID),
+  listMessages: (sessionID, opts) => oc.listMessages(sessionID, opts),
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
   readSession: (sessionID, opts) => oc.readSession(sessionID, opts),
   ready: () => knowledgeEngine.ready?.(),
@@ -3287,6 +3293,9 @@ const artifactWork = createArtifactWork({
     return knowledgeEngine.registry.identify(directory);
   },
   publish: BUS_PUBLISH_DEPS.publish,
+  // PR artifacts: the forge question for a run's branch, and where the catch-up pass reads recent runs (the delegate engine's records, a shared snapshot)
+  findOpenPull: openPullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })),
+  endedRuns: async ({ since }) => (await delegateEngine.loadRecords()).filter((j) => j?.finishedAt >= since).map(runOfJob),
   listFiles: () => listOutbox(),
   loadPages: () => loadPages(),
   pageUrl: (subdomain) => { const base = publicBaseUrl(); return base ? pageUrl(base, subdomain) : null; },
@@ -3294,12 +3303,14 @@ const artifactWork = createArtifactWork({
 // the one-time 7-day backfill runs off the request path and asks again each minute until the box knows its public address and every session is placed
 startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifact-backfill" });
 startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
+pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
+startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 // the context text of artifacts and decisions (work modes W5a): rows are raised by their callers (W5b), written here, one pass a minute
 const contextWork = createContextWork({ store: requestsEngine.store, runner: knowledgeRunner, scanner: createSecretScanner(), publish: BUS_PUBLISH_DEPS.publish });
 startPoller(() => contextWork.text.pass(), { intervalMs: 60_000, label: "context-text", immediate: false });
 startPoller(() => contextWork.text.prune(), { intervalMs: 60 * 60_000, label: "context-text-prune", immediate: false });
 const requestArtifacts = registerRequestArtifacts({
-  recorder: artifactWork.recorder,
+  recorder: artifactWork.recorder, deliver: artifactWork.deliver,
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
   getProject: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
   readJsonBody: (req) => readJsonBody(req), respondJson, publish: BUS_PUBLISH_DEPS.publish,

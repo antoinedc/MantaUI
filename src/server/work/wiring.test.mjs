@@ -80,3 +80,14 @@ test("the live recorder reads opencode with a timeout: a message that never come
     assert.equal(out.row.ready, true, "tied to a request, so Ready without the message");
   } finally { fx.close(); }
 });
+
+test("W6 the composition carries the deliver writer always, and the PR artifacts only when the forge question and the run source are given", () => {
+  const fx = openFixture();
+  try {
+    assert.equal(typeof workFor(fx).work.deliver, "function");
+    assert.equal(workFor(fx).work.pulls, null);
+    const full = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), endedRuns: async () => [] }).work;
+    assert.equal(typeof full.pulls.onRunEnded, "function");
+    assert.equal(typeof full.pulls.catchUp, "function");
+  } finally { fx.close(); }
+});
