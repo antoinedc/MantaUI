@@ -31,7 +31,7 @@ test("brackets in the prose, before the list or inside a string, are skipped", (
 
 test("the chaser's reply is read the same way", () => {
   const r = parseBatchReply("chase", 'Sure.\n[{"item": 7, "comment": "no movement"}]\nThanks');
-  assert.deepEqual(r, { ok: true, choices: [{ item: 7, comment: "no movement" }], bad: [] });
+  assert.deepEqual(r, { ok: true, choices: [{ item: 7, comment: "no movement" }], bad: [], rules: [] });
 });
 
 test("an invalid entry still discards only that item", () => {
@@ -119,4 +119,39 @@ test("the re-check's reply is a list of keep or expire per item, each with a rea
   assert.match(prompt, /"question":"Which part\?"/);
   assert.match(prompt, /When you can't tell, keep it/);
   assert.ok(prompt.trimEnd().split("\n").at(-1).startsWith("Reply with ONLY a JSON array"), "the output instruction is last");
+});
+
+// ---- the sorter can close an item as done; a bad entry says which schema rule it broke
+test("a sort entry may close an item with a one-line reason; a close without one, or with an extra field, is discarded", () => {
+  const r = parseBatchReply("sort", JSON.stringify([{ item: 3, close: { reason: "shipped in v1" } }]));
+  assert.deepEqual([r.bad, r.choices], [[], [{ item: 3, close: { reason: "shipped in v1" } }]]);
+  for (const close of [{}, { reason: "" }, { reason: "x".repeat(201) }, { reason: "ok", extra: 1 }, "done"]) {
+    const bad = parseBatchReply("sort", JSON.stringify([{ item: 3, close }]));
+    assert.deepEqual([bad.choices.length, bad.bad], [0, [3]], JSON.stringify(close));
+  }
+  assert.equal(parseBatchReply("chase", JSON.stringify([{ item: 3, close: { reason: "x" } }])).choices.length, 0, "the chaser's format has no close");
+});
+
+test("the sort prompt offers close next to drop", () => {
+  assert.match(buildSortPrompt({ instructions: "", labels: [], owners: [], items: [] }), /drop \(with a one-line reason\), close \(the work is finished, for example a note says it shipped; with a one-line reason\)/);
+});
+
+test("each bad entry keeps the first schema rule it broke, in schema words only", () => {
+  const r = parseBatchReply("sort", JSON.stringify([
+    { item: 1, state: "done" },
+    { item: 2, priority: "huge" },
+    { item: 3, ask: { reason: "scope" } },
+    { item: 4, ask: { reason: "scope", text: "Which?", options: ["A", "B"], recommended: "C" } },
+    { priority: "low" },
+    { item: 6, "a field with the model's own sentence in it": 1 },
+  ]));
+  assert.deepEqual(r.bad, [1, 2, 3, 4, null, 6]);
+  assert.deepEqual(r.rules, [
+    { item: 1, rule: "/state additionalProperties" },
+    { item: 2, rule: "/priority enum" },
+    { item: 3, rule: "/ask/text required" },
+    { item: 4, rule: "/ask/recommended refused" },
+    { item: null, rule: "/item required" },
+    { item: 6, rule: "/? additionalProperties" },
+  ]);
 });

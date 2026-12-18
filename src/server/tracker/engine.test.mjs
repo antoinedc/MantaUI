@@ -1319,6 +1319,43 @@ test("the sorter can merge into an older item, drop with a reason, or ask the us
   assert.equal(w.engine.item(a).state, "open");
 });
 
+test("the sorter can close an item as done with a reason: state done, the sorter as actor, one state-set event", async (t) => {
+  const w = world(t);
+  const [a, b] = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, close: { reason: "shipped in v1" } }]) });
+  await w.engine.tick();
+  assert.equal(w.engine.item(a).state, "done");
+  assert.equal(events(w, a, "state-set").length, 1);
+  assert.equal(events(w, a, "state-set")[0].data, JSON.stringify({ state: "done", reason: "shipped in v1" }));
+  assert.equal(actorOfLast(w, a, "state-set").kind, "sorter");
+  assert.equal(w.engine.item(b).state, "open", "the other item is untouched");
+  assert.equal(sql(w, "SELECT sort_due_at FROM item WHERE id=?", a).sort_due_at, null);
+});
+
+test("a sorter entry with close and another choice is refused whole: one choice per item", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Alpha");
+  await sortWith(w, [{ item: 1, priority: "high", close: { reason: "shipped" } }]);
+  assert.deepEqual([w.engine.item(a).state, w.engine.item(a).priority], ["open", null]);
+  assert.match(w.warnings.join("\n"), /a sorter choice for #1 was discarded: one choice per item/);
+});
+
+test("closing an item the box had paused for the sorter ends the hold with it", async (t) => {
+  const { w, id } = await itemHeldForNoNext(t);
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
+  await sortWith(w, [{ item: 1, close: { reason: "the work is finished" } }]);
+  assert.deepEqual([w.engine.item(id).state, w.engine.item(id).held], ["done", null]);
+  assert.deepEqual(waitsOf(w), []);
+});
+
+test("an entry the format refuses is logged with the first schema rule it broke", async (t) => {
+  const w = world(t);
+  await idOf(w, "Alpha");
+  await sortWith(w, [{ item: 1, state: "done" }]);
+  assert.match(w.warnings.join("\n"), /the sort batch for .*: 1 entries didn't match the format \(items #1\): #1 \/state additionalProperties/);
+});
+
 test("a dated item is hidden and wakes nothing until its date; then it is visible and due for sorting", async (t) => {
   const w = world(t);
   const date = new Date(T0 + 7 * 24 * HOUR).toISOString().slice(0, 10);
@@ -1603,7 +1640,7 @@ for (const [name, act, check] of [
   });
 }
 
-for (const [name, choice] of [["a drop", { item: 1, drop: { reason: "duplicate" } }], ["a question for the user", { item: 1, ask: { reason: "scope", text: "which part?" } }]]) {
+for (const [name, choice] of [["a drop", { item: 1, drop: { reason: "duplicate" } }], ["a close", { item: 1, close: { reason: "shipped" } }], ["a question for the user", { item: 1, ask: { reason: "scope", text: "which part?" } }]]) {
   test(`a sorter's late ${name} doesn't apply over an owner change made meanwhile`, async (t) => {
     const { w, id, answer } = await staleWorld(t);
     await w.engine.set(you, { item: id, owner: "h2" });
