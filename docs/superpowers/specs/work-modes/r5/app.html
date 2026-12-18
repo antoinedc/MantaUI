@@ -1,0 +1,411 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Manta · work modes, round 5 mockup</title>
+<style>:root{color-scheme:light;
+--canvas:light-dark(#F3F6FA,#0D1118);--surface:light-dark(#FFFFFF,#151A23);--sunk:light-dark(#EBF0F6,#111620);--hover:light-dark(#F0F4F9,#1B212C);
+--line:light-dark(#E2E8F0,#252C38);--line2:light-dark(#CFD8E3,#323B49);
+--tx1:light-dark(#141B26,#E7ECF3);--tx2:light-dark(#475366,#AAB4C3);--tx3:light-dark(#687587,#8590A1);
+--brand:light-dark(#1764D8,#5AA2FF);--brand-2:#3FD2FF;--brand-deep:#125DCE;--brand-bg:light-dark(#E8F1FE,#14243F);--brand-grad:linear-gradient(120deg,#3FD2FF 0%,#1D6FE6 60%,#125DCE 100%);
+--on-brand:light-dark(#fff,#0D1118);
+--ok:light-dark(#127A52,#4FCB91);--ok-bg:light-dark(#E7F6EF,#132A20);
+--wait:light-dark(#8A5800,#E5B85C);--wait-bg:light-dark(#FBF2DF,#2B2414);
+--bad:light-dark(#C0352B,#F17D72);--bad-bg:light-dark(#FCECEA,#2E1715);
+--sans:"Inter Variable",Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;--mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
+--r:12px;--ease:cubic-bezier(.2,.8,.2,1)}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:var(--canvas);color:var(--tx1);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+::selection{background:var(--brand-bg)}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:6px}
+[tabindex="-1"]:focus{outline:none}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--brand);text-decoration:none}a:hover{text-decoration:underline}
+.new{display:inline-block;font:600 9.5px/1 var(--sans);letter-spacing:.04em;text-transform:uppercase;background:#C026D3;color:#fff;border-radius:3px;padding:3px 4px;margin-left:6px;vertical-align:2px}
+/* manta mark + loader (geometry from MantaLoader.tsx) */
+.mark{display:inline-block;background:var(--mark) center/contain no-repeat;flex:none}
+.ml{position:relative;display:inline-grid;place-items:center;flex:none}
+.ml svg{position:absolute;inset:0}
+.ml .o{animation:cw .9s linear infinite;transform-origin:center}.ml .i{animation:ccw 1.4s linear infinite;transform-origin:center}
+@keyframes cw{to{transform:rotate(360deg)}}@keyframes ccw{to{transform:rotate(-360deg)}}
+.ml.still .o,.ml.still .i{animation:none}
+/* window */
+.win{display:grid;grid-template-columns:236px 1fr;height:100vh}
+.side{background:var(--sunk);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px 10px;gap:2px;overflow:auto}
+.lights{display:flex;gap:8px;padding:4px 8px 12px}.lights i{width:12px;height:12px;border-radius:50%;background:light-dark(#D3DAE3,#343C48)}
+.brand{display:flex;align-items:center;gap:10px;padding:4px 10px 14px;font:650 15px var(--sans);letter-spacing:-.01em}
+.brand .mark{width:26px;height:17px}
+.side .grp{font:500 12px var(--sans);color:var(--tx3);padding:14px 10px 6px}
+.nav{display:flex;align-items:center;gap:10px;min-height:32px;padding:6px 10px;border-radius:8px;color:var(--tx2);text-decoration:none}
+.nav:hover{background:var(--hover);text-decoration:none}.nav[aria-current=page]{background:var(--surface);color:var(--tx1);font-weight:550;box-shadow:0 0 0 1px var(--line),0 1px 2px rgb(16 40 80/.06)}
+.nav .cnt{margin-left:auto;font:600 11.5px var(--sans);color:var(--brand);background:var(--brand-bg);border-radius:10px;padding:1px 7px}
+.nav .run{margin-left:auto;font-size:12px;color:var(--tx3)}
+.nav svg{width:16px;height:16px;flex:none;color:var(--tx3)}
+.side .foot{margin-top:auto;display:flex;gap:8px;align-items:center;font-size:12px;color:var(--tx3);padding:10px}
+main{overflow:auto;min-width:0;position:relative}
+.top{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:10px;height:52px;padding:0 32px;background:color-mix(in srgb,var(--canvas) 86%,transparent);backdrop-filter:blur(8px);font-size:13px;color:var(--tx3)}
+.top::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;background:linear-gradient(90deg,var(--line),color-mix(in srgb,var(--brand) 35%,var(--line)) 50%,var(--line))}
+.top b{color:var(--tx1);font-weight:550}
+.seg{display:inline-flex;background:var(--sunk);border-radius:9px;padding:2px;margin-left:auto}
+.seg button,.seg a{border:0;background:none;padding:4px 12px;border-radius:7px;color:var(--tx2);cursor:pointer;font-size:13px;text-decoration:none}
+.seg [aria-selected=true]{background:var(--surface);color:var(--tx1);box-shadow:0 1px 2px rgb(16 40 80/.1);font-weight:550}
+.page{max-width:880px;margin:0 auto;padding:36px 32px 140px}
+h1{font:620 27px/1.2 var(--sans);letter-spacing:-.018em;margin:0;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.lede{font-size:16px;line-height:1.55;color:var(--tx2);margin:8px 0 0;max-width:64ch}.lede b{color:var(--tx1);font-weight:550}
+.pill{display:inline-flex;align-items:center;gap:6px;font:550 12.5px var(--sans);border-radius:99px;padding:3px 10px 3px 8px}
+.pill.ok{background:var(--ok-bg);color:var(--ok)}.pill.you{background:var(--brand-bg);color:var(--brand)}.pill.wait{background:var(--wait-bg);color:var(--wait)}
+.pill i{width:7px;height:7px;border-radius:50%;background:currentColor}
+h2{font:600 13px/1.3 var(--sans);color:var(--tx2);margin:0 0 10px;display:flex;align-items:center;gap:8px}
+h2 .c{color:var(--tx3);font-weight:500}
+section{margin:0 0 36px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 1px 2px rgb(16 40 80/.05)}
+.btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.btn{border:1px solid var(--line2);background:var(--surface);border-radius:8px;padding:6px 12px;font-weight:550;font-size:13px;cursor:pointer;min-height:32px;box-shadow:0 1px 2px rgb(16 40 80/.05);text-decoration:none;color:var(--tx1);display:inline-flex;align-items:center;gap:6px}
+.btn:hover{background:var(--hover);text-decoration:none}.btn.p{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}.btn.p:hover{filter:brightness(1.06)}
+.btn.ghost{border-color:transparent;background:none;box-shadow:none;color:var(--tx2)}.btn.ghost:hover{background:var(--hover)}
+.btn:disabled{opacity:.6;cursor:default}
+.muted{color:var(--tx3)}.small{font-size:12.5px}
+.hide{display:none!important}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-width:900px){.win{grid-template-columns:1fr}.side{display:none}.page{padding:24px 18px 120px}}
+/* needs-you card */
+.ask{padding:18px 20px 16px;border-top:1px solid var(--line)}.ask:first-child{border-top:0}
+.ask-h{display:flex;gap:10px;align-items:baseline;font-size:12.5px;color:var(--tx3)}
+.ask-h a{margin-left:auto;font-weight:500}
+.ask .q{font:600 15.5px/1.4 var(--sans);margin:4px 0 4px;letter-spacing:-.005em}
+.ask .ctx{color:var(--tx2);margin:0 0 12px}
+.opts{border:0;margin:0 0 12px;padding:0;display:grid;gap:6px}
+.opts legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.opt{display:grid;grid-template-columns:18px 1fr;gap:10px;align-items:start;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;transition:border-color .15s,background .15s}
+.opt:hover{background:var(--hover)}
+.opt:has(input:checked){border-color:var(--brand);background:var(--brand-bg);box-shadow:0 0 0 1px var(--brand) inset}
+.opt input{margin:2px 0 0;accent-color:var(--brand);width:16px;height:16px}
+.opt b{font-weight:550}
+.opt small{display:block;color:var(--tx2);font-size:12.5px;margin-top:1px}
+.rec{display:inline-block;font:600 11px var(--sans);color:var(--ok);background:var(--ok-bg);border-radius:99px;padding:1px 7px;margin-left:8px;vertical-align:1px}
+.opt textarea{display:block;width:100%;margin-top:6px;border:1px solid var(--line2);border-radius:8px;padding:6px 8px;background:var(--surface);resize:vertical;min-height:34px;font-size:13.5px}
+.opt textarea:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-bg)}
+.ask-f{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ask .then{margin:10px 0 0;font-size:12.5px;color:var(--tx3)}.ask .then b{color:var(--tx2);font-weight:550}
+.ask .err{color:var(--bad);font-size:13px}
+.ask fieldset:disabled{opacity:.6}
+.done-row{display:flex;gap:10px;align-items:flex-start;padding:14px 20px;border-top:1px solid var(--line);color:var(--tx2);animation:fadein .35s var(--ease)}
+.done-row:first-child{border-top:0}
+.done-row .ck{width:18px;height:18px;border-radius:50%;background:var(--ok-bg);color:var(--ok);display:grid;place-items:center;flex:none;margin-top:1px}
+.done-row .ck svg{width:11px;height:11px}
+.done-row b{color:var(--tx1);font-weight:550}
+@keyframes fadein{from{opacity:0;transform:translateY(-3px)}}
+.opt textarea{display:none}.opt:has(input:checked) textarea{display:block}
+.page{position:relative}
+[hidden]{display:none!important}
+/* r5: status logo (mask of the mark, coloured by state) */
+.logo{display:inline-block;width:18px;height:12px;flex:none;-webkit-mask:var(--mark) center/contain no-repeat;mask:var(--mark) center/contain no-repeat;background:var(--c,var(--tx3))}
+.logo.run{--c:var(--brand);animation:breathe 2.6s ease-in-out infinite}
+.logo.ok{--c:var(--ok)}.logo.bad{--c:var(--bad)}.logo.wait{--c:var(--wait)}.logo.you{--c:var(--brand)}.logo.idle{--c:var(--tx3);opacity:.45}.logo.q{--c:var(--line2)}
+@keyframes breathe{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.92)}}
+.mock{position:fixed;left:12px;bottom:12px;width:212px;z-index:60;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;background:#111;color:#ddd;font:12px var(--sans);padding:8px 10px;border-radius:9px;box-shadow:0 6px 20px rgb(0 0 0/.2)}
+.mock b{color:#F0ABFC;width:100%}.mock button{background:#2a2a2a;border:0;color:#eee;border-radius:6px;padding:3px 8px;cursor:pointer}.mock button[aria-pressed=true]{background:#eee;color:#111}
+main{background-image:radial-gradient(55% 340px at 28% 0%,color-mix(in srgb,var(--brand-2) 11%,transparent),transparent 70%);background-repeat:no-repeat}
+.screen[hidden]{display:none}
+.nav .lg{width:18px;display:grid;place-items:center}
+:root{--mark:url(data:image/png;base64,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)}
+/* boot: the circling loader is only for short loads */
+#boot{position:fixed;inset:0;z-index:80;background:var(--canvas);display:grid;place-items:center;transition:opacity .35s}
+#boot.gone{opacity:0;pointer-events:none}
+/* activity */
+.acth{display:flex;align-items:center;gap:8px;margin:0 0 6px}.acth h2{margin:0}
+.acth select{margin-left:auto;border:1px solid var(--line2);background:var(--surface);border-radius:8px;padding:5px 8px;font-size:13px}
+.act{list-style:none;margin:0;padding:6px 0}
+.row{display:grid;grid-template-columns:72px 30px 1fr auto;align-items:start}
+.ph{font:600 12px/20px var(--sans);color:var(--tx3);padding:10px 0 0;text-transform:uppercase;letter-spacing:.05em}.ph.on{color:var(--brand)}
+.rl{position:relative;align-self:stretch;display:grid;justify-items:center;align-items:start;padding-top:13px}
+.rl::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:2px;margin-left:-1px;background:var(--line)}
+.row.first .rl::before{top:18px}.row.last .rl::before{bottom:calc(100% - 18px)}
+.row.now .rl::before{background:linear-gradient(var(--brand-2),var(--brand))}
+.row.next .rl::before{background:repeating-linear-gradient(var(--line2) 0 4px,transparent 4px 8px)}
+.rl .dotbg{position:relative;z-index:1;background:var(--surface);padding:2px 1px;border-radius:4px;display:grid}
+.row .b{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:1fr auto;gap:12px;padding:8px 10px;border-radius:10px;grid-column:3/5}
+.row .b:hover{background:var(--hover)}.row .b:hover .t{color:var(--brand)}
+.row .b:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.row.now .b{background:color-mix(in srgb,var(--brand-bg) 60%,transparent);border-radius:0}
+.row:not(.now)+.row.now .b{border-radius:10px 10px 0 0}.row.now:has(+.row:not(.now)) .b{border-radius:0 0 10px 10px}
+.row:not(.now)+.row.now:has(+.row:not(.now)) .b{border-radius:10px}
+.t{font-weight:500}.t .id{color:var(--tx3);font-weight:450;margin-right:6px}
+.s{color:var(--tx2);font-size:13px}
+.r{color:var(--tx3);font-size:12.5px;white-space:nowrap;text-align:right;line-height:1.35;padding-top:2px}
+.r .mdl{display:block;font-size:11.5px;color:var(--tx3);opacity:.85}
+.row.gap .ph,.row.gap .rl{padding-top:24px}.row.gap .b{margin-top:14px}
+.morebtn{all:unset;cursor:pointer;color:var(--brand);font-size:13px;font-weight:500;padding:9px 10px}
+.morebtn:hover{text-decoration:underline}
+.backlog{margin:6px 0 0 102px;font-size:12.5px;color:var(--tx3)}
+.inert{color:var(--tx3);cursor:default;text-decoration:underline dotted;text-underline-offset:3px}
+.bar{position:sticky;bottom:0;padding:14px 32px 20px;background:linear-gradient(transparent,var(--canvas) 40%)}
+.bar form{max-width:816px;margin:0 auto;display:flex;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line2);border-radius:14px;padding:6px 6px 6px 12px;box-shadow:0 10px 30px -14px rgb(16 60 140/.25)}
+.bar input{flex:1;border:0;background:none;font-size:14px;min-height:30px}.bar input:focus{outline:none}
+.bar form:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-bg)}
+.ack{max-width:816px;margin:0 auto 8px;font-size:13px;color:var(--tx2);background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+/* panels */
+dialog.sheet{margin:0 0 0 auto;height:100vh;max-height:100vh;width:min(500px,92vw);border:0;border-left:1px solid var(--line);padding:0;background:var(--surface);color:var(--tx1);box-shadow:-20px 0 40px -20px rgb(16 40 80/.3);overscroll-behavior:contain}
+dialog.sheet::backdrop{background:rgb(13 20 35/.2);overflow:hidden;overscroll-behavior:contain}
+dialog.sheet[open]{animation:slide .26s var(--ease)}@keyframes slide{from{transform:translateX(24px);opacity:0}}
+.sh{padding:22px 24px 18px;border-bottom:1px solid var(--line)}
+.x{float:right;border:0;background:none;font-size:20px;line-height:1;cursor:pointer;color:var(--tx3);padding:4px 8px;border-radius:6px}
+.sh h3{font:600 18px/1.3 var(--sans);margin:8px 0 4px}
+.kv{display:grid;grid-template-columns:100px 1fr;gap:8px 12px;padding:16px 24px;border-bottom:1px solid var(--line);font-size:13px;margin:0}.kv dt{color:var(--tx3)}.kv dd{margin:0}
+.sb{padding:18px 24px}.sb .row{grid-template-columns:0 30px 1fr auto}.sb .row .b{cursor:default}.sb .row .b:hover{background:none}.sb .row .b:hover .t{color:inherit}
+.acts{display:grid;gap:8px;margin-top:16px}
+.acts .btn{flex-direction:column;align-items:flex-start;gap:0;padding:8px 12px;text-align:left}
+.acts small{font-weight:400;color:var(--tx3);font-size:12px}
+.cx h4{font:600 13px var(--sans);color:var(--tx2);margin:18px 0 6px}
+.cx p,.cx li{color:var(--tx1);margin:0 0 8px}.cx ul{padding-left:18px;margin:0}
+.gen{font-size:12px;color:var(--tx3);border-top:1px solid var(--line);margin-top:18px;padding-top:12px;display:flex;gap:8px;align-items:center}
+.ctxl{all:unset;cursor:pointer;color:var(--brand);font-weight:500;font-size:12.5px;margin-left:auto}.ctxl:hover{text-decoration:underline}
+.why{display:block;background:var(--sunk);border-radius:8px;padding:8px 10px;margin:0 0 12px;font-size:13px;color:var(--tx2)}
+.why b{color:var(--tx1);font-weight:550}
+/* home */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px}
+.pc{all:unset;box-sizing:border-box;cursor:pointer;display:block;padding:18px 18px 14px;transition:box-shadow .2s,border-color .2s}
+.pc:hover{border-color:var(--line2);box-shadow:0 8px 24px -12px rgb(16 60 140/.22)}
+.pc:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.pc h3{margin:0;font:600 16px/1.2 var(--sans);display:flex;align-items:center;gap:8px}
+.pc .sent{color:var(--tx2);font-size:13.5px;margin:6px 0 0}
+.chip{font:550 12px var(--sans);border-radius:99px;padding:2px 9px;background:var(--brand-bg);color:var(--brand);margin-left:auto}
+.strip{display:grid;grid-template-columns:repeat(24,1fr);gap:3px;align-items:end;height:34px;margin-top:14px}
+.strip i{display:block;background:color-mix(in srgb,var(--brand) 24%,var(--line));border-radius:2px}
+.strip i.now{background:var(--brand-grad)}.strip i.zero{background:var(--line)}
+.axis{display:flex;justify-content:space-between;font-size:11.5px;color:var(--tx3);margin-top:5px}
+.run{display:inline-flex;align-items:center;gap:6px;color:var(--brand);font-weight:500}
+/* chat */
+main#chat{background:light-dark(#E9EEF5,#0B0F15)}
+.conv{max-width:740px;margin:0 auto;padding:28px 32px 150px}
+.day{text-align:center;font-size:12px;color:var(--tx3);margin:4px 0 18px}
+.me{margin:22px 0 10px auto;width:fit-content;max-width:76%;background:var(--brand);color:var(--on-brand);border-radius:14px 14px 4px 14px;padding:9px 14px;box-shadow:0 2px 6px -2px rgb(16 60 140/.3);transition:box-shadow .6s}
+.me.hl{box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-2) 60%,transparent)}
+.mt{display:grid;grid-template-columns:28px 1fr;gap:10px;margin:0 0 12px}
+.av{width:28px;height:28px;border-radius:50%;background:var(--surface);border:1px solid var(--line);display:grid;place-items:center}
+.bub{background:var(--surface);border:1px solid var(--line);border-radius:4px 14px 14px 14px;padding:11px 14px;box-shadow:0 1px 2px rgb(16 40 80/.06)}
+.bub p{margin:0 0 8px}.bub p:last-child{margin:0}
+.ref{all:unset;cursor:pointer;font:550 12.5px var(--sans);color:var(--brand);background:var(--brand-bg);border-radius:5px;padding:1px 6px}
+.ref:hover{text-decoration:underline}.ref:focus-visible{outline:2px solid var(--brand)}
+.st{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--tx2);padding:7px 14px 7px 10px;background:var(--surface);border:1px solid var(--line);border-radius:99px;margin:14px auto;width:fit-content}
+.st .tm{color:var(--tx3);font-size:12px}
+.qa{margin:6px 0 12px 38px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.det{font:12.5px var(--mono);color:var(--tx2);background:light-dark(#F7F9FC,#121722);border:1px dashed var(--line2);border-radius:10px;padding:8px 12px;margin:6px 0 12px 38px}
+.switch{display:inline-flex;align-items:center;gap:8px;margin-left:12px;font-size:13px;color:var(--tx2);cursor:pointer}
+.switch input{appearance:none;width:30px;height:18px;border-radius:9px;background:var(--line2);position:relative;cursor:pointer;margin:0}
+.switch input::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .2s}
+.switch input:checked{background:var(--brand)}.switch input:checked::after{transform:translateX(12px)}
+.states{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
+.states button{border:1px solid var(--line2);background:var(--surface);border-radius:99px;padding:4px 12px;font-size:12.5px;cursor:pointer}
+.states button[aria-pressed=true]{background:var(--tx1);color:var(--surface);border-color:var(--tx1)}
+main.screen:focus,main.screen:focus-visible{outline:none}</style></head><body>
+<div id="boot" aria-hidden="true"><span class="ml" style="width:92px;height:92px"><svg width="92" height="92" viewBox="0 0 92 92"><circle class="o" cx="46.0" cy="46.0" r="44.50" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-dasharray="78.29 201.31"/><circle class="i" cx="46.0" cy="46.0" r="34.71" fill="none" stroke="var(--brand)" stroke-opacity=".4" stroke-width="3" stroke-linecap="round" stroke-dasharray="47.98 170.11"/></svg><span class="mark" style="width:46px;height:30px"></span></span></div>
+<div class="mock" role="note"><b>Round 5 mockup · one file</b><span>Screens switch in-page.</span><button type="button" id="dk" aria-pressed="false">Dark</button><button type="button" id="clear" aria-pressed="false" title="Simulate: every decision answered">All answered</button><a href="#" class="inert" aria-disabled="true" title="Index lives in the repo: work-modes/index.html">Index</a></div>
+<div class="win">
+<nav class="side" aria-label="Main">
+ <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+ <div class="brand"><span class="mark" style="width:26px;height:17px"></span>Manta</div>
+ <a class="nav" href="#home" data-k="home"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 7 8 2.5 13.5 7v6.5h-11z"/></svg>Home<span class="cnt needbadge">2</span></a>
+ <a class="nav" href="#needs" data-k="needs"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M5 7h6M5 10h4"/></svg>Decision card study</a>
+ <div class="grp">Projects</div>
+ <a class="nav" href="#project" data-k="project"><span class="lg"><i class="logo run"></i></span>Envie<span class="cnt needbadge">2</span></a>
+ <a class="nav" href="#" aria-disabled="true" onclick="return false"><span class="lg"><i class="logo run"></i></span>Leasebot</a>
+ <a class="nav" href="#" aria-disabled="true" onclick="return false"><span class="lg"><i class="logo run"></i></span>Ronda</a>
+ <a class="nav" href="#" aria-disabled="true" onclick="return false"><span class="lg"><i class="logo run"></i></span>MantaUI</a>
+ <a class="nav" href="#" aria-disabled="true" onclick="return false"><span class="lg"><i class="logo idle"></i></span>Cantina</a>
+ <a class="nav" href="#" aria-disabled="true" onclick="return false"><span class="lg"><i class="logo idle"></i></span>Ethernal</a>
+ <div class="foot small">Only Envie is drawn; other projects are inert.</div>
+</nav>
+<div>
+<!-- ================= HOME ================= -->
+<main class="screen" id="home" style="height:100vh">
+ <div class="top"><b>Home</b><span class="new">New</span></div>
+ <div class="page">
+  <h1>Good morning</h1>
+  <p class="lede">Everything is moving. <b>8 tasks are running</b> across 4 projects and 55 were closed since yesterday.<span class="needtxt"> 2 decisions on Envie need you.</span></p>
+  <section class="needsec" style="margin-top:32px" aria-labelledby="hn1"><h2 id="hn1">Needs you</h2><div class="card asks" data-slot="home"></div></section>
+  <section style="margin-top:32px" aria-labelledby="hp"><h2 id="hp">Projects</h2><div class="grid" id="cards"></div>
+  <p class="small muted" style="margin-top:10px">Bars: tasks finished per hour over the last 24 hours (illustrative heights); the last bar is the current hour.</p></section>
+ </div>
+</main>
+<!-- ================= PROJECT ================= -->
+<main class="screen" id="project" hidden style="height:100vh">
+ <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist" aria-label="View"><a role="tab" aria-selected="true" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a></div></div>
+ <div class="page">
+  <h1>Envie <span class="pill you needpill"><i></i><span class="needpilltx">2 decisions need you</span></span></h1>
+  <p class="lede">Work is moving as planned. <b>5 tasks are running</b> and 9 finished since you last looked. 16 tasks wait for the Codex plan to reset on Monday at 23:02; nothing else is blocked.</p>
+  <section class="needsec" style="margin-top:32px" aria-labelledby="hn2"><h2 id="hn2">Needs you</h2><div class="card asks" data-slot="project"></div></section>
+  <section style="margin-top:32px" aria-labelledby="ha"><div class="acth"><h2 id="ha">Activity</h2><select aria-label="Show activity since"><option>Since you last looked · 21:40</option><option>Today</option><option>Last 7 days</option></select></div>
+   <div class="card" style="padding:6px 14px 10px 12px"><ol class="act" id="act"></ol></div>
+   <p class="backlog">46 more open tasks wait in the backlog. <span class="inert" title="Not drawn in this mockup">All tasks</span></p></section>
+ </div>
+ <div class="bar"><p class="ack" id="ack" hidden role="status"></p><form id="cmd"><span class="logo" style="--c:var(--brand)"></span><input id="cmdin" placeholder="Ask or tell Manta something about Envie…" aria-label="Message to Manta about Envie"><button class="btn p">Send</button></form></div>
+</main>
+<!-- ================= CHAT ================= -->
+<main class="screen" id="chat" hidden style="height:100vh">
+ <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist" aria-label="View"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="true" href="#chat">Conversation</a></div><label class="switch"><input type="checkbox" id="det" role="switch"> Details</label></div>
+ <div class="conv">
+  <div class="day">Today</div>
+  <div class="st"><i class="logo ok"></i>Overnight: 9 tasks finished, 2 live checks ran<a href="#project">See activity</a><span class="tm">07:50</span></div>
+  <div class="det dx" hidden>[notice] Codex plan at its limit until Mon 21 Dec 23:02 · 16 tasks wait<br>[capability job] ios-envie 6c758b88 failed: timed out after 30 min</div>
+  <div class="me" id="m0926">summarize what was built overnight and decisions taken</div>
+  <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div class="bub"><p>Four fixes shipped overnight: split words in PDFs <button class="ref" data-i="205">#205</button>, “waiting” instead of “failed” <button class="ref" data-i="148">#148</button>, and two Google-matching fixes <button class="ref" data-i="82">#82</button> <button class="ref" data-i="84">#84</button>. Two live checks ran; results are on the tasks.</p><p>Your “Google wins” decision is built and in review <button class="ref" data-i="212">#212</button>. Two decisions still need you: <button class="ref" data-i="13">#13</button> and <button class="ref" data-i="74">#74</button>.</p></div></div>
+  <div class="st"><i class="logo run"></i>3 tasks started: #202 merge, #211 reader timeouts, #212 review<span class="tm">09:33</span></div>
+  <div class="det dx" hidden>agent_handoff → dev: B-202 merge round · agent_handoff → reviewer: D-72 independent review</div>
+  <div class="me">I thought I saw some kind of weekly duplciate check being buillt? what's that? i'm not sure i like it</div>
+  <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div class="bub"><p>It's a scheduled check: every Friday at 10:00 it counts how many duplicate places were merged and how many announced counts were shown, to catch regressions. It changes nothing in the app.</p></div></div>
+  <div class="qa"><span class="small muted">Manta asked · you answered</span><br>Keep it, stop it, or change it? → <b>Keep it</b></div>
+  <div class="me" id="m0941">ok lets keep it running, is that a routine? can we also log those measurement in posthog</div>
+  <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div class="bub"><p>Yes, it runs Fridays at 10:00. Sending the numbers to PostHog is new work, so I created <button class="ref" data-i="210">#210</button>; dev is on it. I'll tell you when the first numbers arrive.</p></div></div>
+  <div class="me">also mac is now up</div>
+  <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div class="bub"><p>Thanks. The iOS build ran on it at 09:54 and passed.</p></div></div>
+  <div class="st"><i class="logo run"></i><button class="ref" data-i="99">#99</button> owner review started<span class="tm">10:13</span></div>
+ </div>
+ <div class="bar"><form onsubmit="return false"><span class="logo" style="--c:var(--brand)"></span><input placeholder="Message Manta about Envie…" aria-label="Message Manta"><button class="btn p" type="button">Send</button></form></div>
+</main>
+<!-- ================= NEEDS STUDY ================= -->
+<main class="screen" id="needs" hidden style="height:100vh">
+ <div class="top"><b>Decision card study</b></div>
+ <div class="page">
+  <h1>How a decision card works</h1>
+  <p class="lede" style="margin-bottom:20px">One question, the answers with what each leads to, the recommended one preselected, a short <b>Why</b>, and a <b>Context</b> panel for the full story.</p>
+  <div class="states" role="group" aria-label="Show state"><button aria-pressed="true" data-s="default">Default</button><button aria-pressed="false" data-s="other">Other choice</button><button aria-pressed="false" data-s="own">Own answer</button><button aria-pressed="false" data-s="sending">Sending…</button><button aria-pressed="false" data-s="sent">Sent</button><button aria-pressed="false" data-s="fail">Send failed</button><button aria-pressed="false" data-s="stale">Already settled</button><button aria-pressed="false" data-s="dismissed">Dismissed</button></div>
+  <div class="card" id="studyslot" style="max-width:720px"></div>
+ </div>
+</main>
+</div></div>
+
+<dialog class="sheet" id="sheet" closedby="any" aria-labelledby="shtitle"></dialog>
+<dialog class="sheet" id="ctx" closedby="any" aria-labelledby="cxtitle"></dialog>
+
+<template id="ask13"><article class="ask" data-id="13" data-own="Manta passes your answer to the tech lead, who picks the next step." data-dismiss="The question closes; reels stay as they are, and Manta won't ask again.">
+ <div class="ask-h"><span>Envie · #13 · Place page · from the tech lead · asked 2 days ago</span><button class="ctxl" data-ctx="13">Context</button></div>
+ <h3 class="q">Reels from other accounts show on a place page. What should happen before outside testers join?</h3>
+ <p class="why"><b>Why now:</b> outside testers can join as soon as this is settled, and Apple requires a way to report content posted by others.</p>
+ <fieldset class="opts"><legend>Your answer</legend>
+  <label class="opt"><input type="radio" name="R" value="Add a “Report reel” button" data-short="Add a Report button" data-rec="1" data-then="Dev builds the button next (about a day). Outside testers can join once it ships." checked><span><b>Add a “Report reel” button</b><span class="rec">Recommended</span><small>Dev builds it next, about a day. Outside testers can join once it ships.</small></span></label>
+  <label class="opt"><input type="radio" name="R" value="Hide other accounts' reels" data-short="Hide them" data-then="Dev hides them today (about an hour). The page shows only Envie's own reels."><span><b>Hide other accounts' reels</b><small>About an hour. Place pages show fewer reels until a report button exists.</small></span></label>
+  <label class="opt"><input type="radio" name="R" value="__own"><span><b>Something else</b><textarea rows="1" placeholder="Type your own answer…" aria-label="Your own answer"></textarea></span></label>
+ </fieldset>
+ <div class="ask-f"><button class="btn p go"></button><button class="btn ghost dis" title="Stop asking this question">Dismiss</button><span class="err" role="alert"></span></div>
+ <p class="then"><b>If you dismiss:</b> the question closes; reels stay as they are, and Manta won't ask again.</p></article></template>
+<template id="ask74"><article class="ask" data-id="74" data-own="Manta passes your answer to the product manager." data-dismiss="The measurement stays off and Manta won't ask again.">
+ <div class="ask-h"><span>Envie · #74 · Measurement · built and reviewed · ready since 00:29</span><button class="ctxl" data-ctx="74">Context</button></div>
+ <h3 class="q">Turn on the audio-vs-naming measurement in production?</h3>
+ <p class="why"><b>Why now:</b> it's built and reviewed; turning it on is a product call, so it waits for you.</p>
+ <fieldset class="opts"><legend>Your answer</legend>
+  <label class="opt"><input type="radio" name="R" value="Turn it on" data-rec="1" data-then="It goes live with the next deploy and switches itself off if more than 1 in 10 reels disagree." checked><span><b>Turn it on</b><span class="rec">Recommended</span><small>Goes live with the next deploy. Switches itself off after 30 minutes if more than 1 in 10 reels disagree.</small></span></label>
+  <label class="opt"><input type="radio" name="R" value="Not yet" data-then="It stays built but off. Manta asks again after the naming queue ships."><span><b>Not yet</b><small>Stays built but off. Manta asks again after the naming queue ships.</small></span></label>
+  <label class="opt"><input type="radio" name="R" value="__own"><span><b>Something else</b><textarea rows="1" placeholder="Type your own answer…" aria-label="Your own answer"></textarea></span></label>
+ </fieldset>
+ <div class="ask-f"><button class="btn p go"></button><button class="btn ghost dis" title="Stop asking this question">Dismiss</button><span class="err" role="alert"></span></div>
+ <p class="then"><b>If you dismiss:</b> the measurement stays off and Manta won't ask again.</p></article></template>
+
+<script>
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+// Mock behaviour of the Needs-you card. Real calls: agentsItemWaitAnswer / agentsItemWaitDismiss (exist).
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function wireAsk(card,opts={}){
+ const go=card.querySelector('.go'),dis=card.querySelector('.dis'),fs=card.querySelector('fieldset'),err=card.querySelector('.err'),ta=card.querySelector('textarea');
+ const sel=()=>card.querySelector('input[type=radio]:checked');
+ const label=()=>{const r=sel();if(!r)return;if(r.value==='__own'){go.textContent=ta.value.trim()?'Send answer':'Send answer';return}go.textContent=r.dataset.rec?`Go with “${r.dataset.short||r.value}”`:`Send “${r.dataset.short||r.value}”`};
+ card.querySelectorAll('input[type=radio]').forEach(r=>r.addEventListener('change',()=>{err.textContent='';label();if(r.value==='__own')ta.focus()}));
+ if(ta)ta.addEventListener('input',()=>{card.querySelector('input[value=__own]').checked=true;err.textContent='';label()});
+ label();
+ const finish=(html)=>{const d=document.createElement('div');d.className='done-row';d.setAttribute('role','status');d.innerHTML=`<span class="ck"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"><path d="m2.5 6.5 2.3 2.3 4.7-5"/></svg></span><span>${html}</span>`;card.replaceWith(d);opts.onDone&&opts.onDone(card,d)};
+ const send=(kind)=>{const r=sel();let ans=r&&r.value;if(kind==='answer'&&ans==='__own'){ans=ta.value.trim();if(!ans){err.textContent='Type an answer, or pick one above.';ta.focus();return}}
+  const b=kind==='answer'?go:dis,old=b.textContent;fs.disabled=true;go.disabled=dis.disabled=true;b.textContent=kind==='answer'?'Sending…':'Dismissing…';err.textContent='';
+  setTimeout(()=>{if(window.__hold)return;if(window.__fail){window.__fail=false;fs.disabled=false;go.disabled=dis.disabled=false;b.textContent=kind==='answer'?'Send again':'Dismiss';err.textContent='Couldn’t send: the box didn’t answer. Your choice is kept.';return}
+   if(window.__stale){window.__stale=false;finish(`<b>Already settled</b> · answered on your phone at 10:02.`);return}
+   finish(kind==='answer'?`<b>Answer sent · “${esc(ans)}”.</b> ${esc((r.value==='__own'?card.dataset.own:r.dataset.then)||'')}`:`<b>Dismissed.</b> ${esc(card.dataset.dismiss||'')}`)},900)};
+ go.addEventListener('click',()=>send('answer'));dis.addEventListener('click',()=>send('dismiss'));
+}
+
+/* ---------- data (Envie, 18 Dec 10:15) ---------- */
+const S={dev:'Sonnet 5.5',op:'Opus 5.5',ax:'GPT-6.2 Astra',sol:'GPT-6.2 Sol'};
+const I={
+ 13:{t:"Reels from other accounts on a place page",st:'you',pill:'Needs you',now:'Waiting for your decision',who:'tech lead',m:S.op,src:null},
+ 74:{t:"Audio-vs-naming measurement",st:'you',pill:'Needs you',now:'Built and reviewed; waiting for your go-ahead',who:'product manager',m:S.op,src:null},
+ 82:{ph:'e',t:"Google's first result is accepted when it's the restaurant's own",s:'Shipped',tm:'22:58',st:'ok',who:'dev',m:S.dev,hx:[['22:10','Build','ok'],['22:41','Review passed · reviewer','ok'],['22:58','Shipped','ok']],x:1},
+ 84:{ph:'e',t:'Place details parser tested against a real response',s:'Shipped',tm:'23:03',st:'ok',who:'dev',m:S.dev,x:1},
+ 148:{ph:'e',t:'Slow menu reads show “waiting”, not “failed”',s:'Shipped',tm:'23:06',st:'ok',who:'dev',m:S.dev,x:1},
+ 205:{ph:'e',t:'Words split across lines in menu PDFs stay whole',s:'Shipped',tm:'23:08',st:'ok',who:'dev',m:S.sol,x:1},
+ 21:{ph:'e',t:"L'Addition pick-up prices",s:'Decided and closed',tm:'23:55',st:'ok',who:'Manta',m:S.op,x:1},
+ ios:{ph:'e',t:"iOS build didn't run",s:'The Mac was offline; it ran at 09:54 and passed',tm:'00:25',st:'q',who:'iOS build job',m:'—',x:1},
+ lc:{ph:'e',t:'Live check on #126 and #203',s:'Read-only · results are on both tasks',tm:'02:05',st:'ok',who:'scheduled check',m:S.dev,x:1},
+ l7:{ph:'e',t:'Live check L7',s:'Read-only · results are on the task',tm:'07:49',st:'ok',who:'scheduled check',m:S.dev},
+ 212:{ph:'n',t:"Google's earlier closing time wins",s:'Reviewer is checking the build · next: merge',tm:'12 min',st:'run',who:'reviewer',m:S.op,src:['09:24','Your answer: “Google wins: Closed”'],hx:[['09:24','You decided it','you'],['09:26','Design · product designer · '+S.ax,'ok'],['09:34','Build · dev · '+S.dev,'ok'],['10:03','Review · reviewer · '+S.op,'run'],['next','Merge','q']]},
+ 210:{ph:'n',t:'Send duplicate-merge numbers to PostHog',s:'Dev is running the tests · next: review',tm:'28 min',st:'run',who:'dev',m:S.dev,src:['09:41','“can we also log those measurement in posthog”'],hx:[['09:41','You asked for it','you'],['09:47','Design · product designer · '+S.ax,'ok'],['now','Build and tests · dev · '+S.dev,'run'],['next','Review · reviewer · '+S.op,'q'],['Fri 10:00','Ships with the weekly review','q']]},
+ 202:{ph:'n',t:'Menu reader stops early on long one-page menus',s:'Dev is merging with main · next: tech lead sign-off',tm:'34 min',st:'run',who:'dev',m:S.dev},
+ 211:{ph:'n',t:'Reader timeouts',s:'Tech lead asked for one more short round · next: dev fixes it',tm:'15 min',st:'run',who:'tech lead',m:S.op},
+ 99:{ph:'n',t:'Menu PDF prices printed apart from the dish',s:'Tech lead is reviewing the fix · next: merge and live check',tm:'2 min',st:'run',who:'tech lead',m:S.op},
+ 53:{ph:'x',t:'Prices after a bullet (“Dish • 18€”) are dropped',s:'Urgent · first in line for dev',tm:'Today',st:'q',who:'dev (planned)',m:S.dev},
+ 208:{ph:'x',t:'Test pool crash on main',s:'High · after #53',tm:'Today',st:'q',who:'dev (planned)',m:S.dev},
+ r31:{ph:'x',t:'Weekly check: short-name menus survive refresh',s:'Scheduled',tm:'Mon 09:00',st:'q',who:'scheduled check',m:S.dev},
+ cdx:{ph:'x',t:'16 tasks resume when the Codex plan resets',s:'Including #16 Sign in with Apple key and #90 photographer handle',tm:'Mon 23:02',st:'wait',who:'dev',m:S.sol+' (Codex plan)'},
+ wk:{ph:'x',t:'Weekly duplicate-merge review · reader timeouts, week 2',s:'Scheduled',tm:'Fri 25 Dec',st:'q',who:'scheduled checks',m:S.dev}};
+const num=k=>/^\d+$/.test(k)?'#'+k:'';
+const NOW=new Set(['run']);
+/* ---------- activity ---------- */
+function renderAct(open){
+ const ORD=['82','84','148','205','21','ios','lc','l7','210','202','211','212','99','53','208','r31','cdx','wk'],e=ORD.filter(k=>I[k].ph==='e'),n=ORD.filter(k=>I[k].ph==='n'),x=ORD.filter(k=>I[k].ph==='x');
+ const extra={dec212:{t:"You decided: Google's earlier closing time wins",s:'Became task #212',tm:'09:24',st:'you',link:212},ask210:{t:'You asked to send duplicate-merge numbers to PostHog',s:'Became task #210',tm:'09:41',st:'you',link:210}};
+ let h='';const hid=e.filter(k=>I[k].x).length;
+ h+=`<li class="row first"><span class="ph">Earlier</span><span class="rl"><span class="dotbg"><i class="logo q"></i></span></span><button class="morebtn" id="morebtn" aria-expanded="${!!open}">${open?'Hide the '+hid+' earlier events':hid+' earlier since 21:40, including 4 shipped · Show'}</button></li>`;
+ const row=(k,d,cls,ph)=>`<li class="row ${cls}"><span class="ph ${ph==='Now'?'on':''}">${ph||''}</span><span class="rl"><span class="dotbg"><i class="logo ${d.st}"></i></span></span><button class="b" data-i="${d.link||k}"><span><span class="t">${num(k)?`<span class="id">${num(k)}</span>`:''}${d.t}</span><br><span class="s">${d.s}</span></span><span class="r">${d.tm}${d.m&&d.m!=='—'?`<span class="mdl">${(d.who||'').replace(' (planned)','')} · ${d.m}</span>`:''}</span></button></li>`;
+ e.forEach(k=>{if(I[k].x&&!open)return;h+=row(k,I[k],'')});
+ Object.entries(extra).forEach(([k,d])=>h+=row(k,d,''));
+ (window.answered||[]).forEach(a=>h+=row('a'+a.id,{t:'You answered #'+a.id,s:a.v,tm:'10:16',st:'you',link:a.id},''));
+ n.forEach((k,i)=>h+=row(k,I[k],'now'+(i?'':' gap'),i?'':'Now'));
+ x.forEach((k,i)=>h+=row(k,I[k],'next'+(i?'':' gap')+(i===x.length-1?' last':''),i?'':'Next'));
+ $('#act').innerHTML=h;
+ $('#morebtn').onclick=()=>renderAct(!open);
+}
+/* ---------- item panel ---------- */
+const nodeRow=([tm,txt,st],i,a)=>`<li class="row ${i===0?'first':''} ${i===a.length-1?'last':''} ${st==='run'?'now':st==='q'?'next':''}"><span></span><span class="rl"><span class="dotbg"><i class="logo ${st}"></i></span></span><div class="b"><span class="t" style="font-weight:450">${txt}</span><span class="r">${tm}</span></div></li>`;
+function openItem(k){const d=I[k];if(!d)return;const lbl={run:['you','Running'],ok:['ok','Done'],q:['','Next'],wait:['wait','Waiting'],you:['you','Needs you']}[d.st]||['','—'];
+ const hx=d.hx||[[d.st==='q'||d.st==='wait'?'next':d.tm,d.st==='ok'?'Done · '+d.who+(d.m!=='—'?' · '+d.m:''):d.s,d.st]];
+ $('#sheet').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><span class="pill ${lbl[0]}"><i></i>${lbl[1]}</span><h3 id="shtitle">${num(k)} ${d.t}</h3>${d.src?`<div class="muted small">Started from ${d.src[1]} · ${d.src[0]}</div>`:''}</div>
+ <dl class="kv"><dt>${d.st==='ok'?'Result':'Now'}</dt><dd>${d.st==='ok'?d.s+' at '+d.tm:(d.now||d.s)}</dd><dt>Who</dt><dd>${d.who}</dd><dt>Model</dt><dd>${d.m}${d.st==='q'||d.st==='wait'?' <span class="muted">(will run on)</span>':d.st==='ok'?' <span class="muted">(ran on)</span>':''}</dd>${d.st==='run'?`<dt>Running for</dt><dd>${d.tm}</dd>`:''}</dl>
+ <div class="sb"><h2>History</h2><ol class="act" style="padding:0">${hx.map(nodeRow).join('')}</ol>
+ <div class="acts">${d.st==='run'?`<button class="btn" onclick="$('#pnote').textContent='Mock: the app selects the window of ${d.who}’s running session (today’s “Open session”).'">Open ${d.who}'s session<small>The agent's own transcript for this step, live. Read it or message the agent.</small></button>`:d.st==='ok'?`<button class="btn" onclick="$('#pnote').textContent='Mock: opens the finished session read-only, while its record is kept.'">Open ${d.who}'s session<small>The transcript of the run that did it, read-only.</small></button>`:''}
+ ${d.src?`<a class="btn" href="#chat/m${d.src[0].replace(':','')}" onclick="this.closest('dialog').close()">Show where it started<small>Opens the Envie conversation at your message from ${d.src[0]}.</small></a>`:''}
+ ${location.hash.startsWith('#project')?'':`<a class="btn" href="#project" onclick="this.closest('dialog').close()">Open Envie overview<small>See this task in the project's activity.</small></a>`}</div><p class="small muted" id="pnote" role="status"></p></div>`;
+ $('#sheet').showModal()}
+/* ---------- context panel (generated at runtime) ---------- */
+const CX={13:{t:'Why #13 needs you',body:`<h4>What led here</h4><ul><li>15–17 Dec: reels posted by other Instagram accounts started showing on place pages (reel takedown work, #13).</li><li>17 Dec: sharing step 2 shipped (#168), so outside testers can be invited to shared lists next.</li><li>17 Dec 21:46: the tech lead flagged that place pages now show content posted by other people, and asked you to choose.</li></ul>
+<h4>What the rule says</h4><p>Apple's App Review guideline 1.2 asks apps with content posted by others to offer a way to report it. Without it, an outside TestFlight review can be refused.</p>
+<h4>The options for Envie</h4><ul><li><b>Report button</b> (recommended): about a day of dev work on #13; place pages keep every reel; future-proof for the public launch.</li><li><b>Hide them</b>: about an hour; place pages show only Envie’s own reels until a report button exists.</li></ul>
+<h4>If it waits</h4><p>Outside testers can't be invited yet. Nothing else is blocked: menu and reader work continue.</p>`,src:'#13 and its history · the tech lead’s report of 17 Dec · sharing step 2 (#168)'},
+74:{t:'Why #74 needs you',body:`<h4>What led here</h4><ul><li>The naming queue reads place names from reel audio; you asked to check it agrees with the caption names before trusting it.</li><li>The measurement is built and reviewed (since 00:29).</li></ul><h4>The options</h4><ul><li><b>Turn it on</b>: a week of real numbers; it stops itself if more than 1 in 10 disagree.</li><li><b>Not yet</b>: no numbers until the naming queue ships.</li></ul><h4>If it waits</h4><p>Nothing breaks; you just don't get the numbers.</p>`,src:'#74 and its history · the product manager’s report'}};
+function openCtx(k){const c=CX[k];$('#ctx').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><span class="pill you"><i></i>Context</span><h3 id="cxtitle">${c.t}</h3></div><div class="sb cx">${c.body}
+ <div class="gen"><i class="logo" style="--c:var(--brand)"></i><span>Written by Manta at 10:15 from ${c.src}. <button class="ref" onclick="openItem(${k});$('#ctx').close()">Open #${k}</button></span></div></div>`;$('#ctx').showModal()}
+/* ---------- asks ---------- */
+window.answered=[];let left=2;
+function fillAsks(){$$('.asks').forEach(slot=>{if(slot.dataset.filled)return;slot.dataset.filled=1;['ask13','ask74'].forEach(t=>{const c=$('#'+t).content.firstElementChild.cloneNode(true);$$('input[type=radio]',c).forEach(r=>r.name=slot.dataset.slot+t);slot.append(c);wireAsk(c,{onDone:(card,row)=>settled(card,row)})})})}
+function settled(card,row){const id=card.dataset.id;if(window.answered.some(a=>a.id===id))return;window.answered.push({id,v:row.textContent.trim()});left--;
+ $$(`.asks .ask[data-id="${id}"]`).forEach(o=>o.remove());renderAct(false);
+ setTimeout(()=>{$$('.asks').forEach(s=>{$$('.done-row',s).forEach(r=>r.remove())});sync()},3500);sync(true)}
+function sync(keep){const n=left;$$('.nav .needbadge').forEach(b=>{b.textContent=n;b.hidden=!n});$$('.chip.needbadge').forEach(b=>{b.textContent=n+' need you';b.hidden=!n});$$('.needtxt').forEach(t=>t.hidden=!n);$$('.needtxt').forEach(t=>t.textContent=` ${n} decision${n>1?'s':''} on Envie need${n>1?'':'s'} you.`);
+ $$('.needpill').forEach(p=>{p.className='pill '+(n?'you':'ok')+' needpill';$('.needpilltx',p).textContent=n?`${n} decision${n>1?'s':''} need${n>1?'':'s'} you`:'On track'});
+ if(!keep)$$('.needsec').forEach(s=>{s.hidden=!$$('.ask,.done-row',s).length})}
+/* ---------- home cards (option B, no loader) ---------- */
+const P=[['Envie','Moving as planned. 16 tasks wait for the Codex plan to reset Monday.',5,'0,0,0,0,0,0,0,0,0,0,1,0,2,4,3,1,0,0,1,0,0,1,2,1',1],['Leasebot','Moving as planned. Outreach round 3 is being built.',1,'0,1,0,0,2,0,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,1'],['Ronda','Moving as planned. 21 tasks finished yesterday.',1,'1,2,3,2,1,2,3,1,0,2,1,1,2,0,0,0,0,0,0,0,0,0,0,0'],['MantaUI','Moving as planned. Next up: free space on the dev box disk.',1,'0,0,1,0,0,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0'],['Cantina','Next up: the pilot database volume is 99% full.',0,'1,1,2,1,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0'],['Ethernal','Next up: the “click the padlock” wording for newer Chrome.',0,'0,0,2,1,0,1,2,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0']];
+$('#cards').innerHTML=P.map(([n,s,r,b,env])=>{const v=b.split(',').map(Number),m=Math.max(...v)||1;return `<button class="card pc" ${env?'onclick="location.hash=\'#project\'"':'aria-disabled="true" title="Only Envie is drawn"'}><h3><i class="logo ${r?'you':'idle'}" style="animation:none"></i>${n}${env?'<span class="chip needbadge">2 need you</span>':''}</h3><p class="sent">${s}</p><div class="strip" aria-hidden="true">${v.map((x,i)=>`<i class="${!x?'zero':i===23?'now':''}" style="height:${x?Math.max(18,x/m*100):8}%"></i>`).join('')}</div><div class="axis"><span>24 h</span>${r?`<span class="run">${r} running</span>`:''}</div></button>`}).join('');
+$$('.chip.needbadge').forEach(c=>c.dataset.chip=1);
+/* ---------- needs study ---------- */
+function study(st){$$('.states button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s===st));window.__fail=window.__stale=false;window.__hold=st==='sending';const s=$('#studyslot');s.innerHTML='';const c=$('#ask13').content.firstElementChild.cloneNode(true);$$('input[type=radio]',c).forEach(r=>r.name='study');s.append(c);wireAsk(c);const r=$$('input[type=radio]',c);
+ if(st==='other'){r[1].checked=true;r[1].dispatchEvent(new Event('change'))}if(st==='own'){const t=$('textarea',c);t.value='Hide them now, add the button before the public launch';t.dispatchEvent(new Event('input'))}
+ if(st==='fail')window.__fail=true;if(st==='stale')window.__stale=true;if(['sending','sent','fail','stale'].includes(st))$('.go',c).click();if(st==='dismissed')$('.dis',c).click()}
+$$('.states button').forEach(b=>b.onclick=()=>study(b.dataset.s));
+/* ---------- routing ---------- */
+function route(){const h=location.hash.slice(1)||'home';const [scr,arg]=h.split('/');const id=['home','project','chat','needs'].includes(scr)?scr:'home';
+ $$('.screen').forEach(s=>s.hidden=s.id!==id);$$('.nav').forEach(n=>n.toggleAttribute('aria-current',n.dataset.k===id||(id==='chat'&&n.dataset.k==='project')));$$('.nav[aria-current]').forEach(n=>n.setAttribute('aria-current','page'));
+ const scr$=$('#'+id);scr$.scrollTop=0;
+ if(id==='chat'&&arg){const m=$('#'+arg);if(m){m.scrollIntoView({block:'center'});m.classList.add('hl');setTimeout(()=>m.classList.remove('hl'),2400)}}
+ if(id==='needs')study('default')}
+addEventListener('hashchange',route);
+document.addEventListener('click',e=>{const b=e.target.closest('[data-i]');if(b&&!b.closest('dialog')){e.preventDefault();openItem(b.dataset.i)}const c=e.target.closest('[data-ctx]');if(c){e.preventDefault();openCtx(c.dataset.ctx)}const z=e.target.closest('[aria-disabled=true]');if(z){e.preventDefault()}});
+$('#det').onchange=e=>$$('.dx').forEach(x=>x.hidden=!e.target.checked);
+$('#cmd').onsubmit=e=>{e.preventDefault();const v=$('#cmdin').value.trim();if(!v)return $('#cmdin').focus();const a=$('#ack');a.hidden=false;a.innerHTML=`<b>You:</b> ${v.replace(/</g,'&lt;')}<br><b>Manta:</b> Got it. I'll move the 15 waiting tasks to Sonnet now and keep #16 on Codex.`;$('#cmdin').value=''};
+$('#dk').onclick=e=>{const d=e.target.getAttribute('aria-pressed')!=='true';e.target.setAttribute('aria-pressed',d);document.documentElement.style.colorScheme=d?'dark':'light'};
+$('#clear').onclick=e=>{e.target.setAttribute('aria-pressed','true');left=0;$$('.asks').forEach(s=>s.innerHTML='');sync()};
+fillAsks();renderAct(false);sync();route();
+setTimeout(()=>$('#boot').classList.add('gone'),matchMedia('(prefers-reduced-motion: reduce)').matches?0:700);
+</script></body></html>

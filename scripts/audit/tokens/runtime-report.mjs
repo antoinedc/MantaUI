@@ -8,7 +8,8 @@
 // Prices: Anthropic list prices per MTok [input, cache read, 5-minute write, output], checked 2026-12-10 against the
 // store's own per-request cost (least squares, exact). A 1-hour write is 2x input (1.6x the 5-minute write).
 import { readFileSync } from "node:fs";
-import { attribute, defaultFingerprintPaths, loadFingerprints, sectionOf } from "./fingerprint-join.mjs";
+import { renderShellCapArms, splitByShellCapArm } from "./shellCapArms.mjs";
+import { attribute, causeOf, defaultFingerprintPaths, loadFingerprints, sectionOf, withEarlier } from "./fingerprint-join.mjs";
 
 const d = JSON.parse(readFileSync(process.argv[2] || "scan.json", "utf8"));
 const DAYS = (d.now - d.start) / 86400e3;
@@ -114,6 +115,10 @@ for (const t of d.tools) add(`tool ${t.name}`, t.out, carry(t.s, t.seq, t.out));
 console.log("\n6. Injected text and its Anthropic carry cost (tokens = chars/4; attachments excluded)");
 for (const [k, v] of Object.entries(agg).sort((a, b) => b[1].usd - a[1].usd).slice(0, 18)) console.log(`   ${k.padEnd(40)} ${String(v.n).padStart(6)} ${M(v.tok).padStart(6)} tok  $${perDay(v.usd)}/day`);
 
+// 6b. the shell-output cap trial: job sessions split by the arm the box stamped on them (shellCapArms.mjs)
+console.log("\n6b. Shell-output cap trial, per arm and per JOB (a job's resumed sessions, subagents and follow-up rounds count once; sessions with no stamp are not in the trial)");
+for (const line of renderShellCapArms(splitByShellCapArm({ reqs: anth, tools: d.tools, metaOf: (sid) => d.sess[sid]?.meta, parentOf: (sid) => d.sess[sid]?.p, carry }))) console.log(line);
+
 // 7. cache losses by the first section of the request that differed from the session's previous request (the plugin's fingerprint log)
 {
   const at = process.argv.indexOf("--fingerprints");
@@ -135,6 +140,21 @@ for (const [k, v] of Object.entries(agg).sort((a, b) => b[1].usd - a[1].usd).sli
       bySection[k].n++; bySection[k].wr += L.r.wr; bySection[k].usd += extra;
     }
     for (const [k, v] of Object.entries(bySection).sort((a, b) => b[1].usd - a[1].usd).slice(0, 30)) console.log(`   ${k.padEnd(52)} ${String(v.n).padStart(5)} ${M(v.wr).padStart(6)} $${perDay(v.usd)}`);
+    // 7b. the losses with no idle gap (under a minute), by cause label: what is left is the part nobody can explain yet
+    const earlier = withEarlier(lines);
+    const noGap = joined.filter(({ loss: L }) => L.gap < 60e3).map(({ loss: L, line }) => ({ L, line, cause: causeOf(line, line ? earlier.get(line) : null), usd: Math.min(L.r.wr, L.pPrompt) * (P[L.r.model][2] - P[L.r.model][1]) / 1e6 }));
+    const total = noGap.reduce((a, x) => a + x.usd, 0);
+    console.log("\n7b. Cache losses under 1 minute apart, by cause (cause: count, extra $/day, share of $)");
+    const byCause = {};
+    for (const x of noGap) { byCause[x.cause] ??= { n: 0, usd: 0 }; byCause[x.cause].n++; byCause[x.cause].usd += x.usd; }
+    for (const [k, v] of Object.entries(byCause).sort((a, b) => b[1].usd - a[1].usd)) console.log(`   ${k.padEnd(40)} ${String(v.n).padStart(5)} $${perDay(v.usd)} ${total ? Math.round(100 * v.usd / total) : 0}%`);
+    const unexplained = noGap.filter((x) => x.cause === "none-explained" || x.cause === "no fingerprint");
+    const share = total ? unexplained.reduce((a, x) => a + x.usd, 0) / total : 0;
+    console.log(`   unexplained (none-explained + no fingerprint): ${Math.round(100 * share)}% of the $ (goal: under 25%)`);
+    if (share >= 0.25) {
+      console.log("   the 20 largest unexplained losses (for a manual look):");
+      for (const x of unexplained.sort((a, b) => b.usd - a.usd).slice(0, 20)) console.log(`   $${x.usd.toFixed(2)} ${new Date(x.L.r.t).toISOString().slice(0, 19)} ${x.L.r.s} ${x.L.r.model} ${x.line ? JSON.stringify(x.line) : "(no line)"}`);
+    }
     console.log('   sections: system[i] = a system block (the lead brief, tracker notes, running work, knowledge briefing, agent prompt …), tools, model, seat (another account), billing (the Claude Code version claim), messages (history rewritten: compaction, revert), none (prefix identical: expiry or the provider), start (first request seen since the plugin started)');
   }
 }

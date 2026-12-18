@@ -6,6 +6,8 @@ import { WAITING_TEXT } from "./core.mjs";
 
 const NOT_IN_CHAT = "That topic isn't in this chat.";
 const NO_PROJECT_CHAT = "This chat isn't sorted into topics.";
+/** What `topic_start` answers: the one sentence the tool relays. */
+export const TOPICS_RETIRED_START = "Topics are retired; nothing was started.";
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const ACTIVE_MAX = 30;
 const OPEN_WORK_MAX = 5;
@@ -25,51 +27,18 @@ export function createLead({ core, d, outcome }) {
   }
   const fail = (error) => ({ ok: false, error });
 
-  /** The assistant message that answered `messageId` (its first reply): where the topic card and the promotion line hang. Null when it can't be read. */
-  async function replyTo(sessionId, messageId) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const r = await d.history?.({ op: "assistantAfter", sessionId, messageId });
-        if (r?.id) return r.id;
-      } catch (e) {
-        core.warnOnce("lead:reply", "[topics] the reply to a message couldn't be found:", e?.message ?? e);
-        return null;
-      }
-      await new Promise((res) => setTimeout(res, (d.replyWaitMs ?? 250) * (attempt + 1)));
-    }
-    return null;
-  }
-
   /** A handoff that names the topic it continues: is that topic in this chat's thread? The same guard every topic tool uses (an id a re-sort replaced leads to its successor). */
   function topicInChat({ sessionId, topicId } = {}) {
     const g = guard(sessionId, typeof topicId === "string" ? live.follow(topicId) : null);
     return g.error ? fail(g.error) : { ok: true, topicId: g.topic.id };
   }
 
-  async function start({ sessionId, messageId, title, messageIds = [] } = {}) {
-    try {
-      const g = guard(sessionId);
-      if (g.error) return fail(g.error);
-      if (typeof messageId !== "string" || !messageId) return fail("Say which message starts the topic.");
-      if (typeof title !== "string" || !clip(title, 80)) return fail("Give the topic a short title.");
-      const existing = core.topicOfMessage(sessionId, messageId);
-      if (existing) return fail(`This message is already in ${live.topic(existing)?.title ?? "a topic"}.`);
-      const { thread } = g.where;
-      const earlier = [...new Set((Array.isArray(messageIds) ? messageIds : []).filter((x) => typeof x === "string" && x && x !== messageId))].filter((id) => !core.topicOfMessage(sessionId, id));
-      const at = core.now();
-      const topic = live.createTopic({ project: thread.project, threadKey: thread.key, title, createdBy: earlier.length ? "promotion" : "manta", at });
-      // the earlier messages come first (the topic's anchor is its oldest member), the message being answered last
-      earlier.forEach((id, i) => live.setRow({ sessionId, messageId: id, topicId: topic.id, reason: "promotion", at: at - (earlier.length - i) }));
-      live.setRow({ sessionId, messageId, topicId: topic.id, reason: "manta", at });
-      core.noteSend(sessionId, topic.id, at);
-      const reply = await replyTo(sessionId, messageId);
-      if (reply) live.addCard({ assistantMessageId: reply, sessionId, topicId: topic.id, movedCount: earlier.length, at });
-      else core.warnOnce(`lead:card:${topic.id}`, "[topics] a new topic has no card: its reply wasn't found");
-      return { ok: true, topicId: topic.id };
-    } catch (e) {
-      (d.log ?? console.warn)("[topics] lead.start failed:", e?.message ?? e);
-      return fail("Couldn't start the topic just now.");
-    }
+  /**
+   * Topics are retired: nothing starts one, whoever asks (Manta's `topic_start`, a promotion of earlier messages). The answer is a plain refusal sentence, not an
+   * error, so a model with an old habit (or an old brief in its history) reads it and carries on.
+   */
+  function start() {
+    return fail(TOPICS_RETIRED_START);
   }
 
   async function suggest({ sessionId, assistantMessageId, topicId } = {}) {

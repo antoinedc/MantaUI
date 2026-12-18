@@ -323,6 +323,33 @@ export async function squashLanded(directory, tip, target) {
 }
 
 /**
+ * The ref of a repository's DEFAULT branch: the remote's (`origin/HEAD`), or the only local `main` / `master` of a repository with NO remote.
+ * null when it can't be verified (a remote whose default branch is unknown): the local branches say nothing about what the others can see.
+ */
+export async function defaultTargetRef(directory) {
+  const remote = await gitStdout(["-C", directory, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
+  if (remote && (await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", remote])) === 0) return remote;
+  // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
+  // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
+  // (a remote list git couldn't give is unverified too)
+  if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
+  const locals = [];
+  for (const b of ["main", "master"]) if ((await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", `refs/heads/${b}`])) === 0) locals.push(`refs/heads/${b}`);
+  return locals.length === 1 ? locals[0] : null;
+}
+
+/** The branch checked out in a folder (one git call), for the run binder's "same branch" rule (spec 2026-12-18-work-modes-backend §1.2 R3b); null for a detached HEAD or no repository. */
+export async function currentBranch(directory) {
+  return (await gitStdout(["-C", directory, "symbolic-ref", "--short", "-q", "HEAD"])) || null;
+}
+
+/** Is `branch` the default branch of the repository in `directory` (origin/HEAD, else the only local main/master)? Several git calls: asked only when it matters. */
+export async function isDefaultBranch(directory, branch) {
+  const target = await defaultTargetRef(directory);
+  return !!target && target.replace(/^refs\/(?:heads|remotes\/origin)\//, "") === branch;
+}
+
+/**
  * Where a task's branch stands in the repository it was started from: "landed" (the branch is gone, or its tip is already in the
  * checkout's HEAD or the remote's default branch, or its change was squash-merged there), "unmerged", or "unknown" (not a repository,
  * git failed or was too slow: no verdict). Git only reads the repository (a squash check adds one unreferenced object); bounded;
@@ -752,11 +779,10 @@ const HANDOFF_VERIFY = {
   notLead: "Only the lead can hand off work",
   matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "project", "item", "topic"].every((k) => same(given[k], b[k])),
 };
-// Topic tools (consolidated work, phase 3c): the four tools of Manta's topic rules, bound like `agent_handoff`. The fields each one
+// Topic tools (consolidated work, phase 3c): the three that still do something (`topic_start` is retired: it answers a sentence and is never bound), bound like `agent_handoff`. The fields each one
 // posts are the ones compared with the live running call (an omitted field is not the same as a present one, `same`).
 const TOPICS_ONLY = "Topics exist only in a project's chat with Manta.";
 const TOPIC_TOOL_FIELDS = {
-  topic_start: ["title", "earlierMessages"],
   topic_suggest: ["topicId"],
   topic_done: ["topicId", "conclusion", "kind"],
   topic_title: ["topicId", "title"],
@@ -769,22 +795,18 @@ const topicVerify = (tool) => ({
 });
 
 /**
- * The topic rules of the lead brief (phase 3c, rules.md §2–§4), for a project chat only. Plain words, deterministic bytes (the prompt
- * cache depends on it). There is no "keep as chat", no hand-made topic and no confirmation step: the founder places a message with a
- * chip or a card answer, and Manta decides the rest.
+ * The topic rules of the lead brief, for a project chat only. Topics are retired: this block says so and covers only the topics that already exist. Plain
+ * words, deterministic bytes (the prompt cache depends on it). It holds no instruction to start a topic, and `topic_start` does nothing if called anyway.
  */
 export const TOPIC_RULES = [
   "## Topics in this chat",
   "",
-  "This chat is the project's one long conversation. A topic is one piece of work or one subject inside it; the founder sees topics as chips above the composer. A message that belongs to no topic is plain chat. A chip the founder selected, and their answer to a question card, already place a message: you decide only for a message with no topic (the topic note after this brief says \"This message has no topic yet\").",
+  "Topics are retired. Nothing in this chat creates a new one and you never start one: `topic_start` does nothing. Every message is plain chat unless it already is in an existing topic (the topic note after this brief says so). Existing topics stay readable; the rules below are only for them.",
   "",
-  "- Start a topic with `topic_start` (a short title in plain words) when you hand work to an agent, start a background task or set up a check-in; when something is to be made or changed, even if you do it yourself (code, a mockup, a document, a plan, a release); or for open-ended thinking the founder will come back to (a brainstorm, a plan, comparing options). A report that something in the product is broken or looks wrong is a request to fix it, so it is work too. When in doubt, start one: a topic nobody needed closes itself after three quiet days, while a missing one loses track of work.",
-  "- Stay in plain chat for something one reply settles and leaves nothing to follow: a fact, a status, a how-to, a yes or no, a one-line instruction about how you should behave.",
-  "- Promotion: when a plain-chat exchange reaches its third round on one subject, start a topic. The topic note lists the founder's latest earlier messages that are in no topic. When the two latest of them are about the same subject as the message you are answering (the same decision or question being worked through: follow-ups about its cost, its effects or its alternatives count) and you answered them in plain chat, call `topic_start` first with `earlierMessages: 2` so those two come into the topic, then answer as usual. Two rounds stay plain chat; the third starts the topic even when each answer was complete on its own.",
-  "- A message that asks about, continues or adds to the subject of a topic in the topic note's list doesn't start another topic. Answer it and call `topic_suggest` with that topic's id; the founder can then move the message there. Don't suggest a topic that only touches the subject in passing.",
-  "- When a handoff or background task continues a topic's work (a fix round, a retry, the founder's follow-up on it), pass that topic's id as `topic` on `agent_handoff` or `delegate` (the id is in the topic note); the work then joins that topic instead of opening another. A task with no `topic` opens its own.",
-  "- Closing: when work ends (a background result arrives), check that nothing is running or queued and nothing waits on the founder, judge whether the ask is answered, then call `topic_done` with a short conclusion. A brainstorm is done when it reaches a decision. When the founder says it's done or dropped, call `topic_done` (kind \"stopped\" when they dropped it). Never ask the founder to confirm first. When a failure leaves you unable to continue, ask the founder with the question tool; that topic isn't done.",
-  "- `topic_title` renames a topic whose subject has moved. If a topic call is refused, the reason is in plain words: act on it, don't repeat the call unchanged.",
+  "- A message that asks about, continues or adds to the subject of an existing topic in the topic note's list: answer it and call `topic_suggest` with that topic's id; the founder can then move the message there. Don't suggest a topic that only touches the subject in passing.",
+  "- When a handoff or background task continues an existing topic's work (a fix round, a retry, the founder's follow-up on it), you may pass that topic's id as `topic` on `agent_handoff` or `delegate`. Work with no `topic` joins none.",
+  "- Closing an existing topic: when its work ends (a background result arrives), check that nothing is running or queued and nothing waits on the founder, judge whether the ask is answered, then call `topic_done` with a short conclusion. When the founder says it's done or dropped, call `topic_done` (kind \"stopped\" when they dropped it). Never ask the founder to confirm first. When a failure leaves you unable to continue, ask the founder with the question tool; that topic isn't done.",
+  "- `topic_title` renames an existing topic whose subject has moved. If a topic call is refused, the reason is in plain words: act on it, don't repeat the call unchanged.",
   "- Titles are plain words, at most 80 characters, with no quotation marks and no full stop at the end. Never tell the founder a topic's id.",
 ].join("\n");
 
@@ -813,7 +835,7 @@ const CHAT_START_VERIFY = {
   tool: "agent_start_task",
   couldnt: CHAT_COULDNT_VERIFY,
   notLead: OWN_CHAT_ONLY,
-  matches: (given, b) => ["project", "title", "brief", "continueJob"].every((k) => same(given[k], b[k])),
+  matches: (given, b) => ["project", "title", "brief", "continueJob", "item"].every((k) => same(given[k], b[k])),
 };
 // Why a chat Manta doesn't lead isn't led, when the box knows: appended to the refusal so the lead can tell the user (`withWhy`).
 const NOT_LED_WHY = {
@@ -1039,10 +1061,12 @@ const MECHANICS = [
   "- A question you put to the user with the `question` tool does not stop you: it returns at once with a note, the user sees it in Needs you, and the answer arrives later as a new message. Keep working on what doesn't depend on it (results and steps for other work keep coming in); when nothing is left to do without the answer, end your turn.",
   "- Tasks you handed off are yours to manage, whatever part of this conversation started them (before a handoff or a clear too): `delegate_list` shows them, `delegate_stop` ends one (a queued one is simply taken away), and `delegate_send` sends a message to a running task to change what it does. Do it when the user asks; never tell them to use the sidebar for it.",
   "- When the user says a tracker item of this project is finished, superseded or cancelled, close or drop it yourself with `tracker_set` (state `done` or `dropped`, with a one-line reason); `tracker_label` with `remove` and a note closes one of its steps. Don't ask the sorter to do it with `tracker_suggest`. Priority, owner and merging stay with the sorter.",
+  "- Name the item (`item`) on every handoff that continues known work; give new work a title that names the deliverable. Without an item the box uses the task you continue or its branch, else files one from your title.",
   "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project. A task runs in the project of this chat unless you name another with `project` (an id from `agent_projects`; in your own conversation you must name one). The task gets that project's folder and notes (in a git repository, its own branch), and its result comes back here.",
   "- Leave `model` empty on `agent_handoff` so the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hits a usage limit. A fix round keeps the model the task last ran on unless you set a new one.",
   `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in one question call (all questions of that turn at once, recommended option first, using the block's options; state its "Concern:" plainly). Don't answer on the user's behalf or pick an option because you agree. Once the user answers, send the answer back to the same task with \`agent_handoff\` and \`continueJob: <jobId>\`. A teammate's own question appears to the user as a card in this chat; don't ask it again or answer it, since the server sends the answer to the task.`,
   "- In plan mode, propose code changes instead of handing them off.",
+  "- When the founder asks for text to paste or a document to read, deliver it with `deliver`; mention it in one sentence.",
   "- Ownership: before deciding an agent is needed, check the roster and the conversation's pending consultations. An ongoing capability with unclear ownership, or an evident recurring gap, calls for an `agent_handoff` to @architect in this same turn, while you also do today's independent task (start the interview while consulting about an interview process). Quote the user's words and ask whether to reuse, extend, create or make no change; don't wait for the word \"agent\" or for charter approval. Skip one-offs, work an existing owner covers, small dictated edits, schedule-only requests (a weekly competitor summary is a routine), and a subject already under consultation; repetition alone isn't a gap.",
   "- A new agent (even one the user fully specified) or a substantial rework goes to @architect: write the charter yourself from the request (job, trigger, never-do; \"The user's words\" quoted word for word; the problem it solves; the role in general terms, as an agent that works in any project; the facts of the current project listed separately under \"For this project\", which the Architect puts in a brief for that project and never in the agent's instructions) and tell the user in one line what you assumed. The charter states what the user asked and leaves the design (scope, overlap, extend vs create) to the Architect, who asks the user if needed. Don't ask the user to review a charter; if something essential is unclear, ask targeted questions all at once in one question call. Use `agent_change` yourself only for small edits the user dictates or when @architect is not on the team, never in place of @architect. Whether a change is applied or waits for a click depends on the user's settings and is only known afterwards, so don't promise or predict an approval step, and say an agent exists only once the tool says it was created. When you draft an agent yourself, give it isolation `worktree` unless the job is purely advisory and the user asked for read-only, and leave the model empty (Auto) unless the user named one.",
   "- When a \"Routing note\" line says an agent's routing line mentions an agent that doesn't exist, tell the user in one line and offer to fix it (a small edit they dictate with `agent_change`, or a rework through @architect). Change an agent only when the user says so.",
@@ -1350,7 +1374,7 @@ export function createAgentsEngine({
   trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLandedRecheckMs = 60_000, // how long a "not landed" answer (and a repository's default branch) is reused before git is asked again; tests pass 0
-  trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
+  trackerHasItem = null, // ({ item, project }) → boolean: is this item (`#n` or `itm_…`) one of the project's? A launch that names one that isn't is refused (the run binder attaches every run to its item)
   trackerFleetView = null, // ({ runningJobIds }) → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
   trackerWaitAnswer = null, // (input) → { ok, route }: the user's inline answer to a question the tracker holds (Needs you); throws RequestError (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
@@ -2962,6 +2986,11 @@ export function createAgentsEngine({
     const blockedByAutonomy = await autonomyRefusal({ writer, handoff: true });
     if (blockedByAutonomy) return refuse(blockedByAutonomy);
 
+    // an item the handoff names must be one of the project the task runs in, checked before anything starts (the box would otherwise file the work elsewhere)
+    const itemProject = stored ? await storedProjectId(stored) : target ? target.id : await projectKeyForRun(taskFolderFor(agent, directory));
+    const missingItem = await namedItemRefusal(b.item, itemProject);
+    if (missingItem) return refuse(missingItem);
+
     const title = b.title.trim().slice(0, 80);
     const name = requestTitle(title, slug);
 
@@ -2977,13 +3006,13 @@ export function createAgentsEngine({
         requestedBy: "manta",
         allowPr: false,
         ...topicFieldsOf(b, verified),
+        ...(b.item ? { itemRef: { item: b.item, project: itemProject } } : {}),
         ...(named.model ? { model: named.model } : {}), // none: the round keeps the model the task last ran on
         ...(architect ? { architect: { mode: roundMode } } : {}),
         queueIfFull: true, // a full box queues the round (the same task, session and branch) instead of refusing it
       });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
       if (res.duplicate) return { ok: true, jobId: res.job.id, agentName: agent.meta.name, queued: true, position: res.position };
-      await linkNamedItem(b.item, await storedProjectId(stored), res.job);
       return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
     }
 
@@ -3024,7 +3053,7 @@ export function createAgentsEngine({
       allowPr: false,
       ...(architect ? { architect: { mode: roundMode } } : {}),
       ...topicFieldsOf(b, verified),
-      ...(b.item && projectKey ? { itemRef: { item: b.item, project: projectKey } } : {}),
+      ...(b.item ? { itemRef: { item: b.item, project: projectKey || itemProject } } : {}),
       ...seatStamp(seated),
       // a task placed in another project than its chat: the record names it (Fleet shows it there) and its knowledge pin must be that project's
       ...(target ? { project: { slug: target.id, name: target.name }, startedFrom: "lead-handoff", knowledgeProject: target.id } : {}),
@@ -3047,7 +3076,6 @@ export function createAgentsEngine({
     if (res.duplicate) return { ok: true, jobId: res.job.id, agentName: agent.meta.name, queued: true, position: res.position };
     if (target) await countLaunchForProject(slug, target.id);
     else await countLaunch(slug, directory);
-    await linkNamedItem(b.item, target ? target.id : (await registry?.identify?.(directory))?.slug ?? null, res.job);
     if (isBuiltInDev(agent)) {
       let project = target ? target.id : "";
       if (!target) {
@@ -3063,15 +3091,28 @@ export function createAgentsEngine({
   }
 
   /**
-   * A handoff (new or a continued round) that names a tracker item is linked to it, with the request the task came from when there is one. The
-   * task is already running: a tracker that can't be reached never undoes or delays it.
+   * The sentence refusing a launch that names an item the project doesn't have, or null (nothing named, no tracker wired, the project unknown, or the item exists).
+   * The run binder attaches the work to the named item when it starts; this check is what makes a wrong number an error instead of a guess.
    */
-  async function linkNamedItem(item, project, job) {
-    if (!item || typeof trackerLink !== "function") return;
+  async function namedItemRefusal(item, project) {
+    if (!item || typeof trackerHasItem !== "function") return null;
+    if (!project) return null; // the project can't be told (no record of it, a folder the registry doesn't know, a failed lookup): the binder decides, a launch is never refused on a guess
+    let found = false;
     try {
-      await trackerLink({ item, project, jobId: job.id, requestId: job.requestTracking?.request?.requestId ?? null });
+      found = !!(await trackerHasItem({ item, project }));
     } catch (e) {
-      log.warn?.(`[agents] couldn't link the task ${job.id} to ${item}: ${e?.message ?? e}`);
+      log.warn?.(`[agents] couldn't check item ${item}, so the task starts and the box binds it later: ${e?.message ?? e}`); // (a tracker that can't be read never stops work)
+      return null;
+    }
+    return found ? null : `No item ${/^\d+$/.test(item) ? `#${item}` : item} in this project. Pass an existing item, or none and the box will file one.`;
+  }
+
+  /** The project a folder belongs to (its registry slug), or null when it can't be told. */
+  async function projectKeyForRun(directory) {
+    try {
+      return (await registry?.identify?.(directory))?.slug ?? null;
+    } catch {
+      return null;
     }
   }
 
@@ -3400,6 +3441,7 @@ export function createAgentsEngine({
       title: typeof input?.title === "string" ? input.title : "",
       brief: typeof input?.brief === "string" ? input.brief : "",
       continueJob: typeof input?.continueJob === "string" ? input.continueJob : "",
+      item: typeof input?.item === "string" ? input.item.trim() : "",
     };
     const refuse = (error) => ({ ok: false, error });
     const bound = await bindChat(b, CHAT_START_VERIFY);
@@ -3432,6 +3474,9 @@ export function createAgentsEngine({
     // 3. something to hand over
     const title = b.title.trim().slice(0, 80);
     if (!b.brief.trim() || !title) return refuse("Write a brief and a title");
+    const missingItem = await namedItemRefusal(b.item, project.id); // an item the task names must be one of this project's
+    if (missingItem) return refuse(missingItem);
+    const itemRef = b.item ? { itemRef: { item: b.item, project: project.id } } : {};
 
     // 4. the model of the message that made the call, else the agent's own, else the default chain
     let model;
@@ -3461,7 +3506,7 @@ export function createAgentsEngine({
     const name = requestTitle(title, slug);
     if (stored) {
       // (a full box queues the round: `chatOwner` lets `restoreQueuedInput` rebuild the ownership check when it starts)
-      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug } });
+      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug }, ...itemRef });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
       return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: res.job.branch ?? null, isolation, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
     }
@@ -3496,6 +3541,7 @@ export function createAgentsEngine({
       project: { slug: project.id, name: project.name },
       startedFrom: "agent-chat",
       knowledgeProject: project.id,
+      ...itemRef,
       ...(seated ? {} : { seatOwed: { project: project.id, projectName: project.name } }),
       admit,
       ...specialistAutonomy({ writer, handoff: true }),
@@ -7619,6 +7665,8 @@ export function createAgentsEngine({
       // typing, a reply that failed): captured ones are not pending any more and are listed as questions. A job's or a trial's session never keeps one.
       const covered = new Set(out.map((q) => q.id));
       try {
+        // a question whose placeholder reply is still being retried is already a stored question (listed above in needsYou): its pending form isn't a second card
+        const awaitingReply = new Set((await taskQuestions?.pendingReplyFormIds?.()) ?? []);
         const everyone = (scanned ?? (await scan())).entries.filter((e) => !e.info.error);
         const lead = everyone.find((e) => e.info.role === "lead");
         // the agents' own conversations were read above (the Architect's is never listed): the box-wide read below is for every other session
@@ -7626,7 +7674,7 @@ export function createAgentsEngine({
         for (const q of (await oc.listQuestions?.()) ?? []) {
           const first = Array.isArray(q?.questions) ? q.questions[0] : null;
           const text = String(first?.question || first?.header || "").trim();
-          if (!q?.id || !text || covered.has(String(q.id)) || agentChats.has(q.sessionID) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
+          if (!q?.id || !text || covered.has(String(q.id)) || awaitingReply.has(String(q.id)) || agentChats.has(q.sessionID) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
           const options = (Array.isArray(first?.options) ? first.options : []).map((o) => String(o?.label ?? "").trim()).filter(Boolean);
           out.push({ id: String(q.id), slug: lead?.slug ?? "manta", agentName: lead?.info.name ?? "Manta", sessionId: q.sessionID, question: text, options, askedAt: now() });
         }
@@ -9202,17 +9250,6 @@ export function createAgentsEngine({
     targetRefCache.set(directory, { at: Date.now(), ref });
     return ref;
   }
-  async function defaultTargetRef(directory) {
-    const remote = await gitStdout(["-C", directory, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
-    if (remote && (await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", remote])) === 0) return remote;
-    // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
-    // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
-    // (a remote list git couldn't give is unverified too)
-    if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
-    const locals = [];
-    for (const b of ["main", "master"]) if ((await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", `refs/heads/${b}`])) === 0) locals.push(`refs/heads/${b}`);
-    return locals.length === 1 ? locals[0] : null;
-  }
   /**
    * The chats Manta leads, most recently active first, across every workspace's windows (activity is the session's own last update, not the
    * window's number: a user who goes back to an older tab is working in it). With a `project`, only chats whose OWN folder is verified to belong
@@ -9269,6 +9306,22 @@ export function createAgentsEngine({
     return out;
   }
   /**
+   * Is this a chat Manta leads, and whose? For the chat supervisor (src/server/chatSupervisor.mjs): `{ kind: "manta" }` for the lead's own conversation (a chat in the
+   * agents' folder), `{ kind: "project", project }` for a chat in a project's folder (`project` null when no registered project owns it), null for a chat that is
+   * not led (a task, a trial, a specialist's own chat). THROWS when a fact can't be read: the caller asks again at the chat's next end.
+   */
+  async function supervisedChat(sessionID) {
+    const lead = await leadEntry();
+    if (!lead) return null;
+    const c = await classify(sessionID, lead);
+    if (c.kind === "unknown") throw new Error(`couldn't tell whether ${sessionID} is a chat Manta leads`);
+    if (c.kind !== "led") return null;
+    const dir = typeof c.session?.directory === "string" ? resolvePath(c.session.directory) : "";
+    const rootDir = resolvePath(root);
+    if (dir === rootDir || dir.startsWith(`${rootDir}/`)) return { kind: "manta" };
+    return { kind: "project", project: await trackerProjectOf(c.session?.directory) };
+  }
+  /**
    * Needs you's "Open conversation" for a question Manta holds: the most recently active chat Manta leads (in the project, when it is known),
    * else a new chat with Manta: in the project's folder (its own workspace when one is open, else the agents' one), or, for an item nobody
    * placed yet, in the box's home folder (the chat is where Manta places it). `{ tmuxSession, windowIndex }`, or an AgentError with a sentence.
@@ -9308,6 +9361,17 @@ export function createAgentsEngine({
     if (!slug) return null;
     const found = await chatProject(slug);
     return { slug, name: found.error ? slug : found.name };
+  }
+  /**
+   * The folder a routine in `directory` runs in: the usable folder of the project that owns it (the lookup its launch makes), or null when the folder
+   * belongs to no project or to one with no folder on this box (Manta's own folders: the "Box" project). Throws when the registry can't be read.
+   */
+  async function routineFolderOf(directory) {
+    if (typeof directory !== "string" || !directory) return null;
+    const found = await registry?.identify?.(directory);
+    if (!found?.slug || !PROJECT_RE.test(found.slug)) return null;
+    const project = await chatProject(found.slug);
+    return project.error ? null : project.folder;
   }
   /**
    * The chat a routine's findings go to, `{ sessionId, chatName }`. A project: the topics project chat's live session while it exists, else the
@@ -9519,7 +9583,11 @@ export function createAgentsEngine({
     }
     return null;
   }
-  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  /** The model an agent is pinned to (`provider/model`), or null when it has none (it then runs on the model it is given). */
+  async function trackerModelOf(slug) {
+    return (await find(slug))?.meta?.model ?? null;
+  }
+  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,
@@ -9532,6 +9600,7 @@ export function createAgentsEngine({
     openChat,
     openProjectChat,
     routineProjectOf,
+    routineFolderOf,
     routineChat,
     clearChat,
     chats,
@@ -9629,6 +9698,7 @@ export function createAgentsEngine({
     openDecisionTest,
     leadConversation,
     ledChatsByProject,
+    supervisedChat,
     checkup,
     checkupHighlights,
   };

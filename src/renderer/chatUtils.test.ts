@@ -54,6 +54,7 @@ import {
   buildOptimisticUserMessage,
   shouldForceReconnect,
   authProviderSeatId,
+  isKeyOnlyAuthProvider,
   shouldReconnectOnAppStateChange,
   runWithConcurrency,
   chooseUpdateSkewVariant,
@@ -4556,13 +4557,21 @@ describe("detectTypeaheadTrigger", () => {
   });
 });
 
+describe("isKeyOnlyAuthProvider", () => {
+  it("is true for the API-key providers (Kimi, OpenCode Go) and false for the seat providers and anything else", () => {
+    expect(isKeyOnlyAuthProvider("kimi-for-coding")).toBe(true);
+    expect(isKeyOnlyAuthProvider("opencode-go")).toBe(true);
+    for (const v of ["anthropic", "openai", "opencode", "", null, undefined]) expect(isKeyOnlyAuthProvider(v)).toBe(false);
+  });
+});
+
 describe("authProviderSeatId", () => {
   it("maps the seat-bearing providers", () => {
     expect(authProviderSeatId("anthropic")).toBe("claude");
     expect(authProviderSeatId("openai")).toBe("codex");
   });
   it("has no seat panel for Kimi or anything else", () => {
-    for (const v of ["kimi-for-coding", "", "foo", null, undefined]) expect(authProviderSeatId(v)).toBeUndefined();
+    for (const v of ["kimi-for-coding", "opencode-go", "", "foo", null, undefined]) expect(authProviderSeatId(v)).toBeUndefined();
   });
 });
 

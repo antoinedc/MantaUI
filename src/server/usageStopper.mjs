@@ -20,7 +20,7 @@
 import { isClaudeCredentialError } from "./claudeAuth.mjs";
 
 /**
- * @typedef {"claude"|"codex"|"kimi"} StoppedProvider
+ * @typedef {"claude"|"codex"|"kimi"|"opencode-go"} StoppedProvider
  *   The usage-engine adapter id. Only the three subscription providers are in
  *   scope (spec §3); a pay-as-you-go API-key provider never appears here.
  */
@@ -80,6 +80,22 @@ export const STOP_STRINGS = {
       "does not have access to",
     ],
   },
+  // OpenCode Go. The 429 cap error is {"error":{"type":"GoUsageLimitError",
+  // "message":"Go usage limit exceeded"}, "metadata":{"limitName":"weekly"}}, but
+  // reports differ on where `metadata` sits and opencode keeps the body apart from
+  // its own message — so `inBody` also matches the response body (and metadata),
+  // and `limitNameWindow` names the window from `limitName`. A plain 429 matches
+  // nothing here. The negatives are the two refusals that look like a cap but
+  // aren't: the free-model limit and a missing Go entitlement.
+  "opencode-go": {
+    inBody: true,
+    limitNameWindow: true,
+    positive: [
+      { match: "gousagelimiterror", window: null },
+      { match: "go usage limit", window: null },
+    ],
+    negative: ["freeusagelimiterror", "free usage limit", "entitlementerror", "subscription required", "overloaded"],
+  },
 };
 
 const KNOWN_PROVIDERS = new Set(Object.keys(STOP_STRINGS));
@@ -118,6 +134,27 @@ function asString(v) {
   return typeof v === "string" ? v : "";
 }
 
+// The raw provider response of a failed turn, as text: the HTTP body opencode
+// keeps next to its own message, plus any `metadata` the error carries.
+function bodyText(error) {
+  const parts = [error?.data?.responseBody, error?.response?.body];
+  for (const meta of [error?.data?.metadata, error?.metadata]) {
+    if (meta && typeof meta === "object") parts.push(JSON.stringify(meta));
+  }
+  return parts.filter((p) => typeof p === "string").join("\n");
+}
+
+// The reset window a Go `limitName` ("monthly", "weekly", "rolling" / "5-hour" …)
+// names, or null when it names none we know.
+function windowFromLimitName(text) {
+  const m = /limitname"?\s*[:=]\s*"?([a-z0-9_ -]+)/i.exec(text);
+  const name = m?.[1]?.toLowerCase() ?? "";
+  if (name.includes("month")) return "monthly";
+  if (name.includes("week")) return "weekly";
+  if (/rolling|hour|\b5h|session/.test(name)) return "session";
+  return null;
+}
+
 /**
  * Classify a failed turn. Pure.
  *
@@ -135,7 +172,7 @@ function asString(v) {
  *                                                enrol (spec §4 signal 2).
  *
  * @param {object} input
- * @param {string|undefined} input.provider       usage-engine adapter id ("claude"|"codex"|"kimi")
+ * @param {string|undefined} input.provider       usage-engine adapter id ("claude"|"codex"|"kimi"|"opencode-go")
  * @param {unknown} [input.errorName]             the typed error name (e.g. `usage_limit_reached`, `ApiError`)
  * @param {unknown} [input.errorMessage]          the human/immediate error message (spec §4.2 "body")
  * @param {unknown} [input.error]                 the full error object, when available (used to reuse the
@@ -161,8 +198,9 @@ export function classifyUsageStopped({ provider, errorName, errorMessage, error 
     return { enrolled: false, neverEnrol: true };
   }
 
-  const hay = name + "\n" + msg;
   const table = STOP_STRINGS[provider];
+  const body = table.inBody ? bodyText(error).toLowerCase() : "";
+  const hay = name + "\n" + msg + (body ? "\n" + body : "");
 
   // The negative list is as load-bearing as the positive one — momentary
   // throttles / overload / tier / credit refusals share tokens and status codes
@@ -174,7 +212,8 @@ export function classifyUsageStopped({ provider, errorName, errorMessage, error 
 
   for (const entry of table.positive) {
     if (hay.includes(String(entry.match).toLowerCase())) {
-      return { enrolled: true, window: entry.window };
+      const window = entry.window ?? (table.limitNameWindow ? windowFromLimitName(body) : null);
+      return { enrolled: true, window };
     }
   }
 
@@ -205,6 +244,20 @@ export function isUsageAtLimit(windows) {
 }
 
 /**
+ * Is this a model whose failures the provider's plan meter cannot explain? OpenCode Go's free
+ * models (ids ending `-free`) keep working when the plan is at its cap, so a failure on one while
+ * the meter reads 100% is something else. (A zero-cost marking in the catalogue would also count,
+ * but the stream does not carry it.)
+ *
+ * @param {string|undefined} provider  usage-engine adapter id
+ * @param {string|undefined} modelID
+ * @returns {boolean}
+ */
+export function isMeterExemptModel(provider, modelID) {
+  return provider === "opencode-go" && typeof modelID === "string" && modelID.endsWith("-free");
+}
+
+/**
  * The pure enrolment decision (spec §4): EITHER signal enrols. They fail in
  * opposite directions — the match is precise but only knows seen wordings; the
  * correlation is fuzzy but catches everything.
@@ -218,9 +271,11 @@ export function isUsageAtLimit(windows) {
  * @param {object} input
  * @param {{enrolled:boolean, window:UsageWindowKind|null, neverEnrol?:boolean}} input.match   classifier result
  * @param {boolean} input.atLimit   provider's meter re-checked on the failure
+ * @param {boolean} [input.meterApplies]  false when the provider's meter says nothing about the model that
+ *        failed (a Go free model: it keeps working at the cap), so the meter alone never enrols it
  * @returns {{ enrol: false } | { enrol: true, window: UsageWindowKind|null }}
  */
-export function decideUsageEnrolment({ match, atLimit }) {
+export function decideUsageEnrolment({ match, atLimit, meterApplies = true }) {
   if (match?.enrolled) {
     return { enrol: true, window: match.window ?? null };
   }
@@ -228,7 +283,7 @@ export function decideUsageEnrolment({ match, atLimit }) {
   if (match?.neverEnrol) {
     return { enrol: false };
   }
-  if (atLimit) {
+  if (atLimit && meterApplies) {
     return { enrol: true, window: null };
   }
   return { enrol: false };

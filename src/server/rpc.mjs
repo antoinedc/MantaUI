@@ -3,6 +3,7 @@
 
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
+import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
 import { RequestError } from "./requests/errors.mjs";
 import { buildTopicChannels } from "./topics/channels.mjs";
 import { respondSafe500 } from "./safeApiError.mjs";
@@ -16,6 +17,8 @@ import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import { existsSync } from "node:fs";
+import { performance } from "node:perf_hooks";
+import { latency } from "./latencyStats.mjs";
 import { transcribeAudio } from "../shared/groq.mjs";
 import { expandTilde } from "../shared/paths.mjs";
 import { conversationKindOf, effectiveCacheTtl, explicitCacheTtl } from "../shared/cacheTtlPolicy.mjs";
@@ -100,6 +103,7 @@ import { parseRules as parseForgeRules } from "../shared/forgeRules.mjs";
 import { resolveProjectCwd as sharedResolveProjectCwd } from "./projectCwd.mjs";
 import { createFiles } from "./files.mjs";
 import { validateAndMergeBackgroundWork } from "./backgroundBudget.mjs";
+import { createReplyOnce } from "./replyOnce.mjs";
 
 // the renderer sends `{id}`; a bare id string is accepted too
 const changeIdOf = (input) => (input && typeof input === "object" ? input.id : input);
@@ -406,6 +410,9 @@ export async function providerAuthStart(oc, id, { onOauthEpoch } = {}) {
     );
     return { action: "start", shape: "api-key" };
   }
+  // A key method has no OAuth to start: answer the API-key form directly
+  // (starting OAuth on it would fail and log a "falling back" warning every time).
+  if (resolved.method?.type === "api") return { action: "start", shape: "api-key" };
   const oauth = await oc.startProviderOauth(id, resolved.index);
   // A FRESH box has no ~/.claude/.credentials.json yet, and the Claude
   // auth plugin's authorize() throws when it has no account to switch
@@ -607,9 +614,14 @@ export function buildHandlers({
   // WS02 (SF-4): the box's reading of background-job records (read-only refusal,
   // job view, list labels, approve rule check). Null when not wired (tests).
   delegateView = null,
+  // The chat supervisor's record of the USER's Stop (src/server/chatSupervisor.mjs): told BEFORE the interrupt is sent, so the end that follows is known
+  // to be theirs and is never woken. Null when not wired (tests).
+  noteUserStop = null,
   // Agents engine (src/server/agents.mjs). Null when not wired (tests): the `agents:*` channels then answer a sentence.
   agents = null,
   requests = null,
+  // The work-modes artifact record (src/server/work/artifactBook.mjs). Null when not wired (tests): its channels then answer 503.
+  artifactBook = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
@@ -1036,6 +1048,9 @@ export function buildHandlers({
       throw Object.assign(new Error(SETTINGS_UNREADABLE), { rpcStatus: 500 });
     }
   };
+
+  // answering a question form twice is one answer (send-responsiveness spec §4.2)
+  const replyQuestionOnce = createReplyOnce((input) => oc.replyQuestion(input));
 
   const handlers = {
     // ---- local channels (config/git/fs/clipboard/transport/tmux-config) ----
@@ -1741,6 +1756,7 @@ export function buildHandlers({
     // stay parked) — matching the old "Stop, then the queued message goes out".
     "opencode:abort": async (sessionId) => {
       await delegateView?.assertWritable(sessionId);
+      await noteUserStop?.(sessionId); // the Stop is on record (durably) before the interrupt is sent
       return oc.interruptSession(sessionId, { resume: true });
     },
 
@@ -1814,7 +1830,7 @@ export function buildHandlers({
     // → opencode.mjs replyQuestion expects { requestId, answers, sessionId }
     "opencode:question-reply": async (input) => {
       await delegateView?.assertWritable(input?.sessionId);
-      return oc.replyQuestion(input);
+      return replyQuestionOnce(input);
     },
 
     // preload: ipcRenderer.invoke(IPC.opencodeQuestionReject, { requestId, sessionId })
@@ -2155,7 +2171,12 @@ export function buildHandlers({
           state === "rate-limited" && typeof providerHealth.retryIn === "function"
             ? providerHealth.retryIn(providerID)
             : undefined;
-        out[providerID] = { state, retryInMs };
+        // A state the usage read set (a Go key refused with 401 / 403) says so, with the provider's own sentence when it sent one.
+        const fromUsage = state === "unauthorized" ? providerHealth.engine?.register?.accounts?.[providerID] : null;
+        out[providerID] =
+          fromUsage?.source === "usage"
+            ? { state, retryInMs, source: "usage", ...(fromUsage.reason?.message ? { message: fromUsage.reason.message } : {}) }
+            : { state, retryInMs };
       }
       let endpoints = {};
       try {
@@ -2796,6 +2817,8 @@ export function buildHandlers({
     // ---- shared knowledge (src/server/knowledge/; spec docs/superpowers/specs/2026-11-16-shared-knowledge.md §11.6) ----
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
+    // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
+    ...buildArtifactHandlers(artifactBook),
 
     // ---- topics (consolidated work, phase 3a): the project chat's topics, a message's membership, moving a message, what was seen ----
     ...buildTopicChannels(topics?.live ?? null),
@@ -3359,6 +3382,10 @@ export async function handleRpcRequest(handlers, channel, req, res) {
   req.on("data", (c) => (body += c));
 
   req.on("end", async () => {
+    // handler entry -> response, per channel (`[latency] rpc` line, latencyStats.mjs). Only a channel the server has a handler for is a name:
+    // the rest is one "(unknown)" entry, so a client cannot mint names. Nothing of the body is recorded.
+    const t0 = performance.now();
+    const recordLatency = () => latency.observe("rpc", Object.hasOwn(handlers, channel) ? channel : "(unknown)", performance.now() - t0);
     try {
       const { args = [] } = body ? JSON.parse(body) : {};
       const result = await dispatch(handlers, channel, args);
@@ -3388,6 +3415,8 @@ export async function handleRpcRequest(handlers, channel, req, res) {
         return;
       }
       sendJson(500, { error: String(e?.message ?? e) });
+    } finally {
+      recordLatency();
     }
   });
 }

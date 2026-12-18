@@ -16,9 +16,8 @@ the reusable "MantaUI tools" pattern (for future tools like `ping`) is in
   (`docs/opencode-tools/manta-auth.ts` → `~/.config/opencode/tools/manta-auth.ts`);
   opencode auto-loads it for
   EVERY project/session/model. Multiple named exports → tools `schedule_create`,
-  `schedule_list`, `schedule_cancel`. A guidance blurb appended to
-  `~/.config/opencode/AGENTS.md` (from `docs/opencode-tools/GUIDANCE.md`) tells the
-  model when to reach for it. **DO NOT symlink the tool** — opencode resolves a
+  `schedule_list`, `schedule_cancel`. The `schedule_*` tool descriptions (not a
+  `GUIDANCE.md` section any more) tell the model when to reach for it. **DO NOT symlink the tool** — opencode resolves a
   tool's imports relative to the file's REAL path, so a symlink back into the
   repo (no `node_modules`) fails with `Cannot find module '@opencode-ai/plugin'`
   and the tool silently never registers; a real copy resolves the import up the

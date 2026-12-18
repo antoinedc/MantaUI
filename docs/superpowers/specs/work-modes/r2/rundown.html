@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Concept 3 · The Rundown — Manta work modes, round 2</title>
+<style>
+:root{--bg:#E9EDEE;--lane:#F7F9F9;--lane2:#EFF3F3;--ink:#0C1820;--ink2:#40515B;--ink3:#6B7B84;--grid:#D3DBDD;
+--now:#2333FF;--need:#E0216F;--ok:#178A5E;--fail:#C9352B;--run:#0C1820;--sched:#8C9AA2;--gate:#E8A11A;
+--envie:#E2A21B;--lease:#2E8C84;--ronda:#5157D6;--manta:#2F6BD8;--cantina:#7C8B2E;--ethernal:#9A3F86;
+--ui:"Avenir Next","Avenir","Segoe UI Variable Text",system-ui,sans-serif;--cond:"Avenir Next Condensed","DIN Condensed","Roboto Condensed","Arial Narrow",sans-serif}
+*{box-sizing:border-box}html{background:var(--bg);color:var(--ink)}body{margin:0;font:14px/1.4 var(--ui);font-variant-numeric:tabular-nums}
+::selection{background:var(--now);color:#fff}:focus-visible{outline:2px solid var(--now);outline-offset:2px;border-radius:4px}
+button,select,input{font:inherit;color:inherit}
+.new{font:600 10px/1 var(--ui);background:#C026D3;color:#fff;padding:3px 5px;border-radius:3px;letter-spacing:.04em;margin-left:6px;text-transform:uppercase;vertical-align:middle}
+.mock{position:fixed;right:12px;top:8px;z-index:30;font:12px var(--ui);background:#111;color:#eee;padding:7px 10px;border-radius:8px;display:flex;gap:10px}.mock a,.mock b{color:#F0ABFC}
+header{display:grid;grid-template-columns:auto 1fr auto;gap:28px;align-items:end;padding:22px 28px 14px}
+.clock{font:700 76px/.85 var(--cond);letter-spacing:-.02em}
+.clock small{display:block;font:600 14px var(--ui);letter-spacing:0;color:var(--ink2);margin-top:8px}
+.headline{font:500 19px/1.35 var(--ui);max-width:70ch;color:var(--ink2)}.headline b{color:var(--ink);font-weight:700}
+.headline .n{color:var(--need);font-weight:700}
+.scale{display:flex;gap:4px}.scale button{border:1.5px solid var(--ink);background:none;border-radius:99px;padding:4px 12px;font:600 13px var(--ui);cursor:pointer}.scale button[aria-pressed=true]{background:var(--ink);color:#fff}
+.board{position:relative;margin:0 28px;background:var(--lane);border-radius:18px;box-shadow:0 1px 0 #fff inset,0 18px 40px -30px #0C1820;overflow:hidden}
+.axis{display:grid;grid-template-columns:200px 1fr;height:34px;border-bottom:1px solid var(--grid);font:600 12px var(--cond);text-transform:uppercase;letter-spacing:.06em;color:var(--ink3)}
+.axis .ticks{position:relative}.axis span{position:absolute;top:10px;transform:translateX(-50%);white-space:nowrap}
+.lane{display:grid;grid-template-columns:200px 1fr;min-height:44px;border-bottom:1px solid var(--grid)}
+.lane:nth-of-type(even) .track{background:var(--lane2)}
+.lab{padding:10px 14px;display:flex;flex-direction:column;justify-content:center;border-right:1px solid var(--grid);background:var(--lane)}
+.lab b{font:700 15px/1.1 var(--cond);text-transform:uppercase;letter-spacing:.04em}
+.lab small{color:var(--ink3);font-size:12px}
+.lab.proj{border-left:6px solid var(--c)}
+.lab.sub{padding-left:26px}.lab.sub b{font:600 13px/1.2 var(--ui);text-transform:none;letter-spacing:0}
+.track{position:relative}
+.bar{position:absolute;top:9px;height:26px;border-radius:7px;background:var(--c,var(--ink));color:#fff;font:600 12px/26px var(--ui);padding:0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:0;cursor:pointer}
+.bar.done{background:color-mix(in oklab,var(--ok) 85%,#fff)}
+.bar.fail{background:repeating-linear-gradient(135deg,var(--fail) 0 6px,#B02B22 6px 12px)}
+.bar.run{background:var(--run);border-radius:7px 0 0 7px}
+.bar.run::after{content:"";position:absolute;right:0;top:0;bottom:0;width:26px;background:linear-gradient(90deg,transparent,rgb(35 51 255/.9));animation:grow 1.6s ease-in-out infinite}
+@keyframes grow{50%{opacity:.35}}
+.bar.sched{background:transparent;color:var(--ink2);border:1.5px dashed var(--sched)}
+.runlab{position:absolute;top:13px;font:600 12px var(--ui);color:var(--ink2);white-space:nowrap;pointer-events:none}
+.wait{position:absolute;height:2px;background:var(--need);opacity:.55;z-index:3;pointer-events:none}
+.bar.check{background:color-mix(in oklab,var(--lease) 80%,#fff)}
+.queue{position:absolute;top:8px;height:28px;border-radius:7px;background:repeating-linear-gradient(135deg,rgb(232 161 26/.28) 0 7px,rgb(232 161 26/.12) 7px 14px);border:1.5px solid var(--gate);font:600 12px/26px var(--ui);color:#6A4600;padding:0 8px;white-space:nowrap}
+.tick{position:absolute;top:14px;width:3px;height:16px;border-radius:2px;background:var(--ok);opacity:.7}
+.nowline{position:absolute;top:0;bottom:0;width:2px;background:var(--now);z-index:3;pointer-events:none}
+.nowline::before{content:"NOW 10:15";position:absolute;top:8px;left:6px;font:700 11px var(--cond);letter-spacing:.08em;color:var(--now)}
+.playhead{position:absolute;top:0;bottom:0;width:2px;background:var(--ink);z-index:3;pointer-events:none;opacity:.6}
+.beacon{position:absolute;z-index:4;transform:translate(-50%,0);top:10px;width:24px;height:24px;border:0;padding:0;background:none;cursor:pointer}
+.beacon i{position:absolute;inset:4px;background:var(--need);transform:rotate(45deg);border-radius:3px}
+.beacon::before{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid var(--need);animation:ping 1.8s cubic-bezier(.2,.6,.4,1) infinite}
+@keyframes ping{from{transform:scale(.5);opacity:1}to{transform:scale(1.6);opacity:0}}
+.callout{position:absolute;z-index:5;background:#fff;border-radius:14px;box-shadow:0 18px 40px -18px rgb(12 24 32/.45);padding:12px 14px;width:330px;font-size:13.5px}
+.callout[hidden]{display:none}
+.callout b{display:block;font:700 15px/1.25 var(--ui);margin:2px 0 8px}
+.callout .who{color:var(--need);font:700 11px var(--cond);text-transform:uppercase;letter-spacing:.08em}
+.callout .row{display:flex;gap:6px;flex-wrap:wrap}.callout button{border:1.5px solid var(--ink);background:none;border-radius:99px;padding:4px 12px;font:600 13px var(--ui);cursor:pointer}.callout button:first-child{background:var(--ink);color:#fff}
+.pin{position:absolute;z-index:4;top:4px;transform:translateX(-4px);display:flex;gap:6px;align-items:center;background:var(--now);color:#fff;border-radius:10px 10px 10px 2px;padding:4px 9px;font:600 12px var(--ui);white-space:nowrap;box-shadow:0 8px 18px -10px var(--now);animation:drop .45s cubic-bezier(.2,1.4,.4,1)}
+@keyframes drop{from{transform:translate(-4px,-16px);opacity:0}}
+.collapsed .track{background:linear-gradient(90deg,var(--lane2),var(--lane2))}
+/* steering tray */
+.tray{display:grid;grid-template-columns:1fr auto;gap:18px;align-items:start;margin:18px 28px 0}
+.compose{display:flex;gap:10px;align-items:center;background:#fff;border-radius:16px;padding:8px 8px 8px 16px;box-shadow:0 10px 30px -22px #0C1820}
+.compose input{flex:1;border:0;font:16px var(--ui);background:none}.compose input:focus{outline:none}
+.compose button{border:0;background:var(--ink);color:#fff;border-radius:11px;padding:8px 14px;font-weight:600;cursor:pointer}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;min-height:34px;align-items:center;color:var(--ink3);font-size:13px}
+.chip{display:inline-flex;align-items:center;gap:8px;background:var(--now);color:#fff;border-radius:10px;padding:6px 10px;font:600 13px var(--ui);cursor:grab;touch-action:none;user-select:none;border:0}
+.chip svg{width:14px;height:14px}
+.chip.drag{position:fixed;z-index:50;cursor:grabbing;box-shadow:0 18px 30px -12px var(--now);pointer-events:none}
+.lane.over .track{outline:2px dashed var(--now);outline-offset:-3px}
+.replay{background:#fff;border-radius:16px;padding:10px 16px;width:420px;box-shadow:0 10px 30px -22px #0C1820}
+.replay label{font:700 12px var(--cond);text-transform:uppercase;letter-spacing:.08em}
+.replay input{width:100%;accent-color:var(--ink)}
+.replay p{margin:4px 0 0;font-size:13px;color:var(--ink2);min-height:2.6em}
+.place{font-size:13px;color:var(--ink2);margin-top:8px;display:flex;gap:6px;align-items:center}.place select{border:1.5px solid var(--grid);border-radius:8px;padding:3px 6px;background:#fff}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-width:1000px){.tray{grid-template-columns:1fr}.replay{width:auto}header{grid-template-columns:1fr}.clock{font-size:56px}}
+</style></head><body>
+<div class="mock" role="note"><b>Concept 3 · The Rundown</b><span>Drag an instruction onto a lane or a bar's end. Click a pink beacon. Scrub to replay the night.</span><a href="../index.html">All screens</a></div>
+<header>
+ <div class="clock" aria-label="Now 10:15, Friday 18 December">10:15<small>Fri 18 Dec</small></div>
+ <p class="headline" aria-live="polite" id="headline"><b>8 runs</b> on the air across 4 projects. <span class="n">2 calls</span> wait for you on Envie. 16 Envie items queue behind the Codex plan until Mon 23:02.</p>
+ <div class="scale" role="group" aria-label="Time window"><button aria-pressed="false">6 h</button><button aria-pressed="true">Night + 3 days</button><button aria-pressed="false">2 weeks</button><span class="new">New</span></div>
+</header>
+
+<div class="board" id="board">
+ <div class="axis" aria-hidden="true"><i></i><div class="ticks" id="ticks"></div></div>
+ <div id="lanes"></div>
+</div>
+
+<div class="tray">
+ <div>
+  <form class="compose" id="compose" aria-label="Write an instruction"><input id="instr" aria-label="Instruction" placeholder="Write an instruction, then drag it onto the rundown…" value="Live check on Thai Samut"><button>Make chip</button><span class="new">New</span></form>
+  <div class="chips" id="chips">Chips you haven't placed sit here. Drop one on a lane (“next on this”) or on a running bar's end (“when this lands”).</div>
+  <div class="place" id="place" hidden>Or place it with the keyboard: <select id="where" aria-label="Where to place the instruction"><option value="202">when #202 lands</option><option value="210">when #210 lands</option><option value="mon">Mon 09:00, Envie</option><option value="now">now, Envie lead</option></select><button class="compose-b" id="placebtn" style="border:1.5px solid var(--ink);background:none;border-radius:8px;padding:3px 10px;cursor:pointer">Place</button></div>
+ </div>
+ <div class="replay"><label for="scrub">Replay the night <span class="new">New</span></label><input type="range" id="scrub" min="0" max="100" value="100"><p id="cap">Drag left to step through what happened since 18:00 yesterday.</p></div>
+</div>
+
+<div class="callout" id="callout" hidden role="dialog" aria-label="Call for you"></div>
+
+<script>
+// time model: Thu 18:00 → Fri 10:15 (now) takes 0–58% of the track; Fri 10:15 → Mon 24:00 takes 58–100%
+const H=h=>h; // hours since Thu 00:00
+const T0=18, NOW=24+10.25, END=24*4+24, SPLIT=58;
+const x=h=>h<=NOW?((h-T0)/(NOW-T0))*SPLIT:SPLIT+((h-NOW)/(END-NOW))*(100-SPLIT);
+const f=(d,hh,mm=0)=>d*24+hh+mm/60; // d:0 Thu,1 Fri,2 Sat,3 Sun,4 Mon
+const lanes=[
+ {k:'envie',name:'Envie',c:'var(--envie)',sum:'5 running · 2 calls',proj:1},
+ {sub:1,name:'#210 PostHog numbers',sm:'@dev',bars:[{a:f(1,9,42),b:f(1,9,47),cl:'check',t:'design'},{a:f(1,9,47),b:NOW,cl:'run',t:'build · tests'}]},
+ {sub:1,name:'#202 Sonnet early stop',sm:'@dev',drop:'202',bars:[{a:f(1,9,41),b:NOW,cl:'run',t:'merge round'}]},
+ {sub:1,name:'#211 Reader timeouts',sm:'@tech-lead · @reviewer',bars:[{a:f(0,21,0),b:f(0,23,40),cl:'done',t:'round 2'},{a:f(1,10,0),b:NOW,cl:'run',t:'verdict'}]},
+ {sub:1,name:'#212 Google wins',sm:'@reviewer',bars:[{a:f(1,9,26),b:f(1,9,58),cl:'done',t:'design + build'},{a:f(1,10,3),b:NOW,cl:'run',t:'review'}]},
+ {sub:1,name:'#99 Grasso PDF prices',sm:'@tech-lead',bars:[{a:f(1,10,13),b:NOW,cl:'run',t:'owner'}]},
+ {sub:1,name:'Shipped overnight · 9',sm:'#205 #148 #84 #82 …',ticks:[f(0,22,58),f(0,23,3),f(0,23,6),f(0,23,8),f(0,23,55),f(0,23,58),f(0,23,59),f(1,9,54),f(1,9,54)],bars:[{a:f(1,2,5),b:f(1,2,35),cl:'check',t:'live #126+#203'},{a:f(1,7,49),b:f(1,8,15),cl:'check',t:'live L7'},{a:f(1,0,25),b:f(1,0,55),cl:'fail',t:'iOS build'},{a:f(1,1,6),b:f(1,1,36),cl:'fail',t:'iOS build'}]},
+ {sub:1,name:'Queued · 16',sm:'behind the Codex plan',queue:{a:NOW,b:f(4,23,2),t:'16 items wait · reopens Mon 23:02'},bars:[{a:f(4,9,0),b:f(4,10,30),cl:'sched',t:'#31 menu refresh'}]},
+ {k:'lease',name:'Leasebot',c:'var(--lease)',sum:'1 running',proj:1,col:1,bars:[{a:f(0,19,0),b:f(0,20,10),cl:'done',t:''},{a:f(1,9,54),b:NOW,cl:'run',t:'outreach r3'}]},
+ {k:'ronda',name:'Ronda',c:'var(--ronda)',sum:'1 running · 21 shipped',proj:1,col:1,ticks:[f(0,22,22),f(0,22,40),f(0,23,1),f(1,1,0),f(1,3,0),f(1,6,0)],bars:[{a:f(1,10,6),b:NOW,cl:'run',t:'#76'}]},
+ {k:'manta',name:'MantaUI',c:'var(--manta)',sum:'1 running',proj:1,col:1,bars:[{a:f(1,9,44),b:NOW,cl:'run',t:'routing'}]},
+ {k:'cantina',name:'Cantina',c:'var(--cantina)',sum:'quiet',proj:1,col:1,ticks:[f(0,20,0),f(1,8,0)]},
+ {k:'eth',name:'Ethernal',c:'var(--ethernal)',sum:'quiet',proj:1,col:1,bars:[{a:f(4,9,0),b:f(4,9,40),cl:'sched',t:'check'}]}];
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const ticks=[[f(0,18),'Thu 18:00'],[f(0,22),'22:00'],[f(1,2),'02:00'],[f(1,6),'06:00'],[f(2,12),'Sat'],[f(3,12),'Sun'],[f(4,12),'Mon']];
+$('#ticks').innerHTML=ticks.map(([h,t])=>`<span style="left:${x(h)}%">${t}</span>`).join('');
+$('#lanes').innerHTML=lanes.map((l,i)=>{let tr='';(l.bars||[]).forEach(b=>{const w=Math.max(x(b.b)-x(b.a),.6);tr+=`<button class="bar ${b.cl}" style="left:${x(b.a)}%;width:${w}%" title="${l.name}: ${b.t}">${w>4&&b.cl!=='sched'?b.t:''}</button>`;if(b.cl==='sched')tr+=`<span class="runlab" style="left:calc(${x(b.b)}% + 6px);color:var(--ink3)">${b.t}</span>`;if(b.cl==='run')tr+=`<span class="runlab" style="left:calc(${x(NOW)}% + 10px)">${b.t} · ${Math.round((NOW-b.a)*60)} min</span>`});
+ (l.ticks||[]).forEach(h=>tr+=`<i class="tick" style="left:${x(h)}%"></i>`);
+ if(l.queue)tr+=`<span class="queue" style="left:${x(l.queue.a)}%;width:${x(l.queue.b)-x(l.queue.a)}%">${l.queue.t}</span>`;
+ return `<div class="lane ${l.col?'collapsed':''}" data-i="${i}" ${l.drop?`data-drop="${l.drop}"`:''}><div class="lab ${l.proj?'proj':'sub'}" style="--c:${l.c||''}"><b>${l.name}</b><small>${l.sum||l.sm||''}</small></div><div class="track">${tr}</div></div>`}).join('');
+// now line + beacons
+const board=$('#board');const nl=document.createElement('i');nl.className='nowline';board.append(nl);
+function place(){const tr=$('.track').getBoundingClientRect(),bd=board.getBoundingClientRect();nl.style.left=(tr.left-bd.left+tr.width*x(NOW)/100)+'px';ph.style.left=(tr.left-bd.left+tr.width*x(curH)/100)+'px';calls.forEach(c=>{if(!c.el.isConnected)return;const L=tr.left-bd.left+tr.width*x(c.at)/100,R=tr.left-bd.left+tr.width*x(NOW)/100;c.el.style.left=(L+12)+'px';c.wl.style.left=L+12+'px';c.wl.style.width=(R-L-12)+'px'})}
+const calls=[{id:'13',at:T0,lane:0,who:'Envie #13 · waiting 2 days (since before this window)',q:'Reels from other accounts on a place page: add a “Report reel” button, or hide them before outside testers join?',a:['Add the button','Hide them','Talk it through']},{id:'74',at:f(1,0,29),lane:0,who:'Envie #74 · waiting since 00:29',q:'Turn on the audio-vs-naming measurement? It stops itself if 1 in 10 reels differ.',a:['Ship it','Not yet']}];
+calls.forEach((c,k)=>{const b=document.createElement('button');b.className='beacon';b.innerHTML='<i></i>';b.setAttribute('aria-label','Call for you: '+c.who);b.style.top=(34+10)+'px';const wl=document.createElement('i');wl.className='wait';wl.style.top=(34+21)+'px';board.append(wl);c.wl=wl;b.onclick=()=>openCall(c,b);board.append(b);c.el=b});
+function openCall(c,b){const co=$('#callout');co.innerHTML=`<span class="who">${c.who}</span><b>${c.q}</b><div class="row">${c.a.map(a=>`<button>${a}</button>`).join('')}</div>`;co.hidden=false;const r=b.getBoundingClientRect();co.style.left=(r.right+window.scrollX+12)+'px';co.style.top=(r.top+window.scrollY-8)+'px';
+ co.querySelectorAll('button').forEach(x=>x.onclick=()=>{co.hidden=true;if(x.textContent==='Talk it through')return;b.remove();c.wl.remove();const left=$$('.beacon').length;$('#headline').innerHTML=`<b>8 runs</b> on the air across 4 projects. ${left?`<span class="n">${left} call</span> waits for you.`:'Nothing waits for you.'} You answered #${c.id}: ${x.textContent}.`});co.querySelector('button').focus()}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#callout').hidden=true});
+// replay scrubber
+const ph=document.createElement('i');ph.className='playhead';board.append(ph);let curH=NOW;
+const events=[[f(0,18),'18:00 · quiet. 3 items in review.'],[f(0,22,22),'22:22 · Manta closes 36 items that had already shipped (bookkeeping).'],[f(0,22,58),'22:58 · #82 ships: Google\'s first result accepted when it is the restaurant\'s own.'],[f(0,23,8),'23:08 · #205 ships: split words in PDFs stay whole.'],[f(1,0,25),'00:25 · iOS build fails: the Mac was offline. Tried again at 01:06, failed again.'],[f(1,0,29),'00:29 · #74 becomes a call for you.'],[f(1,2,5),'02:05 · live check on #126 + #203 runs (read only).'],[f(1,7,49),'07:49 · live check L7 runs.'],[f(1,9,26),'09:26 · you ask what happened overnight. 09:41 you ask for PostHog numbers (#210).'],[NOW,'10:15 · now. 8 runs on the air.']];
+$('#scrub').oninput=e=>{curH=T0+(NOW-T0)*e.target.value/100;let ev=events[0];events.forEach(v=>{if(v[0]<=curH)ev=v});$('#cap').textContent=ev[1];place();$$('.bar').forEach(b=>{const l=parseFloat(b.style.left);b.style.opacity=l<=x(curH)?1:.25})};
+// instruction chips + drag to place
+let n=0;$('#compose').onsubmit=e=>{e.preventDefault();const v=$('#instr').value.trim();if(!v)return $('#instr').focus();if(!n)$('#chips').textContent='';const c=document.createElement('button');c.type='button';c.className='chip';c.dataset.t=v;c.innerHTML='<svg viewBox="0 0 16 16" fill="currentColor"><circle cx="5" cy="4" r="1.3"/><circle cx="11" cy="4" r="1.3"/><circle cx="5" cy="8" r="1.3"/><circle cx="11" cy="8" r="1.3"/><circle cx="5" cy="12" r="1.3"/><circle cx="11" cy="12" r="1.3"/></svg>'+v;c.setAttribute('aria-label','Instruction: '+v+'. Drag onto the rundown, or use the Place menu.');$('#chips').append(c);$('#place').hidden=false;$('#instr').value='';n++;drag(c)};
+function drag(c){c.addEventListener('pointerdown',e=>{if(e.button!==0)return;const g=c.cloneNode(true);g.classList.add('drag');document.body.append(g);const mv=ev=>{g.style.left=ev.clientX+8+'px';g.style.top=ev.clientY+8+'px';$$('.lane').forEach(l=>l.classList.remove('over'));const t=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.lane');if(t)t.classList.add('over')};mv(e);
+ const up=ev=>{document.removeEventListener('pointermove',mv);document.removeEventListener('pointerup',up);g.remove();const l=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.lane');$$('.lane').forEach(x=>x.classList.remove('over'));if(!l)return;const tr=l.querySelector('.track').getBoundingClientRect();let h=T0+((ev.clientX-tr.left)/tr.width*SPLIT/SPLIT)*(NOW-T0);const pct=Math.max(x(NOW),Math.min(96,(ev.clientX-tr.left)/tr.width*100));const lane=lanes[+l.dataset.i];const trig=pct<x(NOW)+3?(lane.drop?`when #${lane.drop} lands`:'next on '+lane.name):'at that time';pin(l,pct,c.dataset.t,trig);c.remove()};
+ document.addEventListener('pointermove',mv);document.addEventListener('pointerup',up)})}
+function pin(l,pct,t,trig){const p=document.createElement('span');p.className='pin';p.style.left=pct+'%';p.textContent=trig+' → '+t;l.querySelector('.track').append(p);$('#headline').innerHTML=`Manta: <b>Got it.</b> ${trig[0].toUpperCase()+trig.slice(1)}, ${t.toLowerCase()}. It's on the rundown; I'll do it then.`}
+$('#placebtn').onclick=()=>{const c=$('.chip');if(!c)return;const w=$('#where').value;const li=w==='202'?2:w==='210'?1:0;const l=$$('.lane')[li];pin(l,w==='mon'?x(f(4,9)):x(NOW)+.5,c.dataset.t,$('#where').selectedOptions[0].text);c.remove()};
+addEventListener('resize',place);place();
+</script>
+</body></html>

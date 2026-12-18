@@ -379,6 +379,8 @@ export function QuestionCard({
   const showMissing = answerInline && missing && !canSubmit;
 
   function handleSubmit() {
+    // a press is taken once: while its call is out (`busy`) another changes nothing
+    if (busy != null) return;
     if (answerInline && !canSubmit) {
       setMissing(true);
       // a screen reader reads the error with the field it lands on; without options the field is the box
@@ -619,7 +621,7 @@ export function QuestionCard({
             // answer-inline: Submit stays enabled and a press with nothing chosen says what is missing (the form's submit)
             type={answerInline ? "submit" : "button"}
             onClick={answerInline ? undefined : handleSubmit}
-            disabled={answerInline ? busy != null : !canSubmit}
+            disabled={busy != null || (!answerInline && !canSubmit)}
             describedBy={describedBy}
           >
             {primaryLabel}
@@ -635,7 +637,7 @@ export function QuestionCard({
           )}
           {/* spacer pushes Dismiss to the far right */}
           <div className="flex-1" />
-          <Button tone="ghost" onClick={onReject} title={answerInline ? "Stop asking this question" : "Dismiss this question"} describedBy={describedBy} disabled={answerInline && busy != null}>
+          <Button tone="ghost" onClick={onReject} title={answerInline ? "Stop asking this question" : "Dismiss this question"} describedBy={describedBy} disabled={busy != null}>
             {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
           </Button>
         </>

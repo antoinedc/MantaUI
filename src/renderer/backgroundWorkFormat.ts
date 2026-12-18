@@ -124,6 +124,7 @@ const ADAPTER_NAMES: Record<string, string> = {
   codex: "ChatGPT",
   openai: "ChatGPT",
   kimi: "Kimi",
+  "opencode-go": "OpenCode Go",
 };
 
 export function planName(plan: Pick<BudgetPlanStatus, "adapter" | "planLabel">): string {
@@ -375,8 +376,8 @@ export const KNOWLEDGE_WORK_TYPES: readonly string[] = [
   "knowledge-trial",
   "knowledge-actions",
 ];
-/** The agents' own background work: an Architect's trial runs of a drafted agent, the reading of a finished task for the user's corrections (Architect v2) and the tracker's sorting and chasing, and the sorting of old conversations into topics (no screen shows these yet). */
-export const AGENT_WORK_TYPES: readonly string[] = ["agent-trial", "agent-learning", "tracker-triage", "tracker-task", "topic-sorting"];
+/** The agents' own background work: an Architect's trial runs of a drafted agent, the reading of a finished task for the user's corrections (Architect v2) and the tracker's sorting and chasing, the sorting of old conversations into topics and the context notes of artifacts and decisions (no screen shows these yet). */
+export const AGENT_WORK_TYPES: readonly string[] = ["agent-trial", "agent-learning", "tracker-triage", "tracker-task", "topic-sorting", "context-text"];
 
 /** "Knowledge work today: 14 calls · 1.2M tokens" for the given work types (KNOWLEDGE_WORK_TYPES / AGENT_WORK_TYPES). */
 export function shareLine(status: BudgetStatus, workTypes: readonly string[], noun: string): string | null {

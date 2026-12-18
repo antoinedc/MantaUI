@@ -70,7 +70,7 @@ export function buildTitleInstruction(text) {
 const REFRESH_RE = /^Refresh @([a-z0-9-]+)/i;
 
 // What the user asked for, without the project brief / chat excerpt / learned rules the server appends after "---".
-export const briefHead = (prompt) => String(prompt ?? "").split("\n\n---\n")[0];
+const briefHead = (prompt) => String(prompt ?? "").split("\n\n---\n")[0];
 
 /** The title to show for a job record. Safe on any record, old or new. */
 export function displayTitle(job) {

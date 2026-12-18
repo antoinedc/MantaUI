@@ -48,6 +48,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `terminal` — Terminal.tsx, xterm, PTY, tmux config, mouse
 - `auto-rename-oneshots` — a model one-shot (title, summary, label); hidden-session rule
 - `web-push` — push, desktop presence, notification routing
+- `temp-folder-gc` — tempFolderGc.mjs, the MANTA_TEMP_GC_DIRS scratch folders
 - `tool-schedule` — schedule.mjs, schedule_* tools, cron
 - `tool-serve-page` — servePage.mjs, serve_page, pages CSP
 - `tool-peers` — peers.mjs, peers_* tools
@@ -56,6 +57,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `tool-delegate` — delegate.mjs, background jobs, job cap, worktrees, Fleet task rows
 - `tool-routines` — routines.mjs, routine_* tools
 - `tool-app-control` — appControl.mjs, manta_* tools
+- `tool-codemode` — Code Mode for the rare Manta tools, tools/codemode.ts, the session arm, codemode-arms.jsonl
 - `opencode-v2-upgrade` — upgradeV2*.mjs, history DB readers, dbTasks, main-thread work
 - `cwd-inheritance` — creating a tmux window or opencode session, ~ in a cwd
 - `chat-inbox` — sending while the agent works, pending card, Stop
@@ -75,7 +77,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `release-targets` — mac/win/web/gateway deploys, desktop update feed, update checks
 - `release-staging` — staging deploy, the staging test box
 - `release-box-install` — install.sh, installer preflight, sudo strategy, prod box layout
-- `release-box-runtime` — ANTHROPIC_CLI_VERSION, heap snapshots, verifying a deploy
+- `release-box-runtime` — ANTHROPIC_CLI_VERSION, heap snapshots, freeze CPU profiles and `[latency]` lines (MANTA_PROFILE_DIR), verifying a deploy
 - `guidance-sync` — editing docs/opencode-tools/GUIDANCE.md, GUIDANCE.history
 - `macos-box` — macOS install, LaunchAgents, darwin-arm64
 - `yaml-plugins` — plugin manifests, capExecutor, plugin.write

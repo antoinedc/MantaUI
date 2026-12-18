@@ -121,6 +121,14 @@ for (const [channel, argsFor, downstream] of GUARDED) {
   });
 }
 
+test("opencode:question-reply: answering the same form twice is one reply to opencode and no error (a retry after a lost response)", async () => {
+  const { handlers, log } = rig();
+  const input = { requestId: "q1", answers: [["a"]], sessionId: "ses_ordinary" };
+  await dispatch(handlers, "opencode:question-reply", [input]);
+  await dispatch(handlers, "opencode:question-reply", [input]);
+  assert.equal(log.filter((l) => l[0] === "replyQuestion").length, 1);
+});
+
 test("opencode:compact-session is async now and still returns the downstream value", async () => {
   const { handlers } = rig();
   assert.deepEqual(await dispatch(handlers, "opencode:compact-session", ["ses_ordinary"]), { ok: true, sid: "ses_ordinary" });

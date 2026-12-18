@@ -76,8 +76,8 @@ function liveCall(f, session, tool, input, { parentID = "msg_user_answered" } = 
 test("a topic tool bound to the lead's live call in a project chat gets the call's own session, the message it answers and its reply", async () => {
   const f = await fixture();
   try {
-    const body = liveCall(f, CHAT, "topic_start", { title: "Fix cut-off addresses", earlierMessages: 2 }, { parentID: "msg_user_7" });
-    assert.deepEqual(await f.engine.bindTopicCall(body, "topic_start"), { sessionId: CHAT, turnMessageId: "msg_user_7", assistantMessageId: body.messageID });
+    const body = liveCall(f, CHAT, "topic_title", { topicId: "t_1", title: "Fix cut-off addresses" }, { parentID: "msg_user_7" });
+    assert.deepEqual(await f.engine.bindTopicCall(body, "topic_title"), { sessionId: CHAT, turnMessageId: "msg_user_7", assistantMessageId: body.messageID });
     // an optional argument the model left out is compared as absent, not as a value
     const plain = liveCall(f, CHAT, "topic_suggest", { topicId: "t_1" }, { parentID: "msg_user_8" });
     assert.equal((await f.engine.bindTopicCall(plain, "topic_suggest")).turnMessageId, "msg_user_8");
@@ -114,7 +114,9 @@ test("forged ids have no effect: a session, message or call id that names no liv
       assert.equal((await f.engine.bindTopicCall({ ...real, ...change }, "topic_done")).error, ONLY, JSON.stringify(change));
     }
     // a topic tool name the live call is not
-    assert.equal((await f.engine.bindTopicCall(real, "topic_start")).error, couldnt);
+    assert.equal((await f.engine.bindTopicCall(real, "topic_title")).error, couldnt);
+    // topic_start is retired: it is never bound
+    assert.match((await f.engine.bindTopicCall(real, "topic_start")).error, /Unknown topic tool/);
     // the genuine call still binds after all that (a refusal doesn't use it up)
     assert.deepEqual(await f.engine.bindTopicCall(real, "topic_done"), { sessionId: CHAT, turnMessageId: "msg_user_answered", assistantMessageId: real.messageID });
     assert.match((await f.engine.bindTopicCall(real, "topic_unknown")).error, /Unknown topic tool/);
@@ -165,11 +167,13 @@ test("the lead brief carries the topic rules in a project chat only, and the sam
   }
 });
 
-test("the topic rules say what rules.md says and nothing the founder removed", () => {
+test("the topic rules say topics are retired and hold no instruction to start one; they still cover closing, renaming and suggesting for the topics that exist", () => {
   const t = TOPIC_RULES;
-  for (const must of ["topic_start", "topic_suggest", "topic_done", "topic_title", "earlierMessages: 2", "third round", "latest earlier messages that are in no topic", "When in doubt, start one", "Never ask the founder to confirm first", "question tool", "Never tell the founder a topic's id", "stopped"]) {
+  for (const must of ["Topics are retired", "`topic_start` does nothing", "topic_suggest", "topic_done", "topic_title", "Never ask the founder to confirm first", "question tool", "Never tell the founder a topic's id", "stopped", "Work with no `topic` joins none"]) {
     assert.ok(t.includes(must), `holds: ${must}`);
   }
+  for (const gone of [/When in doubt, start one/i, /Start a topic with/i, /earlierMessages/, /third round/i, /Promotion/i, /opens its own/i, /no topic yet/i, /latest earlier messages/i, /instead of opening another/i]) assert.ok(!gone.test(t), `does not hold ${gone}`);
+  assert.equal((t.match(/topic_start/g) ?? []).length, 1, "topic_start is named once, to say it does nothing");
   for (const banned of [/keep as chat/i, /make this a topic/i, /handled quietly/i, /personal thread/i, /undo the sorting/i, /mark done/i]) assert.ok(!banned.test(t), `does not hold ${banned}`);
   assert.ok(t.length < 3500, "short enough to ride every reply of a project chat");
 });

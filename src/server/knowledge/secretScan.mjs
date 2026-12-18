@@ -8,7 +8,7 @@
 // Fails CLOSED: when the scanner library cannot be loaded, `scan` reports
 // `unavailable: true` and callers refuse to write.
 
-import { loadSecrets } from "../secrets.mjs";
+import { loadSecretsStrict } from "../secrets.mjs";
 
 export const REDACTED = "[REDACTED]";
 // Values shorter than this are never treated as secrets (a 4-char "true"
@@ -21,15 +21,15 @@ async function defaultLoadLint() {
   return { lintSource: core.lintSource, preset: builtin.presetRecommend };
 }
 
-/** Default Manta secrets-store values (strings ≥ MIN_SECRET_LENGTH). */
-export function defaultSecretValues() {
-  try {
-    return loadSecrets()
-      .map((s) => s?.value)
-      .filter((v) => typeof v === "string" && v.length >= MIN_SECRET_LENGTH);
-  } catch {
-    return [];
-  }
+/**
+ * Default Manta secrets-store values (strings ≥ MIN_SECRET_LENGTH), read STRICTLY: a store that can't be read or parsed THROWS (an unreadable
+ * store is not "no secrets"; `createSecretScanner` turns the throw into `unavailable`, so callers refuse like they do for a missing library).
+ * A missing store is empty. `path` is a test seam.
+ */
+export function defaultSecretValues(path) {
+  return loadSecretsStrict(path)
+    .map((s) => s?.value)
+    .filter((v) => typeof v === "string" && v.length >= MIN_SECRET_LENGTH);
 }
 
 function mergeRanges(ranges) {
@@ -44,11 +44,14 @@ function mergeRanges(ranges) {
 }
 
 /**
- * deps: loadLint() → {lintSource, preset} (injectable), secretValues() → string[].
+ * deps: loadLint() → {lintSource, preset} (injectable), secretValues() → string[] (it may throw: the scanner is then `unavailable`),
+ * secretsPath (a test seam for the default reader).
  * `scan(text)` → `{ clean, unavailable, hits: [{ source: "secretlint"|"store", ruleId?, range }] }`
  * `redact(text)` → `{ text, redacted, unavailable }`
+ * `snapshot()` → `{ scan, redact }` over ONE read of the secret values, for a caller that checks several texts of one piece of work.
  */
-export function createSecretScanner({ loadLint = defaultLoadLint, secretValues = defaultSecretValues } = {}) {
+export function createSecretScanner({ loadLint = defaultLoadLint, secretValues: readValues, secretsPath } = {}) {
+  const secretValues = readValues ?? (() => defaultSecretValues(secretsPath));
   let lintP = null;
   const lint = () => {
     lintP ??= loadLint().catch((e) => {
@@ -58,10 +61,9 @@ export function createSecretScanner({ loadLint = defaultLoadLint, secretValues =
     return lintP;
   };
 
-  async function scan(text) {
-    const content = String(text ?? "");
+  async function scanWith(content, values) {
     const hits = [];
-    for (const v of secretValues()) {
+    for (const v of values) {
       let from = 0;
       for (;;) {
         const i = content.indexOf(v, from);
@@ -87,9 +89,8 @@ export function createSecretScanner({ loadLint = defaultLoadLint, secretValues =
     return { clean: hits.length === 0 && !unavailable, unavailable, hits };
   }
 
-  async function redact(text) {
-    const content = String(text ?? "");
-    const r = await scan(content);
+  async function redactWith(content, values) {
+    const r = await scanWith(content, values);
     const ranges = mergeRanges(r.hits.map((h) => h.range));
     let out = "";
     let pos = 0;
@@ -101,5 +102,20 @@ export function createSecretScanner({ loadLint = defaultLoadLint, secretValues =
     return { text: out, redacted: ranges.length, unavailable: r.unavailable };
   }
 
-  return { scan, redact };
+  /** One read of the secret values. A store that can't be read makes every check `unavailable`: nothing is scanned against a guess. */
+  function snapshot() {
+    let values;
+    try {
+      values = secretValues();
+    } catch (e) {
+      console.warn("[knowledge] secret scanner unavailable: the secrets store can't be read:", e?.message ?? e);
+      return {
+        scan: async () => ({ clean: false, unavailable: true, hits: [] }),
+        redact: async (text) => ({ text: String(text ?? ""), redacted: 0, unavailable: true }),
+      };
+    }
+    return { scan: (text) => scanWith(String(text ?? ""), values), redact: (text) => redactWith(String(text ?? ""), values) };
+  }
+
+  return { scan: (text) => snapshot().scan(text), redact: (text) => snapshot().redact(text), snapshot };
 }

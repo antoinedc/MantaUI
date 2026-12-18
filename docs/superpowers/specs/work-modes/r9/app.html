@@ -1,0 +1,956 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Manta · work modes, round 7 mockup</title>
+<style>:root{color-scheme:light;
+--canvas:light-dark(#F3F6FA,#0D1118);--surface:light-dark(#FFFFFF,#151A23);--sunk:light-dark(#EBF0F6,#111620);--hover:light-dark(#F0F4F9,#1B212C);
+--line:light-dark(#E2E8F0,#252C38);--line2:light-dark(#CFD8E3,#323B49);
+--tx1:light-dark(#141B26,#E7ECF3);--tx2:light-dark(#475366,#AAB4C3);--tx3:light-dark(#687587,#8590A1);
+--brand:light-dark(#1764D8,#5AA2FF);--brand-2:#3FD2FF;--brand-deep:#125DCE;--brand-bg:light-dark(#E8F1FE,#14243F);--brand-grad:linear-gradient(120deg,#3FD2FF 0%,#1D6FE6 60%,#125DCE 100%);
+--on-brand:light-dark(#fff,#0D1118);
+--ok:light-dark(#127A52,#4FCB91);--ok-bg:light-dark(#E7F6EF,#132A20);
+--wait:light-dark(#8A5800,#E5B85C);--wait-bg:light-dark(#FBF2DF,#2B2414);
+--bad:light-dark(#C0352B,#F17D72);--bad-bg:light-dark(#FCECEA,#2E1715);
+--sans:"Inter Variable",Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;--mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
+--r:12px;--ease:cubic-bezier(.2,.8,.2,1)}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:var(--canvas);color:var(--tx1);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+::selection{background:var(--brand-bg)}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:6px}
+[tabindex="-1"]:focus{outline:none}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--brand);text-decoration:none}a:hover{text-decoration:underline}
+.new{display:inline-block;font:600 9.5px/1 var(--sans);letter-spacing:.04em;text-transform:uppercase;background:#C026D3;color:#fff;border-radius:3px;padding:3px 4px;margin-left:6px;vertical-align:2px}
+/* manta mark + loader (geometry from MantaLoader.tsx) */
+.mark{display:inline-block;background:var(--mark) center/contain no-repeat;flex:none}
+.ml{position:relative;display:inline-grid;place-items:center;flex:none}
+.ml svg{position:absolute;inset:0}
+.ml .o{animation:cw .9s linear infinite;transform-origin:center}.ml .i{animation:ccw 1.4s linear infinite;transform-origin:center}
+@keyframes cw{to{transform:rotate(360deg)}}@keyframes ccw{to{transform:rotate(-360deg)}}
+.ml.still .o,.ml.still .i{animation:none}
+/* window */
+.win{display:grid;grid-template-columns:236px 1fr;height:100vh}
+.side{background:var(--sunk);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px 10px;gap:2px;overflow:auto}
+.lights{display:flex;gap:8px;padding:4px 8px 12px}.lights i{width:12px;height:12px;border-radius:50%;background:light-dark(#D3DAE3,#343C48)}
+.brand{display:flex;align-items:center;gap:10px;padding:4px 10px 14px;font:650 15px var(--sans);letter-spacing:-.01em}
+.brand .mark{width:26px;height:17px}
+.side .grp{font:500 12px var(--sans);color:var(--tx3);padding:14px 10px 6px}
+.nav{display:flex;align-items:center;gap:10px;min-height:32px;padding:6px 10px;border-radius:8px;color:var(--tx2);text-decoration:none}
+.nav:hover{background:var(--hover);text-decoration:none}.nav[aria-current=page]{background:var(--surface);color:var(--tx1);font-weight:550;box-shadow:0 0 0 1px var(--line),0 1px 2px rgb(16 40 80/.06)}
+.nav .cnt{margin-left:auto;font:600 11.5px var(--sans);color:var(--brand);background:var(--brand-bg);border-radius:10px;padding:1px 7px}
+.nav .run{margin-left:auto;font-size:12px;color:var(--tx3)}
+.nav svg{width:16px;height:16px;flex:none;color:var(--tx3)}
+.side .foot{margin-top:auto;display:flex;gap:8px;align-items:center;font-size:12px;color:var(--tx3);padding:10px}
+main{overflow:auto;min-width:0;position:relative}
+.top{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:10px;height:52px;padding:0 32px;background:color-mix(in srgb,var(--canvas) 86%,transparent);backdrop-filter:blur(8px);font-size:13px;color:var(--tx3)}
+.top::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;background:linear-gradient(90deg,var(--line),color-mix(in srgb,var(--brand) 35%,var(--line)) 50%,var(--line))}
+.top b{color:var(--tx1);font-weight:550}
+.seg{display:inline-flex;background:var(--sunk);border-radius:9px;padding:2px;margin-left:auto}
+.seg button,.seg a{border:0;background:none;padding:4px 12px;border-radius:7px;color:var(--tx2);cursor:pointer;font-size:13px;text-decoration:none}
+.seg [aria-selected=true]{background:var(--surface);color:var(--tx1);box-shadow:0 1px 2px rgb(16 40 80/.1);font-weight:550}
+.page{max-width:880px;margin:0 auto;padding:36px 32px 140px}
+h1{font:620 27px/1.2 var(--sans);letter-spacing:-.018em;margin:0;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.lede{font-size:16px;line-height:1.55;color:var(--tx2);margin:8px 0 0;max-width:64ch}.lede b{color:var(--tx1);font-weight:550}
+.pill{display:inline-flex;align-items:center;gap:6px;font:550 12.5px var(--sans);border-radius:99px;padding:3px 10px 3px 8px}
+.pill.ok{background:var(--ok-bg);color:var(--ok)}.pill.you{background:var(--brand-bg);color:var(--brand)}.pill.wait{background:var(--wait-bg);color:var(--wait)}
+.pill i{width:7px;height:7px;border-radius:50%;background:currentColor}
+h2{font:600 13px/1.3 var(--sans);color:var(--tx2);margin:0 0 10px;display:flex;align-items:center;gap:8px}
+h2 .c{color:var(--tx3);font-weight:500}
+section{margin:0 0 36px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 1px 2px rgb(16 40 80/.05)}
+.btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.btn{border:1px solid var(--line2);background:var(--surface);border-radius:8px;padding:6px 12px;font-weight:550;font-size:13px;cursor:pointer;min-height:32px;box-shadow:0 1px 2px rgb(16 40 80/.05);text-decoration:none;color:var(--tx1);display:inline-flex;align-items:center;gap:6px}
+.btn:hover{background:var(--hover);text-decoration:none}.btn.p{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}.btn.p:hover{filter:brightness(1.06)}
+.btn.ghost{border-color:transparent;background:none;box-shadow:none;color:var(--tx2)}.btn.ghost:hover{background:var(--hover)}
+.btn:disabled{opacity:.6;cursor:default}
+.muted{color:var(--tx3)}.small{font-size:12.5px}
+.hide{display:none!important}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-width:900px){.win{grid-template-columns:1fr}.side{display:none}.page{padding:24px 18px 120px}}
+/* needs-you card */
+.ask{padding:18px 20px 16px;border-top:1px solid var(--line)}.ask:first-child{border-top:0}
+.ask-h{display:flex;gap:10px;align-items:baseline;font-size:12.5px;color:var(--tx3)}
+.ask-h a{margin-left:auto;font-weight:500}
+.ask .q{font:600 15.5px/1.4 var(--sans);margin:4px 0 4px;letter-spacing:-.005em}
+.ask .ctx{color:var(--tx2);margin:0 0 12px}
+.opts{border:0;margin:0 0 12px;padding:0;display:grid;gap:6px}
+.opts legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.opt{display:grid;grid-template-columns:18px 1fr;gap:10px;align-items:start;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;transition:border-color .15s,background .15s}
+.opt:hover{background:var(--hover)}
+.opt:has(input:checked){border-color:var(--brand);background:var(--brand-bg);box-shadow:0 0 0 1px var(--brand) inset}
+.opt input{margin:2px 0 0;accent-color:var(--brand);width:16px;height:16px}
+.opt b{font-weight:550}
+.opt small{display:block;color:var(--tx2);font-size:12.5px;margin-top:1px}
+.rec{display:inline-block;font:600 11px var(--sans);color:var(--ok);background:var(--ok-bg);border-radius:99px;padding:1px 7px;margin-left:8px;vertical-align:1px}
+.opt textarea{display:block;width:100%;margin-top:6px;border:1px solid var(--line2);border-radius:8px;padding:6px 8px;background:var(--surface);resize:vertical;min-height:34px;font-size:13.5px}
+.opt textarea:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-bg)}
+.ask-f{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ask .then{margin:10px 0 0;font-size:12.5px;color:var(--tx3)}.ask .then b{color:var(--tx2);font-weight:550}
+.ask .err{color:var(--bad);font-size:13px}
+.ask fieldset:disabled{opacity:.6}
+.done-row{display:flex;gap:10px;align-items:flex-start;padding:14px 20px;border-top:1px solid var(--line);color:var(--tx2);animation:fadein .35s var(--ease)}
+.done-row:first-child{border-top:0}
+.done-row .ck{width:18px;height:18px;border-radius:50%;background:var(--ok-bg);color:var(--ok);display:grid;place-items:center;flex:none;margin-top:1px}
+.done-row .ck svg{width:11px;height:11px}
+.done-row b{color:var(--tx1);font-weight:550}
+@keyframes fadein{from{opacity:0;transform:translateY(-3px)}}
+.opt textarea{display:none}.opt:has(input:checked) textarea{display:block}
+.page{position:relative}
+[hidden]{display:none!important}
+/* r5: status logo (mask of the mark, coloured by state) */
+.logo{display:inline-block;width:18px;height:12px;flex:none;-webkit-mask:var(--mark) center/contain no-repeat;mask:var(--mark) center/contain no-repeat;background:var(--c,var(--tx3))}
+.logo.run{--c:var(--brand);animation:breathe 2.6s ease-in-out infinite}
+.logo.ok{--c:var(--ok)}.logo.bad{--c:var(--bad)}.logo.wait{--c:var(--wait)}.logo.you{--c:var(--brand)}.logo.idle{--c:var(--tx3);opacity:.45}.logo.q{--c:var(--line2)}
+@keyframes breathe{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.92)}}
+.mock{position:fixed;left:12px;bottom:12px;width:212px;z-index:60;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;background:#111;color:#ddd;font:12px var(--sans);padding:8px 10px;border-radius:9px;box-shadow:0 6px 20px rgb(0 0 0/.2)}
+.mock b{color:#F0ABFC;width:100%}.mock button{background:#2a2a2a;border:0;color:#eee;border-radius:6px;padding:3px 8px;cursor:pointer}.mock button[aria-pressed=true]{background:#eee;color:#111}
+main{background-image:radial-gradient(55% 340px at 28% 0%,color-mix(in srgb,var(--brand-2) 11%,transparent),transparent 70%);background-repeat:no-repeat}
+.screen[hidden]{display:none}
+.nav .lg{width:18px;display:grid;place-items:center}
+:root{--mark:url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAqCAYAAAADBl3iAAAONklEQVR42t1ae3Bc5XX/ne+7+5B25ZUtW7ZlGxKCDbExAezUgAHZaYwDJQUK64QaagKUgbQkJdAwaWe6UjIpTGBISNtQaNPySEmRXEwSHgEcbIXUBoLHgB9gGwx+ynrY1mO1j3u/c07/uHdXEmYmhGIBuTM7o7t7v3u/3+Oc853vChjLQ5UAYMEv1p//udcOPLVoc2/PgvW7ZOHWw9sXv7z/nlk/bPskACCXM2M1JTtWD8q2qd0618hZz791WeL4me02mZlpqbbWS2bIiyUbYhPq5tH4yRfZExb8vP9bXz0MwKCjQ4/2vMaM6bYsBKrk1dbdUhNPWBkKAg4CiAYQF6jf5/yGYyceO/nUU1eASJsXtYzJ3MxYqU8ATnr0N/O0Nj3bH2AhkAcyoHAKBIhX6hcVL/lnAGzjImj4/cedAFVCFgCR1h13wrdtTSLGKsoKEhEIMzgQcCAm6Pc12Tj1pNmPbryunYjnvaTex5qAbFubVQDtRLzw6ZfvzDRMPE/6A4HAimOwE3Ag0EAgvoIdE+XLUtc0845Z9z574Yb5FORUDdrajlquoqOheBYwswFtJRIA5syO7d9PHTPza1xwrCJWFGAWqChEBBAAivDcOfW8JHHgu3xX59e3LDvxR5X7NrestR1YK2ht1XDEh01AWNYoC1D3WtCiRZAINADgnNVbzvYbmv4x0VB/Fvp8VhGrSlDRECwLhBWIzlUUqoA6UZAhjtXAP9j7JHfv/t62689Y+45nm+YWmI45UGyBogUKIvy+xNB7vi6nlG0ZAdQYgR75rDNuf6ARJ5/6OZ04dXlNMnUBEkn4AyUmhdURQCEKiUhQ1vAjgGpIAlgUokq1GSPFPIL8wK9dX09bYc/Ojr23fnkHgPKRsyRkHxbbvWUtdWztUbRnBSB9fwREVkYUw+829sQ775wSnzF3SrqxaRYofgriyfmJxLiTTWpcIxPg+stQYQHIKAtkBHAVQCMHiCjAkfqioYZacYYwBIYSKYISZOAwk7od5SDYMpQf2GzKwVb2+3bEBnZ27rrjr7uOcECbhvljGd6VjCMIyKmarQC9A7Q3+8EnZqWapp2SSGZO8tLJE8DeLInHp8LYhli6FmQACQA3BEi5zCFgscqoKl61vijAgEikftUVoQMggEKj3BC6BCxMoiDrWXgJKHlgIWi5CJSHQCy9QTHfqX7wqnPuxeDwgY2FHU9v7n/87sOjyNjSomhtlSMIyKmaFkCJQpZOvun2xsySJYulrv4LSNctMLHYTK+uzvM8QBnQIPr4DGEWERVlJWE1qkrDwIaVrqrPGgEDVATKIxUPHaCqoIgIZQEq34soVFU5ukrUqMAQDMjGABMLQ6uQh5Ty+6U89BwGB37W1/f8k/33t/aF5Ukt2kkAhGvzrKqtKH7WymcX8nGzVsTi6Qvj4zKNFAPUB7QMKAtDRFmElIUgSqIIrVmJYYnA8jDYMOFFhLCGoBXVuB8GFxITfhARNgwe0e8Vl0AjF4kC7BSiCoFCABI1ZDwirwbqArjS4C6X72sv7nrh3t5HbtlR6TkIqgQiPeWxF8+snzE9l0xPOFfSCbgCIGVmiliGgiCgKpgR1lXB6Ph2oWoj1a+Mw4gxqsPWJx1xXiEhcoqKhr8jHA+JSFCN3CPD3zNXiQKrQiEqBFJjYRPg4sCQBMW7aGD1d3bd31oiAHT2c9tus1Nn3BxP1xgZgKo4EVGjIKrGq0ago/odghsBphLDzKoMElexfUhEhQTwcLlDpB5F8w3Bogo6HBhWNqMEFVEVpTBJChCFhlbGiQyHi0gUVoA6AZxTZTBMzKNYGm6w5wX4g8tp4as97ampEy91fQjgAhWFpwID1fAeXClXw6qDhwmoTFpEASUQLLhYEmE1GpW4qjMqNmatqk0jgFdAq1JVRaq0BCICihmwA5gjoAwVATGiyqKjwbNE1yogqqpG4JyCnZhEQ9zlu3u9mMhkDDBMjY2xi0GKgAa+qKooixGGGWX56G9EylcVhYEUBlXKpX5vXFO9lPpFhUzFAe+sBBWVRya9qmIqgAKkIXiFExsfZ1x/1yEtl1I2WZ9QF0T3HFFJWEDVVaUALkw4YeNhrCHPklios9By/yEqFTZQDjC/fGT9mUG6/nSqrVsYS6Tme/H0dBP3wAXA5YeUWQSsRgSkLnwgRZMVrsa2GC9JxX1v/sqryfix+mnnl/t6GCCLaumTUHkOwY0kYmTtryZBAFBmWzPBBoXeddq7/3Uvc+zl4hc9VTVVtUVDm1dCSkhUVCDkWcShDuDiwRJcYSMpVouY3xQOvbb54Lpb9h+xDjg+9+C4zGmfWWDqGpc4TZxnbPIk6yXh8kVwucRh9oeBjMgJFYeAxJqUFnZuvtprmPpFO67xEu7vYZCxVfWjKhCCpSijh+dUDQsFyECFxdRkjCv0rw/2bP1OcvKch9S5enFlBYggGLa5KOBYlBWG4obUg5SHiuIX1ktQaCv17V57cN2N296x6DHhWr6tzXRPyh6xlgcQm/ufG86h5IQr1EtfgGSmAaUitFRiqJK4MM5RyRXMamwN+fnCrn3/lVs0dfk/tCdqM/OlMCggMpFNVR1XwztUTAFxCrJEIIADQFQoXms4CPYMPv3Pp6f+6PKHvPTEZs4fFJJI/aivgBMBK6ypMeoEXBp4Tf2BB4tDXSt7f339jlG9yzIYoB2VZTK96xK4vd0gmx21BJ7+d23Tkk0nXhWvnbjCJDOfklIZXCo4sFhoGBrMCgkCNjUTbdC987v+gZ13pT59xjYDynC5RGAHkEfKCgnKYTeuBFJRIo+kXIBwObDxVAxQhpAEva/PdwUzu7bx0z/lUj+TGgtmgF0U40aMTVtSAhcPvSDB0J17nvjJo0C7Pwp0e4sCrfL7NkOUbWsbRcakbC5df/YVy4HYTbFE/UwuDIHLRVZWK2GMKyGu5Ad+9ys/nzFh1oLFycmz2lxhkMWxBj1vtnvjmr4ALz0eflEBAnlJqCvnSz3b7/LSU26wXrLOJsaZoOuNb+59cOntx1yx7i1D8WMlKCopDClUBUzwPFKC+vl14ue/v/uXF/1PtRdoXuOhY628G+j31w5X+vHWxQ4Ajvv8bRlv0QXXOdTcZGPpSTLUp8KqqsaIc2y9cTY4+PYP995z1ten/c2Lq+J1ky6CE5T7ux4vH+78aXrG/AdR6lcIg2IpUzqw5VJKNf1JPDPlK/Dz4MHuF/bet/j0GZesvs5LTb2bi4eYRCxEmMha69WBy0O7NRjM7XrivPuqcLIPW7Qvk/faFr+P/QCl5twwEU3Xr5qRzHwqB5O6mhCDG+pjdQ5ECSOlYvfAjk0n2glBunb6vE3GS2U0Vkd929eemRk/7ab4+GMvgQLB4b0rBzp/e2vm+PM2QHxVlrLfs+2zXYdee/2YzOkbbXzCHHVlVgFZL2UlyPviD/4o6H39u50bbu4Nbd5u0L6Mx2BLjDQEr9ScW+Ptv/viPTtvO/macvcbf+wOda0znLTkElbyBd+UqbG2vv7SQ6uu3etK5Xtg68gwYdzkEy4b7D/wLxwA6gDt7/5xsvGUbykzlA1x3/67ulZ9efO02JylVlNzpDgUkHieZ9JWSsVfcbF74e6nLrixc8PNvciqBZG+H/D/zz3BiIhcziCrdt+/L312179+ttnv61oh+cHNNrAJqxmypmEFkLW8b+8PON/Xo+xAXvzCRHCoGAz1+K6cH/JjyUUm3niROKM81Ler+OamWwHAUuYKG5tMFsm4FAe2B/m9f/H2E2d9fs/q7EvIqgWU0E784W2Jjd4BtVj5JYYqJs3OpuOfuOIqL9l0tUI/6R9+Ze6BNdfsmnzZk/fGG2b+JZcHhVxxn1KiCWQNhEiZ2Zik9Q9u+0rPLy6+L7XgB5Mb6k5+OWZr9gal7vvz+1Y/cOiNfxqAKqEFhFaSj+KmKCGrZoQqsUlL2uYYZHZ0PXNuIXPxw5fWNs5tgwuYTNyqK4XdG7Mzttbjwa6nu1YtWYqcmoZnvpeyMu0T3c9fvmkUye/T6mO1La4heCU0r/EABD3PLHu565l1RQCQRENBxIP4AXFxUMT3oX4gJNbIUN+A69r8tXCPogUH190yGIKnsKRB6YMGfxTfC5CiY7ELN1NzBvO+aAFSK+5sUgMwC7EYcqKknpCQcYP7rj247sZtyLab4S2rXLhS6ljsftfm5kfnvcA7j+Y1HjoWu3TzHRNrms541dqaKWAfxFAQqaWULR/e1trz1CUt0VYVYwyPo/fqKZczQItBK7nMZ1bUe9NOX2limalaHhQSEqKYRwq4w9tzPU9f8u0PA/xRcIASsjCYDa1k6YnLO04jU/NvhmpPk/JgYGA8z8sQ/Hw3F7r/6sDj5688GsltDAk4EjQAjL/4v0/yMsdfKUh81cKrIb8AS7XQUh8kGHhEBju/2bPmyjc/LOU/AAKU0AaDZcOTn5R9bIqmGs+Hjf8pRJfaeH0SfhnkfFC5PKCBe4pKA3d1Prn0f49WWRsbAnJqqmpPak6PP/fvz0ci8yUbr1saT89IKQPc3wkpDfSSX9xEpYOP0eBbj3R13Pj28PgW/K5O7aNJQMWys2fHx5/1wA2eN+FvvdrJk6V8CDp0YC9csF4db3Sl4ivlns0bC899o3MUcQA+qFXc2BPQphbLiOuvfP5sLzXxIS9WM13yvS9pqfiw5jvX9G5/aBu2tuePeIO8aK19L735R/vIhi8Zx39j32UNN+wOGq/d8ePGC1fNfdfrcms8ZNts5c3Tx/+IrDv+mheWTbpu01sTso8vGf0vMGrDaz5+gN/DQkgJLdCafa9MR0yWx/b/9pyen121Bzn1AAjCTVTGH+wRqZ+88D/+PJb9ySkAgHkvxf5Q4P0f3VlzmByE1LQAAAAASUVORK5CYII=)}
+/* boot: the circling loader is only for short loads */
+#boot{position:fixed;inset:0;z-index:80;background:var(--canvas);display:grid;place-items:center;transition:opacity .35s}
+#boot.gone{opacity:0;pointer-events:none}
+/* activity */
+.acth{display:flex;align-items:center;gap:8px;margin:0 0 6px}.acth h2{margin:0}
+.acth select{margin-left:auto;border:1px solid var(--line2);background:var(--surface);border-radius:8px;padding:5px 8px;font-size:13px}
+.act{list-style:none;margin:0;padding:6px 0}
+.row{display:grid;grid-template-columns:72px 30px 1fr auto;align-items:start}
+.ph{font:600 12px/20px var(--sans);color:var(--tx3);padding:10px 0 0;text-transform:uppercase;letter-spacing:.05em}.ph.on{color:var(--brand)}
+.rl{position:relative;align-self:stretch;display:grid;justify-items:center;align-items:start;padding-top:13px}
+.rl::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:2px;margin-left:-1px;background:var(--line)}
+.row.first .rl::before{top:18px}.row.last .rl::before{bottom:calc(100% - 18px)}
+.row.now .rl::before{background:linear-gradient(var(--brand-2),var(--brand))}
+.row.next .rl::before{background:repeating-linear-gradient(var(--line2) 0 4px,transparent 4px 8px)}
+.rl .dotbg{position:relative;z-index:1;background:var(--surface);padding:2px 1px;border-radius:4px;display:grid}
+.row .b{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:1fr auto;gap:12px;padding:8px 10px;border-radius:10px;grid-column:3/5}
+.row .b:hover{background:var(--hover)}.row .b:hover .t{color:var(--brand)}
+.row .b:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.row.now .b{background:color-mix(in srgb,var(--brand-bg) 60%,transparent);border-radius:0}
+.row:not(.now)+.row.now .b{border-radius:10px 10px 0 0}.row.now:has(+.row:not(.now)) .b{border-radius:0 0 10px 10px}
+.row:not(.now)+.row.now:has(+.row:not(.now)) .b{border-radius:10px}
+.t{font-weight:500}.t .id{color:var(--tx3);font-weight:450;margin-right:6px}
+.s{color:var(--tx2);font-size:13px}
+.r{color:var(--tx3);font-size:12.5px;white-space:nowrap;text-align:right;line-height:1.35;padding-top:2px}
+.r .mdl{display:block;font-size:11.5px;color:var(--tx3);opacity:.85}
+.row.gap .ph,.row.gap .rl{padding-top:24px}.row.gap .b{margin-top:14px}
+.morebtn{all:unset;cursor:pointer;color:var(--brand);font-size:13px;font-weight:500;padding:9px 10px}
+.morebtn:hover{text-decoration:underline}
+.backlog{margin:6px 0 0 102px;font-size:12.5px;color:var(--tx3)}
+.inert{color:var(--tx3);cursor:default;text-decoration:underline dotted;text-underline-offset:3px}
+.bar{position:sticky;bottom:0;padding:14px 32px 20px;background:linear-gradient(transparent,var(--canvas) 40%)}
+.bar form{max-width:816px;margin:0 auto;display:flex;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line2);border-radius:14px;padding:6px 6px 6px 12px;box-shadow:0 10px 30px -14px rgb(16 60 140/.25)}
+.bar input{flex:1;border:0;background:none;font-size:14px;min-height:30px}.bar input:focus{outline:none}
+.bar form:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-bg)}
+.ack{max-width:816px;margin:0 auto 8px;font-size:13px;color:var(--tx2);background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+/* panels */
+dialog.sheet{margin:0 0 0 auto;height:100vh;max-height:100vh;width:min(500px,92vw);border:0;border-left:1px solid var(--line);padding:0;background:var(--surface);color:var(--tx1);box-shadow:-20px 0 40px -20px rgb(16 40 80/.3);overscroll-behavior:contain}
+dialog.sheet::backdrop{background:rgb(13 20 35/.2);overflow:hidden;overscroll-behavior:contain}
+dialog.sheet[open]{animation:slide .26s var(--ease)}@keyframes slide{from{transform:translateX(24px);opacity:0}}
+.sh{padding:22px 24px 18px;border-bottom:1px solid var(--line)}
+.x{float:right;border:0;background:none;font-size:20px;line-height:1;cursor:pointer;color:var(--tx3);padding:4px 8px;border-radius:6px}
+.sh h3{font:600 18px/1.3 var(--sans);margin:8px 0 4px}
+.kv{display:grid;grid-template-columns:100px 1fr;gap:8px 12px;padding:16px 24px;border-bottom:1px solid var(--line);font-size:13px;margin:0}.kv dt{color:var(--tx3)}.kv dd{margin:0}
+.sb{padding:18px 24px}.sb .row{grid-template-columns:0 30px 1fr auto}.sb .row .b{cursor:default}.sb .row .b:hover{background:none}.sb .row .b:hover .t{color:inherit}
+.acts{display:grid;gap:8px;margin-top:16px}
+.acts .btn{flex-direction:column;align-items:flex-start;gap:0;padding:8px 12px;text-align:left}
+.acts small{font-weight:400;color:var(--tx3);font-size:12px}
+.cx h4{font:600 13px var(--sans);color:var(--tx2);margin:18px 0 6px}
+.cx p,.cx li{color:var(--tx1);margin:0 0 8px}.cx ul{padding-left:18px;margin:0}
+.gen{font-size:12px;color:var(--tx3);border-top:1px solid var(--line);margin-top:18px;padding-top:12px;display:flex;gap:8px;align-items:center}
+.ctxl{all:unset;cursor:pointer;color:var(--brand);font-weight:500;font-size:12.5px;margin-left:auto}.ctxl:hover{text-decoration:underline}
+.why{display:block;background:var(--sunk);border-radius:8px;padding:8px 10px;margin:0 0 12px;font-size:13px;color:var(--tx2)}
+.why b{color:var(--tx1);font-weight:550}
+/* home */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px}
+.pc{all:unset;box-sizing:border-box;cursor:pointer;display:block;padding:18px 18px 14px;transition:box-shadow .2s,border-color .2s}
+.pc:hover{border-color:var(--line2);box-shadow:0 8px 24px -12px rgb(16 60 140/.22)}
+.pc:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.pc h3{margin:0;font:600 16px/1.2 var(--sans);display:flex;align-items:center;gap:8px}
+.pc .sent{color:var(--tx2);font-size:13.5px;margin:6px 0 0}
+.chip{font:550 12px var(--sans);border-radius:99px;padding:2px 9px;background:var(--brand-bg);color:var(--brand);margin-left:auto}
+.strip{display:grid;grid-template-columns:repeat(24,1fr);gap:3px;align-items:end;height:34px;margin-top:14px}
+.strip i{display:block;background:color-mix(in srgb,var(--brand) 24%,var(--line));border-radius:2px}
+.strip i.now{background:var(--brand-grad)}.strip i.zero{background:var(--line)}
+.axis{display:flex;justify-content:space-between;font-size:11.5px;color:var(--tx3);margin-top:5px}
+.run{display:inline-flex;align-items:center;gap:6px;color:var(--brand);font-weight:500}
+/* chat */
+main#chat{background:light-dark(#E9EEF5,#0B0F15)}
+.conv{max-width:740px;margin:0 auto;padding:28px 32px 150px}
+.day{text-align:center;font-size:12px;color:var(--tx3);margin:4px 0 18px}
+.me{margin:22px 0 10px auto;width:fit-content;max-width:76%;background:var(--brand);color:var(--on-brand);border-radius:14px 14px 4px 14px;padding:9px 14px;box-shadow:0 2px 6px -2px rgb(16 60 140/.3);transition:box-shadow .6s}
+.me.hl{box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-2) 60%,transparent)}
+.mt{display:grid;grid-template-columns:28px 1fr;gap:10px;margin:0 0 12px}
+.av{width:28px;height:28px;border-radius:50%;background:var(--surface);border:1px solid var(--line);display:grid;place-items:center}
+.bub{background:var(--surface);border:1px solid var(--line);border-radius:4px 14px 14px 14px;padding:11px 14px;box-shadow:0 1px 2px rgb(16 40 80/.06)}
+.bub p{margin:0 0 8px}.bub p:last-child{margin:0}
+.ref{all:unset;cursor:pointer;font:550 12.5px var(--sans);color:var(--brand);background:var(--brand-bg);border-radius:5px;padding:1px 6px}
+.ref:hover{text-decoration:underline}.ref:focus-visible{outline:2px solid var(--brand)}
+.st{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--tx2);padding:7px 14px 7px 10px;background:var(--surface);border:1px solid var(--line);border-radius:99px;margin:14px auto;width:fit-content}
+.st .tm{color:var(--tx3);font-size:12px}
+.qa{margin:6px 0 12px 38px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.det{font:12.5px var(--mono);color:var(--tx2);background:light-dark(#F7F9FC,#121722);border:1px dashed var(--line2);border-radius:10px;padding:8px 12px;margin:6px 0 12px 38px}
+.switch{display:inline-flex;align-items:center;gap:8px;margin-left:12px;font-size:13px;color:var(--tx2);cursor:pointer}
+.switch input{appearance:none;width:30px;height:18px;border-radius:9px;background:var(--line2);position:relative;cursor:pointer;margin:0}
+.switch input::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .2s}
+.switch input:checked{background:var(--brand)}.switch input:checked::after{transform:translateX(12px)}
+.states{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
+.states button{border:1px solid var(--line2);background:var(--surface);border-radius:99px;padding:4px 12px;font-size:12.5px;cursor:pointer}
+.states button[aria-pressed=true]{background:var(--brand);color:var(--on-brand);border-color:var(--brand)}
+main.screen:focus,main.screen:focus-visible{outline:none}
+/* r6 */
+.side .addp{margin-left:auto;border:0;background:none;color:var(--tx3);border-radius:6px;width:22px;height:22px;display:grid;place-items:center;cursor:pointer;text-decoration:none}
+.side .addp:hover{background:var(--hover);color:var(--tx1)}
+.grp{display:flex;align-items:center}
+.side .bottom{margin-top:auto;display:grid;gap:2px}
+.pillbtn{all:unset;cursor:pointer;border-radius:99px}.pillbtn:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+[popover].rule{margin:0;inset:auto;position:fixed;top:120px;left:calc(50% - 60px);width:420px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--tx1);padding:14px 16px;box-shadow:0 18px 40px -16px rgb(16 40 80/.3);font-size:13px}
+.rule table{border-collapse:collapse;width:100%;margin-top:8px}.rule td{padding:5px 6px;border-top:1px solid var(--line);vertical-align:top}.rule td:first-child{white-space:nowrap;font-weight:550}
+.rule .yes{color:var(--brand);font-weight:600}
+.esum{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:8px 10px;border-radius:10px;grid-column:3/5}
+.esum .l1{font-weight:500}.esum .l2{color:var(--tx2);font-size:13px}
+.esum button{grid-row:1/3;grid-column:2;align-self:center}
+.more-ans{all:unset;cursor:pointer;color:var(--brand);font-size:13px;font-weight:500;margin:0 0 10px}
+.opt.more{display:none}.opts.open .opt.more{display:grid}
+/* chat steps */
+.steps{all:unset;cursor:pointer;display:inline-flex;gap:6px;align-items:center;font-size:12.5px;color:var(--tx3);margin:6px 0 0 2px;padding:2px 6px;border-radius:6px}
+.steps:hover{background:var(--hover);color:var(--tx2)}.steps:focus-visible{outline:2px solid var(--brand)}
+.steps svg{width:12px;height:12px;transition:transform .2s}.steps[aria-expanded=true] svg{transform:rotate(90deg)}
+.stepl{list-style:none;margin:8px 0 2px;padding:10px 12px;background:var(--sunk);border-radius:10px;font-size:13px;display:grid;gap:6px}
+.stepl li{display:grid;grid-template-columns:16px 1fr auto;gap:8px;align-items:start;color:var(--tx2)}
+.stepl li b{color:var(--tx1);font-weight:500}
+.stepl li .tm{color:var(--tx3);font-size:12px}
+.stepl .ic{width:14px;height:14px;margin-top:3px;color:var(--tx3)}
+.st.exp{cursor:pointer;border:1px solid var(--line)}.st.exp:hover{border-color:var(--line2)}
+.st .chev{width:12px;height:12px;color:var(--tx3);transition:transform .2s}.st[aria-expanded=true] .chev{transform:rotate(90deg)}
+.stbody{max-width:560px;margin:-6px auto 14px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:13px;color:var(--tx2)}
+.chatwrap{display:grid;grid-template-columns:1fr;min-height:calc(100vh - 52px)}
+.chatwrap.withpanel{grid-template-columns:1fr 340px}
+.apanel{border-left:1px solid var(--line);background:var(--surface);padding:18px 18px 120px;position:sticky;top:52px;height:calc(100vh - 52px);overflow:auto}
+.apanel h3{margin:0 0 4px;font:600 14px var(--sans)}
+.bub.sel{box-shadow:0 0 0 2px var(--brand)}
+/* composer */
+.cmp{max-width:740px;margin:0 auto}
+.pend{display:flex;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:0 0 8px;font-size:13px;color:var(--tx2)}
+.pend b{color:var(--tx1);font-weight:550}
+.shots{display:flex;gap:8px;align-items:center;margin:0 0 8px;font-size:12.5px}
+.shots .th{width:52px;height:36px;border-radius:6px;border:1px solid var(--line2);background:linear-gradient(135deg,#dfe7f2,#c9d6e8)}
+.tpop{background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 30px -14px rgb(16 40 80/.3);margin:0 0 8px;padding:6px;font-size:13px}
+.tpop .it{display:grid;grid-template-columns:18px auto 1fr auto;gap:10px;align-items:center;padding:6px 8px;border-radius:8px;cursor:pointer}
+.tpop .it.on,.tpop .it:hover{background:var(--brand-bg)}
+.tpop .it b{font-weight:550}.tpop .it span{color:var(--tx3);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tpop .sw{width:10px;height:10px;border-radius:3px}
+.tpop .foot{color:var(--tx3);font-size:11.5px;padding:6px 8px 2px;border-top:1px solid var(--line);margin-top:4px}
+.tag{font:550 11px var(--sans);background:var(--sunk);color:var(--tx2);border-radius:99px;padding:1px 7px}
+.bgbox{display:flex;gap:8px;align-items:center;font-size:12.5px;color:var(--tx2);margin:0 0 8px}
+.box{background:var(--surface);border:1px solid var(--line2);border-radius:14px;padding:10px 12px 8px;box-shadow:0 10px 30px -16px rgb(16 60 140/.28)}
+.box:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-bg)}
+.box textarea{display:block;width:100%;border:0;background:none;resize:none;font:14px/1.5 var(--sans);min-height:24px;max-height:160px;padding:2px 2px 6px;color:var(--tx1)}
+.box textarea:focus{outline:none}
+.achips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px}
+.achip{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:3px 6px 3px 4px;font-size:12.5px;background:var(--sunk)}
+.achip .pv{width:22px;height:22px;border-radius:4px;background:linear-gradient(135deg,#dfe7f2,#b9c9e2)}
+.achip .pv.doc{background:var(--surface);border:1px solid var(--line2)}
+.achip .pbar{width:40px;height:3px;border-radius:2px;background:var(--line);overflow:hidden}.achip .pbar i{display:block;height:100%;width:60%;background:var(--brand)}
+.achip button{all:unset;cursor:pointer;color:var(--tx3);padding:0 2px}
+.cfoot{display:flex;gap:4px;align-items:center}
+.ib{all:unset;cursor:pointer;width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--tx2)}
+.ib:hover{background:var(--hover);color:var(--tx1)}.ib:focus-visible{outline:2px solid var(--brand)}
+.ib svg{width:16px;height:16px}
+.mchip{all:unset;cursor:pointer;display:inline-flex;gap:6px;align-items:center;font-size:12.5px;color:var(--tx2);border:1px solid var(--line);border-radius:7px;padding:3px 8px;height:20px}
+.mchip:hover{border-color:var(--line2);color:var(--tx1)}.mchip b{font-weight:550;color:var(--tx1)}
+.mchip.on{background:var(--brand-bg);border-color:transparent;color:var(--brand)}
+.usage{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--tx3)}.ub{width:34px;height:5px;border-radius:3px;background:var(--line);overflow:hidden}.ub i{display:block;height:100%;background:var(--tx3)}
+.sp{flex:1}
+.send{all:unset;cursor:pointer;width:30px;height:30px;border-radius:9px;background:var(--brand);color:var(--on-brand);display:grid;place-items:center}
+.send svg{width:15px;height:15px}.send:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.stop{all:unset;cursor:pointer;width:30px;height:30px;border-radius:9px;background:var(--tx1);color:var(--surface);display:grid;place-items:center}
+.stop i{width:10px;height:10px;border-radius:2px;background:currentColor}
+.under{display:flex;gap:12px;align-items:center;font-size:12px;color:var(--tx3);padding:6px 4px 0}
+.under kbd{font:500 11px var(--sans);border:1px solid var(--line2);border-radius:4px;padding:0 4px;background:var(--surface)}
+.recrow{display:flex;gap:10px;align-items:center;min-height:34px}
+.wave{flex:1;display:flex;gap:2px;align-items:center;height:26px}.wave i{flex:1;background:var(--brand);border-radius:2px;opacity:.75;animation:wv 1.1s ease-in-out infinite}
+@keyframes wv{50%{transform:scaleY(.35)}}
+.recrow .tmr{font-size:12.5px;color:var(--tx2);min-width:62px}
+.recdot{width:8px;height:8px;border-radius:50%;background:var(--bad);animation:breathe 1.6s ease-in-out infinite}
+[popover].menu{margin:0;position:fixed;inset:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--tx1);padding:6px;box-shadow:0 18px 40px -16px rgb(16 40 80/.3);font-size:13px;width:300px}
+.menu .mi{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:1fr auto;gap:2px 10px;width:100%;padding:7px 9px;border-radius:8px}
+.menu .mi:hover,.menu .mi[aria-checked=true]{background:var(--brand-bg)}
+.menu .mi small{grid-column:1/3;color:var(--tx3);font-size:12px}
+.menu hr{border:0;border-top:1px solid var(--line);margin:5px 0}
+.cstates{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 18px}
+.cstates button{border:1px solid var(--line2);background:var(--surface);border-radius:99px;padding:4px 12px;font-size:12.5px;cursor:pointer}
+.cstates button[aria-pressed=true],.states button[aria-pressed=true]{background:var(--brand);color:var(--on-brand);border-color:var(--brand)}
+/* other screens */
+.tbl{width:100%;border-collapse:collapse;font-size:13.5px}
+.tbl th{text-align:left;font:550 12px var(--sans);color:var(--tx3);padding:10px 14px;border-bottom:1px solid var(--line)}
+.tbl td{padding:12px 14px;border-top:1px solid var(--line);vertical-align:top}
+.tbl tr:first-child td{border-top:0}
+.tbl a{font-weight:550;color:var(--tx1)}
+.av2{width:26px;height:26px;border-radius:8px;display:inline-grid;place-items:center;font:700 11px var(--sans);color:#fff;vertical-align:middle;margin-right:8px}
+.tabs{display:flex;gap:20px;border-bottom:1px solid var(--line);margin:18px 0 18px;font-size:13.5px}
+.tabs button{all:unset;cursor:pointer;padding:8px 0;color:var(--tx2);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs button[aria-selected=true]{color:var(--tx1);font-weight:550;border-color:var(--brand)}
+.setgrid{display:grid;grid-template-columns:200px 1fr;gap:28px}
+.setnav{display:grid;gap:2px;align-content:start;font-size:13.5px}
+.setnav .g{font:500 11.5px var(--sans);color:var(--tx3);padding:12px 10px 4px;text-transform:uppercase;letter-spacing:.05em}
+.setnav button{all:unset;cursor:pointer;padding:6px 10px;border-radius:7px;color:var(--tx2)}
+.setnav button[aria-current=true]{background:var(--surface);color:var(--tx1);font-weight:550;box-shadow:0 0 0 1px var(--line)}
+.srow{display:flex;justify-content:space-between;gap:16px;padding:14px 18px;border-top:1px solid var(--line);font-size:13.5px}.srow:first-child{border-top:0}
+.srow small{display:block;color:var(--tx3);font-size:12.5px}
+.chipf{all:unset;cursor:pointer;display:inline-flex;gap:8px;align-items:center;border:1px solid var(--line2);border-radius:9px;padding:7px 12px;font-size:13.5px;background:var(--surface)}
+.chipf:hover{border-color:var(--brand)}.chipf svg{width:15px;height:15px;color:var(--tx3)}
+.repo{display:grid;grid-template-columns:18px 1fr auto;gap:10px;align-items:center;padding:9px 12px;border-top:1px solid var(--line);font-size:13.5px;cursor:pointer}
+.repo:first-child{border-top:0}.repo:hover{background:var(--hover)}.repo[aria-selected=true]{background:var(--brand-bg)}
+.repo span{color:var(--tx3);font-size:12.5px}
+.mock{left:auto;right:12px}.asks[data-slot=project] .pj,#studyslot .pj{display:none}
+.cnt.rd{background:var(--ok-bg);color:var(--ok);margin-left:4px}
+.arow{display:grid;grid-template-columns:34px 1fr auto;gap:12px;align-items:start;padding:14px 18px;border-top:1px solid var(--line)}
+.arow:first-child{border-top:0}
+.akind{width:34px;height:34px;border-radius:9px;background:var(--sunk);display:grid;place-items:center;color:var(--tx2)}
+.akind svg{width:16px;height:16px}
+.arow .t{font-weight:550}.arow .m{font-size:12.5px;color:var(--tx3);margin-top:2px}
+.arow .pv{margin:8px 0 0;background:var(--sunk);border-radius:8px;padding:8px 10px;font-size:13px;color:var(--tx2);white-space:pre-line;max-height:5.4em;overflow:hidden}
+.arow .acts2{display:flex;gap:6px;align-items:center}
+.arow.seen{opacity:.6;transition:opacity .4s}
+.achat{display:grid;grid-template-columns:30px 1fr auto;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0 12px 38px}
+.achat .akind{width:30px;height:30px}
+.chip.ok{background:var(--ok-bg);color:var(--ok);margin-left:6px}
+.atitle{all:unset;cursor:pointer;font-weight:550;border-radius:4px;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color .15s}.atitle:hover{color:var(--brand);text-decoration-color:currentColor}.atitle:focus-visible{outline:2px solid var(--brand);outline-offset:2px}.q .atitle{font:inherit}.dayh{font:600 12px var(--sans);color:var(--tx3);padding:14px 18px 6px;border-top:1px solid var(--line)}.dayh:first-child{border-top:0}.dayh+.arow{border-top:0}.fgroups{display:grid;gap:8px;margin:20px 0 20px;padding:12px 14px;background:var(--surface);border:1px solid var(--line);border-radius:12px}
+.frow{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.frow+.frow{border-top:1px solid var(--line);padding-top:8px}
+.flab{width:64px;font:600 12px var(--sans);color:var(--tx3)}
+.fgroups .cstates{margin:0}.cstates .n{color:var(--tx3);font-weight:500;margin-left:5px}.cstates button[aria-pressed=true] .n{color:inherit;opacity:.7}
+.dayc{margin:0 0 16px}.dayc .dayh{border-top:0;padding:12px 18px 4px}
+
+/* 7e artifact row */
+.arow{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:14px;align-items:start;padding:16px 18px;border-top:1px solid var(--line);position:relative}
+
+.akind{width:36px;height:36px;border-radius:10px}
+.abody{min-width:0}
+.tline{display:flex;align-items:center;gap:8px;min-width:0}.aproj{flex:none;display:inline-flex;align-items:center;gap:6px;font:500 12.5px var(--sans);color:var(--tx1);background:var(--sunk);border:1px solid var(--line);border-radius:99px;padding:2px 9px 2px 8px}
+.aproj i{width:8px;height:8px;border-radius:2px;background:var(--pc)}
+.arow .atitle{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.4;font-weight:500}.arow .atitle.unread{font-weight:650}.anew{font:600 12px var(--sans);color:var(--brand);margin-right:8px}
+.arow .m{margin-top:3px}
+.arow .pv{max-width:60ch}
+.aact{display:flex;gap:4px;align-items:center}
+.abtn{width:116px;justify-content:center;gap:7px}.abtn svg{flex:none}
+.adis{all:unset;box-sizing:border-box;width:32px;height:32px;display:grid;place-items:center;border-radius:8px;color:var(--tx3);cursor:pointer}
+button.adis:hover{background:var(--hover);color:var(--tx1)}button.adis:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+
+.achat .acts2 .btn{width:112px;justify-content:center}
+.acc{padding:16px 18px;border-top:1px solid var(--line)}.acc:first-child{border-top:0}
+.ah{display:grid;grid-template-columns:32px 1fr auto;gap:12px;align-items:start}.ah .pl{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:#fff;font:700 13px var(--sans)}
+.ah .pill{margin-top:6px}
+.mtr{display:grid;grid-template-columns:110px 1fr 44px 190px;gap:12px;align-items:center;font-size:13px;margin-top:10px}.mtr .ml{color:var(--tx2)}.mtr .mb{height:6px;border-radius:3px;background:var(--line);overflow:hidden}.mtr .mb i{display:block;height:100%;background:var(--brand)}.mtr .mv{text-align:right;font-weight:550}.mtr .mr{color:var(--tx3);font-size:12.5px}
+.sel{border:1px solid var(--line2);background:var(--surface);border-radius:8px;padding:5px 8px;font-size:13px;color:var(--tx1)}
+.sw{appearance:none;width:32px;height:19px;border-radius:10px;background:var(--line2);position:relative;cursor:pointer;margin:0;flex:none}.sw::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/.2);transition:transform .2s}.sw:checked{background:var(--brand)}.sw:checked::after{transform:translateX(13px)}
+.big{font:600 22px var(--sans);letter-spacing:-.01em}
+.setnav button{width:100%;box-sizing:border-box}
+
+.cnt.bad{background:var(--bad-bg);color:var(--bad)}
+.srow2{display:grid;grid-template-columns:22px 1fr auto;gap:12px;align-items:center;padding:12px 18px;border-top:1px solid var(--line);color:var(--tx1);text-decoration:none}
+.srow2:first-child{border-top:0}a.srow2:hover{background:var(--hover);text-decoration:none}
+.srow2 small{color:var(--tx3);font-size:12.5px}.srow2 b{font-weight:550}
+.slist section{margin:0 0 22px}.fold{cursor:pointer;list-style:none}.fold::-webkit-details-marker{display:none}
+.tico{font:600 11px var(--mono);color:var(--tx2);background:var(--sunk);border-radius:5px;padding:2px 3px;text-align:center}
+.sesshead{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--tx2);margin:0 0 16px}
+.termpane{flex:1;margin:0;background:#0b0f14;color:#d6dde8;font:13px/1.6 var(--mono);padding:18px 24px;overflow:auto}
+.cur{background:#d6dde8;animation:blink 1s steps(1) infinite}@keyframes blink{50%{background:transparent}}
+.nmocks{display:grid;gap:10px;max-width:440px}
+.osn{display:grid;grid-template-columns:34px 1fr auto;gap:10px;align-items:start;background:color-mix(in srgb,var(--surface) 85%,transparent);backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:14px;padding:10px 12px;font-size:13px;box-shadow:0 12px 30px -16px rgb(16 40 80/.35)}
+.osn .mk,.toast .mk{width:34px;height:34px;border-radius:8px;background:var(--mark) center/22px no-repeat,linear-gradient(#fff,#eef3fb);border:1px solid var(--line)}
+#toasts{position:fixed;right:16px;top:64px;z-index:70;display:grid;gap:8px;width:340px}
+.toast{display:grid;grid-template-columns:34px 1fr auto;gap:10px;align-items:start;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13px;box-shadow:0 16px 36px -16px rgb(16 40 80/.4);animation:tin .25s var(--ease)}
+@keyframes tin{from{transform:translateY(-6px);opacity:0}}
+.toast .btn{margin-top:8px}
+.stx{display:none}
+body.m-load .stx.load,body.m-err .stx.err{display:flex}
+.stx.load{justify-content:center;padding:60px 0}.stx.err{gap:10px;align-items:center;padding:14px 18px;font-size:13.5px;color:var(--tx2)}
+body.m-load .page>*:not(.stx):not(h1),body.m-load .bar{display:none}
+body.m-err .page>.lede,body.m-err .page>p.small{display:none}
+body.m-err .page section,body.m-err .page>.card:not(.stx),body.m-err .page>.grid,body.m-err #gall,body.m-err .fgroups{display:none!important}
+.ib.menu{display:none;font-size:18px}
+@media (max-width:760px){
+ .win{grid-template-columns:1fr}.side{display:none;position:fixed;inset:0 25% 0 0;z-index:65;box-shadow:20px 0 40px -20px rgb(0 0 0/.4)}body.drawer .side{display:flex}
+ .ib.menu{display:grid}.top{padding:0 12px;gap:6px}.top .crumb{display:none}.top .seg{max-width:100%;overflow-x:auto;scrollbar-width:none}
+ .top{flex-wrap:nowrap}.page{padding:20px 16px 120px}h1{font-size:23px}
+ .row{grid-template-columns:0 26px 1fr}.row .ph{display:none}.row .b{grid-column:3}.row .r{font-size:11.5px}
+ .arow{grid-template-columns:30px 1fr}.arow .aact{grid-column:2;justify-content:flex-start}.akind{width:30px;height:30px}
+ .tline{flex-wrap:wrap}.grid{grid-template-columns:1fr}.bar{padding:10px 12px 14px}
+ #project .top .seg a,#artifacts .top .seg a{white-space:nowrap}
+ .mock{display:none}
+}
+</style></head><body>
+<div id="boot" aria-hidden="true"><span class="ml" style="width:92px;height:92px"><svg width="92" height="92" viewBox="0 0 92 92"><circle class="o" cx="46.0" cy="46.0" r="44.50" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-dasharray="78.29 201.31"/><circle class="i" cx="46.0" cy="46.0" r="34.71" fill="none" stroke="var(--brand)" stroke-opacity=".4" stroke-width="3" stroke-linecap="round" stroke-dasharray="47.98 170.11"/></svg><span class="mark" style="width:46px;height:30px"></span></span></div>
+<div class="mock" role="note"><b>Round 9 mockup · one file</b><span>Studies:</span><a href="#needs" style="color:#F0ABFC">Card</a><a href="#composer" style="color:#F0ABFC">Composer</a><a href="#notify" style="color:#F0ABFC">Notify</a><label style="display:flex;gap:4px;align-items:center">State <select id="mstate" style="background:#2a2a2a;color:#eee;border:0;border-radius:6px;font:12px var(--sans)"><option value="">Live</option><option value="load">Loading</option><option value="err">Error</option><option value="empty">Empty</option></select></label><button type="button" id="dk" aria-pressed="false">Dark</button><button type="button" id="clear" aria-pressed="false" title="Simulate: every decision answered">All answered</button></div>
+<div id="toasts" role="region" aria-label="Notifications" aria-live="polite"></div>
+<div class="win">
+<nav class="side" aria-label="Main">
+ <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+ <div class="brand"><span class="mark" style="width:26px;height:17px"></span>Manta</div>
+ <a class="nav" href="#home" data-k="home"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 7 8 2.5 13.5 7v6.5h-11z"/></svg>Home<span class="cnt needbadge">2</span></a>
+ <a class="nav" href="#manta" data-k="manta"><span class="lg"><i class="logo" style="--c:var(--brand)"></i></span>Manta<span class="run" style="margin-left:auto;font-size:12px;color:var(--tx3)">your chat</span></a>
+ <div class="grp">Projects<a class="addp" href="#new" title="New project (⌘N)" aria-label="New project"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10"/></svg></a></div>
+ <a class="nav" href="#project" data-k="project"><span class="lg"><i class="logo run"></i></span>Envie<span class="cnt needbadge">2</span><span class="cnt rd readybadge" title="Ready for you">2</span></a>
+ <a class="nav" href="#" aria-disabled="true" title="Only Envie is drawn"><span class="lg"><i class="logo run"></i></span>Leasebot</a>
+ <a class="nav" href="#" aria-disabled="true" title="Only Envie is drawn"><span class="lg"><i class="logo run"></i></span>Ronda</a>
+ <a class="nav" href="#" aria-disabled="true" title="Only Envie is drawn"><span class="lg"><i class="logo run"></i></span>MantaUI</a>
+ <a class="nav" href="#" aria-disabled="true" title="Only Envie is drawn"><span class="lg"><i class="logo idle"></i></span>Cantina</a>
+ <a class="nav" href="#" aria-disabled="true" title="Only Envie is drawn"><span class="lg"><i class="logo idle"></i></span>Ethernal</a>
+ <div class="grp">Workspace</div>
+ <a class="nav" href="#team" data-k="team"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6" cy="6" r="2.3"/><circle cx="11.5" cy="6.5" r="1.8"/><path d="M2 13c.5-2 2-3 4-3s3.5 1 4 3M10 10.2c1.8 0 3.2.9 3.8 2.8"/></svg>Team</a>
+ <a class="nav" href="#artifacts-all" data-k="artifacts-all"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 5.5 8 2.5l5.5 3v5L8 13.5l-5.5-3z"/><path d="M2.5 5.5 8 8.5l5.5-3M8 8.5v5"/></svg>Artifacts</a>
+ <a class="nav" href="#routines" data-k="routines"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>Schedules<span class="cnt bad" title="Failed runs nobody has picked up">3</span></a>
+ <div class="bottom"><a class="nav" href="#settings" data-k="settings"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>Settings</a></div>
+</nav>
+<div>
+<!-- HOME -->
+<main class="screen" id="home" style="height:100vh">
+ <div class="top"><button class="ib menu" data-menu aria-label="Menu">≡</button><b>Home</b></div>
+ <div class="page">
+  <h1>Good morning</h1><div class="stx load"><span class="ml" style="width:92px;height:92px"><svg width="92" height="92" viewBox="0 0 92 92"><circle class="o" cx="46.0" cy="46.0" r="44.50" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-dasharray="78.29 201.31"/><circle class="i" cx="46.0" cy="46.0" r="34.71" fill="none" stroke="var(--brand)" stroke-opacity=".4" stroke-width="3" stroke-linecap="round" stroke-dasharray="47.98 170.11"/></svg><span class="mark" style="width:46px;height:30px"></span></span></div><div class="card stx err" role="alert">Couldn’t load your projects. <button class="btn" data-retry>Retry</button></div>
+  <p class="lede">Everything is moving. <b>8 tasks are running</b> across 4 projects and 55 were closed since yesterday.<span class="needtxt"> 2 decisions on Envie need you.</span></p>
+  <section class="needsec" style="margin-top:32px" aria-labelledby="hn1"><h2 id="hn1">Needs you</h2><div class="card asks" data-slot="home"></div></section>
+  <section class="readysec" style="margin-top:32px" aria-labelledby="hr1"><h2 id="hr1">Ready for you <span class="new">New</span></h2><div class="card rdlist" data-scope="home"></div></section>
+  <section style="margin-top:32px" aria-labelledby="hp"><h2 id="hp">Projects</h2><div class="grid" id="cards"></div></section>
+ </div>
+</main>
+<!-- PROJECT -->
+<main class="screen" id="project" hidden style="height:100vh">
+ <div class="top"><button class="ib menu" data-menu aria-label="Menu">≡</button><span class="crumb">Projects</span><span class="crumb">/</span><b>Envie</b><div class="seg" role="tablist" aria-label="Project view"><a role="tab" aria-selected="true" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a><a role="tab" aria-selected="false" href="#artifacts">Artifacts</a><a role="tab" aria-selected="false" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" title="Today's file explorer, unchanged" href="#">File explorer</a></div></div>
+ <div class="page">
+  <h1>Envie <button class="pillbtn" popovertarget="rule" aria-label="How this status is decided"><span class="pill you needpill"><i></i><span class="needpilltx">2 decisions need you</span></span></button></h1>
+  <div popover id="rule" class="rule"><b>How Envie's status is decided</b> <span class="muted">· from counts, no model</span>
+   <table><tr><td>Needs you</td><td>Any open real question.</td><td class="yes need-on">2 ✓</td></tr>
+   <tr><td>Failed</td><td>A run failed and nothing has picked it up.</td><td>0</td></tr>
+   <tr><td>Blocked</td><td>Nothing is running and work waits on an outside limit.</td><td>0 <span class="muted">(16 wait, 5 run)</span></td></tr>
+   <tr><td>On track</td><td>Work is running or queued.</td><td class="yes">5 running</td></tr>
+   <tr><td>Quiet</td><td>None of the above.</td><td>—</td></tr></table>
+   <p class="small muted" style="margin:8px 0 0">The first row that matches wins. Click anywhere to close.</p></div>
+  <div class="stx load"><span class="ml" style="width:92px;height:92px"><svg width="92" height="92" viewBox="0 0 92 92"><circle class="o" cx="46.0" cy="46.0" r="44.50" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-dasharray="78.29 201.31"/><circle class="i" cx="46.0" cy="46.0" r="34.71" fill="none" stroke="var(--brand)" stroke-opacity=".4" stroke-width="3" stroke-linecap="round" stroke-dasharray="47.98 170.11"/></svg><span class="mark" style="width:46px;height:30px"></span></span></div><div class="card stx err" role="alert">Couldn’t load Envie. <button class="btn" data-retry>Retry</button></div><p class="lede">Work is moving as planned. <b>5 tasks are running</b> and 9 finished since you last looked. 16 tasks wait for the Codex plan to reset on Monday at 23:02; nothing else is blocked.</p>
+  <section class="needsec" style="margin-top:32px" aria-labelledby="hn2"><h2 id="hn2">Needs you</h2><div class="card asks" data-slot="project"></div></section>
+  <section class="readysec" style="margin-top:32px" aria-labelledby="hr2"><h2 id="hr2">Ready for you <span class="new">New</span></h2><div class="card rdlist" data-scope="project"></div></section>
+  <section style="margin-top:32px" aria-labelledby="ha"><div class="acth"><h2 id="ha">Activity</h2><select aria-label="Show activity since"><option>Since you last looked · 21:40</option><option>Today</option><option>Last 7 days</option></select></div>
+   <div class="card" style="padding:6px 14px 10px 12px"><ol class="act" id="act"></ol></div>
+   <p class="backlog">46 more open tasks wait in the backlog. <a href="#" aria-disabled="true" class="inert" title="A task list is not drawn in this mockup">All tasks</a></p></section>
+ </div>
+ <div class="bar"><p class="ack" id="ack" hidden role="status"></p><form id="cmd"><span class="logo" style="--c:var(--brand)"></span><input id="cmdin" placeholder="Ask or tell Manta something about Envie…" aria-label="Message to Manta about Envie"><button class="btn p">Send</button></form></div>
+</main>
+<!-- ARTIFACTS -->
+<main class="screen" id="artifacts" hidden style="height:100vh">
+ <div class="top"><button class="ib menu" data-menu aria-label="Menu">≡</button><span class="crumb">Projects</span><span class="crumb">/</span><b>Envie</b><div class="seg" role="tablist"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a><a role="tab" aria-selected="true" href="#artifacts">Artifacts</a><a role="tab" aria-selected="false" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" href="#" title="Today's file explorer, unchanged">File explorer</a></div><span class="new">New</span></div>
+ <div class="page"><h1>Artifacts</h1><div class="stx load"><span class="ml" style="width:92px;height:92px"><svg width="92" height="92" viewBox="0 0 92 92"><circle class="o" cx="46.0" cy="46.0" r="44.50" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-dasharray="78.29 201.31"/><circle class="i" cx="46.0" cy="46.0" r="34.71" fill="none" stroke="var(--brand)" stroke-opacity=".4" stroke-width="3" stroke-linecap="round" stroke-dasharray="47.98 170.11"/></svg><span class="mark" style="width:46px;height:30px"></span></span></div><div class="card stx err" role="alert">Couldn’t load artifacts. <button class="btn" data-retry>Retry</button></div><p class="lede">Everything the agents made for you in Envie: links, text to paste, files and reports. Each one links back to its task and to the message that asked for it.</p>
+  <div class="fgroups" style="margin-top:20px"><div class="frow"><span class="flab">Type</span><div class="cstates" id="afil" role="group" aria-label="Type"><button aria-pressed="true" data-k="all">All</button><button aria-pressed="false" data-k="text">Text</button><button aria-pressed="false" data-k="link">Links</button><button aria-pressed="false" data-k="file">Files</button><button aria-pressed="false" data-k="report">Reports</button></div></div></div>
+  <div class="card rdlist" data-scope="all"></div>
+  <p class="small muted" style="margin-top:10px">Images, plans and links pasted in the conversation stay in the conversation's Artifacts panel, as today.</p></div>
+</main>
+<!-- GLOBAL ARTIFACTS -->
+<main class="screen" id="artifacts-all" hidden style="height:100vh">
+ <div class="top"><button class="ib menu" data-menu aria-label="Menu">≡</button><b>Artifacts</b><span class="new">New</span></div>
+ <div class="page"><h1>Artifacts</h1><div class="stx load"><span class="ml" style="width:92px;height:92px"><svg width="92" height="92" viewBox="0 0 92 92"><circle class="o" cx="46.0" cy="46.0" r="44.50" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-dasharray="78.29 201.31"/><circle class="i" cx="46.0" cy="46.0" r="34.71" fill="none" stroke="var(--brand)" stroke-opacity=".4" stroke-width="3" stroke-linecap="round" stroke-dasharray="47.98 170.11"/></svg><span class="mark" style="width:46px;height:30px"></span></span></div><div class="card stx err" role="alert">Couldn’t load artifacts. <button class="btn" data-retry>Retry</button></div>
+  <div id="gfil" class="fgroups">
+   <div class="frow"><span class="flab">Project</span><div class="cstates" role="group" aria-label="Project"><button aria-pressed="true" data-p="*">All</button><button aria-pressed="false" data-p="Envie">Envie</button><button aria-pressed="false" data-p="Ronda">Ronda</button><button aria-pressed="false" data-p="MantaUI">MantaUI</button></div></div>
+   <div class="frow"><span class="flab">Type</span><div class="cstates" role="group" aria-label="Type"><button aria-pressed="true" data-k="*">All</button><button aria-pressed="false" data-k="text">Text</button><button aria-pressed="false" data-k="link">Links</button><button aria-pressed="false" data-k="file">Files</button><button aria-pressed="false" data-k="report">Reports</button></div><button class="btn ghost" id="gclear" hidden style="margin-left:auto">Clear filters</button></div></div>
+  <div id="gall"></div></div>
+</main>
+<!-- SESSIONS -->
+<main class="screen" id="sessions" hidden style="height:100vh">
+ <div class="top"><button class="ib menu" data-menu aria-label="Menu">≡</button><span class="crumb">Projects</span><span class="crumb">/</span><b>Envie</b><div class="seg" role="tablist"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a><a role="tab" aria-selected="false" href="#artifacts">Artifacts</a><a role="tab" aria-selected="true" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" href="#" title="Today's file explorer, unchanged">File explorer</a></div></div>
+ <div class="page"><div class="acth" style="margin-bottom:14px"><h1>Sessions</h1><span class="sp" style="flex:1"></span><a class="btn" href="#chat">New chat</a><a class="btn" href="#term">New terminal</a></div>
+  <div class="slist">
+  <section><h2>Conversations</h2><div class="card">
+   <a class="srow2" href="#chat"><i class="logo" style="--c:var(--brand)"></i><span><b>Envie</b> <span class="muted">· project conversation with Manta</span><br><small>Manta with Opus 5.5 · today at 10:13</small></span><span class="tag">Main</span></a>
+   <a class="srow2" href="#chat" title="Opens like the Conversation tab"><i class="logo idle"></i><span><b>Reader debugging</b><br><small>you started it · Dec 16</small></span><span></span></a></div></section>
+  <section><h2>Agent sessions</h2><div class="card">
+   <a class="srow2" href="#session"><i class="logo run"></i><span><b>#210 Send duplicate-merge numbers to PostHog</b><br><small>dev with Sonnet 5.5 · running for 28 min</small></span><span class="tag">Build</span></a>
+   <a class="srow2" href="#session"><i class="logo run"></i><span><b>#202 Merge round: main + L7 conflicts</b><br><small>dev with Sonnet 5.5 · running for 34 min</small></span><span class="tag">Build</span></a>
+   <a class="srow2" href="#session"><i class="logo run"></i><span><b>#99 Owner review: Grasso PDF prices</b><br><small>tech lead with Opus 5.5 · running for 2 min</small></span><span class="tag">Review</span></a>
+   <details><summary class="srow2 fold"><span></span><span class="muted">23 finished since 21:40</span><span></span></summary>
+    <a class="srow2" href="#session"><i class="logo ok"></i><span><b>#205 Words split across lines in PDFs</b><br><small>dev with GPT-6.2 Sol · done at 23:08</small></span><span class="tag">Build</span></a>
+    <a class="srow2" href="#session"><i class="logo bad"></i><span><b>iOS build</b><br><small>build job · didn't run at 00:25, passed at 09:54</small></span><span class="tag">Build</span></a></details></div></section>
+  <section><h2>Terminals</h2><div class="card">
+   <a class="srow2" href="#term"><span class="tico">&gt;_</span><span><b>zsh</b> <span class="muted">· ~/projects/envie</span><br><small>open since Dec 16</small></span><span></span></a></div></section>
+  </div>
+  <p class="small muted" style="margin-top:12px">Changed: these used to sit under the project in the sidebar. Running agent sessions breathe; finished ones fold away.</p></div>
+</main>
+<!-- AGENT SESSION -->
+<main class="screen" id="session" hidden style="height:100vh">
+ <div class="top"><button class="ib menu" data-menu aria-label="Menu">≡</button><a href="#sessions">Envie · Sessions</a><span class="crumb">/</span><b>#210 build · dev</b><div style="margin-left:auto;display:flex;gap:6px"><button class="btn ghost" data-i="210">Task #210</button><a class="btn ghost" href="#term">Terminal</a><button class="btn ghost" onclick="this.textContent='Stopping…';setTimeout(()=>this.textContent='Stopped',700)">Stop</button></div></div>
+ <div class="conv" style="padding-top:18px">
+  <div class="sesshead"><i class="logo run"></i><span><b>Running</b> · dev with Sonnet 5.5 · 28 min · branch build-duplicate-merge</span></div>
+  <div class="mt"><span class="av" style="background:#2f6bd8;color:#fff;font:700 11px var(--sans)">D</span><div class="bub"><p><b>Brief from Manta</b> · 09:47</p><p>Send the weekly duplicate-merge and announced-count numbers to PostHog as two events…</p></div></div>
+  <ol class="stepl" style="margin:0 0 12px 38px">
+   <li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h10M3 8h10M3 12h6"/></svg><span><b>Read 6 files</b> · reader/stats.mjs, posthog.mjs …</span><span class="tm">09:49</span></li>
+   <li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 13h10M4 10l6-6 2 2-6 6H4z"/></svg><span><b>Edited 2 files</b> · +84 −3</span><span class="tm">09:58</span></li>
+   <li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8.5 6.5 12 13 4"/></svg><span><b>Targeted tests</b> · 12 passed</span><span class="tm">10:04</span></li>
+   <li><i class="logo run" style="margin-top:3px"></i><span><b>Running the API suite on a Freestyle VM</b></span><span class="tm">now</span></li></ol>
+ </div>
+ <div class="bar"><form class="steer" onsubmit="event.preventDefault();this.querySelector('p').hidden=false;this.querySelector('input').value=''"><p class="ack" hidden>Sent to Manta in the Envie conversation; Manta passes it to dev at the next step.</p><div class="box" style="display:flex;gap:8px;align-items:center;padding:6px 6px 6px 12px"><i class="logo" style="--c:var(--brand)"></i><input style="flex:1;border:0;background:none;font:14px var(--sans);color:var(--tx1);outline:none" placeholder="Tell Manta about #210…" aria-label="Message to Manta about #210"><button class="btn p">Send</button></div><p class="small muted" style="margin:6px 4px 0">Agents are steered through Manta; there's no direct chat with dev.</p></form></div>
+</main>
+<!-- TERMINAL -->
+<main class="screen" id="term" hidden style="height:100vh;display:flex;flex-direction:column">
+ <div class="top"><button class="ib menu" data-menu aria-label="Menu">≡</button><a href="#sessions">Envie · Sessions</a><span class="crumb">/</span><b>zsh</b><span class="muted">· ~/projects/envie</span><div style="margin-left:auto;display:flex;gap:6px"><a class="btn ghost" href="#chat">Chat</a><a class="btn ghost" href="#sessions">Close</a></div></div>
+ <pre class="termpane" aria-label="Terminal (mock)">dev@manta-box:~/projects/envie$ git status -sb
+## main...origin/main
+dev@manta-box:~/projects/envie$ pnpm vitest related reader/stats.mjs
+ ✓ reader/stats.test.mjs (12 tests) 1.4s
+dev@manta-box:~/projects/envie$ <span class="cur"> </span></pre>
+</main>
+<!-- CHAT -->
+<main class="screen" id="chat" hidden style="height:100vh">
+ <div class="top"><button class="ib menu" data-menu aria-label="Menu">≡</button><span class="crumb">Projects</span><span class="crumb">/</span><b>Envie</b><div class="seg" role="tablist"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="true" href="#chat">Conversation</a><a role="tab" aria-selected="false" href="#artifacts">Artifacts</a><a role="tab" aria-selected="false" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" href="#" title="Today's file explorer, unchanged">File explorer</a></div>
+  <div class="seg" role="tablist" aria-label="Mock option" style="margin-left:10px"><button role="tab" aria-selected="true" id="optA">A · Inline steps</button><button role="tab" aria-selected="false" id="optB">B · Side panel</button></div><span class="new">Option</span></div>
+ <div class="chatwrap" id="chatwrap">
+ <div><div class="conv">
+  <div class="day">Today</div>
+  <button class="st exp" data-st="1" aria-expanded="false"><i class="logo ok"></i>Overnight: 9 tasks finished, 2 live checks ran<span class="tm">07:50</span><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m4.5 3 3 3-3 3"/></svg></button>
+  <div class="stbody" hidden id="st1">#205, #148, #82 and #84 shipped (dev · Sonnet 5.5 and GPT-6.2 Sol). Live checks: #126 + #203 at 02:05, L7 at 07:49. iOS build didn't run at 00:25 (Mac offline) and passed at 09:54. <a href="#project">See activity</a></div>
+  <div class="me" id="m0926">summarize what was built overnight and decisions taken</div>
+  <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div><div class="bub" data-r="1"><p>Four fixes shipped overnight: split words in PDFs <button class="ref" data-i="205">#205</button>, “waiting” instead of “failed” <button class="ref" data-i="148">#148</button>, and two Google-matching fixes <button class="ref" data-i="82">#82</button> <button class="ref" data-i="84">#84</button>. Two live checks ran; results are on the tasks.</p><p>Your “Google wins” decision is built and in review <button class="ref" data-i="212">#212</button>. Two decisions still need you: <button class="ref" data-i="13">#13</button> and <button class="ref" data-i="74">#74</button>.</p></div>
+   <button class="steps" data-r="1" aria-expanded="false"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m4.5 3 3 3-3 3"/></svg>23 steps · read 4 sources · 3 tasks started</button>
+   <ol class="stepl" id="sl1" hidden>
+    <li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h10M3 8h10M3 12h6"/></svg><span><b>Read the tracker</b> · 3 reads, 61 items since 21:40</span><span class="tm">09:26</span></li>
+    <li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="5" cy="4" r="1.5"/><circle cx="5" cy="12" r="1.5"/><path d="M5 5.5v5M5 8h4a2 2 0 0 0 2-2V5"/></svg><span><b>Checked git</b> · 4 logs across reader and app</span><span class="tm">09:26</span></li>
+    <li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 8h9M8 4l4 4-4 4"/></svg><span><b>Started 3 tasks</b> · <button class="ref" data-i="202">#202</button> dev · Sonnet 5.5, <button class="ref" data-i="211">#211</button> tech lead · Opus 5.5, <button class="ref" data-i="212">#212</button> reviewer · Opus 5.5</span><span class="tm">09:30</span></li>
+    <li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3h10v10H3z"/><path d="M6 7h4M6 10h3"/></svg><span><b>4 reports came in</b> · reviewer finished an independent review; tech lead asked for round 3</span><span class="tm">09:32</span></li>
+   </ol></div></div>
+  <button class="st exp" data-st="2" aria-expanded="false"><i class="logo run"></i>3 tasks started: #202 merge, #211 reader timeouts, #212 review<span class="tm">09:33</span><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m4.5 3 3 3-3 3"/></svg></button>
+  <div class="stbody" hidden id="st2"><button class="ref" data-i="202">#202</button> dev · Sonnet 5.5 · merge with main · <button class="ref" data-i="211">#211</button> tech lead · Opus 5.5 · reader timeouts · <button class="ref" data-i="212">#212</button> reviewer · Opus 5.5 · independent review</div>
+  <div class="me">I thought I saw some kind of weekly duplciate check being buillt? what's that? i'm not sure i like it</div>
+  <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div><div class="bub" data-r="2"><p>It's a scheduled check: every Friday at 10:00 it counts how many duplicate places were merged and how many announced counts were shown, to catch regressions. It changes nothing in the app.</p></div>
+   <button class="steps" data-r="2" aria-expanded="false"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m4.5 3 3 3-3 3"/></svg>4 steps · read 1 schedule</button>
+   <ol class="stepl" id="sl2" hidden><li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg><span><b>Read schedules</b> · “Envie: weekly duplicate-merge and announced-count review”, Fridays 10:00</span><span class="tm">09:39</span></li></ol></div></div>
+  <div class="qa"><span class="small muted">Manta asked · you answered</span><br>Keep it, stop it, or change it? → <b>Keep it</b></div>
+  <div class="me" id="m0941">ok lets keep it running, is that a routine? can we also log those measurement in posthog</div>
+  <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div><div class="bub" data-r="3"><p>Yes, it runs Fridays at 10:00. Sending the numbers to PostHog is new work, so I created <button class="ref" data-i="210">#210</button>; dev is on it. I'll tell you when the first numbers arrive.</p></div>
+   <button class="steps" data-r="3" aria-expanded="false"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m4.5 3 3 3-3 3"/></svg>9 steps · created #210 · 1 task started</button>
+   <ol class="stepl" id="sl3" hidden><li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 3v10M3 8h10"/></svg><span><b>Created task</b> <button class="ref" data-i="210">#210</button> from your message</span><span class="tm">09:41</span></li><li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 8h9M8 4l4 4-4 4"/></svg><span><b>Started</b> product designer · GPT-6.2 Astra, then dev · Sonnet 5.5</span><span class="tm">09:42</span></li></ol></div></div>
+  <div class="me">also mac is now up</div>
+  <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div class="bub"><p>Thanks. The iOS build ran on it at 09:54 and passed. The tester notes for this build are ready.</p></div></div>
+  <div class="achat" data-a="a1"><span class="akind" data-ic="text"></span><div><button class="atitle" data-actx="a1" title="What it is and why it was made">TestFlight “What to test” notes, build 0.9.14</button><div class="small muted" data-sub="a1"></div></div><div class="acts2"><button class="btn p" data-prim="a1">Copy</button></div></div>
+  <div id="newmsgs"></div>
+ </div>
+ <div class="bar" style="padding-bottom:16px"><div id="cmpChat"></div></div></div>
+ <aside class="apanel" id="apanel" hidden aria-label="Steps of the selected reply"><h3>Steps</h3><p class="small muted" id="aphint">Select a reply's “steps” to see what Manta did for it.</p><div id="apbody"></div></aside>
+ </div>
+</main>
+<!-- MANTA (your own conversation) -->
+<main class="screen" id="manta" hidden style="height:100vh">
+ <div class="top"><span class="lg"><i class="logo" style="--c:var(--brand)"></i></span><b>Manta</b><span class="muted">· your conversation, across projects</span>
+  <div style="margin-left:auto;display:flex;gap:8px"><button class="btn" popovertarget="convs">Conversations ▾</button><button class="btn" onclick="document.getElementById('mconv').innerHTML='<div class=day>New conversation</div>'">New conversation</button></div>
+  <div popover id="convs" class="menu" style="top:46px;right:24px;left:auto"><button class="mi" aria-checked="true">Today · “what needs me across projects”<small>10:05</small></button><button class="mi">Agent for App Store review status<small>yesterday</small></button><button class="mi">Box disk cleanup<small>16 Dec</small></button></div></div>
+ <div class="conv" id="mconv">
+  <div class="day">Today</div>
+  <div class="me">what needs me across projects today?</div>
+  <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div class="bub"><p>Two decisions, both on Envie: <button class="ref" data-i="13">#13</button> report button or hide other accounts' reels, and <button class="ref" data-i="74">#74</button> turn on the audio-vs-naming measurement. Everything else is moving: 8 tasks run across Envie, Leasebot, Ronda and MantaUI. Cantina and Ethernal are quiet.</p><p>One box-level note: the dev box disk is almost full (Leasebot #77, MantaUI #87). Want me to clean old worktrees now?</p></div></div>
+  <div class="me">yes, clean worktrees older than a week, keep anything with uncommitted work</div>
+  <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div class="bub"><p>On it. I'll list what I removed when it's done.</p></div></div>
+ </div>
+ <div class="bar"><div id="cmpManta"></div></div>
+</main>
+<!-- NEW PROJECT -->
+<main class="screen" id="new" hidden style="height:100vh">
+ <div class="top"><b>New project</b></div>
+ <div class="page" style="max-width:760px">
+  <h1>Start something new</h1><p class="lede">Pick the folder on your box, name it, and say what's up next. Manta creates the project and its first conversation.</p>
+  <div style="display:flex;gap:8px;margin:24px 0 10px;flex-wrap:wrap"><button class="chipf" id="fold"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg><span id="foldtx">Choose a folder</span></button><button class="chipf" aria-disabled="true" title="Branch / worktree chip, as today"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="5" cy="4" r="1.5"/><circle cx="5" cy="12" r="1.5"/><circle cx="11" cy="6" r="1.5"/><path d="M5 5.5v5M11 7.5c0 2-6 1-6 3"/></svg>main</button><input class="chipf" style="cursor:text;min-width:200px" placeholder="Project name" aria-label="Project name" id="pname"></div>
+  <div class="card" id="repos" hidden style="margin:0 0 14px"><div class="small muted" style="padding:10px 12px 4px">Repositories on your box</div>
+   <div class="repo" data-r="~/projects/envie-web"><span>▸</span>envie-web<span>~/projects · 2 worktrees</span></div><div class="repo" data-r="~/projects/cantina"><span>▸</span>cantina<span>~/projects</span></div><div class="repo" data-r="~/projects/new-thing"><span>+</span>New empty folder<span>~/projects/…</span></div></div>
+  <p class="small" id="wt" hidden style="background:var(--brand-bg);border-radius:10px;padding:10px 12px">Detected 2 git worktrees. Open a session for each? <button class="btn" style="margin-left:8px">Yes</button> <button class="btn ghost">Just main</button></p>
+  <div id="cmpNew"></div>
+  <p class="small muted" style="margin-top:10px">Same flow as today's pre-session composer (“Start something new”, ⌘N); only the entry moved to the “+” next to Projects.</p>
+ </div>
+</main>
+<!-- TEAM -->
+<main class="screen" id="team" hidden style="height:100vh">
+ <div class="top"><b>Team</b><div style="margin-left:auto"><a class="btn" href="#manta" onclick="setTimeout(()=>{const t=document.querySelector('#cmpManta textarea');t.value='Create an agent that ';t.focus()},60)">New agent</a></div></div>
+ <div class="page">
+  <h1>Team</h1>
+  <section style="margin-top:28px"><h2>Waiting for your click</h2><div class="card"><div class="srow"><div><b>Architect proposes:</b> update Dev's instructions (run targeted tests while iterating)<small>Trial passed 2 of 2 runs · from the Architect's check-up · illustrative</small></div><div class="btns"><a class="btn p" href="#agent">Review</a></div></div></div>
+   <p class="small muted">Shown only while a change waits; otherwise the section is gone.</p></section>
+  <section><h2>Agents</h2><div class="card"><table class="tbl"><tr><th>Agent</th><th>Works on</th><th>Model</th><th>Now</th><th></th></tr>
+   <tr><td><span class="av2" style="background:var(--brand)">M</span><a href="#manta">Manta</a><br><small class="muted">Leads every project</small></td><td>All projects</td><td>Opus 5.5</td><td></td><td></td></tr>
+   <tr><td><span class="av2" style="background:#7c5cd6">A</span><a href="#agent">Architect</a><br><small class="muted">Builds agents from research</small></td><td>All projects</td><td>Opus 5.5</td><td></td><td><a class="btn ghost" href="#manta" data-upd="architect">Update</a></td></tr>
+   <tr><td><span class="av2" style="background:#178a5e">TL</span><a href="#agent">Tech lead</a></td><td>Envie, Ronda, MantaUI</td><td>Opus 5.5</td><td><span class="run"><i class="logo run"></i>2 running</span></td><td><a class="btn ghost" href="#manta" data-upd="tech lead">Update</a></td></tr>
+   <tr><td><span class="av2" style="background:#2f6bd8">D</span><a href="#agent">Dev</a></td><td>6 projects</td><td>Sonnet 5.5</td><td><span class="run"><i class="logo run"></i>3 running</span></td><td><a class="btn ghost" href="#manta" data-upd="dev">Update</a></td></tr>
+   <tr><td><span class="av2" style="background:#c46a1a">R</span><a href="#agent">Reviewer</a></td><td>6 projects</td><td>Opus 5.5</td><td><span class="run"><i class="logo run"></i>1 running</span></td><td><a class="btn ghost" href="#manta" data-upd="reviewer">Update</a></td></tr>
+   <tr><td><span class="av2" style="background:#b0417f">PD</span><a href="#agent">Product designer</a></td><td>Envie, MantaUI</td><td>GPT-6.2 Astra</td><td></td><td><a class="btn ghost" href="#manta" data-upd="product designer">Update</a></td></tr>
+   <tr><td colspan="5" class="muted small">+ Product manager, Delivery lead, Data analyst, GTM strategist, Outbound, SEO content</td></tr></table></div></section>
+ </div>
+</main>
+<!-- AGENT -->
+<main class="screen" id="agent" hidden style="height:100vh">
+ <div class="top"><a href="#team">Team</a><span>/</span><b>Dev</b></div>
+ <div class="page">
+  <h1><span class="av2" style="background:#2f6bd8;width:34px;height:34px">D</span>Dev</h1><p class="lede">Writes and fixes code in the current project, on its own branch, proven by tests. Sonnet 5.5 · edits files · seated in 6 projects.</p>
+  <div class="btns" style="margin-top:14px"><a class="btn p" href="#manta" data-upd="dev">Update Dev…</a><span class="new">New</span><span class="small muted" style="text-decoration:line-through">Chat with Dev</span><span class="small muted">removed: you talk to Manta, Manta briefs Dev</span></div>
+  <div class="tabs" role="tablist" aria-label="Dev"><button role="tab" aria-selected="true" data-t="ov">Overview</button><button role="tab" aria-selected="false" data-t="cv">Past conversations</button><button role="tab" aria-selected="false" data-t="sk">Skills</button><button role="tab" aria-selected="false" data-t="se">Seats</button><button role="tab" aria-selected="false" data-t="le">Learned</button><button role="tab" aria-selected="false" data-t="hi">History</button><button role="tab" aria-selected="false" data-t="re">Research</button><button role="tab" aria-selected="false" data-t="st">Settings</button></div>
+  <div id="tabp"></div>
+ </div>
+</main>
+<!-- ROUTINES -->
+<main class="screen" id="routines" hidden style="height:100vh">
+ <div class="top"><button class="ib menu" data-menu aria-label="Menu">≡</button><b>Schedules</b><div style="margin-left:auto"><a class="btn" href="#manta" data-pre="Every Monday at 9, ">New schedule</a></div></div>
+ <div class="page"><h1>Schedules</h1>
+  <div class="fgroups" id="sfil"><div class="frow"><span class="flab">Project</span><div class="cstates" role="group" aria-label="Project"><button aria-pressed="true" data-sp="*">All</button><button aria-pressed="false" data-sp="Envie">Envie</button><button aria-pressed="false" data-sp="Ronda">Ronda</button><button aria-pressed="false" data-sp="Leasebot">Leasebot</button><button aria-pressed="false" data-sp="MantaUI">MantaUI</button><button aria-pressed="false" data-sp="Team">Team</button></div></div>
+  <div class="frow"><span class="flab">Last run</span><div class="cstates" role="group" aria-label="Last run"><button aria-pressed="true" data-so="*">All</button><button aria-pressed="false" data-so="rep">Report ready</button><button aria-pressed="false" data-so="fail">Failed</button><button aria-pressed="false" data-so="ok">Nothing to report</button></div></div></div>
+  <div id="slistall"></div></div>
+</main>
+<!-- SCHEDULE DETAIL -->
+<main class="screen" id="schedule" hidden style="height:100vh">
+ <div class="top"><button class="ib menu" data-menu aria-label="Menu">≡</button><a href="#routines">Schedules</a><span class="crumb">/</span><b>Weekly duplicate-merge review</b></div>
+ <div class="page"><h1 style="font-size:22px">Envie: weekly duplicate-merge and announced-count review</h1>
+  <p class="lede small">Every Friday at 10:00 · Envie · tells you only when something changed</p>
+  <div class="btns" style="margin:14px 0 24px"><label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" role="switch" class="sw" checked> Active</label><a class="btn" href="#manta" data-pre="Change the schedule “weekly duplicate-merge review” to ">Change it…</a><button class="btn ghost" onclick="this.textContent='Queued: runs now'">Run now</button></div>
+  <h2>Runs</h2><div class="card">
+   <div class="srow"><div><i class="logo ok" style="vertical-align:-1px;margin-right:6px"></i>Today at 10:00 · <b>Nothing to report</b><small>1 merge (correct), 0 brake blocks, announced counts unchanged. No ping, no artifact.</small></div></div>
+   <div class="srow"><div><i class="logo q" style="vertical-align:-1px;margin-right:6px"></i>Fri 25 Dec at 10:00 · next run</div></div></div>
+  <h2 style="margin-top:22px">What a run can produce</h2><div class="card">
+   <div class="srow"><div><b>A report</b><small>Becomes a Report artifact of Envie: shows in Ready for you and Artifacts, one ping.</small></div></div>
+   <div class="srow"><div><b>A question</b><small>Goes to Needs you like any decision, one ping.</small></div></div>
+   <div class="srow"><div><b>Nothing to report</b><small>Only listed here. No ping, no badge.</small></div></div>
+   <div class="srow"><div><b>A failure</b><small>Red on this row and the sidebar count, a ping if nothing picks it up within 10 minutes.</small></div></div></div>
+ </div>
+</main>
+<!-- NOTIFY STUDY -->
+<main class="screen" id="notify" hidden style="height:100vh">
+ <div class="top"><b>Notifications study</b></div>
+ <div class="page"><h1>When Manta pings you</h1><p class="lede">Three things, nothing else. The router sends a ping to the device you're using (desktop when active, phone when away) and never while you're looking at that project.</p>
+ <div class="card" style="margin-top:20px"><table class="tbl"><tr><th>Event</th><th>Ping</th><th>Wording</th></tr>
+  <tr><td><b>A decision needs you</b></td><td>One per question. Several within 2 minutes in one project → one ping.</td><td>“<b>Envie needs you</b>” · question text<br><small class="muted">Several: “Envie · 2 decisions need you”</small></td></tr>
+  <tr><td><b>An artifact you asked for is ready</b></td><td>At most one per request. Several from one request within 5 minutes → one ping.</td><td>“<b>Ready: TestFlight notes</b>” · “Envie · text to paste”<br><small class="muted">Several: “Ready: 6 files for Instagram templates”</small></td></tr>
+  <tr><td><b>A failure nobody is handling</b></td><td>Only if, 10 minutes after the failure, nothing retried it, asked about it or picked it up.</td><td>“<b>Ronda: a check failed</b>” · “Follow-up PR fix live check didn't finish. Nobody has picked it up.”</td></tr>
+  <tr><td class="muted">Everything else</td><td class="muted">No ping</td><td class="muted">Turns finishing, tasks starting or finishing, “nothing to report” runs, Manta's replies (open question 2)</td></tr></table></div>
+ <h2 style="margin-top:26px">How they look</h2>
+ <div class="nmocks"><div class="osn"><span class="mk"></span><div><b>Envie needs you</b><br>Reels from other accounts on a place page: add a Report button or hide them?</div><span class="muted small">now</span></div>
+ <div class="osn"><span class="mk"></span><div><b>Ready: TestFlight notes</b><br>Envie · text to paste</div><span class="muted small">9:58</span></div>
+ <div class="osn"><span class="mk"></span><div><b>Ronda: a check failed</b><br>Follow-up PR fix live check didn't finish. Nobody has picked it up.</div><span class="muted small">9:31</span></div></div>
+ <h2 style="margin-top:26px">In-app toast</h2><p class="small muted" style="margin:0 0 10px">When the app is open on another screen, a toast replaces the OS banner. It stays 8 seconds (decisions stay until closed) and stacks at most 3.</p>
+ <div class="btns"><button class="btn" data-toast="need">Show: decision</button><button class="btn" data-toast="ready">Show: artifact ready</button><button class="btn" data-toast="fail">Show: failure</button></div></div>
+</main>
+<!-- SETTINGS -->
+<main class="screen" id="settings" hidden style="height:100vh">
+ <div class="top"><b>Settings</b></div>
+ <div class="page" style="max-width:980px"><div class="setgrid">
+  <div class="setnav" id="setnav"></div>
+  <div><h1 id="settitle" style="font-size:22px;margin-bottom:16px">General</h1><div id="setbody"></div><p class="small muted" style="margin-top:14px">Sections and settings are today’s; the look is new. Accounts and Models / Background work are drawn in full.</p></div>
+ </div></div>
+</main>
+<!-- CARD STUDY -->
+<main class="screen" id="needs" hidden style="height:100vh">
+ <div class="top"><b>Decision card study</b></div>
+ <div class="page"><h1>How a decision card works</h1><p class="lede" style="margin-bottom:20px">Every answer is shown, the recommended one preselected; “Something else” takes your own words. Click the question for the full context.</p>
+  <div class="cstates" id="nstates"><button aria-pressed="true" data-s="default">Default</button><button aria-pressed="false" data-s="other">Other choice</button><button aria-pressed="false" data-s="own">Own answer</button><button aria-pressed="false" data-s="sending">Sending…</button><button aria-pressed="false" data-s="sent">Sent</button><button aria-pressed="false" data-s="fail">Send failed</button><button aria-pressed="false" data-s="stale">Already settled</button><button aria-pressed="false" data-s="dismissed">Dismissed</button></div>
+  <div class="card" id="studyslot" style="max-width:720px"></div></div>
+</main>
+<!-- COMPOSER STUDY -->
+<main class="screen" id="composer" hidden style="height:100vh">
+ <div class="top"><b>Composer study</b></div>
+ <div class="page" style="max-width:820px"><h1>The composer, every state</h1><p class="lede" style="margin-bottom:18px">Today's composer, feature for feature, in the new look. Nothing is new except where marked.</p>
+  <div class="cstates" id="cstates"><button aria-pressed="true" data-s="idle">Idle</button><button aria-pressed="false" data-s="typing">Typing · @mention</button><button aria-pressed="false" data-s="slash">/ command</button><button aria-pressed="false" data-s="attach">Attachment added</button><button aria-pressed="false" data-s="shot">Screenshot detected</button><button aria-pressed="false" data-s="rec">Recording</button><button aria-pressed="false" data-s="run">Turn running</button><button aria-pressed="false" data-s="plan">Plan mode</button></div>
+  <div id="cmpStudy" style="margin-top:8px"></div>
+  <div class="card" style="margin-top:28px;padding:14px 18px;font-size:13px;color:var(--tx2)"><b style="color:var(--tx1)">Removed:</b> the topic chips above the composer (topics are retired; a message goes to the project chat and Manta files work as tasks).</div></div>
+</main>
+</div></div>
+
+<dialog class="sheet" id="sheet" closedby="any" aria-labelledby="shtitle"></dialog>
+<dialog class="sheet" id="ctx" closedby="any" aria-labelledby="cxtitle"></dialog>
+<div popover id="mpick" class="menu"><div class="small muted" style="padding:4px 9px 6px">Model for this conversation</div>
+ <button class="mi" aria-checked="true" data-m="Auto">Auto · Sonnet 5.5 <span class="tag">routes per turn</span><small>Last turn: implementation → Sonnet 5.5</small></button>
+ <hr><button class="mi" data-m="Opus 5.5">Opus 5.5<small>Anthropic · deep reasoning</small></button><button class="mi" data-m="Sonnet 5.5">Sonnet 5.5<small>Anthropic · everyday</small></button><button class="mi" data-m="GPT-6.2 Astra">GPT-6.2 Astra<small>OpenAI · Codex plan</small></button><button class="mi" data-m="GPT-6.2 Sol">GPT-6.2 Sol<small>OpenAI · Codex plan · at limit until Mon 23:02</small></button>
+ <hr><div class="small muted" style="padding:4px 9px">Effort</div><div style="display:flex;gap:4px;padding:0 9px 6px"><button class="mchip">Low</button><button class="mchip on">Default</button><button class="mchip">High</button><button class="mchip">Fast</button></div></div>
+
+<template id="ask13"><article class="ask" data-id="13" data-own="Manta passes your answer to the tech lead, who picks the next step." data-dismiss="The question closes; reels stay as they are, and Manta won't ask again.">
+ <div class="ask-h"><span><span class="pj">Envie · </span>Asked 2 days ago by tech lead</span></div>
+ <h3 class="q"><button class="atitle" data-ctx="13" title="Why this decision is needed">Reels from other accounts show on a place page. What should happen before outside testers join?</button></h3>
+ <fieldset class="opts"><legend>Your answer</legend>
+  <label class="opt"><input type="radio" name="R" value="Add a “Report reel” button" data-short="Add a Report button" data-rec="1" data-then="Dev builds the button next (about a day). Outside testers can join once it ships." checked><span><b>Add a “Report reel” button</b><span class="rec">Recommended</span><small>Dev builds it next, about a day. Outside testers can join once it ships.</small></span></label>
+  <label class="opt"><input type="radio" name="R" value="Hide other accounts' reels" data-short="Hide them" data-then="Dev hides them today (about an hour). The page shows only Envie's own reels."><span><b>Hide other accounts' reels</b><small>About an hour. Place pages show only Envie's own reels until a report button exists.</small></span></label>
+  <label class="opt"><input type="radio" name="R" value="__own"><span><b>Something else</b><textarea rows="1" placeholder="Type your own answer…" aria-label="Your own answer"></textarea></span></label>
+ </fieldset>
+ <div class="ask-f"><button class="btn p go"></button><button class="btn ghost dis" title="Stop asking this question">Dismiss</button><span class="err" role="alert"></span></div></article></template>
+<template id="ask74"><article class="ask" data-id="74" data-own="Manta passes your answer to the product manager." data-dismiss="The measurement stays off and Manta won't ask again.">
+ <div class="ask-h"><span><span class="pj">Envie · </span>Asked at 00:29 by product manager</span></div>
+ <h3 class="q"><button class="atitle" data-ctx="74" title="Why this decision is needed">Turn on the audio-vs-naming measurement in production?</button></h3>
+ <fieldset class="opts"><legend>Your answer</legend>
+  <label class="opt"><input type="radio" name="R" value="Turn it on" data-rec="1" data-then="It goes live with the next deploy and switches itself off if more than 1 in 10 reels disagree." checked><span><b>Turn it on</b><span class="rec">Recommended</span><small>Goes live with the next deploy. Switches itself off after 30 minutes if more than 1 in 10 reels disagree.</small></span></label>
+  <label class="opt"><input type="radio" name="R" value="Not yet" data-then="It stays built but off. Manta asks again after the naming queue ships."><span><b>Not yet</b><small>Stays built but off. Manta asks again after the naming queue ships.</small></span></label>
+  <label class="opt"><input type="radio" name="R" value="__own"><span><b>Something else</b><textarea rows="1" placeholder="Type your own answer…" aria-label="Your own answer"></textarea></span></label>
+ </fieldset>
+ <div class="ask-f"><button class="btn p go"></button><button class="btn ghost dis" title="Stop asking this question">Dismiss</button><span class="err" role="alert"></span></div></article></template>
+<script>
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc2=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// Mock behaviour of the Needs-you card. Real calls: agentsItemWaitAnswer / agentsItemWaitDismiss (exist).
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function wireAsk(card,opts={}){
+ const go=card.querySelector('.go'),dis=card.querySelector('.dis'),fs=card.querySelector('fieldset'),err=card.querySelector('.err'),ta=card.querySelector('textarea');
+ const sel=()=>card.querySelector('input[type=radio]:checked');
+ const label=()=>{const r=sel();if(!r)return;if(r.value==='__own'){go.textContent=ta.value.trim()?'Send answer':'Send answer';return}go.textContent=r.dataset.rec?`Go with “${r.dataset.short||r.value}”`:`Send “${r.dataset.short||r.value}”`};
+ card.querySelectorAll('input[type=radio]').forEach(r=>r.addEventListener('change',()=>{err.textContent='';label();if(r.value==='__own')ta.focus()}));
+ if(ta)ta.addEventListener('input',()=>{card.querySelector('input[value=__own]').checked=true;err.textContent='';label()});
+ label();
+ const finish=(html)=>{const d=document.createElement('div');d.className='done-row';d.setAttribute('role','status');d.innerHTML=`<span class="ck"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"><path d="m2.5 6.5 2.3 2.3 4.7-5"/></svg></span><span>${html}</span>`;card.replaceWith(d);opts.onDone&&opts.onDone(card,d)};
+ const send=(kind)=>{const r=sel();let ans=r&&r.value;if(kind==='answer'&&ans==='__own'){ans=ta.value.trim();if(!ans){err.textContent='Type an answer, or pick one above.';ta.focus();return}}
+  const b=kind==='answer'?go:dis,old=b.textContent;fs.disabled=true;go.disabled=dis.disabled=true;b.textContent=kind==='answer'?'Sending…':'Dismissing…';err.textContent='';
+  setTimeout(()=>{if(window.__hold)return;if(window.__fail){window.__fail=false;fs.disabled=false;go.disabled=dis.disabled=false;b.textContent=kind==='answer'?'Send again':'Dismiss';err.textContent='Couldn’t send: the box didn’t answer. Your choice is kept.';return}
+   if(window.__stale){window.__stale=false;finish(`<b>Already settled</b> · answered on your phone at 10:02.`);return}
+   finish(kind==='answer'?`<b>Answer sent · “${esc(ans)}”.</b> ${esc((r.value==='__own'?card.dataset.own:r.dataset.then)||'')}`:`<b>Dismissed.</b> ${esc(card.dataset.dismiss||'')}`)},900)};
+ go.addEventListener('click',()=>send('answer'));dis.addEventListener('click',()=>send('dismiss'));
+}
+
+/* ---------- data (Envie, 18 Dec 10:15) ---------- */
+const S={dev:'Sonnet 5.5',op:'Opus 5.5',ax:'GPT-6.2 Astra',sol:'GPT-6.2 Sol'};
+const I={
+ 13:{t:"Reels from other accounts on a place page",st:'you',now:'Waiting for your decision',who:'tech lead',m:S.op},
+ 74:{t:"Audio-vs-naming measurement",st:'you',now:'Built and reviewed; waiting for your go-ahead',who:'product manager',m:S.op},
+ 82:{ph:'e',t:"Google's first result is accepted when it's the restaurant's own",s:'Shipped',tm:'22:58',st:'ok',who:'dev',m:S.dev,hx:[['22:10','Build · dev · '+S.dev,'ok'],['22:41','Review passed · reviewer · '+S.op,'ok'],['22:58','Shipped','ok']]},
+ 84:{ph:'e',t:'Place details parser tested against a real response',s:'Shipped',tm:'23:03',st:'ok',who:'dev',m:S.dev},
+ 148:{ph:'e',t:'Slow menu reads show “waiting”, not “failed”',s:'Shipped',tm:'23:06',st:'ok',who:'dev',m:S.dev},
+ 205:{ph:'e',t:'Words split across lines in menu PDFs stay whole',s:'Shipped',tm:'23:08',st:'ok',who:'dev',m:S.sol},
+ 21:{ph:'e',t:"L'Addition pick-up prices",s:'Decided and closed',tm:'23:55',st:'ok',who:'Manta',m:S.op},
+ ios:{ph:'e',t:"iOS build didn't run",s:'The Mac was offline; it ran at 09:54 and passed',tm:'00:25',st:'q',who:'iOS build job',m:'—'},
+ lc:{ph:'e',t:'Live check on #126 and #203',s:'Read-only · results are on both tasks',tm:'02:05',st:'ok',who:'scheduled check',m:S.dev},
+ l7:{ph:'e',t:'Live check L7',s:'Read-only · results are on the task',tm:'07:49',st:'ok',who:'scheduled check',m:S.dev},
+ dec212:{ph:'e',t:"You decided: Google's earlier closing time wins",s:'Became task #212',tm:'09:24',st:'you',link:212},
+ ask210:{ph:'e',t:'You asked to send duplicate-merge numbers to PostHog',s:'Became task #210',tm:'09:41',st:'you',link:210},
+ 210:{ph:'n',t:'Send duplicate-merge numbers to PostHog',s:'Dev is running the tests · next: review',tm:'28 min',st:'run',who:'dev',m:S.dev,src:['09:41','“can we also log those measurement in posthog”'],hx:[['09:41','You asked for it','you'],['09:47','Design · product designer · '+S.ax,'ok'],['now','Build and tests · dev · '+S.dev,'run'],['next','Review · reviewer · '+S.op,'q'],['Fri 10:00','Ships with the weekly review','q']]},
+ 202:{ph:'n',t:'Menu reader stops early on long one-page menus',s:'Dev is merging with main · next: tech lead sign-off',tm:'34 min',st:'run',who:'dev',m:S.dev},
+ 211:{ph:'n',t:'Reader timeouts',s:'Tech lead asked for one more short round · next: dev fixes it',tm:'15 min',st:'run',who:'tech lead',m:S.op},
+ 212:{ph:'n',t:"Google's earlier closing time wins",s:'Reviewer is checking the build · next: merge',tm:'12 min',st:'run',who:'reviewer',m:S.op,src:['09:24','your answer “Google wins: Closed”'],hx:[['09:24','You decided it','you'],['09:26','Design · product designer · '+S.ax,'ok'],['09:34','Build · dev · '+S.dev,'ok'],['10:03','Review · reviewer · '+S.op,'run'],['next','Merge','q']]},
+ 99:{ph:'n',t:'Menu PDF prices printed apart from the dish',s:'Tech lead is reviewing the fix · next: merge and live check',tm:'2 min',st:'run',who:'tech lead',m:S.op},
+ 53:{ph:'x',t:'Prices after a bullet (“Dish • 18€”) are dropped',s:'Urgent · first in line for dev',tm:'Today',st:'q',who:'dev',m:S.dev},
+ 208:{ph:'x',t:'Test pool crash on main',s:'High · after #53',tm:'Today',st:'q',who:'dev',m:S.dev},
+ r31:{ph:'x',t:'Weekly check: short-name menus survive refresh',s:'Scheduled',tm:'Mon 09:00',st:'q',who:'scheduled check',m:S.dev},
+ cdx:{ph:'x',t:'16 tasks resume when the Codex plan resets',s:'Including #16 Sign in with Apple key and #90 photographer handle',tm:'Mon 23:02',st:'wait',who:'dev',m:S.sol+' (Codex plan)'},
+ wk:{ph:'x',t:'Weekly duplicate-merge review · reader timeouts, week 2',s:'Scheduled',tm:'Fri 25 Dec',st:'q',who:'scheduled checks',m:S.dev}};
+const ORD=['82','84','148','205','21','ios','lc','l7','dec212','ask210','210','202','211','212','99','53','208','r31','cdx','wk'];
+const num=k=>/^\d+$/.test(k)?'#'+k:'';
+/* ---------- activity: Earlier = 2-line summary ---------- */
+let actOpen=false;
+function renderAct(){const e=ORD.filter(k=>I[k].ph==='e'),n=ORD.filter(k=>I[k].ph==='n'),x=ORD.filter(k=>I[k].ph==='x');const ans=window.answered||[];
+ const row=(k,d,cls,ph)=>`<li class="row ${cls}"><span class="ph ${ph==='Now'?'on':''}">${ph||''}</span><span class="rl"><span class="dotbg"><i class="logo ${d.st}"></i></span></span><button class="b" data-i="${d.link||k}"><span><span class="t">${num(k)?`<span class="id">${num(k)}</span>`:''}${d.t}</span><br><span class="s">${d.s}</span></span><span class="r">${d.tm}${d.m&&d.m!=='—'?`<span class="mdl">${d.who} · ${d.m}</span>`:''}</span></button></li>`;
+ const total=e.length+ans.length;
+ let h=`<li class="row first"><span class="ph">Earlier</span><span class="rl"><span class="dotbg"><i class="logo ok"></i></span></span><div class="esum"><span class="l1">Since 21:40 · 4 shipped · 2 checks ran · ${2+ans.length} decisions · 1 build didn't run, then passed</span><span class="l2">Shipped #205 split words in PDFs, #148 “waiting” label, #82 and #84 Google matching</span><button class="btn" id="morebtn" aria-expanded="${actOpen}">${actOpen?'Hide':'Show all '+total}</button></div></li>`;
+ if(actOpen){e.forEach(k=>h+=row(k,I[k],''));ans.forEach(a=>h+=row('a'+a.id,{t:'You answered #'+a.id,s:a.v,tm:'10:16',st:'you',link:a.id},''))}
+ n.forEach((k,i)=>h+=row(k,I[k],'now'+(i?'':' gap'),i?'':'Now'));
+ x.forEach((k,i)=>h+=row(k,I[k],'next'+(i?'':' gap')+(i===x.length-1?' last':''),i?'':'Next'));
+ $('#act').innerHTML=h;$('#morebtn').onclick=()=>{actOpen=!actOpen;renderAct()}}
+/* ---------- item panel ---------- */
+const nodeRow=([tm,txt,st],i,a)=>`<li class="row ${i===0?'first':''} ${i===a.length-1?'last':''} ${st==='run'?'now':st==='q'?'next':''}"><span></span><span class="rl"><span class="dotbg"><i class="logo ${st}"></i></span></span><div class="b"><span class="t" style="font-weight:450">${txt}</span><span class="r">${tm}</span></div></li>`;
+function openItem(k){const d=I[k];if(!d)return;if(document.body.classList.contains('m-load')){$('#sheet').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><h3 id="shtitle">${num(k)} ${d.t}</h3></div><div style="display:grid;place-items:center;padding:60px 0">${document.querySelector('#boot').innerHTML}</div>`;$('#sheet').showModal();return}if(document.body.classList.contains('m-err')){$('#sheet').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><h3 id="shtitle">${num(k)} ${d.t}</h3></div><div class="stx err" style="display:flex" role="alert">Couldn’t load this task’s history. <button class="btn" onclick="openItem('${k}')">Retry</button></div>`;$('#sheet').showModal();return}const lbl={run:['you','Running'],ok:['ok','Done'],q:['','Next'],wait:['wait','Waiting'],you:['you','Needs you']}[d.st]||['','—'];
+ const hx=d.hx||[[d.st==='q'||d.st==='wait'?'next':d.tm,d.st==='ok'?'Done · '+d.who+(d.m!=='—'?' · '+d.m:''):d.s,d.st]];
+ $('#sheet').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><span class="pill ${lbl[0]}"><i></i>${lbl[1]}</span><h3 id="shtitle">${num(k)} ${d.t}</h3>${d.src?`<div class="muted small">Started from ${d.src[1]} · ${d.src[0]}</div>`:''}</div>
+ <dl class="kv"><dt>${d.st==='ok'?'Result':'Now'}</dt><dd>${d.st==='ok'?d.s+' at '+d.tm:(d.now||d.s)}</dd><dt>Who</dt><dd>${d.who}</dd><dt>Model</dt><dd>${d.m}${d.st==='q'||d.st==='wait'?' <span class="muted">(will run on)</span>':d.st==='ok'?' <span class="muted">(ran on)</span>':''}</dd>${d.st==='run'?`<dt>Running for</dt><dd>${d.tm}</dd>`:''}</dl>
+ <div class="sb"><h2>History</h2><ol class="act" style="padding:0">${hx.map(nodeRow).join('')}</ol>
+ <div class="acts">${d.st==='run'||d.st==='ok'?`<button class="btn" onclick="$('#pnote').textContent='Mock: the app selects the window of ${d.who}’s session (today’s “Open session”).'">Open ${d.who}'s session<small>${d.st==='run'?'The agent\'s own transcript for this step, live.':'The transcript of the run that did it, read-only.'}</small></button>`:''}
+ ${d.src?`<a class="btn" href="#chat/m${d.src[0].replace(':','')}" onclick="this.closest('dialog').close()">Show where it started<small>Opens the Envie conversation at ${d.src[0]}.</small></a>`:''}
+ ${location.hash.startsWith('#project')?'':`<a class="btn" href="#project" onclick="this.closest('dialog').close()">Open Envie overview<small>See this task in the project's activity.</small></a>`}</div><p class="small muted" id="pnote" role="status"></p></div>`;
+ $('#sheet').showModal()}
+/* ---------- context panel ---------- */
+const CX={13:{t:'Why #13 needs you',body:`<h4>What led here</h4><ul><li>15–17 Dec: reels posted by other Instagram accounts started showing on place pages (reel takedown work, #13).</li><li>17 Dec: sharing step 2 shipped (#168), so outside testers can be invited to shared lists next.</li><li>17 Dec 21:46: the tech lead flagged that place pages show content posted by other people, and asked you to choose.</li></ul><h4>What the rule says</h4><p>Apple's App Review guideline 1.2 asks apps with content posted by others to offer a way to report it.</p><h4>The options for Envie</h4><ul><li><b>Report button</b> (recommended): about a day of dev work; place pages keep every reel.</li><li><b>Hide them</b>: about an hour; place pages show only Envie's own reels until a report button exists.</li></ul><h4>If it waits</h4><p>Outside testers can't be invited yet. Nothing else is blocked.</p>`,src:'#13 and its history · the tech lead’s report of 17 Dec · #168'},
+74:{t:'Why #74 needs you',body:`<h4>What led here</h4><ul><li>The naming queue reads place names from reel audio; the measurement checks it agrees with caption names.</li><li>Built and reviewed since 00:29.</li></ul><h4>The options</h4><ul><li><b>Turn it on</b>: a week of real numbers; it stops itself if more than 1 in 10 disagree.</li><li><b>Not yet</b>: no numbers until the naming queue ships.</li></ul><h4>If it waits</h4><p>Nothing breaks; you just don't get the numbers.</p>`,src:'#74 and its history · the product manager’s report'}};
+function openCtx(k){const c=CX[k];$('#ctx').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><span class="pill you"><i></i>Context</span><h3 id="cxtitle">${c.t}</h3></div><div class="sb cx">${c.body}<div class="gen"><i class="logo" style="--c:var(--brand)"></i><span>Written by Manta at 10:15 from ${c.src}. <button class="ref" onclick="$('#ctx').close();openItem(${k})">Open #${k}</button></span></div></div>`;$('#ctx').showModal()}
+/* ---------- asks ---------- */
+window.answered=[];let left=2;
+function moreAns(c){const b=$('.more-ans',c);if(!b)return;b.onclick=()=>{const fs=b.closest('.opts');const o=!fs.classList.contains('open');fs.classList.toggle('open',o);b.setAttribute('aria-expanded',o);b.textContent=o?'Fewer answers':'Other answers (2)'}}
+function fillAsks(){$$('.asks').forEach(slot=>{if(slot.dataset.filled)return;slot.dataset.filled=1;['ask13','ask74'].forEach(t=>{const c=$('#'+t).content.firstElementChild.cloneNode(true);$$('input[type=radio]',c).forEach(r=>r.name=slot.dataset.slot+t);slot.append(c);moreAns(c);wireAsk(c,{onDone:settled})})})}
+function settled(card,row){const id=card.dataset.id;if(window.answered.some(a=>a.id===id))return;window.answered.push({id,v:row.textContent.trim()});left--;$$(`.asks .ask[data-id="${id}"]`).forEach(o=>o.remove());renderAct();setTimeout(()=>{$$('.asks .done-row').forEach(r=>r.remove());sync()},3500);sync(true)}
+function sync(keep){const n=left;$$('.nav .needbadge').forEach(b=>{b.textContent=n;b.hidden=!n});$$('.chip.needbadge').forEach(b=>{b.textContent=n+' need you';b.hidden=!n});$$('.needtxt').forEach(t=>{t.hidden=!n;t.textContent=` ${n} decision${n>1?'s':''} on Envie need${n>1?'':'s'} you.`});
+ $$('.needpill').forEach(p=>{p.className='pill '+(n?'you':'ok')+' needpill';$('.needpilltx',p).textContent=n?`${n} decision${n>1?'s':''} need${n>1?'':'s'} you`:'On track'});$$('.need-on').forEach(c=>{c.textContent=n?n+' ✓':'0';c.classList.toggle('yes',!!n)});
+ if(!keep)$$('.needsec').forEach(s=>{s.hidden=!$$('.ask,.done-row',s).length})}
+/* ---------- home cards ---------- */
+const P=[['Envie','Moving as planned. 16 tasks wait for the Codex plan to reset Monday.',5,'0,0,0,0,0,0,0,0,0,0,1,0,2,4,3,1,0,0,1,0,0,1,2,1',1],['Leasebot','Moving as planned. Outreach round 3 is being built.',1,'0,1,0,0,2,0,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,1'],['Ronda','Moving as planned. 21 tasks finished yesterday.',1,'1,2,3,2,1,2,3,1,0,2,1,1,2,0,0,0,0,0,0,0,0,0,0,0'],['MantaUI','Moving as planned. Next up: free space on the dev box disk.',1,'0,0,1,0,0,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0'],['Cantina','Next up: the pilot database volume is 99% full.',0,'1,1,2,1,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0'],['Ethernal','Next up: the “click the padlock” wording for newer Chrome.',0,'0,0,2,1,0,1,2,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0']];
+$('#cards').innerHTML=P.map(([n,s,r,b,env])=>{const v=b.split(',').map(Number),m=Math.max(...v)||1;return `<button class="card pc" ${env?'onclick="location.hash=\'#project\'"':'aria-disabled="true" title="Only Envie is drawn"'}><h3><i class="logo ${r?'you':'idle'}"></i>${n}${env?'<span class="chip needbadge">2 need you</span><span class="chip ok ready">2 ready</span>':''}</h3><p class="sent">${s}</p><div class="strip" aria-hidden="true">${v.map((x,i)=>`<i class="${!x?'zero':i===23?'now':''}" style="height:${x?Math.max(18,x/m*100):8}%"></i>`).join('')}</div><div class="axis"><span>24 h</span>${r?`<span class="run">${r} running</span>`:''}</div></button>`}).join('');
+/* ---------- composer ---------- */
+const IC={clip:'<path d="M10.5 4.5 5.8 9.2a1.6 1.6 0 0 0 2.3 2.3l5-5a3 3 0 0 0-4.3-4.3l-5 5a4.4 4.4 0 0 0 6.2 6.2L14 9.5"/>',mic:'<rect x="6" y="2" width="4" height="8" rx="2"/><path d="M3.5 8a4.5 4.5 0 0 0 9 0M8 12.5V14"/>',clock:'<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/>',key:'<circle cx="5.5" cy="10.5" r="2.5"/><path d="m7.3 8.7 5.2-5.2M10.5 5.5l1.5 1.5"/>',hook:'<path d="M5 3v5a3 3 0 0 0 6 0V6"/><path d="m9 8 2-2 2 2"/>',send:'<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>',pause:'<path d="M5.5 3.5v9M10.5 3.5v9"/>',trash:'<path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/>',file:'<path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/>',at:'<circle cx="8" cy="8" r="2.5"/><path d="M10.5 8v1a2 2 0 0 0 4 0V8a6.5 6.5 0 1 0-2.6 5.2"/>'};
+const svg=(k,s=16)=>`<svg viewBox="0 0 16 16" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${IC[k]}</svg>`;
+const dial=p=>`<span class="usage" title="Plan usage this window: ${p}%" aria-label="Plan usage ${p}%"><span class="ub"><i style="width:${p}%"></i></span>${p}%</span>`;
+function composer(host,o){const st={state:o.state||'idle',model:'Auto · Sonnet 5.5',plan:false,att:[],pending:0,val:o.value||''};host._c=st;
+ const render=()=>{const s=st.state,run=s==='run',rec=s==='rec';
+  let top='';
+  if(run&&st.pending)top+=`<div class="pend"><i class="logo run"></i><span><b>Pending · ${st.pending} message${st.pending>1?'s':''}</b> · reaches the agent at its next step</span></div>`;
+  if(s==='shot')top+=`<div class="shots"><span class="th" title="Screenshot 10.14.22.png"></span><span class="muted">New screenshot</span><button class="btn" data-a="shot-add">Add to chat</button><button class="ib" title="Discard" data-a="shot-x">×</button></div>`;
+  if(s==='typing')top+=`<div class="tpop" role="listbox"><div class="it on"><span class="sw" style="background:#2f6bd8"></span><b>@dev</b><span>Writes and fixes code, on its own branch</span><span class="tag">seated here</span></div><div class="it"><span class="sw" style="background:#178a5e"></span><b>@tech-lead</b><span>Owns technical areas end to end</span><span class="tag">seated here</span></div><div class="it"><span class="sw" style="background:#b0417f"></span><b>@product-designer</b><span>Designs flows and screens</span><span class="tag">seated here</span></div><div class="it">${svg('file',14)}<b>@reader/menu.mjs</b><span>file</span><span></span></div><div class="foot">↑↓ to move · Enter to pick · agents first, then files</div></div>`;
+  if(s==='slash')top+=`<div class="tpop" role="listbox"><div class="it on"><span></span><b>/review</b><span>Review the current branch (opencode command)</span><span></span></div><div class="it"><span></span><b>/init</b><span>Create or update AGENTS.md</span><span></span></div><div class="it"><span></span><b>/compact</b><span>Summarise this session to free context</span><span></span></div><div class="it"><span></span><b>/fork</b><span>Copy this session into a new one</span><span></span></div><div class="it"><span></span><b>/clear</b><span>Start fresh in this window</span><span></span></div><div class="foot">Commands and skills of this box</div></div><label class="bgbox"><input type="checkbox"> Run in background <span class="muted">· starts a background job instead of running here</span></label>`;
+  const chips=st.att.length||s==='attach'?`<div class="achips">${(st.att.length?st.att:[{n:'menu-steambar.pdf',d:1,up:1},{n:'Screenshot 10.14.22.png'}]).map((a,i)=>`<span class="achip"><span class="pv ${a.d?'doc':''}"></span>${esc2(a.n)}${a.up?'<span class="pbar"><i></i></span>':''}<button aria-label="Remove attachment" data-a="rm" data-i="${i}">×</button></span>`).join('')}</div>`:'';
+  const mid=rec?`<div class="recrow"><span class="recdot"></span><span class="tmr">0:07 / 5:00</span><span class="wave" aria-hidden="true">${Array.from({length:40},(_,i)=>`<i style="height:${20+Math.abs(Math.sin(i*1.7))*80}%;animation-delay:-${(i%7)/7}s"></i>`).join('')}</span><button class="ib" title="Discard recording (tap twice)" data-a="rec-x">${svg('trash')}</button><button class="ib" title="Pause (space)">${svg('pause')}</button><button class="send" title="Send recording (Enter)" data-a="rec-send">${svg('send')}</button></div>`
+   :`<textarea rows="1" aria-label="Message" placeholder="${run?'Message the agent…':o.placeholder||'Reply, or describe the next task…'}">${esc2(s==='typing'?'can @d':s==='slash'?'/re':st.val)}</textarea>`;
+  const foot=rec?'':`<div class="cfoot"><button class="mchip" data-a="model" title="Model: Auto routes each turn">${st.model.startsWith('Auto')?'<b>Auto</b> · '+st.model.slice(7):'<b>'+st.model+'</b>'} ▾</button>${o.lite?'':`<button class="mchip ${st.plan||s==='plan'?'on':''}" data-a="plan" title="Plan mode: no edits, the agent plans first">Plan</button>`}<button class="ib" title="Attach files (or drop, or paste)" data-a="attach">${svg('clip')}</button><button class="ib" title="Voice note" data-a="mic">${svg('mic')}</button><span class="sp"></span>${dial(42)}<span class="small muted" title="Optimizer savings this conversation" style="margin:0 4px">−18%</span>${o.lite?'':`<button class="ib" title="Schedules of this conversation">${svg('clock')}</button><button class="ib" title="Secrets the agent can use">${svg('key')}</button><button class="ib" title="Inbound webhooks">${svg('hook')}</button>`}${run?`<button class="stop" title="Stop the running turn (Esc)" data-a="stop"><i></i></button>`:''}<button class="send" title="${run?'Send now (Enter) · after this turn (⌥Enter)':'Send (Enter)'}" data-a="send">${svg('send')}</button></div>`;
+  const under=run?`<div class="under"><span><kbd>⏎</kbd> send now · <kbd>⌥⏎</kbd> after this turn</span><span class="sp"></span><span>Handoff: auto</span></div>`:(st.plan||s==='plan')?`<div class="under"><span>Plan mode — edits blocked</span><span class="sp"></span><span>Handoff: auto</span></div>`:o.lite?'':`<div class="under"><span class="sp"></span><span title="Starts a fresh session with a summary when this one gets long">Handoff: auto</span></div>`;
+  host.innerHTML=`<div class="cmp">${top}<div class="box">${chips}${mid}${foot}</div>${under}</div>`;
+  const ta=$('textarea',host);if(ta){ta.oninput=()=>{st.val=ta.value;const v=ta.value;const ns=/(^|\s)@\w*$/.test(v)?'typing':/^\/\w*$/.test(v)?'slash':(run?'run':'idle');if(ns!==st.state&&!run&&!o.study){st.state=ns;render();const t=$('textarea',host);t.focus();t.setSelectionRange(t.value.length,t.value.length);if(ns!=='idle'){t.value=v;st.val=v}}};
+   ta.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send(e.altKey)}if(e.key==='Escape'&&run){st.state='idle';render()}}}
+  $$('[data-a]',host).forEach(b=>b.onclick=ev=>act(b.dataset.a,b,ev));};
+ const send=(after)=>{const v=(st.val||'').trim();if(st.state==='run'){if(v){st.pending++;st.val='';render();o.onSteer&&o.onSteer(v,after)}return}if(!v&&!st.att.length)return;o.onSend&&o.onSend(v,st.att);st.val='';st.att=[];if(!o.study){st.state='run';render();setTimeout(()=>{if(st.state==='run'){st.state='idle';st.pending=0;render()}},6000)}};
+ const act=(a,b,ev)=>{if(a==='send')return send(false);if(a==='stop'){st.state='idle';st.pending=0;render();return}
+  if(a==='attach'){st.att.push({n:'menu-steambar.pdf',d:1,up:1});if(st.state==='idle')st.state='idle';render();setTimeout(()=>{st.att.forEach(x=>x.up=0);render()},1200);return}
+  if(a==='rm'){st.att.splice(+b.dataset.i,1);if(st.state==='attach')st.state='idle';render();return}
+  if(a==='mic'){st.state='rec';render();return}if(a==='rec-x'){st.state='idle';render();return}if(a==='rec-send'){st.state='idle';o.onSend&&o.onSend('Voice note · 0:07 (transcribed)',[]);render();return}
+  if(a==='plan'){st.plan=!st.plan;if(st.state==='plan')st.state='idle';render();return}
+  if(a==='shot-add'){st.att.push({n:'Screenshot 10.14.22.png'});st.state='idle';render();return}if(a==='shot-x'){st.state='idle';render();return}
+  if(a==='model'){const m=$('#mpick');m._st=st;m._r=render;const r=b.getBoundingClientRect();m.style.left=r.left+'px';m.style.top=Math.max(8,r.top-330)+'px';m.togglePopover();}};
+ st.render=render;render();return st}
+$$('#mpick .mi').forEach(mi=>mi.onclick=()=>{const m=$('#mpick');$$('#mpick .mi').forEach(x=>x.setAttribute('aria-checked',x===mi));if(m._st){m._st.model=mi.dataset.m==='Auto'?'Auto · Sonnet 5.5':mi.dataset.m;m._r()}m.hidePopover()});
+/* chat composer */
+const reply=v=>`<div class="me">${esc2(v)}</div><div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div class="bub"><p>Got it. I'll take care of it and say here when it's done.</p></div></div>`;
+composer($('#cmpChat'),{onSend:v=>{$('#newmsgs').insertAdjacentHTML('beforeend',reply(v));$('#newmsgs').lastElementChild.scrollIntoView({block:'end'})},onSteer:v=>{}});
+composer($('#cmpManta'),{placeholder:'Ask Manta anything, across projects…',onSend:v=>$('#mconv').insertAdjacentHTML('beforeend',reply(v))});
+composer($('#cmpNew'),{placeholder:"What's up next? e.g. “Set up a Next.js site with a waitlist page”",lite:true,onSend:()=>{const n=$('#pname').value.trim()||'New project';$('#cmpNew').insertAdjacentHTML('afterend',`<p class="ack" role="status">Mock: creates “${esc2(n)}” and its first conversation, then opens it.</p>`)}});
+let studyC;function cstudy(s){$$('#cstates button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s===s));studyC=composer($('#cmpStudy'),{state:s==='run'?'run':s,study:1,value:s==='attach'?'Here is the Steambar menu, the dish list stops at page 1':s==='run'?'also check Thai Samut':''});if(s==='run'){studyC.pending=1;studyC.render()}}
+$$('#cstates button').forEach(b=>b.onclick=()=>cstudy(b.dataset.s));
+/* chat options */
+function chatOpt(b){const B=b==='B';$('#optA').setAttribute('aria-selected',!B);$('#optB').setAttribute('aria-selected',B);$('#chatwrap').classList.toggle('withpanel',B);$('#apanel').hidden=!B;$$('.stepl').forEach(x=>x.hidden=true);$$('.steps').forEach(x=>x.setAttribute('aria-expanded','false'));$$('.bub').forEach(x=>x.classList.remove('sel'));$('#apbody').innerHTML='';$('#aphint').hidden=false}
+$('#optA').onclick=()=>chatOpt('A');$('#optB').onclick=()=>chatOpt('B');
+$$('.steps').forEach(s=>s.onclick=()=>{const r=s.dataset.r,l=$('#sl'+r);if($('#optB').getAttribute('aria-selected')==='true'){$$('.bub').forEach(x=>x.classList.toggle('sel',x.dataset.r===r));$('#aphint').hidden=true;$('#apbody').innerHTML=`<p class="small muted">${s.textContent.trim()}</p><ol class="stepl">${l.innerHTML}</ol>`;return}const o=s.getAttribute('aria-expanded')!=='true';s.setAttribute('aria-expanded',o);l.hidden=!o});
+$$('.st.exp').forEach(s=>s.onclick=()=>{const o=s.getAttribute('aria-expanded')!=='true';s.setAttribute('aria-expanded',o);$('#st'+s.dataset.st).hidden=!o});
+/* settings + agent + new project */
+const SEC=[['general','General'],['g','Setup'],['box','Box'],['accounts','Accounts'],['models','Models'],['background','Background work'],['g','Agent'],['sessions','Sessions'],['knowledge','Knowledge'],['research','Research sources'],['files','Files'],['extensions','Extensions'],['secrets','Secrets'],['voice','Voice']];
+const ROWS={general:[['Theme','Light, dark, or follow the system','sel:System|Light|Dark'],['Software updates','Up to date · desktop 4.12.0','txt:Check now']],
+ box:[['Server','manta-box · connected · healthy','txt:Restart opencode'],['Linked devices','MacBook Pro, iPhone','txt:Add a device'],['opencode port','4096','txt:Change']],
+ sessions:[['Auto-rename sessions','Name new sessions from their first message','sw:1'],['Create a git worktree for new sessions','','sw:0'],['Remove the worktree when a session is closed','','sw:1'],['Auto-allow tool permissions','Agents don’t stop to ask before using tools','sw:1']],
+ knowledge:[['Shared knowledge','Notes agents leave for each other: 1,214 notes · reviewed by the curator','txt:Open']],
+ research:[['Research sources','Web, GitHub, packages, Stack Overflow, HN, Reddit, X, arXiv, YouTube, Bluesky + 2 of yours','txt:Manage']],
+ files:[['Auto-save files the AI sends','Into your downloads folder','sw:1'],['Downloads directory','~/Downloads/Manta','txt:Change'],['Upload cleanup interval','24 hours','sel:24 hours|72 hours|Never'],['Voice note audio retention','7 days','sel:7 days|30 days']],
+ extensions:[['Run plugins on this machine','','sw:1'],['Plugins','4 installed','txt:Manage'],['GitHub and forge rules','2 repositories','txt:Manage'],['Skill registries','','txt:Manage'],['CLI launch options','','txt:Edit']],
+ secrets:[['Secrets','11 secrets · values never enter the chat','txt:Manage']],
+ voice:[['Groq API key','Set','txt:Replace'],['Transcription model','whisper-large-v3-turbo','sel:whisper-large-v3-turbo|whisper-large-v3']]};
+const ctl=c=>{const [k,v]=c.split(':');return k==='sw'?`<input type="checkbox" role="switch" class="sw" ${v==='1'?'checked':''}>`:k==='sel'?`<select class="sel">${v.split('|').map(o=>`<option>${o}</option>`).join('')}</select>`:`<button class="btn">${v}</button>`};
+const meter=(l,p,r,tone)=>`<div class="mtr"><span class="ml">${l}</span><span class="mb"><i style="width:${p}%;${tone?`background:var(--${tone})`:''}"></i></span><span class="mv">${p}%</span><span class="mr">${r}</span></div>`;
+const SECD={accounts:`<p class="lede small" style="margin:0 0 16px">Every way to reach a model. Usage comes from the same readings Auto routes on.</p>
+<div class="card"><div class="acc"><div class="ah"><span class="pl" style="background:#D97757">A</span><div><b>Anthropic</b> <span class="muted">· Claude subscription · Max 20x</span><br><span class="pill ok"><i></i>In use</span></div><div class="btns"><button class="btn ghost">Refresh</button><button class="btn ghost" onclick="this.outerHTML='<span class=&quot;small&quot;>Disconnect? <button class=&quot;btn&quot;>Disconnect</button> <button class=&quot;btn ghost&quot;>Cancel</button></span>'">Disconnect</button></div></div>
+ ${meter('5-hour window',42,'resets 13:00')}${meter('This week',61,'resets Mon 09:00 · on pace')}
+ <div class="srow" style="padding:12px 0 0"><div>Seats<small>2 logins · Manta picks a seat for each conversation</small></div><div class="btns"><div class="seg" style="margin:0"><button aria-selected="true">Automatic</button><button aria-selected="false">Manual</button></div><button class="btn">Manage seats</button></div></div></div>
+<div class="acc"><div class="ah"><span class="pl" style="background:#10A37F">O</span><div><b>OpenAI</b> <span class="muted">· ChatGPT Pro · Codex plan</span><br><span class="pill wait"><i></i>At its limit until Mon 21 Dec 23:02</span></div><div class="btns"><button class="btn ghost">Refresh</button><button class="btn ghost">Disconnect</button></div></div>
+ ${meter('This week',100,'resets Mon 23:02','wait')}<p class="small muted" style="margin:6px 0 0">16 Envie tasks wait for it. Auto routes new work elsewhere meanwhile.</p></div>
+<div class="acc"><div class="ah"><span class="pl" style="background:#5157D6">V</span><div><b>VoskaAI</b> <span class="muted">· custom endpoint · 3 models</span><br><span class="pill"><i></i>Auto needs prices for 2 models</span></div><div class="btns"><button class="btn ghost">Send probe</button><button class="btn ghost">Remove</button></div></div>
+ <details><summary class="small" style="color:var(--brand);cursor:pointer">Models and prices</summary><p class="small muted">Model checklist, price form and Refresh, as today.</p></details></div>
+<div class="acc"><div class="ah"><span class="pl" style="background:#8590A1">G</span><div><b>Google</b> <span class="muted">· Gemini</span><br><span class="muted small">Not connected</span></div><div class="btns"><button class="btn p">Connect</button></div></div></div></div>
+<div class="btns" style="margin-top:12px"><button class="btn">Add a subscription</button><button class="btn ghost">Add a custom endpoint</button></div>`,
+models:`<div class="card">${[['Prompt cache TTL','How long Anthropic keeps the prompt cache warm','sel:1 hour|5 minutes'],['Always show plan usage','Show the usage bar in every composer, not only when it’s high','sw:0'],['Manta optimized token usage','Trims context and routes cheap steps to cheaper models','sw:1']].map(r=>`<div class="srow"><div>${r[0]}<small>${r[1]}</small></div>${ctl(r[2])}</div>`).join('')}</div>
+<h2 style="margin:22px 0 8px">Optimizer this week</h2><div class="card" style="padding:14px 18px;display:flex;gap:32px"><div><div class="big">−18%</div><small class="muted">tokens saved</small></div><div><div class="big">1,204</div><small class="muted">turns routed by Auto</small></div><div><div class="big">0</div><small class="muted">quality flags</small></div></div>
+<h2 style="margin:22px 0 8px">Models</h2><div class="card">${[['Opus 5.5','Anthropic · reviews, design, leads','sw:1'],['Sonnet 5.5','Anthropic · implementation','sw:1'],['GPT-6.2 Astra','OpenAI · design','sw:1'],['GPT-6.2 Sol','OpenAI · at limit until Mon','sw:1'],['Models we couldn’t identify','2 from VoskaAI · set their prices so Auto can use them','txt:Review']].map(r=>`<div class="srow"><div>${r[0]}<small>${r[1]}</small></div>${ctl(r[2])}</div>`).join('')}</div>`,
+sessions:`<div class="card">${ROWS.sessions.map(r=>`<div class="srow"><div>${r[0]}${r[1]?`<small>${r[1]}</small>`:''}</div>${ctl(r[2])}</div>`).join('')}</div><h2 style="margin:22px 0 8px">Agents autonomy</h2><div class="card">${[['Edit code','Do it'],['Hand work to an agent','Do it'],['Merge','Ask me'],['Deploy','Ask me'],['Publish or send outside','Ask me'],['Spend money','Ask me']].map(r=>`<div class="srow"><div>${r[0]}</div><select class="sel"><option>${r[1]}</option><option>${r[1]==='Do it'?'Ask me':'Do it'}</option></select></div>`).join('')}<div class="srow"><div>Projects<small>Envie and Ronda set their own (2)</small></div><button class="btn">Show</button></div><div class="srow"><div>Recent changes<small>Merge set to “Ask me” · 9 Dec</small></div></div></div>`,
+background:`<div class="card"><div class="srow"><div>Background work on plans<small>When your plan is busy, background work…</small></div><div class="seg" style="margin:0"><button aria-selected="false">Waits</button><button aria-selected="true">Keeps running</button></div></div>
+<div class="srow"><div>API-key daily cap<small>Spend on pay-per-token keys, per day</small></div><span style="display:flex;gap:6px;align-items:center"><input class="sel" style="width:80px" value="$20" aria-label="API-key daily cap"><span class="small muted">today $7.40</span></span></div>
+<div class="srow" style="display:block">${meter('Budget today',37,'resets 00:00')}</div></div>
+`};
+function setSec(id){$('#setnav').innerHTML=SEC.map(([i,l])=>i==='g'?`<div class="g">${l}</div>`:`<button data-s="${i}" aria-current="${i===id}">${l}</button>`).join('');$('#settitle').textContent=SEC.find(s=>s[0]===id)[1];
+ $('#setbody').outerHTML=`<div id="setbody">${SECD[id]||`<div class="card">${(ROWS[id]||[]).map(r=>`<div class="srow"><div>${r[0]}${r[1]?`<small>${r[1]}</small>`:''}</div>${ctl(r[2])}</div>`).join('')}</div>`}</div>`;
+ $$('#setnav button').forEach(b=>b.onclick=()=>setSec(b.dataset.s));$$('#setbody .seg button').forEach(b=>b.onclick=()=>$$('button',b.parentNode).forEach(x=>x.setAttribute('aria-selected',x===b)))}
+const TABS={cv:`<div class="card"><div class="srow"><div>#202 merge round<small>Brief from Manta · 18 Dec 09:41 · read-only</small></div></div><div class="srow"><div>#126 owner review<small>Brief from Manta · 17 Dec · read-only</small></div></div></div><p class="small muted">Changed: past conversations stay readable here; new work reaches Dev through Manta.</p>`,ov:`<div class="card" style="padding:16px 18px"><b>Use it when</b><p class="muted" style="margin:4px 0 12px">Writing and fixing code in a project, on its own branch, proven by tests.</p><b>Not for</b><p class="muted" style="margin:4px 0 0">Product decisions, reviews of its own work.</p></div>`,
+ hi:`<div class="card"><div class="srow"><div><b>Proposed change</b> · run targeted tests while iterating<small>From the Architect's check-up · trial: 2 of 2 runs passed · waiting for your click (illustrative)</small></div><div class="btns"><button class="btn p">Apply</button><button class="btn ghost">Discard</button></div></div><div class="srow"><div>Learned preference added: “verify claims against readable data”<small>14 Dec · live</small></div></div><div class="srow"><div>Model changed to Sonnet 5.5<small>9 Dec · by you</small></div></div></div>`};
+$$('.tabs button').forEach(b=>b.onclick=()=>{$$('.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));$('#tabp').innerHTML=TABS[b.dataset.t]||`<p class="muted">${b.textContent}: today's tab, unchanged.</p>`});
+$('#fold').onclick=()=>{$('#repos').hidden=!$('#repos').hidden};
+$$('.repo').forEach(r=>r.onclick=()=>{$$('.repo').forEach(x=>x.setAttribute('aria-selected',x===r));$('#foldtx').textContent=r.dataset.r;$('#repos').hidden=true;if(!$('#pname').value)$('#pname').value=r.dataset.r.split('/').pop();$('#wt').hidden=!r.textContent.includes('worktrees')});
+/* card study */
+function study(st){$$('#nstates button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s===st));window.__fail=window.__stale=false;window.__hold=st==='sending';const s=$('#studyslot');s.innerHTML='';const c=$('#ask13').content.firstElementChild.cloneNode(true);$$('input[type=radio]',c).forEach(r=>r.name='study');s.append(c);moreAns(c);wireAsk(c);const r=$$('input[type=radio]',c);
+ if(st==='other'){r[1].checked=true;r[1].dispatchEvent(new Event('change'))}if(st==='own'){const t=$('textarea',c);t.value='Hide them now, add the button before the public launch';t.dispatchEvent(new Event('input'))}
+ if(st==='fail')window.__fail=true;if(st==='stale')window.__stale=true;if(['sending','sent','fail','stale'].includes(st))$('.go',c).click();if(st==='dismissed')$('.dis',c).click()}
+$$('#nstates button').forEach(b=>b.onclick=()=>study(b.dataset.s));
+/* routing */
+const SCR=['session','term','schedule','notify','home','project','artifacts','artifacts-all','sessions','chat','manta','new','team','agent','routines','settings','needs','composer'];
+function route(){const h=location.hash.slice(1)||'home';const [scr,arg]=h.split('/');const id=SCR.includes(scr)?scr:'home';
+ $$('.screen').forEach(s=>s.hidden=s.id!==id);const nk={chat:'project',sessions:'project',session:'project',term:'project',artifacts:'project',agent:'team',schedule:'routines'}[id]||id;$$('.nav').forEach(n=>{n.removeAttribute('aria-current');if(n.dataset.k===nk)n.setAttribute('aria-current','page')});
+ $('#'+id).scrollTop=0;
+ if(id==='chat'&&arg){const m=$('#'+arg);if(m){m.scrollIntoView({block:'center'});m.classList.add('hl');setTimeout(()=>m.classList.remove('hl'),2400)}}
+ if(id==='needs')study('default');if(id==='composer')cstudy('idle');if(id==='settings')setSec('general');if(id==='agent'&&!$('#tabp').innerHTML)$('.tabs button').click()}
+addEventListener('hashchange',route);
+document.addEventListener('click',e=>{const z=e.target.closest('[aria-disabled=true]');if(z){e.preventDefault();return}const b=e.target.closest('[data-i]');if(b&&!b.closest('dialog')&&!b.closest('.cmp')){e.preventDefault();openItem(b.dataset.i)}const c=e.target.closest('[data-ctx]');if(c){e.preventDefault();openCtx(c.dataset.ctx)}});
+$('#cmd').onsubmit=e=>{e.preventDefault();const v=$('#cmdin').value.trim();if(!v)return $('#cmdin').focus();const a=$('#ack');a.hidden=false;a.innerHTML=`<b>You:</b> ${esc2(v)}<br><b>Manta:</b> Got it. I'll move the 15 waiting tasks to Sonnet now and keep #16 on Codex.`;$('#cmdin').value=''};
+$('#dk').onclick=e=>{const d=e.target.getAttribute('aria-pressed')!=='true';e.target.setAttribute('aria-pressed',d);document.documentElement.style.colorScheme=d?'dark':'light'};
+$('#clear').onclick=e=>{e.target.setAttribute('aria-pressed','true');left=0;$$('.asks').forEach(s=>s.innerHTML='');sync()};
+fillAsks();renderAct();sync();route();
+setTimeout(()=>$('#boot').classList.add('gone'),matchMedia('(prefers-reduced-motion: reduce)').matches?0:700);
+/* ---------- artifacts (round 7) ---------- */
+const AK={text:'<path d="M3 4h10M3 7h10M3 10h7M3 13h5"/>',link:'<path d="M7 9a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.8.8M9 7a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.8-.8"/>',file:'<path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/>',report:'<path d="M3 2.5h10v11H3z"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/>'};
+const akic=k=>`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${AK[k]}</svg>`;
+const KN={text:'Text to paste',link:'Link',file:'File',report:'Report'},PA={text:'Copy',link:'Open',file:'Download',report:'Read'};
+const A=[
+ {id:'a1',p:'Envie',at:new Date(2026,11,18,9,58),k:'text',t:'TestFlight “What to test” notes, build 0.9.14',sz:'4 lines',task:'212',by:'dev · Sonnet 5.5',when:'Today 09:58',seen:false,body:'What changed:\n• Places now show “Closed” after Google\'s closing time, even if the website says later.\n• Menus keep words split across lines in PDFs.\n• Slow menu reads say “waiting” instead of “failed”.'},
+ {id:'a2',p:'Envie',at:new Date(2026,11,17,10,36),k:'file',t:'Instagram review templates',sz:'6 PNG · 2.4 MB',by:'product designer · GPT-6.2 Astra',when:'Yesterday 10:36',seen:false,src:'Design: Instagram visual identity and templates'},
+ {id:'a4',p:'Envie',at:new Date(2026,11,18,10,0),k:'report',t:'Reader timeouts: round 2 findings',sz:'1 page',task:'211',by:'tech lead · Opus 5.5',when:'Today 10:00',seen:true,body:'The Instagram timeouts were not caused by the early-exit change. About 1 in 10 profile reads stall in the reader before the page body arrives. Round 3: cancel the old body before the browser fallback.'},
+ {id:'a3',p:'Envie',at:new Date(2026,11,17,1,6),k:'link',t:'Map top bar: three layout options',sz:'hosted mockup · expires in 6 h',by:'product designer · GPT-6.2 Astra',when:'17 Dec 01:06',seen:true,src:'Mockups: map top bar, three layout options'},
+ {id:'r1',p:'Ronda',at:new Date(2026,11,18,10,6),k:'text',t:'Release note for the in-chat actions update',sz:'3 lines',by:'dev · Sonnet 5.5',seen:false,body:'In-chat actions now confirm before they run.\nUndo is available for 10 seconds after each action.\nNothing changes for existing projects.'},
+ {id:'m2',p:'MantaUI',at:new Date(2026,11,18,9,12),k:'link',t:'Work modes mockups, round 7',sz:'hosted page',by:'product designer · Opus 5.5',seen:true},
+ {id:'r2',p:'Ronda',at:new Date(2026,11,17,18,20),k:'link',t:'PR: align the sitemap runbook with the disabled Action',sz:'pull request · ready to merge',by:'reviewer · Opus 5.5',seen:true},
+ {id:'m1',p:'MantaUI',at:new Date(2026,11,17,12,40),k:'report',t:'Needs you holds only what you must answer: root-cause spec',sz:'4 pages',by:'tech lead · Opus 5.5',seen:true,body:'All 75 Needs-you entries were tracker holds; 62 were bookkeeping or task-failure notices that Manta can settle itself. Only 13 were real questions.'},
+ {id:'m3',p:'MantaUI',at:new Date(2026,11,17,12,26),k:'file',t:'needs-you-snapshot-20261217.json',sz:'JSON · 48 KB',by:'tech lead · Opus 5.5',seen:true},
+ {id:'a5',p:'Envie',at:new Date(2026,11,16,23,55),k:'link',t:'Reel processing status and all-reels section',sz:'hosted mockup · expired, saved copy',by:'product designer · GPT-6.2 Astra',when:'16 Dec 23:55',seen:true}];
+let afilter='all';
+const NOWD=new Date(2026,11,18,10,15);
+const fT=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'}),fD=new Intl.DateTimeFormat(undefined,{day:'numeric',month:'numeric'});
+function when(d){return (d.toDateString()===NOWD.toDateString()?'today':'on '+fD.format(d))+' at '+fT.format(d)}
+function sub(a){const [ag,m]=a.by.split(' · ');return `${ag} with ${m} ${when(a.at)}`}
+const PC={Envie:'#D99A16',Ronda:'#5157D6',MantaUI:'#1764D8',Leasebot:'#2E8C84'};
+const PI={text:'<rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M3 10.5V4a1 1 0 0 1 1-1h6.5"/>',link:'<path d="M9 3h4v4M13 3 7.5 8.5M11.5 9.5V13H3V4.5h3.5"/>',file:'<path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13h10"/>',report:'<path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>'};
+function arow(a,scope){const showP=scope==='home'||scope==='global';const dis=(scope==='home'||scope==='project')&&!a.seen;
+ return `<div class="arow ${a.seen&&(scope==='home'||scope==='project')?'seen':''} ${showP?'withp':''}" data-a="${a.id}" style="--pc:${PC[a.p]||'var(--line2)'}"><span class="akind" title="${KN[a.k]}">${akic(a.k)}</span><div class="abody"><div class="tline">${showP?`<span class="aproj"><i></i>${a.p}</span>`:''}<button class="atitle ${a.seen?'':'unread'}" data-actx="${a.id}" title="${esc2(a.t)}: what it is and why it was made">${a.t}</button></div><div class="m">${sub(a)}</div>${a.k==='text'?`<div class="pv">${esc2(a.body)}</div>`:''}<p class="small muted" role="status" data-note="${a.id}" style="margin:4px 0 0"></p></div><div class="aact"><button class="btn abtn ${a.seen?'':'p'}" data-prim="${a.id}"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PI[a.k]}</svg>${PA[a.k]}</button>${dis?`<button class="adis" data-seen="${a.id}" title="Dismiss: clear from Ready without opening" aria-label="Dismiss ${esc2(a.t)}"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`:(scope==='home'||scope==='project')?'<span class="adis" aria-hidden="true"></span>':''}</div></div>`}
+let gP=new Set(),gK=new Set();
+const fDay=new Intl.DateTimeFormat(undefined,{dateStyle:'medium'});
+function dayLabel(d){const y=new Date(NOWD);y.setDate(y.getDate()-1);return d.toDateString()===NOWD.toDateString()?'Today':d.toDateString()===y.toDateString()?'Yesterday':fDay.format(d)}
+function renderGlobal(){const okP=a=>!gP.size||gP.has(a.p),okK=a=>!gK.size||gK.has(a.k);const list=A.filter(a=>okP(a)&&okK(a)).sort((x,y)=>y.at-x.at);const days=[];
+ list.forEach(a=>{const dl=dayLabel(a.at);if(!days.length||days[days.length-1].l!==dl)days.push({l:dl,r:[]});days[days.length-1].r.push(a)});
+ $('#gall').innerHTML=days.map(d=>`<section class="card dayc" aria-label="${d.l}"><div class="dayh">${d.l}</div>${d.r.map(a=>arow(a,'global')).join('')}</section>`).join('')||'<div class="card"><p class="muted" style="padding:16px 18px;margin:0">No artifacts match these filters.</p></div>';
+ $$('#gfil [data-p]').forEach(b=>{const v=b.dataset.p;b.setAttribute('aria-pressed',v==='*'?!gP.size:gP.has(v));const n=A.filter(a=>okK(a)&&(v==='*'||a.p===v)).length;b.innerHTML=(v==='*'?'All':v)+`<span class="n">${n}</span>`});
+ $$('#gfil [data-k]').forEach(b=>{const v=b.dataset.k;b.setAttribute('aria-pressed',v==='*'?!gK.size:gK.has(v));const n=A.filter(a=>okP(a)&&(v==='*'||a.k===v)).length;b.innerHTML=(v==='*'?'All':KL[v])+`<span class="n">${n}</span>`});
+ $('#gclear').hidden=!(gP.size||gK.size)}
+const KL={text:'Text',link:'Links',file:'Files',report:'Reports'};
+function renderArt(){$$('.rdlist').forEach(l=>{const sc=l.dataset.scope;const list=sc==='all'?A.filter(a=>a.p==='Envie'&&(afilter==='all'||a.k===afilter)):A.filter(a=>(!a.seen||a._fading)&&(sc==='home'||a.p==='Envie'));l.innerHTML=list.map(a=>arow(a,sc)).join('')||(sc==='all'?'<p class="muted" style="padding:16px 18px;margin:0">Nothing of this kind yet.</p>':'')});
+ const n=A.filter(a=>!a.seen&&a.p==='Envie').length;$$('.readybadge').forEach(b=>{b.textContent=n;b.hidden=!n});$$('.chip.ok.ready').forEach(b=>{b.textContent=n+' ready';b.hidden=!n});
+ $$('.readysec').forEach(s=>s.hidden=!$('.arow',s));if($('#gall'))renderGlobal()}
+function seen(id){const a=A.find(x=>x.id===id);if(!a||a.seen)return;a.seen=true;a._fading=true;renderArt();setTimeout(()=>{a._fading=false;renderArt()},3000)}
+function prim(id){const a=A.find(x=>x.id===id);const note=m=>$$(`[data-note="${id}"]`).forEach(n=>n.textContent=m);
+ if(a.k==='text'){try{navigator.clipboard&&navigator.clipboard.writeText(a.body)}catch(e){}note('Copied to the clipboard.')}
+ if(a.k==='link')note('Mock: opens the page in your browser.');if(a.k==='file')note('Mock: downloads to your Downloads folder (or Reveal in Finder).');
+ if(a.k==='report'){openReport(a)}seen(id)}
+function openReport(a){$('#ctx').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><span class="pill"><i></i>Report</span><h3 id="cxtitle">${a.t}</h3><div class="muted small">${a.by} · ${a.when}</div></div><div class="sb cx"><p>${esc2(a.body)}</p>${a.task?`<button class="ref" onclick="$('#ctx').close();openItem('${a.task}')">Open #${a.task}</button>`:''}</div>`;$('#ctx').showModal()}
+const CXA={r1:{why:'Dev wrote the release note when the in-chat actions update merged.',req:'Ronda #76 merge round',todo:'Paste it into the Ronda changelog.',src:'Ronda #76 · dev\u2019s report'},m2:{why:'The round 7 mockups of the work modes redesign.',req:'Work modes, round 7',todo:'Open and review; reply in MantaUI\u2019s conversation.',src:'the design task'},r2:{why:'The reviewer approved this pull request.',req:'Ronda #45 sitemap runbook',todo:'Merge it when you are ready.',src:'Ronda #45 · the review'},m1:{why:'The tech lead\u2019s root-cause spec for the Needs-you count.',req:'Your message of 17 Dec about Needs you showing 75',todo:'Read it; it explains the fix that is being built.',src:'the spec task · the snapshot of 17 Dec'},m3:{why:'The data the spec was written from.',req:'Needs-you root cause, 17 Dec',todo:'Nothing; kept as evidence.',src:'the spec task'},a1:{why:'You asked at 09:51 that the Mac was up; the build ran at 09:54. Dev wrote the notes testers see in TestFlight, from the tasks shipped since the last build.',req:'“also mac is now up” · 09:51',todo:'Paste it into App Store Connect → TestFlight → build 0.9.14 → What to Test. Nothing else waits on it.',src:'#212 and #205, #148 · the build job at 09:54 · your message at 09:51'},
+ a2:{why:'You asked for an Instagram visual identity for Envie reviews on 17 Dec. These are the six post templates the product designer made.',req:'Design: Instagram visual identity and templates · 17 Dec 10:36',todo:'Open them in Figma or your image editor. Reply in Envie’s conversation if you want changes.',src:'the design task of 17 Dec · the designer\'s report'},
+ a3:{why:'Three ways to lay out the map\'s top bar, for you to pick one.',req:'Mockups: map top bar, three layout options · 17 Dec',todo:'You picked option A (built as increment 1). Kept for reference; the hosted copy expires in 6 hours.',src:'the mockup task · your answer “option A”'},
+ a4:{why:'The tech lead’s findings on the reader timeouts, written when round 2 ended.',req:'Reader timeouts (#211)',todo:'Nothing for you; dev runs round 3 next.',src:'#211 · the tech lead\'s report at 10:00'},
+ a5:{why:'Mockups for the reel processing status.',req:'Mockups: reel processing status · 16 Dec',todo:'Built since; kept for reference.',src:'the mockup task'}};
+function openActx(id){const a=A.find(x=>x.id===id),c=CXA[id];$('#ctx').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><span class="pill"><i></i>Context</span><h3 id="cxtitle">${a.t}</h3><div class="muted small">${KN[a.k]} · ${a.sz} · ${sub(a)}</div></div><div class="sb cx"><h4>What it is and why it was made</h4><p>${c.why}</p><h4>The request it answers</h4><p>${c.req}${id==='a1'?' · <a href="#chat/m0941" onclick="$(\'#ctx\').close()">Show in conversation</a>':''}</p><h4>What to do with it</h4><p>${c.todo}</p><div class="gen"><i class="logo" style="--c:var(--brand)"></i><span>Written by Manta from ${c.src}. ${a.task?`<button class="ref" onclick="$('#ctx').close();openItem('${a.task}')">Open #${a.task}</button>`:''}</span></div></div>`;$('#ctx').showModal()}
+$$('.achat [data-ic]').forEach(e=>e.innerHTML=akic(e.dataset.ic));$$('.achat [data-sub]').forEach(e=>e.textContent=sub(A.find(a=>a.id===e.dataset.sub)));
+document.addEventListener('click',e=>{const p=e.target.closest('[data-prim]');if(p){prim(p.dataset.prim);if(p.closest('.achat'))p.textContent='Copied';return}const c=e.target.closest('[data-actx]');if(c){openActx(c.dataset.actx);return}const s=e.target.closest('[data-seen]');if(s){seen(s.dataset.seen);return}
+ const u=e.target.closest('[data-upd]');if(u){const who=u.dataset.upd;setTimeout(()=>{const t=$('#cmpManta textarea');t.value=`Update ${who} to `;t.focus();t.setSelectionRange(t.value.length,t.value.length);$('#cmpManta')._c.val=t.value},60)}});
+$$('#gfil [data-p],#gfil [data-k]').forEach(b=>b.onclick=()=>{const set=b.dataset.p?gP:gK,v=b.dataset.p||b.dataset.k;if(v==='*')set.clear();else set.has(v)?set.delete(v):set.add(v);renderGlobal()});$('#gclear').onclick=()=>{gP.clear();gK.clear();renderGlobal()};
+$$('#afil button').forEach(b=>{const v=b.dataset.k,n=A.filter(a=>a.p==='Envie'&&(v==='all'||a.k===v)).length;b.innerHTML=b.textContent+`<span class="n">${n}</span>`;b.onclick=()=>{afilter=v;$$('#afil button').forEach(x=>x.setAttribute('aria-pressed',x===b));renderArt()}});
+renderArt();
+/* ---------- round 9 ---------- */
+const SCH=[
+ ['Envie','Weekly duplicate-merge and announced-count review','Every Friday at 10:00','Fri 25 Dec 10:00','ok','Today: nothing to report',1],
+ ['Envie','Short-name menu survives 60-day refresh (#31)','Every Monday at 9:00','Mon 21 Dec 9:00','ok','Dec 14: nothing to report'],
+ ['Envie','Reader: timeouts and read time, week 2','Once, Fri 25 Dec 10:00','Fri 25 Dec 10:00','','Not run yet'],
+ ['Ronda','Daily Ronda pulse','Every day at 9:00','Tomorrow 9:00','rep','Today: 1 signup, 32 edits by 2 workspaces'],
+ ['Ronda','Follow-up PR fix live check (PR #657)','Every day at 9:30','Tomorrow 9:30','fail','Today: didn\u2019t finish'],
+ ['Ronda','Start a new website: 30-day check','Every day at 9:00','Tomorrow 9:00','fail','Today: didn\u2019t finish'],
+ ['Ronda','ChatGPT extensions v1 reach and activation','Every Monday at 9:00','Mon 21 Dec 9:00','rep','Dec 14: reach 29%, no regression'],
+ ['Leasebot','Tenanture daily prod quality review','Every day at 9:30','Tomorrow 9:30','fail','Today: didn\u2019t finish'],
+ ['Leasebot','Rent matcher monitor: Avena','Every day at 9:00','Tomorrow 9:00','ok','Today: quiet day'],
+ ['MantaUI','Weekly disk audit','Every Monday at 9:00','Mon 21 Dec 9:00','rep','Dec 14: / at 98%, opencode-tmp +6.9 GB'],
+ ['MantaUI','Unattended work: check after release','Every day at 10:20','Tomorrow 10:20','rep','Today: no waits found'],
+ ['Team','Team check-up','Every Monday at 9:00','Mon 21 Dec 9:00','ok','Dec 14: nothing to change'],
+ ['Team','Refresh @reviewer','Monthly on the 7th','Jan 7 9:00','rep','A change is waiting for your click']];
+let sP='*',sO='*';
+const OUT={ok:['logo ok','Nothing to report'],rep:['logo you','Report ready'],fail:['logo bad','Failed'],'':['logo q','']};
+function renderSched(){const l=SCH.filter(r=>(sP==='*'||r[0]===sP)&&(sO==='*'||r[4]===sO));const by={};l.forEach(r=>(by[r[0]]=by[r[0]]||[]).push(r));
+ $('#slistall').innerHTML=Object.entries(by).map(([p,rs])=>`<section class="card dayc"><div class="dayh">${p}</div>${rs.map(r=>`<a class="srow2" href="${r[6]?'#schedule':'#routines'}" ${r[6]?'':'onclick="return false" title="Only one detail is drawn"'}><i class="${OUT[r[4]][0]}"></i><span><b>${r[1]}</b><br><small>${r[2]} · next ${r[3]}</small></span><span class="small ${r[4]==='fail'?'':'muted'}" style="${r[4]==='fail'?'color:var(--bad)':r[4]==='rep'?'color:var(--brand)':''}">${r[5]}</span></a>`).join('')}</section>`).join('')||'';
+ $$('#sfil [data-sp]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.sp===sP));$$('#sfil [data-so]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.so===sO))}
+$$('#sfil [data-sp]').forEach(b=>b.onclick=()=>{sP=b.dataset.sp;renderSched()});$$('#sfil [data-so]').forEach(b=>b.onclick=()=>{sO=b.dataset.so;renderSched()});renderSched();
+/* schedule report becomes a Report artifact */
+A.push({id:'s1',p:'Ronda',at:new Date(2026,11,18,9,4),k:'report',t:'Daily Ronda pulse, Dec 18',sz:'1 page',by:'Daily Ronda pulse · Sonnet 5.5',seen:true,body:'1 signup, 32 edits by 2 workspaces, 16 runs. No errors users hit.'});
+CXA.s1={why:'The daily pulse schedule found something worth reporting.',req:'Schedule: Daily Ronda pulse (every day at 9:00)',todo:'Read it; nothing needs an answer.',src:'the schedule run of 09:00'};
+renderArt();
+/* toasts */
+const TS={need:{t:'Envie needs you',b:'Reels from other accounts on a place page: add a Report button or hide them?',a:'Answer',h:'#project',stay:1},ready:{t:'Ready: TestFlight notes',b:'Envie · text to paste',a:'Copy',h:'#project'},fail:{t:'Ronda: a check failed',b:'Follow-up PR fix live check didn\u2019t finish. Nobody has picked it up.',a:'Open',h:'#routines'}};
+function toast(k){const d=TS[k],e=document.createElement('div');e.className='toast';e.setAttribute('role','status');e.innerHTML=`<span class="mk"></span><div><b>${d.t}</b><br><span class="muted">${d.b}</span><br><a class="btn" href="${d.h}">${d.a}</a></div><button class="ib" aria-label="Close">×</button>`;$('button',e).onclick=()=>e.remove();$('a',e).onclick=()=>e.remove();const box=$('#toasts');box.prepend(e);while(box.children.length>3)box.lastElementChild.remove();if(!d.stay)setTimeout(()=>e.remove(),8000)}
+$$('[data-toast]').forEach(b=>b.onclick=()=>toast(b.dataset.toast));
+/* prefill links */
+document.addEventListener('click',e=>{const p=e.target.closest('[data-pre]');if(p){const v=p.dataset.pre;setTimeout(()=>{const t=$('#cmpManta textarea');t.value=v;t.focus();t.setSelectionRange(v.length,v.length);$('#cmpManta')._c.val=v},60)}
+ const m=e.target.closest('[data-menu]');if(m){document.body.classList.toggle('drawer');return}if(e.target.closest('.side a'))document.body.classList.remove('drawer');
+ if(e.target.closest('[data-retry]')){$('#mstate').value='load';setState('load');setTimeout(()=>{$('#mstate').value='';setState('')},900)}});
+/* states */
+function setState(v){document.body.classList.remove('m-load','m-err','m-empty');if(v)document.body.classList.add('m-'+v);
+ if(v==='empty'){left=0;$$('.asks').forEach(s=>s.innerHTML='');A.forEach(a=>a.seen=true);sync();renderArt();$$('#project .act').forEach(x=>x.closest('section').hidden=true);$$('.rdlist[data-scope=all],#gall,#gfil,#afil').forEach(x=>{(x.closest('.fgroups')||x).hidden=true});$$('#artifacts .page>p.small').forEach(x=>x.hidden=true);const pl=$('#project .needpill');pl.className='pill needpill';$('.needpilltx',pl).textContent='Quiet';$('#project .page>p.lede').textContent='Nothing is running or waiting.'}}
+$('#mstate').onchange=e=>setState(e.target.value);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.body.classList.remove('drawer')});
+
+</script></body></html>

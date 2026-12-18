@@ -537,18 +537,15 @@ durable queue and the gatekeeper, and returns the gatekeeper verdict (or a
     assert.doesNotMatch(shipped("GUIDANCE.md"), /cto_fact|send_to_cto|cto_verdict/);
   });
 
-  test("an unedited copy in a box's AGENTS.md is removed; the knowledge and notify sections stay byte for byte", () => {
-    const notify = sectionOf("## manta notifications");
-    const knowledge = sectionOf("## Manta shared knowledge");
-    assert.ok(notify && knowledge);
-    const keep = join2(`${notify.canonical}`, `${knowledge.canonical}`);
+  test("an unedited copy in a box's AGENTS.md is removed; the shipped boundaries and a user's own section stay byte for byte", () => {
+    const boundaries = parseSections(shipped("GUIDANCE.md"))[0];
+    assert.ok(boundaries);
+    const keep = join2(boundaries.canonical, C);
     const dest = join2(PRE, CTO_FACT_SECTION, keep);
     const r = scenario({ src: shipped("GUIDANCE.md"), dest, history: shipped("GUIDANCE.history"), retired: shipped("GUIDANCE.retired") });
     assert.match(r.stdout, /finished/);
     assert.doesNotMatch(r.dest, /cto_fact|Adaptive CTO/);
-    assert.ok(r.dest.startsWith(PRE), "the text before the first section is untouched");
-    assert.ok(r.dest.includes(notify.canonical), "notify section unchanged");
-    assert.ok(r.dest.includes(knowledge.canonical), "knowledge section unchanged");
+    assert.equal(r.dest, join2(PRE, keep));
   });
 
   test("an edited copy is left alone, with a warning", () => {
@@ -611,8 +608,8 @@ describe("history freshness", () => {
   });
 
   test("every heading that disappeared from history is either aliased or deliberately removed", () => {
-    // The only removed section with no successor is the retired ios_build tool.
-    const aliases = readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.aliases"), "utf8").split("\n").filter(Boolean);
+    // Every alias must point at a section the file still ships; a heading with no alias is a section that was dropped (boxes keep their copy).
+    const aliases = readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.aliases"), "utf8").split("\n").filter((l) => l !== "" && !l.startsWith("#"));
     const current = new Set(parseSections(readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.md"), "utf8")).map((s) => s.heading));
     for (const l of aliases) {
       const [oldH, newH] = l.split("\t");
@@ -796,6 +793,108 @@ echo finished`;
     assert.equal(r.status, 0, r.out);
     assert.match(r.stdout, /finished/);
     assert.equal(readFileSync(join(cfg, "AGENTS.md"), "utf8"), join2(PRE, A_NEW, B));
+  });
+});
+
+describe("trimmed guidance (sections that only repeated a tool description are no longer shipped)", () => {
+  const shipped = (name) => readFileSync(join(REPO, "docs/opencode-tools", name), "utf8");
+  // Two sections Manta used to ship, verbatim (their hashes are asserted to be in GUIDANCE.history, so a box can hold them pristine).
+  const OLD_PROGRESS = `## manta progress
+
+\`progress_report\` records durable, session-scoped "where are we right now" status
+on a long-running turn (especially a background job): a live label on the job card
+instead of an opaque "Ruminating…". **It is ambient and anti-narration.** Report at
+**plan boundaries**, not per action; no more than roughly once a minute; each call
+replaces the previous state. It does **NOT** notify the user — use \`notify\` for
+that. Set \`state:"blocked"\` only when you have genuinely stopped and need a human
+decision.
+`;
+  const OLD_LINKS = `## Manta session links
+
+When an orchestrator drives sessions through opencode's HTTP API, call
+\`session_link({sessionId})\` once per driven session so the sidebar nests it under
+this conversation. \`session_unlink({sessionId})\` removes that explicit edge,
+making it a top-level row unless an authoritative job caller or opencode parent
+still owns its placement. Both tools return promptly.
+`;
+  const STUBS = "## manta progress\nSee the tool description.\n\n## manta scheduled tasks\nSee the tool description.\n";
+  const sync = (over) => scenario({ src: shipped("GUIDANCE.md"), history: shipped("GUIDANCE.history"), aliases: shipped("GUIDANCE.aliases"), retired: shipped("GUIDANCE.retired"), ...over });
+
+  test("the fixtures are versions Manta shipped; their headings are no longer shipped and are retired", () => {
+    const history = shipped("GUIDANCE.history").split("\n");
+    const current = parseSections(shipped("GUIDANCE.md")).map((x) => x.heading);
+    for (const text of [OLD_PROGRESS, OLD_LINKS]) {
+      const [{ heading, hash }] = parseSections(text);
+      assert.ok(history.includes(`${heading}\t${hash}`), `${heading} in GUIDANCE.history`);
+      assert.ok(!current.includes(heading), `${heading} still shipped`);
+      assert.ok(shipped("GUIDANCE.retired").split("\n").includes(heading), `${heading} not retired`);
+    }
+  });
+
+  test("every heading Manta ever shipped and no longer ships is retired (a dropped section can't become sticky on boxes)", () => {
+    const current = new Set(parseSections(shipped("GUIDANCE.md")).map((x) => x.heading));
+    const retired = new Set(shipped("GUIDANCE.retired").split("\n"));
+    const missing = [...new Set(shipped("GUIDANCE.history").split("\n").filter(Boolean).map((l) => l.split("\t")[0]))].filter((h) => !current.has(h) && !retired.has(h));
+    assert.deepEqual(missing, [], "add these to docs/opencode-tools/GUIDANCE.retired");
+  });
+
+  test("a fresh install gets only the short guidance", () => {
+    const r = sync({ dest: undefined });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.dest, shipped("GUIDANCE.md"));
+    assert.ok(r.dest.length < 1024, `${r.dest.length} bytes`);
+  });
+
+  test("an update over a trimmed live file adds nothing and changes nothing", () => {
+    const [boundaries] = parseSections(shipped("GUIDANCE.md"));
+    const dest = join2(PRE, C, boundaries.canonical);
+    const r = sync({ dest, runs: 2 });
+    for (const run of r.results) {
+      assert.equal(run.status, 0, run.out);
+      assert.match(run.out, /already current/);
+      assert.doesNotMatch(run.out, /added|refreshed|removed/);
+      assert.equal(run.stderr, "", "no warning");
+    }
+    assert.equal(r.dest, dest);
+  });
+
+  test("stub headings the user wrote for the dropped sections are kept, with a warning; deleting them later adds nothing back", () => {
+    const [boundaries] = parseSections(shipped("GUIDANCE.md"));
+    const withStubs = join2(PRE, STUBS, boundaries.canonical);
+    const first = sync({ dest: withStubs });
+    assert.equal(first.dest, withStubs);
+    assert.match(first.stderr, /"## manta progress" is retired, but you edited it/);
+    assert.match(first.stderr, /"## manta scheduled tasks" is retired, but you edited it/);
+    const withoutStubs = join2(PRE, boundaries.canonical);
+    const second = sync({ dest: withoutStubs });
+    assert.equal(second.dest, withoutStubs, "the next update puts nothing back");
+    assert.equal(second.stderr, "");
+  });
+
+  test("a box's unedited copies of the dropped sections are removed; the shipped section and the user's own text stay byte for byte", () => {
+    const [boundaries] = parseSections(shipped("GUIDANCE.md"));
+    const dest = join2(PRE, OLD_PROGRESS, C, OLD_LINKS, boundaries.canonical);
+    const r = sync({ dest, runs: 2 });
+    assert.equal(r.results[0].status, 0, r.results[0].out);
+    assert.match(r.results[0].out, /2 stale removed/);
+    assert.equal(r.dest, join2(PRE, C, boundaries.canonical));
+    assert.equal(r.stderr, "", "no warning");
+    assert.match(r.results[1].out, /already current/);
+  });
+
+  test("an edited copy of a dropped section is kept, with a warning, while the unedited one next to it is removed", () => {
+    const [boundaries] = parseSections(shipped("GUIDANCE.md"));
+    const edited = OLD_PROGRESS.replace("Report at", "My own words: report at");
+    const dest = join2(PRE, edited, OLD_LINKS, boundaries.canonical);
+    const r = sync({ dest });
+    assert.equal(r.dest, join2(PRE, edited, boundaries.canonical));
+    assert.match(r.stderr, /"## manta progress" is retired, but you edited it/);
+  });
+
+  test("an older box with only the old sections: they are removed and the short section is added", () => {
+    const [boundaries] = parseSections(shipped("GUIDANCE.md"));
+    const r = sync({ dest: join2(PRE, OLD_PROGRESS, OLD_LINKS) });
+    assert.equal(r.dest, join2(PRE, boundaries.canonical));
   });
 });
 

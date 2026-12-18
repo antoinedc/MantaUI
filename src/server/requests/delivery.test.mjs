@@ -959,20 +959,3 @@ test("while an operation is still waiting to bind to a request, no request count
   await w.delivery.maintain();
   assert.equal(w.delivery.journal.get("snapshot", "old-job").pruned, undefined);
 });
-
-// The topics floor reads whether the CALLER named the launching message from this record (topics/requestFacts.mjs sourceOfChild), through a real store.
-test("the topics floor's 'guessed launching message' fact follows how the launch was attached: classifying the message later does not turn a guess into a confirmed pairing", async (t) => {
-  const { sourceOfChild } = await import("../topics/requestFacts.mjs");
-  const w = await world(t);
-  const c = counter();
-  const guessed = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: trackedLaunch(c) });
-  assert.equal(guessed.status, "started", JSON.stringify(guessed));
-  const child = (r) => w.store.context({ sessionId: "lead" }).operations.find((o) => o.operationId === r.operationId).childSessionId;
-  const path = join(w.root, "state.sqlite");
-  assert.equal(sourceOfChild(child(guessed), { path }).guessed, true, "the message was not classified when the work launched: an implicit request from the latest message");
-  w.classify();
-  assert.equal(sourceOfChild(child(guessed), { path }).guessed, true, "the classification cleared the request's implicit flag but proved nothing about this launch");
-  const named = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Second look" }, "named"), launch: trackedLaunch(c) });
-  assert.equal(named.ok, true, JSON.stringify(named));
-  assert.equal(sourceOfChild(child(named), { path }).guessed, false, "the caller's own source, now classified, names the message");
-});
