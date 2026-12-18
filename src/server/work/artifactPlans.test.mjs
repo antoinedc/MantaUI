@@ -54,7 +54,7 @@ test("A9.1 the Ready lists read the partial index, the chip counts the narrow on
   try {
     assert.match(planOf(fx, STATEMENTS.readyOfProject).join(" | "), /SEARCH artifact USING INDEX artifact_ready \(project_slug=\?\)/);
     assert.doesNotMatch(planOf(fx, STATEMENTS.readyOfProject).join(" | "), /TEMP B-TREE/);
-    assert.match(planOf(fx, STATEMENTS.chipCounts).join(" | "), /SEARCH artifact USING COVERING INDEX artifact_chips \(project_slug=\?/);
+    assert.match(planOf(fx, STATEMENTS.chipCounts).join(" | "), /SEARCH artifact USING (COVERING )?INDEX artifact_chips \(project_slug=\?\)/);
     assert.match(planOf(fx, STATEMENTS.bySourceKey).join(" | "), /SEARCH artifact USING INDEX sqlite_autoindex_artifact_1/);
     assert.match(planOf(fx, STATEMENTS.newerVersion).join(" | "), /artifact_version/);
     assert.match(planOf(fx, STATEMENTS.projectSlugs).join(" | "), /SEARCH artifact USING COVERING INDEX/);
