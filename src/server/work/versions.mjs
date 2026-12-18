@@ -6,7 +6,7 @@
 // too long.
 //
 // `work.changed {projects, version}` goes out on the bus so clients refetch instead of polling: at most one per project per second (the first at once,
-// ONE more when more writes arrived inside the window), however many writes there were.
+// ONE more when more writes arrived inside the window), however many writes there were. A hint with no project means "everything may have changed".
 
 export const HINT_WINDOW_MS = 1000;
 const ALL = "*";
@@ -28,7 +28,7 @@ export function createWorkVersions({ publish = () => {}, now = Date.now, setTime
     const send = () => {
       h.last = now();
       h.timer = null;
-      publish({ kind: "work.changed", payload: key === ALL ? { projects: [], all: true, version: seq } : { projects: [key], version: versionOf(key) } });
+      publish({ kind: "work.changed", payload: key === ALL ? { projects: [], version: seq } : { projects: [key], version: versionOf(key) } });
     };
     if (h.timer) return; // a trailing hint is already on its way and will carry the newest version
     const wait = h.last + windowMs - now();
