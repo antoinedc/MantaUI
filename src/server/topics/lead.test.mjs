@@ -33,8 +33,7 @@ test("lead.start makes no topic: whatever it is asked (a title, earlier messages
 
 test("every lead call refuses a topic of another project, and a chat the box can't place — with one plain sentence", async () => {
   await run({}, async (w) => {
-    w.live.createThread({ project: "other", key: "ses_other", liveSessionId: "ses_other", createdBy: "migration" });
-    w.live.createTopic({ id: "t_x", project: "other", threadKey: "ses_other", title: "Elsewhere", createdBy: "manta" });
+    w.foreignTopic("t_x");
     const notMine = { ok: false, error: "That topic isn't in this chat." };
     assert.deepEqual(await w.engine.lead.suggest({ sessionId: S, assistantMessageId: "a1", topicId: "t_x" }), notMine);
     assert.deepEqual(await w.engine.lead.done({ sessionId: S, topicId: "t_x", conclusion: "x", kind: "done" }), notMine);
@@ -49,8 +48,7 @@ test("every lead call refuses a topic of another project, and a chat the box can
 test("lead.topicInChat accepts a topic of this chat (also one a re-sort replaced), refuses another chat's topic, an unknown one and a chat the box can't place", async () => {
   await run({}, async (w) => {
     w.topic("t_mine", { title: "Logo" });
-    w.live.createThread({ project: "other", key: "ses_other", liveSessionId: "ses_other", createdBy: "migration" });
-    w.live.createTopic({ id: "t_x", project: "other", threadKey: "ses_other", title: "Elsewhere", createdBy: "manta" });
+    w.foreignTopic("t_x");
     assert.deepEqual(w.engine.lead.topicInChat({ sessionId: S, topicId: "t_mine" }), { ok: true, topicId: "t_mine" });
     assert.deepEqual(w.engine.lead.topicInChat({ sessionId: S, topicId: "t_x" }), { ok: false, error: "That topic isn't in this chat." });
     assert.deepEqual(w.engine.lead.topicInChat({ sessionId: S, topicId: "t_nope" }), { ok: false, error: "That topic isn't in this chat." });

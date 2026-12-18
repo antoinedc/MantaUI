@@ -79,8 +79,7 @@ test("topic_done: a body that names the running conversation as caller does not 
 
 test("the engine's refusals reach the model word for word", async () => {
   await withRoutes({}, async ({ w, routes }) => {
-    w.live.createThread({ project: "other", key: "ses_other", liveSessionId: "ses_other", createdBy: "migration" });
-    w.live.createTopic({ id: "t_x", project: "other", threadKey: "ses_other", title: "Elsewhere", createdBy: "manta" });
+    w.foreignTopic("t_x");
     const notMine = { ok: false, error: "That topic isn't in this chat." };
     assert.deepEqual(await routes.handle("suggest", { ...forged, topicId: "t_x" }), notMine);
     assert.deepEqual(await routes.handle("done", { ...forged, topicId: "t_x", conclusion: "Shipped it.", kind: "done" }), notMine);
