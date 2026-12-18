@@ -64,6 +64,10 @@ Spec `docs/superpowers/specs/2026-11-27-architect-v2.md` §5; deferred bits in `
   resends an idempotent request ONCE when `reusedSocket` is true, no response had started and the caller's signal isn't aborted; a reset on a fresh connection, a
   POST/PUT/DELETE, or a second reset still fails as before (the prompt path keeps its own message-id retry). Counts are logged as ONE
   `[oc] reused connection reset: retried N, failed M` line a minute while non-zero; if resets persist with `reusedSocket` false, that is opencode dropping work, not this race.
+  **Round 3 (2026-12-18, item #11):** the retry went back through the same pool and was handed another dead socket (1 349 of 12 025 retries failed again), so it now goes on a
+  one-off connection (`agent: false`); the pool's agent has an idle timeout (`OC_IDLE_SOCKET_MS` = 3 s; measured on opencode 2.0.30: `Keep-Alive: timeout=5`, closed ~6.0 s after the
+  last reply; Node's default is none), so an idle socket is closed by us first; `readSession`'s `unknown` carries `reason` (the error's words, or `opencode answered <status>`) and the
+  tracker's refusal reads `couldn't read the tracker conversation (read ECONNRESET)` (`tracker/session.mjs`). Re-measure the 6 s if opencode is upgraded.
 
 ## Repeated work is a check-up fact, never an offer (`src/server/handoffClusters.mjs`)
 

@@ -3060,10 +3060,11 @@ async function startClosingServer(closeAfterMs) {
 }
 
 async function laggyClientLoop({ idleMs, closeAfterMs, lagMs, rounds }) {
-  const { createOcAgent, _setOcAgent } = await import("./opencode.mjs");
+  const { createOcAgent, _setOcAgent, _resetReuseResetStats } = await import("./opencode.mjs");
   const agent = createOcAgent(idleMs);
   _setOcAgent(agent);
   const srv = await startClosingServer(closeAfterMs);
+  _resetReuseResetStats(); // the once-a-minute line zeroes the counters; start clean so it can't roll over mid-test
   const before = _reuseResetStats();
   try {
     await (await _pooledOcRequest(srv.base + "/warm")).text();
