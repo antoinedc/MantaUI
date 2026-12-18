@@ -979,6 +979,8 @@ const topicStampOf = (input) => ({
   ...(typeof input?.topicId === "string" && input.topicId ? { topicId: input.topicId } : {}),
   ...(typeof input?.turnMessageId === "string" && input.turnMessageId ? { turnMessageId: input.turnMessageId } : {}),
 });
+/** The item a launch names, as the record keeps it (`{ item, project }`), or nothing. */
+const itemRefOf = (input) => (typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {});
 /** The routine run a launch is the work of (`{routineId, runId}`), or null. Stamped on the record, the child session's metadata and the wire. */
 function routineRefOf(input) {
   const r = input?.routine;
@@ -5626,7 +5628,7 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
         // the topic and turn of THIS round (not the earlier round's)
         ...topicStampOf(input),
         // the item this round names, when it names one (else the box takes the item of the run it continues)
-        ...(typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {}),
+        ...itemRefOf(input),
         status: "running",
         createdAt: t,
         startedAt: t,
@@ -6268,7 +6270,7 @@ function askerFieldsOf(input) {
     ...topicStampOf(input),
     // a routine run's own task (routines as background jobs of the project chat): the run whose report it files
     ...(routineRefOf(input) ? { routine: routineRefOf(input) } : {}),
-    ...(typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {}),
+    ...itemRefOf(input),
     ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
     ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
     ...(input?.allowPr === false ? { allowPr: false } : {}),
