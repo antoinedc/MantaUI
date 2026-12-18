@@ -12,6 +12,7 @@ import { LEVEL_WORDS, checkQuestions } from "./settle.mjs";
 import { LAUNCHES_PER_ROUND, LAUNCH_SPACING_MS, LIMIT_POST_EVERY_MS, createLimitBook, jitterOf } from "./limits.mjs";
 import { LEAD_REMIND_AFTER_MS, leadAnswerMessageId, leadAnswerText, leadHoldsText, leadPostMessageId } from "./leadPost.mjs";
 import { formatResetTime } from "../providerLimits.mjs";
+import { createTouchLog } from "./touchLog.mjs";
 import { ACT_KINDS, ASK_REASONS, BATCH_MAX, LEAD_HOLD_REASONS, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, TASK_FAILED, PRIORITIES, buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
 
 /** The ids of the tasks that are live in the job store's records: running, or queued for a slot. A task a chat handed an item to counts from the moment it is queued. */
@@ -154,6 +155,8 @@ export function createTrackerEngine({
   if (!requestStore?.trackerHandle) throw new Error("createTrackerEngine: requestStore.trackerHandle is required");
   const h = requestStore.trackerHandle();
   const { get, all, run } = h;
+  let lastChanges = Number(get("SELECT total_changes() AS n").n); // (the connection's write counter at the last change hook)
+  const touchLog = createTouchLog(h); // which projects a write touched (touchLog.mjs): what the change hook names, and what keeps a pass that changed nothing silent
   const limitBook = createLimitBook({ h, now: () => now(), formatTime, log });
 
   // ---------------------------------------------------------------------------------------------------------------------------
@@ -671,7 +674,15 @@ export function createTrackerEngine({
   }
   /** After a write: tell the listeners, re-arm the timer, and (unless the writer is the dispatcher itself) launch what is due now. */
   function wrote({ kick = true, projects = null } = {}) {
-    try { onChange(projects ? { projects } : undefined); } catch (e) { log.warn?.(`[tracker] change hook failed: ${e?.message ?? e}`); }
+    // The hook runs when the connection wrote something since the last call (a pass that wrote nothing says nothing). It names the projects whose rows the work-modes reads
+    // show and that really changed (the caller's own, and what the connection's log recorded); `unknown` when the log could not tell (every project).
+    const touched = touchLog.take();
+    const changes = Number(get("SELECT total_changes() AS n").n); // (after the log was emptied: its own delete is not a write of the tracker's)
+    const named = [...new Set([...(projects ?? []), ...touched.projects])];
+    if (changes !== lastChanges || named.length > 0 || touched.unknown) {
+      lastChanges = changes;
+      try { onChange({ projects: named, unknown: touched.unknown }); } catch (e) { log.warn?.(`[tracker] change hook failed: ${e?.message ?? e}`); }
+    }
     rearm();
     if (kick && autoKick && !kickPending && launchable(1).length) {
       kickPending = true;

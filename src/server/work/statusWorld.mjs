@@ -8,7 +8,9 @@ export { P, Q, T0, you };
 
 export function statusWorld(t, { projects = [{ slug: P, name: "Project one" }, { slug: Q, name: "Project two" }] } = {}) {
   const w = runWorld(t);
-  w.onChange = (info) => w.versions.touch(info?.projects); // the box's own wiring: the tracker engine's change hook moves the version
+  // the box's own wiring (index.mjs): the tracker engine's change hook moves the versions of the projects it names
+  w.onChange = (info) => { w.hooks += 1; if (info?.unknown) w.versions.touch([]); else if (info?.projects?.length) w.versions.touch(info.projects); };
+  w.hooks = 0;
   w.hints = [];
   w.waiting = 0;
   w.timers = [];
