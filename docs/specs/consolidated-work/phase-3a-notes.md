@@ -42,7 +42,7 @@ Code: `src/server/topics/` (read its `AGENTS.md` first). Nothing here adds a con
 
 ## Deviations from the contract's path list (all small)
 - `src/server/dbTasks.mjs`: one new bounded task `topicHistory` (a heavy-read rule: anything that touches OpenCode history lives in `dbTasks`).
-- `src/server/topics/{store,requestFacts,wiring,testKit}.mjs` (stage-2 files): an accessor on the store (`read` / `write`); `sourceMessageOfChild` in `requestFacts.mjs`; `wiring.mjs` builds the live engine; `testKit.mjs` exports `chainOfSuccessors`.
+- `src/server/topics/{store,requestFacts,wiring,testKit}.mjs` (stage-2 files): an accessor on the store (`read` / `write`); `sourceOfChild` in `requestFacts.mjs`; `wiring.mjs` builds the live engine; `testKit.mjs` exports `chainOfSuccessors`.
 - `scripts/sidebar-roles-report.mjs` now reads session facts through `TASKS.topicSessionFacts` (the box's own reader) instead of its own copy (the duplication gate).
 - `src/shared/types.ts` (`SessionRole`, tree node `projectChat`, the `topic-outcome` part) is left to 3b, who owns it.
 

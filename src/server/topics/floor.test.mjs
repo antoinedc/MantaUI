@@ -512,3 +512,47 @@ test("a person's turn: the work joins the topic of the message that turn answers
     assert.deepEqual(topicsOf(w), []);
   });
 });
+
+// ---- a launching message the caller did not name (the request store only guessed "the latest ask") ----
+// Two asks typed close together: the request record can carry the other one. A message that is only a guess about the work is not a way to place it.
+
+const GUESSED = { messageId: "m_other", guessed: true };
+
+test("a launch whose request message was only guessed does not join the topic that message is in", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: GUESSED }, history: humans(["m_newest", NOW - 3 * HOUR, "the newest ask"]) }, async (w) => {
+    w.topic("t_other", { title: "Background processes", messages: ["m_other"] });
+    w.topic("t_newest", { messages: ["m_newest"] });
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j1"), null);
+    assert.deepEqual(w.live.topicsOfThread("ses_chat").map((t) => t.id).sort(), ["t_newest", "t_other"]);
+    assert.equal(w.rec.history.length, 0, "and the newest human message, the same guess, is not read in its place");
+  });
+});
+
+test("a message a sibling job joined stays no way in for a job that only guessed it; one the caller named still is", async () => {
+  const jobs = [job("j_named", { childSessionID: "ses_c1" }), job("j_guess", { childSessionID: "ses_c2", createdAt: NOW - 30 * 60_000 })];
+  await run({ jobs, sourceMessages: { ses_c1: { messageId: "m_other", guessed: false }, ses_c2: GUESSED } }, async (w) => {
+    w.topic("t_other", { title: "Background processes", messages: ["m_other"] });
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j_named"), "t_other");
+    assert.equal(w.engine.topicOfJob("j_guess"), null);
+  });
+});
+
+test("a launch that names a topic and only guessed its message joins the named topic and does not take the guessed message with it", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", topicId: "t_named" })], sourceMessages: { ses_c1: GUESSED } }, async (w) => {
+    w.topic("t_named", { title: "Logo redesign", messages: ["m_first"] });
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.equal(w.engine.topicOfJob("j1"), "t_named");
+    assert.equal(w.live.row("ses_chat", "m_other"), null, "the guessed message is not made a member of the named topic");
+  });
+});
+
+test("a guessed request message gives way to the message a person's launching turn answers", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", turnMessageId: "m_turn" })], origins: { m_turn: "user" }, sourceMessages: { ses_c1: GUESSED }, history: (a) => (a.op === "texts" ? { texts: { m_turn: "now fix the menu round" } } : {}) }, async (w) => {
+    w.topic("t_other", { messages: ["m_other"] });
+    w.topic("t_turn", { messages: ["m_turn"] });
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j1"), "t_turn");
+  });
+});

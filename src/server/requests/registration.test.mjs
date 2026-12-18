@@ -10,7 +10,7 @@ import { registerRequestDelivery, createDeliveryBridge } from "./registration.mj
 import { createRequestsRoute } from "./routes.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { makeLive, job } from "../topics/liveKit.mjs";
-import { sourceMessageOfChild } from "../topics/requestFacts.mjs";
+import { sourceOfChild } from "../topics/requestFacts.mjs";
 
 test("delivery registration keeps the sibling artifacts adapter, advertises work tracking only, and has no fixture or target surface", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "request-registration-"));
@@ -97,7 +97,7 @@ test("a tracked delegate job joins the topic of the message its own turn answers
   const db = new DatabaseSync(path, { readOnly: true });
   const child = db.prepare("SELECT child_session_id FROM operation").get().child_session_id;
   db.close();
-  const w = makeLive({ jobs: [job("j1", { childSessionID: child, turnMessageId: "m_human_1" })], sourceMessages: { [child]: sourceMessageOfChild(child, { path }) } });
+  const w = makeLive({ jobs: [job("j1", { childSessionID: child, turnMessageId: "m_human_1" })], sourceMessages: { [child]: sourceOfChild(child, { path }) }, origins: { m_human_1: "user" }, history: (a) => (a.op === "texts" ? { texts: { m_human_1: "Fix the logo" } } : {}) });
   t.after(() => w.close());
   // topics are retired, so none is made for the launch: the job joins the topic the answered message is already in
   w.topic("t_first", { messages: ["m_human_1"] });

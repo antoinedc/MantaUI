@@ -4,6 +4,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
 import { statePath } from "../../shared/paths.mjs";
+import { CALLER_NAMED_ATTACH } from "../requests/attachReasons.mjs";
 
 export const REQUEST_WINDOW_MS = 90 * 24 * 3600_000;
 
@@ -90,29 +91,44 @@ export function readRequestFacts({ path = requestStorePath(), now = Date.now(), 
 }
 
 /**
+ * Did the caller of this launch name the message (or the request) it was for? The fact is the launch's own durable dispatch record (`attachedBy`, written when
+ * the launch was attached). It is never read from the request: a request's `implicit` flag is cleared by a later classification, which says nothing about
+ * which launches were for that message. No record (an older box, work started another way) is "not named": misses are safe, wrong joins are not.
+ */
+function namedByCaller(db, operationId) {
+  if (!operationId || !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'request_delivery'").get()) return false;
+  const rec = db.prepare("SELECT data FROM request_delivery WHERE kind = 'dispatch' AND json_extract(data, '$.operationId') = ? LIMIT 1").get(operationId);
+  return CALLER_NAMED_ATTACH.has(parseJson(rec?.data, {}).attachedBy);
+}
+
+/**
  * The human message a piece of work ran for: the source message of the request whose operation (or attempt) names this child session. Read-only (same rules as
- * above); null when the request store has nothing, never a guess.
+ * above); null when the request store has nothing.
+ * `guessed` is true unless the caller of the launch named the message or the request (`namedByCaller`): otherwise the intake took "the latest ask" at that
+ * moment, and two asks typed close together make that a different ask than the one the work ran for (a title about one thing, a message about another). The
+ * topics floor then does not place the work through that message.
  * @param {string} childSessionId
  * @param {{ path?: string }} [o]
- * @returns {string|null}
+ * @returns {{ messageId: string, guessed: boolean }|null}
  */
-export function sourceMessageOfChild(childSessionId, { path = requestStorePath() } = {}) {
+export function sourceOfChild(childSessionId, { path = requestStorePath() } = {}) {
   if (!childSessionId || !existsSync(path)) return null;
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     db.exec("PRAGMA query_only = 1");
     const row =
-      db.prepare("SELECT r.source_span FROM operation o JOIN request r ON r.id = o.request_id WHERE o.child_session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId) ??
-      db.prepare("SELECT r.source_span FROM attempt a JOIN request r ON r.id = a.request_id WHERE a.session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId);
+      db.prepare("SELECT o.id AS operation_id, r.source_span FROM operation o JOIN request r ON r.id = o.request_id WHERE o.child_session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId) ??
+      db.prepare("SELECT a.operation_id AS operation_id, r.source_span FROM attempt a JOIN request r ON r.id = a.request_id WHERE a.session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId);
     const span = parseJson(row?.source_span, {});
-    return typeof span.userMessageId === "string" && span.userMessageId ? span.userMessageId : null;
+    if (typeof span.userMessageId !== "string" || !span.userMessageId) return null;
+    return { messageId: span.userMessageId, guessed: !namedByCaller(db, row.operation_id) };
   } finally {
     db.close();
   }
 }
 
 /**
- * The title of the request the work in this child session ran for (the same lookup as `sourceMessageOfChild`). Read-only; null when there is none.
+ * The title of the request the work in this child session ran for (the same lookup as `sourceOfChild`). Read-only; null when there is none.
  * @param {string} childSessionId
  * @param {{ path?: string }} [o]
  * @returns {string|null}

@@ -75,16 +75,21 @@ export function createFloor({ core, d }) {
   }
 
   /**
-   * The human message a launch came from: the request the work ran for names it; else the message the launching turn answers; else the newest message a person typed
-   * before the launch. A launch made in a turn a PROGRAM started (`BACKGROUND_TURN`) has no such message: no founder message started it, and the request record's
+   * The human message a launch came from: the request the work ran for names it (when the caller of the launch named it: a guessed one gives way to the message the
+   * launching turn answers, else there is none); else the message the launching turn answers; else the newest message a person typed before the launch. A launch made in a turn a PROGRAM started (`BACKGROUND_TURN`) has no such message: no founder message started it, and the request record's
    * source and the newest human message are only guesses (the tracker falls back to the newest human message when the turn is not one), so neither is used.
    */
   async function messageForLaunch({ sessionId, childSessionId, turnMessageId = null, at }) {
     const turn = turnMessageId ? await turnMessage({ sessionId, turnMessageId, at }) : null;
     if (turn === BACKGROUND_TURN) return BACKGROUND_TURN;
     try {
-      const fromRequest = childSessionId ? await d.sourceMessageOfChild?.(childSessionId) : null;
-      if (fromRequest) return fromRequest;
+      const fromRequest = childSessionId ? await d.sourceOfChild?.(childSessionId) : null;
+      if (fromRequest?.messageId) {
+        if (!fromRequest.guessed) return fromRequest.messageId;
+        // The caller didn't name this message when the work launched: the intake took "the latest ask", which can be another ask than the work's own. It is never used,
+        // so it can't place the work through its row, and neither is the newest human message (the same guess): only the message a person's launching turn answers is known.
+        return turn || null;
+      }
     } catch (e) {
       core.warnOnce("floor:request", "[topics] the request record of a launch couldn't be read:", e?.message ?? e);
     }
