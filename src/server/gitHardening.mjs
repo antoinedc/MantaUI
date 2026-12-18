@@ -10,7 +10,7 @@
 // and attributes. A command-line `-c` can't switch off a filter by a name it doesn't know, and turning attributes off would
 // change what a checkout contains for projects that rely on a filter (git-lfs).
 
-export const HARDENED_GIT_CONFIG = Object.freeze(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
+export const HARDENED_GIT_CONFIG = Object.freeze(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]);
 
 // subcommands whose output goes through diff.external / textconv
 const DIFFING = new Set(["diff", "log", "show"]);
