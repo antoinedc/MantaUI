@@ -690,6 +690,17 @@ export function createTrackerEngine({
     return Date.parse(`${value}T00:00:00Z`);
   }
 
+  /** A new open item (inside a transaction): its number is the project's next, and it is due for sorting unless it is dated or has no project. */
+  function insertItem({ project, title, why, filerKind, filerId, key, suggested, parentId = null, notBefore = null }) {
+    const t = now();
+    const hiddenNow = notBefore != null && notBefore > t;
+    const id = mint("itm");
+    const number = Number(get("SELECT COALESCE(MAX(number),0)+1 AS n FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'')", project).n);
+    run("INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,parent_id,not_before,dedupe_key,sort_due_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      id, project, number, title, why, filerKind, filerId, "open", json(suggested), parentId, notBefore, key, hiddenNow || project == null ? null : t, t, t);
+    return { id, number };
+  }
+
   async function file(caller, input = {}) {
     need(caller, "file");
     const title = oneLine(input.title, 400), why = oneLine(input.why, 2000);
@@ -725,13 +736,8 @@ export function createTrackerEngine({
         if ((parent.project_slug ?? null) !== (project ?? null)) fail("INVALID", "A follow-up belongs to the same project as its parent");
         parentId = parent.id;
       }
-      const t = now();
-      const hiddenNow = notBefore != null && notBefore > t;
-      const id = mint("itm");
-      const number = Number(get("SELECT COALESCE(MAX(number),0)+1 AS n FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'')", project).n);
       const suggested = { labels: Array.isArray(input.suggestLabels) ? input.suggestLabels.slice(0, 5).map((l) => oneLine(l, 80)) : [], priority: input.suggestPriority ?? null };
-      run("INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,parent_id,not_before,dedupe_key,sort_due_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        id, project, number, title, why, filerKind, filerId, "open", json(suggested), parentId, notBefore, key, hiddenNow || project == null ? null : t, t, t);
+      const { id } = insertItem({ project, title, why, filerKind, filerId, key, suggested, parentId, notBefore });
       if (caller.jobId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)", id, caller.jobId);
       if (caller.runId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'routine-run',?)", id, caller.runId);
       event(id, "created", actor, { title, why, suggested, parent: input.parent ?? null, notBefore: input.notBefore ?? null, ...(project == null ? { unplaced: true } : {}) });
@@ -2680,8 +2686,25 @@ export function createTrackerEngine({
     return ticking;
   }
 
+  /**
+   * The seam of the run binder (src/server/work/runItem.mjs): a run's item is found, filed and linked, its events written and its state moved in
+   * ONE transaction, with the engine's own row, event and filing helpers (so a deadline, a dedupe key and an event read as the tracker's do).
+   * `tx` announces the change like any other write, without waking the dispatcher.
+   */
+  const workSeam = {
+    get, all, run, itemRow, event, insertItem, ensureProject, oneLine, normalise,
+    tx: (fn) => { const out = h.tx(fn); wrote({ kick: false }); return out; },
+    /** The item a launch names (`#n` or `itm_…`) in a project, or null. */
+    itemNamed(project, ref) {
+      try {
+        const row = find({ kind: "system", project }, ref, { input: { project }, mutate: false });
+        return row.project_slug === project ? row : null; // (an `itm_…` id of another project is not this project's item)
+      } catch (e) { if (e?.code === "NOT_FOUND") return null; throw e; }
+    },
+  };
+
   return {
-    file, read, suggest, comment, label, set, duty,
+    file, read, suggest, comment, label, set, duty, workSeam,
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,

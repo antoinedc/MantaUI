@@ -20,7 +20,7 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA
 
 const PREMINT = { jobId: "job_11111111-aaaa", childSessionId: "ses_22222222-bbbb", launchMessageId: "msg_33333333-cccc", completionMessageId: "msg_44444444-dddd" };
 
-async function fixture({ human = true, gate = null, link = null, branchState = null, wanted = null, mantaTurn = null, oc = {}, extra = {} } = {}) {
+async function fixture({ human = true, gate = null, hasItem = null, branchState = null, wanted = null, mantaTurn = null, oc = {}, extra = {} } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-tracker-"));
   const root = join(base, "agents"), home = join(base, "home");
   const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true });
@@ -41,7 +41,7 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
   const delegate = {
     loadRecords: async () => world.records.map((j) => structuredClone(j)),
     loadRecordsStrict: async () => world.records.map((j) => structuredClone(j)),
-    continueJob: async (id, i) => ({ ok: true, job: { id: "job_cont", continues: id } }),
+    continueJob: async (id, i) => (world.continued?.push({ id, ...i }), { ok: true, job: { id: "job_cont", continues: id } }),
     startJob: async (i) => (world.started.push(i), world.startResult ?? { ok: true, job: { id: i.premint?.jobId ?? "job_x" } }),
     startJobWithApproval: async (i) => {
       world.started.push(i);
@@ -58,7 +58,7 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
     configGet: async () => ({ chatAutoAllow: true }), autonomyPolicy: async () => world.policy, listApprovedModels: async () => [],
     isUserAuthored: async () => world.human, syncState: { refreshNow: async () => {} },
     ...(wanted ? { trackerStillWanted: wanted } : {}), ...(mantaTurn ? { trackerMantaTurn: mantaTurn } : {}),
-    ...(gate ? { backgroundGate: gate } : {}), ...(link ? { trackerLink: link } : {}), ...(branchState ? { branchState } : {}), ...extra,
+    ...(gate ? { backgroundGate: gate } : {}), ...(hasItem ? { trackerHasItem: hasItem } : {}), ...(branchState ? { branchState } : {}), ...extra,
   });
   await engine.init();
   return { base, root, folders, engine, world, host: engine.trackerHost, cleanup: () => rm(base, { recursive: true, force: true }) };
@@ -265,9 +265,9 @@ test("agent-only work waits when the background budget says no and starts when i
   }, { gate: { check: async (q) => { asked.push(q); return verdict; } } });
 });
 
-test("a handoff that names an item is linked to it; a tracker that is down or throws never stops the handoff", async () => {
-  const links = [];
-  let fail = false;
+test("A1.3 a handoff that names an item the project doesn't have is refused before anything starts; a known one reaches the launch as the item the task is for", async () => {
+  const asked = [];
+  let down = false;
   await run(async (f) => {
     const hand = (over = {}) => {
       const input = { agent: "dev", title: "Fix it", brief: "Fix the table", item: "#3", ...over };
@@ -275,16 +275,20 @@ test("a handoff that names an item is linked to it; a tracker that is down or th
       f.world.messages.ses_lead.at(-1).parts[0].tool = "agent_handoff";
       return { ...body };
     };
+    const refused = await f.engine.handoff(hand({ item: "9" }));
+    assert.deepEqual([refused.ok, refused.error], [false, "No item #9 in this project. Pass an existing item, or none and the box will file one."]);
+    assert.equal(f.world.started.length, 0, "no job record is created");
     const ok = await f.engine.handoff(hand());
     assert.equal(ok.ok, true, JSON.stringify(ok));
-    assert.deepEqual(links.map((l) => [l.item, l.project, l.jobId]), [["#3", RONDA, ok.jobId]]);
-    fail = true;
-    const down = await f.engine.handoff(hand());
-    assert.equal(down.ok, true, "the task started whatever the tracker did");
+    assert.deepEqual(f.world.started.at(-1).itemRef, { item: "#3", project: RONDA });
+    assert.deepEqual(asked, [["9", RONDA], ["#3", RONDA]]);
     const plain = await f.engine.handoff(hand({ item: undefined }));
     assert.equal(plain.ok, true);
-    assert.equal(links.length, 1, "no item named: nothing linked");
-  }, { link: async (l) => { if (fail) throw new Error("the tracker is down"); links.push(l); } });
+    assert.equal("itemRef" in f.world.started.at(-1), false, "no item named: the box picks one when the run is bound");
+    down = true;
+    const unreadable = await f.engine.handoff(hand());
+    assert.equal(unreadable.ok, true, "a tracker that can't be read never stops the task");
+  }, { hasItem: ({ item, project }) => { asked.push([item, project]); if (down) throw new Error("the tracker is down"); return item === "#3"; } });
 });
 
 test("tracker_duties: sort, chase and handle <label name>; anything else is refused, in a file and in a draft", () => {
@@ -500,16 +504,36 @@ test("supervisedChat: a chat in a project's folder is that project's, one in the
   await assert.rejects(f.engine.supervisedChat("ses_boom"), /couldn't tell whether ses_boom is a chat Manta leads/);
 }, { oc: { readSession: async (sid) => { if (sid === "ses_boom") throw new Error("opencode down"); return w.sessions[sid] ? { state: "found", session: w.sessions[sid] } : { state: "missing" }; } } }); });
 
-test("a continued handoff that names an item links it, like a new one; a tracker that is down never stops either", async () => {
-  const links = [];
+test("a handoff whose project can't be told is not refused over an item: the check is skipped and the binder decides", async () => {
+  const asked = [];
   await run(async (f) => {
-    f.world.records.push({ id: "job_prev", childSessionID: "ses_prev", status: "done", agent: "agent-dev", requestedBy: "manta", parentSessionID: "ses_lead", parentDirectory: f.folders[RONDA], project: { slug: RONDA, name: "Ronda" } });
-    const body = call(f, "handoff", "ses_lead", { agent: "dev", title: "Fix round", brief: "Again", continueJob: "job_prev", item: "#4" }, { agent: "build" });
+    f.world.continued = [];
+    // a finished task that records no project, in a folder the registry doesn't know
+    f.world.records.push({ id: "job_orphan", childSessionID: "ses_orphan", status: "done", agent: "agent-dev", requestedBy: "manta", parentSessionID: "ses_lead", parentDirectory: join(f.base, "nowhere") });
+    const body = call(f, "handoff", "ses_lead", { agent: "dev", title: "Fix round", brief: "Again", continueJob: "job_orphan", item: "#99" }, { agent: "build" });
     f.world.messages.ses_lead.at(-1).parts[0].tool = "agent_handoff";
     const res = await f.engine.handoff(body);
     assert.equal(res.ok, true, JSON.stringify(res));
-    assert.deepEqual(links.map((l) => [l.item, l.project, l.jobId]), [["#4", RONDA, "job_cont"]]);
-  }, { link: async (l) => { links.push(l); } });
+    assert.deepEqual(asked, [], "no existence check without a project");
+    assert.deepEqual(f.world.continued.map((c) => c.itemRef), [{ item: "#99", project: null }]);
+  }, { hasItem: ({ item, project }) => { asked.push([item, project]); return false; } });
+});
+
+test("a continued handoff that names an item is checked and passed to the round, like a new one", async () => {
+  await run(async (f) => {
+    f.world.continued = [];
+    f.world.records.push({ id: "job_prev", childSessionID: "ses_prev", status: "done", agent: "agent-dev", requestedBy: "manta", parentSessionID: "ses_lead", parentDirectory: f.folders[RONDA], project: { slug: RONDA, name: "Ronda" } });
+    const send = (item) => {
+      const body = call(f, "handoff", "ses_lead", { agent: "dev", title: "Fix round", brief: "Again", continueJob: "job_prev", item }, { agent: "build" });
+      f.world.messages.ses_lead.at(-1).parts[0].tool = "agent_handoff";
+      return f.engine.handoff(body);
+    };
+    assert.equal((await send("#99")).ok, false);
+    assert.equal(f.world.continued.length, 0, "refused before the round is made");
+    const res = await send("#4");
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(f.world.continued.map((c) => [c.id, c.itemRef]), [["job_prev", { item: "#4", project: RONDA }]]);
+  }, { hasItem: ({ item }) => item === "#4" });
 });
 
 // ---------------------------------------------------------------------------

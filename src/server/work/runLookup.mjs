@@ -1,14 +1,14 @@
 // Who produced an artifact: the producing session → its project, its item, its run and the request it serves.
 //
-// THE SEAM FOR THE RUN TABLE. Spec §1.6 gives every run an `item_run` row (work item W1, built in parallel). Until that lands the answer comes
-// from what exists today, all by key and all in the request store, never from delegate-jobs.json:
+// THE SEAM FOR THE RUN TABLE. Spec §1.6 gives every run an `item_run` row (W1). A run in that table is answered from it; a store or a run without
+// one (older records) falls back to what existed before, all by key and all in the request store, never from delegate-jobs.json:
 //   attempt (UNIQUE session_id) → operation.job_id        a run started for a request
 //   dispatch (session_id)       → item_id, job_id          a run the tracker started
 //   item_link(kind='job', ref)  → item                     a run linked to its item (reverse index item_link_ref)
 //   item_link(kind='request')   → the request an item serves
 //   session_scope → enrollment  → project                  a chat Manta leads
-// When the `item_run` table exists, `item_run_session` answers the first three in one lookup and nothing else here changes: only
-// `fromRunTable` below reads it.
+// `item_run_session` answers the first three in one lookup (`fromRunTable`). The request of a run in the table is the one its own attempt served
+// when it has an attempt (the most precise), else the first request link of its item.
 
 export const RUN_STATEMENTS = Object.freeze({
   hasRunTable: "SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='item_run'",
@@ -66,7 +66,10 @@ export function createRunLookup({ handle }) {
     producerOf(sessionId, { jobId: knownJobId = null } = {}) {
       const named = typeof sessionId === "string" && sessionId;
       if (!named && !knownJobId) return null;
-      const run = (named ? ((hasRunTable() ? fromRunTable(sessionId) : null) ?? fromToday(sessionId)) : null) ?? (knownJobId ? { jobId: knownJobId } : null);
+      let run = named && hasRunTable() ? fromRunTable(sessionId) : null;
+      // a run in the table: the request its own attempt served is more precise than the item's first request link (read below)
+      if (run) run.requestId = handle.get(RUN_STATEMENTS.attemptBySession, sessionId)?.request_id ?? null;
+      else run = (named ? fromToday(sessionId) : null) ?? (knownJobId ? { jobId: knownJobId } : null);
       let { jobId = null, itemId = null, requestId = null, project = null, agent = null, agentName = null, model = null } = run ?? {};
       let item = null;
       if (!itemId && jobId) item = handle.get(RUN_STATEMENTS.itemOfJob, jobId);

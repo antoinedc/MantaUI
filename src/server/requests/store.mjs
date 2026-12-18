@@ -10,6 +10,7 @@ import { SLUG_RE } from "../knowledge/identity.mjs";
 import { RequestError, refuse, requireObject, requireString } from "./errors.mjs";
 import { copyStoreBeforeV3, migrateEvidenceToV3, rebuildJournalV3 } from "./schema3.mjs";
 import { migrateToV4 } from "./schema4.mjs";
+import { ensureWorkSchema } from "../work/schema.mjs";
 import { ensureArtifactSchema } from "../work/artifactSchema.mjs";
 import { ensureContextSchema } from "../work/contextSchema.mjs";
 
@@ -141,6 +142,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE TABLE IF NOT EXISTS request_mutation (id TEXT PRIMARY KEY, input_hash TEXT NOT NULL, result TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS request_label (request_id TEXT PRIMARY KEY, implicit INTEGER NOT NULL DEFAULT 0, project TEXT, explicit INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS request_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, type TEXT NOT NULL, item_id TEXT NOT NULL, UNIQUE(type,item_id));`);
+      ensureWorkSchema(d); // the work-modes run table (src/server/work): additive, after the tracker tables it points at
       // Older v1 checkpoints already contain immutable uncertain outputs. Add
       // server-issued selectors without rewriting their accepted JSON/hash.
       for (const s of d.prepare("SELECT s.enrollment_id,s.message_id,j.value AS intent FROM source s JOIN json_each(s.classification) j LEFT JOIN request_clarification c ON c.message_id=s.message_id AND c.start=json_extract(j.value,'$.span.start') AND c.end=json_extract(j.value,'$.span.end') WHERE json_extract(j.value,'$.kind')='uncertain' AND c.id IS NULL").all()) {

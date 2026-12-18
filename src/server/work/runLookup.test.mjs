@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { openFixture } from "./artifactFixture.mjs";
 import { createRunLookup } from "./runLookup.mjs";
 
+/** A row of W1's run table (`kind`, `how`, `title`, `status` and `created_at` are its required columns). */
+const insertRun = (fx, { job, item, project, session }) =>
+  fx.handle.run("INSERT INTO item_run (job_id,item_id,project_slug,kind,how,agent,agent_name,model,title,session_id,status,created_at) VALUES (?,?,?,'task','filed','dev','Dev','anthropic/claude-sonnet-5-5','A run',?,'running',1)", job, item, project, session);
+
 test("a run started for a request: the attempt gives the job, the job's item and the request", () => {
   const fx = openFixture();
   try {
@@ -42,12 +46,24 @@ test("a chat Manta leads has a project and no item; a session the store doesn't 
 test("when the run table exists it answers: agent, model and item come from item_run", () => {
   const fx = openFixture();
   try {
-    fx.handle.run("CREATE TABLE item_run (job_id TEXT PRIMARY KEY, item_id TEXT, project_slug TEXT NOT NULL, agent TEXT, agent_name TEXT, model TEXT, session_id TEXT)");
-    fx.handle.run("CREATE INDEX item_run_session ON item_run(session_id)");
     const item = fx.addItem({ project: "envie", number: 9 });
     fx.linkRequest(item, "req_9");
-    fx.handle.run("INSERT INTO item_run (job_id,item_id,project_slug,agent,agent_name,model,session_id) VALUES ('job_9',?,'envie','dev','Dev','anthropic/claude-sonnet-5-5','ses_9')", item);
+    insertRun(fx, { job: "job_9", item, project: "envie", session: "ses_9" });
     const p = createRunLookup({ handle: fx.handle }).producerOf("ses_9");
     assert.deepEqual(p, { project: "envie", itemId: item, itemNumber: 9, jobId: "job_9", requestId: "req_9", requestLinked: true, agent: "dev", agentName: "Dev", model: "anthropic/claude-sonnet-5-5" });
+  } finally { fx.close(); }
+});
+
+test("a run in the table whose own attempt served a request names that request, not the item's first request link", () => {
+  const fx = openFixture();
+  try {
+    const { jobId, requestId } = fx.attempt({ session: "ses_a" });
+    const item = fx.addItem({ project: "envie", number: 11 });
+    fx.linkRequest(item, "req_first_of_item");
+    insertRun(fx, { job: jobId, item, project: "envie", session: "ses_a" });
+    const p = createRunLookup({ handle: fx.handle }).producerOf("ses_a");
+    assert.deepEqual([p.itemId, p.requestId], [item, requestId]);
+    insertRun(fx, { job: "job_plain", item, project: "envie", session: "ses_plain" });
+    assert.equal(createRunLookup({ handle: fx.handle }).producerOf("ses_plain").requestId, "req_first_of_item", "no attempt: the item's first request link");
   } finally { fx.close(); }
 });

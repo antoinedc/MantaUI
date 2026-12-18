@@ -227,7 +227,11 @@ test("the box's wiring: index.mjs hands the forge question and the run source to
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../index.mjs", import.meta.url), "utf8");
   assert.match(src, /findOpenPull: openPullFinder\(createForgePulls\(/);
-  assert.match(src, /endedRuns: async \(\{ since \}\) =>/);
+  assert.match(src, /endedRuns: async \(a\) => runItemSink\.endedRuns\(a\)/, "the catch-up reads the run table (W1), not the job store");
+  assert.doesNotMatch(src, /endedRuns: async \(\{ since \}\) => \(await delegateEngine/);
+  const ended = src.slice(src.indexOf("afterJobEnded: async (job) => {"), src.indexOf("// BET-1377: stamp the job's window owner"));
+  assert.equal(ended.match(/pullArtifactsSink\(job\)/g).length, 1, "one forge question per run end");
+  assert.equal(ended.match(/runItemSink\?\.runEnded\(job\)/g).length, 1, "the run table settles in the same hook, and asks the forge nothing");
   assert.match(src, /afterJobEnded: async \(job\) => \{[\s\S]*?if \(pullArtifactsSink\) void pullArtifactsSink\(job\)[\s\S]*?\n  \},/);
   assert.match(src, /pullArtifactsSink = \(job\) => artifactWork\.pulls\.onRunEnded\(job\);/);
   assert.match(src, /startPoller\(\(\) => artifactWork\.pulls\.catchUp\(\), \{ intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts"/);

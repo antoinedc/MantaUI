@@ -67,9 +67,7 @@ test("A9.1 the Ready lists read the partial index, the chip counts the narrow on
 test("A9.1 the producer lookups, with and without the run table, answer by key", () => {
   const fx = openFixture();
   try {
-    // the run table W1 adds (spec §1.6); only the columns and the session index the lookup relies on
-    fx.handle.run("CREATE TABLE item_run (job_id TEXT PRIMARY KEY, item_id TEXT, project_slug TEXT NOT NULL, agent TEXT, agent_name TEXT, model TEXT, session_id TEXT)");
-    fx.handle.run("CREATE INDEX item_run_session ON item_run(session_id)");
+    // (the run table W1 adds, with its session index, exists when the store opens)
     const tables = tablesOf(fx);
     const bad = [];
     for (const [name, sql] of Object.entries(RUN_STATEMENTS)) {

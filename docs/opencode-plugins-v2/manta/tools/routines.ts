@@ -19,6 +19,9 @@ const agentSchema = (): Record<string, unknown> => ({ type: ["string", "null"], 
 const DIRECTORY_HELP =
   "The folder the routine runs in: a project's folder on this box (for example /home/dev/projects/envie). Omit it to use this conversation's folder; a folder that is no project's (Manta's own included) is refused.";
 
+const ITEM_HELP =
+  "Optional: the tracker item (its id or #number) of the routine's project that its runs are for. Without one, all runs of the routine share one item the box files for it.";
+
 const when = (ms: unknown): string =>
   typeof ms === "number" && Number.isFinite(ms) ? new Date(ms).toLocaleString() : "not scheduled";
 
@@ -57,8 +60,9 @@ export const tools: ToolDef[] = [
         rollUp: bool(ROLL_UP_HELP),
         agent: agentSchema(),
         directory: str(DIRECTORY_HELP),
+        item: str(ITEM_HELP),
       },
-      ["access", "notify", "icon", "memory", "rollUp", "agent", "directory"],
+      ["access", "notify", "icon", "memory", "rollUp", "agent", "directory", "item"],
     ),
     async execute(args, context) {
       const result = await call("POST", "/api/routines", {
@@ -71,6 +75,7 @@ export const tools: ToolDef[] = [
         ...(args.memory ? { memory: args.memory } : {}),
         ...(typeof args.rollUp === "boolean" ? { rollUp: args.rollUp } : {}),
         ...(typeof args.agent === "string" && args.agent ? { agent: args.agent } : {}),
+        ...(typeof args.item === "string" && args.item ? { item: args.item } : {}),
         sessionID: context.sessionID,
         directory: typeof args.directory === "string" && args.directory.trim() ? args.directory : context.directory,
       });
@@ -112,8 +117,9 @@ export const tools: ToolDef[] = [
         rollUp: bool(ROLL_UP_HELP),
         agent: agentSchema(),
         directory: str("Move the routine to another folder: a project's folder on this box (for example /home/dev/projects/envie). Omit to keep it where it is."),
+        item: str(ITEM_HELP + " Pass an empty string to clear it."),
       },
-      ["name", "prompt", "cron", "access", "notify", "icon", "enabled", "rollUp", "agent", "directory"],
+      ["name", "prompt", "cron", "access", "notify", "icon", "enabled", "rollUp", "agent", "directory", "item"],
     ),
     async execute(args) {
       const { id, ...patch } = args;

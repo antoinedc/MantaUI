@@ -896,6 +896,8 @@ export function createRoutinesEngine(deps) {
     // `projectFolderOf(directory)` → the usable folder of the project that owns `directory`, or null (none): the resolver a launch uses. Creating a routine or
     // moving it to another folder needs one (null dep: no check, the test worlds that don't care); a failure to tell is thrown.
     projectFolderOf = null,
+    // `itemIdOf({ directory, item })` → the id of the tracker item (`#n` or `itm_…`) in the project that owns `directory`, or null when there is none (null dep: no check)
+    itemIdOf = null,
     jobsOf = async () => [],
     chatTail = async (sid) => oc.listRawTimeline(sid, { maxPages: 1 }),
     itemsOfRun = null, // (runId) → [{ number, project, title }]: the work-tracker items this run filed (its report links them); a failure is logged and the report is filed without
@@ -1362,6 +1364,20 @@ export function createRoutinesEngine(deps) {
     log(`[supervise] routine-refused folder=${directory || "(none)"}`);
     return bad(ROUTINE_FOLDER_REFUSAL);
   }
+  /** The id of the item a routine names (`item`), checked like a launch's: it must be one of the project that owns the routine's folder. */
+  async function resolveItem(directory, item) {
+    const ref = typeof item === "string" ? item.trim() : "";
+    if (!ref) throw bad("Name the item by its id or #number.");
+    if (!itemIdOf) throw bad("Items can't be checked on this box yet.", 500);
+    let id;
+    try {
+      id = await itemIdOf({ directory, item: ref });
+    } catch (e) {
+      throw bad(`Couldn't check that item: ${humanError(e)}`, 500);
+    }
+    if (!id) throw bad(`No item ${/^\d+$/.test(ref) ? `#${ref}` : ref} in this routine's project.`);
+    return id;
+  }
   /** Throws unless `directory` belongs to a project that has a folder on this box (the same lookup a run's launch makes). */
   async function requireProjectFolder(directory) {
     if (!projectFolderOf) return;
@@ -1399,6 +1415,7 @@ export function createRoutinesEngine(deps) {
     const fields = cleanInput({ ...input, ...(input?.createdFrom === undefined && runtimeSessionID ? { createdFrom: { sessionID: runtimeSessionID } } : {}) }, { partial: false, isDirectory, now: t });
     if (checkFolder) await requireProjectFolder(fields.directory);
     const agent = noAgent || input?.agent === undefined ? null : await checkAgent(input.agent);
+    const itemId = input?.item ? await resolveItem(fields.directory, input.item) : null;
     const projs = await projects();
     const routine = await txn(async (store, touch) => {
       let id = newId(4);
@@ -1425,6 +1442,7 @@ export function createRoutinesEngine(deps) {
         nextRunAt: enabled ? nextOccurrence(rest.cron, t) : null,
         memoryUpdatedByRunId: null,
         agent,
+        ...(itemId ? { itemId } : {}),
         ...extra,
       };
       if (memory) await writeMemory(id, memory);
@@ -1454,6 +1472,12 @@ export function createRoutinesEngine(deps) {
         agentError = e;
       }
     }
+    // omitted = unchanged, "" or null = no item
+    let itemPatch = {};
+    if (patch?.item !== undefined) {
+      const current = (await readStore()).routines.find((x) => x.id === id);
+      if (current) itemPatch = { itemId: patch.item ? await resolveItem(fields.directory ?? current.directory, patch.item) : null };
+    }
     const projs = await projects();
     const routine = await txn(async (store, touch) => {
       const r = store.routines.find((x) => x.id === id);
@@ -1467,6 +1491,10 @@ export function createRoutinesEngine(deps) {
       }
       const { memory, ...rest } = fields;
       Object.assign(r, rest, agentPatch);
+      if ("itemId" in itemPatch) {
+        if (itemPatch.itemId) r.itemId = itemPatch.itemId;
+        else delete r.itemId;
+      }
       if (memory !== undefined) {
         await writeMemory(id, memory);
         r.memoryUpdatedByRunId = null;
@@ -1913,6 +1941,7 @@ export function createRoutinesEngine(deps) {
         maxDurationMinutes: RUN_JOB_MINUTES,
         queueIfFull: true,
         routine: { routineId: routine.id, runId: run.id },
+        ...(routine.itemId ? { itemRef: { item: routine.itemId, project: null } } : {}), // the item the routine's runs are for (else the box keeps one item per routine)
         premint: { jobId, childSessionId: run.sessionID, launchMessageId: `msg_${randomBytes(16).toString("hex")}`, completionMessageId: `msg_${randomBytes(16).toString("hex")}` },
       });
       // a start that was already made (a crash after the launch) is the same task: it is followed, not started twice
