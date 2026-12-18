@@ -9,6 +9,7 @@
 // routines (`scheduled`, cached 60 s), each agent's configured model (`agentModels`, cached 60 s), the capability jobs (`capabilityJobs`), the last-looked mark
 // (`lastLooked`) and the status block (`statusBlock`). Every read is cached until the store changes (`versionOf`) and for at most a minute.
 import { holdIsForUser } from "../tracker/batch.mjs";
+import { AGENT_PACKAGE_PREFIX } from "../../shared/subagentSync.mjs";
 import { SQL, SOURCES, CAPABILITY, TAGS, relationOf, pageSql, cursorParams, countSql } from "./feedSql.mjs";
 
 const DAY = 86_400_000;
@@ -128,7 +129,9 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
   /** Queued, waits, open, scheduled, in that order (§3.2), at most 12. */
   async function nextRows(slug, t, liveRows, listedItems) {
     const models = await modelsBySlug();
-    const modelOf = (agent, requested) => requested ?? (agent ? models[agent] ?? null : null);
+    // a run's `agent` is the opencode agent key ("agent-dev") when it was launched, the slug ("dev") when it was backfilled from a dispatch: the model is by slug
+    const slugOfAgent = (agent) => (agent?.startsWith(AGENT_PACKAGE_PREFIX) ? agent.slice(AGENT_PACKAGE_PREFIX.length) : agent);
+    const modelOf = (agent, requested) => requested ?? (agent ? models[slugOfAgent(agent)] ?? null : null);
     const queued = [];
     const queuedItems = new Set();
     for (const r of liveRows.filter((x) => x.status === "queued")) {

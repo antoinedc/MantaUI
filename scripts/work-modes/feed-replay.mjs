@@ -48,7 +48,7 @@ const routinesPath = flag("routines");
 const scheduled = [];
 if (routinesPath && existsSync(routinesPath)) {
   for (const r of JSON.parse(readFileSync(routinesPath, "utf8")).routines ?? []) {
-    if (r.enabled !== false && r.nextRunAt && String(r.directory ?? "").split("/").pop() === project) scheduled.push({ project, id: r.id, name: r.name, nextAt: r.nextRunAt });
+    if (r.enabled !== false && r.nextRunAt && project.startsWith(`${String(r.directory ?? "").split("/").pop()}-`)) scheduled.push({ project, id: r.id, name: r.name, nextAt: r.nextRunAt });
   }
 }
 

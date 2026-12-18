@@ -183,7 +183,7 @@ test("A3.4 every row with a run carries its model in the five cases of §3.4, fr
   // 3. queued (Next): the record's requested model, else the agent's configured model, else Auto
   w.run({ job: "queued", item: it.id, status: "queued", model: "google/requested", agent: "dev", createdAt: T - 30 * MIN });
   const bare = w.item({ number: 3, title: "No model", state: "active" });
-  w.run({ job: "queued2", item: bare.id, status: "queued", model: null, agent: "dev", createdAt: T - 20 * MIN });
+  w.run({ job: "queued2", item: bare.id, status: "queued", model: null, agent: "agent-dev", createdAt: T - 20 * MIN }); // a launched run names its agent by the opencode key
   const none = w.item({ number: 4, title: "Nobody configured", state: "active" });
   w.run({ job: "queued3", item: none.id, status: "queued", model: null, agent: "stranger", createdAt: T - 10 * MIN });
   // 4. a routine run
@@ -381,6 +381,7 @@ test("work:item: header pill, started-from, now, result, history (newest first, 
   w.event({ item: it.id, kind: "answered", at: T - 2 * HOUR - 30 * MIN, actor: { kind: "system", id: "sorter" }, data: {} });
   w.run({ job: "r2", item: it.id, status: "running", agent: "dev", agentName: "Dev", model: "anthropic/sonnet", title: "Build", createdAt: T - HOUR, session: "ses_r2" });
   w.openLabel(it.id, "Build");
+  w.fx.book.record(input({ itemId: it.id, createdAt: T - 40 * MIN, title: "mock-v1.html", forUser: true, versionKey: "k1" })); // replaced by the next one: not in the panel
   const a1 = w.fx.book.record(input({ itemId: it.id, createdAt: T - 30 * MIN, title: "mock.html", forUser: true, versionKey: "k1" })).row;
   const panel = await w.feed({ liveLine: (id) => (id === "r2" ? "Writing tests" : null) }).item({ item: "#7", project: P });
   assert.deepEqual(panel.item, { id: it.id, number: 7, title: "Add a Report button", state: "active" });
