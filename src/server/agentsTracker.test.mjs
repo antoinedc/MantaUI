@@ -7,7 +7,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { createAgentsEngine, checkDraft, parseAgentMd, parseTrackerDuties, buildCreateMd, editAgentMd } from "./agents.mjs";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { createAgentsEngine, defaultBranchTips, checkDraft, parseAgentMd, parseTrackerDuties, buildCreateMd, editAgentMd } from "./agents.mjs";
 import { CAP_ERROR } from "./delegate.mjs";
 import { createBackgroundBudget } from "./backgroundBudget.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
@@ -421,6 +422,85 @@ test("with answers kept (recheck > 0): an item with two versions is not closed o
     assert.equal(await landed(b), true, "B alone is landed");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, { extra: { trackerLandedRecheckMs: 60_000 } }));
+
+/** The git processes `fn` starts from this process (what the box pays for on its main thread), by their first words after `-C <dir>`. */
+async function gitSpawnsDuring(fn) {
+  const seen = [];
+  const onSpawn = ({ process: child }) => queueMicrotask(() => { if (child.spawnfile === "git") seen.push(child.spawnargs.slice(child.spawnargs[1] === "-C" ? 3 : 1).join(" ")); });
+  subscribe("child_process", onSpawn);
+  try { await fn(); } finally { unsubscribe("child_process", onSpawn); }
+  return seen;
+}
+
+test("a commit found not landed is asked about once per default-branch TIP: the same tip costs one git call, a moved tip a full check, and landing on the new tip ships it", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-tip-"));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    commit(repo, "a.txt", "one\n", "base");
+    git(repo, "checkout", "-qb", "topic");
+    const work = commit(repo, "t.txt", "t\n", "topic work");
+    const other = commit(repo, "u.txt", "u\n", "more topic work");
+    git(repo, "checkout", "-q", "main");
+    const landed = (shas, pass) => f.host.landed(RONDA, shas.map((commitSha) => ({ directory: repo, branch: null, commitSha })), pass);
+    let answer;
+    const first = await gitSpawnsDuring(async () => { answer = await landed([work]); });
+    assert.equal(answer, false);
+    assert.ok(first.length > 1, `the first ask checks fully: ${first.join(" | ")}`);
+    const again = await gitSpawnsDuring(async () => { answer = await landed([work]); });
+    assert.equal(answer, false);
+    assert.equal(again.length, 1, `the same tip: only the tip is read (${again.join(" | ")})`);
+    // two items of one pass share the tip read: the second commit is checked fully, its repository's tip is not read again
+    const pass = { tips: new Map() };
+    const two = await gitSpawnsDuring(async () => { await landed([work], pass); await landed([other], pass); });
+    assert.equal(two.filter((a) => a.startsWith("for-each-ref")).length, 1, `one tip read for the pass (${two.join(" | ")})`);
+    assert.equal((await gitSpawnsDuring(() => landed([other]))).length, 1, "and the second commit's answer was kept too");
+    // the default branch moves (something else lands): the answer is asked again, in full
+    commit(repo, "v.txt", "v\n", "unrelated work on main");
+    const moved = await gitSpawnsDuring(async () => { answer = await landed([work]); });
+    assert.equal(answer, false);
+    assert.ok(moved.length > 1, `a moved tip is a full check: ${moved.join(" | ")}`);
+    // the work lands on the new tip: it ships
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge topic", "topic");
+    assert.equal(await landed([work]), true);
+    assert.equal(await landed([work, other]), true, "every version, kept for the one that landed first");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, { extra: { trackerLandedRecheckMs: 60_000 } }));
+
+test("the branch tips string comes from one git call and changes with each of the four tips a branch verdict depends on", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "branch-tips-"));
+  try {
+    const origin = join(dir, "origin.git"), repo = join(dir, "repo");
+    git(dir, "init", "-q", "--bare", "-b", "main", origin);
+    git(dir, "clone", "-q", origin, repo);
+    commit(repo, "a.txt", "one\n", "base"); git(repo, "branch", "-M", "main"); git(repo, "push", "-q", "-u", "origin", "main"); git(repo, "remote", "set-head", "origin", "main");
+    git(repo, "checkout", "-qb", "topic");
+    commit(repo, "t.txt", "t\n", "topic work");
+    const tips = () => defaultBranchTips({ directory: repo, branch: "topic" });
+    let before;
+    const spawned = await gitSpawnsDuring(async () => { before = await tips(); });
+    assert.equal(spawned.length, 1, "one git call");
+    assert.ok(before);
+    assert.equal(await tips(), before, "nothing moved: the same string");
+    git(repo, "push", "-q", "origin", "topic"); git(repo, "fetch", "-q");
+    const pushed = await tips();
+    assert.notEqual(pushed, before, "the pushed branch appeared");
+    commit(repo, "t2.txt", "t2\n", "more topic work");
+    const advanced = await tips();
+    assert.notEqual(advanced, pushed, "a commit on the branch");
+    git(repo, "checkout", "-q", "main");
+    const headMoved = await tips();
+    assert.notEqual(headMoved, advanced, "the checkout's HEAD moved");
+    commit(repo, "m.txt", "m\n", "main moves"); git(repo, "push", "-q", "origin", "main");
+    const defaultMoved = await tips();
+    assert.notEqual(defaultMoved, headMoved, "the remote's default branch moved");
+    git(repo, "branch", "-D", "topic");
+    assert.notEqual(await tips(), defaultMoved, "the branch is gone");
+    assert.equal(await defaultBranchTips({ directory: join(dir, "nowhere"), branch: "topic" }), null, "not a repository: no answer");
+    assert.equal(await defaultBranchTips({ directory: repo, branch: "--evil" }), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("first use seats the seed's handlers through the ordinary seat-add, never one the user removed, and leaves a seat that is there as it is", () => run(async (f) => {
   const project = "fresh-project-0123456789";

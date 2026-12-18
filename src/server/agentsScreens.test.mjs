@@ -50,6 +50,8 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
     used: {},
     branches: {}, // branch → "landed" | "unknown" (anything else: unmerged)
     branchCalls: [],
+    tips: {}, // branch → the string its tips read as (anything else: git can't say)
+    tipCalls: [],
     scan: (text) => !text.includes("hunter2secret"),
   };
   const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
@@ -61,6 +63,7 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
         if (w.branchGate) await w.branchGate;
         return w.branchState ? w.branchState(i) : (w.branches[i.branch] ?? "unmerged");
       },
+      branchTips: async (i) => (w.tipCalls.push(i), w.tips[i.branch] ?? null),
       oc: { listMessages: async () => [], readSession: async () => ({ state: "found", session: { id: "ses", directory: "/repo/site" } }) },
       delegate: {
         startJob: async (i) => (w.startJobs.push(i), w.startResult),
@@ -942,6 +945,29 @@ test("branch verdicts: unmerged is asked again only after minutes (and the old a
     await f.engine.branchChecksIdle();
     assert.equal(calls("b/m"), 2);
     assert.deepEqual(await inProject(f), { m: "yes", u: "unknown" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("branch verdicts: an unmerged branch whose tips have not moved costs one git call per recheck; a moved tip runs the full check", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [job({ id: "m", filesChanged: 2, branch: "b/m", ...endedAt(0) })];
+    f.w.tips = { "b/m": "tips-1" };
+    const settle = async (at) => { f.w.clock = T0 + at; const v = await inProject(f); await f.engine.branchChecksIdle(); return v; };
+    await settle(0);
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 1], "the first answer is a full check");
+    assert.deepEqual(await settle(6 * 60_000), { m: "no" });
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 2], "five minutes on, same tips: the tips are read, the full check is not run");
+    await settle(7 * 60_000);
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 2], "the recheck clock restarted at the tip read");
+    f.w.tips = { "b/m": "tips-2" }; // a commit on the branch, or a new tip of the default branch
+    f.w.branches = { "b/m": "landed" };
+    await settle(12 * 60_000);
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [2, 3], "a moved tip: the full check runs");
+    assert.deepEqual(await inProject(f), { m: "yes" });
   } finally {
     await f.cleanup();
   }

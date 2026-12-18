@@ -129,7 +129,7 @@ export function createTrackerEngine({
   instructionsFor = async () => "",
   ask = async () => ({ ok: false, code: "unavailable" }),
   isInfrastructureEnd = retryableEnd, // (job) → does a failed end deserve another try (see RETRY_DELAYS_MS)
-  landed = null, // (project, versions[{commitSha, branch, directory}]) → are all of them in the project's default branch (squash merges included)
+  landed = null, // (project, versions[{commitSha, branch, directory}], pass {tips: Map} shared by one sweep) → are all of them in the project's default branch (squash merges included)
   onChange = () => {},
   log = noopLog,
   autoKick = true,
@@ -1713,12 +1713,13 @@ export function createTrackerEngine({
   async function shippedSweep() {
     if (typeof landed !== "function") return 0;
     let n = 0;
+    const pass = { tips: new Map() }; // the landed check reads each repository's default-branch tip once per pass, not once per item
     for (const i of shipCandidates().map(withSeq)) {
       const seen = new Map();
       for (const r of all("SELECT data FROM item_event WHERE item_id=? AND kind='code-version' ORDER BY seq", i.id)) { const v = parse(r.data); if (v.commitSha) seen.set(v.commitSha, { commitSha: v.commitSha, branch: v.branch ?? null, directory: v.directory ?? null }); }
       const versions = [...seen.values()];
       let ok = false;
-      try { ok = (await landed(i.project_slug, versions)) === true; } catch (e) { log.warn?.(`[tracker] couldn't check whether #${i.number} landed: ${e?.message ?? e}`); }
+      try { ok = (await landed(i.project_slug, versions, pass)) === true; } catch (e) { log.warn?.(`[tracker] couldn't check whether #${i.number} landed: ${e?.message ?? e}`); }
       if (!ok) continue;
       const done = transact(() => {
         // the answer is about the item as it was when asked: a label added, a drop, a hold or a comment since means it is not applied

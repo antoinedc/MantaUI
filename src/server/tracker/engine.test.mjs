@@ -1761,6 +1761,25 @@ test("shipping asks the landed check with each version's branch and folder", asy
   assert.equal(w.engine.item(id).state, "active", "not landed: not done");
 });
 
+test("one sweep hands every item's landed check the same pass (so a repository's tip is read once); the next sweep gets a new one", async (t) => {
+  const passes = [];
+  const w = world(t, { landed: async (_project, _versions, pass) => { passes.push(pass); return false; } });
+  const ids = [await idOf(w, "First"), await idOf(w, "Second")];
+  for (const [n, id] of ids.entries()) {
+    await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+    await w.engine.dispatchDue();
+    await w.engine.jobEnded(endJob(w, w.launches[n], { worktree: `/wt/${n}`, baseSha: "a", endHead: String(n + 1).repeat(40), branch: `agent/dev/${n}`, parentDirectory: "/repo" }));
+    await w.engine.label(you, { item: id, remove: ["L4"], note: "ok" });
+  }
+  passes.length = 0;
+  await w.engine.tick();
+  assert.equal(passes.length, 2, "both items were asked");
+  assert.ok(passes[0]?.tips instanceof Map);
+  assert.equal(passes[0], passes[1], "one pass for the whole sweep");
+  await w.engine.tick();
+  assert.notEqual(passes[2], passes[0], "a new sweep reads the tips again");
+});
+
 test("seats are a project's own: the same agent can take a label in one project and not in another", async (t) => {
   const seatsOf = { "proj-1": new Set(["h1", "h2", "h3", "h4"]), "proj-2": new Set(["h2"]) };
   const w = world(t, { hasSeat: async (project, slug) => seatsOf[project]?.has(slug) === true });
