@@ -78,7 +78,7 @@ function withoutPathAlias(messages) {
   }));
 }
 
-/** The file at `path` (relative to the folder, or absolute) when it is inside `folder`, symlinks resolved; else a `DeliverError`. */
+/** The file at `path` (relative to the folder, or absolute) when it is inside `folder`: `{ real, name }`, the resolved path to copy and the name the model gave it; else a `DeliverError`. */
 async function fileInside(folder, path) {
   const lexical = resolve(folder, path);
   let real, root;
@@ -89,7 +89,7 @@ async function fileInside(folder, path) {
   }
   const rel = relative(root, real);
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw bad("A delivered file must be inside this conversation's folder");
-  return lexical;
+  return { real, name: basename(lexical) };
 }
 
 /**
@@ -147,7 +147,8 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
         }
         if (!folder) throw bad("This conversation has no folder to deliver a file from");
         const source = await fileInside(folder, spec.path);
-        const pushed = await pushFile(source, sessionID, { messageID, callID, announce: false });
+        // what was checked is what is copied (the resolved path), shown under the name the model gave
+        const pushed = await pushFile(source.real, sessionID, { messageID, callID, announce: false, name: source.name });
         if (!pushed?.ok) throw bad(pushed?.error ?? "The file couldn't be delivered");
         const name = basename(pushed.row.name ?? pushed.row.path);
         payload = { path: pushed.row.path, name, mime: mimeForName(name) ?? "application/octet-stream", size: pushed.row.size ?? null };

@@ -13,7 +13,6 @@
 // THE SEAMS. `runs.producerOf(sessionId)` (W2's run lookup) says which project, item, request, agent and model the run's session belongs to; `endedRuns`
 // is where the catch-up pass reads the recent runs from: today the delegate engine's records, and W1's `item_run` table (status ended, branch, code
 // version) when it lands. Nothing here reads a job store itself.
-import { ForgeRateLimitedError } from "../forge/index.mjs";
 import { forUserOf } from "./artifactRecorder.mjs";
 
 export const CATCH_UP_WINDOW_MS = 24 * 3600 * 1000;
@@ -24,24 +23,14 @@ export const REASK_MS = 30 * 60_000;
 export const SOURCE = "pull-request";
 
 /**
- * The one forge question: the open pull request (merge request) whose head is `branch`, in the repository `directory` is a checkout of.
- * `{ ok: true, repo, pr }` (`pr` null when there is none), `{ ok: false, reason }` (no remote, no forge, not connected) or `{ rateLimited: true }`.
- * @param {{ resolveRepoTarget: (t: { remoteUrl: string }) => Promise<any>, remoteOf: (cwd: string) => Promise<string|null> }} deps
+ * The one forge question, over the shared `forgePulls` (topics/forgePulls.mjs): the open pull request (merge request) whose head is `branch`, in the
+ * repository `directory` is a checkout of, asked fresh. `{ ok: true, repo, pr }` (`pr` null when there is none), `{ ok: false, reason }` or `{ rateLimited: true }`.
+ * @param {(a: { cwd: string, branch: string, state: string, fresh: boolean }) => Promise<object>} forgePulls
  */
-export function createOpenPullFinder({ resolveRepoTarget, remoteOf }) {
+export function openPullFinder(forgePulls) {
   return async function findOpenPull({ directory, branch }) {
-    const remote = await remoteOf(directory);
-    if (!remote) return { ok: false, reason: "no_remote" };
-    const ctx = await resolveRepoTarget({ remoteUrl: remote });
-    if (ctx.error) return { ok: false, reason: ctx.error };
-    try {
-      const { data } = await ctx.adapter.listPullRequests(ctx.repo, { state: "open", head: branch, fresh: true });
-      const pr = (Array.isArray(data) ? data : []).find((p) => p.headRef === branch) ?? null;
-      return { ok: true, repo: ctx.repoKey, pr: pr && { number: pr.number, title: pr.title, url: pr.url, state: pr.state } };
-    } catch (e) {
-      if (e instanceof ForgeRateLimitedError) return { rateLimited: true };
-      throw e;
-    }
+    const r = await forgePulls({ cwd: directory, branch, state: "open", fresh: true });
+    return r.ok ? { ok: true, repo: r.repo, pr: r.prs[0] ?? null } : r;
   };
 }
 

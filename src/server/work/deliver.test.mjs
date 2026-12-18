@@ -1,7 +1,7 @@
 // W6: the `deliver` tool's box side (spec §2.4, acceptance A2.7), through the real route, the real recorder and the real artifact book on a real request store.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, readdirSync, readFileSync, symlinkSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, readdirSync, readFileSync, symlinkSync, rmSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { openFixture } from "./artifactFixture.mjs";
 import { createRunLookup } from "./runLookup.mjs";
@@ -183,13 +183,25 @@ test("a file inside the conversation's folder is copied to the outbox and record
     const out = await r.call({ kind: "file", title: "The CSV", path: "out/report.csv" });
     assert.equal(out.status, 200, JSON.stringify(out.body));
     assert.equal(r.state.pushed.length, 1);
-    assert.equal(r.state.pushed[0].path, join(r.work, "out", "report.csv"));
-    assert.deepEqual(r.state.pushed[0].opts, { messageID: IDS.messageID, callID: IDS.callID, announce: false });
+    assert.equal(r.state.pushed[0].path, realpathSync(join(r.work, "out", "report.csv")));
+    assert.deepEqual(r.state.pushed[0].opts, { messageID: IDS.messageID, callID: IDS.callID, announce: false, name: "report.csv" });
     const [row] = r.rows();
     assert.deepEqual([row.kind, row.action, row.title, row.preview, row.expiresAt], ["file", "download", "The CSV", "report.csv", T0 + 7 * 86400_000]);
     // an absolute path inside the folder works too
     writeFileSync(join(r.work, "b.txt"), "x");
     assert.equal((await r.call({ kind: "file", title: "B", path: join(r.work, "b.txt") }, { ids: { ...IDS, callID: "call_2" } })).status, 200);
+  } finally { r.close(); }
+});
+
+test("a symlink inside the folder is copied from where it resolves, under the name the model gave it", async () => {
+  const r = rig();
+  try {
+    mkdirSync(join(r.work, "real")); writeFileSync(join(r.work, "real", "target.txt"), "data");
+    symlinkSync(join(r.work, "real", "target.txt"), join(r.work, "alias.txt"));
+    const out = await r.call({ kind: "file", title: "Alias", path: "alias.txt" });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(r.state.pushed[0].path, realpathSync(join(r.work, "real", "target.txt")), "the checked path is the copied path");
+    assert.equal(r.state.pushed[0].opts.name, "alias.txt");
   } finally { r.close(); }
 });
 

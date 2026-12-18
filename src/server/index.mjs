@@ -116,7 +116,8 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
 import { createArtifactWork } from "./work/wiring.mjs";
-import { createOpenPullFinder, runOfJob, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
+import { openPullFinder, runOfJob, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
+import { createContextWork } from "./work/contextWiring.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
 import {
@@ -3293,7 +3294,7 @@ const artifactWork = createArtifactWork({
   },
   publish: BUS_PUBLISH_DEPS.publish,
   // PR artifacts: the forge question for a run's branch, and where the catch-up pass reads recent runs (the delegate engine's records, a shared snapshot)
-  findOpenPull: createOpenPullFinder({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) }),
+  findOpenPull: openPullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })),
   endedRuns: async ({ since }) => (await delegateEngine.loadRecords()).filter((j) => j?.finishedAt >= since).map(runOfJob),
   listFiles: () => listOutbox(),
   loadPages: () => loadPages(),
@@ -3304,6 +3305,10 @@ startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifac
 startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
 pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
+// the context text of artifacts and decisions (work modes W5a): rows are raised by their callers (W5b), written here, one pass a minute
+const contextWork = createContextWork({ store: requestsEngine.store, runner: knowledgeRunner, scanner: createSecretScanner(), publish: BUS_PUBLISH_DEPS.publish });
+startPoller(() => contextWork.text.pass(), { intervalMs: 60_000, label: "context-text", immediate: false });
+startPoller(() => contextWork.text.prune(), { intervalMs: 60 * 60_000, label: "context-text-prune", immediate: false });
 const requestArtifacts = registerRequestArtifacts({
   recorder: artifactWork.recorder, deliver: artifactWork.deliver,
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,

@@ -692,7 +692,9 @@ test("W6 buildJobPrompt: a specialist is told, in one line, to deliver what the 
     const spec = buildJobPrompt({ ...base, ...over, specialist: true });
     assert.equal(spec.split(line).length - 1, 1, JSON.stringify(over));
     assert.ok(!buildJobPrompt({ ...base, ...over }).includes("`deliver`"), "a plain job gets no deliver line");
-    assert.equal(spec.replace(`${line}\n\n`, ""), buildJobPrompt({ ...base, ...over, specialist: true }).replace(`${line}\n\n`, ""));
+    // the line sits between the limits section and the time budget, and nothing else moved: without it the two stand next to each other as before
+    assert.ok(spec.includes(`## Your limits\nx\n\n${line}\n\nTime: this job is stopped after `), JSON.stringify(over));
+    assert.ok(spec.replace(`${line}\n\n`, "").includes("## Your limits\nx\n\nTime: this job is stopped after "), JSON.stringify(over));
   }
 });
 

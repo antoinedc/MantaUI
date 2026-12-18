@@ -4,8 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openFixture } from "./artifactFixture.mjs";
 import { createRunLookup } from "./runLookup.mjs";
-import { createPullArtifacts, createOpenPullFinder, leftCommits, CATCH_UP_MAX_BRANCHES, CATCH_UP_WINDOW_MS, REASK_MS } from "./pullArtifacts.mjs";
+import { createPullArtifacts, openPullFinder, leftCommits, CATCH_UP_MAX_BRANCHES, CATCH_UP_WINDOW_MS, REASK_MS } from "./pullArtifacts.mjs";
 import { ForgeRateLimitedError } from "../forge/index.mjs";
+import { createForgePulls } from "../topics/forgePulls.mjs";
 
 const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -200,26 +201,32 @@ test("a forge rate limit ends the pass at once and the branch is asked again nex
 });
 
 // ---- the forge question ------------------------------------------------------------------------------------------------------------------------
-test("the open-PR finder asks the forge for open PRs of the branch (fresh), answers with the repository key, and maps the cases", async () => {
+test("the open-PR finder is the shared forgePulls asked for open PRs, fresh: it answers with the repository key and maps the cases", async () => {
   const calls = [];
   const adapter = { listPullRequests: async (repo, filter) => { calls.push([repo, filter]); return { data: [{ headRef: "other", number: 1 }, { headRef: "job/x", number: 5, title: "T", url: "https://u/5", state: "draft" }] }; } };
-  const find = createOpenPullFinder({ remoteOf: async () => "git@github.com:acme/app.git", resolveRepoTarget: async () => ({ repo: { owner: "acme", repo: "app" }, repoKey: "github.com/acme/app", adapter }) });
-  assert.deepEqual(await find({ directory: "/repo", branch: "job/x" }), { ok: true, repo: "github.com/acme/app", pr: { number: 5, title: "T", url: "https://u/5", state: "draft" } });
+  const finder = (over) => openPullFinder(createForgePulls({ remoteOf: async () => "x", resolveRepoTarget: async () => ({ repo: { owner: "acme", repo: "app" }, repoKey: "github.com/acme/app", adapter }), ...over }));
+  assert.deepEqual(await finder()({ directory: "/repo", branch: "job/x" }), { ok: true, repo: "github.com/acme/app", pr: { number: 5, title: "T", url: "https://u/5", state: "draft" } });
   assert.deepEqual(calls, [[{ owner: "acme", repo: "app" }, { state: "open", head: "job/x", fresh: true }]]);
-  assert.deepEqual(await createOpenPullFinder({ remoteOf: async () => null, resolveRepoTarget: async () => { throw new Error("not asked"); } })({ directory: "/r", branch: "b" }), { ok: false, reason: "no_remote" });
-  assert.deepEqual(await createOpenPullFinder({ remoteOf: async () => "x", resolveRepoTarget: async () => ({ error: "not_connected" }) })({ directory: "/r", branch: "b" }), { ok: false, reason: "not_connected" });
-  const limited = createOpenPullFinder({ remoteOf: async () => "x", resolveRepoTarget: async () => ({ repo: {}, repoKey: "k", adapter: { listPullRequests: async () => { throw new ForgeRateLimitedError("slow down"); } } }) });
-  assert.deepEqual(await limited({ directory: "/r", branch: "b" }), { rateLimited: true });
-  const broken = createOpenPullFinder({ remoteOf: async () => "x", resolveRepoTarget: async () => ({ repo: {}, repoKey: "k", adapter: { listPullRequests: async () => { throw new Error("500"); } } }) });
-  await assert.rejects(() => broken({ directory: "/r", branch: "b" }), /500/);
-  const none = createOpenPullFinder({ remoteOf: async () => "x", resolveRepoTarget: async () => ({ repo: {}, repoKey: "k", adapter: { listPullRequests: async () => ({ data: [] }) } }) });
-  assert.deepEqual(await none({ directory: "/r", branch: "b" }), { ok: true, repo: "k", pr: null });
+  assert.deepEqual(await finder({ remoteOf: async () => null })({ directory: "/r", branch: "b" }), { ok: false, reason: "no_remote" });
+  assert.deepEqual(await finder({ resolveRepoTarget: async () => ({ error: "not_connected" }) })({ directory: "/r", branch: "b" }), { ok: false, reason: "not_connected" });
+  const failing = (e) => finder({ resolveRepoTarget: async () => ({ repo: {}, repoKey: "k", adapter: { listPullRequests: async () => { throw e; } } }) });
+  assert.deepEqual(await failing(new ForgeRateLimitedError("u"))({ directory: "/r", branch: "b" }), { rateLimited: true });
+  await assert.rejects(() => failing(new Error("500"))({ directory: "/r", branch: "b" }), /500/);
+  assert.deepEqual(await finder({ resolveRepoTarget: async () => ({ repo: {}, repoKey: "k", adapter: { listPullRequests: async () => ({ data: [] }) } }) })({ directory: "/r", branch: "b" }), { ok: true, repo: "k", pr: null });
+});
+
+test("the topics' own question is unchanged: every state, no fresh read", async () => {
+  const calls = [];
+  const forgePulls = createForgePulls({ remoteOf: async () => "x", resolveRepoTarget: async () => ({ repo: { owner: "o", repo: "r" }, repoKey: "k", adapter: { listPullRequests: async (_r, f) => { calls.push(f); return { data: [{ headRef: "b", number: 2, title: "t", url: "u", state: "merged" }] }; } } }) });
+  const out = await forgePulls({ cwd: "/r", branch: "b" });
+  assert.deepEqual(calls, [{ state: "all", head: "b" }]);
+  assert.deepEqual(out.prs, [{ number: 2, title: "t", url: "u", state: "merged" }]);
 });
 
 test("the box's wiring: index.mjs hands the forge question and the run source to the artifact work, records on every run end, and polls the catch-up every 10 minutes", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../index.mjs", import.meta.url), "utf8");
-  assert.match(src, /findOpenPull: createOpenPullFinder\(/);
+  assert.match(src, /findOpenPull: openPullFinder\(createForgePulls\(/);
   assert.match(src, /endedRuns: async \(\{ since \}\) =>/);
   assert.match(src, /afterJobEnded: async \(job\) => \{[\s\S]*?if \(pullArtifactsSink\) void pullArtifactsSink\(job\)[\s\S]*?\n  \},/);
   assert.match(src, /pullArtifactsSink = \(job\) => artifactWork\.pulls\.onRunEnded\(job\);/);
