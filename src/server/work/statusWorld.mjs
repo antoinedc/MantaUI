@@ -8,7 +8,9 @@ export { P, Q, T0, you };
 
 export function statusWorld(t, { projects = [{ slug: P, name: "Project one" }, { slug: Q, name: "Project two" }] } = {}) {
   const w = runWorld(t);
+  w.onChange = (info) => w.versions.touch(info?.projects); // the box's own wiring: the tracker engine's change hook moves the version
   w.hints = [];
+  w.waiting = 0;
   w.timers = [];
   w.versions = createWorkVersions({ publish: (evt) => w.hints.push(evt), now: () => w.now, setTimer: (fn, ms) => { const timer = { fn, ms, unref() {} }; w.timers.push(timer); return timer; } });
   w.needs = { byProject: {}, total: 0, stamp: 1 };
@@ -33,7 +35,7 @@ export function statusWorld(t, { projects = [{ slug: P, name: "Project one" }, {
   };
   /** A tracker row waiting to launch on a new item of a project: the dispatch is `waiting`. */
   w.waitingRow = async (project = P) => {
-    const item = await w.file("A waiting item", project);
+    const item = await w.file(`A waiting item ${++w.waiting}`, project);
     await w.engine.label(you(project), { item: item.id, add: ["L3"], note: "n" });
     const d = w.sql("SELECT * FROM dispatch WHERE item_id=?", item.id);
     return { item, dispatch: d };

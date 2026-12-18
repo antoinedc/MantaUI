@@ -31,11 +31,12 @@ test("A9.1 each status statement starts from the index the spec names for it", (
   assert.ok(!planOf(h, SQL.ended).some((s) => /TEMP B-TREE/.test(s)), "newest first comes from the index, with no sort");
 });
 
-test("A9.1 the only whole-table reads are of the two wait tables (a row per waiting task) and the marks (a row per project)", (t) => {
+test("A9.1 the only whole-table read is of the marks (a row per project); the waits start from the waiting rows of the dispatch index", (t) => {
   const h = statusWorld(t).store.trackerHandle();
   const scans = [];
   for (const [name, sql] of Object.entries(SQL)) for (const step of planOf(h, sql)) if (/^SCAN /.test(step) && !step.includes("item_run_live")) scans.push(`${name}: ${step.split(" ").slice(0, 2).join(" ")}`);
-  assert.deepEqual(scans.sort(), ["limits: SCAN tl", "marks: SCAN project_mark", "waits: SCAN w"]);
+  assert.deepEqual(scans, ["marks: SCAN project_mark"]);
+  for (const name of ["limits", "waits"]) assert.match(planOf(h, SQL[name]).join(" | "), /dispatch_state \(state=\?\)/, name);
 });
 
 test("A9.1 every statement is bounded: a LIMIT, a time window, a key, or the rows of waiting tasks", () => {

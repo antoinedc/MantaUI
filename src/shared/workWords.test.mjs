@@ -21,7 +21,7 @@ test("the order is fixed: how it goes, what runs and finished, what waits and un
 });
 
 test("the time goes through the client's formatter, and the default one writes the system locale's weekday and time", () => {
-  assert.match(statusSentence({ running: 0, queued: 0, finishedSinceLook: 0, failedOpen: 0, waits: [{ kind: "plan", provider: "Codex", count: 1, until: 99 }], nextUp: null }, (ms) => `<${ms}>`), /until <99>\./);
+  assert.match(statusSentence({ running: 0, queued: 0, finishedSinceLook: 0, failedOpen: 0, waits: [{ kind: "plan", provider: "Codex", count: 1, until: 99 }], nextUp: null }, (ms) => `<${ms}>`), /until <99>;/);
   const monday2302 = Date.parse("2026-12-21T23:02:00");
   assert.equal(defaultTimeFormat(monday2302, "en-GB").replace(/,/g, ""), "Mon 23:02");
   assert.match(statusSentence({ waits: [{ kind: "plan", provider: "Codex", count: 1, until: monday2302 }] }), /until \w{3},? \d{2}:\d{2}/);

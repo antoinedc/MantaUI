@@ -11,9 +11,10 @@ const NEEDS = {
   chatQuestions: [{ id: "cq", slug: "dev", question: "?" }],
   itemWaits: [wait("envie", 1), wait("envie", 2), wait("leasebot", 3)],
 };
+// (8 in all: the open question tied to no project is in the box total only)
 
 test("needsCountsOf counts decisions and open task questions per project, and keeps the ones tied to no project in the box total only", () => {
-  assert.deepEqual(needsCountsOf(NEEDS), { byProject: { envie: 3, ronda: 2, leasebot: 1 }, total: 7 });
+  assert.deepEqual(needsCountsOf(NEEDS), { byProject: { envie: 3, ronda: 2, leasebot: 1 }, total: 8 });
   assert.deepEqual(needsCountsOf(null), { byProject: {}, total: 0 });
   assert.deepEqual(needsCountsOf({ questions: [], changes: [], reviews: [], itemWaits: [] }), { byProject: {}, total: 0 });
 });
@@ -66,7 +67,7 @@ test("a failed read throws and is not remembered as an answer", async () => {
   const w = world(async () => { if (fail) throw new Error("down"); return NEEDS; });
   await assert.rejects(w.n.get(), /down/);
   fail = false;
-  assert.equal((await w.n.get()).counts.total, 7);
+  assert.equal((await w.n.get()).counts.total, 8);
 });
 
 test("a question or change hint refreshes the counts right away; the fleet hint only at the end of the 15 s; neither while nobody looks", async () => {

@@ -267,3 +267,15 @@ test("a read that can't be answered because the Needs-you read failed throws: a 
   const reader = createStatusReads({ handle: w.store.trackerHandle(), versions: w.versions, now: () => w.now, needs: { get: async () => { throw new Error("needs-you is down"); } }, readyCounts: () => w.ready, projects: async () => w.projectList });
   await assert.rejects(reader.counts(), /needs-you is down/);
 });
+
+test("the box's own wiring: a run that starts or ends moves its project's version and publishes a hint naming it, and nothing else's", async (t) => {
+  const w = statusWorld(t);
+  const job = await w.run();
+  assert.ok(w.versions.of(P) > 0);
+  assert.equal(w.versions.of(Q), 0);
+  assert.deepEqual(w.hints.map((h) => h.payload.projects), [[P]]);
+  assert.equal(await w.status(), "on-track");
+  w.binder.runEnded({ ...job, status: "failed", finishedAt: w.now });
+  assert.equal(await w.status(), "failed", "the end moved the version, so the read is not the kept one");
+  assert.equal(w.versions.of(Q), 0);
+});
