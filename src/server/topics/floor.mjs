@@ -1,9 +1,9 @@
 // floor.mjs — the handoff floor. Topics are retired: NOTHING here makes a topic any more (the old rule "work that starts in a project chat always belongs to a
 // topic" made 284 of 567 topics, one per launching message). A delegate job (a handoff, an agent's own task, a plain background job) made from a turn of the
 // project chat still joins an EXISTING topic when the facts say so: the topic its launch named (`topicId`, checked by the lead guard), the topic of the job it
-// continues, of a job on the same branch or on the same tracker item, or the topic of the conversation it was launched from; otherwise it belongs to no topic.
-// The message a turn answers is no evidence of anything: it is read only to add the founder's message to a topic the launch named. A recurring schedule is linked
-// to the topic its message already has, else it stays with the chat. Deterministic: no model.
+// continues, of a job on the same branch or on the same tracker item, the topic its launching message is already in (a founder who picked a topic and wrote in
+// it), or the topic of the conversation it was launched from; otherwise it belongs to no topic. A recurring schedule is linked to the topic its message already
+// has, else it stays with the chat. Deterministic: no model.
 //
 // The floor is driven by facts the box already keeps, not by a hook inside the delegate engine: the sweep (and a debounced nudge on `delegate.updated`
 // / `schedule.updated`) lists jobs and schedules made in the last day, and a durable link row (`topic_job`, `topic_schedule`) says which ones are done.
@@ -237,15 +237,22 @@ export function createFloor({ core, d }) {
         done++;
         continue;
       }
-      // no topic named, none continued, not launched from a topic's own conversation: the work belongs to no topic, and a new one is never made for it
-      if (!namedTopicId && where.role !== "source") {
+      let messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, turnMessageId: j.turnMessageId, at });
+      if (messageId === BACKGROUND_TURN) {
+        // a program's turn started this work (a retry schedule, a peer, a webhook): with no topic named and none continued it belongs to no topic
+        if (!namedTopicId) {
+          skipped.add(j.id);
+          continue;
+        }
+        messageId = null;
+      }
+      // joins the topic named, or the one the launching message is already in, or the one of the conversation it came from; with none of them it belongs to no topic
+      // (never a new one), and is not looked at again until the box restarts
+      const { topicId } = ensureTopicForWork({ sessionId: j.parentSessionID, messageId, jobId: j.id, namedTopicId, at });
+      if (!topicId) {
         skipped.add(j.id);
         continue;
       }
-      // the founder's message the launch answers joins the topic the launch named (a program's turn has no such message)
-      let messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, turnMessageId: j.turnMessageId, at });
-      if (messageId === BACKGROUND_TURN) messageId = null;
-      ensureTopicForWork({ sessionId: j.parentSessionID, messageId, jobId: j.id, namedTopicId, at });
       done++;
     }
     return done;

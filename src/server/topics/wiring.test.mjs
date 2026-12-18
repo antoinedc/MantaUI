@@ -21,7 +21,8 @@ const forbidden = (name) => () => {
   throw new Error(`the sorting plan must never call ${name}`);
 };
 
-async function box({ now, onDbTask, windowStatus = () => ({}), postSynthetic } = {}) {
+/** `sortingRetired`: the box as it runs (topics retired: no planner, no plan applied). The sorting's own tests build it with the sorting ON, as `false`. */
+async function box({ now, onDbTask, windowStatus = () => ({}), postSynthetic, sortingRetired = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "topics-wiring-"));
   const fx = await createFixtureDb({
     sessions: [{ id: "ses_a", directory: "/w/envie", title: "Envie chat", timeCreated: 1, timeUpdated: 2 }],
@@ -51,7 +52,7 @@ async function box({ now, onDbTask, windowStatus = () => ({}), postSynthetic } =
     summaryModel: { resolveCheapWriter: forbidden("the writer (nothing here needs the model)") },
     oc: { generateTextStrict: forbidden("oc.generateTextStrict") },
     backgroundBudget: { check: forbidden("backgroundBudget.check"), record: forbidden("backgroundBudget.record") },
-    options: { store: createTopicStore({ path: join(dir, "topics", "state.sqlite") }), requestStorePath: requestPath, reportFile: join(dir, "topics", "migration-report.md"), delayMs: 0, log: () => {}, ...(now ? { now } : {}) },
+    options: { store: createTopicStore({ path: join(dir, "topics", "state.sqlite") }), requestStorePath: requestPath, reportFile: join(dir, "topics", "migration-report.md"), delayMs: 0, log: () => {}, sortingRetired, ...(now ? { now } : {}) },
   });
   return { dir, engine, requestPath, calls, done: () => { engine.stop(); engine.store.close(); db.close(); fx.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
@@ -75,6 +76,39 @@ test("once the migration is applied the planner starts no new run, however much 
     }
     assert.equal(runs(), before, "no new run");
     assert.equal(b.engine.store.appliedRun().mode, "apply");
+  } finally {
+    b.done();
+  }
+});
+
+test("topics are retired: the box as it runs plans nothing and applies no plan, so the history sort makes no topic", async () => {
+  const b = await box({ sortingRetired: true });
+  try {
+    b.engine.start();
+    for (let i = 0; i < 5; i++) await b.engine.sweep();
+    assert.equal(b.engine.store.latestRun(), null, "no plan run was ever started");
+    // a finished plan that is already there (made by hand here) is not written into the topic tables either
+    await b.engine.planner.runToCompletion();
+    assert.ok(b.engine.store.latestRun({ finishedOnly: true }), "there is a finished plan with topics in it");
+    const topics = () => b.engine.store.rowCounts().topic;
+    const before = topics();
+    assert.deepEqual(await b.engine.live.applyLatest(), { applied: 0, failed: 0, runId: null });
+    await b.engine.sweep();
+    assert.equal(b.engine.store.appliedRun(), null, "nothing was applied");
+    assert.equal(topics(), before, "no topic row was written");
+  } finally {
+    b.done();
+  }
+});
+
+test("with the sorting on (the sorting's own tests) the same finished plan IS applied: the retirement is the only difference", async () => {
+  const b = await box({ sortingRetired: false });
+  try {
+    await b.engine.planner.runToCompletion();
+    const before = b.engine.store.rowCounts().topic;
+    await b.engine.live.applyLatest();
+    assert.ok(b.engine.store.appliedRun(), "applied");
+    assert.ok(b.engine.store.rowCounts().topic > before, "and it made topics");
   } finally {
     b.done();
   }

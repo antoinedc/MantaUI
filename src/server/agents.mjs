@@ -752,11 +752,10 @@ const HANDOFF_VERIFY = {
   notLead: "Only the lead can hand off work",
   matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "project", "item", "topic"].every((k) => same(given[k], b[k])),
 };
-// Topic tools (consolidated work, phase 3c; `topic_start` is retired and answers a sentence without binding): the four tools of Manta's topic rules, bound like `agent_handoff`. The fields each one
+// Topic tools (consolidated work, phase 3c): the three that still do something (`topic_start` is retired: it answers a sentence and is never bound), bound like `agent_handoff`. The fields each one
 // posts are the ones compared with the live running call (an omitted field is not the same as a present one, `same`).
 const TOPICS_ONLY = "Topics exist only in a project's chat with Manta.";
 const TOPIC_TOOL_FIELDS = {
-  topic_start: ["title", "earlierMessages"],
   topic_suggest: ["topicId"],
   topic_done: ["topicId", "conclusion", "kind"],
   topic_title: ["topicId", "title"],
