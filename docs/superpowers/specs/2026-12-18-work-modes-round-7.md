@@ -1,0 +1,113 @@
+# Work modes, round 7: artifacts, agent updates, a simpler card
+
+Date: 2026-12-18 · Status: **proposal, design only** · Follows round 6
+Mockup: **`docs/superpowers/specs/work-modes/r7/app.html`**, one file with hash routing. New route this round: **`#artifacts`** (Envie's Artifacts tab). Data is Envie's real state; the artifacts themselves are illustrative.
+
+## 1. What changed
+
+- **Decision card:** back to the round-5 layout. All answers are shown, the recommended one is preselected and marked, and "Something else" takes free text.
+  - The "Why now" line and the tracker number are gone.
+  - The meta line is just "Asked 2 days ago by tech lead" (on Home it is prefixed with the project).
+  - The Context link and panel stay.
+- **Sidebar:** Search removed (⌘K keeps working as a shortcut).
+- **Team:** subheader removed. Each agent row has an **Update** link.
+- **Agents:** you no longer chat with a specific agent (§2).
+- **Artifacts:** a new model, plus a "Ready for you" section, an Artifacts tab and a context panel (§3).
+
+## 2. Updating an agent instead of chatting with it
+
+- **Removed:** "Chat with …" on agent pages, starting a new conversation with an agent, and per-agent conversations as a place to talk. You talk to Manta; Manta briefs the agent.
+- **New:**
+  - **Update Dev…** on each agent's page, and **Update** on each row of Team. Either opens **your Manta conversation** with the composer prefilled with `Update dev to `, cursor at the end. You finish the sentence ("Update dev to run targeted tests while iterating").
+  - Manta passes the change to the Architect as today. The Architect researches, trials and proposes it, and the proposal shows under Team → "Waiting for your click" and the agent's History tab.
+- **Existing agent conversations:** they stay readable as history in the agent's **Past conversations** tab (today's Conversations tab, renamed and read-only). You can't start new ones from the app. Their sessions remain on the box as they are; nothing is deleted.
+
+## 3. Artifacts
+
+### 3.1 What counts as an artifact, and what you do with it
+
+An artifact is something an agent made **for you to use**, tied to a task and to the request that asked for it.
+
+| Kind | Examples | Primary action | Also |
+|---|---|---|---|
+| **Text to paste** | Email draft, post, TestFlight notes, a reply | **Copy** (shows "Copied") | Preview of the first lines inline |
+| **Link** | Pull request, hosted page or mockup (`serve_page`), preview deploy, dashboard | **Open** (in the browser) | Expiry ("expires in 6 h"; an expired page keeps a saved copy) |
+| **File** | CSV, PDF, image, design export, zip | **Download** (or Reveal in Finder) | Size and type |
+| **Report** | Findings, analysis, a doc | **Read** (opens in a side panel) | Link to its task |
+
+- Every artifact shows a title, its kind, size or preview, its project and task, the agent and model that made it, and when.
+- It has **one obvious primary action** and a **Context** link.
+- Images, plan files and links *you* pasted are not artifacts. They stay in the conversation's existing Artifacts panel.
+
+### 3.2 Delivery: you see it's ready, without noise
+
+- **Ready** means an artifact you haven't opened yet.
+  - The project's sidebar row shows a small **green count** next to the blue Needs-you count.
+  - Its Home card shows a "**2 ready**" chip.
+  - Home and the project Overview show a **Ready for you** section (after Needs you). Like Needs you, it **disappears when empty**.
+- Pressing the primary action (Copy, Open, Download, Read) marks it **seen**. **Dismiss** clears it from Ready without opening it. A seen artifact leaves Ready after 3 s and stays in the Artifacts tab.
+- **Notifications:** at most one quiet desktop notification per request, when its artifact is delivered, and only for artifacts tied to a request you made. Intermediate files (logs, review screenshots) never notify and never count as Ready; they live only in the Artifacts tab.
+- **In the conversation:** when the reply that delivers it arrives, the artifact also shows as a compact card under that reply ("TestFlight notes · Copy · Context").
+
+### 3.3 Where they live
+
+- **Project tab "Artifacts"** (Overview · Conversation · **Artifacts** · Sessions · Files): everything made for you in the project, newest first, with kind filters (All · Text · Links · Files · Reports). Each row links to its task panel. The task panel can list its artifacts too.
+- **Home:** only **Ready for you**, across projects. There is no separate global list: Home is for what's new; the project tab is for finding. A cross-project search can come from ⌘K later (open question 2).
+
+### 3.4 Context panel
+
+**Context** opens a side panel, written at runtime like the Needs-you context:
+- **what it is and why it was made;**
+- **the request it answers**, quoted, with "Show in conversation";
+- **what to do with it** (e.g. "Paste it into App Store Connect → TestFlight → build 0.9.14 → What to Test. Nothing else waits on it.");
+- the sources and a link to the task.
+
+**How it's generated:**
+- **Sources:** the artifact record, its task's events, the request and source message, and the producing agent's report.
+- **When and where it's stored:** written once when the artifact is recorded, on a hidden session, and stored with it.
+- **Cost:** one short call per artifact, charged to the background budget. If the budget refuses, the panel falls back to the agent's own description.
+
+### 3.5 What exists today, and where it goes
+
+| Today | What it is | In the new model |
+|---|---|---|
+| **`send_file`** → outbox mailbox, Artifacts panel "Files" tab (7-day TTL) | A file the agent pushed to you | **File** artifact (Download). The mailbox keeps the bytes. |
+| **`serve_page`** → page registry, "Links" tab, expiry | A hosted page or mockup | **Link** artifact (Open), with expiry |
+| **Deliverable receipts** (`deliverableCapture.mjs` / `deliverableRoutes.mjs`): captured bytes of `send_file` / `serve_page` calls bound to a request, private viewer tickets | Request-bound proof of what was delivered | **The backbone:** each receipt becomes, or backs, an artifact record, already bound to its request |
+| **PRs** (forge lookups by branch) and **code versions** (`code-version` evidence on items) | Code the agents shipped | PR: a **Link** artifact when a PR is opened for the founder to review or merge. Code versions stay task history, not artifacts. |
+| **Agents' reports** (evidence `report`) | Findings | **Report** artifact only when the agent marks it for you (§3.6). Otherwise it stays task history. |
+| **Text in chat** ("here's the draft…") | Text to paste, lost in the transcript | **Text** artifact, via an explicit tool (§3.6) |
+| Links you pasted, images, plan files | Conversation material | Stay in the conversation's Artifacts panel, unchanged |
+
+### 3.6 What the backend must add
+
+1. **An `artifact` record** in the request store:
+   - `id`, `project`, `item_id`, `request_id`, `kind` (text | link | file | report), `title`, `summary`;
+   - a payload ref: the text body, URL, mailbox path or receipt id;
+   - `size`, `produced_by` (agent, run, model), `created_at`, `expires_at`;
+   - `for_user` (counts as Ready), `seen_at`, `dismissed_at`, `superseded_by` (a new version of the same artifact replaces the old one in Ready);
+   - `context_text`, plus the event sequence it was written from.
+2. **Writers at existing chokepoints:** `send_file` (file), `serve_page` (link), a PR opened for review (link). Each writes the record with the item and request the run belongs to. After round 1's fix, every run has an item.
+3. **An explicit tool for text and reports**, `deliver` (**New**):
+   - arguments: `{ kind: "text" | "report" | "link" | "file", title, body | url | path, for_user: true }`;
+   - agents call it when the founder asked for something to paste or read, so the text no longer lives only in chat;
+   - Manta's guidance gets one line: "When the founder asks for text to paste or a document to read, deliver it with `deliver`; mention it in one sentence."
+4. **Reads:**
+   - a Ready read (unseen and for the user, per project and box);
+   - an Artifacts read per project with a kind filter;
+   - `seen` and `dismiss` writes.
+5. **Migration:** a one-time back-fill from outbox files and the page registry of the last 7 days (their own retention) and from deliverable receipts, bound to items where the receipt's request has one. Back-filled artifacts start as **seen**, so Ready begins empty. Chat text is not back-filled.
+
+## 4. Open questions
+
+1. **What counts as "for you":** only artifacts tied to a request you made (recommended), or everything agents deliver?
+2. **A cross-project artifacts list:** add one (from Home or ⌘K), or keep finding per project (recommended for now)?
+3. **Removing agent chat:** confirm that "Past conversations" read-only is enough, with no "continue this conversation".
+
+## Modern Web Guidance
+
+Guides used, with telemetry off: `dialog`, `popover`, `forms`, `tabs`, `motion`, `dark-mode`.
+- Kind filters are toggle buttons with `aria-pressed`.
+- Panels are native `<dialog>`.
+- Copy uses the async Clipboard API, with a visible "Copied" status line.
+- Ready rows fade over 3 s; the fade is off under reduced motion.
