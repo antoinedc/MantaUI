@@ -220,6 +220,7 @@ import { createTrackerEngine, liveJobIds, retryableEnd } from "./tracker/engine.
 import { createTrackerRoute } from "./tracker/routes.mjs";
 import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
+import { makeEnsureTrackerSession } from "./tracker/session.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped, loadStoppedState } from "./stoppedStore.mjs";
@@ -3219,16 +3220,12 @@ const trackerEngine = createTrackerEngine({
   instructionsFor: trackerHost.instructionsFor,
   launch: trackerHost.launch,
   // one hidden, internal conversation per project: the parent of every task the dispatcher starts (never led, never tracked as a request)
-  ensureTrackerSession: async (project, existing) => {
-    if (existing) {
-      const rs = await oc.readSession(existing);
-      if (rs?.state === "found") return existing;
-      if (rs?.state !== "missing") throw new Error("couldn't read the tracker conversation");
-    }
-    const created = await oc.createSession({ directory: await trackerHost.folderOf(project), title: "Tracker", metadata: withInternalMarker({ manta: { tracker: project } }) });
-    if (!created?.id) throw new Error("opencode created no tracker conversation");
-    return created.id;
-  },
+  ensureTrackerSession: makeEnsureTrackerSession({
+    readSession: (sid) => oc.readSession(sid),
+    createSession: (args) => oc.createSession(args),
+    folderOf: (project) => trackerHost.folderOf(project),
+    markInternal: withInternalMarker,
+  }),
   jobById: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
   // the tasks live now (running, or queued for a slot): a queued launch of an item a chat handed to one of them does not start beside it
   runningJobs: async () => liveJobIds(await delegateEngine.loadRecordsStrict()),

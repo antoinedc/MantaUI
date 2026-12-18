@@ -117,16 +117,37 @@ async function withAuth(init) {
 // FORWARD_FETCH_MAX_CONCURRENCY for consistency. The SSE stream path
 // (openEventStream) deliberately does NOT use this agent — a long-lived
 // streaming body would pin a pool socket forever.
-const ocAgent = new http.Agent({
-  keepAlive: true,
-  keepAliveMsecs: 10_000,
-  maxSockets: 16,
-  maxFreeSockets: 16,
-});
+//
+// Idle sockets are closed by US before opencode closes them. Measured on the pinned opencode 2.0.30 (18 Dec 2026, three idle
+// connections to /api/session/active): the reply says `Keep-Alive: timeout=5`, and the server closes the connection 6.0 s after its last
+// reply. A socket idle past that is dead on the server's side, but this process only learns it when its event loop next reads the
+// close; a request handed that socket in between is reset (the tracker refusals "couldn't read the tracker conversation"). Node's
+// agent has no idle timeout by default (a free socket's timeout is 0, checked on Node 22), so we set one: 3 s leaves 3 s of margin for a
+// lagging loop (the box showed `loopMax` of 4 s) while still pooling a burst of calls.
+const OC_IDLE_SOCKET_MS = 3_000;
+
+/** The pool every non-streaming opencode call goes through. `idleMs` 0 = never close an idle socket (tests use it to show the race). */
+export function createOcAgent(idleMs = OC_IDLE_SOCKET_MS) {
+  return new http.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 10_000,
+    maxSockets: 16,
+    maxFreeSockets: 16,
+    ...(idleMs > 0 ? { timeout: idleMs } : {}),
+  });
+}
+
+let ocAgent = createOcAgent();
+const productionOcAgent = ocAgent;
 
 /** Test-only accessor: assert the pool config / single-instance invariant. */
 export function _getOcAgent() {
   return ocAgent;
+}
+
+/** Test-only: pool requests through another agent. Pass null to restore the production one. */
+export function _setOcAgent(agent) {
+  ocAgent = agent ?? productionOcAgent;
 }
 
 // The transport ocFetch uses. Production = the pooled http.request impl below
@@ -212,7 +233,10 @@ function pooledOcRequest(url, init, retried = false) {
       for (const [k, v] of Object.entries(init.headers)) headers[k] = String(v);
     }
     let responded = false;
-    const req = http.request(url, { method, headers, agent: ocAgent, signal: init?.signal }, (msg) => {
+    // The retry goes on a connection of its own (`agent: false` = a one-off agent that opens a new socket and closes it after the
+    // reply), never back through the pool: the pool may hand it another socket opencode has already closed (1 349 of 12 025
+    // retries failed again that way on 12-15 Dec).
+    const req = http.request(url, { method, headers, agent: retried ? false : ocAgent, signal: init?.signal }, (msg) => {
       responded = true;
       const body = new ReadableStream({
         start(controller) {
@@ -248,10 +272,11 @@ function pooledOcRequest(url, init, retried = false) {
       );
     });
     req.on("error", (err) => {
-      // opencode closes an idle keep-alive connection ~5 s after its last response; when this process's event loop lags, a
+      // opencode closes an idle keep-alive connection ~6 s after its last response (OC_IDLE_SOCKET_MS closes ours at 3 s, so this is
+      // now the rare case); when this process's event loop lags, a
       // pooled socket whose close has not been processed yet is handed out and the request is reset (the race Node documents
       // for `request.reusedSocket`). Nothing reached opencode's handler, so an idempotent request is safe to send once more —
-      // on a different socket. A reset on a FRESH connection means opencode is down or dropping work: that still fails.
+      // on a fresh connection (`agent: false` above). A reset on a FRESH connection means opencode is down or dropping work: that still fails.
       if (!retried && isReusedSocketReset(err, req, responded, method, init?.signal)) {
         noteReuseReset("retried");
         pooledOcRequest(url, init, true).then(resolve, (second) => {
@@ -1355,22 +1380,23 @@ export async function sessionExists(sessionId, { signal } = {}) {
  *
  * @param {string} sessionId
  * @param {{ signal?: AbortSignal }} [opts]
- * @returns {Promise<{ state: "found", session: object } | { state: "missing" } | { state: "unknown" }>}
+ * @returns {Promise<{ state: "found", session: object } | { state: "missing" } | { state: "unknown", reason: string }>}
  */
 export async function readSession(sessionId, { signal } = {}) {
   if (!sessionId) return { state: "missing" };
   try {
-    /** @type {{ state: "missing" } | { state: "unknown" } | undefined} */
+    /** @type {{ state: "missing" } | { state: "unknown", reason: string } | undefined} */
     let refused;
     const record = await ocCall("getSession", (c, o) => c.session.get({ sessionID: sessionId }, o), {
       signal,
       onHttpError: (f) => {
-        refused = f.status === 404 ? { state: "missing" } : { state: "unknown" };
+        refused = f.status === 404 ? { state: "missing" } : { state: "unknown", reason: `opencode answered ${f.status}` };
       },
     });
     return refused ?? { state: "found", session: sessionFromV2(record) };
-  } catch {
-    return { state: "unknown" };
+  } catch (e) {
+    // "unknown" says WHAT went wrong (a reset, a timeout, a bad reply) so a caller that refuses can log the real cause.
+    return { state: "unknown", reason: String(e?.message ?? e).replace(/\s+/g, " ").slice(0, 160) };
   }
 }
 

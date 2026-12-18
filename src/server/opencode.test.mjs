@@ -374,6 +374,21 @@ test("readSession: 200 found (mapped), 404 missing, anything else unknown", asyn
   assert.equal((await readSession("")).state, "missing");
 });
 
+test("readSession: an unknown answer says why (the status, or the error's own words); a definitive one has no reason", async () => {
+  await withV2({ "GET /api/session/ses_a": () => new Response("x", { status: 503 }) }, async () => {
+    assert.deepEqual(await readSession("ses_a"), { state: "unknown", reason: "opencode answered 503" });
+  });
+  await withV2({ "GET /api/session/ses_a": () => new Response("x", { status: 404 }) }, async () => {
+    assert.deepEqual(await readSession("ses_a"), { state: "missing" });
+  });
+  _setOcTransport(async () => { throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }); });
+  try {
+    assert.deepEqual(await readSession("ses_a"), { state: "unknown", reason: "read ECONNRESET" });
+  } finally {
+    _setOcTransport(null);
+  }
+});
+
 test("sessionExists: direct lookup — 200 alive, 404 gone, 5xx/network assume alive; empty id → false with no request", async () => {
   await withV2({ "GET /api/session/ses_a": { data: SESSION() } }, async () => assert.equal(await sessionExists("ses_a"), true));
   await withV2({ "GET /api/session/ses_a": () => new Response("x", { status: 404 }) }, async () => assert.equal(await sessionExists("ses_a"), false));
@@ -2998,6 +3013,82 @@ test("pooled transport: a second reset after the retry surfaces, once, and is co
     server.closeAllConnections?.();
     server.close();
   }
+});
+
+test("pooled transport: the retry opens a fresh connection, it never takes another pooled (possibly stale) socket", async () => {
+  // Two idle pooled sockets, both already dead on the server's side (it drops anything sent on a connection it has served).
+  // The old retry went back through the pool and was handed the second dead socket; a fresh connection is not.
+  const { server, hits, base } = await startDroppingServer();
+  try {
+    await Promise.all([_pooledOcRequest(base + "/a").then((r) => r.text()), _pooledOcRequest(base + "/b").then((r) => r.text())]);
+    assert.equal(Object.values(_getOcAgent().freeSockets).flat().length, 2, "both connections are pooled");
+    const res = await _pooledOcRequest(base + "/c");
+    assert.equal(await res.text(), "ok");
+    assert.deepEqual(hits, ["GET", "GET", "GET", "GET"]); // a, b, c on a pooled socket (dropped), c again on a fresh one
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: the pool's idle timeout is set, and below the 5 s opencode 2.0.30 announces (it closes ~6 s after its last reply)", () => {
+  const idle = _getOcAgent().options.timeout;
+  assert.ok(idle > 0 && idle < 5000, `idle timeout ${idle} ms`);
+});
+
+// A server in its OWN process (so this process's event loop can lag without it noticing) that closes a connection `closeAfterMs`
+// after its last reply, like opencode does. The client's loop is held for `lagMs` across that moment: the close has reached the
+// kernel but this process hasn't read it, so a pooled socket still looks usable. That is the race behind the tracker refusals.
+async function startClosingServer(closeAfterMs) {
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, ["-e", `
+    const http = require("node:http");
+    const timers = new WeakMap();
+    const s = http.createServer((req, res) => {
+      clearTimeout(timers.get(req.socket));
+      res.end("ok");
+      timers.set(req.socket, setTimeout(() => req.socket.destroy(), ${closeAfterMs}));
+    });
+    s.listen(0, "127.0.0.1", () => console.log(s.address().port));
+  `], { stdio: ["ignore", "pipe", "inherit"] });
+  const port = await new Promise((resolve, reject) => {
+    child.stdout.once("data", (d) => resolve(Number(String(d).trim())));
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`closing server exited with ${code}`)));
+  });
+  return { base: `http://127.0.0.1:${port}`, stop: () => child.kill() };
+}
+
+async function laggyClientLoop({ idleMs, closeAfterMs, lagMs, rounds }) {
+  const { createOcAgent, _setOcAgent } = await import("./opencode.mjs");
+  const agent = createOcAgent(idleMs);
+  _setOcAgent(agent);
+  const srv = await startClosingServer(closeAfterMs);
+  const before = _reuseResetStats();
+  try {
+    await (await _pooledOcRequest(srv.base + "/warm")).text();
+    for (let i = 0; i < rounds; i++) {
+      await new Promise((r) => setTimeout(r, closeAfterMs - 100)); // idle for just under the server's close time
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, lagMs + 100); // the loop lags past it, then asks at once
+      await (await _pooledOcRequest(srv.base + "/ask")).text();
+    }
+    const after = _reuseResetStats();
+    return after.retried - before.retried;
+  } finally {
+    srv.stop();
+    agent.destroy();
+    _setOcAgent(null);
+  }
+}
+
+test("idle pooled sockets are closed by us before the server closes them: a client idling ~N ms between GETs, with a lagging loop, sees no reset", async () => {
+  const resets = await laggyClientLoop({ idleMs: 300, closeAfterMs: 600, lagMs: 300, rounds: 3 });
+  assert.equal(resets, 0);
+});
+
+test("without an idle timeout the same loop is reset on a stale pooled socket (the bug)", async () => {
+  const resets = await laggyClientLoop({ idleMs: 0, closeAfterMs: 600, lagMs: 300, rounds: 3 });
+  assert.ok(resets >= 1, `expected a reset on a stale pooled socket, saw ${resets}`);
 });
 
 test("pooled transport: an aborted request is not retried", async () => {
