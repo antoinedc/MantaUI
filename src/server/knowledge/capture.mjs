@@ -686,6 +686,7 @@ export function createCapture(deps = {}) {
           else stopTracking();
         } catch (e) {
           if (await confirmedDeleted(sessionID)) return { captured: false, notes: 0, skipped: "session-deleted" };
+          st.retryAt = t + RETRY_MS;
           log("[knowledge] capture read failed:", e?.message ?? e);
         }
       }
