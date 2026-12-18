@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkedOutBranch } from "../agents.mjs";
+import { currentBranch, isDefaultBranch } from "../agents.mjs";
 import { createRunBinder } from "./runItem.mjs";
 import { P, runWorld } from "./runItemWorld.mjs";
 
@@ -32,17 +32,19 @@ function repos(t) {
 
 test("A1.6 the branch read: a branch, the default branch, a detached HEAD, a folder that is no repository, a folder that is not there", async (t) => {
   const r = repos(t);
-  assert.deepEqual(await checkedOutBranch(r.onFeature), { branch: "feature", isDefault: false });
-  assert.deepEqual(await checkedOutBranch(r.repo), { branch: "main", isDefault: true });
-  assert.equal(await checkedOutBranch(r.detached), null);
-  assert.equal(await checkedOutBranch(r.plain), null);
-  assert.equal(await checkedOutBranch(r.missing), null);
+  assert.equal(await currentBranch(r.onFeature), "feature");
+  assert.equal(await currentBranch(r.repo), "main");
+  assert.equal(await currentBranch(r.detached), null);
+  assert.equal(await currentBranch(r.plain), null);
+  assert.equal(await currentBranch(r.missing), null);
+  assert.equal(await isDefaultBranch(r.repo, "main"), true);
+  assert.equal(await isDefaultBranch(r.onFeature, "feature"), false);
 });
 
 test("A1.6 R3b matches an earlier run's branch from a folder on it, and nothing else files-over it", async (t) => {
   const r = repos(t);
   const w = runWorld(t);
-  const binder = createRunBinder({ seam: w.engine.workSeam, now: () => w.now, log: { warn() {} }, identify: async () => ({ slug: P }), branchOf: checkedOutBranch });
+  const binder = createRunBinder({ seam: w.engine.workSeam, now: () => w.now, log: { warn() {} }, identify: async () => ({ slug: P }), branchOf: currentBranch, isDefaultBranch });
   // earlier runs: one on `feature`, one whose branch is `main` (a read-only run in the default branch's own folder records no branch, but a bad row must still not match)
   const onFeature = w.job({ branch: "feature", title: "Feature work" });
   const onMain = w.job({ branch: "main", title: "Main work" });

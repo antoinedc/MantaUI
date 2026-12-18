@@ -504,6 +504,21 @@ test("supervisedChat: a chat in a project's folder is that project's, one in the
   await assert.rejects(f.engine.supervisedChat("ses_boom"), /couldn't tell whether ses_boom is a chat Manta leads/);
 }, { oc: { readSession: async (sid) => { if (sid === "ses_boom") throw new Error("opencode down"); return w.sessions[sid] ? { state: "found", session: w.sessions[sid] } : { state: "missing" }; } } }); });
 
+test("a handoff whose project can't be told is not refused over an item: the check is skipped and the binder decides", async () => {
+  const asked = [];
+  await run(async (f) => {
+    f.world.continued = [];
+    // a finished task that records no project, in a folder the registry doesn't know
+    f.world.records.push({ id: "job_orphan", childSessionID: "ses_orphan", status: "done", agent: "agent-dev", requestedBy: "manta", parentSessionID: "ses_lead", parentDirectory: join(f.base, "nowhere") });
+    const body = call(f, "handoff", "ses_lead", { agent: "dev", title: "Fix round", brief: "Again", continueJob: "job_orphan", item: "#99" }, { agent: "build" });
+    f.world.messages.ses_lead.at(-1).parts[0].tool = "agent_handoff";
+    const res = await f.engine.handoff(body);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(asked, [], "no existence check without a project");
+    assert.deepEqual(f.world.continued.map((c) => c.itemRef), [{ item: "#99", project: null }]);
+  }, { hasItem: ({ item, project }) => { asked.push([item, project]); return false; } });
+});
+
 test("a continued handoff that names an item is checked and passed to the round, like a new one", async () => {
   await run(async (f) => {
     f.world.continued = [];

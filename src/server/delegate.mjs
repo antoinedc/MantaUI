@@ -3704,6 +3704,14 @@ async function patchJob(id, patch, deps = {}, { onlyIf } = {}) {
   });
 }
 
+const BIND_TIMEOUT_MS = 2_000; // a launch never waits longer than this for its item: the record is pending and the sweep binds it
+/** `work` (a promise) as it settles, or a rejection after `ms` (the bind goes on in the background and is idempotent, so the sweep finds it done or does it). */
+function withinBindTime(work, ms, id) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`binding ${id} to an item took more than ${ms} ms`)), ms); timer.unref?.(); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Binds a record that was just made to its tracker item (src/server/work/runItem.mjs; spec 2026-12-18-work-modes-backend §1.3): called after the
  * record is saved and before the first network call, outside the jobs lock. It never refuses or delays a launch. The answer is stamped on the
@@ -3714,7 +3722,7 @@ async function bindRunFor(job, deps, ctx = {}) {
   if (!job || job.id == null) return job;
   let stamp;
   try {
-    const out = typeof deps.bindRun === "function" ? await deps.bindRun(job, ctx) : null;
+    const out = typeof deps.bindRun === "function" ? await withinBindTime(deps.bindRun(job, ctx), deps.bindTimeoutMs ?? BIND_TIMEOUT_MS, job.id) : null;
     if (!out) return job; // (no binder wired: nothing is tracked)
     if (out.skip && ctx.adopted) return job; // (an adopted session is no launch of ours: nothing to stamp, and one of these starts for every subagent)
     stamp = out.item ? { item: out.item, itemPending: undefined, itemPendingAt: undefined } : { itemSkip: true, itemPending: undefined, itemPendingAt: undefined };

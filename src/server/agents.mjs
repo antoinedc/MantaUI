@@ -338,15 +338,15 @@ export async function defaultTargetRef(directory) {
   return locals.length === 1 ? locals[0] : null;
 }
 
-/**
- * The branch checked out in a folder, for the run binder's "same branch" rule (spec 2026-12-18-work-modes-backend §1.2 R3b): `{ branch, isDefault }`,
- * or null when the folder is no repository or its HEAD is detached (nothing is guessed).
- */
-export async function checkedOutBranch(directory) {
-  const branch = await gitStdout(["-C", directory, "symbolic-ref", "--short", "-q", "HEAD"]);
-  if (!branch) return null;
+/** The branch checked out in a folder (one git call), for the run binder's "same branch" rule (spec 2026-12-18-work-modes-backend §1.2 R3b); null for a detached HEAD or no repository. */
+export async function currentBranch(directory) {
+  return (await gitStdout(["-C", directory, "symbolic-ref", "--short", "-q", "HEAD"])) || null;
+}
+
+/** Is `branch` the default branch of the repository in `directory` (origin/HEAD, else the only local main/master)? Several git calls: asked only when it matters. */
+export async function isDefaultBranch(directory, branch) {
   const target = await defaultTargetRef(directory);
-  return { branch, isDefault: !!target && target.replace(/^refs\/(?:heads|remotes\/origin)\//, "") === branch };
+  return !!target && target.replace(/^refs\/(?:heads|remotes\/origin)\//, "") === branch;
 }
 
 /**
@@ -3090,14 +3090,15 @@ export function createAgentsEngine({
   }
 
   /**
-   * The sentence refusing a launch that names an item the project doesn't have, or null (nothing named, no tracker wired, or the item exists).
+   * The sentence refusing a launch that names an item the project doesn't have, or null (nothing named, no tracker wired, the project unknown, or the item exists).
    * The run binder attaches the work to the named item when it starts; this check is what makes a wrong number an error instead of a guess.
    */
   async function namedItemRefusal(item, project) {
     if (!item || typeof trackerHasItem !== "function") return null;
+    if (!project) return null; // the project can't be told (no record of it, a folder the registry doesn't know, a failed lookup): the binder decides, a launch is never refused on a guess
     let found = false;
     try {
-      found = project ? !!(await trackerHasItem({ item, project })) : false;
+      found = !!(await trackerHasItem({ item, project }));
     } catch (e) {
       log.warn?.(`[agents] couldn't check item ${item}, so the task starts and the box binds it later: ${e?.message ?? e}`); // (a tracker that can't be read never stops work)
       return null;

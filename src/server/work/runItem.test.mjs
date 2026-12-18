@@ -318,3 +318,35 @@ test("A1.10 the backfill runs once: one row per launched or ended dispatch and p
   assert.deepEqual(w.binder.backfill([record]), { rows: 0, already: true });
   assert.equal(w.rows().length, 3);
 });
+
+test("the branch match is read from the database first: git is asked for the default branch only when an earlier run has that branch", async (t) => {
+  const w = runWorld(t);
+  w.branches.set("/wt/new", { branch: "job/never-seen", isDefault: false });
+  await w.bind(w.job({ parentDirectory: "/wt/new", title: "Nobody has this branch" }));
+  assert.deepEqual(w.gitCalls, [["branch", "/wt/new"]], "no earlier run on the branch: the default-branch read is skipped");
+  w.gitCalls.length = 0;
+  await w.bind(w.job({ branch: "job/seen", title: "Owner of the branch" }));
+  w.branches.set("/wt/seen", { branch: "job/seen", isDefault: false });
+  await w.bind(w.job({ parentDirectory: "/wt/seen", title: "On the branch" }));
+  assert.deepEqual(w.gitCalls, [["branch", "/wt/seen"], ["default", "/wt/seen"]]);
+});
+
+test("a title the launch didn't give (a first sentence, a name slug, none) never dedupes: each launch files its own item", async (t) => {
+  const w = runWorld(t);
+  const generic = (over = {}) => w.job({ titleSource: "fallback", title: "You are a reviewer", ...over });
+  const a = await w.bind(generic());
+  const b = await w.bind(generic());
+  assert.notEqual(a.item.id, b.item.id, "the first sentence of a prompt is no name for the work");
+  const untitled = () => w.job({ titleSource: undefined, title: undefined, name: "you-are-a-reviewer" });
+  const c = await w.bind(untitled());
+  const d = await w.bind(untitled());
+  assert.notEqual(c.item.id, d.item.id);
+  assert.equal(w.item(c.item.id).title, "you-are-a-reviewer");
+  const none = () => w.job({ titleSource: undefined, title: undefined, name: undefined });
+  const e = await w.bind(none());
+  assert.equal(w.item(e.item.id).title, "Untitled task");
+  assert.notEqual((await w.bind(none())).item.id, e.item.id, "\"Untitled task\" is not one piece of work");
+  const given1 = await w.bind(w.job({ title: "Ship the report" }));
+  const given2 = await w.bind(w.job({ title: "ship the report" }));
+  assert.equal(given1.item.id, given2.item.id, "a title the launch gave still dedupes");
+});

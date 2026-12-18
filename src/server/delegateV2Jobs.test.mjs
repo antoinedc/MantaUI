@@ -5547,6 +5547,21 @@ test("A1.9 run item: a binder that fails never holds the launch; the record is p
   assert.deepEqual([w.job(id).item.id, w.job(id).itemPending, w.job(id).itemPendingAt], ["itm_2", undefined, undefined]);
 });
 
+test("run item: a binder that doesn't answer in time doesn't hold the launch: the record is pending, and the late answer is idempotent for the sweep", async () => {
+  const w = liveWorld();
+  w.deps.bindTimeoutMs = 20;
+  w.deps.bindRun = () => new Promise(() => {}); // never answers
+  const started = Date.now();
+  const id = await start(w);
+  assert.ok(Date.now() - started < 1500, "the launch went on after the bind time");
+  assert.equal(w.calls.send.length, 1, "the opening prompt was sent");
+  assert.deepEqual([w.job(id).itemPending, w.job(id).item], [true, undefined]);
+  w.deps.bindRun = async () => ({ item: { id: "itm_1", number: 2, project: "p", how: "filed" } });
+  w.deps.workSweep = async (records) => ({ stamps: records.filter((j) => j.itemPending).map((j) => ({ id: j.id, patch: { item: { id: "itm_1", number: 2, project: "p", how: "filed" }, itemPending: undefined, itemPendingAt: undefined } })) });
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.deepEqual([w.job(id).item.number, w.job(id).itemPending], [2, undefined]);
+});
+
 test("run item: a continuing round is bound with ITS own named item and never inherits the earlier round's stamp", async () => {
   const w = bindingWorld();
   const id = await start(w);

@@ -60,9 +60,10 @@ const isDelegateRun = (job) => job?.origin === "delegate" && (job.completionOwne
  * @param {object} deps
  * @param {object} deps.seam the tracker engine's `workSeam` (its row, event and filing helpers over the request store's connection)
  * @param {(directory: string) => Promise<{slug?: string}|null>} deps.identify the project a folder belongs to (the registry)
- * @param {(directory: string) => Promise<{branch: string, isDefault: boolean}|null>} [deps.branchOf] the branch checked out in a folder; null for a detached HEAD, no repository
+ * @param {(directory: string) => Promise<string|null>} [deps.branchOf] the branch checked out in a folder (one cheap git call); null for a detached HEAD, no repository
+ * @param {(directory: string, branch: string) => Promise<boolean>} [deps.isDefaultBranch] is it the repository's default branch (the expensive git read: asked only when an earlier run has that branch)
  */
-export function createRunBinder({ seam, identify = async () => null, branchOf = async () => null, now = Date.now, log = console } = {}) {
+export function createRunBinder({ seam, identify = async () => null, branchOf = async () => null, isDefaultBranch = async () => false, now = Date.now, log = console } = {}) {
   if (!seam?.tx) throw new Error("createRunBinder: the tracker's workSeam is required");
   const { get, all, run } = seam;
 
@@ -108,21 +109,22 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
       }
     }
     // R3b: the branch of the folder it starts from belongs to an earlier run (a lead chat sitting in a finished task's worktree)
+    // (the database answers first: git is asked for the default branch only when an earlier run really has this branch)
     let fromBranch = null;
     if (!job.routine && job.parentDirectory) {
-      const here = await branchOf(job.parentDirectory);
-      fromBranch = here?.branch ?? null;
-      if (fromBranch && !here.isDefault) {
-        const same = get(SQL.runItemOfBranch, project, fromBranch)?.item_id;
-        if (same) return { ...hit(same, "branch"), fromBranch };
-      }
+      fromBranch = (await branchOf(job.parentDirectory)) ?? null;
+      const same = fromBranch ? get(SQL.runItemOfBranch, project, fromBranch)?.item_id : null;
+      if (same && !(await isDefaultBranch(job.parentDirectory, fromBranch))) return { ...hit(same, "branch"), fromBranch };
     }
     // R4: file one from the run's own title
+    // Only a title the launch gave names the work. A first sentence of the prompt, a name slug or no title at all ("Untitled task", "you-are-…")
+    // says nothing about it, so two such launches are never taken for one piece of work: each gets its own item.
+    const given = job.titleSource === "given";
     const title = oneLine(job.title || job.name, 120) || "Untitled task";
     const who = job.agentName || (typeof job.agent === "string" ? job.agent.replace(/^agent[-:]/, "") : "") || "agent";
     const file = job.routine
       ? { title: oneLine(job.title || job.name, 120) || "Routine run", key: `routine:${job.routine.routineId}`, why: `Filed for a routine run (${who})` }
-      : { title, key: `run:${seam.normalise(title)}`.slice(0, 200), why: `Filed for a task started without an item (${who})` };
+      : { title, key: given ? `run:${seam.normalise(title)}`.slice(0, 200) : `run:${job.id}`, why: `Filed for a task started without an item (${who})` };
     return { project, file, how: "filed", kind, fromBranch };
   }
 

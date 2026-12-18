@@ -268,7 +268,7 @@ import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
 import { createDeliveryBridge, registerRequestDelivery } from "./requests/registration.mjs";
 import { createHandoffHandler } from "./handoffRoute.mjs";
-import { checkedOutBranch, createAgentsEngine } from "./agents.mjs";
+import { createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
 import { createRunBinder } from "./work/runItem.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
@@ -3284,7 +3284,8 @@ trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
 runItemSink = createRunBinder({
   seam: trackerEngine.workSeam,
   identify: async (directory) => (await knowledgeEngine.registry?.identify?.(directory)) ?? null,
-  branchOf: (directory) => checkedOutBranch(directory),
+  branchOf: (directory) => currentBranch(directory),
+  isDefaultBranch: (directory, branch) => isDefaultBranch(directory, branch),
   log: console,
 });
 // once: a row for every run the tracker already linked (a store that can't be read is tried again at the next boot)

@@ -27,7 +27,7 @@ const TEAM = [{ slug: "h1", duties: ["handle L1"] }, { slug: "h3", duties: ["han
  */
 export function runWorld(t, { storeOverrides = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-work-"));
-  const w = { now: T0, seq: 0, branches: new Map(), folders: new Map(), launches: [], warnings: [], path: join(dir, "state.sqlite") };
+  const w = { now: T0, seq: 0, branches: new Map(), gitCalls: [], folders: new Map(), launches: [], warnings: [], path: join(dir, "state.sqlite") };
   w.store = createRequestStore({ path: w.path, now: () => w.now, ...storeOverrides });
   w.engine = createTrackerEngine({
     requestStore: w.store, setup: async () => SETUP, capabilities: async () => TEAM, now: () => w.now, autoKick: false,
@@ -38,7 +38,8 @@ export function runWorld(t, { storeOverrides = {} } = {}) {
   w.binder = createRunBinder({
     seam: w.engine.workSeam, now: () => w.now, log: { warn: (m) => w.warnings.push(m) },
     identify: async (directory) => (w.folders.has(directory) ? { slug: w.folders.get(directory) } : null),
-    branchOf: async (directory) => w.branches.get(directory) ?? null,
+    branchOf: async (directory) => { w.gitCalls.push(["branch", directory]); return w.branches.get(directory)?.branch ?? null; },
+    isDefaultBranch: async (directory) => { w.gitCalls.push(["default", directory]); return w.branches.get(directory)?.isDefault === true; },
   });
   t.after(() => { w.engine.stop(); w.store.close(); rmSync(dir, { recursive: true, force: true }); });
   const h = w.store.trackerHandle();
@@ -52,7 +53,7 @@ export function runWorld(t, { storeOverrides = {} } = {}) {
     w.seq += 1;
     return {
       id: `job_${String(w.seq).padStart(8, "0")}`, origin: "delegate", completionOwner: "manta", status: "running", engine: "v2",
-      agent: "agent-dev", agentName: "Dev", title: "Fix the table", name: "fix-the-table", prompt: "the full brief",
+      agent: "agent-dev", agentName: "Dev", title: "Fix the table", titleSource: "given", name: "fix-the-table", prompt: "the full brief",
       parentSessionID: "ses_chat", parentDirectory: "/repo", childSessionID: `ses_child${w.seq}`, projectKey: P,
       launch: { model: { providerID: "anthropic", modelID: "claude" } }, createdAt: w.now, startedAt: w.now, ...over,
     };
