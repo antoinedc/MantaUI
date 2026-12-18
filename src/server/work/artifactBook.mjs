@@ -30,6 +30,7 @@ export class ArtifactError extends Error {
 }
 const bad = (message) => new ArtifactError("invalid_input", message, 400);
 
+// The Ready statements name their index (`INDEXED BY`): without stats the planner prefers the general project index, which walks the whole history.
 const READY_SQL = "for_user=1 AND seen_at IS NULL AND dismissed_at IS NULL AND superseded_by IS NULL";
 
 /** Every statement the book runs, by name. `artifactPlans.test.mjs` runs EXPLAIN QUERY PLAN on each and fails on a table scan. */
@@ -42,8 +43,8 @@ export const STATEMENTS = Object.freeze({
   supersedeSelf: "UPDATE artifact SET superseded_by=? WHERE id=?",
   markSeen: "UPDATE artifact SET seen_at=? WHERE id=? AND seen_at IS NULL",
   markDismissed: "UPDATE artifact SET dismissed_at=? WHERE id=? AND dismissed_at IS NULL",
-  readyCounts: `SELECT project_slug, COUNT(*) AS n FROM artifact WHERE ${READY_SQL} GROUP BY project_slug`,
-  readyOfProject: `SELECT * FROM artifact WHERE project_slug=? AND ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
+  readyCounts: `SELECT project_slug, COUNT(*) AS n FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} GROUP BY project_slug`,
+  readyOfProject: `SELECT * FROM artifact INDEXED BY artifact_ready WHERE project_slug=? AND ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
   projectSlugs: "WITH RECURSIVE p(slug) AS (SELECT MIN(project_slug) FROM artifact UNION ALL SELECT (SELECT MIN(project_slug) FROM artifact WHERE project_slug>p.slug) FROM p WHERE slug IS NOT NULL) SELECT slug FROM p WHERE slug IS NOT NULL",
   chipCounts: "SELECT kind, COUNT(*) AS n FROM artifact WHERE project_slug=? AND created_at>=? AND superseded_by IS NULL GROUP BY kind",
   itemNumbers: "SELECT id, number FROM item WHERE id IN (SELECT value FROM json_each(?))",
