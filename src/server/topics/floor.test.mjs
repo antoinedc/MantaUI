@@ -863,6 +863,15 @@ test("a guessed launching message and a topic the launch NAMED: the work joins t
   });
 });
 
+test("a guessed request source gives way to the message a person's launching turn answers: the work is placed on that message, and the guessed one gets no row", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", turnMessageId: "m_turn", prompt: brief() })], origins: { m_turn: "user" }, sourceMessages: { ses_c1: GUESSED }, history: (a) => (a.op === "texts" ? { texts: { m_turn: "Stop duplicate places in a reel." } } : {}) }, async (w) => {
+    assert.equal(await w.engine.floorSweep(), 1);
+    const own = w.engine.topicOfJob("j1");
+    assert.equal(w.live.row("ses_chat", "m_turn").topic_id, own);
+    assert.equal(w.live.row("ses_chat", "m_other"), null);
+  });
+});
+
 test("join check: a box with no check dependency places work exactly as before", async () => {
   await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }) }, async (w) => {
     w.topic("t_a", { messages: ["m_old"] });

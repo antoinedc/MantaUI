@@ -104,7 +104,8 @@ export function createFloor({ core, d }) {
    * (`BACKGROUND_TURN`) has no such message: no founder message started it, and the request record's source and the newest human message are only guesses (the
    * tracker falls back to the newest human message when the turn is not one), so neither is used.
    * `guessed` (see `sourceOfChild`): the caller did not name the message when the work launched; the intake took "the latest ask", so it can be another ask than
-   * the job's own. The floor then never reads it to the join check, places the work through its row, or puts it in the job's topic.
+   * the job's own. The floor then never reads it to the join check, places the work through its row, or puts it in the job's topic. A guessed source is used only
+   * when no person's message is known to have launched the work (the message the launching turn answers then comes first, and is not a guess).
    * @returns {Promise<{ messageId: string, sessionId: string, guessed?: boolean }|typeof BACKGROUND_TURN|null>}
    */
   async function messageForLaunch({ sessionId, childSessionId, turnMessageId = null, at }) {
@@ -112,7 +113,8 @@ export function createFloor({ core, d }) {
     if (turn === BACKGROUND_TURN) return BACKGROUND_TURN;
     try {
       const fromRequest = childSessionId ? await d.sourceOfChild?.(childSessionId) : null;
-      if (fromRequest?.messageId) {
+      // a guessed source loses to the message the launching turn answers (a person typed it, and the turn is what launched the work): that one is not a guess
+      if (fromRequest?.messageId && !(fromRequest.guessed && turn)) {
         const theirs = fromRequest.sessionId && fromRequest.sessionId !== sessionId ? core.threadOfSession(fromRequest.sessionId) : null;
         const sameChat = theirs && theirs.thread.key === core.threadOfSession(sessionId)?.thread.key;
         return { messageId: fromRequest.messageId, sessionId: sameChat ? fromRequest.sessionId : sessionId, ...(fromRequest.guessed ? { guessed: true } : {}) };
