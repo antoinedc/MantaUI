@@ -109,10 +109,29 @@ An artifact is something an agent made **for you to use**, tied to a task and to
 - **Decision cards follow the same pattern.** The question opens its Context panel, and the separate "Context" link is removed.
 - **"Files" tab renamed "File explorer"**: it is today's Explorer, unchanged.
 
+## 7c. Global Artifacts screen
+
+- **Where:** **Artifacts** under Workspace in the sidebar, at `#artifacts-all`. It lists artifacts from every project; each project's own Artifacts tab is unchanged.
+- **Filters:**
+  - project chips (Envie, Ronda, MantaUI) and type chips (Text, Links, Files, Reports);
+  - chips within a group combine as "any of", and the two groups combine as "and";
+  - **Clear filters** appears only when a filter is on.
+- **Order and grouping:** newest first, with day headers Today, Yesterday, then the date in the system locale (`Intl.DateTimeFormat`, `dateStyle: "medium"`).
+- **Rows:** the same row as elsewhere (clickable title opens Context, agent/model/time line, one primary action), plus a small project label.
+  - Unopened artifacts keep their green "new" dot, as on Home.
+  - Dismiss stays in the Ready sections only.
+- **Empty state:** one quiet line, "No artifacts match these filters."
+- **Backend read (New):** `artifacts:list` across projects.
+  - **Filters:** `projects[]` and `kinds[]`, both optional.
+  - **Order:** newest first by `created_at`.
+  - **Paging:** a cursor (`before` = `created_at` + `id`) with a page of about 50.
+  - **Returns:** the row fields (title, kind, project, agent, model, `created_at`, `seen_at`, primary action) and the counts per project and kind, for the chips.
+  - It is the same record as §3.6; the per-project tab is this read with one project.
+
 ## 4. Open questions
 
 1. **What counts as "for you":** only artifacts tied to a request you made (recommended), or everything agents deliver?
-2. **A cross-project artifacts list:** add one (from Home or ⌘K), or keep finding per project (recommended for now)?
+2. ~~A cross-project artifacts list~~: settled in 7c (the Workspace → Artifacts screen).
 3. **Removing agent chat:** confirm that "Past conversations" read-only is enough, with no "continue this conversation".
 
 ## Modern Web Guidance

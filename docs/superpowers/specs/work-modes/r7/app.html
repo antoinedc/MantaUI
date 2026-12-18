@@ -314,7 +314,7 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 .achat{display:grid;grid-template-columns:30px 1fr auto;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0 12px 38px}
 .achat .akind{width:30px;height:30px}
 .chip.ok{background:var(--ok-bg);color:var(--ok);margin-left:6px}
-.atitle{all:unset;cursor:pointer;font-weight:550;border-radius:4px;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color .15s}.atitle:hover{color:var(--brand);text-decoration-color:currentColor}.atitle:focus-visible{outline:2px solid var(--brand);outline-offset:2px}.q .atitle{font:inherit}</style></head><body>
+.atitle{all:unset;cursor:pointer;font-weight:550;border-radius:4px;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color .15s}.atitle:hover{color:var(--brand);text-decoration-color:currentColor}.atitle:focus-visible{outline:2px solid var(--brand);outline-offset:2px}.q .atitle{font:inherit}.dayh{font:600 12px var(--sans);color:var(--tx3);padding:14px 18px 6px;border-top:1px solid var(--line)}.dayh:first-child{border-top:0}.dayh+.arow{border-top:0}</style></head><body>
 <div id="boot" aria-hidden="true"><span class="ml" style="width:92px;height:92px"><svg width="92" height="92" viewBox="0 0 92 92"><circle class="o" cx="46.0" cy="46.0" r="44.50" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-dasharray="78.29 201.31"/><circle class="i" cx="46.0" cy="46.0" r="34.71" fill="none" stroke="var(--brand)" stroke-opacity=".4" stroke-width="3" stroke-linecap="round" stroke-dasharray="47.98 170.11"/></svg><span class="mark" style="width:46px;height:30px"></span></span></div>
 <div class="mock" role="note"><b>Round 7 mockup · one file</b><span>Studies:</span><a href="#needs" style="color:#F0ABFC">Card</a><a href="#composer" style="color:#F0ABFC">Composer</a><button type="button" id="dk" aria-pressed="false">Dark</button><button type="button" id="clear" aria-pressed="false" title="Simulate: every decision answered">All answered</button></div>
 <div class="win">
@@ -332,6 +332,7 @@ main.screen:focus,main.screen:focus-visible{outline:none}
  <a class="nav" href="#" aria-disabled="true" title="Only Envie is drawn"><span class="lg"><i class="logo idle"></i></span>Ethernal</a>
  <div class="grp">Workspace</div>
  <a class="nav" href="#team" data-k="team"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6" cy="6" r="2.3"/><circle cx="11.5" cy="6.5" r="1.8"/><path d="M2 13c.5-2 2-3 4-3s3.5 1 4 3M10 10.2c1.8 0 3.2.9 3.8 2.8"/></svg>Team</a>
+ <a class="nav" href="#artifacts-all" data-k="artifacts-all"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 5.5 8 2.5l5.5 3v5L8 13.5l-5.5-3z"/><path d="M2.5 5.5 8 8.5l5.5-3M8 8.5v5"/></svg>Artifacts</a>
  <a class="nav" href="#routines" data-k="routines"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>Schedules</a>
  <div class="bottom"><a class="nav" href="#settings" data-k="settings"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>Settings</a></div>
 </nav>
@@ -375,6 +376,16 @@ main.screen:focus,main.screen:focus-visible{outline:none}
   <div class="cstates" id="afil" role="group" aria-label="Filter by kind" style="margin-top:20px"><button aria-pressed="true" data-k="all">All</button><button aria-pressed="false" data-k="text">Text</button><button aria-pressed="false" data-k="link">Links</button><button aria-pressed="false" data-k="file">Files</button><button aria-pressed="false" data-k="report">Reports</button></div>
   <div class="card rdlist" data-scope="all"></div>
   <p class="small muted" style="margin-top:10px">Images, plans and links pasted in the conversation stay in the conversation's Artifacts panel, as today.</p></div>
+</main>
+<!-- GLOBAL ARTIFACTS -->
+<main class="screen" id="artifacts-all" hidden style="height:100vh">
+ <div class="top"><b>Artifacts</b><span class="new">New</span></div>
+ <div class="page"><h1>Artifacts</h1>
+  <div id="gfil" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:20px 0 16px">
+   <div class="cstates" role="group" aria-label="Project" style="margin:0"><button aria-pressed="false" data-p="Envie">Envie</button><button aria-pressed="false" data-p="Ronda">Ronda</button><button aria-pressed="false" data-p="MantaUI">MantaUI</button></div>
+   <div class="cstates" role="group" aria-label="Type" style="margin:0"><button aria-pressed="false" data-k="text">Text</button><button aria-pressed="false" data-k="link">Links</button><button aria-pressed="false" data-k="file">Files</button><button aria-pressed="false" data-k="report">Reports</button></div>
+   <button class="btn ghost" id="gclear" hidden>Clear filters</button></div>
+  <div class="card" id="gall"></div></div>
 </main>
 <!-- SESSIONS -->
 <main class="screen" id="sessions" hidden style="height:100vh">
@@ -683,7 +694,7 @@ function study(st){$$('#nstates button').forEach(b=>b.setAttribute('aria-pressed
  if(st==='fail')window.__fail=true;if(st==='stale')window.__stale=true;if(['sending','sent','fail','stale'].includes(st))$('.go',c).click();if(st==='dismissed')$('.dis',c).click()}
 $$('#nstates button').forEach(b=>b.onclick=()=>study(b.dataset.s));
 /* routing */
-const SCR=['home','project','artifacts','sessions','chat','manta','new','team','agent','routines','settings','needs','composer'];
+const SCR=['home','project','artifacts','artifacts-all','sessions','chat','manta','new','team','agent','routines','settings','needs','composer'];
 function route(){const h=location.hash.slice(1)||'home';const [scr,arg]=h.split('/');const id=SCR.includes(scr)?scr:'home';
  $$('.screen').forEach(s=>s.hidden=s.id!==id);const nk={chat:'project',sessions:'project',artifacts:'project',agent:'team'}[id]||id;$$('.nav').forEach(n=>{n.removeAttribute('aria-current');if(n.dataset.k===nk)n.setAttribute('aria-current','page')});
  $('#'+id).scrollTop=0;
@@ -701,27 +712,39 @@ const AK={text:'<path d="M3 4h10M3 7h10M3 10h7M3 13h5"/>',link:'<path d="M7 9a3 
 const akic=k=>`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${AK[k]}</svg>`;
 const KN={text:'Text to paste',link:'Link',file:'File',report:'Report'},PA={text:'Copy',link:'Open',file:'Download',report:'Read'};
 const A=[
- {id:'a1',at:new Date(2026,11,18,9,58),k:'text',t:'TestFlight “What to test” notes, build 0.9.14',sz:'4 lines',task:'212',by:'dev · Sonnet 5.5',when:'Today 09:58',seen:false,body:'What changed:\n• Places now show “Closed” after Google\'s closing time, even if the website says later.\n• Menus keep words split across lines in PDFs.\n• Slow menu reads say “waiting” instead of “failed”.'},
- {id:'a2',at:new Date(2026,11,17,10,36),k:'file',t:'Instagram review templates',sz:'6 PNG · 2.4 MB',by:'product designer · GPT-6.2 Astra',when:'Yesterday 10:36',seen:false,src:'Design: Instagram visual identity and templates'},
- {id:'a4',at:new Date(2026,11,18,10,0),k:'report',t:'Reader timeouts: round 2 findings',sz:'1 page',task:'211',by:'tech lead · Opus 5.5',when:'Today 10:00',seen:true,body:'The Instagram timeouts were not caused by the early-exit change. About 1 in 10 profile reads stall in the reader before the page body arrives. Round 3: cancel the old body before the browser fallback.'},
- {id:'a3',at:new Date(2026,11,17,1,6),k:'link',t:'Map top bar: three layout options',sz:'hosted mockup · expires in 6 h',by:'product designer · GPT-6.2 Astra',when:'17 Dec 01:06',seen:true,src:'Mockups: map top bar, three layout options'},
- {id:'a5',at:new Date(2026,11,16,23,55),k:'link',t:'Reel processing status and all-reels section',sz:'hosted mockup · expired, saved copy',by:'product designer · GPT-6.2 Astra',when:'16 Dec 23:55',seen:true}];
+ {id:'a1',p:'Envie',at:new Date(2026,11,18,9,58),k:'text',t:'TestFlight “What to test” notes, build 0.9.14',sz:'4 lines',task:'212',by:'dev · Sonnet 5.5',when:'Today 09:58',seen:false,body:'What changed:\n• Places now show “Closed” after Google\'s closing time, even if the website says later.\n• Menus keep words split across lines in PDFs.\n• Slow menu reads say “waiting” instead of “failed”.'},
+ {id:'a2',p:'Envie',at:new Date(2026,11,17,10,36),k:'file',t:'Instagram review templates',sz:'6 PNG · 2.4 MB',by:'product designer · GPT-6.2 Astra',when:'Yesterday 10:36',seen:false,src:'Design: Instagram visual identity and templates'},
+ {id:'a4',p:'Envie',at:new Date(2026,11,18,10,0),k:'report',t:'Reader timeouts: round 2 findings',sz:'1 page',task:'211',by:'tech lead · Opus 5.5',when:'Today 10:00',seen:true,body:'The Instagram timeouts were not caused by the early-exit change. About 1 in 10 profile reads stall in the reader before the page body arrives. Round 3: cancel the old body before the browser fallback.'},
+ {id:'a3',p:'Envie',at:new Date(2026,11,17,1,6),k:'link',t:'Map top bar: three layout options',sz:'hosted mockup · expires in 6 h',by:'product designer · GPT-6.2 Astra',when:'17 Dec 01:06',seen:true,src:'Mockups: map top bar, three layout options'},
+ {id:'r1',p:'Ronda',at:new Date(2026,11,18,10,6),k:'text',t:'Release note for the in-chat actions update',sz:'3 lines',by:'dev · Sonnet 5.5',seen:false,body:'In-chat actions now confirm before they run.\nUndo is available for 10 seconds after each action.\nNothing changes for existing projects.'},
+ {id:'m2',p:'MantaUI',at:new Date(2026,11,18,9,12),k:'link',t:'Work modes mockups, round 7',sz:'hosted page',by:'product designer · Opus 5.5',seen:true},
+ {id:'r2',p:'Ronda',at:new Date(2026,11,17,18,20),k:'link',t:'PR: align the sitemap runbook with the disabled Action',sz:'pull request · ready to merge',by:'reviewer · Opus 5.5',seen:true},
+ {id:'m1',p:'MantaUI',at:new Date(2026,11,17,12,40),k:'report',t:'Needs you holds only what you must answer: root-cause spec',sz:'4 pages',by:'tech lead · Opus 5.5',seen:true,body:'All 75 Needs-you entries were tracker holds; 62 were bookkeeping or task-failure notices that Manta can settle itself. Only 13 were real questions.'},
+ {id:'m3',p:'MantaUI',at:new Date(2026,11,17,12,26),k:'file',t:'needs-you-snapshot-20261217.json',sz:'JSON · 48 KB',by:'tech lead · Opus 5.5',seen:true},
+ {id:'a5',p:'Envie',at:new Date(2026,11,16,23,55),k:'link',t:'Reel processing status and all-reels section',sz:'hosted mockup · expired, saved copy',by:'product designer · GPT-6.2 Astra',when:'16 Dec 23:55',seen:true}];
 let afilter='all';
 const NOWD=new Date(2026,11,18,10,15);
 const fT=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'}),fD=new Intl.DateTimeFormat(undefined,{day:'numeric',month:'numeric'});
 function when(d){return (d.toDateString()===NOWD.toDateString()?'today':'on '+fD.format(d))+' at '+fT.format(d)}
 function sub(a){const [ag,m]=a.by.split(' · ');return `${ag} with ${m} ${when(a.at)}`}
-function arow(a,scope){return `<div class="arow ${a.seen&&scope!=='all'?'seen':''}" data-a="${a.id}"><span class="akind" title="${KN[a.k]}">${akic(a.k)}</span><div><button class="atitle" data-actx="${a.id}" title="What it is and why it was made">${!a.seen?'<span class="newdot" title="New"></span>':''}${a.t}</button><div class="m">${scope==='home'?'Envie · ':''}${sub(a)}</div>${a.k==='text'?`<div class="pv">${esc2(a.body)}</div>`:''}<p class="small muted" role="status" data-note="${a.id}" style="margin:6px 0 0"></p></div><div class="acts2">${scope!=='all'&&!a.seen?`<button class="btn ghost" data-seen="${a.id}" title="Clear from Ready without opening">Dismiss</button>`:''}<button class="btn ${a.seen?'':'p'}" data-prim="${a.id}">${PA[a.k]}</button></div></div>`}
-function renderArt(){$$('.rdlist').forEach(l=>{const sc=l.dataset.scope;const list=sc==='all'?A.filter(a=>afilter==='all'||a.k===afilter):A.filter(a=>!a.seen||a._fading);l.innerHTML=list.map(a=>arow(a,sc)).join('')||(sc==='all'?'<p class="muted" style="padding:16px 18px;margin:0">Nothing of this kind yet.</p>':'')});
- const n=A.filter(a=>!a.seen).length;$$('.readybadge').forEach(b=>{b.textContent=n;b.hidden=!n});$$('.chip.ok.ready').forEach(b=>{b.textContent=n+' ready';b.hidden=!n});
- $$('.readysec').forEach(s=>s.hidden=!$('.arow',s))}
+function arow(a,scope){return `<div class="arow ${a.seen&&(scope==='home'||scope==='project')?'seen':''}" data-a="${a.id}"><span class="akind" title="${KN[a.k]}">${akic(a.k)}</span><div><button class="atitle" data-actx="${a.id}" title="What it is and why it was made">${!a.seen?'<span class="newdot" title="New"></span>':''}${a.t}</button><div class="m">${scope==='home'||scope==='global'?`<span class="tag" style="margin-right:6px">${a.p}</span>`:''}${sub(a)}</div>${a.k==='text'?`<div class="pv">${esc2(a.body)}</div>`:''}<p class="small muted" role="status" data-note="${a.id}" style="margin:6px 0 0"></p></div><div class="acts2">${(scope==='home'||scope==='project')&&!a.seen?`<button class="btn ghost" data-seen="${a.id}" title="Clear from Ready without opening">Dismiss</button>`:''}<button class="btn ${a.seen?'':'p'}" data-prim="${a.id}">${PA[a.k]}</button></div></div>`}
+let gP=new Set(),gK=new Set();
+const fDay=new Intl.DateTimeFormat(undefined,{dateStyle:'medium'});
+function dayLabel(d){const y=new Date(NOWD);y.setDate(y.getDate()-1);return d.toDateString()===NOWD.toDateString()?'Today':d.toDateString()===y.toDateString()?'Yesterday':fDay.format(d)}
+function renderGlobal(){const l=$('#gall');const list=A.filter(a=>(!gP.size||gP.has(a.p))&&(!gK.size||gK.has(a.k))).sort((x,y)=>y.at-x.at);let h='',last='';
+ list.forEach(a=>{const dl=dayLabel(a.at);if(dl!==last){h+=`<div class="dayh">${dl}</div>`;last=dl}h+=arow(a,'global')});
+ l.innerHTML=h||'<p class="muted" style="padding:16px 18px;margin:0">No artifacts match these filters.</p>';
+ $$('#gfil [data-p]').forEach(b=>b.setAttribute('aria-pressed',gP.has(b.dataset.p)));$$('#gfil [data-k]').forEach(b=>b.setAttribute('aria-pressed',gK.has(b.dataset.k)));$('#gclear').hidden=!(gP.size||gK.size)}
+function renderArt(){$$('.rdlist').forEach(l=>{const sc=l.dataset.scope;const list=sc==='all'?A.filter(a=>a.p==='Envie'&&(afilter==='all'||a.k===afilter)):A.filter(a=>(!a.seen||a._fading)&&(sc==='home'||a.p==='Envie'));l.innerHTML=list.map(a=>arow(a,sc)).join('')||(sc==='all'?'<p class="muted" style="padding:16px 18px;margin:0">Nothing of this kind yet.</p>':'')});
+ const n=A.filter(a=>!a.seen&&a.p==='Envie').length;$$('.readybadge').forEach(b=>{b.textContent=n;b.hidden=!n});$$('.chip.ok.ready').forEach(b=>{b.textContent=n+' ready';b.hidden=!n});
+ $$('.readysec').forEach(s=>s.hidden=!$('.arow',s));if($('#gall'))renderGlobal()}
 function seen(id){const a=A.find(x=>x.id===id);if(!a||a.seen)return;a.seen=true;a._fading=true;renderArt();setTimeout(()=>{a._fading=false;renderArt()},3000)}
 function prim(id){const a=A.find(x=>x.id===id);const note=m=>$$(`[data-note="${id}"]`).forEach(n=>n.textContent=m);
  if(a.k==='text'){try{navigator.clipboard&&navigator.clipboard.writeText(a.body)}catch(e){}note('Copied to the clipboard.')}
  if(a.k==='link')note('Mock: opens the page in your browser.');if(a.k==='file')note('Mock: downloads to your Downloads folder (or Reveal in Finder).');
  if(a.k==='report'){openReport(a)}seen(id)}
 function openReport(a){$('#ctx').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><span class="pill"><i></i>Report</span><h3 id="cxtitle">${a.t}</h3><div class="muted small">${a.by} · ${a.when}</div></div><div class="sb cx"><p>${esc2(a.body)}</p>${a.task?`<button class="ref" onclick="$('#ctx').close();openItem('${a.task}')">Open #${a.task}</button>`:''}</div>`;$('#ctx').showModal()}
-const CXA={a1:{why:'You asked at 09:51 that the Mac was up; the build ran at 09:54. Dev wrote the notes testers see in TestFlight, from the tasks shipped since the last build.',req:'“also mac is now up” · 09:51',todo:'Paste it into App Store Connect → TestFlight → build 0.9.14 → What to Test. Nothing else waits on it.',src:'#212 and #205, #148 · the build job at 09:54 · your message at 09:51'},
+const CXA={r1:{why:'Dev wrote the release note when the in-chat actions update merged.',req:'Ronda #76 merge round',todo:'Paste it into the Ronda changelog.',src:'Ronda #76 · dev\u2019s report'},m2:{why:'The round 7 mockups of the work modes redesign.',req:'Work modes, round 7',todo:'Open and review; reply in MantaUI\u2019s conversation.',src:'the design task'},r2:{why:'The reviewer approved this pull request.',req:'Ronda #45 sitemap runbook',todo:'Merge it when you are ready.',src:'Ronda #45 · the review'},m1:{why:'The tech lead\u2019s root-cause spec for the Needs-you count.',req:'Your message of 17 Dec about Needs you showing 75',todo:'Read it; it explains the fix that is being built.',src:'the spec task · the snapshot of 17 Dec'},m3:{why:'The data the spec was written from.',req:'Needs-you root cause, 17 Dec',todo:'Nothing; kept as evidence.',src:'the spec task'},a1:{why:'You asked at 09:51 that the Mac was up; the build ran at 09:54. Dev wrote the notes testers see in TestFlight, from the tasks shipped since the last build.',req:'“also mac is now up” · 09:51',todo:'Paste it into App Store Connect → TestFlight → build 0.9.14 → What to Test. Nothing else waits on it.',src:'#212 and #205, #148 · the build job at 09:54 · your message at 09:51'},
  a2:{why:'You asked for an Instagram visual identity for Envie reviews on 17 Dec. These are the six post templates the product designer made.',req:'Design: Instagram visual identity and templates · 17 Dec 10:36',todo:'Open them in Figma or your image editor. Reply in Envie’s conversation if you want changes.',src:'the design task of 17 Dec · the designer\'s report'},
  a3:{why:'Three ways to lay out the map\'s top bar, for you to pick one.',req:'Mockups: map top bar, three layout options · 17 Dec',todo:'You picked option A (built as increment 1). Kept for reference; the hosted copy expires in 6 hours.',src:'the mockup task · your answer “option A”'},
  a4:{why:'The tech lead’s findings on the reader timeouts, written when round 2 ended.',req:'Reader timeouts (#211)',todo:'Nothing for you; dev runs round 3 next.',src:'#211 · the tech lead\'s report at 10:00'},
@@ -730,6 +753,7 @@ function openActx(id){const a=A.find(x=>x.id===id),c=CXA[id];$('#ctx').innerHTML
 $$('.achat [data-ic]').forEach(e=>e.innerHTML=akic(e.dataset.ic));$$('.achat [data-sub]').forEach(e=>e.textContent=sub(A.find(a=>a.id===e.dataset.sub)));
 document.addEventListener('click',e=>{const p=e.target.closest('[data-prim]');if(p){prim(p.dataset.prim);if(p.closest('.achat'))p.textContent='Copied';return}const c=e.target.closest('[data-actx]');if(c){openActx(c.dataset.actx);return}const s=e.target.closest('[data-seen]');if(s){seen(s.dataset.seen);return}
  const u=e.target.closest('[data-upd]');if(u){const who=u.dataset.upd;setTimeout(()=>{const t=$('#cmpManta textarea');t.value=`Update ${who} to `;t.focus();t.setSelectionRange(t.value.length,t.value.length);$('#cmpManta')._c.val=t.value},60)}});
+$$('#gfil [data-p],#gfil [data-k]').forEach(b=>b.onclick=()=>{const set=b.dataset.p?gP:gK,v=b.dataset.p||b.dataset.k;set.has(v)?set.delete(v):set.add(v);renderGlobal()});$('#gclear').onclick=()=>{gP.clear();gK.clear();renderGlobal()};
 $$('#afil button').forEach(b=>b.onclick=()=>{afilter=b.dataset.k;$$('#afil button').forEach(x=>x.setAttribute('aria-pressed',x===b));renderArt()});
 renderArt();
 
