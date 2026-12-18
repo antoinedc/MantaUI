@@ -1,4 +1,4 @@
-export type WorkWait = { kind: "plan" | "budget" | "slots"; provider?: string; count: number; until?: number };
+export type WorkWait = { kind: "plan" | "budget" | "slots" | "other"; provider?: string; count: number; until?: number };
 export type SentenceFacts = {
   running: number;
   queued: number;

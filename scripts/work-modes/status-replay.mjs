@@ -43,7 +43,8 @@ try {
   const binder = createRunBinder({ seam: { get: h.get, all: h.all, run: h.run, tx: (fn) => h.tx(fn) } });
   const backfill = binder.backfill(records);
   const needs = needsCountsOf(await needsYou());
-  const registry = JSON.parse(readFileSync(projectsPath, "utf8")).projects ?? [];
+  const listed = JSON.parse(readFileSync(projectsPath, "utf8")).projects ?? [];
+  const registry = Array.isArray(listed) ? listed : Object.values(listed);
   const names = registry.map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug }));
   const reads = createStatusReads({
     handle: h, versions: { box: () => 0 }, now: Date.now,
@@ -67,6 +68,10 @@ try {
       console.log(`   facts: ${JSON.stringify(p.facts)}`);
       console.log(`   strip: ${p.strip}`);
       console.log(`   sentence: ${p.sentence}`);
+      // the failed runs behind a Failed status, so the number can be checked by hand
+      for (const f of h.all(`SELECT r.job_id, r.title, r.ended_at, r.agent, i.number, i.state_category FROM item_run r JOIN item i ON i.id=r.item_id WHERE r.project_slug=? AND r.status='failed' AND r.ended_at>=? AND NOT EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=r.item_id AND n.created_at>r.ended_at) AND NOT EXISTS (SELECT 1 FROM item x WHERE x.id=r.item_id AND x.held IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=r.item_id AND d.state IN ('waiting','claimed'))`, p.slug, Date.now() - 86_400_000)) {
+        console.log(`   failed: #${f.number} (${f.state_category}) ${f.title} · ${f.agent} · ${new Date(f.ended_at).toISOString()}`);
+      }
     }
     console.log(`\nbox sentence: ${statusSentence(home.box.facts)}`);
   }

@@ -279,3 +279,12 @@ test("the box's own wiring: a run that starts or ends moves its project's versio
   assert.equal(await w.status(), "failed", "the end moved the version, so the read is not the kept one");
   assert.equal(w.versions.of(Q), 0);
 });
+
+test("a blocked project says why: a wait of another kind is a wait in the facts, not a blocked project with nothing waiting", async (t) => {
+  const w = statusWorld(t);
+  const row = await w.waitingRow();
+  w.waitRow(row.dispatch.id, "other");
+  w.versions.bump(P);
+  assert.equal(await w.status(), "blocked");
+  assert.deepEqual((await w.home()).facts.waits, [{ kind: "other", count: 1 }]);
+});

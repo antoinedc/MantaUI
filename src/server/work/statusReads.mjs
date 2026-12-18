@@ -49,7 +49,8 @@ export const SQL = Object.freeze({
 });
 
 const PROVIDER_WAIT = "plan";
-const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots" });
+// a wait of another kind (the box refused for a reason that is neither): still a wait the sentence must say, or a blocked project would read "nothing is waiting"
+const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots", other: "other" });
 
 /**
  * @param {object} deps

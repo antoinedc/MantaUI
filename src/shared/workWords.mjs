@@ -4,7 +4,7 @@
 //
 // The order is fixed (round 6 §1): how the work is going, what runs and what finished since the last look, what waits and until when, then what is next.
 
-/** @typedef {{ kind: "plan" | "budget" | "slots", provider?: string, count: number, until?: number }} WorkWait */
+/** @typedef {{ kind: "plan" | "budget" | "slots" | "other", provider?: string, count: number, until?: number }} WorkWait */
 /** @typedef {{ running: number, queued: number, finishedSinceLook: number, needs: number, ready: number, failedOpen: number, waits: WorkWait[], nextUp: { itemId: string, number: number, title: string } | null }} SentenceFacts */
 
 const tasks = (n) => `${n} ${n === 1 ? "task" : "tasks"}`;
@@ -18,6 +18,7 @@ export function defaultTimeFormat(ms, locale) {
 function waitText(w, fmt) {
   if (w.kind === "plan") return `${tasks(w.count)} ${areIs(w.count)} waiting for the ${w.provider || "provider"} plan${w.until != null ? ` until ${fmt(w.until)}` : ""}`;
   if (w.kind === "budget") return `${tasks(w.count)} ${areIs(w.count)} waiting for the background budget`;
+  if (w.kind === "other") return `${tasks(w.count)} ${areIs(w.count)} waiting to start`;
   return `${tasks(w.count)} ${areIs(w.count)} waiting for a free slot`;
 }
 
