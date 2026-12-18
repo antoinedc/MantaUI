@@ -71,7 +71,7 @@ B duplicates the project's Activity and halves the chat on a laptop screen.
 - Schedules
 - Settings, at the bottom
 
-Project tabs: **Overview · Conversation · Sessions · Files**.
+Project tabs: **Overview · Conversation · Artifacts · Sessions · File explorer** (renamed in round 7b).
 
 | Today | Where it goes | Note |
 |---|---|---|
@@ -85,7 +85,7 @@ Project tabs: **Overview · Conversation · Sessions · Files**.
 | Projects (workspaces) and their sessions in the sidebar | Sidebar **Projects** (one row each, with status logo and badge) → project **Overview**; the sessions move to the project's **Sessions** tab | **Changed**: chats, agent sessions and terminals per project leave the sidebar |
 | New workspace (⌘N): "Start something new" (folder, branch/worktree, name, first message; worktree fan-out question) | **+** next to Projects (⌘N) → the same screen, renamed "New project" | Same flow |
 | New session / new terminal in a project | Project **Sessions** tab | Moved |
-| Explorer (file tree), Artifacts panel | Project **Files** tab; Artifacts stays the right panel of a conversation | Unchanged panels |
+| Explorer (file tree), Artifacts panel | Project **File explorer** tab; Artifacts stays the right panel of a conversation | Unchanged panels |
 | Routines (scheduled work, needs-you and unread badges) | Sidebar **Schedules** | Renamed; same page |
 | Settings (General · Box, Accounts, Models, Background work · Sessions, Knowledge, Research sources, Files, Extensions, Secrets, Voice) | Sidebar **Settings**, same sections | Unchanged; usage windows stay under Accounts |
 | Update available (sidebar footer) | Badge on **Settings** | Unchanged meaning |

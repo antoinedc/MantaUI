@@ -314,7 +314,7 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 .achat{display:grid;grid-template-columns:30px 1fr auto;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0 12px 38px}
 .achat .akind{width:30px;height:30px}
 .chip.ok{background:var(--ok-bg);color:var(--ok);margin-left:6px}
-</style></head><body>
+.atitle{all:unset;cursor:pointer;font-weight:550;border-radius:4px;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color .15s}.atitle:hover{color:var(--brand);text-decoration-color:currentColor}.atitle:focus-visible{outline:2px solid var(--brand);outline-offset:2px}.q .atitle{font:inherit}</style></head><body>
 <div id="boot" aria-hidden="true"><span class="ml" style="width:92px;height:92px"><svg width="92" height="92" viewBox="0 0 92 92"><circle class="o" cx="46.0" cy="46.0" r="44.50" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-dasharray="78.29 201.31"/><circle class="i" cx="46.0" cy="46.0" r="34.71" fill="none" stroke="var(--brand)" stroke-opacity=".4" stroke-width="3" stroke-linecap="round" stroke-dasharray="47.98 170.11"/></svg><span class="mark" style="width:46px;height:30px"></span></span></div>
 <div class="mock" role="note"><b>Round 7 mockup · one file</b><span>Studies:</span><a href="#needs" style="color:#F0ABFC">Card</a><a href="#composer" style="color:#F0ABFC">Composer</a><button type="button" id="dk" aria-pressed="false">Dark</button><button type="button" id="clear" aria-pressed="false" title="Simulate: every decision answered">All answered</button></div>
 <div class="win">
@@ -349,7 +349,7 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 </main>
 <!-- PROJECT -->
 <main class="screen" id="project" hidden style="height:100vh">
- <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist" aria-label="Project view"><a role="tab" aria-selected="true" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a><a role="tab" aria-selected="false" href="#artifacts">Artifacts</a><a role="tab" aria-selected="false" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" title="Files: today's Explorer, unchanged" href="#">Files</a></div></div>
+ <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist" aria-label="Project view"><a role="tab" aria-selected="true" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a><a role="tab" aria-selected="false" href="#artifacts">Artifacts</a><a role="tab" aria-selected="false" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" title="Today's file explorer, unchanged" href="#">File explorer</a></div></div>
  <div class="page">
   <h1>Envie <button class="pillbtn" popovertarget="rule" aria-label="How this status is decided"><span class="pill you needpill"><i></i><span class="needpilltx">2 decisions need you</span></span></button></h1>
   <div popover id="rule" class="rule"><b>How Envie's status is decided</b> <span class="muted">· from counts, no model</span>
@@ -370,7 +370,7 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 </main>
 <!-- ARTIFACTS -->
 <main class="screen" id="artifacts" hidden style="height:100vh">
- <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a><a role="tab" aria-selected="true" href="#artifacts">Artifacts</a><a role="tab" aria-selected="false" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" href="#" title="Files: today's Explorer, unchanged">Files</a></div><span class="new">New</span></div>
+ <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a><a role="tab" aria-selected="true" href="#artifacts">Artifacts</a><a role="tab" aria-selected="false" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" href="#" title="Today's file explorer, unchanged">File explorer</a></div><span class="new">New</span></div>
  <div class="page"><h1>Artifacts</h1><p class="lede">Everything the agents made for you in Envie: links, text to paste, files and reports. Each one links back to its task and to the message that asked for it.</p>
   <div class="cstates" id="afil" role="group" aria-label="Filter by kind" style="margin-top:20px"><button aria-pressed="true" data-k="all">All</button><button aria-pressed="false" data-k="text">Text</button><button aria-pressed="false" data-k="link">Links</button><button aria-pressed="false" data-k="file">Files</button><button aria-pressed="false" data-k="report">Reports</button></div>
   <div class="card rdlist" data-scope="all"></div>
@@ -378,7 +378,7 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 </main>
 <!-- SESSIONS -->
 <main class="screen" id="sessions" hidden style="height:100vh">
- <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a><a role="tab" aria-selected="false" href="#artifacts">Artifacts</a><a role="tab" aria-selected="true" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" href="#" title="Files: today's Explorer, unchanged">Files</a></div></div>
+ <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="false" href="#chat">Conversation</a><a role="tab" aria-selected="false" href="#artifacts">Artifacts</a><a role="tab" aria-selected="true" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" href="#" title="Today's file explorer, unchanged">File explorer</a></div></div>
  <div class="page"><h1>Sessions</h1><p class="lede">Every window of Envie that today sits under the project in the sidebar: other chats, agent sessions, terminals.</p>
  <div class="card" style="margin-top:24px"><table class="tbl"><tr><th>Session</th><th>Kind</th><th>Last activity</th></tr>
  <tr><td><a href="#chat">Envie lead (Manta)</a></td><td>Project conversation</td><td>10:13</td></tr>
@@ -390,7 +390,7 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 </main>
 <!-- CHAT -->
 <main class="screen" id="chat" hidden style="height:100vh">
- <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="true" href="#chat">Conversation</a><a role="tab" aria-selected="false" href="#artifacts">Artifacts</a><a role="tab" aria-selected="false" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" href="#" title="Files: today's Explorer, unchanged">Files</a></div>
+ <div class="top"><span>Projects</span><span>/</span><b>Envie</b><div class="seg" role="tablist"><a role="tab" aria-selected="false" href="#project">Overview</a><a role="tab" aria-selected="true" href="#chat">Conversation</a><a role="tab" aria-selected="false" href="#artifacts">Artifacts</a><a role="tab" aria-selected="false" href="#sessions">Sessions</a><a role="tab" aria-disabled="true" href="#" title="Today's file explorer, unchanged">File explorer</a></div>
   <div class="seg" role="tablist" aria-label="Mock option" style="margin-left:10px"><button role="tab" aria-selected="true" id="optA">A · Inline steps</button><button role="tab" aria-selected="false" id="optB">B · Side panel</button></div><span class="new">Option</span></div>
  <div class="chatwrap" id="chatwrap">
  <div><div class="conv">
@@ -419,7 +419,7 @@ main.screen:focus,main.screen:focus-visible{outline:none}
    <ol class="stepl" id="sl3" hidden><li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 3v10M3 8h10"/></svg><span><b>Created task</b> <button class="ref" data-i="210">#210</button> from your message</span><span class="tm">09:41</span></li><li><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 8h9M8 4l4 4-4 4"/></svg><span><b>Started</b> product designer · GPT-6.2 Astra, then dev · Sonnet 5.5</span><span class="tm">09:42</span></li></ol></div></div>
   <div class="me">also mac is now up</div>
   <div class="mt"><span class="av"><i class="logo" style="--c:var(--brand)"></i></span><div class="bub"><p>Thanks. The iOS build ran on it at 09:54 and passed. The tester notes for this build are ready.</p></div></div>
-  <div class="achat" data-a="a1"><span class="akind" data-ic="text"></span><div><b>TestFlight “What to test” notes, build 0.9.14</b><div class="small muted">Text to paste · 4 lines · <button class="ref" data-i="212">#212</button></div></div><div class="acts2"><button class="ctxl" data-actx="a1">Context</button><button class="btn p" data-prim="a1">Copy</button></div></div>
+  <div class="achat" data-a="a1"><span class="akind" data-ic="text"></span><div><button class="atitle" data-actx="a1" title="What it is and why it was made">TestFlight “What to test” notes, build 0.9.14</button><div class="small muted" data-sub="a1"></div></div><div class="acts2"><button class="btn p" data-prim="a1">Copy</button></div></div>
   <div id="newmsgs"></div>
  </div>
  <div class="bar" style="padding-bottom:16px"><div id="cmpChat"></div></div></div>
@@ -502,7 +502,7 @@ main.screen:focus,main.screen:focus-visible{outline:none}
 <!-- CARD STUDY -->
 <main class="screen" id="needs" hidden style="height:100vh">
  <div class="top"><b>Decision card study</b></div>
- <div class="page"><h1>How a decision card works</h1><p class="lede" style="margin-bottom:20px">Every answer is shown, the recommended one preselected; “Something else” takes your own words. Context opens the full story.</p>
+ <div class="page"><h1>How a decision card works</h1><p class="lede" style="margin-bottom:20px">Every answer is shown, the recommended one preselected; “Something else” takes your own words. Click the question for the full context.</p>
   <div class="cstates" id="nstates"><button aria-pressed="true" data-s="default">Default</button><button aria-pressed="false" data-s="other">Other choice</button><button aria-pressed="false" data-s="own">Own answer</button><button aria-pressed="false" data-s="sending">Sending…</button><button aria-pressed="false" data-s="sent">Sent</button><button aria-pressed="false" data-s="fail">Send failed</button><button aria-pressed="false" data-s="stale">Already settled</button><button aria-pressed="false" data-s="dismissed">Dismissed</button></div>
   <div class="card" id="studyslot" style="max-width:720px"></div></div>
 </main>
@@ -524,8 +524,8 @@ main.screen:focus,main.screen:focus-visible{outline:none}
  <hr><div class="small muted" style="padding:4px 9px">Effort</div><div style="display:flex;gap:4px;padding:0 9px 6px"><button class="mchip">Low</button><button class="mchip on">Default</button><button class="mchip">High</button><button class="mchip">Fast</button></div></div>
 
 <template id="ask13"><article class="ask" data-id="13" data-own="Manta passes your answer to the tech lead, who picks the next step." data-dismiss="The question closes; reels stay as they are, and Manta won't ask again.">
- <div class="ask-h"><span><span class="pj">Envie · </span>Asked 2 days ago by tech lead</span><button class="ctxl" data-ctx="13">Context</button></div>
- <h3 class="q">Reels from other accounts show on a place page. What should happen before outside testers join?</h3>
+ <div class="ask-h"><span><span class="pj">Envie · </span>Asked 2 days ago by tech lead</span></div>
+ <h3 class="q"><button class="atitle" data-ctx="13" title="Why this decision is needed">Reels from other accounts show on a place page. What should happen before outside testers join?</button></h3>
  <fieldset class="opts"><legend>Your answer</legend>
   <label class="opt"><input type="radio" name="R" value="Add a “Report reel” button" data-short="Add a Report button" data-rec="1" data-then="Dev builds the button next (about a day). Outside testers can join once it ships." checked><span><b>Add a “Report reel” button</b><span class="rec">Recommended</span><small>Dev builds it next, about a day. Outside testers can join once it ships.</small></span></label>
   <label class="opt"><input type="radio" name="R" value="Hide other accounts' reels" data-short="Hide them" data-then="Dev hides them today (about an hour). The page shows only Envie's own reels."><span><b>Hide other accounts' reels</b><small>About an hour. Place pages show only Envie's own reels until a report button exists.</small></span></label>
@@ -533,8 +533,8 @@ main.screen:focus,main.screen:focus-visible{outline:none}
  </fieldset>
  <div class="ask-f"><button class="btn p go"></button><button class="btn ghost dis" title="Stop asking this question">Dismiss</button><span class="err" role="alert"></span></div></article></template>
 <template id="ask74"><article class="ask" data-id="74" data-own="Manta passes your answer to the product manager." data-dismiss="The measurement stays off and Manta won't ask again.">
- <div class="ask-h"><span><span class="pj">Envie · </span>Asked at 00:29 by product manager</span><button class="ctxl" data-ctx="74">Context</button></div>
- <h3 class="q">Turn on the audio-vs-naming measurement in production?</h3>
+ <div class="ask-h"><span><span class="pj">Envie · </span>Asked at 00:29 by product manager</span></div>
+ <h3 class="q"><button class="atitle" data-ctx="74" title="Why this decision is needed">Turn on the audio-vs-naming measurement in production?</button></h3>
  <fieldset class="opts"><legend>Your answer</legend>
   <label class="opt"><input type="radio" name="R" value="Turn it on" data-rec="1" data-then="It goes live with the next deploy and switches itself off if more than 1 in 10 reels disagree." checked><span><b>Turn it on</b><span class="rec">Recommended</span><small>Goes live with the next deploy. Switches itself off after 30 minutes if more than 1 in 10 reels disagree.</small></span></label>
   <label class="opt"><input type="radio" name="R" value="Not yet" data-then="It stays built but off. Manta asks again after the naming queue ships."><span><b>Not yet</b><small>Stays built but off. Manta asks again after the naming queue ships.</small></span></label>
@@ -701,13 +701,17 @@ const AK={text:'<path d="M3 4h10M3 7h10M3 10h7M3 13h5"/>',link:'<path d="M7 9a3 
 const akic=k=>`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${AK[k]}</svg>`;
 const KN={text:'Text to paste',link:'Link',file:'File',report:'Report'},PA={text:'Copy',link:'Open',file:'Download',report:'Read'};
 const A=[
- {id:'a1',k:'text',t:'TestFlight “What to test” notes, build 0.9.14',sz:'4 lines',task:'212',by:'dev · Sonnet 5.5',when:'Today 09:58',seen:false,body:'What changed:\n• Places now show “Closed” after Google\'s closing time, even if the website says later.\n• Menus keep words split across lines in PDFs.\n• Slow menu reads say “waiting” instead of “failed”.'},
- {id:'a2',k:'file',t:'Instagram review templates',sz:'6 PNG · 2.4 MB',by:'product designer · GPT-6.2 Astra',when:'Yesterday 10:36',seen:false,src:'Design: Instagram visual identity and templates'},
- {id:'a4',k:'report',t:'Reader timeouts: round 2 findings',sz:'1 page',task:'211',by:'tech lead · Opus 5.5',when:'Today 10:00',seen:true,body:'The Instagram timeouts were not caused by the early-exit change. About 1 in 10 profile reads stall in the reader before the page body arrives. Round 3: cancel the old body before the browser fallback.'},
- {id:'a3',k:'link',t:'Map top bar: three layout options',sz:'hosted mockup · expires in 6 h',by:'product designer · GPT-6.2 Astra',when:'17 Dec 01:06',seen:true,src:'Mockups: map top bar, three layout options'},
- {id:'a5',k:'link',t:'Reel processing status and all-reels section',sz:'hosted mockup · expired, saved copy',by:'product designer · GPT-6.2 Astra',when:'16 Dec 23:55',seen:true}];
+ {id:'a1',at:new Date(2026,11,18,9,58),k:'text',t:'TestFlight “What to test” notes, build 0.9.14',sz:'4 lines',task:'212',by:'dev · Sonnet 5.5',when:'Today 09:58',seen:false,body:'What changed:\n• Places now show “Closed” after Google\'s closing time, even if the website says later.\n• Menus keep words split across lines in PDFs.\n• Slow menu reads say “waiting” instead of “failed”.'},
+ {id:'a2',at:new Date(2026,11,17,10,36),k:'file',t:'Instagram review templates',sz:'6 PNG · 2.4 MB',by:'product designer · GPT-6.2 Astra',when:'Yesterday 10:36',seen:false,src:'Design: Instagram visual identity and templates'},
+ {id:'a4',at:new Date(2026,11,18,10,0),k:'report',t:'Reader timeouts: round 2 findings',sz:'1 page',task:'211',by:'tech lead · Opus 5.5',when:'Today 10:00',seen:true,body:'The Instagram timeouts were not caused by the early-exit change. About 1 in 10 profile reads stall in the reader before the page body arrives. Round 3: cancel the old body before the browser fallback.'},
+ {id:'a3',at:new Date(2026,11,17,1,6),k:'link',t:'Map top bar: three layout options',sz:'hosted mockup · expires in 6 h',by:'product designer · GPT-6.2 Astra',when:'17 Dec 01:06',seen:true,src:'Mockups: map top bar, three layout options'},
+ {id:'a5',at:new Date(2026,11,16,23,55),k:'link',t:'Reel processing status and all-reels section',sz:'hosted mockup · expired, saved copy',by:'product designer · GPT-6.2 Astra',when:'16 Dec 23:55',seen:true}];
 let afilter='all';
-function arow(a,scope){const task=a.task?` · <button class="ref" data-i="${a.task}">#${a.task}</button>`:'';return `<div class="arow ${a.seen&&scope!=='all'?'seen':''}" data-a="${a.id}"><span class="akind">${akic(a.k)}</span><div><div class="t">${!a.seen?'<span class="newdot" title="New"></span>':''}${a.t}</div><div class="m">${scope==='home'?'Envie · ':''}${KN[a.k]} · ${a.sz}${task} · ${a.by} · ${a.when}</div>${a.k==='text'?`<div class="pv">${esc2(a.body)}</div>`:''}<p class="small muted" role="status" data-note="${a.id}" style="margin:6px 0 0"></p></div><div class="acts2"><button class="ctxl" data-actx="${a.id}">Context</button>${scope!=='all'&&!a.seen?`<button class="btn ghost" data-seen="${a.id}" title="Clear from Ready without opening">Dismiss</button>`:''}<button class="btn ${a.seen?'':'p'}" data-prim="${a.id}">${PA[a.k]}</button></div></div>`}
+const NOWD=new Date(2026,11,18,10,15);
+const fT=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'}),fD=new Intl.DateTimeFormat(undefined,{day:'numeric',month:'numeric'});
+function when(d){return (d.toDateString()===NOWD.toDateString()?'today':'on '+fD.format(d))+' at '+fT.format(d)}
+function sub(a){const [ag,m]=a.by.split(' · ');return `${ag} with ${m} ${when(a.at)}`}
+function arow(a,scope){return `<div class="arow ${a.seen&&scope!=='all'?'seen':''}" data-a="${a.id}"><span class="akind" title="${KN[a.k]}">${akic(a.k)}</span><div><button class="atitle" data-actx="${a.id}" title="What it is and why it was made">${!a.seen?'<span class="newdot" title="New"></span>':''}${a.t}</button><div class="m">${scope==='home'?'Envie · ':''}${sub(a)}</div>${a.k==='text'?`<div class="pv">${esc2(a.body)}</div>`:''}<p class="small muted" role="status" data-note="${a.id}" style="margin:6px 0 0"></p></div><div class="acts2">${scope!=='all'&&!a.seen?`<button class="btn ghost" data-seen="${a.id}" title="Clear from Ready without opening">Dismiss</button>`:''}<button class="btn ${a.seen?'':'p'}" data-prim="${a.id}">${PA[a.k]}</button></div></div>`}
 function renderArt(){$$('.rdlist').forEach(l=>{const sc=l.dataset.scope;const list=sc==='all'?A.filter(a=>afilter==='all'||a.k===afilter):A.filter(a=>!a.seen||a._fading);l.innerHTML=list.map(a=>arow(a,sc)).join('')||(sc==='all'?'<p class="muted" style="padding:16px 18px;margin:0">Nothing of this kind yet.</p>':'')});
  const n=A.filter(a=>!a.seen).length;$$('.readybadge').forEach(b=>{b.textContent=n;b.hidden=!n});$$('.chip.ok.ready').forEach(b=>{b.textContent=n+' ready';b.hidden=!n});
  $$('.readysec').forEach(s=>s.hidden=!$('.arow',s))}
@@ -722,8 +726,8 @@ const CXA={a1:{why:'You asked at 09:51 that the Mac was up; the build ran at 09:
  a3:{why:'Three ways to lay out the map\'s top bar, for you to pick one.',req:'Mockups: map top bar, three layout options · 17 Dec',todo:'You picked option A (built as increment 1). Kept for reference; the hosted copy expires in 6 hours.',src:'the mockup task · your answer “option A”'},
  a4:{why:'The tech lead’s findings on the reader timeouts, written when round 2 ended.',req:'Reader timeouts (#211)',todo:'Nothing for you; dev runs round 3 next.',src:'#211 · the tech lead\'s report at 10:00'},
  a5:{why:'Mockups for the reel processing status.',req:'Mockups: reel processing status · 16 Dec',todo:'Built since; kept for reference.',src:'the mockup task'}};
-function openActx(id){const a=A.find(x=>x.id===id),c=CXA[id];$('#ctx').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><span class="pill"><i></i>Context</span><h3 id="cxtitle">${a.t}</h3><div class="muted small">${KN[a.k]} · ${a.sz} · ${a.by} · ${a.when}</div></div><div class="sb cx"><h4>What it is and why it was made</h4><p>${c.why}</p><h4>The request it answers</h4><p>${c.req}${id==='a1'?' · <a href="#chat/m0941" onclick="$(\'#ctx\').close()">Show in conversation</a>':''}</p><h4>What to do with it</h4><p>${c.todo}</p><div class="gen"><i class="logo" style="--c:var(--brand)"></i><span>Written by Manta from ${c.src}. ${a.task?`<button class="ref" onclick="$('#ctx').close();openItem('${a.task}')">Open #${a.task}</button>`:''}</span></div></div>`;$('#ctx').showModal()}
-$$('.achat [data-ic]').forEach(e=>e.innerHTML=akic(e.dataset.ic));
+function openActx(id){const a=A.find(x=>x.id===id),c=CXA[id];$('#ctx').innerHTML=`<div class="sh"><button class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button><span class="pill"><i></i>Context</span><h3 id="cxtitle">${a.t}</h3><div class="muted small">${KN[a.k]} · ${a.sz} · ${sub(a)}</div></div><div class="sb cx"><h4>What it is and why it was made</h4><p>${c.why}</p><h4>The request it answers</h4><p>${c.req}${id==='a1'?' · <a href="#chat/m0941" onclick="$(\'#ctx\').close()">Show in conversation</a>':''}</p><h4>What to do with it</h4><p>${c.todo}</p><div class="gen"><i class="logo" style="--c:var(--brand)"></i><span>Written by Manta from ${c.src}. ${a.task?`<button class="ref" onclick="$('#ctx').close();openItem('${a.task}')">Open #${a.task}</button>`:''}</span></div></div>`;$('#ctx').showModal()}
+$$('.achat [data-ic]').forEach(e=>e.innerHTML=akic(e.dataset.ic));$$('.achat [data-sub]').forEach(e=>e.textContent=sub(A.find(a=>a.id===e.dataset.sub)));
 document.addEventListener('click',e=>{const p=e.target.closest('[data-prim]');if(p){prim(p.dataset.prim);if(p.closest('.achat'))p.textContent='Copied';return}const c=e.target.closest('[data-actx]');if(c){openActx(c.dataset.actx);return}const s=e.target.closest('[data-seen]');if(s){seen(s.dataset.seen);return}
  const u=e.target.closest('[data-upd]');if(u){const who=u.dataset.upd;setTimeout(()=>{const t=$('#cmpManta textarea');t.value=`Update ${who} to `;t.focus();t.setSelectionRange(t.value.length,t.value.length);$('#cmpManta')._c.val=t.value},60)}});
 $$('#afil button').forEach(b=>b.onclick=()=>{afilter=b.dataset.k;$$('#afil button').forEach(x=>x.setAttribute('aria-pressed',x===b));renderArt()});

@@ -51,7 +51,7 @@ An artifact is something an agent made **for you to use**, tied to a task and to
 
 ### 3.3 Where they live
 
-- **Project tab "Artifacts"** (Overview · Conversation · **Artifacts** · Sessions · Files): everything made for you in the project, newest first, with kind filters (All · Text · Links · Files · Reports). Each row links to its task panel. The task panel can list its artifacts too.
+- **Project tab "Artifacts"** (Overview · Conversation · **Artifacts** · Sessions · File explorer): everything made for you in the project, newest first, with kind filters (All · Text · Links · Files · Reports). Each row links to its task panel. The task panel can list its artifacts too.
 - **Home:** only **Ready for you**, across projects. There is no separate global list: Home is for what's new; the project tab is for finding. A cross-project search can come from ⌘K later (open question 2).
 
 ### 3.4 Context panel
@@ -97,6 +97,17 @@ An artifact is something an agent made **for you to use**, tied to a task and to
    - an Artifacts read per project with a kind filter;
    - `seen` and `dismiss` writes.
 5. **Migration:** a one-time back-fill from outbox files and the page registry of the last 7 days (their own retention) and from deliverable receipts, bound to items where the receipt's request has one. Back-filled artifacts start as **seen**, so Ready begins empty. Chat text is not back-filled.
+
+## 7b. Polish
+
+- **Artifact subline:** only agent, model and time, e.g. "dev with Sonnet 5.5 today at 9:58 AM" or "product designer with GPT-6.2 Astra on 12/17 at 10:36 AM".
+  - Date and time are formatted with `Intl.DateTimeFormat` in the system locale.
+  - The same line is used in Ready for you, the Artifacts tab, the chat card and the Context panel.
+  - On Home the line is prefixed with the project ("Envie · ").
+  - Kind, size and task number left the subline: the kind shows as the icon (with a tooltip), and the task is in the Context panel.
+- **Artifact title is the Context link.** The separate "Context" link is removed. The title is a button: hovering it colours and underlines it, and it has a focus ring.
+- **Decision cards follow the same pattern.** The question opens its Context panel, and the separate "Context" link is removed.
+- **"Files" tab renamed "File explorer"**: it is today's Explorer, unchanged.
 
 ## 4. Open questions
 
