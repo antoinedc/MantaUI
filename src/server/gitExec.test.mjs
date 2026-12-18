@@ -16,15 +16,15 @@ test("runs git with the argv as given (no shell) and returns stdout", async () =
   assert.equal(r.stdout, "out");
   assert.equal(calls[0].cmd, "git");
   assert.deepEqual(calls[0].args, ["-C", "/a b; rm -rf /", "status"]);
-  assert.equal(calls[0].opts.timeout, DEFAULT_GIT_TIMEOUT_MS);
   assert.ok(!calls[0].opts.shell);
+  assert.equal(calls[0].opts.timeout, undefined, "the timeout is the shared child deadline, not execFile's bare timer");
 });
 
 test("a per-call timeout wins over the default", async () => {
-  let seen;
-  const git = createGitRunner({ execFileImpl: (c, a, opts, cb) => { seen = opts.timeout; cb(null, "", ""); return { kill() {} }; } });
-  await git(["clone", "a", "b"], { timeoutMs: 300_000 });
-  assert.equal(seen, 300_000);
+  const git = createGitRunner({ execFileImpl: () => ({ kill() {} }), defaultTimeoutMs: 60_000 });
+  const t0 = Date.now();
+  await assert.rejects(git(["clone", "a", "b"], { timeoutMs: 200 }), /git clone timed out after 0s/);
+  assert.ok(Date.now() - t0 < 2000);
 });
 
 test("a failing git names git and carries its stderr, never 'tmux'", async () => {
@@ -35,10 +35,10 @@ test("a failing git names git and carries its stderr, never 'tmux'", async () =>
 });
 
 test("a timed-out git says which command timed out and after how long", async () => {
-  const git = createGitRunner({
-    execFileImpl: (c, a, o, cb) => { const e = new Error("killed"); e.killed = true; e.signal = "SIGTERM"; cb(e, "", ""); return { kill() {} }; },
-  });
-  await assert.rejects(git(["clone", "x", "y"], { timeoutMs: 300_000 }), (e) => /git clone timed out after 300s/.test(e.message) && !/tmux/.test(e.message));
+  let killed = false;
+  const git = createGitRunner({ execFileImpl: () => ({ kill() { killed = true; } }) });
+  await assert.rejects(git(["-C", "/x", "clone", "x", "y"], { timeoutMs: 1500 }), (e) => /^Error: git clone timed out after 2s$/.test(String(e)) && !/tmux/.test(e.message));
+  assert.ok(killed);
 });
 
 test("really kills a git that outlives its timeout", async () => {

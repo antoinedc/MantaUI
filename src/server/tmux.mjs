@@ -5,6 +5,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expandTilde, statePath } from "../shared/paths.mjs";
 import { atomicWrite } from "./storeUtils.mjs";
+import { armChildDeadline } from "./childDeadline.mjs";
 
 const FS = "\t";
 
@@ -47,13 +48,19 @@ export function spawnRun(cmd, args, timeoutMs = SPAWN_TIMEOUT_MS) {
     const p = cpSpawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], env: tmuxSpawnEnv() });
     let stdout = "", stderr = "";
     let settled = false;
-    const timeout = setTimeout(() => {
-      try { p.kill("SIGKILL"); } catch { /* already gone */ }
-      settled = true;
-      reject(new Error(`${cmd} timed out after ${timeoutMs / 1000}s`));
-    }, timeoutMs);
-    timeout.unref();
-    const finish = () => { if (!settled) { settled = true; clearTimeout(timeout); } };
+    // The deadline reads the child's pending exit first and never kills one that already exited (childDeadline.mjs): a
+    // frozen main thread must not turn a 10 ms tmux call into "timed out". tmux errors name the subcommand (`tmux
+    // new-window timed out after 10s`) so a log line says which call it was; callers match /timed out/ only.
+    const what = cmd === "tmux" && args?.[0] ? `${cmd} ${args[0]}` : cmd;
+    const deadline = armChildDeadline(p, timeoutMs, {
+      label: what,
+      onExpire() {
+        try { p.kill("SIGKILL"); } catch { /* already gone */ }
+        settled = true;
+        reject(new Error(`${what} timed out after ${timeoutMs / 1000}s`));
+      },
+    });
+    const finish = () => { if (!settled) { settled = true; deadline.clear(); } };
     p.stdout.on("data", (b) => (stdout += b.toString()));
     p.stderr.on("data", (b) => (stderr += b.toString()));
     p.on("error", (e) => { finish(); reject(e); });
