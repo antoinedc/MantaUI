@@ -7759,12 +7759,34 @@ export function createAgentsEngine({
         const awaitingReply = new Set((await taskQuestions?.pendingReplyFormIds?.()) ?? []);
         const everyone = (scanned ?? (await scan())).entries.filter((e) => !e.info.error);
         const lead = everyone.find((e) => e.info.role === "lead");
-        // the agents' own conversations were read above (the Architect's is never listed): the box-wide read below is for every other session
+        // the agents' own conversations were read above (the Architect's is never listed): the read below is for every other session
         const agentChats = new Set((await Promise.all(everyone.map(async (e) => (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId))).filter((x) => typeof x === "string" && x));
-        for (const q of held ?? (await oc.listQuestions?.()) ?? []) {
+        // The box's held forms (from opencode's event stream) cover every folder; opencode's own box-wide form list answers for ONE folder only
+        // (forms are location-scoped), so a chat in any other project folder would be missed and its turn left held with no card: when nothing
+        // is held, each running session's own list is read instead (a session waiting on a question has its turn in flight), the way the status
+        // reconcile reads asks.
+        const skipSession = (sid) => agentChats.has(sid) || delegate?.ownsSession?.(sid) || trials?.ownsSession?.(sid);
+        let forms;
+        if (held) forms = held.filter((q) => !skipSession(q?.sessionID));
+        else {
+          const others = ((await oc.listActiveSessionIds?.()) ?? []).filter((sid) => !skipSession(sid));
+          forms = (
+            await Promise.all(
+              others.map(async (sid) => {
+                try {
+                  return (await oc.listQuestions?.(sid)) ?? [];
+                } catch (err) {
+                  log.warn?.(`[agents] couldn't read the open questions of session ${sid}: ${err?.message ?? err}`);
+                  return [];
+                }
+              }),
+            )
+          ).flat();
+        }
+        for (const q of forms) {
           const first = Array.isArray(q?.questions) ? q.questions[0] : null;
           const text = String(first?.question || first?.header || "").trim();
-          if (!q?.id || !text || covered.has(String(q.id)) || awaitingReply.has(String(q.id)) || agentChats.has(q.sessionID) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
+          if (!q?.id || !text || covered.has(String(q.id)) || awaitingReply.has(String(q.id))) continue;
           const options = (Array.isArray(first?.options) ? first.options : []).map((o) => String(o?.label ?? "").trim()).filter(Boolean);
           out.push({ id: String(q.id), slug: lead?.slug ?? "manta", agentName: lead?.info.name ?? "Manta", sessionId: q.sessionID, question: text, options, askedAt: now() });
         }
