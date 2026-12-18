@@ -435,10 +435,10 @@ async function gitSpawnsDuring(fn) {
 test("a commit found not landed is asked about once per default-branch TIP: the same tip costs one git call, a moved tip a full check, and landing on the new tip ships it", () => run(async (f) => {
   const dir = mkdtempSync(join(tmpdir(), "tracker-landed-tip-"));
   try {
-    const repo = join(dir, "repo");
-    mkdirSync(repo);
-    git(repo, "init", "-q", "-b", "main");
-    commit(repo, "a.txt", "one\n", "base");
+    const origin = join(dir, "origin.git"), repo = join(dir, "repo");
+    git(dir, "init", "-q", "--bare", "-b", "main", origin);
+    git(dir, "clone", "-q", origin, repo);
+    commit(repo, "a.txt", "one\n", "base"); git(repo, "branch", "-M", "main"); git(repo, "push", "-q", "-u", "origin", "main"); git(repo, "remote", "set-head", "origin", "main");
     git(repo, "checkout", "-qb", "topic");
     const work = commit(repo, "t.txt", "t\n", "topic work");
     const other = commit(repo, "u.txt", "u\n", "more topic work");
@@ -457,12 +457,12 @@ test("a commit found not landed is asked about once per default-branch TIP: the 
     assert.equal(two.filter((a) => a.startsWith("for-each-ref")).length, 1, `one tip read for the pass (${two.join(" | ")})`);
     assert.equal((await gitSpawnsDuring(() => landed([other]))).length, 1, "and the second commit's answer was kept too");
     // the default branch moves (something else lands): the answer is asked again, in full
-    commit(repo, "v.txt", "v\n", "unrelated work on main");
+    commit(repo, "v.txt", "v\n", "unrelated work on main"); git(repo, "push", "-q", "origin", "main");
     const moved = await gitSpawnsDuring(async () => { answer = await landed([work]); });
     assert.equal(answer, false);
     assert.ok(moved.length > 1, `a moved tip is a full check: ${moved.join(" | ")}`);
     // the work lands on the new tip: it ships
-    git(repo, "merge", "-q", "--no-ff", "-m", "merge topic", "topic");
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge topic", "topic"); git(repo, "push", "-q", "origin", "main");
     assert.equal(await landed([work]), true);
     assert.equal(await landed([work, other]), true, "every version, kept for the one that landed first");
   } finally { rmSync(dir, { recursive: true, force: true }); }
