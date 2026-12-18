@@ -42,6 +42,8 @@ async function fixture(extra = {}) {
     sessions: { [SES]: { id: SES, directory: join(root, "dev", "home") } },
     questions: {},
     questionsFail: new Set(),
+    serverDir: "/srv/opencode-default-location",
+    activeFail: false,
     approvedModels: ["anthropic/claude-sonnet-5-5", "openai/gpt-6-sol"],
     cfg: { chatAutoAllow: true },
     gate: null,
@@ -132,9 +134,16 @@ async function fixture(extra = {}) {
         return { id };
       },
       listQuestions: async (sid) => {
-        if (sid === undefined) return Object.values(world.questions).flat(); // every pending form on the box
+        // opencode's box-wide form list is LOCATION-scoped (GET /api/form lists "pending forms for a location"; none is named, so only the
+        // server's default folder answers); a session's own list holds that session's forms wherever its folder is
+        if (sid === undefined) return Object.entries(world.questions).filter(([s]) => (world.sessions[s]?.directory ?? world.serverDir) === world.serverDir).flatMap(([, forms]) => forms);
         if (world.questionsFail.has(sid)) throw new Error("opencode down");
         return world.questions[sid] ?? [];
+      },
+      // a session waiting on a question has its turn in flight: it is listed as active
+      listActiveSessionIds: async () => {
+        if (world.activeFail) throw new Error("opencode down");
+        return Object.keys(world.questions).filter((s) => world.questions[s].length > 0);
       },
     },
     delegate,
@@ -1037,6 +1046,47 @@ test("D1 needsYou: a form whose placeholder reply is still being retried is alre
     ];
     const n = await f.engine.needsYou();
     assert.deepEqual(n.chatQuestions.map((q) => q.id), ["form_other"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("needsYou lists the pending forms of chats in EVERY project folder, not only the one folder opencode's box-wide list answers for", async () => {
+  const f = await fixture({ trials: { ownsSession: (sid) => sid === "ses_job" } });
+  try {
+    const ask = (id, sid, text) => ({ id, sessionID: sid, questions: [{ question: text, options: [{ label: "Yes" }] }] });
+    f.world.sessions.ses_ronda = { id: "ses_ronda", directory: f.folders[RONDA] };
+    f.world.sessions.ses_mantaui = { id: "ses_mantaui", directory: f.folders[MANTAUI] };
+    f.world.sessions.ses_here = { id: "ses_here", directory: f.world.serverDir }; // the folder the box-wide list does answer for
+    f.world.sessions.ses_job = { id: "ses_job", directory: f.folders[MANTAUI] };
+    f.world.questions.ses_ronda = [ask("form_ronda", "ses_ronda", "Ship the Ronda fix?")];
+    f.world.questions.ses_mantaui = [ask("form_mantaui", "ses_mantaui", "Ship the MantaUI fix?")];
+    f.world.questions.ses_here = [ask("form_here", "ses_here", "Ship from the default folder?")];
+    f.world.questions.ses_job = [ask("form_job", "ses_job", "A background job's")];
+    f.world.questions[SES] = [ask("form_dev", SES, "Which project?")];
+    const n = await f.engine.needsYou();
+    assert.deepEqual(n.chatQuestions.map((q) => q.id).sort(), ["form_dev", "form_here", "form_mantaui", "form_ronda"]);
+    const other = n.chatQuestions.find((q) => q.id === "form_mantaui");
+    assert.deepEqual([other.slug, other.sessionId, other.question], ["manta", "ses_mantaui", "Ship the MantaUI fix?"]);
+    assert.equal(n.count, n.questions.length + n.changes.length + n.reviews.length + n.chatQuestions.length, "the count includes them");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("needsYou reads each running chat's own forms: one that can't be read is skipped, and an unreadable list of running sessions loses only the other chats' cards", async () => {
+  const f = await fixture();
+  try {
+    f.world.sessions.ses_a = { id: "ses_a", directory: f.folders[RONDA] };
+    f.world.sessions.ses_b = { id: "ses_b", directory: f.folders[MANTAUI] };
+    f.world.questions.ses_a = [{ id: "form_a", sessionID: "ses_a", questions: [{ question: "A?" }] }];
+    f.world.questions.ses_b = [{ id: "form_b", sessionID: "ses_b", questions: [{ question: "B?" }] }];
+    f.world.questions[SES] = [{ id: "form_dev", sessionID: SES, questions: [{ question: "Dev?" }] }];
+    f.world.questionsFail.add("ses_a");
+    assert.deepEqual((await f.engine.needsYou()).chatQuestions.map((q) => q.id).sort(), ["form_b", "form_dev"]);
+    f.world.questionsFail.clear();
+    f.world.activeFail = true;
+    assert.deepEqual((await f.engine.needsYou()).chatQuestions.map((q) => q.id), ["form_dev"], "the agents' own conversations are still listed");
   } finally {
     await f.cleanup();
   }
