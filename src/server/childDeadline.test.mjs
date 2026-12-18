@@ -103,7 +103,8 @@ test("a hung child with a stall is killed only after the grace, with one late-de
 });
 
 test("a child that exited but whose pipe a grandchild holds open: expires after the grace, never hangs", async () => {
-  const script = `require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 7000)"], { stdio: ["ignore", "inherit", "inherit"] })`;
+  // unref'd, or the parent itself would stay alive waiting for it
+  const script = `require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 7000)"], { stdio: ["ignore", "inherit", "inherit"] }).unref()`;
   const { child, result } = underDeadline(script, 1000);
   const r = await result;
   child.stdout.destroy(); // let the test process go; the grandchild ends by itself
@@ -134,11 +135,11 @@ test("spawnGitLong: a hung git rejects 'timed out' at the limit and the child is
   const t0 = Date.now();
   await assert.rejects(
     spawnGitLong({
-      cwd: tmpdir(), args: ["status"], timeoutMs: 400,
+      cwd: tmpdir(), args: ["status"], timeoutMs: 1000,
       // stdin is /dev/null here, so no real git hangs on demand: a hung node stands in for it
       spawn: (_cmd, _args, o) => (child = spawn(NODE, ["-e", HANG], o)),
     }, { errorPrefix: "git push" }),
-    /^Error: git push timed out after 0\.4s$/,
+    /^Error: git push timed out after 1s$/,
   );
   assert.ok(Date.now() - t0 < 2500);
   await closed(child);
