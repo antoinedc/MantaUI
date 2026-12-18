@@ -348,6 +348,15 @@ test("a placeholder topic whose job the box has deleted is renamed from the mess
   });
 });
 
+test("a placeholder topic whose launching message the join check marked handoff-new is renamed from that message like any other", async () => {
+  await run({ jobs: [], history: launchHistory }, async (w) => {
+    handoffTopic(w, "t_new");
+    w.live.setRow({ sessionId: "ses_chat", messageId: "m_ask", topicId: "t_new", reason: "handoff-new", at: NOW - 3 * HOUR });
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_new").title, "Please add the invoice export to the billing page.");
+  });
+});
+
 test("a placeholder topic whose job is still there but has no real title is renamed from the launching message too", async () => {
   await run({ jobs: [untitled("j1")], history: launchHistory }, async (w) => {
     handoffTopic(w, "t_notitle", { jobId: "j1" });
@@ -488,5 +497,376 @@ test("a person's turn is unchanged: the work goes to the message that turn answe
     await w.engine.floorSweep();
     assert.equal(w.live.row("ses_chat", "m_request").topic_id, w.engine.topicOfJob("j1"));
     assert.equal(w.live.row("ses_chat", "m_person"), null);
+  });
+});
+
+// ---------- the hand-off join check ----------
+
+const settle = () => new Promise((r) => setTimeout(r, 30));
+/** History for the join tests: the launching message's text is readable, and `humansBefore` finds one message. */
+const joinHistory = (messages) => (a) => {
+  if (a.op === "humansBefore") return { rows: Object.entries(messages).map(([id, text], i) => ({ id, at: NOW - (3 + i) * HOUR, text })).slice(0, 1) };
+  if (a.op === "texts") return { texts: Object.fromEntries(a.ids.map((id) => [id, messages[id] ?? ""])) };
+  return {};
+};
+/** A check that waits until the test lets it answer. */
+const heldCheck = () => {
+  const gate = { release: null, calls: 0 };
+  const p = new Promise((r) => (gate.release = r));
+  gate.fn = async () => {
+    gate.calls++;
+    return p;
+  };
+  return gate;
+};
+
+test("join check: unplaced hand-off work joins the open topic the model names — in the next pass, not inside the sweep — and nothing new is made", async () => {
+  await run({ jobs: [job("j1", { title: "Drop the URL field" })], history: joinHistory({ m_ask: "the review flagged the URL field too, drop it" }), joinCheck: async () => "t_plugin" }, async (w) => {
+    w.topic("t_plugin", { title: "Claude plugin 2.0.2 review flags", messages: ["m_old"] });
+    assert.equal(await w.engine.floorSweep(), 0, "the sweep starts the check and moves on");
+    assert.equal(w.engine.topicOfJob("j1"), null);
+    await settle();
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.equal(w.engine.topicOfJob("j1"), "t_plugin");
+    assert.deepEqual(w.live.row("ses_chat", "m_ask").topic_id, "t_plugin");
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff-joined");
+    assert.deepEqual({ ...w.live.jobSource("j1") }, { session_id: "ses_chat", message_id: "m_ask" });
+    assert.deepEqual(w.live.topicsOfThread("ses_chat").map((t) => t.id), ["t_plugin"]);
+    assert.equal(w.live.topic("t_plugin").title, "Claude plugin 2.0.2 review flags", "title untouched");
+    assert.equal(w.rec.join.length, 1);
+    assert.match(w.rec.join[0].instruction, /t_plugin \| Claude plugin 2\.0\.2 review flags/);
+    assert.match(w.rec.join[0].instruction, /drop it/);
+  });
+});
+
+test("join check: a held check does not hold the sweep back (other work is placed in the same pass)", async () => {
+  const gate = heldCheck();
+  const jobs = [job("j_wait", { childSessionID: "ses_c1" }), job("j_known", { childSessionID: "ses_c2" })];
+  await run({ jobs, sourceMessages: { ses_c1: "m_new", ses_c2: "m_in" }, history: joinHistory({ m_new: "something", m_in: "other" }), joinCheck: gate.fn }, async (w) => {
+    w.topic("t_a", { title: "Open one", messages: ["m_in"] });
+    const t0 = Date.now();
+    assert.equal(await w.engine.floorSweep(), 1, "the job whose message is already in a topic is placed at once");
+    assert.ok(Date.now() - t0 < 1000);
+    await settle();
+    assert.equal(gate.calls, 1);
+    assert.equal(w.engine.topicOfJob("j_known"), "t_a");
+    assert.equal(w.engine.topicOfJob("j_wait"), null);
+    gate.release("new");
+  });
+});
+
+test("join check: one check per launching message, however many jobs it started; they land together", async () => {
+  const jobs = [job("j1"), job("j2", { createdAt: NOW - 30 * 60_000 })];
+  await run({ jobs, history: joinHistory({ m_ask: "keep going on the review" }), joinCheck: async () => "t_a" }, async (w) => {
+    w.topic("t_a", { title: "Review", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    await w.engine.floorSweep();
+    assert.equal(w.rec.join.length, 1);
+    assert.equal(w.engine.topicOfJob("j1"), "t_a");
+    assert.equal(w.engine.topicOfJob("j2"), "t_a");
+    assert.equal(w.live.topicsOfThread("ses_chat").length, 1);
+  });
+});
+
+test("join check: at most two checks run at once; the others wait for a free place", async () => {
+  const gate = heldCheck();
+  const jobs = ["a", "b", "c"].map((x) => job(`j_${x}`, { childSessionID: `ses_${x}` }));
+  const sourceMessages = { ses_a: "m_a", ses_b: "m_b", ses_c: "m_c" };
+  await run({ jobs, sourceMessages, history: joinHistory({ m_a: "a", m_b: "b", m_c: "c" }), joinCheck: gate.fn }, async (w) => {
+    w.topic("t_a", { messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(gate.calls, 2);
+    gate.release("new");
+    await settle();
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(gate.calls, 3, "the third starts once a place is free");
+    await w.engine.floorSweep();
+    assert.equal(w.live.topicsOfThread("ses_chat").filter((t) => t.createdBy === "handoff").length, 3);
+  });
+});
+
+test("join check: 'new' makes a topic as today, marked handoff-new; a check that fails, times out, or answers something unreadable makes one marked handoff and logs why", async () => {
+  const cases = [
+    ["new", "handoff-new", null],
+    ["t_not_listed", "handoff", /couldn't be read/],
+    ["t_a and t_b", "handoff", /couldn't be read/],
+    [async () => { throw new Error("background budget"); }, "handoff", /background budget/],
+    [() => new Promise(() => {}), "handoff", /no answer within/],
+  ];
+  for (const [answer, reason, log] of cases) {
+    await run({ jobs: [job("j1", { title: "Add yearly billing" })], history: joinHistory({ m_ask: "add a yearly billing option" }), joinCheck: typeof answer === "function" ? answer : async () => answer, joinTimeoutMs: 50 }, async (w) => {
+      w.topic("t_a", { title: "Plugin review", messages: ["m_old"] });
+      await w.engine.floorSweep();
+      await new Promise((r) => setTimeout(r, 100));
+      await w.engine.floorSweep();
+      const t = w.live.topicsOfThread("ses_chat").find((x) => x.createdBy === "handoff");
+      assert.ok(t, `a new topic for ${String(answer)}`);
+      assert.equal(w.live.row("ses_chat", "m_ask").reason, reason);
+      assert.equal(w.engine.topicOfJob("j1"), t.id);
+      if (log) assert.ok(w.rec.logs.some((l) => log.test(l)), `logged: ${w.rec.logs.join(" / ")}`);
+    });
+  }
+});
+
+test("join check: with no open topic no call is made; a done topic is not offered, and one that is done by the time the answer lands is refused", async () => {
+  await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }), joinCheck: async () => "t_done" }, async (w) => {
+    w.topic("t_done", { title: "Finished earlier", messages: ["m_old"], doneAt: NOW - HOUR });
+    await w.engine.floorSweep();
+    await settle();
+    await w.engine.floorSweep();
+    assert.equal(w.rec.join.length, 0, "nothing open: no model call");
+    assert.equal(w.live.topicsOfThread("ses_chat").filter((t) => t.createdBy === "handoff").length, 1);
+  });
+  const gate = heldCheck();
+  await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }), joinCheck: gate.fn }, async (w) => {
+    w.topic("t_a", { title: "Open when asked", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.match(w.rec.join[0].instruction, /t_a/);
+    w.live.setDone({ id: "t_a", at: NOW, kind: "done" });
+    gate.release("t_a");
+    await settle();
+    await w.engine.floorSweep();
+    assert.notEqual(w.engine.topicOfJob("j1"), "t_a", "never joins a topic that closed while the model thought");
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff");
+  });
+});
+
+test("join check: if the message got a row while the model thought (the person moved it), the answer is not applied", async () => {
+  const gate = heldCheck();
+  await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }), joinCheck: gate.fn }, async (w) => {
+    w.topic("t_a", { title: "A", messages: ["m_old"] });
+    w.topic("t_b", { title: "B", messages: ["m_old2"] });
+    await w.engine.floorSweep();
+    await settle();
+    w.live.setRow({ sessionId: "ses_chat", messageId: "m_ask", topicId: "t_b", reason: "moved" });
+    gate.release("t_a");
+    await settle();
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j1"), "t_b");
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "moved");
+  });
+});
+
+test("join check: the existing rules come first — a message already in a topic, a continued job, a source conversation — and none of them asks the model", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: "m_in" }, history: joinHistory({ m_in: "x" }), joinCheck: async () => "t_b" }, async (w) => {
+    w.topic("t_a", { messages: ["m_in"] });
+    w.topic("t_b", { messages: ["m_other"] });
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j1"), "t_a");
+    assert.equal(w.rec.join.length, 0);
+    assert.deepEqual({ ...w.live.jobSource("j1") }, { session_id: "ses_chat", message_id: "m_in" }, "the placement records its launching message");
+  });
+});
+
+test("join check: a launching message typed in an EARLIER part of the hand-off chain is read from that part, and the work is placed on it", async () => {
+  // the request names the message AND the session it lives in; the job's parent (the live chat) is a later part that has never seen it
+  const history = (a) => {
+    if (a.op === "texts") return { texts: a.sessionId === "ses_part1" ? { m_ask: "the review flagged the URL field too, drop it" } : {} };
+    return {};
+  };
+  await run({ successors: { ses_part1: "ses_chat" }, jobs: [job("j1", { childSessionID: "ses_c1", title: "Drop the URL field" })], sourceMessages: { ses_c1: { messageId: "m_ask", sessionId: "ses_part1" } }, history, joinCheck: async () => "t_plugin" }, async (w) => {
+    w.topic("t_plugin", { title: "Claude plugin 2.0.2 review flags", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(w.rec.join.length, 1, "the check ran: the message text was found");
+    assert.match(w.rec.join[0].instruction, /drop it/);
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.equal(w.engine.topicOfJob("j1"), "t_plugin");
+    assert.equal(w.live.row("ses_part1", "m_ask").topic_id, "t_plugin", "the row is where the message lives");
+    assert.equal(w.live.row("ses_chat", "m_ask"), null);
+    assert.deepEqual({ ...w.live.jobSource("j1") }, { session_id: "ses_part1", message_id: "m_ask" });
+  });
+});
+
+test("join check: a request session that is not part of this project chat is ignored — the message is paired with the job's parent, so the work is still placed", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: { messageId: "m_ask", sessionId: "ses_elsewhere" } }, history: joinHistory({ m_ask: "keep going on the review" }), joinCheck: async () => "new" }, async (w) => {
+    w.topic("t_a", { messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    await w.engine.floorSweep();
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff-new");
+    assert.equal(w.live.row("ses_elsewhere", "m_ask"), null);
+    assert.ok(w.engine.topicOfJob("j1"));
+    assert.equal(await w.engine.floorSweep(), 0, "placed for good: not tried again");
+  });
+});
+
+test("join check: a message the request names with no session of its own is read from the job's parent, as before", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: "m_ask" }, history: joinHistory({ m_ask: "keep going on the review" }), joinCheck: async () => "new" }, async (w) => {
+    w.topic("t_a", { messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(w.rec.join.length, 1);
+    await w.engine.floorSweep();
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff-new");
+  });
+});
+
+// A launch the CALLER did not name a message for (the intake took "the latest ask", `guessed`) can carry a message that is a different ask than the one the work
+// ran for: two asks typed close together, a title about one and a message about the other. Such a message is not the work's own words, and it is not a way to
+// place the work either: the check reads the job's own brief, its answer applies to that job alone, and the message's row (or lack of one) never joins the job to a topic.
+const GUESSED = { messageId: "m_other", sessionId: "ses_chat", guessed: true };
+const BRIEF = "Stop duplicate places showing up in one reel: compare the pairs and keep one.";
+const brief = (extra = "") => `${BRIEF}${extra}\n\n---\nProject brief the server appended: never shown to the check.`;
+const sweepTwice = async (w) => {
+  await w.engine.floorSweep();
+  await settle();
+  await w.engine.floorSweep();
+};
+
+test("join check: a guessed launching message is not what the check reads — it is shown the job's own brief (without the project brief the server appends) and the request title", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, requestTitles: { ses_c1: "Duplicate places in a reel" }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: async () => "t_a" }, async (w) => {
+    w.topic("t_a", { title: "Duplicate places", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(w.rec.join.length, 1);
+    const asked = w.rec.join[0].instruction;
+    assert.match(asked, /Stop duplicate places showing up in one reel/);
+    assert.doesNotMatch(asked, /background processes/, "the other ask is never shown as the work's own words");
+    assert.doesNotMatch(asked, /Project brief the server appended/);
+    assert.match(asked, /Title of the request: Duplicate places in a reel/);
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.equal(w.engine.topicOfJob("j1"), "t_a");
+    assert.equal(w.live.row("ses_chat", "m_other"), null, "the guessed message is not put in the topic the work joined");
+    assert.equal(w.live.jobSource("j1"), null, "and the job does not follow it if the person moves it");
+    assert.equal(w.rec.history.filter((h) => h.op === "texts").length, 0, "the message was never read");
+  });
+});
+
+test("join check: a confirmed launching message is still what the check reads, even when the job has a brief — and it places the work as before", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: { messageId: "m_ask", sessionId: "ses_chat", guessed: false } }, history: joinHistory({ m_ask: "the review flagged the URL field too, drop it" }), joinCheck: async () => "t_a" }, async (w) => {
+    w.topic("t_a", { title: "Review", messages: ["m_old"] });
+    await sweepTwice(w);
+    assert.match(w.rec.join[0].instruction, /drop it/);
+    assert.doesNotMatch(w.rec.join[0].instruction, /Stop duplicate places/);
+    assert.equal(w.live.row("ses_chat", "m_ask").topic_id, "t_a");
+    assert.deepEqual({ ...w.live.jobSource("j1") }, { session_id: "ses_chat", message_id: "m_ask" });
+  });
+});
+
+test("join check: a guessed message and a job with no brief to show — nothing is asked (the message is not shown instead); the work gets a topic of its own", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: "" })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "keep going on the review" }), joinCheck: async () => "t_a" }, async (w) => {
+    w.topic("t_a", { title: "Review", messages: ["m_old"] });
+    await sweepTwice(w);
+    assert.equal(w.rec.join.length, 0);
+    assert.notEqual(w.engine.topicOfJob("j1"), "t_a");
+    assert.ok(w.engine.topicOfJob("j1"));
+  });
+});
+
+test("join check: two jobs that guessed the same message are each judged on their own brief — one joins a topic, the other (answered 'new') does NOT follow it there through the shared message", async () => {
+  const jobs = [job("j_reel", { childSessionID: "ses_c1", prompt: brief(" First job.") }), job("j_proc", { childSessionID: "ses_c2", createdAt: NOW - 30 * 60_000, prompt: "Map every background process the box runs." })];
+  await run({ jobs, sourceMessages: { ses_c1: GUESSED, ses_c2: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: async (a) => (/Map every background/.test(a.instruction) ? "new" : "t_reel") }, async (w) => {
+    w.topic("t_reel", { title: "Duplicate places", messages: ["m_old"] });
+    await sweepTwice(w);
+    assert.equal(w.rec.join.length, 2, "one check per job");
+    assert.ok(w.rec.join.some((c) => /First job\./.test(c.instruction) && !/Map every background/.test(c.instruction)));
+    assert.ok(w.rec.join.some((c) => /Map every background/.test(c.instruction) && !/First job\./.test(c.instruction)));
+    assert.equal(w.engine.topicOfJob("j_reel"), "t_reel");
+    const proc = w.engine.topicOfJob("j_proc");
+    assert.ok(proc && proc !== "t_reel", "the job the model said 'new' for has a topic of its own");
+    assert.equal(w.live.row("ses_chat", "m_other"), null, "the guessed message is in no topic: not the other job's, and not the one made for the job that was told 'new' (it is not that job's ask either)");
+    assert.deepEqual(w.live.membersOfTopic(proc), []);
+  });
+});
+
+test("join check: the order of the two guessed jobs does not matter — the 'new' job placed first does not take the message, and the other still joins by its own check", async () => {
+  const jobs = [job("j_proc", { childSessionID: "ses_c2", createdAt: NOW - 90 * 60_000, prompt: "Map every background process the box runs." }), job("j_reel", { childSessionID: "ses_c1", prompt: brief() })];
+  await run({ jobs, sourceMessages: { ses_c1: GUESSED, ses_c2: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: async (a) => (/Map every background/.test(a.instruction) ? "new" : "t_reel") }, async (w) => {
+    w.topic("t_reel", { title: "Duplicate places", messages: ["m_old"] });
+    await sweepTwice(w);
+    assert.equal(w.engine.topicOfJob("j_reel"), "t_reel");
+    assert.notEqual(w.engine.topicOfJob("j_proc"), "t_reel");
+    assert.equal(w.live.row("ses_chat", "m_other"), null);
+  });
+});
+
+test("join check: a guessed message that already sits in a topic does not put the work there — the check still runs, and without a join the work gets a topic of its own (the message stays where it is)", async () => {
+  for (const [answer, label] of [["new", "the model says new"], [async () => { throw new Error("background budget"); }, "the check fails"]]) {
+    await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: typeof answer === "function" ? answer : async () => answer }, async (w) => {
+      w.topic("t_other", { title: "Background processes", messages: ["m_other"] });
+      await sweepTwice(w);
+      assert.equal(w.rec.join.length, 1, `${label}: the message having a row does not skip the check`);
+      const own = w.engine.topicOfJob("j1");
+      assert.ok(own && own !== "t_other", `${label}: not the message's topic`);
+      assert.equal(w.live.row("ses_chat", "m_other").topic_id, "t_other");
+      assert.deepEqual(w.live.membersOfTopic(own), [], "a topic of its own, without the guessed message");
+      assert.equal(w.live.jobSource("j1"), null);
+    });
+  }
+});
+
+test("join check: a guessed message already in a topic — the model may still name another open topic for the work, and the message stays where it is", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "x" }), joinCheck: async () => "t_reel" }, async (w) => {
+    w.topic("t_other", { title: "Background processes", messages: ["m_other"] });
+    w.topic("t_reel", { title: "Duplicate places", messages: ["m_old"] });
+    await sweepTwice(w);
+    assert.equal(w.engine.topicOfJob("j1"), "t_reel");
+    assert.equal(w.live.row("ses_chat", "m_other").topic_id, "t_other");
+  });
+});
+
+test("join check: a guessed message whose topic is the right one is found by the check like any other open topic (it is offered, not assumed)", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: "Add the yearly billing option." })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "add yearly billing" }), joinCheck: async () => "t_billing" }, async (w) => {
+    w.topic("t_billing", { title: "Yearly billing", messages: ["m_other"] });
+    await sweepTwice(w);
+    assert.match(w.rec.join[0].instruction, /t_billing \| Yearly billing/);
+    assert.equal(w.engine.topicOfJob("j1"), "t_billing");
+  });
+});
+
+test("a guessed launching message already in a topic does not place the work there even when no check can run (no check dependency): the work gets a topic of its own", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }) }, async (w) => {
+    w.topic("t_other", { title: "Background processes", messages: ["m_other"] });
+    assert.equal(await w.engine.floorSweep(), 1);
+    const own = w.engine.topicOfJob("j1");
+    assert.ok(own && own !== "t_other", "not the topic the guessed message sits in");
+    assert.equal(w.live.row("ses_chat", "m_other").topic_id, "t_other", "the message stays where it is");
+    assert.deepEqual(w.live.membersOfTopic(own), [], "a topic of its own, without the guessed message");
+    assert.equal(w.live.jobSource("j1"), null);
+  });
+});
+
+test("a guessed launching message with no row and no check is not made a member of the work's topic, and a second job that guessed it does not follow the first into that topic", async () => {
+  const jobs = [job("j1", { childSessionID: "ses_c1", prompt: brief() }), job("j2", { childSessionID: "ses_c2", createdAt: NOW - 30 * 60_000, prompt: "Map every background process the box runs." })];
+  await run({ jobs, sourceMessages: { ses_c1: GUESSED, ses_c2: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }) }, async (w) => {
+    assert.equal(await w.engine.floorSweep(), 2);
+    const [a, b] = [w.engine.topicOfJob("j1"), w.engine.topicOfJob("j2")];
+    assert.ok(a && b && a !== b, "each job has a topic of its own");
+    assert.equal(w.live.row("ses_chat", "m_other"), null, "the guessed message is in neither");
+    assert.deepEqual(w.live.membersOfTopic(a), []);
+  });
+});
+
+test("a guessed launching message is never the work's topic title either: with no usable title of its own the topic waits for the job's real title", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", title: "Untitled task", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "Also map out the background processes." }) }, async (w) => {
+    await w.engine.floorSweep();
+    const own = w.engine.topicOfJob("j1");
+    assert.ok(own);
+    assert.equal(w.live.topic(own).title, "New topic", "not the first sentence of the guessed message");
+    assert.equal(w.rec.history.filter((h) => h.op === "texts").length, 0, "the message was never read");
+  });
+});
+
+test("a guessed launching message and a topic the launch NAMED: the work joins the named topic and the guessed message is not made a member of it", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1", topicId: "t_named", prompt: brief() })], sourceMessages: { ses_c1: GUESSED }, history: joinHistory({ m_other: "also map out the background processes" }), joinCheck: async () => "new" }, async (w) => {
+    w.topic("t_named", { title: "Duplicate places", messages: ["m_old"] });
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.equal(w.engine.topicOfJob("j1"), "t_named");
+    assert.equal(w.live.row("ses_chat", "m_other"), null);
+    assert.equal(w.live.jobSource("j1"), null);
+    assert.equal(w.rec.join.length, 0, "a named topic comes before the check");
+  });
+});
+
+test("join check: a box with no check dependency places work exactly as before", async () => {
+  await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }) }, async (w) => {
+    w.topic("t_a", { messages: ["m_old"] });
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff");
   });
 });

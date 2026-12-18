@@ -4,12 +4,17 @@
 // one just gains the work. A recurring schedule never makes a topic: it is linked to the topic its message already has, else it stays with the chat.
 // Deterministic: no model.
 //
+// One exception to "no model": when a hand-off's launching message has no topic and no rule above finds one, ONE cheap check (`joinCheck.mjs`) may place the work in
+// an open topic of the same thread that it belongs to. It runs in the background (never inside the sweep's await), at most two at a time, once per launching
+// message; every failure is a new topic, as before.
+//
 // The floor is driven by facts the box already keeps, not by a hook inside the delegate engine: the sweep (and a debounced nudge on `delegate.updated`
 // / `schedule.updated`) lists jobs and schedules made in the last day, and a durable link row (`topic_job`, `topic_schedule`) says which ones are done.
 import { newTopicId } from "./liveStore.mjs";
-import { displayTitle } from "../jobTitle.mjs";
+import { displayTitle, briefHead } from "../jobTitle.mjs";
 import { sha } from "./unitPlan.mjs";
 import { isPlaceholderTitle } from "./titles.mjs";
+import { buildJoinPrompt, readJoinAnswer, JOIN_MAX_CANDIDATES, JOIN_TIMEOUT_MS } from "./joinCheck.mjs";
 
 const DAY_MS = 24 * 3600_000;
 const PER_SWEEP = 10;
@@ -18,6 +23,11 @@ const NO_TOPIC_RETRY_MS = 10 * 60_000;
 const FALLBACK_TITLE = "New topic";
 /** What `messageForLaunch` answers when the launching turn is a program's (a scheduled prompt, a peer, a webhook): no message of the founder's started this work. */
 export const BACKGROUND_TURN = Symbol("background-turn");
+/** At most this many join checks run at once, box-wide. */
+const JOIN_MAX_IN_FLIGHT = 2;
+/** An answer waits in memory this long for the next pass to place the work. */
+const JOIN_ANSWER_KEEP_MS = 5 * 60_000;
+const HOUR_MS = 3600_000;
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const looksLikeSlug = (s) => /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(String(s ?? "").trim());
 /** The first sentence of a text, as a topic title (≤ 80 characters, never a slug). */
@@ -39,12 +49,17 @@ export function createFloor({ core, d }) {
   const noTopicAt = new Map();
   let busy = null;
   let nudge = null;
+  /** Join checks by launching message (`session|message`): `{ state: "running" }` or `{ state: "done", outcome, at }`. In memory only: a restart asks again, nothing was written. */
+  const checks = new Map();
+  let checksInFlight = 0;
+  /** The launching message of a job that is waiting for its check (so a pass doesn't read the history again). */
+  const launchOf = new Map();
 
   /**
    * The contract's `engine.ensureTopicForWork` (§7).
    * @returns {{ topicId: string|null }}
    */
-  function ensureTopicForWork({ sessionId, messageId = null, kind = "delegate", title, jobId = null, scheduleJobId = null, namedTopicId = null, at = core.now() }) {
+  function ensureTopicForWork({ sessionId, messageId = null, kind = "delegate", title, jobId = null, scheduleJobId = null, namedTopicId = null, at = core.now(), reason = "handoff" }) {
     const where = core.threadOfSession(sessionId);
     if (!where) return { topicId: null };
     const { thread } = where;
@@ -58,9 +73,9 @@ export function createFloor({ core, d }) {
       const first = titleFromText(title, "");
       const clean = first && !isPlaceholder(first) ? first : FALLBACK_TITLE;
       if (!live.topic(topicId)) live.createTopic({ id: topicId, project: thread.project, threadKey: thread.key, title: clean, createdBy: "handoff", at });
-      if (messageId) live.setRow({ sessionId, messageId, topicId, reason: "handoff", at });
+      if (messageId) live.setRow({ sessionId, messageId, topicId, reason, at });
     }
-    if (jobId) live.linkJob(jobId, topicId, at);
+    if (jobId) live.linkJob(jobId, topicId, at, messageId ? { sessionId, messageId } : null);
     if (scheduleJobId) live.linkSchedule(scheduleJobId, topicId);
     return { topicId };
   }
@@ -82,25 +97,36 @@ export function createFloor({ core, d }) {
   }
 
   /**
-   * The human message a launch came from: the request the work ran for names it; else the message the launching turn answers; else the newest message a person typed
-   * before the launch. A launch made in a turn a PROGRAM started (`BACKGROUND_TURN`) has no such message: no founder message started it, and the request record's
-   * source and the newest human message are only guesses (the tracker falls back to the newest human message when the turn is not one), so neither is used.
+   * The human message a launch came from, and the session it lives in: the request the work ran for names both (after a hand-off the message is often in an
+   * EARLIER part of the chain than `sessionId`, the session the work was started from; reading it there finds nothing); else the message the launching turn answers;
+   * else the newest message a person typed in `sessionId` before the launch. The request's session is used only when it belongs to the same project chat as
+   * `sessionId` (a row can't be placed anywhere else); otherwise the message is paired with `sessionId`. A launch made in a turn a PROGRAM started
+   * (`BACKGROUND_TURN`) has no such message: no founder message started it, and the request record's source and the newest human message are only guesses (the
+   * tracker falls back to the newest human message when the turn is not one), so neither is used.
+   * `guessed` (see `sourceOfChild`): the caller did not name the message when the work launched; the intake took "the latest ask", so it can be another ask than
+   * the job's own. The floor then never reads it to the join check, places the work through its row, or puts it in the job's topic.
+   * @returns {Promise<{ messageId: string, sessionId: string, guessed?: boolean }|typeof BACKGROUND_TURN|null>}
    */
   async function messageForLaunch({ sessionId, childSessionId, turnMessageId = null, at }) {
     const turn = turnMessageId ? await turnMessage({ sessionId, turnMessageId, at }) : null;
     if (turn === BACKGROUND_TURN) return BACKGROUND_TURN;
     try {
-      const fromRequest = childSessionId ? await d.sourceMessageOfChild?.(childSessionId) : null;
-      if (fromRequest) return fromRequest;
+      const fromRequest = childSessionId ? await d.sourceOfChild?.(childSessionId) : null;
+      if (fromRequest?.messageId) {
+        const theirs = fromRequest.sessionId && fromRequest.sessionId !== sessionId ? core.threadOfSession(fromRequest.sessionId) : null;
+        const sameChat = theirs && theirs.thread.key === core.threadOfSession(sessionId)?.thread.key;
+        return { messageId: fromRequest.messageId, sessionId: sameChat ? fromRequest.sessionId : sessionId, ...(fromRequest.guessed ? { guessed: true } : {}) };
+      }
     } catch (e) {
       core.warnOnce("floor:request", "[topics] the request record of a launch couldn't be read:", e?.message ?? e);
     }
-    if (turn) return turn;
+    if (turn) return { messageId: turn, sessionId };
     try {
       const r = await d.history?.({ op: "humansBefore", sessionId, at, limit: 8, maxChars: 600 });
       const rows = r?.rows ?? [];
       const why = (await core.personTest())([...rows].reverse());
-      return rows.find((m) => !why.get(m.id))?.id ?? null;
+      const id = rows.find((m) => !why.get(m.id))?.id ?? null;
+      return id ? { messageId: id, sessionId } : null;
     } catch (e) {
       core.warnOnce("floor:history", "[topics] the message a launch came from couldn't be read:", e?.message ?? e);
       return null;
@@ -197,7 +223,7 @@ export function createFloor({ core, d }) {
       for (const topic of live.topicsOfThread(thread.key)) {
         if (renamed >= PER_SWEEP) return renamed;
         if (topic.createdBy !== "handoff" || topic.titleSource !== "handoff" || !isPlaceholder(topic.title)) continue;
-        const launch = live.membersOfTopic(topic.id).find((m) => m.reason === "handoff");
+        const launch = live.membersOfTopic(topic.id).find((m) => String(m.reason).startsWith("handoff"));
         const via = launch ? { sessionId: launch.session_id, messageId: launch.message_id } : {};
         let title = null;
         for (const { job_id } of live.jobsOfTopic(topic.id)) {
@@ -219,6 +245,106 @@ export function createFloor({ core, d }) {
     return renamed;
   }
 
+  // ---------- the join check ----------
+
+  // One check per launching message, so every job it started lands together. A guessed message is not their common ask: each job is judged on its own brief, so each has its own check.
+  const checkKey = (sessionId, messageId, jobId = null) => (jobId ? `${sessionId}|${messageId}|${jobId}` : `${sessionId}|${messageId}`);
+  /** What a job is, in words, for a check whose message is only a guess: the job's own brief (never the project brief the server appends). */
+  const briefOf = (j) => clip(briefHead(j.prompt), 600);
+  const warnJoin = (cause, e) => core.warnOnce(`join:${cause}:${Math.floor(core.now() / HOUR_MS)}`, `[topics] a hand-off's join check wasn't used (${cause}); a new topic is made:`, e?.message ?? e ?? "");
+
+  /** The open topics of a thread a hand-off could join: not done, newest activity first, at most JOIN_MAX_CANDIDATES. */
+  async function joinCandidates(thread) {
+    const { list } = await core.summaries(thread);
+    return list
+      .filter((s) => s.status !== "done")
+      .slice(0, JOIN_MAX_CANDIDATES)
+      .map((s) => ({ id: s.id, title: s.title, asked: live.note(s.id)?.asked ?? "" }));
+  }
+
+  /**
+   * Ask the model, in the background, which open topic of the thread (if any) one launching message's work belongs to. Never rejects, never blocks: the answer
+   * is kept for the next pass. The outcome is `join` (a candidate id), `new` (the model said so), `none` (no open topic: no call made) or `unchecked` (the
+   * check couldn't run or its answer wasn't usable).
+   */
+  async function startCheck(key, { messageSessionId, messageId, thread, j, guessed = false }) {
+    let outcome = { kind: "unchecked" };
+    try {
+      const candidates = await joinCandidates(thread);
+      if (!candidates.length) outcome = { kind: "none" };
+      else {
+        // What the work is, in words: the launching message, unless the request store only guessed it; then only the job's own brief (never the guessed message).
+        let message = guessed ? briefOf(j) : "";
+        if (!message && !guessed) {
+          try {
+            const r = await d.history?.({ op: "texts", sessionId: messageSessionId, ids: [messageId], maxChars: 600 });
+            message = String(r?.texts?.[messageId] ?? "");
+          } catch (e) {
+            warnJoin("the launching message couldn't be read", e);
+          }
+        }
+        if (message) {
+          let requestTitle = null;
+          try {
+            requestTitle = j.childSessionID ? await d.requestTitleOfChild?.(j.childSessionID) : null;
+          } catch (e) {
+            core.warnOnce("floor:request-title", "[topics] the title of a request couldn't be read:", e?.message ?? e);
+          }
+          const prompt = buildJoinPrompt({ message, requestTitle, candidates });
+          const controller = new AbortController();
+          let timer = null;
+          try {
+            const text = await Promise.race([
+              d.joinCheck({ instruction: prompt, sessionId: j.parentSessionID, signal: controller.signal }),
+              new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`no answer within ${(d.joinTimeoutMs ?? JOIN_TIMEOUT_MS) / 1000} s`)), d.joinTimeoutMs ?? JOIN_TIMEOUT_MS);
+                timer.unref?.();
+              }),
+            ]);
+            const answer = readJoinAnswer(text, candidates);
+            if (answer === null) warnJoin("the answer couldn't be read", String(text ?? "").slice(0, 80));
+            else outcome = answer === "new" ? { kind: "new" } : { kind: "join", topicId: answer };
+          } catch (e) {
+            controller.abort();
+            warnJoin(String(e?.message ?? e).slice(0, 60), e);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+      }
+    } catch (e) {
+      warnJoin("the open topics couldn't be read", e);
+    } finally {
+      checksInFlight--;
+      checks.set(key, { state: "done", outcome, at: core.now() });
+    }
+    soon(200);
+  }
+
+  /**
+   * What to do with a hand-off whose launching message no rule has placed: wait for its check, or place it by the outcome. `null` = no check applies (today's
+   * placement). Starts a check when none exists and there is room; the job then waits for a later pass.
+   * @returns {{ wait: true }|{ outcome: object }|null}
+   */
+  function joinDecision(j, thread, { sessionId, messageId, guessed = false }) {
+    if (typeof d.joinCheck !== "function") return null;
+    // A guessed message says nothing about this job, so whether it already has a row says nothing either: the job is judged on its own brief, or not at all.
+    if (guessed && !briefOf(j)) return { outcome: { kind: "unchecked" } };
+    if (!guessed && live.row(sessionId, messageId)) return null; // the message is in a topic (or was moved out of one on purpose): the existing rules decide
+    const key = checkKey(sessionId, messageId, guessed ? j.id : null);
+    const c = checks.get(key);
+    if (c?.state === "running") return { wait: true };
+    if (c) return { outcome: c.outcome };
+    if (checksInFlight >= JOIN_MAX_IN_FLIGHT) return { wait: true };
+    checksInFlight++;
+    checks.set(key, { state: "running" });
+    void startCheck(key, { messageSessionId: sessionId, messageId, thread, j, guessed }); // background on purpose: the sweep must not wait for a model
+    return { wait: true };
+  }
+  const pruneChecks = () => {
+    for (const [k, c] of checks) if (c.state === "done" && core.now() - c.at > JOIN_ANSWER_KEEP_MS) checks.delete(k);
+  };
+
   const kindOfJob = (j) => (j.startedFrom === "agent-chat" ? "task" : j.agentName || j.specialist === true ? "handoff" : "delegate");
 
   async function floorJobs() {
@@ -226,6 +352,9 @@ export function createFloor({ core, d }) {
     const cutoff = core.now() - DAY_MS;
     const fresh = idx.list.filter((j) => !j.supersededBy && j.parentSessionID && (j.createdAt ?? 0) >= cutoff && !skipped.has(j.id));
     if (!fresh.length) return 0;
+    pruneChecks();
+    const freshIds = new Set(fresh.map((j) => j.id));
+    for (const id of launchOf.keys()) if (!freshIds.has(id)) launchOf.delete(id);
     const known = live.knownJobs(fresh.map((j) => j.id));
     let done = 0;
     for (const j of fresh) {
@@ -246,17 +375,45 @@ export function createFloor({ core, d }) {
         done++;
         continue;
       }
-      let messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, turnMessageId: j.turnMessageId, at });
-      if (messageId === BACKGROUND_TURN) {
+      /** The launching message and the session it lives in (not always the job's parent: see `messageForLaunch`). */
+      let launch = null;
+      if (where.role !== "source") {
+        launch = launchOf.has(j.id) ? launchOf.get(j.id) : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, turnMessageId: j.turnMessageId, at });
+      }
+      if (launch === BACKGROUND_TURN) {
         // a program's turn started this work (a retry schedule, a peer, a webhook): with no topic named and none continued it belongs to no topic, as a schedule's work does
         if (!namedTopicId) {
           skipped.add(j.id);
           continue;
         }
-        messageId = null;
+        launch = null;
       }
-      const title = namedTopicId ? null : await realTitle(j, { sessionId: j.parentSessionID, messageId });
-      ensureTopicForWork({ sessionId: j.parentSessionID, messageId, kind: kindOfJob(j), title, jobId: j.id, namedTopicId, at });
+      // A guessed launching message is not this job's ask (see `messageForLaunch`): it is never a row, an anchor or a source of the job's topic, so the job is
+      // placed without a message: by the topic its own check names, else in a topic of its own.
+      const guessed = launch?.guessed === true;
+      const messageId = guessed ? null : launch?.messageId ?? null;
+      const messageSessionId = guessed ? j.parentSessionID : launch?.sessionId ?? j.parentSessionID;
+      let reason = "handoff";
+      // the topic the launch named comes before every other rule, the check too
+      const decision = launch && !namedTopicId ? joinDecision(j, where.thread, launch) : null;
+      if (decision?.wait) {
+        launchOf.set(j.id, launch);
+        continue;
+      }
+      launchOf.delete(j.id);
+      const outcome = decision?.outcome;
+      if (outcome?.kind === "join") {
+        // everything the check couldn't know is re-read in the one write: the message (if any), the job, and whether the topic is still open in this thread
+        const r = guessed
+          ? live.joinJob({ jobId: j.id, topicId: outcome.topicId, threadKey: where.thread.key, at })
+          : live.joinWork({ sessionId: messageSessionId, messageId, jobId: j.id, topicId: outcome.topicId, threadKey: where.thread.key, at });
+        if (r === "joined" || r === "job-placed") {
+          if (r === "joined") done++;
+          continue;
+        }
+      } else if (outcome?.kind === "new") reason = "handoff-new";
+      const title = namedTopicId ? null : await realTitle(j, { sessionId: messageSessionId, messageId });
+      ensureTopicForWork({ sessionId: messageSessionId, messageId, kind: kindOfJob(j), title, jobId: j.id, namedTopicId, at, reason });
       done++;
     }
     return done;
@@ -283,7 +440,7 @@ export function createFloor({ core, d }) {
       }
       // a schedule never makes a topic: it joins the one its message already has, else it stays with the chat (looked at again after a few minutes, in case the lead names one meanwhile)
       if (core.now() - (noTopicAt.get(j.id) ?? -Infinity) < NO_TOPIC_RETRY_MS) continue;
-      const messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.sessionID, childSessionId: null, at: j.createdAt });
+      const messageId = where.role === "source" ? null : (await messageForLaunch({ sessionId: j.sessionID, childSessionId: null, at: j.createdAt }))?.messageId ?? null;
       const topicId = where.role === "source" ? where.topicId : messageId ? core.topicOfMessage(j.sessionID, messageId) : null;
       if (!topicId) {
         noTopicAt.set(j.id, core.now());

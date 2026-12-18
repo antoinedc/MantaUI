@@ -20,7 +20,7 @@ export const job = (id, over = {}) => ({
 /**
  * @param {{ successors?: Record<string,string>, jobs?: object[], openDecision?: () => Promise<(job: object) => boolean>, schedule?: object[], running?: string[], asks?: Record<string,string>, history?: Function,
  *   projects?: Record<string,string>, thread?: false|object, postFails?: number|"gone", writer?: Function|null, forge?: Function, origins?: Record<string,string>, requestTitles?: Record<string,string>, messageRequestTitles?: Record<string,string>, jobsOnItem?: (ref: { item: string, project: string|null }) => string[],
- *   isUserMessage?: Function, now?: number }} [spec]
+ *   isUserMessage?: Function, now?: number, joinCheck?: Function, joinTimeoutMs?: number }} [spec]
  */
 export function makeLive(spec = {}) {
   const dir = mkdtempSync(join(tmpdir(), "topics-live-"));
@@ -36,7 +36,7 @@ export function makeLive(spec = {}) {
     postFails: spec.postFails ?? 0,
     liveCards: new Map(),
   };
-  const rec = { hints: [], posts: [], history: [], writer: [], forge: [], logs: [] };
+  const rec = { hints: [], posts: [], history: [], writer: [], forge: [], logs: [], join: [] };
   const deps = {
     store,
     now: () => clock.now,
@@ -73,11 +73,17 @@ export function makeLive(spec = {}) {
       rec.forge.push(a);
       return spec.forge ? spec.forge(a) : { ok: false, reason: "no_forge" };
     },
-    sourceMessageOfChild: (child) => spec.sourceMessages?.[child] ?? null,
+    // a string names the message only (the session it was typed in is not known); `{ messageId, sessionId }` names both, like the request store
+    sourceOfChild: (child) => {
+      const v = spec.sourceMessages?.[child];
+      return v ? (typeof v === "string" ? { messageId: v, sessionId: null } : v) : null;
+    },
     requestTitleOfChild: (child) => spec.requestTitles?.[child] ?? null,
     requestTitleOfMessage: (messageId) => spec.messageRequestTitles?.[messageId] ?? null,
     jobsOnItem: async (ref) => spec.jobsOnItem?.(ref) ?? [],
     writer: spec.writer === undefined ? null : spec.writer && (async (a) => (rec.writer.push(a), spec.writer(a))),
+    joinCheck: spec.joinCheck ? async (a) => (rec.join.push(a), spec.joinCheck(a)) : undefined,
+    joinTimeoutMs: spec.joinTimeoutMs,
     liveCards: { running: (id) => state.liveCards.get(id)?.running === true, ids: (id) => state.liveCards.get(id)?.ids ?? [] },
     publish: (evt) => rec.hints.push(evt),
   };

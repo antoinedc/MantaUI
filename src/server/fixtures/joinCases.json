@@ -1,0 +1,975 @@
+{
+ "version": 1,
+ "about": "The 24 hand-offs of 11 Dec 2026 that each made a topic of their own, as the hand-off join check would have seen them (launching message, request title, the thread's open topics at that moment, newest activity first), REWRITTEN in generic words: the real chat text is private and this repository is public. Threads: a = a web app with a plugin program and a paid plan (11 cases), b = an app that finds venues from short videos (10), c = a rent-collection app (3). label.topics lists the open topics that count as right for a join (the first is the best). borderline = a person could reasonably label it the other way; listed for the founder. Edit a case only with a re-record (scripts/topics/join-replay-record.mjs) and a reviewed reason, never to make a replay pass.",
+ "threads": {
+  "a": {
+   "topics": {
+    "a01": "Pricing model strategy",
+    "a02": "Live test of the crash-recovery fix on a real project start",
+    "a03": "Approve icon hosting and favicon update",
+    "a04": "Find or host a higher-quality app icon on the marketing site",
+    "a05": "Generate a 2048x2048 app icon",
+    "a06": "Record Kite plugin 1.2.0 published; reserve 1.2.1",
+    "a07": "Server validation issues to fix for the Kite listing",
+    "a08": "Upload bundled Kite plugin 1.1.2 and run the tool scan",
+    "a09": "Notify when to upload a new version",
+    "a10": "Build plugin, send artifact, then deploy",
+    "a11": "Pin the privacy and compatibility scan fixes",
+    "a12": "Compatibility-scan fixes + snake_case input aliases",
+    "a13": "Analytics server high error rates analysis",
+    "a14": "Pro plan: link the upgrade page from Kite limit messages too",
+    "a15": "Revise Orbit plugin for the marketplace policy (remove sensitive text from docs and manifest)",
+    "a16": "Orbit plugin 2.0.2: clear 'download, web address, or link' flags",
+    "a17": "Orbit plugin 2.0.3: drop 'address', URL/link field and tool names",
+    "a18": "Orbit plugin 2.0.4: remove dotted names that look like domains",
+    "a19": "Marketing: the app is live in the Orbit plugin marketplace",
+    "a20": "Verify analytics attribution for the Orbit plugin with cloud users",
+    "a21": "Add yearly billing option (monthly-equivalent price) to the upgrade page and checkout",
+    "a22": "Pro: 10 sandboxes per project + same unit on Free/Pro cards",
+    "a23": "Pro card: yearly/monthly switch proposals (yearly default)"
+   }
+  },
+  "b": {
+   "topics": {
+    "b01": "Name venues as soon as they exist (naming queue)",
+    "b02": "Name venues as soon as they're found, not at the nightly run",
+    "b03": "Clip audio: two-pass transcription (language + place names)",
+    "b04": "Clip audio: detect language, then re-transcribe with language + clean names",
+    "b05": "Owner review: audio-switch transcription + gate ruling",
+    "b06": "Clip highlights: founder tweaks (creator chips, carousel)",
+    "b07": "Integrate 3 approved iOS branches onto main + install-ready build",
+    "b08": "Logo D: replace the app's logo assets + loader view",
+    "b09": "Sign-off: stranded map searches sweep",
+    "b10": "Logo D: replace the app's logo assets + loader view",
+    "b11": "Feasibility: clip audio to transcript, what data it unlocks",
+    "b12": "Share sheet B: pin the progress contract + two dev briefs",
+    "b13": "Logo E: a different dish, same style and served/eaten loop as D",
+    "b14": "Logo D: new served-and-eaten loader animation",
+    "b15": "Logo proposals: new app mark that animates as a loader",
+    "b16": "Share sheet B: round 3 of founder notes",
+    "b17": "Proposals: share-sheet progress while a clip is processed",
+    "b18": "Share sheet: revise option B, livelier and more on-brand",
+    "b19": "Owner review: fewer map-provider photo calls",
+    "b20": "iOS: map filters, direction A (approved)",
+    "b21": "iOS: hours & phone section on the venue page (approved mockup)",
+    "b22": "Map filters A: revise for 40+ flags/dishes, drop unknown-hours count",
+    "b23": "Owner review: round 2 of the list fixes",
+    "b24": "iOS list bugs: old venue page, grouped venues, lost photos",
+    "b25": "Cross-family check: stored menu kept on no-menu endings",
+    "b26": "A no-menu ending never deletes a stored menu",
+    "b27": "Owner review: cascade step 2 runner",
+    "b28": "Research + plan: menu sourcing as a stack of simple strategies",
+    "b29": "Model-choice brief step 0: capture test pages (retry)",
+    "b30": "Third-party design recovers only 2-5: reconcile with the 21-22 experiment",
+    "b31": "Clip chain: how much more can we parallelize?",
+    "b32": "Clip chain stage 2: the share's tail runs on the clip queue",
+    "b33": "Duplicate venues in one clip: expected count + AI dedupe",
+    "b34": "Duplicate venues in a clip: AI pair check + announced count",
+    "b35": "Owner review round 2: duplicate mentions suspect fix",
+    "b36": "Spike: can we drive the video player (seek, position, duration) in iOS?",
+    "b37": "Clip viewer v3: compact on-clip dish/place cards, swipe to dismiss",
+    "b38": "Clip highlights v3: build plan (API + iOS), dev briefs, review",
+    "b39": "Clip highlights v3: API + reader build"
+   }
+  },
+  "c": {
+   "topics": {
+    "c01": "Build the whole payment-provider integration, ready for prod testing by 10am tomorrow",
+    "c02": "Final mockup decisions into spec + consolidate docs",
+    "c03": "Bank data provider interface (payment provider v1, other provider ready)",
+    "c04": "Unplaced payments row: add optional validate-guess button, inline home selector",
+    "c05": "Host proposal page on a password-protected subdomain",
+    "c06": "Link application text to proposal URL",
+    "c07": "Rent: apply payments to the oldest unpaid month first",
+    "c08": "Verify payment key permissions, deploy to prod, activate the new customer's account"
+   }
+  }
+ },
+ "cases": [
+  {
+   "id": "c01",
+   "thread": "a",
+   "message": "lets link hte upgrade page",
+   "requestTitle": "Link upgrade page from limit-hit flow",
+   "candidates": [
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "a01"
+    ]
+   },
+   "borderline": true,
+   "note": "the pricing strategy topic and this change are the same conversation thread, but the topic is strategy, the work is a UI link"
+  },
+  {
+   "id": "c02",
+   "thread": "b",
+   "message": "can we parralelize more?",
+   "requestTitle": "Clip chain: how much more can we parallelize?",
+   "candidates": [
+    "b01",
+    "b02",
+    "b03",
+    "b04",
+    "b05",
+    "b06",
+    "b07",
+    "b08",
+    "b09",
+    "b10",
+    "b11",
+    "b12",
+    "b13",
+    "b14",
+    "b15",
+    "b16",
+    "b17",
+    "b18",
+    "b19",
+    "b20",
+    "b21",
+    "b22",
+    "b23",
+    "b24",
+    "b25",
+    "b26",
+    "b27",
+    "b28",
+    "b29",
+    "b30"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "b01",
+     "b02"
+    ]
+   },
+   "borderline": true,
+   "note": "follows the plan whose first stage is the naming queue; the chain as a whole has no topic yet"
+  },
+  {
+   "id": "c03",
+   "thread": "a",
+   "message": "we got the following in the marketplace review: \"Directory policy refused this version. Reason: Not accepted by the automated review. Remove install steps, download and shell commands, package manager names such as npm, variables such as $TOKEN, and names of settings or credentials files such as .config from every file, including the README and the manifest. Remove web addresses too, including bare domains and email addresses. These can stay in the top-level README, changelog, or license, and in link fields such as homepage or url in the manifest, unless other text names one of those files",
+   "requestTitle": "Revise Orbit plugin for the marketplace policy (remove sensitive text from docs and manifest)",
+   "candidates": [
+    "a14",
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "new"
+   },
+   "note": "a different plugin and marketplace from the open plugin topics"
+  },
+  {
+   "id": "c04",
+   "thread": "a",
+   "message": "Getting this now: Files include skills/edit-app/SKILL.md (download, web address, or link), skills/setup/SKILL.md (download, web address, or link) The check found such text in the files listed here. Other files may have it too. Start with these files. The check also flags hook names such as SessionStart, names of agent files such as AGENT.md, command options such as --allowedTools, and steps that start another AI agent. It flags options such as ${user_config.name} in a skill's or command's text, character codes such as &#39;, code that looks like an address such as window.top, and lin",
+   "requestTitle": "Orbit plugin 2.0.2: clear 'download, web address, or link' flags",
+   "candidates": [
+    "a15",
+    "a14",
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "a15"
+    ]
+   },
+   "note": "the next round of the same marketplace review"
+  },
+  {
+   "id": "c05",
+   "thread": "b",
+   "message": "sent",
+   "requestTitle": "Clip chain stage 2: the share's tail runs on the clip queue",
+   "candidates": [
+    "b31",
+    "b01",
+    "b02",
+    "b03",
+    "b04",
+    "b05",
+    "b06",
+    "b07",
+    "b08",
+    "b09",
+    "b10",
+    "b11",
+    "b12",
+    "b13",
+    "b14",
+    "b15",
+    "b16",
+    "b17",
+    "b18",
+    "b19",
+    "b20",
+    "b21",
+    "b22",
+    "b23",
+    "b24",
+    "b25",
+    "b26",
+    "b27",
+    "b28",
+    "b29"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "b31",
+     "b01",
+     "b02"
+    ]
+   },
+   "note": "the request title continues the clip-chain topic; the message is the live check of the naming fix"
+  },
+  {
+   "id": "c06",
+   "thread": "b",
+   "message": "Yes, it's definitely a duplicate. Also, I think there is a way to know for sure how many venues are in the clip, because very often it's going to be in the audio, five places that do this, five places that do this, or even in the caption. And yeah, if the names are matching too much, like this one is an obvious duplicate, maybe we can have the AI decide if those are duplicated.",
+   "requestTitle": "Duplicate venues in one clip: expected count + AI dedupe",
+   "candidates": [
+    "b32",
+    "b31",
+    "b01",
+    "b02",
+    "b03",
+    "b04",
+    "b05",
+    "b06",
+    "b07",
+    "b08",
+    "b09",
+    "b10",
+    "b11",
+    "b12",
+    "b13",
+    "b14",
+    "b15",
+    "b16",
+    "b17",
+    "b18",
+    "b19",
+    "b20",
+    "b21",
+    "b22",
+    "b23",
+    "b24",
+    "b25",
+    "b26",
+    "b27",
+    "b28"
+   ],
+   "label": {
+    "answer": "new"
+   },
+   "note": "new problem found in the live check"
+  },
+  {
+   "id": "c07",
+   "thread": "a",
+   "message": "Getting this now",
+   "requestTitle": "Orbit plugin 2.0.3: drop 'address', URL/link field and tool names",
+   "candidates": [
+    "a16",
+    "a15",
+    "a14",
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "a16",
+     "a15"
+    ]
+   },
+   "note": "the next round of the same marketplace review"
+  },
+  {
+   "id": "c08",
+   "thread": "b",
+   "message": "Can you also map out all of the different background processes that we are doing on clips? Their timing and their limitations, like the numbers that can run every day or the limitations that we put in place. And show a timeline for a base case scenario of a clip being processed, like what is going through. If you can do a mockup on a page, like a simple one, that would be great.",
+   "requestTitle": "Duplicate venues in a clip: AI pair check + announced count",
+   "candidates": [
+    "b33",
+    "b32",
+    "b31",
+    "b01",
+    "b02",
+    "b03",
+    "b04",
+    "b05",
+    "b06",
+    "b07",
+    "b08",
+    "b09",
+    "b10",
+    "b11",
+    "b12",
+    "b13",
+    "b14",
+    "b15",
+    "b16",
+    "b17",
+    "b18",
+    "b19",
+    "b20",
+    "b21",
+    "b22",
+    "b23",
+    "b24",
+    "b25",
+    "b26",
+    "b27"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "b33"
+    ]
+   },
+   "borderline": true,
+   "note": "the box paired the work with the wrong message: the request title says duplicates (join the duplicate-venues topic), the message asks for a process map"
+  },
+  {
+   "id": "c09",
+   "thread": "a",
+   "message": "getting this now",
+   "requestTitle": "Orbit plugin 2.0.4: remove dotted names that look like domains",
+   "candidates": [
+    "a17",
+    "a16",
+    "a15",
+    "a14",
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "a17",
+     "a16",
+     "a15"
+    ]
+   },
+   "note": "the next round of the same marketplace review"
+  },
+  {
+   "id": "c10",
+   "thread": "b",
+   "message": "> Any wrong merge stops the feature. this is excessive, flag wrong merges, but don't stop it",
+   "requestTitle": "Owner review round 2: duplicate mentions suspect fix",
+   "candidates": [
+    "b34",
+    "b33",
+    "b32",
+    "b31",
+    "b01",
+    "b02",
+    "b03",
+    "b04",
+    "b05",
+    "b06",
+    "b07",
+    "b08",
+    "b09",
+    "b10",
+    "b11",
+    "b12",
+    "b13",
+    "b14",
+    "b15",
+    "b16",
+    "b17",
+    "b18",
+    "b19",
+    "b20",
+    "b21",
+    "b22",
+    "b23",
+    "b24",
+    "b25",
+    "b26"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "b34",
+     "b33"
+    ]
+   },
+   "note": "review of the duplicate fix"
+  },
+  {
+   "id": "c11",
+   "thread": "c",
+   "message": "the other doc is on the box: /home/user/2025-11.pdf",
+   "requestTitle": "Rent: apply payments to the oldest unpaid month first",
+   "candidates": [
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c05",
+    "c06"
+   ],
+   "label": {
+    "answer": "new"
+   },
+   "borderline": true,
+   "note": "the next change of a feature whose earlier phases have topics; it is its own change"
+  },
+  {
+   "id": "c12",
+   "thread": "a",
+   "message": "the plugin is now live in the marketplace, but the icon is not displayed, and neither is the developer name (should be our company name), can we fix that? might have to do with the previous warnings",
+   "requestTitle": "Marketing: the app is live in the Orbit plugin marketplace",
+   "candidates": [
+    "a18",
+    "a17",
+    "a16",
+    "a15",
+    "a14",
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "a18",
+     "a17",
+     "a16",
+     "a15"
+    ]
+   },
+   "borderline": true,
+   "note": "the same listing, but the fix asked for is the icon and developer name, not the review text"
+  },
+  {
+   "id": "c13",
+   "thread": "a",
+   "message": "We will also need to make sure that attribution to the right plugin is set up properly in the analytics tool. I think it's okay, but can you double check that now that we have cloud users?",
+   "requestTitle": "Verify analytics attribution for the Orbit plugin with cloud users",
+   "candidates": [
+    "a19",
+    "a18",
+    "a17",
+    "a16",
+    "a15",
+    "a14",
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "new"
+   },
+   "note": "shares the Orbit plugin, not the work (the spec's 'same product word' trap)"
+  },
+  {
+   "id": "c14",
+   "thread": "a",
+   "message": "Upgrade shows Pro with the monthly $12, however there is no option for the yearly one. So you will need to implement that. Checkout works for the monthly at $12 but has no yearly option. I'm not going to do any live payment, we'll see in the logs if a user fails to do it. I will also let you archive the whole price and manage the customer portal settings. I think you should be able to do it. If you can't, give me a link.",
+   "requestTitle": "Add yearly billing option (monthly-equivalent price) to the upgrade page and checkout",
+   "candidates": [
+    "a20",
+    "a19",
+    "a18",
+    "a17",
+    "a16",
+    "a15",
+    "a14",
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "new"
+   },
+   "note": "the spec's own example of unrelated work (US-2)"
+  },
+  {
+   "id": "c15",
+   "thread": "c",
+   "message": "I've added the public/secret payment keys in secrets here, check they have the right permission, put them in prod and turn on the new customer's account",
+   "requestTitle": "Verify payment key permissions, deploy to prod, activate the new customer's account",
+   "candidates": [
+    "c07",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c05",
+    "c06"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "c01",
+     "c03"
+    ]
+   },
+   "note": "the last step of the integration the first topic builds"
+  },
+  {
+   "id": "c16",
+   "thread": "a",
+   "message": "I've done the payment settings change. Also, I want to change the capacity for Pro users. I think 5 sandboxes per project is too little. We should do 10, so there is an actual difference because $12 a month is not nothing for this service. And also on the free and pro card, it's hard to compare because on one it says one sandbox at a time and the other one is five sandboxes per project. So it should be either both displaying per project or at a time. I think, yeah, that's it.",
+   "requestTitle": "Pro: 10 sandboxes per project + same unit on Free/Pro cards",
+   "candidates": [
+    "a21",
+    "a20",
+    "a19",
+    "a18",
+    "a17",
+    "a16",
+    "a15",
+    "a14",
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "new"
+   },
+   "note": "'Also' a different change on the same page"
+  },
+  {
+   "id": "c17",
+   "thread": "a",
+   "message": "The UX to upgrade to Pro from the web page is not great. There should be a switch yearly, monthly, probably inside the Pro card. And it should be on yearly by default. And it should show also how much it comes to per month. Can you do a quick design on that? Show me a few proposals. It's very common to do that if you do some quick research on pricing cards for yearly and monthly.",
+   "requestTitle": "Design yearly/monthly toggle for Pro upgrade card with per-month pricing display",
+   "candidates": [
+    "a22",
+    "a21",
+    "a20",
+    "a19",
+    "a18",
+    "a17",
+    "a16",
+    "a15",
+    "a14",
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "a21"
+    ]
+   },
+   "borderline": true,
+   "note": "a design for the yearly option the earlier topic added; could also be seen as new design work"
+  },
+  {
+   "id": "c18",
+   "thread": "b",
+   "message": "Yeah, let's do the player check. It's fine if some clips don't have audio. It should just be like the regular player with the timeline to do some quick navigating without any highlights. Let's try to keep the experience consistent between extracted highlights and no extracted highlights.",
+   "requestTitle": "Spike: can we drive the video player (seek, position, duration) in iOS?",
+   "candidates": [
+    "b35",
+    "b34",
+    "b33",
+    "b32",
+    "b31",
+    "b01",
+    "b02",
+    "b03",
+    "b04",
+    "b05",
+    "b06",
+    "b07",
+    "b08",
+    "b09",
+    "b10",
+    "b11",
+    "b12",
+    "b13",
+    "b14",
+    "b15",
+    "b16",
+    "b17",
+    "b18",
+    "b19",
+    "b20",
+    "b21",
+    "b22",
+    "b23",
+    "b24",
+    "b25"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "b06"
+    ]
+   },
+   "borderline": true,
+   "note": "a pending step of the clip-highlights feature; the older topic is about its design tweaks"
+  },
+  {
+   "id": "c19",
+   "thread": "a",
+   "message": "yeah combine orbit & orbit cli",
+   "requestTitle": "Analytics: roll Orbit + Orbit CLI into one 'Orbit' in dashboards",
+   "candidates": [
+    "a23",
+    "a22",
+    "a21",
+    "a20",
+    "a19",
+    "a18",
+    "a17",
+    "a16",
+    "a15",
+    "a14",
+    "a01",
+    "a02",
+    "a03",
+    "a04",
+    "a05",
+    "a06",
+    "a07",
+    "a08",
+    "a09",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "a20"
+    ]
+   },
+   "note": "answers a question raised while verifying analytics attribution"
+  },
+  {
+   "id": "c20",
+   "thread": "b",
+   "message": "On the highlights view, the card that shows the dish, can we have on the same line the name of the dish and the timer with like a separation? Basically, what's shown below the timeline, like the card with the icons, the name of the dish, and the timestamp, using the same card to show on the clip to make it more compact and hide less of the video, we don't need the seen-at. Also, make them dismissible by swiping, both the dish card and the place card, because we will want later to measure if people are dismissing them quickly to see if that more annoying than useful And let make sure that we us",
+   "requestTitle": "Clip viewer v3: compact on-clip dish/place cards, swipe to dismiss",
+   "candidates": [
+    "b36",
+    "b35",
+    "b34",
+    "b33",
+    "b32",
+    "b31",
+    "b01",
+    "b02",
+    "b03",
+    "b04",
+    "b05",
+    "b06",
+    "b07",
+    "b08",
+    "b09",
+    "b10",
+    "b11",
+    "b12",
+    "b13",
+    "b14",
+    "b15",
+    "b16",
+    "b17",
+    "b18",
+    "b19",
+    "b20",
+    "b21",
+    "b22",
+    "b23",
+    "b24"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "b06",
+     "b36"
+    ]
+   },
+   "borderline": true,
+   "note": "a design change to the highlights viewer"
+  },
+  {
+   "id": "c21",
+   "thread": "c",
+   "message": "User is seeing this when trying to connect their account. And remove the limitation that prevents adding an account in \"view as\" mode, you weren't asked to add it.",
+   "requestTitle": "Bank: allow connect/rent writes in \"view as\"; log provider errors",
+   "candidates": [
+    "c08",
+    "c07",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c05",
+    "c06"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "c08",
+     "c01"
+    ]
+   },
+   "borderline": true,
+   "note": "a problem found activating the account the earlier topic is about"
+  },
+  {
+   "id": "c22",
+   "thread": "b",
+   "message": "Mockup is great. You can start building it.For now let assume there is audio and if no audio it just doesn't play that's fine for now",
+   "requestTitle": "Clip highlights v3: build plan (API + iOS), dev briefs, review",
+   "candidates": [
+    "b37",
+    "b36",
+    "b35",
+    "b34",
+    "b33",
+    "b32",
+    "b31",
+    "b01",
+    "b02",
+    "b03",
+    "b04",
+    "b05",
+    "b06",
+    "b07",
+    "b08",
+    "b09",
+    "b10",
+    "b11",
+    "b12",
+    "b13",
+    "b14",
+    "b15",
+    "b16",
+    "b17",
+    "b18",
+    "b19",
+    "b20",
+    "b21",
+    "b22",
+    "b23"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "b37"
+    ]
+   },
+   "note": "approves the v3 mockup the earlier topic produced"
+  },
+  {
+   "id": "c23",
+   "thread": "b",
+   "message": "To be clear: I still want the highlights in the app for all videos where we were able to transcribe sound. Separately from whether sound will actually play",
+   "requestTitle": "Clip highlights v3: API + reader build",
+   "candidates": [
+    "b38",
+    "b37",
+    "b36",
+    "b35",
+    "b34",
+    "b33",
+    "b32",
+    "b31",
+    "b01",
+    "b02",
+    "b03",
+    "b04",
+    "b05",
+    "b06",
+    "b07",
+    "b08",
+    "b09",
+    "b10",
+    "b11",
+    "b12",
+    "b13",
+    "b14",
+    "b15",
+    "b16",
+    "b17",
+    "b18",
+    "b19",
+    "b20",
+    "b21",
+    "b22"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "b38",
+     "b37"
+    ]
+   },
+   "note": "clarifies the v3 build"
+  },
+  {
+   "id": "c24",
+   "thread": "b",
+   "message": "To be clear: I still want the highlights in the app for all videos where we were able to transcribe sound. Separately from whether sound will actually play",
+   "requestTitle": "Clip highlights v3: API + reader build",
+   "candidates": [
+    "b39",
+    "b38",
+    "b37",
+    "b36",
+    "b35",
+    "b34",
+    "b33",
+    "b32",
+    "b31",
+    "b01",
+    "b02",
+    "b03",
+    "b04",
+    "b05",
+    "b06",
+    "b07",
+    "b08",
+    "b09",
+    "b10",
+    "b11",
+    "b12",
+    "b13",
+    "b14",
+    "b15",
+    "b16",
+    "b17",
+    "b18",
+    "b19",
+    "b20",
+    "b21"
+   ],
+   "label": {
+    "answer": "join",
+    "topics": [
+     "b39",
+     "b38"
+    ]
+   },
+   "note": "the same message sent again from the next part of the conversation, after the build topic was made"
+  }
+ ]
+}

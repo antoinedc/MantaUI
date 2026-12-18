@@ -11,7 +11,7 @@ import { createTopicPlanner, READ_BUDGET_MS } from "./migration.mjs";
 import { readRequestFacts, requestStorePath } from "./requestFacts.mjs";
 import { createTopicStore } from "./store.mjs";
 import { createTopicsLive } from "./engine.mjs";
-import { estimateTokens, TOPIC_WORK_TYPE } from "./modelPass.mjs";
+import { estimateTokens, MODEL_CAPS, TOPIC_WORK_TYPE } from "./modelPass.mjs";
 import { PLANNER_VERSION } from "./unitPlan.mjs";
 
 /** Where the latest report is written as Markdown. */
@@ -62,6 +62,21 @@ export function createTopicBudgetGate({ budget }) {
 }
 
 /**
+ * The hand-off join check (floor.mjs): is this work part of an open topic? It counts toward the topics' daily call ledger and its cap (the one the sorting
+ * planner uses); over the cap it refuses, and the floor then makes a new topic.
+ * @param {{ store: { modelUsage: Function, addModelUsage: Function }, now: () => number, oneShot: (a: { instruction: string, sessionId: string|null, signal?: AbortSignal }) => Promise<{ text: string, inTokens: number, outTokens: number }> }} p
+ */
+export function createJoinCheck({ store, now, oneShot }) {
+  return async function joinCheck({ instruction, sessionId, signal }) {
+    const day = new Date(now()).toISOString().slice(0, 10);
+    if (store.modelUsage(day).calls >= MODEL_CAPS.callsPerDay) throw new Error("cost cap: calls per day");
+    const r = await oneShot({ instruction, sessionId, signal });
+    store.addModelUsage(day, { calls: 1, inTokens: r.inTokens, outTokens: r.outTokens });
+    return r.text;
+  };
+}
+
+/**
  * The model side of the planner, built from the box's own parts: the Summary model's writer, the hidden-session one-shot, and the gate above over the
  * background budget. The corpus gate script builds its planner with this same function.
  * @param {{ summaryModel: { resolveCheapWriter: (sid: string|null) => Promise<{ providerID: string, modelID: string }|null> }, oc: { generateTextStrict: Function },
@@ -97,7 +112,7 @@ export function createTopicModel({ summaryModel, oc, budget = null, caps }) {
  * @param {(sessionId: string, messageId: string) => Promise<boolean>} [p.isUserMessage]
  * @param {(sessionId: string, body: object) => Promise<unknown>} [p.postSynthetic]  the outcome card's poster (`oc.postSynthetic`)
  * @param {(a: { cwd: string, branch: string }) => Promise<object>} [p.forgePulls]
- * @param {(childSessionId: string) => string|null} [p.sourceMessageOfChild]
+ * @param {(childSessionId: string) => { messageId: string, sessionId: string|null, guessed?: boolean }|null} [p.sourceOfChild]
  * @param {(childSessionId: string) => string|null} [p.requestTitleOfChild]
  * @param {(messageId: string) => string|null} [p.requestTitleOfMessage]
  * @param {(ref: { item: string, project: string|null }) => Promise<string[]>|string[]} [p.jobsOnItem]  the tasks linked to a tracker item (the floor's item rule)
@@ -173,17 +188,22 @@ export function createTopicsEngine(p) {
   };
   const liveFacts = () => factsOf(windowStatus());
   const liveFactsFresh = () => factsOf(freshWindowStatus());
-  /** The cheap writer's "where it stood" for a topic that went quiet: the Summary model, on a hidden session, inside the background budget. */
-  async function writer({ input, sessionId }) {
+  /** One call on the Summary model, on a hidden session, inside the background budget: the single path of the quiet-close writer and the hand-off join check. */
+  async function oneShot({ instruction, sessionId, signal }) {
     const model = await p.summaryModel.resolveCheapWriter(sessionId);
     if (!model) throw new Error("no writer");
     const gate = p.backgroundBudget ? await p.backgroundBudget.check({ workType: TOPIC_WORK_TYPE, model }) : { ok: true };
     if (!gate?.ok) throw new Error("background budget");
-    const instruction = `Below is a conversation topic that went quiet. In at most three short plain sentences say what was settled and what was left open. No heading, no list, no advice.\n\n${input}`;
-    const text = await p.oc.generateTextStrict({ instruction, model: { providerID: model.providerID, modelID: model.modelID } });
+    const text = await p.oc.generateTextStrict({ instruction, model: { providerID: model.providerID, modelID: model.modelID }, ...(signal ? { signal } : {}) });
     await p.backgroundBudget?.record?.({ workType: TOPIC_WORK_TYPE, model, usage: { input: estimateTokens(instruction), output: estimateTokens(text) }, inLedger: false });
-    return text;
+    return { text, inTokens: estimateTokens(instruction), outTokens: estimateTokens(text) };
   }
+  /** The cheap writer's "where it stood" for a topic that went quiet. */
+  async function writer({ input, sessionId }) {
+    const instruction = `Below is a conversation topic that went quiet. In at most three short plain sentences say what was settled and what was left open. No heading, no list, no advice.\n\n${input}`;
+    return (await oneShot({ instruction, sessionId })).text;
+  }
+  const joinCheck = createJoinCheck({ store, now: options.now ?? Date.now, oneShot });
   const history = (args) => p.runDbTask("topicHistory", args, { timeoutMs: 8_000 });
   const liveEngine = createTopicsLive({
     store,
@@ -206,11 +226,12 @@ export function createTopicsEngine(p) {
     coverageStart: () => p.promptOrigins.userSessions().since,
     postSynthetic: p.postSynthetic,
     forgePulls: p.forgePulls,
-    sourceMessageOfChild: p.sourceMessageOfChild,
+    sourceOfChild: p.sourceOfChild,
     requestTitleOfChild: p.requestTitleOfChild,
     requestTitleOfMessage: p.requestTitleOfMessage,
     jobsOnItem: p.jobsOnItem,
     writer,
+    joinCheck,
     liveCards: p.liveCards,
     publish: p.publish,
   });

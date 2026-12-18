@@ -232,7 +232,7 @@ import { createTopicsEngine } from "./topics/wiring.mjs";
 import { isOpenDecision } from "./openDecision.mjs";
 import { createContainerCheck, projectForFirstSend } from "./topics/container.mjs";
 import { createForgePulls } from "./topics/forgePulls.mjs";
-import { requestTitleOfChild as topicRequestTitleOfChild, requestTitleOfMessage as topicRequestTitleOfMessage, sourceMessageOfChild as topicSourceMessageOfChild } from "./topics/requestFacts.mjs";
+import { requestTitleOfChild as topicRequestTitleOfChild, requestTitleOfMessage as topicRequestTitleOfMessage, sourceOfChild as topicSourceOfChild } from "./topics/requestFacts.mjs";
 import { SUBSCRIPTION_PROVIDERS } from "./subscriptionProviders.mjs";
 import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING_LEDGER_WINDOW_MS, fetchLedgerRows, latestLedgerRowsBySession } from "./modelLedger.mjs";
 import * as appControl from "./appControl.mjs";
@@ -3069,7 +3069,7 @@ const topicsEngine = createTopicsEngine({
   // an outcome card goes through the handoff admission seam like a task's result: a replaced or fenced conversation is resolved, never written to raw
   postSynthetic: (sid, body) => handoffEngine.admitSynthetic(sid, body),
   forgePulls: createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) }),
-  sourceMessageOfChild: (childSessionId) => topicSourceMessageOfChild(childSessionId),
+  sourceOfChild: (childSessionId) => topicSourceOfChild(childSessionId),
   requestTitleOfChild: (childSessionId) => topicRequestTitleOfChild(childSessionId),
   requestTitleOfMessage: (messageId) => topicRequestTitleOfMessage(messageId),
   jobsOnItem: (ref) => trackerEngine.jobsOnItem(ref), // the tracker engine is built further down; the floor asks long after boot
