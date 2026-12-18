@@ -114,7 +114,8 @@ import { createSessionLinks, createSessionLinkActions } from "./sessionLinks.mjs
 import { createQuestionsDecorator } from "./questionsDecorator.mjs";
 import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
-import { startOutboxPoller, createArtifactSweep } from "./outbox.mjs";
+import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
+import { createArtifactWork } from "./work/wiring.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
 import {
@@ -192,6 +193,8 @@ import {
 } from "./progress.mjs";
 import {
   startCleanupPoller,
+  loadPages,
+  pageUrl,
   readPage,
   pageResponseHeaders,
   isValidSubdomain,
@@ -3271,7 +3274,27 @@ const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (session
 // boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
 void trackerEngine.start().catch((e) => console.error("[tracker] boot pass failed:", e?.message ?? e));
 startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-sweep", immediate: false });
+// the artifact record (work modes W2): written after send_file / serve_page succeed, read through the artifacts:* channels
+const artifactWork = createArtifactWork({
+  store: requestsEngine.store,
+  getMessage: (sessionID, messageID) => oc.getMessage(sessionID, messageID),
+  isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
+  readSession: (sessionID, opts) => oc.readSession(sessionID, opts),
+  ready: () => knowledgeEngine.ready?.(),
+  identify: async (directory) => {
+    if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet"); // not "no project": the backfill must ask again
+    return knowledgeEngine.registry.identify(directory);
+  },
+  publish: BUS_PUBLISH_DEPS.publish,
+  listFiles: () => listOutbox(),
+  loadPages: () => loadPages(),
+  pageUrl: (subdomain) => { const base = publicBaseUrl(); return base ? pageUrl(base, subdomain) : null; },
+});
+// the one-time 7-day backfill runs off the request path and asks again each minute until the box knows its public address and every session is placed
+startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifact-backfill" });
+startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
 const requestArtifacts = registerRequestArtifacts({
+  recorder: artifactWork.recorder,
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
   getProject: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
   readJsonBody: (req) => readJsonBody(req), respondJson, publish: BUS_PUBLISH_DEPS.publish,
@@ -3289,6 +3312,7 @@ rpcHandlers = buildHandlers({
   usageCalibration,
   agents: agentsEngine,
   requests: requestsEngine,
+  artifactBook: artifactWork.book,
   topics: topicsEngine,
   researchSources,
   routines: routinesEngine,

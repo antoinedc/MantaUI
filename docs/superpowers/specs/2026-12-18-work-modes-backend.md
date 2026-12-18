@@ -162,13 +162,18 @@ CREATE TABLE IF NOT EXISTS artifact (
   for_user INTEGER NOT NULL,                 -- counts as Ready
   created_at INTEGER NOT NULL, expires_at INTEGER,
   seen_at INTEGER, dismissed_at INTEGER, superseded_by TEXT);
-CREATE INDEX IF NOT EXISTS artifact_ready   ON artifact(project_slug, created_at) WHERE for_user=1 AND seen_at IS NULL AND dismissed_at IS NULL AND superseded_by IS NULL;
-CREATE INDEX IF NOT EXISTS artifact_project ON artifact(project_slug, created_at DESC, id);
-CREATE INDEX IF NOT EXISTS artifact_time    ON artifact(created_at DESC, id);
-CREATE INDEX IF NOT EXISTS artifact_chips   ON artifact(project_slug, kind);
+CREATE INDEX IF NOT EXISTS artifact_ready   ON artifact(project_slug, created_at DESC, id DESC) WHERE for_user=1 AND seen_at IS NULL AND dismissed_at IS NULL AND superseded_by IS NULL;
+CREATE INDEX IF NOT EXISTS artifact_project ON artifact(project_slug, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS artifact_time    ON artifact(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS artifact_chips   ON artifact(project_slug, kind, created_at) WHERE superseded_by IS NULL;
 CREATE INDEX IF NOT EXISTS artifact_version ON artifact(version_key, created_at);
 CREATE INDEX IF NOT EXISTS artifact_item    ON artifact(item_id);
+-- reverse lookups the producing-session binding needs (additive indexes on tracker tables):
+CREATE INDEX IF NOT EXISTS item_link_ref    ON item_link(kind, ref);
+CREATE INDEX IF NOT EXISTS dispatch_session ON dispatch(session_id);
 ```
+
+As built (W2): the id tie-break is `DESC` on every list index so a keyset page is an index range with no sort. `artifact_ready` and `artifact_chips` are partial. The Ready statements name `artifact_ready` and the chip-count statement names `artifact_chips` (`INDEXED BY`), because without statistics the planner prefers `artifact_project`, which walks the whole history. Every list read adds `created_at >= now − 90 days` so it is a `SEARCH`, never a `SCAN`. The Ready counts are the one allowed scan: of `artifact_ready` only, which holds only Ready rows (`artifactPlans.test.mjs`).
 
 - **Bodies** of `text` and `report` live in files, `statePath("artifacts", <id> + ".md")` (≤ 64 KB text, ≤ 256 KB report), so list reads never load them.
 - **Primary action** is derived from `kind`: text → copy, link → open, file → download, report → read.
@@ -178,6 +183,7 @@ CREATE INDEX IF NOT EXISTS artifact_item    ON artifact(item_id);
 - A job's child session gives its project, `item_id`, `job_id`, agent and model (`item_run_session` index).
 - A chat Manta leads gives the project (registry), no item, and `request_id` from the request store's attempt or source context when there is one.
 - A session of no project records nothing.
+- **As built (W2):** a lead chat's `request_id` is left empty (finding the request an answered message belongs to has no cheap index); a `send_file`/`serve_page` receipt id is passed into the payload. The writer runs after the tool has answered and reads opencode with a 2 s timeout.
 
 **`for_user`** (round 7 open question 1, recommended answer; see §10 Q2) is 1 when any of these holds:
 - (a) the producing run's item, or the session's request, is linked to a request the person made (`item_link kind='request'`, or a request bound to the session);
@@ -293,9 +299,9 @@ CREATE INDEX IF NOT EXISTS context_due ON context_text(state, next_at);
 - **Sources:**
   - outbox files with `mtime` ≥ now − 7 d (`listOutbox`; sidecar `sessionID`);
   - `serve-page.json` pages with `createdAt` ≥ now − 7 d;
-  - `request_receipt` rows of those days, which give `request_id`.
-- **Binding:** the session → project and item via `item_run_session`, else the session's folder → registry.
-- **Seen state:** `seen_at = created_at = backfill time`, so Ready starts empty. `source='backfill'`. No context text is written.
+  - `request_receipt` rows of the producing session's enrollment (≤ 200, matched on session, kind and file name), which give `request_id` and the `receiptId` stored in the payload.
+- **Binding:** the session → project and item via `item_run_session`, else the session's folder → registry. A lookup that can't answer (opencode unreachable, registry not up, a 2 s timeout) is **not** "no project": the pass stops, writes no marker and runs again on the next tick; only a gone session or a folder in no project is skipped.
+- **Seen state:** `seen_at` = backfill time, so Ready starts empty. `created_at` is the artifact's **real time** (the file's mtime, the page's `createdAt`), so the Artifacts tab shows when it was made, not when the box was upgraded. `source='backfill'`. No context text is written.
 - **Not backfilled:** chat text and PRs (a forge call per branch for history nobody will mark unread).
 - **Size:** ~60 rows.
 - **Where it runs:** at boot, off the request path.

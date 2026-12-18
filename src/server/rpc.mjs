@@ -3,6 +3,7 @@
 
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
+import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
 import { RequestError } from "./requests/errors.mjs";
 import { buildTopicChannels } from "./topics/channels.mjs";
 import { respondSafe500 } from "./safeApiError.mjs";
@@ -619,6 +620,8 @@ export function buildHandlers({
   // Agents engine (src/server/agents.mjs). Null when not wired (tests): the `agents:*` channels then answer a sentence.
   agents = null,
   requests = null,
+  // The work-modes artifact record (src/server/work/artifactBook.mjs). Null when not wired (tests): its channels then answer 503.
+  artifactBook = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
@@ -2814,6 +2817,8 @@ export function buildHandlers({
     // ---- shared knowledge (src/server/knowledge/; spec docs/superpowers/specs/2026-11-16-shared-knowledge.md §11.6) ----
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
+    // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
+    ...buildArtifactHandlers(artifactBook),
 
     // ---- topics (consolidated work, phase 3a): the project chat's topics, a message's membership, moving a message, what was seen ----
     ...buildTopicChannels(topics?.live ?? null),
