@@ -625,6 +625,8 @@ export function buildHandlers({
   artifactBook = null,
   // The work-modes status reads (src/server/work/statusRpc.mjs). Null when not wired (tests): its channels then answer 503.
   workStatus = null,
+  // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
+  readNeedsYou = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
@@ -2877,7 +2879,7 @@ export function buildHandlers({
     "agents:questions": (input) => agentsCall("questions", (a) => a.questions(input)),
     "agents:question-answer": (input) => agentsCall("question-answer", (a) => a.questionAnswer(input)),
     "agents:question-dismiss": (input) => agentsCall("question-dismiss", (a) => a.questionDismiss(input)),
-    "agents:needs-you": () => agentsCall("needs-you", (a) => a.needsYou()),
+    "agents:needs-you": () => agentsCall("needs-you", (a) => (readNeedsYou ? readNeedsYou() : a.needsYou())),
     // Needs you: a tracker question answered, dismissed or read as an item, in place. A refusal is returned as { ok:false, code, error } (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
     "agents:item-wait-answer": (input) => agentsCall("item-wait-answer", (a) => a.itemWaitAnswer(input)),
     "agents:item-wait-dismiss": (input) => agentsCall("item-wait-dismiss", (a) => a.itemWaitDismiss(input)),

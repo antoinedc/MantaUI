@@ -21,27 +21,29 @@ test("A9.1 each status statement starts from the index the spec names for it", (
   const h = statusWorld(t).store.trackerHandle();
   const uses = (name, index) => assert.ok(planOf(h, SQL[name]).some((step) => step.includes(index)), `${name} should use ${index}: ${planOf(h, SQL[name]).join(" | ")}`);
   uses("live", "item_run_live");
-  uses("failed", "item_run_ended_at");
+  uses("failed", "item_run_strip");
   uses("failed", "item_run_item"); // "a newer run on the item"
-  uses("ended", "item_run_ended_at");
+  uses("strip", "COVERING INDEX item_run_strip"); // the 24-hour range is read from the index alone
+  uses("doneSince", "COVERING INDEX item_run_done"); // one COUNT per project, from the index alone
   uses("launchable", "dispatch_state");
   uses("nextUp", "item_project");
   assert.match(planOf(h, SQL.nextUp).join(" | "), /SEARCH item USING INDEX item_project \(project_slug=\? AND state_category=\?\)/);
   assert.match(planOf(h, MARK_SQL.markOf).join(" | "), /SEARCH project_mark USING (COVERING )?INDEX sqlite_autoindex_project_mark_1 \(project_slug=\?\)/);
-  assert.ok(!planOf(h, SQL.ended).some((s) => /TEMP B-TREE/.test(s)), "newest first comes from the index, with no sort");
 });
 
-test("A9.1 the only whole-table read is of the marks (a row per project); the waits start from the waiting rows of the dispatch index", (t) => {
+test("A9.1 no status statement scans a table at all (the one SCAN is the project list handed in as JSON)", (t) => {
   const h = statusWorld(t).store.trackerHandle();
   const scans = [];
   for (const [name, sql] of Object.entries(SQL)) for (const step of planOf(h, sql)) if (/^SCAN /.test(step) && !step.includes("item_run_live")) scans.push(`${name}: ${step.split(" ").slice(0, 2).join(" ")}`);
-  assert.deepEqual(scans, ["marks: SCAN project_mark"]);
+  assert.deepEqual(scans, ["doneSince: SCAN p"]);
   for (const name of ["limits", "waits"]) assert.match(planOf(h, SQL[name]).join(" | "), /dispatch_state \(state=\?\)/, name);
 });
 
 test("A9.1 every statement is bounded: a LIMIT, a time window, a key, or the rows of waiting tasks", () => {
-  for (const name of ["failed", "ended", "nextUp", "marks"]) assert.match(SQL[name].replace(/\s+/g, " "), /LIMIT \d+/, name);
-  assert.match(SQL.ended, /ended_at>=\?/);
+  for (const name of ["failed", "nextUp"]) assert.match(SQL[name].replace(/\s+/g, " "), /LIMIT \d+/, name);
+  assert.match(SQL.strip, /ended_at>=\?/);
+  assert.match(SQL.doneSince, /ended_at >/);
+  assert.match(SQL.strip, /GROUP BY project_slug, hour, status/, "counted in SQL, not read run by run");
   assert.match(SQL.failed, /ended_at>=\?/);
 });
 

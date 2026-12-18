@@ -274,6 +274,7 @@ import { createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs
 import { createRunBinder } from "./work/runItem.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts } from "./work/needsCounts.mjs";
+import { createNeedsMemo } from "./work/needsMemo.mjs";
 import { createStatusReads } from "./work/statusReads.mjs";
 import { seedProjectMarks } from "./work/projectMark.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
@@ -3008,6 +3009,9 @@ void agentsEngine
 // 15 minutes and only when something changed. The page never waits on it.
 let agentNames = new Map();
 let summarySessionLookup = null;
+// ONE computation of the Needs-you read per window, shared by the RPC, the project summaries and the status reads' per-project counts (src/server/work/needsMemo.mjs)
+const needsYouMemo = createNeedsMemo({ read: () => agentsEngine.needsYou() });
+bus.subscribe((evt) => needsYouMemo.observe(evt));
 projectSummariesWriter = createProjectSummaries({
   store: createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") }),
   readTasks: async () => {
@@ -3023,7 +3027,7 @@ projectSummariesWriter = createProjectSummaries({
     ]);
     return tasks;
   },
-  readNeeds: () => agentsEngine.needsYou(),
+  readNeeds: () => needsYouMemo.get(),
   agentName: (slug) => agentNames.get(slug) || (slug === "manta" ? "Manta" : slug),
   recentEnded: (slug) => agentsEngine.projectRecentEnded(slug),
   recentEndedAll: () => agentsEngine.recentEndedAll(),
@@ -3282,7 +3286,7 @@ const trackerEngine = createTrackerEngine({
   lastReport: trackerHost.lastReport,
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
   chargeBackground: (job) => backgroundBudget.record({ workType: "tracker-task", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
-  onChange: (info) => { requestHint(); workVersions.touch(info?.projects); },
+  onChange: (info) => { requestHint(); needsYouMemo.invalidate(); workVersions.touch(info?.projects); },
   log: console,
 });
 // a question a session asked with the `question` tool (a chat's, a job's, a subagent's) is looked at right after it is captured; one the settings already answer is settled
@@ -3340,7 +3344,7 @@ const workStatusProjects = async () => {
   await knowledgeEngine.ready?.();
   return ((await knowledgeEngine.registry?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug }));
 };
-const needsCounts = createNeedsCounts({ read: () => agentsEngine.needsYou(), onChange: (projects) => workVersions.touch(projects) });
+const needsCounts = createNeedsCounts({ read: () => needsYouMemo.get(), onChange: (projects) => workVersions.touch(projects) });
 bus.subscribe((evt) => needsCounts.hint(evt?.kind));
 try { seedProjectMarks({ handle: requestsEngine.store.trackerHandle(), topicsPath: statePath("topics", "state.sqlite") }); } catch (e) { console.warn("[work] couldn't carry the topics' last-seen times over; it will try again at the next boot:", e?.message ?? e); }
 const workStatusReads = createStatusReads({ handle: requestsEngine.store.trackerHandle(), versions: workVersions, needs: needsCounts, readyCounts: () => artifactWork.book.readyCounts(), projects: workStatusProjects });
@@ -3375,6 +3379,7 @@ rpcHandlers = buildHandlers({
   requests: requestsEngine,
   artifactBook: artifactWork.book,
   workStatus,
+  readNeedsYou: () => needsYouMemo.get(),
   topics: topicsEngine,
   researchSources,
   routines: routinesEngine,

@@ -14,27 +14,32 @@ export const SINCE_LOOK_CAP_MS = 7 * DAY_MS;
 export const FAILED_WINDOW_MS = DAY_MS;
 /** The longest a snapshot is kept without a hint (the registry's project list is the only input with none). */
 export const MAX_AGE_MS = 60_000;
-const ENDED_ROWS_MAX = 20_000; // the 7-day range of finished runs (900 today); a box past this undercounts, never stalls
 const FAILED_ROWS_MAX = 500;
 
 export const SQL = Object.freeze({
   // the runs in flight: the partial index holds only these (at most the box's job cap, plus the queued ones)
   live: "SELECT project_slug, status, COUNT(*) AS n FROM item_run WHERE status IN ('queued','running') GROUP BY project_slug, status",
-  // failed in the last 24 h and nothing picked it up: no newer run on the item, no hold on it, no row of it waiting or claimed
-  failed: `SELECT r.project_slug AS project_slug, r.ended_at AS ended_at FROM item_run r
+  // failed in the last 24 h and nothing picked it up: no newer run on the item, no hold on it, no row of it waiting or claimed; a run of an item that is
+  // closed (done or dropped) is not a failure anyone has to look at
+  failed: `SELECT r.project_slug AS project_slug, r.ended_at AS ended_at FROM item_run r INDEXED BY item_run_strip
     WHERE r.status='failed' AND r.ended_at IS NOT NULL AND r.ended_at>=?
+      AND (r.item_id IS NULL OR EXISTS (SELECT 1 FROM item c WHERE c.id=r.item_id AND c.state_category IN ('open','active')))
       AND NOT EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=r.item_id AND n.created_at>r.ended_at)
       AND NOT EXISTS (SELECT 1 FROM item i WHERE i.id=r.item_id AND i.held IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=r.item_id AND d.state IN ('waiting','claimed'))
     LIMIT ${FAILED_ROWS_MAX}`,
-  // runs that ended in the window, newest first: one range of `item_run_ended_at` for the strip and the finished-since-look counts
-  ended: `SELECT project_slug, status, ended_at FROM item_run WHERE ended_at IS NOT NULL AND ended_at>=? ORDER BY ended_at DESC LIMIT ${ENDED_ROWS_MAX}`,
+  // the strip: runs that ended in the last 24 h, counted in SQL by project, hour and status (a few hundred small rows, never the runs themselves);
+  // `item_run_strip` holds exactly these columns, so the range is read from the index alone
+  strip: "SELECT project_slug, CAST((ended_at-?)/3600000 AS INTEGER) AS hour, status, COUNT(*) AS n FROM item_run INDEXED BY item_run_strip WHERE ended_at IS NOT NULL AND ended_at>=? GROUP BY project_slug, hour, status",
+  // finished since the last look: one COUNT per project over `item_run_done` (the done runs only, by project and time), from its mark (at most 7 days back; none: the last day)
+  doneSince: `SELECT p.value AS project_slug, (SELECT COUNT(*) FROM item_run r INDEXED BY item_run_done WHERE r.project_slug=p.value AND r.status='done'
+      AND r.ended_at > COALESCE(MAX((SELECT m.last_looked_at FROM project_mark m WHERE m.project_slug=p.value), ?), ?)) AS n FROM json_each(?) p`,
   // waits on a plan limit: one row per provider, from `tracker_limit` (one row per waiting task: bounded by the tasks that wait)
   limits: `SELECT tl.project_slug AS project_slug, tl.provider AS provider, tl.provider_label AS label, MIN(tl.resets_at) AS until, COUNT(*) AS n
     FROM tracker_limit tl JOIN dispatch d ON d.id=tl.dispatch_id JOIN item i ON i.id=d.item_id
     WHERE d.state='waiting' AND i.state_category IN ('open','active') GROUP BY tl.project_slug, tl.provider, tl.provider_label`,
   // waits on the box's own gates (the background budget, a free slot, other): `tracker_wait` has one row per waiting task
-  waits: `SELECT i.project_slug AS project_slug, w.kind AS kind, COUNT(*) AS n FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id JOIN item i ON i.id=d.item_id
+  waits: `SELECT i.project_slug AS project_slug, w.kind AS kind, COUNT(*) AS n, MIN(w.reason) AS reason FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id JOIN item i ON i.id=d.item_id
     WHERE d.state='waiting' AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND w.kind<>'limit' GROUP BY i.project_slug, w.kind`,
   // tracker rows waiting to launch that nothing holds back: the dispatcher will start them (`dispatch_state` is the waiting rows only)
   launchable: `SELECT i.project_slug AS project_slug, COUNT(*) AS n FROM dispatch d JOIN item i ON i.id=d.item_id
@@ -45,7 +50,6 @@ export const SQL = Object.freeze({
   nextUp: `SELECT id, number, title FROM item WHERE project_slug=? AND state_category='open' AND held IS NULL AND (not_before IS NULL OR not_before<=?)
       AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=item.id AND d.state IN ('waiting','claimed','launched'))
     ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 4 ELSE 3 END, number LIMIT 1`,
-  marks: "SELECT project_slug, last_looked_at FROM project_mark LIMIT 1000",
 });
 
 const PROVIDER_WAIT = "plan";
@@ -74,11 +78,11 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     const stripStart = hourEnd - 24 * HOUR_MS;
     const live = by(handle.all(SQL.live));
     const failed = by(handle.all(SQL.failed, t - FAILED_WINDOW_MS));
-    const ended = by(handle.all(SQL.ended, t - SINCE_LOOK_CAP_MS));
+    const stripRows = by(handle.all(SQL.strip, stripStart, stripStart));
+    const doneSince = new Map(handle.all(SQL.doneSince, t - SINCE_LOOK_CAP_MS, t - DAY_MS, JSON.stringify(list.map((p) => p.slug))).map((r) => [r.project_slug, r.n]));
     const limits = by(handle.all(SQL.limits));
     const gates = by(handle.all(SQL.waits));
     const launchable = new Map(handle.all(SQL.launchable, t).map((r) => [r.project_slug, r.n]));
-    const marks = new Map(handle.all(SQL.marks).map((r) => [r.project_slug, r.last_looked_at]));
     const ready = readyCounts();
     const count = (rows, status) => rows?.find((r) => r.status === status)?.n ?? 0;
 
@@ -89,14 +93,11 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       const queued = count(live.get(slug), "queued");
       const failedRuns = failed.get(slug) ?? [];
       for (const f of failedRuns) oldestFailed = Math.min(oldestFailed, f.ended_at);
-      const lastLookedAt = marks.get(slug) ?? null;
-      const since = lastLookedAt == null ? t - DAY_MS : Math.max(lastLookedAt, t - SINCE_LOOK_CAP_MS);
-      const finished = (ended.get(slug) ?? []);
-      const finishedSinceLook = finished.filter((r) => r.status === "done" && r.ended_at > since).length;
+      const finishedSinceLook = doneSince.get(slug) ?? 0;
       const strip = Array(24).fill(0);
-      for (const r of finished) if (r.ended_at >= stripStart && r.status !== "lost") strip[Math.min(23, Math.floor((r.ended_at - stripStart) / HOUR_MS))] += 1;
+      for (const r of stripRows.get(slug) ?? []) if (r.status !== "lost") strip[Math.max(0, Math.min(23, r.hour))] += r.n;
       const planWaits = (limits.get(slug) ?? []).map((l) => ({ kind: PROVIDER_WAIT, provider: l.label || l.provider, count: l.n, until: l.until }));
-      const gateWaits = (gates.get(slug) ?? []).filter((g) => GATE_WAIT[g.kind]).map((g) => ({ kind: GATE_WAIT[g.kind], count: g.n }));
+      const gateWaits = (gates.get(slug) ?? []).filter((g) => GATE_WAIT[g.kind]).map((g) => ({ kind: GATE_WAIT[g.kind], count: g.n, ...(g.kind === "other" && g.reason ? { reason: String(g.reason).slice(0, 120) } : {}) }));
       const limitRows = planWaits.reduce((n, w) => n + w.count, 0);
       const waitRows = (gates.get(slug) ?? []).reduce((n, g) => n + g.n, 0);
       const needsHere = needsNow.counts.byProject[slug] ?? 0;
@@ -105,7 +106,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       out.push({
         slug, name, status, strip, running, needs: needsHere, ready: ready.byProject[slug] ?? 0,
         facts: {
-          running, queued, finishedSinceLook, needs: needsHere, ready: ready.byProject[slug] ?? 0, failedOpen: failedRuns.length,
+          running, queued, launchable: launchable.get(slug) ?? 0, finishedSinceLook, needs: needsHere, ready: ready.byProject[slug] ?? 0, failedOpen: failedRuns.length,
           waits: [...planWaits, ...gateWaits], nextUp: next ? { itemId: next.id, number: next.number, title: next.title } : null,
         },
       });
@@ -119,7 +120,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     }
     const box = {
       needs: needsNow.counts.total, ready: ready.total,
-      facts: { running: sum((p) => p.running), queued: sum((p) => p.facts.queued), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()], nextUp: null },
+      facts: { running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()], nextUp: null },
     };
     return {
       version,

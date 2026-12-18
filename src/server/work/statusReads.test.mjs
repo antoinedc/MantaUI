@@ -61,7 +61,7 @@ test("A4.1 a queued run with nothing running is blocked", async (t) => {
   const w = statusWorld(t);
   await w.run({ status: "queued" });
   assert.equal(await w.status(), "blocked");
-  assert.deepEqual((await w.home()).facts, { running: 0, queued: 1, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [], nextUp: null });
+  assert.deepEqual((await w.home()).facts, { running: 0, queued: 1, launchable: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [], nextUp: null });
 });
 
 test("A4.1 waits on a plan limit or the box's gates with nothing running are blocked; the same waits beside a running run are on-track", async (t) => {
@@ -286,5 +286,33 @@ test("a blocked project says why: a wait of another kind is a wait in the facts,
   w.waitRow(row.dispatch.id, "other");
   w.versions.bump(P);
   assert.equal(await w.status(), "blocked");
-  assert.deepEqual((await w.home()).facts.waits, [{ kind: "other", count: 1 }]);
+  assert.deepEqual((await w.home()).facts.waits, [{ kind: "other", count: 1, reason: "because" }], "with the box's own sentence for why");
+});
+
+test("a failed run on an item that is closed (done or dropped) is not a failure to look at; on an open or active one it is", async (t) => {
+  const w = statusWorld(t);
+  const a = await w.ended("failed");
+  const b = await w.ended("failed");
+  assert.equal((await w.home()).facts.failedOpen, 2);
+  const h = w.store.trackerHandle();
+  h.run("UPDATE item SET state_category='done' WHERE id=(SELECT item_id FROM item_run WHERE job_id=?)", a.id);
+  w.versions.bump(P);
+  assert.equal((await w.home()).facts.failedOpen, 1);
+  h.run("UPDATE item SET state_category='dropped' WHERE id=(SELECT item_id FROM item_run WHERE job_id=?)", b.id);
+  w.versions.bump(P);
+  assert.equal((await w.home()).facts.failedOpen, 0);
+  assert.equal(await w.status(), "quiet");
+  h.run("UPDATE item SET state_category='open' WHERE id=(SELECT item_id FROM item_run WHERE job_id=?)", b.id);
+  w.versions.bump(P);
+  assert.equal(await w.status(), "failed", "reopened: it is a failure again");
+});
+
+test("the facts carry the rows ready to start, per project and for the box", async (t) => {
+  const w = statusWorld(t);
+  await w.waitingRow(P);
+  await w.waitingRow(P);
+  await w.waitingRow(Q);
+  w.versions.bump(P);
+  const home = await w.reads.home();
+  assert.deepEqual([home.projects[0].facts.launchable, home.projects[1].facts.launchable, home.box.facts.launchable], [2, 1, 3]);
 });

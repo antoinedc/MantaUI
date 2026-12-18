@@ -36,7 +36,7 @@ for (const inWindow of [5_000, 20_000]) {
     t.after(() => fx.close());
     const count = (sql, ...a) => fx.handle.get(sql, ...a).n;
     assert.equal(count("SELECT COUNT(*) AS n FROM item_run"), 50_000);
-    assert.ok(Math.abs(count("SELECT COUNT(*) AS n FROM item_run WHERE ended_at>=?", NOW - 7 * DAY) - inWindow) <= 2);
+    assert.ok(Math.abs(count("SELECT COUNT(*) AS n FROM item_run WHERE ended_at>=?", NOW - 7 * DAY) - inWindow) <= 40, "(the first 30 runs are in flight)");
     assert.equal(count("SELECT COUNT(*) AS n FROM item_event"), 157_000);
     assert.equal(count("SELECT COUNT(*) AS n FROM item"), 9_000);
     assert.equal(count("SELECT COUNT(*) AS n FROM artifact"), 10_000);

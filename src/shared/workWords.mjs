@@ -4,8 +4,8 @@
 //
 // The order is fixed (round 6 §1): how the work is going, what runs and what finished since the last look, what waits and until when, then what is next.
 
-/** @typedef {{ kind: "plan" | "budget" | "slots" | "other", provider?: string, count: number, until?: number }} WorkWait */
-/** @typedef {{ running: number, queued: number, finishedSinceLook: number, needs: number, ready: number, failedOpen: number, waits: WorkWait[], nextUp: { itemId: string, number: number, title: string } | null }} SentenceFacts */
+/** @typedef {{ kind: "plan" | "budget" | "slots" | "other", provider?: string, count: number, until?: number, reason?: string }} WorkWait */ // "other": the box couldn't start them, with the box's own sentence as `reason`
+/** @typedef {{ running: number, queued: number, launchable?: number, finishedSinceLook: number, needs: number, ready: number, failedOpen: number, waits: WorkWait[], nextUp: { itemId: string, number: number, title: string } | null }} SentenceFacts */
 
 const tasks = (n) => `${n} ${n === 1 ? "task" : "tasks"}`;
 const areIs = (n) => (n === 1 ? "is" : "are");
@@ -18,9 +18,11 @@ export function defaultTimeFormat(ms, locale) {
 function waitText(w, fmt) {
   if (w.kind === "plan") return `${tasks(w.count)} ${areIs(w.count)} waiting for the ${w.provider || "provider"} plan${w.until != null ? ` until ${fmt(w.until)}` : ""}`;
   if (w.kind === "budget") return `${tasks(w.count)} ${areIs(w.count)} waiting for the background budget`;
-  if (w.kind === "other") return `${tasks(w.count)} ${areIs(w.count)} waiting to start`;
   return `${tasks(w.count)} ${areIs(w.count)} waiting for a free slot`;
 }
+
+/** A task the box couldn't start is a fault, not a wait: it says so, with the box's own reason, and no "nothing else is blocked" after it. */
+const faultText = (w) => `${tasks(w.count)} couldn’t start${w.reason ? `: ${String(w.reason).replace(/[\s.]+$/, "")}` : ""}.`;
 
 /**
  * The status sentence of a project (or of the whole box) from its facts.
@@ -29,18 +31,23 @@ function waitText(w, fmt) {
  * @returns {string}
  */
 export function statusSentence(facts, fmt = (ms) => defaultTimeFormat(ms)) {
-  const { running = 0, queued = 0, finishedSinceLook = 0, failedOpen = 0, waits = [], nextUp = null } = facts ?? {};
-  const waiting = queued > 0 || waits.length > 0;
+  const { running = 0, queued = 0, launchable = 0, finishedSinceLook = 0, failedOpen = 0, waits: allWaits = [], nextUp = null } = facts ?? {};
+  const waits = allWaits.filter((w) => w.kind !== "other");
+  const faults = allWaits.filter((w) => w.kind === "other");
+  const waiting = queued > 0 || allWaits.length > 0;
   const failed = `${tasks(failedOpen)} didn’t finish and nothing has picked ${failedOpen === 1 ? "it" : "them"} up`;
   const parts = [];
   if (failedOpen > 0) parts.push(running > 0 ? `Work is moving, but ${failed}.` : `${failed[0].toUpperCase()}${failed.slice(1)}.`);
   else if (running > 0) parts.push("Work is moving as planned.");
+  else if (launchable > 0) parts.push("Work is about to start.");
   else parts.push(waiting || nextUp ? "Nothing is running." : "Nothing is running or waiting.");
   if (running > 0 && finishedSinceLook > 0) parts.push(`${tasks(running)} ${areIs(running)} running and ${finishedSinceLook} finished since you last looked.`);
   else if (running > 0) parts.push(`${tasks(running)} ${areIs(running)} running.`);
   else if (finishedSinceLook > 0) parts.push(`${tasks(finishedSinceLook)} finished since you last looked.`);
+  if (launchable > 0) parts.push(running > 0 ? `${launchable} more ${launchable === 1 ? "task is" : "tasks are"} ready to start.` : `${tasks(launchable)} ${areIs(launchable)} ready to start.`);
   if (queued > 0) parts.push(`${tasks(queued)} ${areIs(queued)} queued for a free slot.`);
-  if (waits.length > 0) parts.push(`${waits.map((w) => waitText(w, fmt)).join("; ")}${queued > 0 ? "" : "; nothing else is blocked"}.`);
-  if (nextUp && waits.length === 0) parts.push(`Next up: #${nextUp.number} ${nextUp.title}.`);
+  if (waits.length > 0) parts.push(`${waits.map((w) => waitText(w, fmt)).join("; ")}${queued > 0 || faults.length > 0 ? "" : "; nothing else is blocked"}.`);
+  for (const w of faults) parts.push(faultText(w));
+  if (nextUp && allWaits.length === 0) parts.push(`Next up: #${nextUp.number} ${nextUp.title}.`);
   return parts.join(" ");
 }
