@@ -2993,6 +2993,13 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
   return stopped;
 }
 
+// The record `id` names, or the 404 refusal the owned stop / steer answer when it is gone (one place, so the two don't repeat it).
+async function jobOrNotFound(id, deps) {
+  const { load = loadJobs } = deps;
+  const job = ((await load()) ?? []).find((j) => j.id === id);
+  return job ? { job } : { refusal: { ok: false, status: 404, error: "that background job no longer exists" } };
+}
+
 /**
  * `delegate_stop`: stop one of the CALLER's jobs. Same ownership rule as `extendJob` / `continueJob` (the job's parent session or a
  * session of its handoff chain), then exactly `stopJob`'s semantics. Every refusal is `{ok:false, status, error}`; the error is text for
@@ -3002,9 +3009,9 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
  * @param {{ sessionID: string }} input `sessionID` is the caller's own session
  */
 export async function stopOwnedJob(id, input, deps = {}) {
-  const { load = loadJobs } = deps;
-  const job = ((await load()) ?? []).find((j) => j.id === id);
-  if (!job) return { ok: false, status: 404, error: "that background job no longer exists" };
+  const found = await jobOrNotFound(id, deps);
+  if (!found.job) return found.refusal;
+  const { job } = found;
   if (!callerOwnsJob(job, input?.sessionID, deps)) return NOT_YOURS;
   const res = await stopJob(id, deps);
   if (res?.ok) return { ok: true, ...(res.queued ? { queued: true } : {}) };
@@ -3022,9 +3029,9 @@ export async function stopOwnedJob(id, input, deps = {}) {
  * @param {{ prompt: string, sessionID: string }} input `sessionID` is the caller's own session
  */
 export async function steerOwnedJob(id, input, deps = {}) {
-  const { load = loadJobs } = deps;
-  const job = ((await load()) ?? []).find((j) => j.id === id);
-  if (!job) return { ok: false, status: 404, error: "that background job no longer exists" };
+  const found = await jobOrNotFound(id, deps);
+  if (!found.job) return found.refusal;
+  const { job } = found;
   if (job.status !== "running") return { ok: false, notRunning: true };
   if (!callerOwnsJob(job, input?.sessionID, deps)) return NOT_YOURS;
   if (typeof input?.prompt !== "string" || !input.prompt.trim()) return { ok: false, status: 400, error: "prompt is required" };

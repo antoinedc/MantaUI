@@ -113,16 +113,21 @@ test("A2.7 the invocation is verified: the running deliver call of that session 
   } finally { r.close(); }
 });
 
+/** The box logs what it couldn't read (`console.warn`); a test that expects that keeps the output clean and gives the world back. */
+async function quietly(r, fn) {
+  const warn = console.warn; console.warn = () => {};
+  try { return await fn(); } finally { console.warn = warn; r.close(); }
+}
+/** The box couldn't tell something: a 503 that says nothing was delivered, and no row. */
+async function assertUnanswerable(r, out) {
+  assert.equal(out.status, 503);
+  assert.match(out.body.error, /nothing was delivered/);
+  assert.equal(r.rows().length, 0);
+}
+
 test("a transcript the box can't read is a 503 that says nothing was delivered, never a guess", async () => {
   const r = rig();
-  const warn = console.warn; console.warn = () => {};
-  try {
-    r.state.unreadable = true;
-    const out = await r.call(text());
-    assert.equal(out.status, 503);
-    assert.match(out.body.error, /nothing was delivered/);
-    assert.equal(r.rows().length, 0);
-  } finally { console.warn = warn; r.close(); }
+  await quietly(r, async () => { r.state.unreadable = true; await assertUnanswerable(r, await r.call(text())); });
 });
 
 test("a file argument named `path` is verified although V2 hands the input back with the V1 `filePath` alias next to it", async () => {
@@ -244,13 +249,7 @@ test("a conversation in no project has nowhere to deliver: 409 with a sentence t
 
 test("a session the box can't place is a 503 (nothing delivered), not 'no project'", async () => {
   const r = rig({ project: null });
-  const warn = console.warn; console.warn = () => {};
-  try {
-    r.state.placeFails = true;
-    const out = await r.call(text());
-    assert.equal(out.status, 503); assert.match(out.body.error, /nothing was delivered/);
-    assert.equal(r.rows().length, 0);
-  } finally { console.warn = warn; r.close(); }
+  await quietly(r, async () => { r.state.placeFails = true; await assertUnanswerable(r, await r.call(text())); });
 });
 
 // ---- idempotency, versions, failure ---------------------------------------------------------------------------------------------------------------------
