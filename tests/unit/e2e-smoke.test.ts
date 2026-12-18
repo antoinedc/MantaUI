@@ -2,10 +2,14 @@ import { describe, it, expect } from 'vitest';
 
 describe('BET-8 E2E Smoke Gate', () => {
   it('should confirm Playwright is installed', () => {
-    const { execSync } = require('child_process');
-    const version = execSync('npx playwright --version', { encoding: 'utf-8' }).trim();
+    const { execFileSync } = require('child_process');
+    // Run the installed CLI with the current node, not through `npx`: an enclosing
+    // `npx -p node@24 -c "npm test"` leaves npm_config_call / npm_config_package in
+    // the environment, and a nested `npx playwright` then fails with npm EUSAGE.
+    const cli = require.resolve('@playwright/test/cli');
+    const version = execFileSync(process.execPath, [cli, '--version'], { encoding: 'utf-8' }).trim();
     expect(version).toMatch(/^Version \d+\.\d+\.\d+$/);
-    // Spawning npx takes more than vitest's 5 s default when the suite runs under full load.
+    // Spawning a node process takes more than vitest's 5 s default when the suite runs under full load.
   }, 60_000);
 
   it('should confirm the e2e test file exists', () => {
