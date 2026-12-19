@@ -26,6 +26,7 @@ import { readModalities, isDeprecated } from "../shared/modelGuide.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { createOcClient, statusError, plainError } from "./opencodeClient.mjs";
 import { currentLane } from "./ocLane.mjs";
+import { acquireOcSlot } from "./ocSource.mjs";
 import { beginInternalSession } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
@@ -198,7 +199,19 @@ export function _pooledOcRequest(url, init) {
 // technique the desktop's previous pooledRequest used (over the SSH forward);
 // here the same pattern goes straight to opencode on this box.
 async function ocFetch(url, init) {
-  return (ocTransport ?? pooledOcRequest)(url, await withAuth(init));
+  const authed = await withAuth(init);
+  // The request's source (a poller, an rpc channel: ocSource.mjs) may have only so many requests in flight: the rest wait in its own queue,
+  // not in the pool's. The slot is held until the response is finished (the real transport releases it when the body is done; a test stub
+  // is finished when its promise settles).
+  const release = await acquireOcSlot({ signal: authed?.signal });
+  if (ocTransport) {
+    try {
+      return await ocTransport(url, authed);
+    } finally {
+      release();
+    }
+  }
+  return pooledOcRequest(url, authed, false, undefined, release);
 }
 
 // ---- reused-connection reset retry (GET / HEAD only) ----
@@ -238,7 +251,7 @@ function noteReuseReset(kind) {
   reuseResetTimer.unref?.();
 }
 
-function pooledOcRequest(url, init, retried = false, agent = currentLane() === "interactive" ? interactiveAgent : ocAgent) {
+function pooledOcRequest(url, init, retried = false, agent = currentLane() === "interactive" ? interactiveAgent : ocAgent, release = null) {
   return new Promise((resolve, reject) => {
     const method = (init?.method ?? "GET").toString();
     /** @type {Record<string, string>} */
@@ -249,6 +262,7 @@ function pooledOcRequest(url, init, retried = false, agent = currentLane() === "
     let responded = false;
     const req = http.request(url, { method, headers, agent, signal: init?.signal }, (msg) => {
       responded = true;
+      msg.once("close", () => release?.()); // the socket is free again: so is the source's slot (ocSource.mjs)
       const body = new ReadableStream({
         start(controller) {
           msg.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk)));
@@ -289,12 +303,13 @@ function pooledOcRequest(url, init, retried = false, agent = currentLane() === "
       // on a different socket. A reset on a FRESH connection means opencode is down or dropping work: that still fails.
       if (!retried && isReusedSocketReset(err, req, responded, method, init?.signal)) {
         noteReuseReset("retried");
-        pooledOcRequest(url, init, true, agent).then(resolve, (second) => {
+        pooledOcRequest(url, init, true, agent, release).then(resolve, (second) => {
           noteReuseReset("failed");
           reject(second);
         });
         return;
       }
+      release?.();
       reject(err);
     });
     const bodyInit = init?.body;

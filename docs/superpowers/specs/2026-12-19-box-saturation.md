@@ -128,3 +128,25 @@ If p50s stay high with the request rate down, the remaining load is in F3/F4 and
 - **Transcript reads stay on the main pool.** `opencode:message` and `opencode:messages` (and the interpreter's history hydration) are NOT on the lane. They are the biggest bodies the box moves (a page of up to 100 messages with tool output, often hundreds of KB), one open chat issues several, and the same reads are made by background paths (stream hydration, delegate, supervisor). Eight sockets held by a few slow transcript reads would delay a send or an answer, which is the one thing the lane exists to prevent. The price is that opening a chat's transcript still waits behind a busy main queue; F1, F2 and F4 are what shrink that queue.
 - **F4 (server):** sweeps skip a tick while the main pool has a queue (`ocBackoff.mjs`): the delegate settle pass and the missed-question rescue only above a queue of 4; every sweep runs anyway after 5 skips in a row; the journal gets the first skip, then at most one line a minute per sweep.
 - **F5:** pool queue depth for both lanes in a `[latency] gauge 60s` line; the profiler's daily-cap refusal is logged once.
+
+## 9. Round 3: bursts (hundreds of requests at once) and who makes them
+
+Evidence after #1988/#1989: `oc-main-queue` peaked at 172–266 a minute while `last` was ~0. The F4 back-off checks the queue at the START of a pass; a pass then fans out all its reads at once. So the bound has to sit where the requests are made, not where the tick starts.
+
+**Mechanism (`src/server/ocSource.mjs`).** Every opencode request is attributed to a *source* by call chain (AsyncLocalStorage, like the interactive lane): `startPoller` runs each tick as its poller's label, the rpc dispatcher runs each channel as `rpc:<channel>`, the event pump as `event-pump`, a (re)connect as `opencode-reconnect`. A source may have a cap: at most that many requests in flight; the rest wait in the source's own queue, **never in the pool's**. Pollers default to 4 (`startPoller({ ocCap })`); the app's start-up fan-out (`opencode:permissions`/`questions` with `{ background: true }`) is capped at 4; other rpc channels are counted, not capped. The slot is held until the response body has ended (the socket's life), so the pool sees at most `cap` requests per source.
+**Counting.** `[latency] oc-req 60s | <source> n= p50= p95= max= sum=` (n = requests, the time = how long each held its slot) and `oc-source-waiting` in the `[latency] gauge` line (requests held back by a cap).
+
+**Fan-out found by reading the code (requests per pass, unbounded before):**
+
+| Source | Per pass | Fix |
+|---|---|---|
+| `agents.chatWindowsByActivity` (behind `ledChatsByProject`: chat supervisor every 30 s, sidebar nesting, tracker's lead-chat posts) | one `readSession` per chat window, all at once: **one per open chat (hundreds)** | 4 at a time; callers that arrive during a pass share it; background callers use the last pass for up to 30 s |
+| `foreign-resume` | one read per running or recently-running session, up to 100, sequential but every 30 s | 25 a sweep, the rest first in line next sweep |
+| `status-reconcile` (periodic) | 2 ask reads per active/ask-holding session, 4 at a time but unbounded count | 40 sessions a pass, the rest first in line (a connect/reconnect pass still reads all) |
+| `delegate-activity` | one `listMessages` per running task, all at once, every 10 s | covered by the poller cap (4) |
+| `tracker-sweep` | a few reads per handler end (active list, shells, last report) plus the sorter/settle model asks; **not measured**: its 465 s is mostly waiting for those model asks | poller cap (4) + back-off above a queue of 4 |
+| `requests-reconcile` | up to 20 sessions a pass, each a page read plus a read per unfinished message; **not measured** | poller cap (4) + back-off |
+| `research-sweep`, `research-used-sweep`, `outbox` | no opencode requests (disk only). The 149 s / 126 s are file walks; they were wired to the back-off as asked and cost nothing | back-off wired |
+| (re)connect | resync, hydrate, reconcile, supervisor adopt, delegate and routines re-reads started at once | one source, cap 4 |
+
+Not done: the 465 s of `tracker-sweep` is model-ask time, not fan-out; the 149 s / 126 s of the `research-*` sweeps are file walks. Neither adds to the pool queue; they need their own look. The `[latency] oc-req` line settles the real per-source counts after release.
