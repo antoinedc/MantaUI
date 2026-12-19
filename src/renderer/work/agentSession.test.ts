@@ -15,9 +15,9 @@ describe("briefAndSteps", () => {
   it("the brief is the first thing said to the agent, with when; the steps are the rows of every run, in order", () => {
     const { brief, steps } = briefAndSteps(viewed([user("u1", "Send the weekly numbers to PostHog as two events."), ...turn().slice(1)]));
     expect(brief).toEqual({ text: "Send the weekly numbers to PostHog as two events.", at: T });
-    expect(steps.map((s) => s.title)).toEqual(["Read 3 files, ran a command", expect.any(String)]);
+    expect(steps.map((s) => s.title)).toEqual(["Read 3 files, ran a command", "Started 2 tasks"]);
     expect(steps[0].detail).toBe("Read a.ts · Read b.ts · Read c.ts · ls");
-    expect(steps[1].detail).toBe("Started a task: Fix quotes · Started a task: Review");
+    expect(steps[1].tasks.map((t) => t.title)).toEqual(["Fix quotes", "Review"]);
   });
 
   it("steps from every turn, not only the last; a session that has not started has none", () => {
