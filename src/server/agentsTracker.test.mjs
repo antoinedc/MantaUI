@@ -531,6 +531,7 @@ test("a caller that wants a fresh chat list never gets a pass that began before 
     world.tmuxProjects[0].windows.push({ index: 2, opencodeSessionId: "ses_new", paneCurrentPath: f.folders[RONDA] });
     const fresh1 = f.host.postToManta({ project: RONDA, messageId: "msg_f1", text: "one" });
     const fresh2 = f.host.postToManta({ project: RONDA, messageId: "msg_f2", text: "two" });
+    await new Promise((r) => setTimeout(r, 30)); // both fresh callers are waiting for the pass that is under way
     release();
     assert.deepEqual(await background, { [RONDA]: "ses_old" }, "the background caller got the pass it joined");
     assert.deepEqual(await Promise.all([fresh1, fresh2]), [{ ok: true }, { ok: true }]);
