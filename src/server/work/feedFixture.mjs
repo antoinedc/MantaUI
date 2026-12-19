@@ -36,11 +36,11 @@ export function feedFixture({ now = T } = {}) {
       return { id, number, title };
     },
     run({ job, item = null, project = P, kind = "task", status = "running", agent = "dev", agentName = "Dev", model = null, title = "A run", session = undefined,
-      createdAt = clock.now, startedAt = undefined, endedAt = null, endReason = null } = {}) {
+      createdAt = clock.now, startedAt = undefined, endedAt = null, endReason = null, autoRouted = null } = {}) {
       const id = job ?? `job_${++n}`;
       const started = startedAt === undefined ? (status === "queued" ? null : createdAt) : startedAt;
-      h.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,agent,agent_name,model,title,session_id,status,created_at,started_at,ended_at,end_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        id, item, project, kind, "filed", agent, agentName, model, title, session === undefined ? `ses_${id}` : session, status, createdAt, started, endedAt, endReason);
+      h.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,agent,agent_name,model,title,session_id,status,created_at,started_at,ended_at,end_reason,auto_routed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        id, item, project, kind, "filed", agent, agentName, model, title, session === undefined ? `ses_${id}` : session, status, createdAt, started, endedAt, endReason, autoRouted);
       return id;
     },
     event({ item, kind, at = clock.now, actor = { kind: "system", id: "x" }, data = {} }) {

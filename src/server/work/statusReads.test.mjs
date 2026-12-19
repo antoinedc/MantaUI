@@ -74,7 +74,7 @@ test("A4.1 waits on a plan limit or the box's gates with nothing running are blo
   w.waitRow(three.dispatch.id, "slots");
   w.versions.bump(P);
   assert.equal(await w.status(), "blocked");
-  assert.deepEqual((await w.home()).facts.waits, [{ kind: "plan", provider: "Codex", count: 2, until: T0 + 3_600_000 }, { kind: "slots", count: 1 }]);
+  assert.deepEqual((await w.home()).facts.waits, [{ kind: "plan", scope: "project", provider: "Codex", count: 2, until: T0 + 3_600_000 }, { kind: "slots", scope: "project", count: 1 }]);
   await w.run();
   assert.equal(await w.status(), "on-track", "work still runs, so the waits don't block the project");
   assert.equal((await w.home()).facts.waits.length, 2, "and the waits are still told");
@@ -186,21 +186,45 @@ test("finished since you last looked counts the done runs after the mark, at mos
   assert.equal((await w.home()).facts.finishedSinceLook, 2, "a mark older than a week reaches back a week, which holds both");
 });
 
-test("next up is the best open item nothing is waiting to start, by priority, then number", async (t) => {
+test("next up is the best open item with a step that nothing is waiting to start, by priority, then number; an item with no step is nobody's next", async (t) => {
   const w = statusWorld(t);
   const low = await w.file("A low one");
   const high = await w.file("A high one");
   const urgent = await w.file("An urgent one");
+  const unlabelled = await w.file("No step yet");
   const h = w.store.trackerHandle();
+  h.run("INSERT INTO label (id,project_slug,name,handlers,next) VALUES (?,?,?,?,?)", "lab_step", P, "Step", "[]", "[]");
+  // a step that is open but has no launch waiting (the row was settled): the item is what is next
+  for (const it of [low, high, urgent]) h.run("INSERT INTO item_label(item_id,label_id,round,added_at) VALUES (?,?,1,?)", it.id, "lab_step", T0);
   h.run("UPDATE item SET priority='low' WHERE id=?", low.id);
   h.run("UPDATE item SET priority='high' WHERE id=?", high.id);
-  h.run("UPDATE item SET priority='urgent' WHERE id=?", urgent.id);
+  h.run("UPDATE item SET priority='urgent' WHERE id IN (?,?)", urgent.id, unlabelled.id);
   w.versions.bump(P);
-  assert.deepEqual((await w.home()).facts.nextUp, { itemId: urgent.id, number: urgent.number, title: "An urgent one" });
-  await w.engine.label({ kind: "you", id: "user", project: P }, { item: urgent.id, add: ["L3"], note: "n" });
+  assert.deepEqual((await w.home()).facts.nextUp, { itemId: urgent.id, number: urgent.number, title: "An urgent one" }, "the unlabelled item is as urgent but has no step");
+  h.run("INSERT INTO dispatch (id,item_id,label_id,round,state,handler,job_id,session_id,message_id,completion_message_id,next_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)", "dsp_x", urgent.id, "lab_step", 1, "waiting", "h3", "job_x", "ses_x", "m", "m2", T0);
   w.versions.bump(P);
   assert.equal((await w.home()).facts.nextUp.itemId, high.id, "an item that already waits to start is not next");
   assert.equal((await w.home(Q)).facts.nextUp, null);
+  h.run("DELETE FROM item_label WHERE item_id IN (?,?)", high.id, low.id);
+  w.versions.bump(P);
+  assert.equal((await w.home()).facts.nextUp, null, "open items with no step at all: nothing is next");
+});
+
+test("a task whose item has a run going or queued is not counted as waiting: waits and launchable are the project's tasks that wait for nothing else", async (t) => {
+  const w = statusWorld(t);
+  const busy = await w.waitingRow();
+  w.waitRow(busy.dispatch.id, "slots");
+  const idle = await w.waitingRow();
+  w.waitRow(idle.dispatch.id, "slots");
+  const free = await w.waitingRow();
+  w.versions.bump(P);
+  assert.deepEqual([(await w.home()).facts.waits[0].count, (await w.home()).facts.launchable], [2, 1]);
+  const h = w.store.trackerHandle();
+  h.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,started_at) VALUES (?,?,?,?,?,?,?,?,?)", "job_live", busy.item.id, P, "task", "filed", "Going", "running", T0, T0);
+  h.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at) VALUES (?,?,?,?,?,?,?,?)", "job_q", free.item.id, P, "task", "filed", "Queued", "queued", T0);
+  w.versions.bump(P);
+  const facts = (await w.home()).facts;
+  assert.deepEqual([facts.waits[0].count, facts.launchable, facts.running, facts.queued], [1, 0, 1, 1], "#busy runs, #free's run is queued (counted once, as queued): only #idle waits");
 });
 
 test("the box facts sum the projects: waits of one provider are one wait, with the earliest reset", async (t) => {
@@ -211,7 +235,9 @@ test("the box facts sum the projects: waits of one provider are one wait, with t
   w.limitRow(b.dispatch, { resetsAt: T0 + 5_000_000, project: Q });
   w.versions.bump(P);
   const { box } = await w.reads.home();
-  assert.deepEqual(box.facts.waits, [{ kind: "plan", provider: "Codex", count: 2, until: T0 + 5_000_000 }]);
+  assert.deepEqual(box.facts.waits, [{ kind: "plan", scope: "box", provider: "Codex", count: 2, until: T0 + 5_000_000 }], "the box's row says it adds the projects up");
+  const mine = (await w.reads.home()).projects.find((p) => p.slug === P).facts.waits;
+  assert.deepEqual(mine, [{ kind: "plan", scope: "project", provider: "Codex", count: 1, until: T0 + 9_000_000 }], "a project's own row counts its own tasks");
   assert.equal(box.facts.nextUp, null);
 });
 
@@ -284,7 +310,7 @@ test("a blocked project says why: a wait of another kind is a wait in the facts,
   w.waitRow(row.dispatch.id, "other");
   w.versions.bump(P);
   assert.equal(await w.status(), "blocked");
-  assert.deepEqual((await w.home()).facts.waits, [{ kind: "other", count: 1, reason: "because" }], "with the box's own sentence for why");
+  assert.deepEqual((await w.home()).facts.waits, [{ kind: "other", scope: "project", count: 1, reason: "because" }], "with the box's own sentence for why");
 });
 
 test("a failed run on an item that is closed (done or dropped) is not a failure to look at; on an open or active one it is", async (t) => {
@@ -317,9 +343,13 @@ test("the facts carry the rows ready to start, per project and for the box", asy
 
 test("a write in one project reads that project's open items again, not every project's", async (t) => {
   const w = statusWorld(t);
-  await w.file("In P", P);
-  await w.file("In Q", Q);
+  const inP = await w.file("In P", P);
+  const inQ = await w.file("In Q", Q);
   const h = w.store.trackerHandle();
+  for (const [project, item] of [[P, inP], [Q, inQ]]) { // each has a step, or it is nobody's next
+    h.run("INSERT INTO label (id,project_slug,name,handlers,next) VALUES (?,?,?,?,?)", `lab_${project}`, project, "Step", "[]", "[]");
+    h.run("INSERT INTO item_label(item_id,label_id,round,added_at) VALUES (?,?,1,?)", item.id, `lab_${project}`, T0);
+  }
   const asked = [];
   const counting = { ...h, get: (sql, ...a) => { if (sql.includes("state_category='open'") && sql.includes("ORDER BY CASE priority")) asked.push(a[0]); return h.get(sql, ...a); } };
   const reader = w.readsOver(counting);
