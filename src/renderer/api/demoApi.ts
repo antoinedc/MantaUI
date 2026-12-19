@@ -796,7 +796,7 @@ export const explicitMethods = {
       }
     : {}),
   // the work-modes Home (`?demo`) shows the mockup's two Envie decisions instead of the fleet demo's
-  ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).get("ui") === "wm" ? demoWmNeedsApi : {}),
+  ...demoWmNeedsApi,
   // the work-modes Team and agent pages (`&wmteam`): the mockup's team, its running counts and the Architect's proposal
   ...(WM_TEAM ? demoWmTeamApi : {}),
   // the work-modes Sessions tab (`&wmsessions`): the mockup's Envie sessions, the agent session's steps and a terminal

@@ -178,10 +178,10 @@ export async function checksPage(browser, baseURL, { viewport, scheme, open, ext
   return { ctx, page, errors };
 }
 
-/** At 390 px nothing overflows sideways: for each `[name, open]`. `after(page, name)` may add checks of its own. */
-export async function narrowChecks(browser, baseURL, scheme, check, opens, after) {
+/** At 390 px nothing overflows sideways: for each `[name, open]`. `after(page, name)` may add checks of its own; `extra` is the demo's query. */
+export async function narrowChecks(browser, baseURL, scheme, check, opens, after, extra = "") {
   for (const [name, open] of opens) {
-    const { ctx, page } = await checksPage(browser, baseURL, { viewport: NARROW, scheme, open });
+    const { ctx, page } = await checksPage(browser, baseURL, { viewport: NARROW, scheme, open, extra });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(`390 px (${name}): no sideways overflow`, overflow <= 0, `${overflow}px`);
     if (after) await after(page, name);

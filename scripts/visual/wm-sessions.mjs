@@ -60,6 +60,9 @@ const openContext = async (page) => {
 };
 const mockSessions = (extra) => ({ hash: "#sessions", ready: "main#sessions:not([hidden]) .srow2", region: "#sessions", ...extra });
 
+/** The demo state that serves the mockup's Envie sessions. */
+const DEMO = "&wmsessions";
+
 const SPECS = [
   {
     id: "context",
@@ -78,11 +81,11 @@ const SPECS = [
   { id: "term", viewport: SHORT, app: { actions: openTerm, region: { union: ['[data-testid="wm-session-bar"]', ".xterm"] } }, mock: { hash: "#term", ready: "main#term:not([hidden]) .termpane", region: "#term" } },
   { id: "sessions-narrow", viewport: NARROW, app: { actions: openSessions, region: "body" }, mock: mockSessions({ region: "body" }) },
   { id: "session-narrow", viewport: NARROW, app: { actions: openAgent, region: "body" }, mock: { hash: "#session", ready: "main#session:not([hidden]) .sesshead", region: "body" } },
-];
+].map((spec) => ({ ...spec, extra: DEMO }));
 
 /** What a jsdom test cannot say: the native dialogs' Esc and light dismiss, focus return, the fold with the keyboard, pinned and full-height layout, overflow. */
 async function browserChecks(browser, baseURL, scheme) {
-  const { ctx, page, errors } = await checksPage(browser, baseURL, { viewport: SHORT, scheme, open: (p) => openContext(p) });
+  const { ctx, page, errors } = await checksPage(browser, baseURL, { viewport: SHORT, scheme, extra: DEMO, open: (p) => openContext(p) });
   log(`browser checks (${scheme})`);
 
   const question = page.locator('[data-testid="wm-decision"] .wm-ask-link').first();
@@ -103,7 +106,7 @@ async function browserChecks(browser, baseURL, scheme) {
   await ctx.close();
 
   // the Sessions tab and the session view
-  const { ctx: sctx, page: sp, errors: serrors } = await checksPage(browser, baseURL, { viewport: SHORT, scheme, open: openSessions });
+  const { ctx: sctx, page: sp, errors: serrors } = await checksPage(browser, baseURL, { viewport: SHORT, scheme, extra: DEMO, open: openSessions });
   const fold = sp.locator("details.wm-fold");
   check("the finished sessions are folded to begin with", (await fold.evaluate((d) => d.open)) === false);
   await fold.locator("summary").focus();
@@ -134,7 +137,7 @@ async function browserChecks(browser, baseURL, scheme) {
   await sctx.close();
 
   // the terminal fills the page under its bar
-  const { ctx: tctx, page: tp } = await checksPage(browser, baseURL, { viewport: SHORT, scheme, open: openTerm });
+  const { ctx: tctx, page: tp } = await checksPage(browser, baseURL, { viewport: SHORT, scheme, extra: DEMO, open: openTerm });
   const fit = await tp.evaluate(() => {
     const bar = document.querySelector('[data-testid="wm-session-bar"]').getBoundingClientRect();
     const term = document.querySelector(".xterm").getBoundingClientRect();
@@ -150,7 +153,7 @@ async function browserChecks(browser, baseURL, scheme) {
     check(`390 px (${name}): the back link reads in full ("Envie · Sessions")`, back.text === "Envie · Sessions" && back.w >= 90 && !back.cut, JSON.stringify(back));
     const inside = await np.evaluate(() => [...document.querySelectorAll('[data-testid="wm-session-bar"] *')].every((e) => e.getBoundingClientRect().right <= innerWidth + 1));
     check(`390 px (${name}): the whole bar, buttons included, is inside the window`, inside);
-  });
+  }, DEMO);
 }
 
 main("wm-sessions", () => runSpecPairs({ prefix: "wm-sessions", mockup: MOCKUP, specs: SPECS, report, browserChecks, stemPrefix: "wm-sessions" }));
