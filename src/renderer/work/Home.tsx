@@ -69,7 +69,9 @@ export function Home({ needs, onOpenNeedsPage, onOpenMenu, menuOpen = false }: {
       <div className="wm-page">
         <h1>{greeting(new Date(nowMs()))}</h1>
         {home.error != null || home.unsupported ? (
-          <ReadState loading={false} error={home.error ?? "This box doesn’t answer that yet."} subject="your projects" onRetry={() => void home.reload()} />
+          <div className="wm-card">
+            <ReadState loading={false} error={home.error ?? "This box doesn’t answer that yet."} subject="your projects" onRetry={() => void home.reload()} />
+          </div>
         ) : data == null ? (
           <ReadState loading={home.loading} error={null} subject="your projects" onRetry={() => void home.reload()} />
         ) : (

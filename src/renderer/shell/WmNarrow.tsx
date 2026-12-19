@@ -50,6 +50,7 @@ export function WmNarrowBar({ open, onOpen }: { open: boolean; onOpen: () => voi
 /** `onClose` is called when the PERSON closes it (Esc, the close button, a tap outside); closing it by setting `open` to false calls nothing. */
 export function WmDrawer({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const openRef = useRef(open);
   openRef.current = open;
   const onCloseRef = useRef(onClose);
@@ -74,8 +75,11 @@ export function WmDrawer({ open, onClose, children }: { open: boolean; onClose: 
   useEffect(() => {
     const dlg = ref.current;
     if (!dlg) return;
-    if (open && !dlg.open) dlg.showModal();
-    else if (!open && dlg.open) dlg.close();
+    if (open && !dlg.open) {
+      dlg.showModal();
+      // the close button takes focus (React draws no `autofocus` attribute, so the dialog's own focusing steps would not find it)
+      closeRef.current?.focus();
+    } else if (!open && dlg.open) dlg.close();
   }, [open]);
 
   useEffect(() => {
@@ -92,7 +96,7 @@ export function WmDrawer({ open, onClose, children }: { open: boolean; onClose: 
   return (
     <dialog ref={ref} id="wm-drawer" className="wm-drawer" aria-label="Navigation" data-testid="wm-drawer" {...({ closedby: "any" } as object)}>
       <div className="wm-drawer-body">
-        <button type="button" className="wm-drawer-x" aria-label="Close menu" autoFocus onClick={() => ref.current?.close()}>
+        <button ref={closeRef} type="button" className="wm-drawer-x" aria-label="Close menu" onClick={() => ref.current?.close()}>
           ×
         </button>
         {open || mounted ? (open ? children : kept.current) : null}

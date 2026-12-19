@@ -43,6 +43,7 @@ describe("ReadySection", () => {
 
   beforeEach(() => {
     resetStore();
+    useStore.setState({ appToasts: [] });
     writeText = vi.fn(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     agentPullFile = vi.fn(() => Promise.resolve("/Users/me/Downloads/templates.zip"));

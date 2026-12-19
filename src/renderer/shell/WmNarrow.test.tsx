@@ -106,7 +106,7 @@ describe("narrow layout", () => {
       expect(dlg().getAttribute("aria-label")).toBe("Navigation");
       expect(h.container.querySelector('[data-testid="rail"]')).not.toBeNull();
       const x = dlg().querySelector('[aria-label="Close menu"]') as HTMLButtonElement;
-      expect(x.hasAttribute("autofocus")).toBe(true);
+      expect(document.activeElement).toBe(x);
     });
 
     it("Esc (the browser's cancel and close) closes it and tells the page", async () => {
