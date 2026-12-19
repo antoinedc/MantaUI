@@ -29,19 +29,15 @@ function terminalWindowIsActive(v: NonNullable<WmView> & { page: "project" }): b
 /** Selecting a window closes the new shell's page over it, unless it is the project's own page asking for its window (its conversation, or a terminal it opened). */
 export const keepWmView = (v: WmView): WmView => (v?.page === "project" && (projectWindowIsActive(v.slug) || terminalWindowIsActive(v)) ? v : null);
 
-export function useWmProject({ wm, wmView, setWmView, blocked, activeChatSessionId }: {
-  wm: boolean;
+export function useWmProject({ wmView, setWmView, activeChatSessionId }: {
   wmView: WmView;
   setWmView: (v: WmView) => void;
-  /** Another full-pane page (Team, Schedules) is over it. */
-  blocked: boolean;
   activeChatSessionId: string | null;
 }) {
   const pushAppToast = useStore((s) => s.pushAppToast);
-  // keyed on `wm`: the switch comes on after the first render (the box's capabilities arrive), and the read is asked for then
-  const home = useWorkRead(wm ? () => window.api.workHome() : null, wm);
+  const home = useWorkRead(() => window.api.workHome(), 0);
   const [busy, setBusy] = useState<ProjectTab | null>(null);
-  const view = wm && !blocked && wmView?.page === "project" ? wmView : null;
+  const view = wmView?.page === "project" ? wmView : null;
   const slug = view?.slug ?? null;
   const name = slug ? (home.data?.projects.find((p) => p.slug === slug)?.name ?? slug) : "";
   const tab = view?.tab ?? null;

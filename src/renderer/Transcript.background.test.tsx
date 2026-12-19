@@ -5,19 +5,17 @@
 // (which messages become rows, what Virtuoso is handed, what stays open) is where this could break, not the pure planning.
 
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { act, createRef } from "react";
-import type { VirtuosoHandle } from "react-virtuoso";
+import { act } from "react";
 import { mount, type Harness } from "./testHarness";
 import { resetGroupExpansion } from "./toolGroupExpansion";
 import { Transcript, type TranscriptProps } from "./Transcript";
 import type { OpencodeMessage, QuestionRequest } from "../shared/types";
-import type { EntryMotionState } from "./chatUtils";
 import { viewed } from "./testRunViews";
+import { transcriptProps } from "./work/conversationTestSupport";
 import { buildSourceNames } from "./backgroundMessages";
 import { flashMessageRow } from "./messageFlash";
 
 const T0 = new Date(2026, 11, 13, 20, 30).getTime();
-const motionStateRef: React.MutableRefObject<EntryMotionState | null> = { current: null };
 const rowLocatorRef: NonNullable<TranscriptProps["rowLocatorRef"]> = { current: null };
 
 function user(id: string, text: string, origin?: { kind: string; ref?: string }, at = T0): OpencodeMessage {
@@ -27,39 +25,7 @@ function reply(id: string, text: string, at = T0 + 1000): OpencodeMessage {
   return { info: { id, sessionID: "s1", role: "assistant", time: { created: at } }, parts: [{ id: `${id}-p`, messageID: id, type: "text", text }] } as unknown as OpencodeMessage;
 }
 
-function props(messages: OpencodeMessage[], over: Partial<TranscriptProps> = {}): TranscriptProps {
-  return {
-    messages: viewed(messages, { running: false }),
-    virtuosoRef: createRef<VirtuosoHandle>(),
-    sessionId: "s1",
-    setMessages: () => {},
-    loadedAllRef: { current: false },
-    scrollerElRef: { current: null },
-    followingRef: { current: true },
-    onFollowingChange: () => {},
-    taskContextValue: { childMessages: new Map(), liveChildStatus: new Map(), expandedTasks: new Set(), toggleTask: () => {} } as unknown as TranscriptProps["taskContextValue"],
-    showThinking: false,
-    running: false,
-    liveTurn: null,
-    progress: null,
-    isActive: true,
-    activeTodos: null,
-    questions: [],
-    turnInfo: new Map(),
-    finishByMessageId: new Map(),
-    userCommandInfo: new Map(),
-    voiceNoteByMessageId: new Map(),
-    mediaByMessageId: new Map(),
-    widgetsByMessageId: new Map(),
-    pendingVoiceNote: null,
-    onRetryVoiceNote: () => {},
-    onReplyQuestion: () => {},
-    onRejectQuestion: () => {},
-    motionStateRef,
-    rowLocatorRef,
-    ...over,
-  };
-}
+const props = (messages: OpencodeMessage[], over: Partial<TranscriptProps> = {}): TranscriptProps => transcriptProps(viewed(messages, { running: false }), false, { rowLocatorRef, ...over });
 
 const rows = (h: Harness) => [...h.container.querySelectorAll<HTMLElement>('[data-testid="background-source-row"]')];
 const text = (h: Harness) => h.container.textContent ?? "";
@@ -271,16 +237,6 @@ describe("grouped background updates in the transcript (B)", () => {
     expect(groups(h)).toHaveLength(1);
     expect(rows(h)).toHaveLength(1);
     expect(h.container.textContent).toContain("Dev finished.");
-  });
-
-  it("respects topic focus: only the focused topic's events are grouped", () => {
-    const all = [...check(0, "a"), ...check(1, "b"), ...check(2, "c"), user("u9", "unrelated"), ...check(3, "d")];
-    const focusIds = new Set(["s0", "a0", "s2", "a2"]);
-    const topics = { sessionId: "s1", focusIds, hiddenIds: new Set<string>(), extras: new Map(), resultParts: new Map(), embedResults: false, canMove: false, since: null, scrollToSinceToken: null, firstUse: null, header: null } as unknown as TranscriptProps["topics"];
-    h = mount(<Transcript {...props(all, { topics })} />);
-    expect(groups(h)).toHaveLength(1);
-    expect(groups(h)[0].dataset.count).toBe("2");
-    expect(h.container.textContent).not.toContain("unrelated");
   });
 
   it("with no recorded origin (an older box) nothing is grouped: every message is drawn as typed text", () => {

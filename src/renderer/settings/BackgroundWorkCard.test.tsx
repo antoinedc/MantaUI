@@ -107,7 +107,7 @@ describe("BackgroundWorkCard", () => {
       expect(q('[role="group"][aria-label="Background work on plans"]')).toBeNull();
       expect(q<HTMLInputElement>('input[name="dailyCapUsd"]')!.value).toBe("5.00");
       expect(h!.text()).toContain("openrouter, deepseek");
-      expect(q('[data-testid="background-work-payg-usage"]')!.textContent).toBe("$1.20 of $5.00 today · $18.40 this month");
+      expect(h!.text()).toContain("$1.20 of $5.00 today · $18.40 this month");
       expect(h!.text()).toContain("0 turns background work off on API keys.");
     });
 
@@ -242,16 +242,16 @@ describe("BackgroundWorkCard", () => {
       expect(box).toBeTruthy();
       expect(box.checked).toBe(true);
       expect(h!.text()).toContain("Keep running when my plan is busy");
-      const help = document.getElementById(box.getAttribute("aria-describedby")!);
+      const help = box.closest(".wm-srow")!.querySelector(".wm-shelp");
       expect(help?.textContent).toBe(
         "Background work still stays within its share (5% of a week and 10% of a 5-hour window on Normal), but no longer waits when your own usage is high.",
       );
-      expect(box.labels?.[0]?.textContent).toBe("Keep running when my plan is busy");
+      expect(box.getAttribute("aria-label")).toBe("Keep running when my plan is busy");
     });
 
     it("quotes the current level's shares: Light is 2% / 5%, Normal 5% / 10%", async () => {
       await open({ backgroundStatus: () => Promise.resolve(busyStatus(false, "light")) });
-      const help = document.getElementById(checkbox()!.getAttribute("aria-describedby")!);
+      const help = checkbox()!.closest(".wm-srow")!.querySelector(".wm-shelp");
       expect(help?.textContent).toContain("2% of a week and 5% of a 5-hour window on Light");
       expect(help?.textContent).not.toContain("10%");
     });

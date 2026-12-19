@@ -61,6 +61,30 @@ describe("needCards: a task's question", () => {
   });
 });
 
+describe("needCards: where a question the card can't answer opens (questionAction)", () => {
+  const twoParts = (over: Parameters<typeof question>[0] = {}) => question({ questions: [...question().questions, ...question().questions], ...over });
+  const actionOf = (q: ReturnType<typeof question>) => needCards(needsData({ questions: [q] }), NOW, "Manta").others[0].open;
+
+  it("a task's question with several parts opens the chat that owns the task, where its card shows the answer form (not the task's own session)", () => {
+    expect(actionOf(twoParts({ id: "sq_a", jobId: "job_1", rootJobId: "root_1", parentSessionID: "ses_parent" }))).toEqual({ kind: "session", sessionId: "ses_parent" });
+  });
+  it("a task's multiple choice does too", () => {
+    const multi = question({ id: "sq_b", jobId: "job_2", rootJobId: "root_2", parentSessionID: "ses_parent2", questions: [{ ...question().questions[0], multiple: true }] });
+    expect(actionOf(multi)).toEqual({ kind: "session", sessionId: "ses_parent2" });
+  });
+  it("a question asked in one of the user's own chats opens that chat, not Manta's conversation in the project", () => {
+    const own = twoParts({ id: "sq_c", agentSlug: null, owner: { kind: "chat" }, sessionID: "ses_asker", parentSessionID: "ses_mine" });
+    expect(actionOf(own)).toEqual({ kind: "session", sessionId: "ses_mine" });
+    expect(actionOf(twoParts({ id: "sq_d", agentSlug: null, owner: { kind: "chat" }, sessionID: "ses_asker", parentSessionID: "" }))).toEqual({ kind: "session", sessionId: "ses_asker" });
+  });
+  it("a question in an agent's own conversation opens that conversation", () => {
+    expect(actionOf(twoParts({ id: "sq_e", owner: { kind: "agent-chat", agentSlug: "tech-lead" } }))).toEqual({ kind: "agent-chat", slug: "tech-lead" });
+  });
+  it("with nothing to say where it was asked, it opens Manta's conversation in the project", () => {
+    expect(actionOf(twoParts({ id: "sq_f", agentSlug: null, parentSessionID: "" }))).toEqual({ kind: "project-chat", project: "envie" });
+  });
+});
+
 describe("needCards: what the box counts as waiting and the card can't answer is still there", () => {
   it("a change the Architect proposes, a finished task's decision and a question in an agent's own conversation are one row each", () => {
     const change = { id: "chg_1", kind: "update", agentName: "Dev", origin: { kind: "job", jobId: "j" }, createdAt: NOW - HOUR } as unknown as AgentChange;
@@ -73,6 +97,25 @@ describe("needCards: what the box counts as waiting and the card can't answer is
     const { others } = needCards(needs, NOW, "Manta");
     expect(others.map((o) => [o.key, o.project])).toEqual([["chat:ses_a:q1", null], ["review:job_9", "envie"], ["change:chg_1", "envie"]]);
     expect(others.find((o) => o.key === "review:job_9")!.title).toBe("Release 0.9.14 needs your decision");
+  });
+});
+
+describe("needCards: a chat waiting for a permission", () => {
+  const perm = { id: "per_1", sessionId: "ses_wait", project: "envie", chatTitle: "Ship the reels fix", permission: "bash", target: "npm test", askedAt: NOW - 3 * HOUR };
+
+  it("is a row of its project that opens that chat, and says what it asks", () => {
+    const { decisions, others } = needCards(needsData({ chatPermissions: [perm] }), NOW, "Manta");
+    expect(decisions).toEqual([]);
+    expect(others).toEqual([{ key: "permission:per_1", project: "envie", title: "Ship the reels fix · allow it to run npm test?", at: NOW - 3 * HOUR, open: { kind: "session", sessionId: "ses_wait" } }]);
+  });
+  it("a chat of no project is a row with no project; with nothing named it says it is waiting", () => {
+    const { others } = needCards(needsData({ chatPermissions: [{ ...perm, project: null, chatTitle: "", target: "" }] }), NOW, "Manta");
+    expect(others[0].project).toBeNull();
+    expect(others[0].title).toBe("A chat · waiting for your permission");
+  });
+  it("a question in a chat's own conversation opens that session, falling back to the agent's conversation", () => {
+    const { others } = needCards(needsData({ chatQuestions: [{ id: "q1", sessionId: "ses_a", slug: "dev", agentName: "Dev", question: "Which branch?", options: [], askedAt: NOW }] as never }), NOW, "Manta");
+    expect(others[0].open).toEqual({ kind: "session", sessionId: "ses_a", fallbackSlug: "dev" });
   });
 });
 

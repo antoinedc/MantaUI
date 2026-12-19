@@ -7,7 +7,7 @@
 // `aria-current="page"` (and, besides the colour, by its raised pill; in forced colours by an underline). That also needs no tab panel around the chat and the Explorer, which are not this
 // file's. Under 760 px the breadcrumb collapses to the project and the buttons scroll sideways.
 
-import { WmMenuButton } from "../shell/WmNarrow";
+import { WmNavButton } from "../shell/WmNarrow";
 import type { ProjectTab } from "../shell/wmView";
 
 export type { ProjectTab };
@@ -39,7 +39,7 @@ export function ProjectTopBar({ name, tab, busy = null, onTab, onOpenMenu, menuO
 }) {
   return (
     <div className="wm-top wm-top-project" data-testid="wm-project-bar">
-      {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+      <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
       <span className="wm-crumb">Projects</span>
       <span className="wm-crumb" aria-hidden="true">
         /

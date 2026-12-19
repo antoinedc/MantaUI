@@ -24,7 +24,7 @@ import { mount, resetStore, type Harness } from "../testHarness";
 import { resetGroupExpansion } from "../toolGroupExpansion";
 import { StepsLine } from "./StepsLine";
 import { asst, text, tool, turn, user } from "./stepsFixtures";
-import { clearSwitch, installWithSwitch, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
+import { installWork, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
 import { viewed } from "../testRunViews";
 import type { StepRow, StepsSummary } from "./stepSummary";
 
@@ -44,7 +44,6 @@ beforeEach(() => {
 afterEach(() => {
   h?.unmount();
   h = null;
-  clearSwitch();
 });
 
 const q = (sel: string) => h!.container.querySelector(sel) as HTMLElement | null;
@@ -54,7 +53,7 @@ const press = (el: Element | null) => act(() => (el as HTMLElement).click());
 
 describe("A6.1 the N steps line (switch on)", () => {
   it("draws one line under the reply, in place of the tool-run lines, and the list opens right there", async () => {
-    await installWithSwitch(true);
+    await installWork();
     h = mount(<Transcript {...transcriptProps(turn())} />);
     expect(qa('[data-testid="wm-steps"]')).toHaveLength(1);
     expect(qa(".manta-tool-group")).toHaveLength(0); // the two runs are told by the line, not drawn twice
@@ -81,21 +80,21 @@ describe("A6.1 the N steps line (switch on)", () => {
   });
 
   it("keeps a reply with no tool calls bare", async () => {
-    await installWithSwitch(true);
+    await installWork();
     h = mount(<Transcript {...transcriptProps([user("u1", "hi"), asst("a1", [text("a1", "hello")])])} />);
     expect(qa('[data-testid="wm-steps"]')).toHaveLength(0);
     expect(h.text()).toContain("hello");
   });
 
   it("shows a reply that only ran tools as its line alone", async () => {
-    await installWithSwitch(true);
+    await installWork();
     h = mount(<Transcript {...transcriptProps([user("u1", "go"), asst("a1", [tool("a1", "read", { filePath: "/p/a.ts" })])])} />);
     expect(stepsLine()?.textContent).toBe("1 step · read 1 source");
     expect(q('[data-message-id="a1"]')).not.toBeNull();
   });
 
   it("leaves #n as plain text in a conversation that is no project's (there is no project whose task it could be; A6.2 covers a project's)", async () => {
-    await installWithSwitch(true);
+    await installWork();
     h = mount(<Transcript {...transcriptProps([user("u1", "go"), asst("a1", [tool("a1", "read", { filePath: "/p/a.ts" }), text("a1", "I created #210 and started #211.")])])} />);
     expect(h.text()).toContain("I created #210 and started #211.");
     expect(qa("button").filter((b) => /#\d+/.test(b.textContent ?? ""))).toHaveLength(0);
@@ -103,7 +102,7 @@ describe("A6.1 the N steps line (switch on)", () => {
   });
 
   it("does not re-render a finished reply's row when the draft changes or the turn streams on (memo rule)", async () => {
-    await installWithSwitch(true);
+    await installWork();
     const base = [...turn(), user("u2", "more"), asst("b1", [tool("b1", "read", { filePath: "/p/q.ts" }), text("b1", "ok")])];
     const p = transcriptProps(base);
     h = mount(<Transcript {...p} />);
@@ -154,26 +153,11 @@ describe("StepsLine", () => {
 describe("A6.4 a running turn is the breathing logo", () => {
   const turnProps = { running: true, liveTurn: { startedAt: 1, tokens: 0, verbSeedId: "m1" } };
 
-  it("draws StatusLogo run and not the circling loader with the switch on", async () => {
-    await installWithSwitch(true);
+  it("draws StatusLogo run and not the circling loader", async () => {
+    await installWork();
     h = mount(<WorkingIndicator {...turnProps} />);
     expect(q('.manta-working-indicator [role="img"][data-state="run"]')?.getAttribute("aria-label")).toBe("Running");
     expect(q(".manta-loader")).toBeNull();
   });
 
-  it("keeps the circling loader with the switch off", async () => {
-    await installWithSwitch(false);
-    h = mount(<WorkingIndicator {...turnProps} />);
-    expect(q(".manta-working-indicator .manta-loader")).not.toBeNull();
-    expect(q('[data-state="run"]')).toBeNull();
-  });
-});
-
-describe("with the switch off today's transcript is untouched", () => {
-  it("draws the tool-run lines and no steps line", async () => {
-    await installWithSwitch(false);
-    h = mount(<Transcript {...transcriptProps(turn())} />);
-    expect(qa('[data-testid="wm-steps"]')).toHaveLength(0);
-    expect(qa(".manta-tool-group")).toHaveLength(2);
-  });
 });

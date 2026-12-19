@@ -20,6 +20,7 @@ import { closeWorkItem } from "./taskPanelStore";
 import { WorkTaskPanel } from "./TaskPanel";
 import { itemData } from "./projectFixtures";
 import { rememberWorkspace, resetWorkspaces } from "./sessionsWorkspace";
+import { domOf } from "./conversationTestSupport";
 
 beforeAll(installDialogShim);
 
@@ -82,8 +83,7 @@ describe("an agent session view", () => {
     await h.flush();
     await h.flush();
   };
-  const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
-  const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
+  const { q, qa } = domOf(() => h);
   const bar = () => q('[data-testid="wm-session-bar"]')!;
   const barButtons = () => [...bar().querySelectorAll("button")].map((b) => b.textContent);
   const press = (el: HTMLElement | null | undefined) => act(async () => void el!.click());
@@ -232,6 +232,38 @@ describe("an agent session view", () => {
       await open(readOf(fleet([], [endedTask()])), {}, [], "job_205");
       expect(barButtons()).toEqual(["Envie · Sessions", "Task #205", "Terminal"]);
       expect(q(".wm-sesshead")!.textContent).toMatch(/Done · dev with .* ended at /);
+    });
+  });
+
+  describe("Resume: a paused task goes on, beside Stop", () => {
+    const paused = () => readOf(fleet([runTask({ status: "paused-by-you", pausedAt: 1 })]));
+
+    it("a paused task's bar has Resume beside Stop; a running one has no Resume", async () => {
+      await open(paused(), { delegateResume: () => Promise.resolve({ ok: true }) });
+      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Terminal", "Resume", "Stop"]);
+      h!.unmount();
+      await open(readOf(fleet([runTask()])), { delegateResume: () => Promise.resolve({ ok: true }) });
+      expect(barButtons()).not.toContain("Resume");
+    });
+
+    it("pressing it resumes that task through the box and reads the tasks again", async () => {
+      const tasks = paused();
+      await open(tasks, { delegateResume: () => Promise.resolve({ ok: true }) });
+      await press(barButton("Resume"));
+      expect(api.calls.delegateResume).toEqual([["job_210"]]);
+      expect(tasks.reload).toHaveBeenCalled();
+    });
+
+    it("a refusal is said, in words, under the header", async () => {
+      await open(paused(), { delegateResume: () => Promise.resolve({ ok: false, error: "Too many tasks are running." }) });
+      await press(barButton("Resume"));
+      await h!.flush();
+      expect(q(".wm-err")!.textContent).toBe("Couldn’t resume it: Too many tasks are running.");
+    });
+
+    it("a transport with no resume call has no Resume", async () => {
+      await open(paused(), {}, ["delegateResume"]);
+      expect(barButtons()).not.toContain("Resume");
     });
   });
 

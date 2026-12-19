@@ -17,10 +17,10 @@ const PROJECTS = [{ tmuxSession: "envie", defaultCwd: "~", windows: [{ index: 0,
 let hook: ReturnType<typeof useWmProject>;
 let seen: ReturnType<typeof useShowWhere>;
 let moveTo: (v: WmView) => void;
-function Probe({ initial, wm = true }: { initial: WmView; wm?: boolean }) {
+function Probe({ initial }: { initial: WmView }) {
   const [view, setView] = useState<WmView>(initial);
   moveTo = setView;
-  hook = useWmProject({ wm, wmView: view, setWmView: setView, blocked: false, activeChatSessionId: null });
+  hook = useWmProject({ wmView: view, setWmView: setView, activeChatSessionId: null });
   seen = useShowWhere("ses_reader");
   return <span data-testid="v">{JSON.stringify(view)}</span>;
 }
@@ -108,16 +108,6 @@ describe("the project page's windows", () => {
     h.unmount();
     h = null;
     expect(visitOf("envie")).not.toBe(visit); // the page was left
-  });
-
-  it("the switch comes on after the first render (the box's capabilities arrive): the name is read then, not never", async () => {
-    const page: WmView = { page: "project", slug: "envie", tab: "overview" };
-    h = mount(<Probe initial={page} wm={false} />);
-    await h.flush();
-    expect(hook.name).toBe(""); // not on: no view, nothing asked
-    h.rerender(<Probe initial={page} wm />);
-    await h.flush();
-    expect(hook.name).toBe("Envie");
   });
 
   it("the name comes from Home's projects, the slug until it has arrived", async () => {

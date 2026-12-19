@@ -1,6 +1,6 @@
 // BET-659/660: the Artifacts panel — a fixed-width sibling of <main> in
 // App.tsx. Owns the open/closed width (device-local via localStorage), the
-// Links / Images / Files tab bar, and the header (title, search, close).
+// Links / Images / Plans tab bar (plus Files and Pages for a conversation of no project), and the header (title, search, close).
 //
 // BET-661 owns the preview overlay (ArtifactPreview + the row-open wiring in
 // `openPreview`/`previewable`). BET-660 fills the three tabs with their real
@@ -31,11 +31,7 @@ import {
   Paperclip,
   Search,
 } from "lucide-react";
-import type {
-  ArtifactCounts,
-  ArtifactExpiry,
-  ArtifactsListResult,
-} from "../shared/artifactsTypes";
+import type { ArtifactExpiry, ArtifactsListResult } from "../shared/artifactsTypes";
 import { useStore } from "./store";
 import {
   groupByDay,
@@ -163,20 +159,38 @@ const TRANSCRIPT_REFETCH_MS = 400;
 // segmented switch (`Artifacts | Review`) above the kind tabs. Review is not
 // an artifact kind (it is the PR diff + comment gutter that branches out of
 // the shared render path entirely), so it gets its own switch rather than a
-// fifth labelled+counted slice. The kind tab bar below is four homogeneous
-// kinds (Links · Images · Files · Plans), all with counts, all day-grouped.
+// fifth labelled+counted slice. The kind tab bar below is homogeneous
+// kinds (see `tabsFor`), all with counts, all day-grouped.
 type PanelMode = "artifacts" | "review";
 const MODE_LABEL: Record<PanelMode, string> = {
   artifacts: "Artifacts",
   review: "Review",
 };
-const TABS: ArtifactKind[] = ["link", "image", "file", "plan"];
-const TAB_LABEL: Record<ArtifactKind, string> = {
+// What the panel lists depends on where the conversation lives (UI build plan row 11, round 8 row 14). In a project's conversation the box's recorder files the sent files and the
+// hosted pages under the project's Artifacts tab, so this panel keeps what only the conversation has: pasted links, images, plans. A conversation of no project (Manta's own, a
+// chat opened by hand) records nothing there, so this panel is where its sent files and hosted pages are: it adds a Files and a Pages tab. A box that doesn't say which
+// (an older one: no `project` in the answer) gets today's four tabs, with hosted pages among the links.
+type TabKey = ArtifactKind | "page";
+const TAB_LABEL: Record<TabKey, string> = {
   link: "Links",
   image: "Images",
   file: "Files",
+  page: "Pages",
   plan: "Plans",
 };
+const tabsFor = (project: string | null | undefined): TabKey[] =>
+  project === undefined ? ["link", "image", "file", "plan"] : project === null ? ["link", "image", "file", "page", "plan"] : ["link", "image", "plan"];
+
+/** The tab an item is listed in, or null when this panel does not list it (a project's sent files and hosted pages are its Artifacts tab's). */
+export function tabOf(a: Artifact, project: string | null | undefined): TabKey | null {
+  if (a.kind === "plan") return "plan";
+  if (project === undefined) return a.kind;
+  if (project !== null) {
+    if (a.isHosted || a.id.startsWith("outbox:") || a.kind === "file") return null;
+    return a.kind;
+  }
+  return a.kind === "link" && a.isHosted ? "page" : a.kind;
+}
 
 // Device-local width, clamped to 280-520. Wrapped in try/catch (repo
 // convention — localStorage accesses throw in some embedded contexts).
@@ -203,18 +217,12 @@ function persistWidth(width: number) {
 // Per-tab empty state, matching the design's `.empty` block: a leading line
 // (`.big`) plus the OTHER tabs' counts (`.sub`). This is why a default-Links
 // tab is safe even when Links is empty.
-function emptyBig(kind: ArtifactKind): string {
-  if (kind === "link") return "No links yet";
-  if (kind === "image") return "No images yet";
-  if (kind === "plan") return "No plans yet";
-  return "No files yet";
+function emptyBig(kind: TabKey): string {
+  return `No ${TAB_LABEL[kind].toLowerCase()} yet`;
 }
 
-function emptySub(kind: ArtifactKind, counts: ArtifactCounts): string {
-  if (kind === "link") return `${counts.image} images, ${counts.file} files, ${counts.plan} plans`;
-  if (kind === "image") return `${counts.link} links, ${counts.file} files, ${counts.plan} plans`;
-  if (kind === "plan") return `${counts.link} links, ${counts.image} images, ${counts.file} files`;
-  return `${counts.link} links, ${counts.image} images, ${counts.plan} plans`;
+function emptySub(kind: TabKey, tabs: TabKey[], counts: Record<TabKey, number>): string {
+  return tabs.filter((k) => k !== kind).map((k) => `${counts[k]} ${TAB_LABEL[k].toLowerCase()}`).join(", ");
 }
 
 // Direction glyph — the ONLY direction affordance (there is no direction
@@ -622,7 +630,7 @@ export function ArtifactsPanel({
   const widthRef = useRef(width);
   widthRef.current = width;
 
-  const [tab, setTab] = useState<ArtifactKind>("link");
+  const [tab, setTab] = useState<TabKey>("link");
   // BET-792: Review is a mode, not a kind — a two-segment switch above the
   // kind tab bar (`Artifacts | Review`). The kind tab is `link` by default.
   const [mode, setMode] = useState<PanelMode>("artifacts");
@@ -633,12 +641,7 @@ export function ArtifactsPanel({
   // `tabIndex` — every tab stays in the normal Tab order); only the active
   // tab and focus move on arrow keys. Refs keyed by kind so ArrowLeft/Right
   // can call `.focus()` on the tab it moves to.
-  const tabRefs = useRef<Record<ArtifactKind, HTMLButtonElement | null>>({
-    link: null,
-    image: null,
-    file: null,
-    plan: null,
-  });
+  const tabRefs = useRef<Partial<Record<TabKey, HTMLButtonElement | null>>>({});
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   // The preview overlay: index into `previewable` (the current tab's
@@ -732,14 +735,13 @@ export function ArtifactsPanel({
     () => (result && result.sessionId === sessionId ? result.items : []),
     [result, sessionId],
   );
-  const counts = useMemo<ArtifactCounts>(
-    () => (result && result.sessionId === sessionId ? result.counts : { link: 0, image: 0, file: 0, plan: 0 }),
-    [result, sessionId],
-  );
-  const tabArtifacts = useMemo(
-    () => artifacts.filter((a) => a.kind === tab),
-    [artifacts, tab],
-  );
+  // where the conversation lives: a project's slug, null (none), or undefined (an older box does not say)
+  const project = result && result.sessionId === sessionId ? result.project : undefined;
+  const TABS = useMemo(() => tabsFor(project), [project]);
+  // the tab shown is always one this conversation has (it may lose its Files tab when the box says it is a project's)
+  const shownTab: TabKey = TABS.includes(tab) ? tab : "link";
+  const listed = useMemo(() => artifacts.flatMap((a) => { const t = tabOf(a, project); return t ? [{ a, t }] : []; }), [artifacts, project]);
+  const tabArtifacts = useMemo(() => listed.filter((x) => x.t === shownTab).map((x) => x.a), [listed, shownTab]);
   // The arrow-key paging set: the current tab's artifacts with a resolvable
   // preview renderer, in display order. Refuse-type rows never open the
   // overlay — for them we download instead.
@@ -756,22 +758,20 @@ export function ArtifactsPanel({
   }, [tabArtifacts, query]);
   const groups = useMemo(() => groupByDay(filtered, now), [filtered, now]);
 
-  // Tab badge counts. Unfiltered → the box's per-kind totals. Searching → the
-  // live match count for links, files and plans, and a flat 0 for images (the
-  // image tab is excluded from search, so its badge reads 0 while a query is
-  // active). Search is a per-keystroke client filter over the box's list.
+  // Tab badge counts: what this panel lists under each tab. Searching → the live match count for every tab but images, a flat 0 (the image tab is excluded from search, so its badge
+  // reads 0 while a query is active). Search is a per-keystroke client filter over the box's list.
+  const counts = useMemo(() => {
+    const out: Record<TabKey, number> = { link: 0, image: 0, file: 0, page: 0, plan: 0 };
+    for (const { t } of listed) out[t]++;
+    return out;
+  }, [listed]);
   const displayCounts = useMemo(() => {
     if (!query) return counts;
     const q = query.toLowerCase();
-    const matches = (a: Artifact) =>
-      a.label.toLowerCase().includes(q) || a.href.toLowerCase().includes(q);
-    return {
-      link: artifacts.filter((a) => a.kind === "link" && matches(a)).length,
-      image: 0,
-      file: artifacts.filter((a) => a.kind === "file" && matches(a)).length,
-      plan: artifacts.filter((a) => a.kind === "plan" && matches(a)).length,
-    };
-  }, [artifacts, query, counts]);
+    const out: Record<TabKey, number> = { link: 0, image: 0, file: 0, page: 0, plan: 0 };
+    for (const { a, t } of listed) if (t !== "image" && (a.label.toLowerCase().includes(q) || a.href.toLowerCase().includes(q))) out[t]++;
+    return out;
+  }, [listed, query, counts]);
 
   const openPreview = (pi: number, el: HTMLElement) => {
     previewSourceRef.current = el;
@@ -830,7 +830,7 @@ export function ArtifactsPanel({
   const onTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
-    const idx = TABS.indexOf(tab);
+    const idx = TABS.indexOf(shownTab);
     const dir = e.key === "ArrowRight" ? 1 : -1;
     const next = TABS[(idx + dir + TABS.length) % TABS.length];
     setTab(next);
@@ -954,11 +954,11 @@ export function ArtifactsPanel({
                 // One tab's width: the content row is 100% minus the p-1 (0.5rem)
                 // horizontal padding, split across the four flush flex-1 tabs.
                 width: `calc((100% - 0.5rem) / ${TABS.length})`,
-                transform: `translateX(${TABS.indexOf(tab) * 100}%)`,
+                transform: `translateX(${TABS.indexOf(shownTab) * 100}%)`,
               }}
             />
             {TABS.map((k) => {
-              const active = tab === k;
+              const active = shownTab === k;
               return (
                 <button
                   key={k}
@@ -1037,8 +1037,8 @@ export function ArtifactsPanel({
                 <div className="text-label text-text-muted">No matches for “{query}”</div>
               ) : (
                 <>
-                  <div className="text-label text-text-faint">{emptyBig(tab)}</div>
-                  <div className="mt-1 text-micro text-text-faint">{emptySub(tab, counts)}</div>
+                  <div className="text-label text-text-faint">{emptyBig(shownTab)}</div>
+                  <div className="mt-1 text-micro text-text-faint">{emptySub(shownTab, TABS, counts)}</div>
                 </>
               )}
             </div>
@@ -1048,7 +1048,7 @@ export function ArtifactsPanel({
                 <div className="sticky top-0 bg-bg-elev px-3 pt-3 pb-[7px] text-micro font-semibold text-text-faint">
                   {g.label}
                 </div>
-                {tab === "link" ? (
+                {shownTab === "link" || shownTab === "page" ? (
                   <div className="px-3 pb-3">
                     {g.items.map((a) => (
                       <LinkCard
@@ -1060,7 +1060,7 @@ export function ArtifactsPanel({
                       />
                     ))}
                   </div>
-                ) : tab === "plan" ? (
+                ) : shownTab === "plan" ? (
                   <div className="px-2 pb-3">
                     {g.items.map((a) => (
                       <PlanRow
@@ -1075,9 +1075,9 @@ export function ArtifactsPanel({
                 ) : (
                   // Image tiles and file rows take the same props, so they
                   // share one render path (the container class differs).
-                  <div className={tab === "image" ? "grid grid-cols-2 gap-1 px-3 pb-3" : "px-2 pb-3"}>
+                  <div className={shownTab === "image" ? "grid grid-cols-2 gap-1 px-3 pb-3" : "px-2 pb-3"}>
                     {g.items.map((a) => {
-                      const Row = tab === "image" ? ImageTile : FileRow;
+                      const Row = shownTab === "image" ? ImageTile : FileRow;
                       return (
                         <Row
                           key={a.id}

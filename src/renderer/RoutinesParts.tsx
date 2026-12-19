@@ -10,33 +10,6 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "rea
 import { CalendarClock, Check, ChevronDown, X } from "lucide-react";
 import { IconButton } from "./IconButton";
 import { INPUT_BASE, LABEL_CLS } from "./Field";
-import { Eyebrow } from "./Eyebrow";
-import { SidebarRevealButton } from "./SidebarToggle";
-import { Pill } from "./Pill";
-import { StatusDot } from "./StatusDot";
-import { nowMs, useClockTick } from "./clock";
-import { routineIcon, type OutcomeView } from "./routinesView";
-import type { RoutineIcon } from "../shared/routines";
-
-/** Live `now` — advances every `tickMs`; pinned when the demo clock is pinned. */
-export function useNowMs(tickMs = 1000): number {
-  useClockTick(tickMs);
-  return nowMs();
-}
-
-/** The pane's top bar: crumb text on the left, optional right slot. Sits where SessionHeader sits. */
-export function RoutinesHeader({ children, right }: { children: ReactNode; right?: ReactNode }) {
-  return (
-    <div
-      className="manta-routines-header titlebar-drag flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle pr-[calc(var(--sp-3)+var(--titlebar-inset-right))]"
-      style={{ paddingLeft: "max(var(--sp-4), var(--pane-inset-x, 0px))" }}
-    >
-      <SidebarRevealButton />
-      <div className="flex min-w-0 items-center gap-2 whitespace-nowrap text-label font-medium text-text">{children}</div>
-      {right && <div className="titlebar-no-drag ml-auto flex items-center gap-2">{right}</div>}
-    </div>
-  );
-}
 
 /** A crumb segment that goes back (`Routines` in `Routines / name`). */
 export function CrumbLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
@@ -51,40 +24,6 @@ export function CrumbLink({ onClick, children }: { onClick: () => void; children
 
 export function CrumbSep() {
   return <span className="text-text-quiet">/</span>;
-}
-
-/** The page column of the full-pane views. */
-export function PageColumn({ children }: { children: ReactNode }) {
-  return (
-    <div className="mx-auto px-6 py-8" style={{ maxWidth: "var(--page-col-max-w)" }}>
-      {children}
-    </div>
-  );
-}
-
-/** Eyebrow title + count + optional hint and right slot. */
-export function SectionHead({
-  title,
-  count,
-  hint,
-  right,
-}: {
-  title: string;
-  count?: number;
-  hint?: string;
-  right?: ReactNode;
-}) {
-  return (
-    <div className="mb-3 flex items-center gap-2">
-      {/* Eyebrow carries its own bottom margin; the negative margin cancels it so the row centres. */}
-      <div className="-mb-3">
-        <Eyebrow>{title}</Eyebrow>
-      </div>
-      {count != null && <span className="text-micro font-mono tabular-nums text-text-quiet">{count}</span>}
-      {hint && <span className="text-meta text-text-quiet">{hint}</span>}
-      {right && <span className="ml-auto flex items-center gap-1">{right}</span>}
-    </div>
-  );
 }
 
 /** The accent text-link button ("Mark all read", "Findings only", "Show older"). */
@@ -108,34 +47,10 @@ export function Box({ hook, children }: { hook?: string; children: ReactNode }) 
   );
 }
 
-export function OutcomePill({ view }: { view: OutcomeView }) {
-  return (
-    <Pill tone={view.tone} border={view.border} size="meta">
-      {view.dot && <StatusDot tone={view.dot} />}
-      {view.label}
-    </Pill>
-  );
-}
-
-/** Per-routine glyph tile: `size="sm"` 32px neutral (lists), `size="lg"` 40px accent (hero). */
-export function RoutineGlyph({ icon, size = "sm" }: { icon: RoutineIcon | string; size?: "sm" | "lg" }) {
-  const Icon = routineIcon(icon);
-  return size === "lg" ? (
-    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-accent-bg text-accent-tx">
-      <Icon size={20} aria-hidden />
-    </span>
-  ) : (
-    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-md bg-fill text-text-faint">
-      <Icon size={14} aria-hidden />
-    </span>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Modal chrome shared by the editor (R4), the convert modal (R6) and the
 // move-to-chat modal (R7).
 // ---------------------------------------------------------------------------
-
 
 export function RoutineModalHeader({ title, onClose, icon }: { title: string; onClose: () => void; icon?: ReactNode }) {
   return (
@@ -207,45 +122,6 @@ export function PickerButton({
       <span className="min-w-0 flex-1 truncate">{text}</span>
       <ChevronDown size={14} className="shrink-0 text-text-faint" aria-hidden />
     </button>
-  );
-}
-
-/** The R4 radio card (Allowed-to choices, Which-chat choices). */
-export function RadioCard({
-  selected,
-  title,
-  sub,
-  onSelect,
-}: {
-  selected: boolean;
-  title: string;
-  sub?: string;
-  onSelect: () => void;
-}) {
-  return (
-    <div
-      role="radio"
-      aria-checked={selected}
-      tabIndex={0}
-      onClick={onSelect}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onSelect();
-        }
-      }}
-      className={`flex cursor-pointer gap-2 rounded-md border p-3 ${selected ? "border-accent bg-accent-bg" : "border-border bg-bg-soft"}`}
-    >
-      <span
-        className={`mt-1 grid h-4 w-4 shrink-0 place-items-center rounded-full border-2 ${selected ? "border-accent-solid" : "border-border-strong"}`}
-      >
-        {selected && <span className="h-2 w-2 rounded-full bg-accent-solid" />}
-      </span>
-      <span className="min-w-0">
-        <span className="block text-label font-semibold text-text">{title}</span>
-        {sub && <span className="block text-meta text-text-faint">{sub}</span>}
-      </span>
-    </div>
   );
 }
 

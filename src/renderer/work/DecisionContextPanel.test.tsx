@@ -64,7 +64,7 @@ describe("the decision Context panel", () => {
     ));
     h = mount(
       <>
-        <NeedsSection needs={read(needs)} projectName={(s) => (s === "envie" ? "Envie" : null)} leadName="Manta" onOpenAll={vi.fn()} />
+        <NeedsSection needs={read(needs)} projectName={(s) => (s === "envie" ? "Envie" : null)} leadName="Manta" onOpenNeed={vi.fn()} />
         <DecisionContextPanel />
         <WorkTaskPanel onShowWhere={vi.fn() as never} />
       </>,

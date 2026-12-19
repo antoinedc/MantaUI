@@ -1,4 +1,4 @@
-// The work-modes conversation's demo transcript (`?demo&state=work-chat&ui=wm`): the round-9 mockup's Envie conversation (docs/superpowers/specs/work-modes/r9/app.html,
+// The work-modes conversation's demo transcript (`?demo&state=work-chat`): the round-9 mockup's Envie conversation (docs/superpowers/specs/work-modes/r9/app.html,
 // `#chat`), so the app and the mockup show the same content and the visual check can compare them. Served only in this state, so no other baseline moves.
 // Tool calls are real opencode parts; the box's own annotation (`viewed` in demoApi) turns them into runs, so the "N steps" line is computed exactly as live.
 

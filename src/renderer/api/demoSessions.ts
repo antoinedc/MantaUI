@@ -1,4 +1,4 @@
-// The work-modes Sessions tab, an agent's session view and the terminal in the demo (`?demo&desktop&ui=wm&wmsessions`): the round-9 mockup's Envie sessions (r9 `#sessions`, `#session`, `#term`) —
+// The work-modes Sessions tab, an agent's session view and the terminal in the demo (`?demo&desktop&wmsessions`): the round-9 mockup's Envie sessions (r9 `#sessions`, `#session`, `#term`) —
 // its conversation, "Reader debugging", the three running agent sessions, the finished ones, and a `zsh` terminal. Served only with `wmsessions`, so no other demo state or baseline moves.
 // The times are offsets from DEMO_T0 (the mockup's "Friday 10:15"), so a label never ages.
 

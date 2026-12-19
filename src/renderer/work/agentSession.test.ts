@@ -40,7 +40,8 @@ describe("sessionHead", () => {
   });
 
   it("a paused one is not running now; a chat that is working has no task of its own", () => {
-    expect(sessionHead({ kind: "running", task: runTask({ status: "paused-by-you" }) }, NOW, CAT, names)).toMatchObject({ logo: "wait", state: "Paused", now: null, running: true });
+    expect(sessionHead({ kind: "running", task: runTask({ status: "paused-by-you" }) }, NOW, CAT, names)).toMatchObject({ logo: "wait", state: "Paused", now: null, running: true, paused: true });
+    expect(sessionHead({ kind: "running", task: runTask() }, NOW, CAT, names).paused).toBe(false);
     expect(sessionHead({ kind: "running", task: runTask({ kind: "chat", jobId: "" }) }, NOW, CAT, names).isTask).toBe(false);
   });
 

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { generate, run } from "./gen-swift-tokens.mjs";
+import { CSS_PATH, generate, run } from "./gen-swift-tokens.mjs";
 
 // A minimal tokens.css covering every token the generator requires, for both
 // themes AND the :root metrics block. Real `src/renderer/tokens.css` is never
@@ -123,23 +123,34 @@ test("normal mode does not write when identical", () => {
   assert.equal(h.writes.length, 0);
 });
 
-// ---- the work-modes palette must not reach the iOS theme (UI build plan A0.3) -----------------------------------------------------------------------------
-// The generator's theme regex is unanchored, so a `[data-ui="wm"][data-theme="dark"]` block inside tokens.css would be parsed as THE dark theme. The
-// work-modes values live in their own file, which the generator never reads: the committed Theme.swift is what tokens.css alone produces.
-const rendererFile = (name) => fileURLToPath(new URL(`../src/renderer/${name}`, import.meta.url));
+// ---- the iPhone theme is frozen (UI build plan P11 / decision 3, revised: the iPhone app does not change at the cut-over) ----------------------------------
+// The renderer's tokens.css carries the new palette. The generator reads scripts/ios-tokens.css instead: a verbatim copy of the palette from before the
+// cut-over. These tests fail if the generator is pointed back at the renderer's file, if the frozen file's values move, or if Theme.swift changes.
+const repoFile = (rel) => fileURLToPath(new URL(`../${rel}`, import.meta.url));
 
-test("the committed Theme.swift is what tokens.css alone produces, with tokens-wm.css present", () => {
-  assert.ok(existsSync(rendererFile("tokens-wm.css")), "tokens-wm.css exists (the palette is in its own file)");
-  const committed = readFileSync(fileURLToPath(new URL("../generated/swift/Theme.swift", import.meta.url)), "utf8");
-  assert.equal(generate(readFileSync(rendererFile("tokens.css"), "utf8")), committed);
+test("the generator reads the frozen iOS file, not the renderer's tokens.css", () => {
+  assert.equal(CSS_PATH, repoFile("scripts/ios-tokens.css"));
+  assert.ok(existsSync(CSS_PATH));
 });
 
-test("tokens.css carries no work-modes block (the generator would take it for the theme)", () => {
-  const css = readFileSync(rendererFile("tokens.css"), "utf8");
-  assert.doesNotMatch(css, /data-ui/);
-  const wm = readFileSync(rendererFile("tokens-wm.css"), "utf8");
-  // merged in, the wm blocks are parsed as the theme: the generator either emits other colours or stops for the tokens they don't carry
-  let merged = null;
-  try { merged = generate(css + "\n" + wm); } catch { /* it refused the incomplete block: also "not the same theme" */ }
-  assert.notEqual(merged, generate(css), "a wm block merged into tokens.css would move (or break) the generated theme");
+test("the committed Theme.swift is byte-identical to what the frozen iOS tokens generate", () => {
+  const committed = readFileSync(repoFile("generated/swift/Theme.swift"), "utf8");
+  assert.equal(generate(readFileSync(CSS_PATH, "utf8")), committed);
+});
+
+test("the frozen iOS palette keeps its pre-cut-over values (pinned literals)", () => {
+  const css = readFileSync(CSS_PATH, "utf8");
+  const block = (theme) => new RegExp(`\\[data-theme="${theme}"\\]\\s*\\{([\\s\\S]*?)\\}`).exec(css)[1];
+  const val = (theme, name) => new RegExp(`--${name}:\\s*([^;]+);`).exec(block(theme))[1].trim();
+  const pinned = {
+    light: { canvas: "#FAF9F7", accent: "#2E6BFF" },
+    dark: { canvas: "#0B1020", accent: "#5A88FF" },
+  };
+  for (const [theme, tokens] of Object.entries(pinned)) for (const [name, v] of Object.entries(tokens)) assert.equal(val(theme, name), v, `${theme} --${name}`);
+});
+
+test("the renderer palette has moved on: its tokens.css is not the iOS one", () => {
+  const renderer = readFileSync(repoFile("src/renderer/tokens.css"), "utf8");
+  assert.doesNotMatch(renderer, /data-ui/);
+  assert.notEqual(generate(renderer), generate(readFileSync(CSS_PATH, "utf8")), "the renderer's palette differs from the frozen iOS palette");
 });

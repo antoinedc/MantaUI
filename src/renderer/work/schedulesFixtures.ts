@@ -1,4 +1,4 @@
-// Fixtures for the Schedules tests and the demo (`?demo&desktop&ui=wm`): the round-9 mockup's thirteen schedules (r9 `SCH`) as the wire shapes of `routines:summary` and `routines:get`, built around a `now`
+// Fixtures for the Schedules tests and the demo (`?demo&desktop`): the round-9 mockup's thirteen schedules (r9 `SCH`) as the wire shapes of `routines:summary` and `routines:get`, built around a `now`
 // so the days read the same ("Today", "Tomorrow") whenever they are drawn. Test and demo support only.
 
 import type { Routine, RoutineDetail, RoutineRun, RoutinesSummary } from "../../shared/routines";
