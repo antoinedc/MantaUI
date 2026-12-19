@@ -43,8 +43,10 @@ Wants=network-online.target
 Type=simple
 # Agents run their commands as children of this unit. Public-path boxes have
 # passwordless sudo, so without this any agent command could become root.
-# Installed boxes get the same line from self-update.sh
-# (ensure_opencode_no_new_privileges in scripts/lib/release.sh).
+# Installed boxes get the same line from `upgradeV2Prepare.mjs prepare` (the
+# NEW payload's code, so it lands on the first update — the box's old
+# self-update.sh knows nothing about it) and, on later updates, from
+# ensure_opencode_no_new_privileges in scripts/lib/release.sh.
 NoNewPrivileges=yes
 ExecStart=@@OPENCODE_BIN@@ serve --port 4096 --hostname 127.0.0.1
 # Same PATH the LaunchAgent plists get — systemd --user services inherit a

@@ -519,6 +519,9 @@ restart_opencode() {
   fi
   # #84: agents must not be able to become root through passwordless sudo.
   # Same ordering and same guard as above (patch + daemon-reload before restart).
+  # The FIRST update to a release runs the OLD copy of this script, which never
+  # gets here: there, `upgradeV2Prepare.mjs prepare` (new payload) patched the
+  # unit and flagged the opencode restart. This call covers the later updates.
   if declare -F ensure_opencode_no_new_privileges >/dev/null 2>&1; then
     ensure_opencode_no_new_privileges
   fi
