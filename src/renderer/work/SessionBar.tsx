@@ -18,13 +18,20 @@ export function SessionBar({ project, title, subtitle, onBack, onOpenMenu, menuO
   return (
     <div className="wm-top wm-top-session" data-testid="wm-session-bar">
       {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
-      <button type="button" className="wm-crumb-btn" onClick={onBack}>
-        {project} · Sessions
-      </button>
-      <span className="wm-crumb-sep" aria-hidden="true">
-        /
-      </span>
-      <b className="wm-top-title">{title}</b>
+      <nav aria-label="Breadcrumbs" className="wm-trail">
+        <ol>
+          <li>
+            <button type="button" className="wm-crumb-btn" onClick={onBack}>
+              {project} · Sessions
+            </button>
+          </li>
+          <li>
+            <b className="wm-top-title" aria-current="page">
+              {title}
+            </b>
+          </li>
+        </ol>
+      </nav>
       {subtitle ? <span className="wm-top-sub">{subtitle}</span> : null}
       <div className="wm-top-acts">{children}</div>
     </div>

@@ -105,7 +105,9 @@ describe("an agent session view", () => {
     // the brief comes before the steps
     expect(q(".wm-bub")!.compareDocumentPosition(q(".wm-step-list")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(bar().textContent).toContain("Envie · Sessions");
-    expect(bar().querySelector("b")!.textContent).toBe("#210 Send duplicate-merge numbers to PostHog");
+    // the trail is a labelled navigation of an ordered list, the current page marked as such (guide `breadcrumbs`)
+    expect([...bar().querySelectorAll('nav[aria-label="Breadcrumbs"] > ol > li')].map((li) => li.textContent)).toEqual(["Envie · Sessions", "#210 Send duplicate-merge numbers to PostHog"]);
+    expect(bar().querySelector('li:last-child [aria-current="page"]')!.textContent).toBe("#210 Send duplicate-merge numbers to PostHog");
   });
 
   describe("A5.2 the single input", () => {
