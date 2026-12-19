@@ -1,6 +1,7 @@
 // scripts/visual/wm-electron-probe.cjs — the work-modes P0 platform check, run in the Electron the desktop actually ships (UI build plan §4: "verify, don't assume").
 //
-//   xvfb-run -a npx electron --no-sandbox scripts/visual/wm-electron-probe.cjs      (after `npm run build`; on a Freestyle VM)
+//   xvfb-run -a <electron binary> --no-sandbox scripts/visual/wm-electron-probe.cjs      (after `npm run build`; on a Freestyle VM)
+//   The VM's `npm ci` does not download the Electron binary; the base snapshot carries 31.7.7 at /root/repo/node_modules/electron/dist/electron.
 //
 // Prints which of the features the plan's guides lean on exist in THIS Chromium, then drives the built primitives page (?demo&gallery=wm-primitives&ui=wm) with
 // real input events: the switch sets data-ui, color-scheme follows the theme, the side panel opens with focus on its heading and closes on Esc, on ×, and — where

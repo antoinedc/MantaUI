@@ -12,6 +12,8 @@
  *   Sheet focus goes to the heading; Esc, ×, and an outside click (native `closedby` AND the fallback, forced by removing the property) close it;
  *         focus returns to what opened it; a click inside does not close it
  *
+ * `--only-a` / `--only-b` run one part.
+ *
  * Part B, conformance (layer 3, judgement): each primitive, light and dark, from the app (the primitives page, ?demo&gallery=wm-primitives&ui=wm) beside the
  * round-9 mockup (docs/superpowers/specs/work-modes/r9/app.html) driven to the same state. Composites go to .visual-out/wm-<id>-<scheme>.compare.png. The mockup
  * is a different DOM, so the pair is the same specimen drawn by each: the mockup's own classes on its own tokens against the component on the app's.
@@ -285,6 +287,7 @@ async function main() {
   const browser = await chromium.launch(LAUNCH_OPTIONS);
   try {
     if (process.argv.includes("--only-b")) await partB(browser, baseURL);
+    else if (process.argv.includes("--only-a")) await partA(browser, baseURL);
     else {
       await partA(browser, baseURL);
       await partB(browser, baseURL);
