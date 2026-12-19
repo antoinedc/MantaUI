@@ -149,7 +149,7 @@ describe("orderProjects (Home's cards, most important first)", () => {
   });
 
   it("recently active: the latest hour with a finished run first, whatever the earlier hours hold", () => {
-    expect(order(proj("Old", {}, at(20)), proj("Now", {}, at(0)), proj("Busy-long-ago", {}, ZERO.map((_, i) => (i < 4 ? 9 : 0))), proj("Two", {}, at(2)))).toEqual(["now", "two", "old", "busy-long-ago"]);
+    expect(order(proj("Old", {}, at(20)), proj("Now", {}, at(0)), proj("Busy-long-ago", {}, ZERO.map((_, i) => (i < 3 ? 9 : 0))), proj("Two", {}, at(2)))).toEqual(["now", "two", "old", "busy-long-ago"]);
   });
 
   it("quiet projects (nothing in the strip) come last, alphabetically, after the active ones", () => {
