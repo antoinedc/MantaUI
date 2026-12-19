@@ -59,10 +59,10 @@ const ACTION = { text: "copy", link: "open", file: "download", report: "read" } 
 const ART = (a: Omit<ArtifactSeed, "source">): ArtifactSeed => ({ source: "demo", ...a });
 
 const ARTIFACT_SEEDS: ArtifactSeed[] = [
-  ART({ id: "art_a1", project: "envie", kind: "text", title: "TestFlight “What to test” notes, build 0.9.14", preview: "What changed: Places now show “Closed” after Google's closing time…", number: 212, agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(17), seen: false,
+  ART({ id: "art_a1", project: "envie", kind: "text", title: "TestFlight “What to test” notes, build 0.9.14", preview: "What changed: Places now show “Closed” after Google's closing time…", itemId: "itm_212", number: 212, agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(17), seen: false,
     body: "What changed:\n• Places now show “Closed” after Google's closing time, even if the website says later.\n• Menus keep words split across lines in PDFs.\n• Slow menu reads say “waiting” instead of “failed”." }),
   ART({ id: "art_a2", project: "envie", kind: "file", title: "Instagram review templates", preview: "6 PNG · 2.4 MB", size: 2_400_000, agent: "product-designer", agentName: "Product designer", model: MODEL.astra, createdAt: ago(23 * 60 + 39), seen: false }),
-  ART({ id: "art_a4", project: "envie", kind: "report", title: "Reader timeouts: round 2 findings", number: 211, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, createdAt: ago(15), seen: true,
+  ART({ id: "art_a4", project: "envie", kind: "report", title: "Reader timeouts: round 2 findings", itemId: "itm_211", number: 211, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, createdAt: ago(15), seen: true,
     body: "The Instagram timeouts were not caused by the early-exit change. About 1 in 10 profile reads stall in the reader before the page body arrives. Round 3: cancel the old body before the browser fallback." }),
   ART({ id: "art_a3", project: "envie", kind: "link", title: "Map top bar: three layout options", url: "https://example.invalid/pages/map-top-bar", expiresAt: ago(-6 * 60), agent: "product-designer", agentName: "Product designer", model: MODEL.astra, createdAt: ago(33 * 60 + 9), seen: true }),
   ART({ id: "art_r1", project: "ronda", kind: "text", title: "Release note for the in-chat actions update", agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(9), seen: false,

@@ -315,12 +315,14 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
    * The row, its body (text/report), and whether it can still be used. Opening a panel never starts a model call and never lists a store:
    * one row by key, and (a file only) one stat. `context` is the context-text engine's stored block (`{state, text, sources, writtenAt, stale}`;
    * `pending` until the 60 s pass has written it); null for an artifact that never gets one (not for the person, or recorded already seen).
+   * `markSeen` marks the row seen only when `availability` is "available".
    */
   async function get({ id, markSeen = false } = {}) {
     let r = found(id);
     const { body, present } = await bodyOf(r);
     const availability = await availabilityOf(r, present);
-    if (markSeen === true && r.seen_at == null) { seen(id); r = handle.get(STATEMENTS.byId, id); }
+    // seen only once what the person asked to read is found: a report whose body is gone (or a file or link that is gone or expired) stays Ready, since nothing was shown
+    if (markSeen === true && availability === "available" && r.seen_at == null) { seen(id); r = handle.get(STATEMENTS.byId, id); }
     const payload = parse(r.payload);
     const out = { row: wireAll([r])[0], availability, context: r.for_user && r.source !== "backfill" && contextOf ? contextOf(r.id) : null };
     if (body != null) out.body = body;

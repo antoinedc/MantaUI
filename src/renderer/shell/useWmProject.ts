@@ -2,6 +2,7 @@
 // around it, so App.tsx gains a few lines and not the logic.
 //
 //   Overview       the new page (work/Overview.tsx); the chat and terminal panels step aside, as for Home
+//   Artifacts      the new page (work/ArtifactsScreen.tsx), in the same slot; it needs no window
 //   Conversation   today's chat panel of the project's window, under the project's own top bar: choosing the tab asks the box for the project's conversation and selects its window
 //   File explorer  today's Explorer, open and expanded over that same chat panel; leaving the tab closes it again
 
@@ -13,7 +14,7 @@ import { useWorkRead } from "../work/useWorkRead";
 import { endVisit } from "../work/projectVisit";
 import { requestShowWhere } from "../work/showWhere";
 import { openFailure, openProject, openSessionWindow, projectWindowIsActive } from "./openProject";
-import type { ProjectTab, WmView } from "./wmView";
+import { tabNeedsWindow, type ProjectTab, type WmView } from "./wmView";
 
 /** Selecting a window closes the new shell's page over it, unless it is the project's own page asking for its window. */
 export const keepWmView = (v: WmView): WmView => (v?.page === "project" && projectWindowIsActive(v.slug) ? v : null);
@@ -40,8 +41,8 @@ export function useWmProject({ wm, wmView, setWmView, blocked, activeChatSession
   const selectTab = useCallback(
     async (next: ProjectTab) => {
       if (!slug || !tab || busy || next === tab) return;
-      // the window is open already when moving between Conversation and File explorer; from Overview it is opened first
-      if (next !== "overview" && tab === "overview") {
+      // the window is open already when moving between Conversation and File explorer; from a page of the new shell (Overview, Artifacts) it is opened first
+      if (tabNeedsWindow(next) && !tabNeedsWindow(tab)) {
         setBusy(next);
         try {
           await openProject(slug);

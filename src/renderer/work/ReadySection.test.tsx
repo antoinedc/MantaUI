@@ -10,6 +10,8 @@ import type { AgentsRead } from "../agents/useAgentsRead";
 import { useStore } from "../store";
 import { installDialogShim } from "./dialogShim";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
+import { ArtifactPanels } from "./ArtifactPanels";
+import { closeArtifactRead } from "./artifactPanelStore";
 import { LEAVE_MS, ReadySection } from "./ReadySection";
 import { art } from "./homeFixtures";
 
@@ -43,6 +45,7 @@ describe("ReadySection", () => {
   afterEach(() => {
     h?.unmount();
     h = null;
+    closeArtifactRead();
     vi.useRealTimers();
   });
 
@@ -60,7 +63,12 @@ describe("ReadySection", () => {
       openExternal,
       ...overrides,
     }));
-    h = mount(<ReadySection ready={ready} showProject />);
+    h = mount(
+      <>
+        <ReadySection ready={ready} showProject />
+        <ArtifactPanels onShowWhere={() => Promise.resolve()} />
+      </>,
+    );
     await h.flush();
   };
   const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
@@ -100,9 +108,26 @@ describe("ReadySection", () => {
       expect(row("art_text").querySelector(".wm-apv")!.textContent).toBe("What changed: …");
       expect(row("art_link").querySelector(".wm-apv")).toBeNull(); // only text shows a preview
     });
-    it("the title is plain text: its Context panel is a later part, and a control with nothing behind it isn't drawn", async () => {
+    it("7f: an unopened row is a bold title and nothing else: no “New” label, no dot, no band; the project pill sits on the title's line", async () => {
       await open(read([TEXT]));
-      expect(row("art_text").querySelector(".wm-atitle")!.tagName).not.toBe("BUTTON");
+      const r = row("art_text");
+      expect(r.querySelector(".wm-atitle")!.classList.contains("unread")).toBe(true);
+      expect(r.textContent).not.toMatch(/\bnew\b/i);
+      expect(r.querySelector(".wm-anew, .wm-newdot, [class*='dot'], [class*='band']")).toBeNull();
+      const line = r.querySelector(".wm-tline")!;
+      expect(line.querySelector(".wm-aproj")).not.toBeNull();
+      expect(line.querySelector(".wm-atitle")).not.toBeNull();
+    });
+    it("the section's heading is its words alone: no “New” tag, and no “New” text anywhere in the section", async () => {
+      await open(read([TEXT, LINK]));
+      expect(q("h2")!.textContent).toBe("Ready for you");
+      expect(q('[data-testid="wm-ready"]')!.textContent).not.toMatch(/\bnew\b/i);
+      expect(q(".wm-new")).toBeNull();
+    });
+    it("the title is the button of its Context panel (there is no separate Context link)", async () => {
+      await open(read([TEXT]));
+      expect(row("art_text").querySelector(".wm-atitle")!.tagName).toBe("BUTTON");
+      expect(qa("button").filter((b) => /^Context$/.test(b.textContent ?? ""))).toHaveLength(0);
     });
   });
 
@@ -138,10 +163,11 @@ describe("ReadySection", () => {
       h = null;
       openExternal.mockClear();
       await open(read([{ ...LINK, expiresAt: 1 }]));
-      await press(primary("art_link"));
-      await settle();
+      // A3.3: an expired link has no action to press, only the sentence (the slot stays, so the others line up)
+      expect(row("art_link").querySelector("button.wm-abtn")).toBeNull();
+      expect(row("art_link").querySelector("span.wm-abtn")).not.toBeNull();
+      expect(row("art_link").querySelector(".wm-anote")!.textContent).toBe("This link has expired.");
       expect(openExternal).not.toHaveBeenCalled();
-      expect(row("art_link").querySelector('[role="alert"]')!.textContent).toBe("This link has expired.");
       expect(seenCalls()).toHaveLength(0);
     });
 
@@ -190,7 +216,7 @@ describe("ReadySection", () => {
       await settle();
       expect(api.calls.artifactsGet.at(-1)![0]).toEqual({ id: "art_report", markSeen: true });
       expect(seenCalls()).toHaveLength(0);
-      const panel = document.querySelector("dialog.wm-sheet")!;
+      const panel = document.querySelector("dialog[data-testid='wm-artifact-read']")!;
       expect(panel.textContent).toContain("Timeouts: round 2");
       expect(panel.textContent).toContain("About 1 in 10 profile reads stall.");
       expect(row("art_report").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(false);
