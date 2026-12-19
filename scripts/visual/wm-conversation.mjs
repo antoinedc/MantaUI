@@ -8,9 +8,9 @@
  * driven to the same state, at 1300 × 900. Composites go to .visual-out/wm-chat-<id>-<scheme>.compare.png (app | mockup), the raw halves beside them.
  *
  *   chat, chat-open   the conversation, the "N steps" line closed and opened (`#chat`, option A)
- *   composer-*        the composer region in the states the demo can reach: idle, a / command, plan mode (`#composer`)
+ *   composer-*        the composer region in the states the demo can reach: idle and a / command (`#composer`)
  *
- * Not captured here: the @ typeahead (the demo's file references answer null, so typing `@` crashes the demo composer: a gap of the demo, not of this change), a turn running, recording, a screenshot waiting, an attachment uploading. Their controls are
+ * Not captured here: the @ typeahead (the demo's file references answer null, so typing `@` crashes the demo composer: a gap of the demo, not of this change), plan mode (the demo box has no `plan` agent, so the chip is not drawn), a turn running, recording, a screenshot waiting, an attachment uploading. Their controls are
  * pinned by the parity test (src/renderer/work/composer.test.tsx), and the running logo by conversation.test.tsx.
  * Also records, per scheme, the geometry the checks in the PR description quote.
  */
@@ -60,11 +60,6 @@ const SPECS = [
     id: "composer-slash",
     app: { ready: ".manta-composer textarea", region: ".manta-composer", actions: (p) => typeInto(p, ".manta-composer textarea", "/re") },
     mock: { hash: "#composer", ready: "main#composer:not([hidden]) #cmpStudy .box", region: "#cmpStudy", actions: (p) => p.click('#cstates [data-s="slash"]') },
-  },
-  {
-    id: "composer-plan",
-    app: { ready: ".manta-plan-toggle", region: ".manta-composer", actions: (p) => p.locator(".manta-plan-toggle").click() },
-    mock: { hash: "#composer", ready: "main#composer:not([hidden]) #cmpStudy .box", region: "#cmpStudy", actions: (p) => p.click('#cstates [data-s="plan"]') },
   },
 ];
 
