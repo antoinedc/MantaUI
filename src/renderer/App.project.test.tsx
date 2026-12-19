@@ -54,7 +54,7 @@ describe("a project's page in App", () => {
   let h: Harness | null = null;
   let api: MockApi;
   const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
-  const press = (b: HTMLElement | null) => act(async () => void b!.click());
+  const press = (b: HTMLElement | null | undefined) => act(async () => void b!.click());
   const views = () => [...h!.container.querySelectorAll<HTMLElement>('nav[aria-label="Project view"] button')];
   const tab = (name: string) => views().find((t) => t.textContent === name)!;
   const selectedTab = () => views().find((t) => t.getAttribute("aria-current") === "page")?.textContent ?? null;
@@ -362,6 +362,9 @@ describe("a project's page in App", () => {
   });
 
   describe("Sessions (P5)", () => {
+    beforeEach(() => {
+      act(() => void useStore.setState({ appToasts: [] }));
+    });
     const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
     const row = (name: string) => qa('[data-testid="wm-session-row"]').find((r) => r.getAttribute("data-name") === name)!;
     const barButtons = () => [...q('[data-testid="wm-session-bar"]')!.querySelectorAll("button")].map((b) => b.textContent);
