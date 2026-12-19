@@ -76,6 +76,17 @@ test("A9.1 a failure a newer run, a hold or a waiting row picked up pings nothin
   assert.equal(d.sent.length, 1);
 });
 
+test("S3 a failed ROUTINE run is not the failure scan's: the routine's own notification is its one ping, an ordinary task's run still pings", async (t) => {
+  const w = scanWorld(t);
+  await w.scanner.scan();
+  const routine = await w.ended("failed", { agoMs: 9 * MIN, routine: { routineId: "rtn1", runId: "run1" } });
+  const task = await w.ended("failed", { agoMs: 9 * MIN });
+  assert.equal(w.sql("SELECT kind FROM item_run WHERE job_id=?", routine.id).kind, "routine", "the run table says it is a routine's");
+  w.now += 2 * MIN;
+  await w.scanner.scan();
+  assert.deepEqual(w.sent.map((r) => r.runId), [task.id]);
+});
+
 test("A9.1 a failure of an item that is closed, a run that did not fail, and one from before the rule existed ping nothing", async (t) => {
   const w = scanWorld(t);
   await w.ended("failed", { agoMs: 30 * MIN }); // ended before the first scan: the past is not announced

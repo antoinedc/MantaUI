@@ -10,11 +10,12 @@ const META_KEY = "ping:failures-scanned-to";
 
 /**
  * The "Failed" rule of round 6 (work/statusReads.mjs `failed`) for a run: failed, the item still open, no newer run on the item, no hold on it, nothing waiting or claimed for it.
+ * A routine's run is not looked at: the routine's own "failed" notification (its notify setting) is its one ping, so a failed routine run never pings twice.
  * Ranged: the runs that ended in one window, read from `item_run_strip`. Keyed: one run by its id (primary key), to ask again whether it is still unpicked.
  */
 const failedUnpickedSql = (where, from, tail) => `SELECT r.job_id AS job_id, r.project_slug AS project_slug, r.item_id AS item_id, r.title AS run_title, r.ended_at AS ended_at, i.number AS number, i.title AS item_title
     FROM item_run r ${from} LEFT JOIN item i ON i.id=r.item_id
-    WHERE r.status='failed' AND r.ended_at IS NOT NULL AND ${where}
+    WHERE r.status='failed' AND r.kind<>'routine' AND r.ended_at IS NOT NULL AND ${where}
       AND (r.item_id IS NULL OR i.state_category IN ('open','active'))
       AND NOT EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=r.item_id AND n.created_at>r.ended_at)
       AND NOT EXISTS (SELECT 1 FROM item h WHERE h.id=r.item_id AND h.held IS NOT NULL)

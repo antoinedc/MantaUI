@@ -13,6 +13,7 @@ import { statePath } from "../shared/paths.mjs";
 import { openFixture } from "./work/artifactFixture.mjs";
 import { createRoutineReports, readRunOnSeen } from "./work/routineReports.mjs";
 import { ARTIFACT_WINDOW_MS, artifactPingOf, createPings } from "./work/pings.mjs";
+import { createFailureScan } from "./work/pingReads.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { createRunLookup } from "./work/runLookup.mjs";
 import {
@@ -3860,6 +3861,28 @@ test("S3 end to end on the real artifact book and the ping rules: a findings run
   assert.deepEqual([never.sent, never.notes], [[], []]);
   const opened = await run3("findings", { openFirst: true });
   assert.deepEqual([opened.sent, opened.notes], [[], []]);
+});
+
+test("S3 a failed routine run pings AT MOST ONCE: its own notification follows the notify setting (failures, always: one; never: none) and the failure rule's scan, over the same run table, adds nothing", async () => {
+  for (const [notify, notes] of [["failures", 1], ["always", 1], ["never", 0]]) {
+    let clock = at(9, 0);
+    const fx = openFixture({ now: () => clock });
+    try {
+      const { w, run } = await jobRun({ notify }, { delivery: true });
+      const pinged = [];
+      const scan = createFailureScan({ handle: fx.handle, now: () => clock, warn: () => {}, failures: (f) => { pinged.push(...f.runs); return true; } });
+      await scan.scan(); // (the first scan only starts the clock)
+      await w.endJob(run.id, { status: "failed", error: "boom" });
+      // the run table row the box writes for a routine's run (kind `routine`), ended ten minutes ago
+      fx.handle.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,ended_at) VALUES (?,?,?,?,?,?,?,?,?)", run.jobId, null, "ronda", "routine", "filed", "Digest", "failed", clock + 1_000, clock + 30_000);
+      clock += 12 * 60_000;
+      await scan.scan();
+      assert.equal(w.notes.length + pinged.length, notes, `${notify}: exactly ${notes} ping(s) for the failed run`);
+      assert.equal(pinged.length, 0, `${notify}: the failure rule leaves a routine's run to the routine`);
+    } finally {
+      fx.close();
+    }
+  }
 });
 
 test("S2 end to end on a real artifact book and request store: a filed report is Ready for the project and opens as the report; a failed run counts until its item is picked up", async () => {
