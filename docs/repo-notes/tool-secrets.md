@@ -26,8 +26,7 @@ peers/notify. Key facts:
   symlinked — same `@opencode-ai/plugin` gotcha) to
   `~/.config/opencode/tools/secrets.ts`, **plus the shared `manta-auth.ts` module
   it imports** (`→ ~/.config/opencode/tools/manta-auth.ts`). Two exports → `secret_list`,
-  `secret_provide`. Guidance appended to `~/.config/opencode/AGENTS.md` from
-  `docs/opencode-tools/GUIDANCE.md` (## MantaUI secrets). **Install/update =
+  `secret_provide`. The by-reference rule is one bullet of `docs/opencode-tools/GUIDANCE.md` (## Hard boundaries for Manta tools); the rest is in the `secret_*` descriptions. **Install/update =
   `systemctl --user restart opencode-serve`.**
 - **Thin registrar** — `fetch`es manta-server (no SSH hop). `secret_list` GETs
   `/api/secrets?sessionID=`; `secret_provide` POSTs `/api/secrets/provide

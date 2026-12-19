@@ -16,3 +16,36 @@
 # sizing rules moved into the one `MantaUI inline widgets` section.
 ## Shared auth module — `manta-auth.ts`
 ## MantaUI inline widgets — sizing is a hard constraint
+#
+# 2026-12-16: guidance trim. GUIDANCE.md now ships one section; every other heading Manta ever shipped repeated a tool description (or belonged to a
+# tool that is gone). A box's pristine copy (byte-identical to a version Manta shipped) is removed; an edited copy or a one-line stub the user wrote is kept, with a warning.
+## bui inbound webhooks
+## bui notifications
+## bui peer-session awareness
+## bui scheduled tasks
+## bui secrets
+## bui serve page
+## bui subagent models
+## Manta handoff
+## manta inbound webhooks
+## manta inline media
+## manta notifications
+## manta peer-session awareness
+## manta progress
+## manta resource snapshot
+## manta routines
+## manta scheduled tasks
+## manta secrets
+## manta send-file
+## manta serve page
+## Manta session links
+## Manta shared knowledge
+## manta subagent models
+## manta todo hygiene
+## MantaUI app control
+## MantaUI background delegation
+## MantaUI forge rules
+## MantaUI inline widgets
+## MantaUI iOS build
+## MantaUI plugins
+## Manta work tracker

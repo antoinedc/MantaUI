@@ -2410,7 +2410,8 @@ export function ChatPanel({
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
       }
-      void refreshTaskQuestions();
+      // awaited: the card keeps reading "Sending…" until the list no longer holds the question (the box lists it no more once it has the answer)
+      await refreshTaskQuestions();
     },
     [replyQuestion, setSendError, refreshTaskQuestions],
   );
@@ -2423,7 +2424,7 @@ export function ChatPanel({
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
       }
-      void refreshTaskQuestions();
+      await refreshTaskQuestions();
     },
     [rejectQuestion, setSendError, refreshTaskQuestions],
   );
@@ -3702,7 +3703,7 @@ export function ChatPanel({
   return (
     <RoutineRunContext.Provider value={routineCtx}>
     <div
-      className="h-full w-full flex flex-col bg-bg font-sans text-prose relative"
+      className="manta-chat-panel h-full w-full flex flex-col bg-bg font-sans text-prose relative"
       onDragEnter={onPanelDragEnter}
       onDragOver={onPanelDragOver}
       onDragLeave={onPanelDragLeave}
@@ -3925,12 +3926,6 @@ export function ChatPanel({
         />
       ) : (
       <>
-      {/* The topic chips (consolidated work, phase 3): one toggle per active topic; the selected one is the reply target. */}
-      {topics.chips && (
-        <div className="shrink-0">
-          <MeasureColumn>{topics.chips}</MeasureColumn>
-        </div>
-      )}
       <Composer
         {...composer.composerProps}
         showHandoffMode={!agentChat}

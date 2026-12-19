@@ -109,6 +109,8 @@ export const WINDOW_STATUS_TTL_MS = 2_000;
 
 export function createTopicsEngine(p) {
   const { options = {} } = p;
+  // Topics are retired: the history sort makes none (no planner run, no saved plan applied). `options.sortingRetired: false` exists for the sorting's own tests.
+  const sortingRetired = options.sortingRetired !== false;
   const store = options.store ?? createTopicStore();
   // Every window's status is computed over all of the box's windows, and the topics engine asks for it once per thread
   // it summarizes: on a busy box that was a tenth of the server's main thread. Running/asking state a second or two old
@@ -186,6 +188,7 @@ export function createTopicsEngine(p) {
   }
   const history = (args) => p.runDbTask("topicHistory", args, { timeoutMs: 8_000 });
   const liveEngine = createTopicsLive({
+    plansRetired: sortingRetired,
     store,
     now: options.now,
     log: options.log,
@@ -235,11 +238,11 @@ export function createTopicsEngine(p) {
     planner,
     live: liveEngine,
     start: () => {
-      if (!planningIsOver()) planner.start();
+      if (!sortingRetired && !planningIsOver()) planner.start();
     },
     /** The 60 s sweep: the planner (carries a run on, or starts the first one) until the migration has been applied, then everything the live engine keeps up. */
     sweep: async () => {
-      await Promise.all([planningIsOver() ? null : planner.sweep(), liveEngine.sweep()]);
+      await Promise.all([sortingRetired || planningIsOver() ? null : planner.sweep(), liveEngine.sweep()]);
     },
     stop: () => {
       planner.stop();

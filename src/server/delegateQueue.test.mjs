@@ -11,7 +11,7 @@ import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
+import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 import { startJob, startQueued, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
@@ -66,12 +66,7 @@ function world({ running = 0, tracker = 0, requestDelivery = null, extra = {} } 
     ...Array.from({ length: tracker }, (_, i) => runningJob(100 + i, { tracker: { itemId: "itm_1", labelId: "lbl_1", label: "needs review", round: 1, dispatchId: `dsp_${i}`, project: "p" } })),
   ];
   const calls = { create: [], move: [], send: [], window: [], synth: [], abort: [], addWorktree: [], stamp: [], kill: [], del: [], gate: [] };
-  const sessions = new Map([[PARENT, { id: PARENT, directory: REPO, agent: "build" }]]);
-  const active = new Set();
-  const inboxes = new Map();
-  const timelines = new Map();
-  const messages = new Map();
-  const windows = [{ index: 0, opencodeSessionId: PARENT, paneCurrentPath: REPO }];
+  const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
   for (const j of jobs) {
     // the seeded jobs are really going: their sessions are busy, so a settle pass leaves them running
     sessions.set(j.childSessionID, { id: j.childSessionID, parentID: OTHER, directory: REPO, agent: "build" });
@@ -188,6 +183,18 @@ test("the 11th handoff is queued at position 1: a record with its ids, and nothi
   noLaunch(w);
   assert.equal(w.jobs.filter((j) => j.status === "running").length, MAX_RUNNING_JOBS, "a queued record holds no slot");
   assert.equal("queued" in res.job, false, "the stored input stays on the box");
+});
+
+test("run item: a queued launch is bound while it waits and again when it starts, under the same id", async () => {
+  const bound = [];
+  const w = world({ running: MAX_RUNNING_JOBS, extra: { bindRun: async (job, ctx) => (bound.push([job.id, job.status, ctx.named]), { item: { id: "itm_1", number: 3, project: "p", how: "named" } }) } });
+  const named = { item: "#3", project: "p" };
+  const id = (await startJob(chatInput({ itemRef: named }), w.deps)).job.id;
+  assert.deepEqual(bound, [[id, "queued", named]]);
+  assert.equal(w.job(id).item.number, 3, "the waiting record already has its item");
+  await stopJob(w.jobs[0].id, w.deps);
+  await until(() => bound.length === 2);
+  assert.deepEqual(bound.slice(1), [[id, "running", named]], "the stored launch still names its item when it starts");
 });
 
 test("without queueIfFull a full box still refuses with the cap error (the tracker, the inbox, the forge)", async () => {
@@ -489,6 +496,25 @@ test("a request-bound continuation at the cap is queued too, and starts with its
   await engine.observeRaw(raw("session.execution.succeeded", op.childSessionId));
   assert.equal(w.calls.synth.filter((x) => x.sid === PARENT).length, 1, "exactly one result");
   assert.equal(store.resolvePending(reply.operationId).status, "terminal");
+});
+
+test("shell cap trial: a request-bound follow-up round runs in its task's arm and under its task's key, whatever its new session id would give", async (t) => {
+  for (const arm of ["on", "off"]) {
+    const { w, delivery, body, repo, messages } = await trackedWorld(t);
+    const old = finishedTask({ parentDirectory: repo, executionDirectory: repo, shellCap: arm, shellCapTask: "first_round_id" });
+    w.jobs.push(old);
+    messages[0].parts[0].state.input = { ...messages[0].parts[0].state.input, continueJob: old.id };
+    const launch = (input) => continueJob(old.id, round({ prompt: input.brief, title: input.title }), w.deps);
+    await delivery.dispatch({ tool: "agent_handoff", input: { ...body, continueJob: old.id }, launch });
+    const queuedId = w.jobs.find((j) => j.status === "queued").id;
+    w.jobs.find((j) => j.status === "running").status = "done";
+    await startQueued(w.deps);
+    const next = w.job(queuedId);
+    assert.equal(next.status, "running");
+    assert.equal(next.shellCap, arm, `a round of an "${arm}" task is "${arm}"`);
+    assert.equal(next.shellCapTask, "first_round_id");
+    assert.deepEqual(w.calls.create.at(-1).metadata, { manta: { shellCap: arm, shellCapTask: "first_round_id", shellCapRound: next.id } });
+  }
 });
 
 test("a request-bound round of a specialist's task keeps the settings it must run under as data: read again at its start, and a change refuses it", async (t) => {
@@ -823,7 +849,7 @@ test("a routine run's task keeps its own ids, is marked with its run, its child 
   assert.equal(rec.childSessionID, ids().childSessionId);
   assert.equal(rec.parentSessionID, PARENT, "a background task of the project chat");
   assert.equal(w.calls.create[0].id, ids().childSessionId);
-  assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1" } });
+  assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1", shellCap: w.job(ids().jobId).shellCap, shellCapTask: ids().jobId, shellCapRound: ids().jobId } });
   assert.match(w.calls.send[0].text, /You can read, search and run commands, but you cannot edit files\./);
   assert.equal(w.calls.addWorktree.length, 0, "a read run makes no worktree");
 });
@@ -851,7 +877,7 @@ test("a routine run's task that finds the box full waits in the queue with the i
   await until(() => w.calls.send.length === 1);
   assert.equal(w.calls.create[0].id, ids().childSessionId);
   assert.equal(w.job(ids().jobId).status, "running");
-  assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1" } });
+  assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1", shellCap: w.job(ids().jobId).shellCap, shellCapTask: ids().jobId, shellCapRound: ids().jobId } });
 });
 
 test("a run's task whose findings are all known ends withheld: nothing is posted to the chat", async () => {

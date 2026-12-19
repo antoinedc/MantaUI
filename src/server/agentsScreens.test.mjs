@@ -705,9 +705,10 @@ test("needs you: open questions, pending changes box-wide (not expired), and fin
     await f.engine.reviewDone("r2");
     const ny = await f.engine.needsYou();
     assert.deepEqual(ny.questions.map((q) => q.id), ["tq_1"]);
+    assert.deepEqual(ny.questions.map((q) => q.contextKey), ["q:chat:tq_1"], "a question no job owns is a chat's: the entry names the key its context text is read with");
     assert.deepEqual(ny.changes.map((c) => c.id), ["p2", "p1"]);
     assert.deepEqual(ny.reviews.map((r) => r.jobId), ["d1"], "r1..r5 are finished branches nobody merged: not items");
-    assert.deepEqual(ny.reviews[0], { jobId: "d1", agentSlug: "dev", project: SITE, name: "fix the build", finishedAt: T0 - 1000, filesChanged: 2, branch: "agent/dev-5", resultText: "Needs a choice.", reason: "Needs a decision", endedBlocked: true, decision: { questions: DECISION.questions } });
+    assert.deepEqual(ny.reviews[0], { jobId: "d1", agentSlug: "dev", project: SITE, name: "fix the build", finishedAt: T0 - 1000, filesChanged: 2, branch: "agent/dev-5", resultText: "Needs a choice.", reason: "Needs a decision", endedBlocked: true, decision: { questions: DECISION.questions }, contextKey: "q:review:d1" });
     assert.equal(ny.count, 4);
     assert.equal(f.w.branchCalls.length, 0, "Needs you never asks git");
     assert.ok(!("prior" in ny.changes[0]), "the wire shape");
@@ -1313,7 +1314,8 @@ test("fleetTasks: an unreadable session tree gives job rows, never an error", as
 });
 
 test("opening a task's session counts as looking at it: every round of the task leaves Needs you, and only specialist tasks are recorded", async () => {
-  const f = await fixture();
+  const told = [];
+  const f = await fixture({ extra: { onReviewed: (ids) => told.push(ids) } });
   try {
     await f.engine.init();
     f.w.jobs = [
@@ -1330,6 +1332,9 @@ test("opening a task's session counts as looking at it: every round of the task 
     await f.engine.openedTask("");
     const reviewed = JSON.parse(await readFile(join(f.root, ".fleet.json"), "utf-8")).reviewed;
     assert.deepEqual([...reviewed].sort(), ["a1", "a2"]);
+    assert.deepEqual(told, [["a1", "a2"]], "the decisions' context text is settled once, when the rounds were first looked at");
+    await f.engine.reviewDone("z");
+    assert.deepEqual(told.at(-1), ["z"], "marked Done: settled too");
   } finally {
     await f.cleanup();
   }

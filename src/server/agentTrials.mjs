@@ -126,6 +126,7 @@ const DENIED_TOOLS = [
   "notify",
   "send_file",
   "serve_page",
+  "deliver",
 ];
 // the kinds a trial may never reach, whatever the user's settings say
 const NEVER_KINDS = ["deploy", "publish", "send_external", "delete_data", "spend"];

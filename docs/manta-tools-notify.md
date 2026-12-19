@@ -181,7 +181,7 @@ it with the `schedule` tool (schedule a check, and in that scheduled turn call
 
 ```bash
 cp <repo>/docs/opencode-tools/notify.ts ~/.config/opencode/tools/notify.ts
-cat <repo>/docs/opencode-tools/GUIDANCE.md >> ~/.config/opencode/AGENTS.md   # already includes notify guidance
+# no AGENTS.md step: the tool description carries the guidance (GUIDANCE.md no longer has a notify section)
 systemctl --user restart opencode-serve
 ```
 

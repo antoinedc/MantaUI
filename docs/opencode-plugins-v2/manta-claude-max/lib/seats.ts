@@ -40,6 +40,8 @@ export interface Resolved {
   live: boolean;
   credentialFile?: string;
   moved?: boolean;
+  /** Why the server moved the conversation to this seat, on the answer that moved it (exhausted / load / manual …). Diagnostics only. */
+  moveReason?: string;
   /** Why there is no seat (only sent with `seatId: null`; older servers omit it). */
   reason?: NoSeatReason;
 }
@@ -59,7 +61,8 @@ export function parseResolved(json: any): Resolved | null {
   const seatId = typeof json.seatId === "string" ? json.seatId : null;
   const moved = typeof json.moved === "boolean" ? json.moved : undefined;
   const reason = json.reason === "no-seats" || json.reason === "no-usable-seat" ? (json.reason as NoSeatReason) : undefined;
-  const extra = { ...(moved === undefined ? {} : { moved }), ...(reason === undefined ? {} : { reason }) };
+  const moveReason = typeof json.moveReason === "string" && /^[a-z-]{1,24}$/.test(json.moveReason) ? json.moveReason : undefined;
+  const extra = { ...(moved === undefined ? {} : { moved }), ...(reason === undefined ? {} : { reason }), ...(moveReason === undefined ? {} : { moveReason }) };
   if (json.live === false && typeof json.credentialFile === "string" && json.credentialFile) {
     return { seatId, live: false, credentialFile: json.credentialFile, ...extra };
   }

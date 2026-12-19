@@ -30,10 +30,10 @@ const HISTORY_REL = "docs/opencode-tools/GUIDANCE.history";
 const ALIASES_REL = "docs/opencode-tools/GUIDANCE.aliases";
 
 /**
- * The most the shipped guidance may weigh (28 KiB). Every session on every box pays for it, so it is capped by one byte count
+ * The most the shipped guidance may weigh (4 KiB). Every session on every box pays for it, so it is capped by one byte count
  * (guidance-sync.test.mjs fails above it). Raising it is a one-line change that should be reviewed on its own.
  */
-export const GUIDANCE_BUDGET_BYTES = 28 * 1024;
+export const GUIDANCE_BUDGET_BYTES = 4 * 1024;
 
 const BLANK = /^[ \t]*$/;
 

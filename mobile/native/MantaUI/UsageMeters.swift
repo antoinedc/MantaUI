@@ -175,6 +175,7 @@ enum UsageMeters {
         case "claude": return "Claude"
         case "codex": return "OpenAI"
         case "kimi": return "Kimi"
+        case "opencode-go": return "OpenCode Go"
         default: return provider.prefix(1).uppercased() + provider.dropFirst()
         }
     }

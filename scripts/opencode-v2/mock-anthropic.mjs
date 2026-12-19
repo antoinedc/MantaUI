@@ -13,6 +13,16 @@
 //       "reply with the single word W" → W.
 // Every request is recorded (`requests`). `delayMs` holds the first byte back so
 // a turn is in flight long enough to be interrupted.
+//
+// A FAULT SCRIPT (`setFaults(steps, { repeatLast })`) makes the provider misbehave for the requests that carry tools (the
+// turn's own model requests; the title and other side requests carry none and are never faulted). Steps are consumed in order,
+// one per such request, and each is one of:
+//   "ok"                                   answer normally (the decision above);
+//   { status, headers?, body? }            an HTTP error before any byte of the stream (body: an object, JSON-encoded);
+//   { drop: "text", text? }                stream the start of a text block (`text`, default "partial reply"), then kill the connection;
+//   { drop: "tool" }                       stream the COMPLETE tool_use block (the decision's tool), then kill the connection before message_stop.
+// When the script is exhausted the provider answers normally, or repeats its last step with `repeatLast: true`.
+// `requests[i].fault` is the step a request got (null when none).
 
 import { createServer } from "node:http";
 
@@ -86,7 +96,7 @@ export function decide(body) {
 // `decideFn(body)` replaces the built-in script (same return shape as `decide`) for a probe that needs its own model.
 export async function startMockAnthropic({ delayMs = 0, log = () => {}, decideFn = decide } = {}) {
   const requests = [];
-  const state = { delayMs };
+  const state = { delayMs, faults: [], repeatLast: false, faultsUsed: 0 };
   let n = 0;
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -103,7 +113,19 @@ export async function startMockAnthropic({ delayMs = 0, log = () => {}, decideFn
       return;
     }
     const d = decideFn(body);
-    requests.push({ at: Date.now(), body, decision: d });
+    let fault = null;
+    if ((body.tools ?? []).length > 0 && state.faults.length > 0) {
+      const i = state.faultsUsed++;
+      fault = i < state.faults.length ? state.faults[i] : state.repeatLast ? state.faults[state.faults.length - 1] : null;
+      if (fault === "ok") fault = null;
+    }
+    requests.push({ at: Date.now(), body, decision: d, fault });
+    if (fault?.status) {
+      log(`[mock] request ${requests.length} → fault HTTP ${fault.status}`);
+      res.writeHead(fault.status, { "content-type": "application/json", ...(fault.headers ?? {}) });
+      res.end(JSON.stringify(fault.body ?? { type: "error", error: { type: "api_error", message: `mock fault ${fault.status}` } }));
+      return;
+    }
     log(`[mock] request ${requests.length} → ${d.kind === "tool" ? `tool ${d.name}` : `text "${d.text}"`}`);
     const id = `msg_mock${++n}`;
     const out = [];
@@ -117,11 +139,23 @@ export async function startMockAnthropic({ delayMs = 0, log = () => {}, decideFn
     res.write(out.join(""));
     if (state.delayMs) await sleep(state.delayMs);
     if (res.destroyed) return;
+    if (fault?.drop === "text") {
+      res.write(sse("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }));
+      res.write(sse("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: fault.text ?? "partial reply" } }));
+      await sleep(300); // let the client read what was sent before the connection dies
+      req.socket.destroy();
+      return;
+    }
     if (d.kind === "tool") {
       const toolId = `toolu_mock${n}`;
       res.write(sse("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: toolId, name: d.name, input: {} } }));
       res.write(sse("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(d.input) } }));
       res.write(sse("content_block_stop", { type: "content_block_stop", index: 0 }));
+      if (fault?.drop === "tool") {
+        await sleep(300);
+        req.socket.destroy();
+        return;
+      }
       res.write(sse("message_delta", { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 20 } }));
     } else {
       res.write(sse("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }));
@@ -138,6 +172,7 @@ export async function startMockAnthropic({ delayMs = 0, log = () => {}, decideFn
     url: `http://127.0.0.1:${port}`,
     requests,
     setDelay: (ms) => (state.delayMs = ms),
+    setFaults: (steps, { repeatLast = false } = {}) => Object.assign(state, { faults: steps, repeatLast, faultsUsed: 0 }),
     close: () => new Promise((r) => server.close(() => r())),
   };
 }

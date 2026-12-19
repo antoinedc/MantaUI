@@ -1,0 +1,70 @@
+// W6: the `deliver` plugin tool (tools/deliver.ts): a thin registrar over POST /api/artifacts/deliver that sends exactly the arguments the model gave plus the
+// call's own identity, relays the box's refusal as the error the model reads, and is listed the way the rest of the pack lists a verified tool.
+// Pure: no network, no opencode binary (a fake box answers).
+import { after, afterEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { loadManta, restoreFetchAfterEach } from "./manta-plugin-kit.mjs";
+import { serveJson } from "./serve-json.mjs";
+
+const { tree, imp } = await loadManta("9d3e".repeat(8));
+after(() => tree.cleanup());
+restoreFetchAfterEach(afterEach);
+const { allTools } = await imp("tools/index.mjs");
+const { CODE_MODE_TOOLS, KEPT_DIRECT_BY_NAME, isCodeModeTool } = await imp("tools/codemode.mjs");
+const { TOOL_SCOPES } = await imp("tools/scopes.mjs");
+
+const CTX = { sessionID: "ses_t1", messageID: "msg_a1", callID: "call_3", directory: "/work/proj" };
+const deliver = allTools.find((t) => t.name === "deliver");
+
+describe("the deliver tool", () => {
+  test("is registered once, with a closed schema whose required arguments are kind and title", () => {
+    assert.equal(allTools.filter((t) => t.name === "deliver").length, 1);
+    assert.equal(deliver.input.additionalProperties, false);
+    assert.deepEqual(Object.keys(deliver.input.properties), ["kind", "title", "body", "url", "path", "for_user"]);
+    assert.deepEqual(deliver.input.required, ["kind", "title"]);
+    assert.deepEqual(deliver.input.properties.kind.enum, ["text", "report", "link", "file"]);
+    assert.equal(deliver.input.properties.for_user.type, "boolean");
+  });
+
+  test("its description says when to use it: text to paste or a document to read, mentioned in one sentence", () => {
+    assert.match(deliver.description, /text to paste or a document to read, deliver it with this tool and mention it in one sentence/);
+  });
+
+  test("posts exactly the model's arguments plus the call's own session, message and call ids, and nothing else", async () => {
+    const calls = serveJson(200, { ok: true, id: "art_1", title: "Release notes" });
+    const out = await deliver.execute({ kind: "text", title: "Release notes", body: "Fixed it." }, CTX);
+    assert.equal(calls.length, 1);
+    assert.deepEqual([calls[0].method, calls[0].path], ["POST", "/api/artifacts/deliver"]);
+    assert.deepEqual(calls[0].body, { kind: "text", title: "Release notes", body: "Fixed it.", sessionID: "ses_t1", messageID: "msg_a1", callID: "call_3" });
+    assert.match(out, /^Delivered "Release notes" \(art_1\)\./);
+    assert.match(out, /Mention it in one sentence/);
+  });
+
+  test("an omitted for_user is not sent (the box compares the arguments with the running call's own input); a given one is", async () => {
+    let calls = serveJson(200, { ok: true, id: "art_1", title: "t" });
+    await deliver.execute({ kind: "link", title: "t", url: "https://example.com" }, CTX);
+    assert.equal(Object.hasOwn(calls[0].body, "for_user"), false);
+    calls = serveJson(200, { ok: true, id: "art_1", title: "t" });
+    await deliver.execute({ kind: "link", title: "t", url: "https://example.com", for_user: false }, CTX);
+    assert.equal(calls[0].body.for_user, false);
+  });
+
+  test("the box's refusal is the error the model reads, word for word", async () => {
+    serveJson(409, { error: "This conversation isn't in a project, so there is nowhere to deliver this. Put it in your reply instead" });
+    await assert.rejects(() => deliver.execute({ kind: "text", title: "t", body: "b" }, CTX), /^Error: This conversation isn't in a project/);
+    serveJson(400, { error: "body is too long for kind \"text\" (at most 64 KB)" });
+    await assert.rejects(() => deliver.execute({ kind: "text", title: "t", body: "b" }, CTX), /too long/);
+  });
+});
+
+describe("deliver among the pack's lists (#1941 and the tool-scope rules)", () => {
+  test("it sends its call id, so it is kept direct by name and never behind Code Mode (through `execute` the box could not verify the call)", () => {
+    assert.ok(KEPT_DIRECT_BY_NAME.includes("deliver"));
+    assert.ok(!CODE_MODE_TOOLS.includes("deliver"));
+    assert.equal(isCodeModeTool("deliver"), false);
+  });
+
+  test("it is in no tool-scope group: a job and the lead both keep it", () => {
+    assert.deepEqual(Object.entries(TOOL_SCOPES).filter(([, names]) => names.includes("deliver")), []);
+  });
+});

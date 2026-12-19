@@ -897,6 +897,13 @@ test("buildLeadBrief: body, team JSON, policy, mechanics — in that order; byte
   assert.ok(!buildLeadBrief({ body: "B", roster: [] }).includes("```json"));
 });
 
+test("W6 buildLeadBrief: one line tells Manta to deliver text to paste or a document to read with `deliver`, and to mention it in one sentence", () => {
+  const brief = buildLeadBrief({ body: "B", roster: [] });
+  const line = "- When the founder asks for text to paste or a document to read, deliver it with `deliver`; mention it in one sentence.";
+  assert.equal(brief.split(line).length - 1, 1);
+  assert.ok(brief.indexOf(line) > brief.indexOf("## How to hand off work"), "it sits in the handoff mechanics section");
+});
+
 test("buildLeadBrief: a `mechanics` text replaces the shipped handoff section (prompt eval seam) and the default is unchanged", () => {
   const roster = [{ slug: "dev", name: "Dev", description: "Writes code.", isolation: "worktree", useWhen: "Use when code changes.", notFor: null }];
   const shipped = buildLeadBrief({ body: "B", roster });

@@ -41,7 +41,7 @@ describe("the topics demo box", () => {
     const back = await t("back");
     expect(back.topics.map((x) => x.status).sort()).toEqual(["done", "inProgress", "inProgress", "open", "waiting"]);
     expect(showAllTopicsButton(back)).toBe(true);
-    expect(showAllTopicsButton(await t("two"))).toBe(false);
+    expect(showAllTopicsButton(await t("two"))).toBe(true); // two active topics: the panel is the only way to them now
     expect((await createDemoTopicsApi("unsupported").topicsThread())).toEqual({ supported: false });
   });
 

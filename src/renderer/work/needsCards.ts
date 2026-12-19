@@ -1,0 +1,131 @@
+// What waits for the person, as Home's Needs you draws it (UI build plan row 2 and 6; round 5 §2, mockup `#needs`). Pure: the box's Needs-you read in, cards out.
+//
+// A DECISION is what the new card can answer in place: a question the work tracker holds (options, the recommended one, a typed answer), and a question a task asked
+// with one choice to make. Everything else the box counts as waiting (a change the Architect proposes, a finished task's decision, a question in an agent's own
+// conversation, a tracker hold the box can't take an answer for, a task question with several parts) stays what it is today and is answered on today's Needs you
+// page: a row says what it is and opens it. Nothing the sidebar counts goes missing from Home.
+
+import type { NeedsYou, NeedsYouItemWait, TaskQuestion } from "../../shared/types";
+import { itemWaitAge, itemWaitDismissed, itemWaitNext, itemWaitQuestion, itemWaitSettled, isAnswerableWait } from "../agents/trackerView";
+import { updatedLabel } from "../agents/fleetView";
+import { changeTodo } from "../../shared/fleetProjects.mjs";
+
+export type DecisionOption = {
+  /** What the card shows. */
+  label: string;
+  /** What is sent: the tracker's option value, or the label the task's question was asked with (its "(Recommended)" suffix is the wire key). */
+  value: string;
+  description?: string;
+  recommended: boolean;
+};
+
+export type Decision = {
+  key: string;
+  project: string | null;
+  /** The one sentence asked. */
+  title: string;
+  /** A muted line under it ("#12 The item"), when the question is about a task of the project. */
+  about: string | null;
+  /** "Asked 2 days ago by tech lead". */
+  asked: string;
+  at: number;
+  options: DecisionOption[];
+  /** Is "Something else" offered (the box refuses a typed answer for a choice of who sorts, which projects, …). */
+  allowOwn: boolean;
+  source: { kind: "wait"; wait: NeedsYouItemWait } | { kind: "question"; question: TaskQuestion };
+};
+
+/** Something waiting that the card can't answer; the row opens today's Needs you page. */
+export type OtherNeed = { key: string; project: string | null; title: string; at: number };
+
+const stripRecommended = (label: string) => label.replace(/\s*\(Recommended\)\s*$/i, "");
+const isRecommended = (label: string) => /\(Recommended\)\s*$/i.test(label);
+
+/** "Asked 2 days ago · still relevant, checked an hour ago" + "by Manta" → "Asked 2 days ago by Manta · still relevant, …": who asked goes right after when. */
+export function askedLine(age: string, by: string): string {
+  return by ? age.replace(/^([^·]*?)(\s*·|$)/, (_m, when: string, rest: string) => `${when.trimEnd()} by ${by}${rest ? ` ${rest.trimStart()}` : ""}`) : age;
+}
+
+/** The decision a tracker hold is, when the box sent what an inline answer needs; null otherwise. */
+function waitDecision(w: NeedsYouItemWait, now: number, leadName: string): Decision | null {
+  if (!isAnswerableWait(w)) return null;
+  const labels = w.options ?? [];
+  const values = w.optionValues ?? labels;
+  const title = itemWaitQuestion(w);
+  const itemTitle = w.number != null ? `#${w.number} ${w.title}` : w.title;
+  return {
+    key: `wait:${w.waitId}:${w.holdSeq}`,
+    project: w.project,
+    title,
+    about: itemTitle && itemTitle !== title ? itemTitle : null,
+    asked: askedLine(itemWaitAge(w, now), leadName),
+    at: w.since,
+    options: labels.map((label, i) => ({ label, value: values[i] ?? label, recommended: label === w.recommended })),
+    allowOwn: !w.choiceOnly,
+    source: { kind: "wait", wait: w },
+  };
+}
+
+/** The decision a task's question is, when it is one question with one answer to pick (or typed); null for several questions or a multiple choice. */
+function questionDecision(q: TaskQuestion, now: number): Decision | null {
+  if (q.state !== "open" || q.questions.length !== 1 || q.questions[0].multiple) return null;
+  const one = q.questions[0];
+  return {
+    key: `question:${q.id}`,
+    project: q.project,
+    title: one.question || "A question for you",
+    about: q.taskName ? `on “${q.taskName}”` : null,
+    asked: askedLine(updatedLabel(q.askedAt, now).replace(/^Updated /, "Asked "), q.agentName),
+    at: q.askedAt,
+    options: one.options.map((o) => ({ label: stripRecommended(o.label), value: o.label, description: o.description || undefined, recommended: isRecommended(o.label) })),
+    allowOwn: true,
+    source: { kind: "question", question: q },
+  };
+}
+
+/**
+ * Home's Needs you, longest waiting first. `leadName` is who a tracker hold is asked by ("Manta"). The `others` are counted by the box and not answerable here.
+ */
+export function needCards(needs: NeedsYou | null | undefined, now: number, leadName: string): { decisions: Decision[]; others: OtherNeed[] } {
+  const decisions: Decision[] = [];
+  const others: OtherNeed[] = [];
+  if (!needs) return { decisions, others };
+  for (const w of needs.itemWaits ?? []) {
+    const d = waitDecision(w, now, leadName);
+    if (d) decisions.push(d);
+    else others.push({ key: `wait:${w.waitId ?? w.itemId ?? w.reason}`, project: w.project, title: w.number != null ? `#${w.number} ${w.title}` : w.title, at: w.since });
+  }
+  for (const q of needs.questions) {
+    if (q.state !== "open") continue;
+    const d = questionDecision(q, now);
+    if (d) decisions.push(d);
+    else others.push({ key: `question:${q.id}`, project: q.project, title: q.questions[0]?.question || "A question for you", at: q.askedAt });
+  }
+  for (const c of needs.chatQuestions ?? []) others.push({ key: `chat:${c.sessionId}:${c.id}`, project: null, title: c.question, at: c.askedAt });
+  // a change the Architect proposes and a finished task's decision: counted by the box like the sidebar counts them (`decisionsOf`), one row each
+  for (const c of needs.changes ?? []) others.push({ key: `change:${c.id}`, project: needs.changeProjects?.[c.id] ?? null, title: changeTodo(c), at: c.createdAt ?? 0 });
+  for (const r of needs.reviews ?? []) if (r.endedBlocked === true) others.push({ key: `review:${r.jobId}`, project: r.project ?? null, title: `${r.name} needs your decision`, at: r.finishedAt ?? 0 });
+  const byAge = <T extends { at: number }>(list: T[]) => list.sort((a, b) => a.at - b.at);
+  return { decisions: byAge(decisions), others: byAge(others) };
+}
+
+/** What a settled decision says: the bold start and the rest ("Answer sent · “Hide them”." / "Dismissed."). */
+export type Settled = { lead: string; rest: string };
+
+/** The row left after an answer was sent, and what it leads to. */
+export function answeredRow(d: Decision, shown: string): Settled {
+  const lead = `Answer sent · “${shown}”.`;
+  if (d.source.kind === "wait") return { lead, rest: itemWaitNext(d.source.wait).answer };
+  return { lead, rest: `${d.source.question.agentName} gets your answer and carries on.` };
+}
+
+export function dismissedRow(d: Decision): Settled {
+  if (d.source.kind === "wait") return { lead: "Dismissed.", rest: itemWaitDismissed(d.source.wait).replace(/^Dismissed\.\s*/, "") };
+  return { lead: "Dismissed.", rest: `The question from ${d.source.question.agentName} closes.` };
+}
+
+/** The box says the hold moved on (`STALE`): the card goes and the reason stays ("Already settled · it was answered on your phone."). */
+export function settledRow(reason: string): Settled {
+  const said = itemWaitSettled(reason).replace(/^Already settled:\s*/, "");
+  return { lead: "Already settled", rest: `· ${said}` };
+}

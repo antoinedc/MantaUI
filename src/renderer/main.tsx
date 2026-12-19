@@ -13,6 +13,7 @@ import { initRendererLogging } from "./log";
 import { desktopHttpClientSeed } from "../shared/transport.mjs";
 import { installHttpTransport, setWindowApi } from "./transportInstall";
 import { applyTheme } from "./theme";
+import { setWorkModesConfig, workModesConfigFlag } from "./work/workModes";
 import { pinDemoClock } from "./clock";
 import { loadPersistedSnapshot } from "./store";
 import { migrateModelPrefs } from "./modelPrefs";
@@ -91,6 +92,12 @@ async function bootDemo(): Promise<void> {
   // BET-409: demo has no config — default to "system" so the demo shell still
   // follows the OS (and re-themes live) without needing a configGet.
   applyTheme();
+  // The work-modes primitives page for the visual check (scripts/visual/wm-foundations.mjs): demo mode only, instead of the app.
+  if (demoParams.get("gallery") === "wm-primitives") {
+    const { PrimitivesGallery } = await import("./work/PrimitivesGallery");
+    ReactDOM.createRoot(document.getElementById("root")!).render(<React.StrictMode><PrimitivesGallery /></React.StrictMode>);
+    return;
+  }
   // Same React render as the real path — the demoApi satisfies the Api
   // contract, so App renders identically against the fixture.
   ReactDOM.createRoot(document.getElementById("root")!).render(
@@ -125,6 +132,8 @@ async function chooseDesktopTransport(realPreload: PreloadApi): Promise<void> {
     // applyConfig re-applies on subsequent config refreshes; this call wins
     // the first paint.
     applyTheme(config.theme);
+    // The work-modes switch lives in this desktop's own config.json (the box's config, which window.api returns once paired, never carries it).
+    setWorkModesConfig(workModesConfigFlag(config));
     const seed = desktopHttpClientSeed(config);
     if (seed) {
       // Sole transport-install path (BET-254) — also called from PairStep on

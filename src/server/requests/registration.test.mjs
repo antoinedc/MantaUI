@@ -57,6 +57,9 @@ test("a delegate job that names a topic starts with it only when the calling cha
   assert.equal(started.length, 1, "a refusal starts nothing");
   assert.equal((await registration.launch.delegate(body)).ok, true);
   assert.equal("topicId" in started[1], false, "no topic named, none carried");
+  assert.equal("itemRef" in started[1], false, "no item named, none carried");
+  assert.equal((await registration.launch.delegate({ ...body, item: " #5 " })).ok, true);
+  assert.deepEqual(started[2].itemRef, { item: "#5", project: null }, "the item the job is for; its project is the one the job runs in");
 });
 
 /** Two overlapping human messages in a tracked chat: a delegate call made while answering the first, after the second had arrived. */
@@ -88,7 +91,7 @@ test("a tracked delegate job carries the user message its own turn answers, so a
   assert.equal(started[0].turnMessageId, "m_human_1");
 });
 
-test("the topic of a tracked delegate job is the one of the message its own turn answers, though a newer human message is the newest delivered one", async (t) => {
+test("a tracked delegate job joins the topic of the message its own turn answers, though a newer human message is the newest delivered one", async (t) => {
   const { path, dispatch } = await overlappingMessages(t);
   assert.equal((await dispatch()).ok, true);
   const db = new DatabaseSync(path, { readOnly: true });
@@ -96,9 +99,9 @@ test("the topic of a tracked delegate job is the one of the message its own turn
   db.close();
   const w = makeLive({ jobs: [job("j1", { childSessionID: child, turnMessageId: "m_human_1" })], sourceMessages: { [child]: sourceMessageOfChild(child, { path }) } });
   t.after(() => w.close());
+  // topics are retired, so none is made for the launch: the job joins the topic the answered message is already in
+  w.topic("t_first", { messages: ["m_human_1"] });
+  w.topic("t_second", { messages: ["m_human_2"] });
   await w.engine.floorSweep();
-  const topic = w.engine.topicOfJob("j1");
-  assert.ok(topic);
-  assert.equal(w.live.row("ses_chat", "m_human_1")?.topic_id, topic);
-  assert.equal(w.live.row("ses_chat", "m_human_2"), null);
+  assert.equal(w.engine.topicOfJob("j1"), "t_first");
 });

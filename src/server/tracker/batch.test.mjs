@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MODES } from "../../shared/autonomyShared.mjs";
-import { buildChasePrompt, buildRecheckPrompt, buildSortPrompt, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
+import { buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
 
 const JSON_REPLY = '[{"item": 3, "priority": "high", "owner": null, "labels": ["l1"]}, {"item": 4, "priority": "low"}]';
 const expectChoices = (r) => {
@@ -119,4 +119,14 @@ test("the re-check's reply is a list of keep or expire per item, each with a rea
   assert.match(prompt, /"question":"Which part\?"/);
   assert.match(prompt, /When you can't tell, keep it/);
   assert.ok(prompt.trimEnd().split("\n").at(-1).startsWith("Reply with ONLY a JSON array"), "the output instruction is last");
+});
+
+test("needs-you AC1: only a real ask is the user's; bookkeeping and a task's failure never are, whatever the hold carries", () => {
+  for (const reason of ["label-repeat", "stuck", "no-next-label", "no-handler", "task-failed"]) {
+    assert.equal(holdIsForUser({ reason, text: "x" }), false, reason);
+    assert.equal(holdIsForUser({ reason, text: "a sentence for the user", options: ["A", "B"], manta: { since: 1, escalatedAt: 2 } }), false, `${reason}, with an old escalation mark`);
+    assert.equal(holdIsForUser({ reason, text: "x", manta: { since: 1, leadAt: 2 } }), false, `${reason}, handed to the lead`);
+  }
+  for (const reason of ["scope", "priority", "user-visible", "no-project", "duty-conflict"]) assert.equal(holdIsForUser({ reason, text: "x" }), true, reason);
+  assert.equal(holdIsForUser({ reason: "scope", text: "x", settle: { pending: true } }), false, "a question the settle check hasn't looked at is nobody's yet");
 });

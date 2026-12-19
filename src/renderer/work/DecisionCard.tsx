@@ -1,0 +1,177 @@
+// DecisionCard — one decision, answered where it is listed (UI build plan row 6; round 5 §5, mockup `#needs` and `.ask`). Every option is shown with the recommended one
+// already chosen, "Something else" opens a text box (typing in it chooses it), and the primary button names what it will send. A press ends visibly: "Sending…", then the
+// done row; a failure keeps the choice and offers "Send again"; a decision that was settled elsewhere says so and goes.
+//
+// The card knows nothing about the box: `onAnswer` / `onDismiss` do the call and return the row that is left, or throw the sentence that says why not (a refusal
+// the box words, a box that can't be reached). The decision's Context link is not drawn: its panel is a later part of this build (P4), and a control with
+// nothing behind it is not rendered (UI build plan §0 rule 2).
+
+import { useId, useRef, useState } from "react";
+import { Button } from "../Button";
+import { errText } from "../agents/agentsView";
+import type { Decision, DecisionOption, Settled } from "./needsCards";
+
+export type Answer = { option: DecisionOption } | { text: string };
+
+const OWN = "own";
+
+const sentence = (e: unknown) => errText(e).replace(/[.\s]+$/, "");
+
+export function DecisionCard({ decision, projectName, onAnswer, onDismiss, onDone }: {
+  decision: Decision;
+  /** Shown before the meta line where the list mixes projects (Home); left out inside a project. */
+  projectName?: string | null;
+  onAnswer: (d: Decision, a: Answer) => Promise<Settled>;
+  onDismiss: (d: Decision) => Promise<Settled>;
+  onDone: (d: Decision, settled: Settled) => void;
+}) {
+  const groupName = useId();
+  const recommended = decision.options.findIndex((o) => o.recommended);
+  // the recommended one is chosen to begin with; a question that has no options is answered by typing
+  const [choice, setChoice] = useState<number | typeof OWN | null>(recommended >= 0 ? recommended : decision.options.length === 0 ? OWN : null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState<"answer" | "dismiss" | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState("");
+  const pressed = useRef(false);
+  const box = useRef<HTMLTextAreaElement>(null);
+
+  const picked = typeof choice === "number" ? decision.options[choice] : null;
+  const primary =
+    busy === "answer"
+      ? "Sending…"
+      : failed
+        ? "Send again"
+        : picked
+          ? picked.recommended
+            ? `Go with “${picked.label}”`
+            : `Send “${picked.label}”`
+          : "Send answer";
+
+  const run = async (kind: "answer" | "dismiss", call: () => Promise<Settled>) => {
+    if (pressed.current) return;
+    pressed.current = true;
+    setBusy(kind);
+    setError("");
+    let settled: Settled;
+    try {
+      settled = await call();
+    } catch (e) {
+      pressed.current = false;
+      setBusy(null);
+      if (kind === "answer") setFailed(true);
+      setError(kind === "answer" ? `Couldn’t send: ${sentence(e)}. Your choice is kept.` : `Couldn’t dismiss: ${sentence(e)}.`);
+      return;
+    }
+    pressed.current = false;
+    onDone(decision, settled);
+  };
+
+  const send = () => {
+    if (choice === OWN) {
+      const typed = text.trim();
+      if (!typed) {
+        setError("Type an answer, or pick one above.");
+        box.current?.focus();
+        return;
+      }
+      void run("answer", () => onAnswer(decision, { text: typed }));
+      return;
+    }
+    if (!picked) {
+      setError("Pick an answer, or type your own.");
+      return;
+    }
+    void run("answer", () => onAnswer(decision, { option: picked }));
+  };
+
+  return (
+    <article className="wm-ask" data-testid="wm-decision" data-key={decision.key}>
+      <div className="wm-ask-h">
+        <span>
+          {projectName ? `${projectName} · ` : ""}
+          {decision.asked}
+        </span>
+      </div>
+      <h3 className="wm-ask-q">{decision.title}</h3>
+      {decision.about && <p className="wm-ask-about">{decision.about}</p>}
+      <fieldset className="wm-opts" disabled={busy != null}>
+        <legend>Your answer</legend>
+        {decision.options.map((o, i) => (
+          <label key={o.value} className="wm-opt">
+            <input
+              type="radio"
+              name={groupName}
+              checked={choice === i}
+              onChange={() => {
+                setChoice(i);
+                setError("");
+              }}
+            />
+            <span>
+              <b>{o.label}</b>
+              {o.recommended && <span className="wm-rec">Recommended</span>}
+              {o.description && <small>{o.description}</small>}
+            </span>
+          </label>
+        ))}
+        {decision.allowOwn && (
+          <label className="wm-opt">
+            <input
+              type="radio"
+              name={groupName}
+              checked={choice === OWN}
+              onChange={() => {
+                setChoice(OWN);
+                setError("");
+                box.current?.focus();
+              }}
+            />
+            <span>
+              <b>Something else</b>
+              <textarea
+                ref={box}
+                rows={1}
+                value={text}
+                placeholder="Type your own answer…"
+                aria-label="Your own answer"
+                onChange={(e) => {
+                  setText(e.target.value);
+                  setChoice(OWN);
+                  setError("");
+                }}
+              />
+            </span>
+          </label>
+        )}
+      </fieldset>
+      <div className="wm-ask-f">
+        <Button tone="primary" onClick={send} disabled={busy != null}>
+          {primary}
+        </Button>
+        <Button tone="ghost" onClick={() => void run("dismiss", () => onDismiss(decision))} disabled={busy != null} title="Stop asking this question">
+          {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
+        </Button>
+        <span className="wm-err" role="alert">
+          {error}
+        </span>
+      </div>
+    </article>
+  );
+}
+
+/** What is left of a card once it is answered, dismissed or found settled. */
+export function DoneRow({ settled }: { settled: Settled }) {
+  return (
+    <div className="wm-done-row" role="status">
+      <span className="wm-ck" aria-hidden="true">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="m2.5 6.5 2.3 2.3 4.7-5" />
+        </svg>
+      </span>
+      <span>
+        <b>{settled.lead}</b> {settled.rest}
+      </span>
+    </div>
+  );
+}

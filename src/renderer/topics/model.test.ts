@@ -106,11 +106,11 @@ describe("arrow keys in a row or a list", () => {
 });
 
 describe("the All topics header button", () => {
-  it("appears only for done or older topics, never because there are many active ones", () => {
-    expect(showAllTopicsButton(thread([topic("a"), topic("b", { status: "waiting" })]))).toBe(false);
+  it("appears whenever the chat has any topic: active ones too, since nothing else opens them now", () => {
+    expect(showAllTopicsButton(thread([topic("a"), topic("b", { status: "waiting" })]))).toBe(true);
+    expect(showAllTopicsButton(thread([topic("a", { status: "inProgress" })]))).toBe(true);
     expect(showAllTopicsButton(thread([topic("a"), topic("d", { status: "done" })]))).toBe(true);
-    expect(showAllTopicsButton(thread([topic("a")], { olderCount: 2 }))).toBe(true);
-    expect(showAllTopicsButton(thread(Array.from({ length: 12 }, (_, i) => topic(`t${i}`))))).toBe(false);
+    expect(showAllTopicsButton(thread([], { olderCount: 2 }))).toBe(true);
     expect(showAllTopicsButton(thread([]))).toBe(false);
   });
 });

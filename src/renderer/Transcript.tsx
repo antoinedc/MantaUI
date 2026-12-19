@@ -24,6 +24,9 @@ import { Virtuoso, type ListProps, type VirtuosoHandle } from "react-virtuoso";
 import { TaskContext, type TaskContextValue, presentVerbFor } from "./chatShared";
 import { ActiveTodos, MessageRow } from "./MessageRow";
 import { MantaLoader } from "./MantaLoader";
+import { StatusLogo } from "./work/StatusLogo";
+import { useWorkModes } from "./work/workModes";
+import { NO_STEPS, computeSteps, stabilizeSteps, withoutToolBlocks, type StepsByMessage } from "./work/stepSummary";
 import { MOTION_FAST } from "./chatMotion";
 import { CardMount } from "./components/CardMount";
 import { DisclosureChevron, ToolActivityList } from "./ToolGroup";
@@ -100,8 +103,8 @@ export type TranscriptContext = {
   activeTodos: Array<Record<string, unknown>> | null;
   onDismissTodos?: () => void;
   questions: QuestionRequest[];
-  onReplyQuestion: (q: QuestionRequest, answers: string[][]) => void;
-  onRejectQuestion: (q: QuestionRequest) => void;
+  onReplyQuestion: (q: QuestionRequest, answers: string[][]) => void | Promise<void>;
+  onRejectQuestion: (q: QuestionRequest) => void | Promise<void>;
   // The plan_exit card (the Build/Delegate/Keep-planning ask), rendered in the
   // tail the same way as question cards. Built by ChatPanel (closures over the
   // plan data + session); Transcript just mounts it.
@@ -153,9 +156,11 @@ function rowContext(
   media: TranscriptProps["mediaByMessageId"],
   widgets: TranscriptProps["widgetsByMessageId"],
   liveMediaHandles: ReadonlySet<string>,
+  steps: StepsByMessage = NO_STEPS,
 ) {
   return {
     blocks: blocksByMessage.get(m.info.id),
+    hasSteps: steps.has(m.info.id),
     hasMedia: media.has(m.info.id) || canonicalMediaToDraw(m.view?.media, liveMediaHandles).length > 0,
     hasWidget: widgets.has(m.info.id),
     hasFooter:
@@ -296,6 +301,8 @@ export function WorkingIndicator({
   // while running — CardMount unmounts it when idle — so no ticker runs
   // between turns.
   useClockTick(WORKING_TICK_MS);
+  // Work modes: a turn in flight is the breathing logo; the circling loader stays for short loads (UI build plan §2.2 #7).
+  const workModes = useWorkModes();
   // Keyed by the run's id and shared with ToolGroupRow: when the run settles
   // inline, the list the user opened here stays open there.
   const [expanded, toggleExpanded] = useGroupExpanded(toolGroup?.id ?? null);
@@ -348,7 +355,7 @@ export function WorkingIndicator({
 
   const content = (
     <>
-      <MantaLoader />
+      {workModes ? <StatusLogo state="run" /> : <MantaLoader />}
       {headline != null && (
         <span className="text-text font-medium truncate min-w-0">{headline}</span>
       )}
@@ -382,6 +389,22 @@ export function WorkingIndicator({
       </div>
     </CardMount>
   );
+}
+
+/**
+ * One question card of the tail. A press shows "Sending…" / "Dismissing…" and disables both buttons in the same render, before the handler's call is
+ * made, and the card stays that way until the call is over: a second press is impossible, not ignored. A card that is answered leaves the list while
+ * it is busy; one that stays (the call failed: the send-error line says why) is pressable again.
+ */
+function PendingQuestionCard({ q, onReply, onReject }: { q: QuestionRequest; onReply: TranscriptContext["onReplyQuestion"]; onReject: TranscriptContext["onRejectQuestion"] }) {
+  const [busy, setBusy] = useState<"submit" | "dismiss" | null>(null);
+  const press = (kind: "submit" | "dismiss", call: () => void | Promise<void>) => {
+    setBusy(kind);
+    void Promise.resolve()
+      .then(call)
+      .finally(() => setBusy(null));
+  };
+  return <QuestionCard request={q} busy={busy} onReply={(answers) => press("submit", () => onReply(q, answers))} onReject={() => press("dismiss", () => onReject(q))} />;
 }
 
 // ===== Footer: transcript tail =====
@@ -448,11 +471,7 @@ export function TranscriptTail({ context }: { context: TranscriptContext }) {
             // gets its own boundary so a bad card degrades to an inline error
             // while its siblings still render.
             <ErrorBoundary key={q.id}>
-              <QuestionCard
-                request={q}
-                onReply={(answers) => context.onReplyQuestion(q, answers)}
-                onReject={() => context.onRejectQuestion(q)}
-              />
+              <PendingQuestionCard q={q} onReply={context.onReplyQuestion} onReject={context.onRejectQuestion} />
             </ErrorBoundary>
           ))}
         </div>
@@ -514,8 +533,8 @@ export type TranscriptProps = {
   widgetsByMessageId: Map<string, import("./chatUtils").WidgetEntry>;
   pendingVoiceNote: PendingVoiceNote | null;
   onRetryVoiceNote: (noteId: string) => void;
-  onReplyQuestion: (q: QuestionRequest, answers: string[][]) => void;
-  onRejectQuestion: (q: QuestionRequest) => void;
+  onReplyQuestion: (q: QuestionRequest, answers: string[][]) => void | Promise<void>;
+  onRejectQuestion: (q: QuestionRequest) => void | Promise<void>;
   // The plan_exit card, mounted in the tail (see TranscriptContext.planCard).
   planCard?: React.ReactNode;
   // The running / uncertain / failed background-run cards (v2-next N5), built
@@ -637,6 +656,22 @@ export function Transcript({
     return layoutRef.current;
   }, [messages, running, showThinking, runMap, runsAvailable]);
 
+  // Work modes (P6): with the switch on a finished reply is bare text and its tool runs are told by ONE "N steps" line (work/stepSummary.ts). The layout
+  // above stays whole (the working line, jump-to-message and the run map read it); `drawBlocks` is what rows draw and what the row predicate sees. Both
+  // derived values are stable by content, so the memoized rows keep their props. Off: `drawBlocks` IS the layout's map and nothing else differs.
+  const workModes = useWorkModes();
+  const stripCache = useRef(new WeakMap<Block[], Block[]>());
+  const drawBlocks = useMemo(
+    () => (workModes ? withoutToolBlocks(layout.blocksByMessage, stripCache.current) : layout.blocksByMessage),
+    [workModes, layout],
+  );
+  const stepsRef = useRef<StepsByMessage | null>(null);
+  const stepsByMessage = useMemo<StepsByMessage>(() => {
+    if (!workModes) return NO_STEPS;
+    stepsRef.current = stabilizeSteps(stepsRef.current, computeSteps(messages, layout.blocksByMessage, { running }));
+    return stepsRef.current;
+  }, [workModes, messages, layout, running]);
+
   // Every live media handle in the session: a canonical card for the same handle is not drawn a second time.
   const liveMediaHandles = useMemo(() => {
     const set = new Set<string>();
@@ -651,16 +686,17 @@ export function Transcript({
           m,
           rowContext(
             m,
-            layout.blocksByMessage,
+            drawBlocks,
             turnInfo,
             finishByMessageId,
             mediaByMessageId,
             widgetsByMessageId,
             liveMediaHandles,
+            stepsByMessage,
           ),
         ),
       ),
-    [messages, layout, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles],
+    [messages, drawBlocks, stepsByMessage, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles],
   );
   // Topics (consolidated work, phase 3): a selected topic shows only its messages, and a background result drawn inside a topic's card is
   // not also a row. This filters Virtuoso's DATA; it never reaches a memoized row. Without topics this IS the list above.
@@ -685,8 +721,8 @@ export function Transcript({
   }, [visibleMessages, askingMessageIds]);
   const rows = bgPlan.rows;
   const replyDrawing = useMemo<ReplyDrawing>(
-    () => ({ showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, blocksByMessage: layout.blocksByMessage }),
-    [showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, layout],
+    () => ({ showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, blocksByMessage: drawBlocks, stepsByMessage }),
+    [showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, drawBlocks, stepsByMessage],
   );
 
   const backgroundByRowRef = useRef<Map<string, BackgroundCard[]>>(new Map());
@@ -785,6 +821,9 @@ export function Transcript({
           runsAvailable,
         });
         const nextTurns = turnInfoFromView(newMessages);
+        // With the steps line the rows are the ones it leaves: predict with the same derived blocks and lines (a prepended tool-only row is not a row).
+        const nextBlocks = workModes ? withoutToolBlocks(nextLayout.blocksByMessage, stripCache.current) : nextLayout.blocksByMessage;
+        const nextSteps = workModes ? computeSteps(newMessages, nextLayout.blocksByMessage, { running }) : NO_STEPS;
         // NOTE: the media / widget / finish maps used below only cover the
         // messages loaded SO FAR, so a prepended message's media or widget row
         // can't be predicted here. That is why the shift is anchored on the id
@@ -799,12 +838,13 @@ export function Transcript({
               m,
               rowContext(
                 m,
-                nextLayout.blocksByMessage,
+                nextBlocks,
                 nextTurns,
                 finishByMessageId,
                 mediaByMessageId,
                 widgetsByMessageId,
                 liveMediaHandles,
+                nextSteps,
               ),
             ),
           ),
@@ -1107,7 +1147,8 @@ export function Transcript({
                         : widgetsByMessageId.get(m.info.id) ?? null
                     }
                     entering={entryMotion.entering.has(m.info.id)}
-                    blocks={layout.blocksByMessage.get(m.info.id) ?? NO_BLOCKS}
+                    blocks={drawBlocks.get(m.info.id) ?? NO_BLOCKS}
+                    steps={stepsByMessage.get(m.info.id) ?? null}
                   />
                 );
                 // Always wrapped, so a row whose turn-start status flips (an

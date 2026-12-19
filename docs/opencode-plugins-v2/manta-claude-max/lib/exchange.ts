@@ -38,10 +38,11 @@ import {
   systemAsDeveloperApplies,
   systemAsDeveloperRules,
 } from "./codex.ts";
-import type { FingerprintInput } from "./fingerprint.ts";
+import type { CacheResult, FingerprintInput } from "./fingerprint.ts";
 import { expiresSoon, type CredentialReader, type Provider, type SeatCredentials } from "./creds.ts";
 import { LATE_RESOLVE_BUDGET_MS, RESOLVE_TIMEOUT_MS, type LimitReason, type RequestIds, type Resolved, type SeatResolver } from "./seats.ts";
 import { unprefixResponse } from "./sse.ts";
+import { createUsageTap, tapResponse } from "./usage.ts";
 
 /** V1 `fetchWithRetry`: a retry-after beyond this is a quota reset, not a blip. */
 export const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
@@ -140,6 +141,8 @@ interface Unsigned {
 
 interface Decision {
   identity: Identity | null;
+  /** Why the server moved the conversation onto this seat, when this very answer moved it. Diagnostics only. */
+  moveReason?: string;
   /** No identity and seats exist: refuse rather than send OpenCode's own credential. */
   closed?: FailClosed;
   seatsExist: boolean;
@@ -161,8 +164,13 @@ export interface ExchangeDeps {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   env?: Record<string, string | undefined>;
   log?: (tag: string, fields: Record<string, unknown>) => void;
-  /** Called once per request that has a session, with what OpenCode built and what is sent (lib/fingerprint.ts). Diagnostics only. */
-  fingerprint?: (request: FingerprintInput) => void;
+  /**
+   * Called once per request that has a session, with what OpenCode built and what is sent (lib/fingerprint.ts). Diagnostics only.
+   * Returns the id to give `fingerprintResult` (null / undefined: no result wanted).
+   */
+  fingerprint?: (request: FingerprintInput) => string | null | void;
+  /** Called when that request's response ended, with what it said about the cache. Diagnostics only. */
+  fingerprintResult?: (id: string, result: CacheResult) => void;
 }
 
 /** Abort-aware sleep. */
@@ -218,6 +226,10 @@ export function createExchange(deps: ExchangeDeps) {
   // the one this plugin set on the request event).
   const sent = new WeakMap<Request, Sent>();
   const unsigned = new WeakMap<Request, Unsigned>();
+  // The fingerprint line of the request that went out as this Request, waiting for its response's cache result.
+  const logged = new WeakMap<Request, { id: string; provider: Provider }>();
+  // A move this plugin made itself after a 429 / 401 (the server's `moved` answer names the others): consumed by the next line.
+  const ownMoves = new Map<string, string>();
 
   // ---- identity ----------------------------------------------------------
 
@@ -299,12 +311,13 @@ export function createExchange(deps: ExchangeDeps) {
     const answer = look.result;
     if (answer.reason === "no-usable-seat") return { identity: null, closed: "no-usable-seat", seatsExist: true };
     const seatsExist = seatsExistFor(answer);
+    const moveReason = answer.moveReason;
     if (!answer.live && answer.seatId) {
       const id = await seatIdentity(provider, answer);
-      if (id) return { identity: id, seatsExist };
+      if (id) return { identity: id, seatsExist, ...(moveReason ? { moveReason } : {}) };
     }
     const live = await liveIdentity(provider, answer.seatId);
-    if (live) return { identity: live, seatsExist };
+    if (live) return { identity: live, seatsExist, ...(moveReason ? { moveReason } : {}) };
     // The server DID answer, so this is not "unreachable": a seat that cannot sign will not heal by retrying.
     return seatsExist ? { identity: null, closed: "no-usable-seat", seatsExist } : { identity: null, seatsExist };
   }
@@ -360,6 +373,7 @@ export function createExchange(deps: ExchangeDeps) {
   }
 
   async function onRequest(event: any): Promise<void> {
+    let fpId: string | null = null;
     try {
       const req: Request = event.request;
       const provider = matchTarget(req.url, req.method);
@@ -457,7 +471,22 @@ export function createExchange(deps: ExchangeDeps) {
       }
       try {
         const via = decision.identity;
-        deps.fingerprint?.({ sessionID: event.sessionID, kind: event.kind ?? null, provider, model, seat: !via ? "none" : via.kind === "seat" ? (via.seatId ?? "seat") : "live", incoming: text, outgoing: outgoingText });
+        const own = ownMoves.get(event.sessionID);
+        ownMoves.delete(event.sessionID);
+        const id = deps.fingerprint?.({
+          sessionID: event.sessionID,
+          kind: event.kind ?? null,
+          provider,
+          model,
+          seat: !via ? "none" : via.kind === "seat" ? (via.seatId ?? "seat") : "live",
+          incoming: text,
+          outgoing: outgoingText,
+          agent: typeof event.agent === "string" ? event.agent : null,
+          variant: typeof event.model?.variant === "string" ? event.model.variant : null,
+          moveReason: own ?? decision.moveReason ?? null,
+          awaitResult: !!deps.fingerprintResult,
+        });
+        if (typeof id === "string") fpId = id;
       } catch (e) {
         log("fingerprint_error", { msg: String((e as any)?.message ?? e) }); // diagnostics must never touch the request
       }
@@ -507,6 +536,12 @@ export function createExchange(deps: ExchangeDeps) {
     } catch (e) {
       log("http_request_error", { msg: String((e as any)?.message ?? e) });
       stripStoredCredentials(event);
+    } finally {
+      // whatever Request finally goes out (signed, unsigned, or the original) is the one whose response reports the cache result
+      if (fpId && deps.fingerprintResult && event?.request) {
+        const provider = matchTarget(event.request.url, event.request.method);
+        if (provider) logged.set(event.request, { id: fpId, provider });
+      }
     }
   }
 
@@ -606,6 +641,8 @@ export function createExchange(deps: ExchangeDeps) {
     const identity = await identityFor(s.provider, answer);
     if (!identity) return null;
     resolver.remember(s.provider, s.ids, answer);
+    ownMoves.set(s.ids.sessionID, reason);
+    if (ownMoves.size > MAX_PARENT_CACHE) ownMoves.delete(ownMoves.keys().next().value as string);
     return identity;
   }
 
@@ -764,7 +801,30 @@ export function createExchange(deps: ExchangeDeps) {
     log("unsigned_refused", { sessionID: u.base.ids.sessionID, kind });
   }
 
+  /** Pass the final response through a tap that reports what it said about the cache (unchanged otherwise). */
+  function tapForFingerprint(event: any, request: Request): void {
+    const l = logged.get(request);
+    if (!l || !deps.fingerprintResult || !event.response) return;
+    logged.delete(request);
+    const report = deps.fingerprintResult;
+    const id = l.id;
+    event.response = tapResponse(event.response, l.provider, (r) => report(id, r));
+  }
+
   async function onResponse(event: any): Promise<void> {
+    const request: Request | undefined = event?.request;
+    try {
+      await handleResponse(event);
+    } finally {
+      try {
+        if (request) tapForFingerprint(event, request);
+      } catch (e) {
+        log("fingerprint_error", { msg: String((e as any)?.message ?? e) });
+      }
+    }
+  }
+
+  async function handleResponse(event: any): Promise<void> {
     try {
       const u = unsigned.get(event.request);
       if (u) {
@@ -780,5 +840,72 @@ export function createExchange(deps: ExchangeDeps) {
     }
   }
 
-  return { onRequest, onResponse };
+  // ---- OpenAI WebSocket frames (observation only) -------------------------
+  //
+  // OpenCode 2.0.30 sends a session's OpenAI Responses requests over a WebSocket (`experimental.ws.*` hooks), so they never reach
+  // `onRequest`: the fingerprint log saw only the compaction / title requests that fall back to HTTP. A frame is the same JSON
+  // body (`response.create`); a frame with `previous_response_id` carries only the messages added since the last response.
+  // These two never change a frame, never throw, and `onWsReceive` does nothing for the many text-delta frames of a response.
+  const wsOpen = new Map<string, string>(); // session id -> fingerprint id of the request waiting for its response
+
+  const frameText = (frame: unknown): string | null => {
+    if (typeof frame === "string") return frame;
+    if (frame instanceof Uint8Array) return new TextDecoder().decode(frame);
+    if (frame instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(frame));
+    return null;
+  };
+
+  function onWsSend(event: any): void {
+    try {
+      if (!deps.fingerprint || typeof event?.sessionID !== "string" || !event.sessionID) return;
+      const text = frameText(event.frame);
+      if (text === null) return;
+      // the model is the event's (the frame is never parsed here: a full frame is the whole history, and this runs in the request's path)
+      const model = typeof event.model?.id === "string" ? event.model.id : "";
+      const older = wsOpen.get(event.sessionID);
+      if (older) deps.fingerprintResult?.(older, { status: null, read: null, write: null, input: null }); // its response never completed
+      wsOpen.delete(event.sessionID);
+      // the WebSocket handshake is signed by OpenCode's own login (the plugin has no hook there): "live"
+      const id = deps.fingerprint({
+        sessionID: event.sessionID,
+        kind: event.kind ?? null,
+        provider: "codex",
+        model,
+        seat: "live",
+        incoming: text,
+        outgoing: text,
+        agent: typeof event.agent === "string" ? event.agent : null,
+        variant: typeof event.model?.variant === "string" ? event.model.variant : null,
+        awaitResult: !!deps.fingerprintResult,
+      });
+      if (typeof id === "string" && deps.fingerprintResult) {
+        wsOpen.set(event.sessionID, id);
+        if (wsOpen.size > MAX_PARENT_CACHE) wsOpen.delete(wsOpen.keys().next().value as string);
+      }
+    } catch (e) {
+      log("fingerprint_error", { msg: String((e as any)?.message ?? e) });
+    }
+  }
+
+  function onWsReceive(event: any): void {
+    try {
+      const sid = event?.sessionID;
+      if (typeof sid !== "string" || !deps.fingerprintResult) return;
+      const id = wsOpen.get(sid);
+      if (!id) return;
+      const text = frameText(event.frame);
+      if (text === null) return;
+      const done = text.includes('"response.completed"');
+      if (!done && !text.includes('"response.failed"') && !text.includes('"response.incomplete"') && !text.startsWith('{"type":"error"')) return;
+      wsOpen.delete(sid);
+      const tap = createUsageTap("codex");
+      tap.push(`${text}\n\n`);
+      const c = tap.counts();
+      deps.fingerprintResult(id, { status: null, read: c?.read ?? null, write: c?.write ?? null, input: c?.input ?? null });
+    } catch (e) {
+      log("fingerprint_error", { msg: String((e as any)?.message ?? e) });
+    }
+  }
+
+  return { onRequest, onResponse, onWsSend, onWsReceive };
 }

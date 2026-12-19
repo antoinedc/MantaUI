@@ -47,6 +47,7 @@ import {
   cleanItems,
   dedupeFindings,
   answerSpanOf,
+  ROUTINE_FOLDER_REFUSAL,
 } from "./routines.mjs";
 
 const MIN = 60_000;
@@ -55,7 +56,7 @@ const DAY = 24 * HOUR;
 const at = (h, m = 0, s = 0, day = 30) => new Date(2026, 9, day, h, m, s).getTime();
 
 // (reads go through a frozen shared parse by default, so any reader that changes what it was given fails the whole suite)
-function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode = false } = {}) {
+function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode = false, projectFolders = null } = {}) {
   const w = {
     t: at(8, 0),
     sharedLoads: 0,
@@ -108,6 +109,10 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
     chatId: "ses_chat1",
     tails: new Map(),
     posted: [],
+    // the folders that belong to a project with a folder on this box (only in a world made with `projectFolders`); the rest belong to none
+    projectFolders,
+    folderLookups: [],
+    folderLookupFails: false,
   };
   const oc = {
     createSession: async (input) => {
@@ -190,7 +195,9 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
     },
   };
   let seq = 0;
+  w.itemIds = { "#3": "itm_three", itm_three: "itm_three" }; // the tracker's items of the routine's project, by the ref a person gives
   w.engine = createRoutinesEngine({
+    itemIdOf: async ({ item }) => w.itemIds[item] ?? null,
     load: async () => {
       if (w.beforeLoad) await w.beforeLoad();
       return w.store ? JSON.parse(JSON.stringify(w.store)) : null;
@@ -297,6 +304,15 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
           },
           jobsOf: async (sid) => [...w.jobsDb.values()].filter((j) => j.parentSessionID === sid),
           chatTail: async (sid) => w.tails.get(sid) ?? [],
+        }
+      : {}),
+    ...(projectFolders
+      ? {
+          projectFolderOf: async (dir) => {
+            w.folderLookups.push(dir);
+            if (w.folderLookupFails) throw new Error("the project registry is down");
+            return w.projectFolders[dir] ?? null;
+          },
         }
       : {}),
     log: (...a) => w.logs.push(a.join(" ")),
@@ -2950,6 +2966,23 @@ test("AC-1: a routine in a project starts as a background job of the project cha
   assert.equal(runWire(w.run(run.id)).chat, undefined, "the chosen chat stays on the box");
 });
 
+test("A1.1 a routine that names an item runs its job for that item; one that doesn't names none; an item the project doesn't have is refused; an empty item clears it", async () => {
+  const { w, r, run } = await jobRun({ item: "#3" });
+  assert.deepEqual(w.startedJobs[0].itemRef, { item: "itm_three", project: null }, "the stored id, resolved when the routine was made");
+  const stored = w.store.routines.find((x) => x.id === r.id);
+  assert.equal(stored.itemId, "itm_three");
+  await assert.rejects(w.make({ item: "#99" }), /No item #99 in this routine's project/);
+  await w.engine.update(r.id, { item: "" });
+  assert.equal("itemId" in w.store.routines.find((x) => x.id === r.id), false);
+  await w.engine.update(r.id, { item: "#3" });
+  assert.equal(w.store.routines.find((x) => x.id === r.id).itemId, "itm_three");
+  await assert.rejects(w.engine.update(r.id, { item: "#98" }), /No item #98/);
+  assert.equal(w.store.routines.find((x) => x.id === r.id).itemId, "itm_three", "a refused change leaves the routine as it was");
+  const plain = await jobRun();
+  assert.equal("itemRef" in plain.w.startedJobs[0], false);
+  assert.ok(run);
+});
+
 test("AC-1: the run's own session events never settle it: its job does", async () => {
   const { w, run } = await jobRun();
   // (the report is filed, so a headless run would be finished by this very event)
@@ -3356,4 +3389,112 @@ test("units: items are cleaned, deduplicated and turned into a card", () => {
   assert.deepEqual(dedupeFindings({ outcome: "findings" }, open, { at: 9, runId: "r" }).open, open);
   assert.deepEqual(answerSpanOf([{ id: "a", type: "synthetic" }, { id: "b", type: "assistant" }], "zzz"), { found: false, replied: false, endAt: null }, "not in the records read: unknown, not empty");
   assert.deepEqual(answerSpanOf([{ id: "a", type: "user" }, { id: "b", type: "user", time: { created: 7 } }], "a"), { found: true, replied: false, endAt: 7 });
+});
+
+// ---- routines run in a project's folder (spec 2026-12-17-unattended-work-reliability §4.R, AC-R1) --------------------------------------------------
+
+const MANTA_HOME = "/home/dev/.manta/agents/manta/home";
+const FOLDER_SENTENCE = "Routines run in a project's folder. Name the project or its folder (for example /home/dev/projects/envie).";
+const folderWorld = (extra = {}) => {
+  const w = makeWorld({ jobMode: true, projectFolders: { "/proj": "/proj", "/proj/sub": "/proj" }, ...extra });
+  w.dirs.add(MANTA_HOME);
+  w.dirs.add("/scratch");
+  return w;
+};
+const mk = (over = {}) => ({ name: "Digest", prompt: "Summarize analytics", directory: "/proj", cron: "0 9 * * *", ...over });
+
+test("AC-R1: creating a routine in Manta's home folder is refused with the folder sentence, and nothing is stored", async () => {
+  const w = folderWorld();
+  const err = await w.engine.create(mk({ directory: MANTA_HOME })).catch((e) => e);
+  assert.ok(err instanceof RoutineError && err.status === 400);
+  assert.equal(err.message, FOLDER_SENTENCE);
+  assert.equal(ROUTINE_FOLDER_REFUSAL, FOLDER_SENTENCE);
+  assert.equal(w.store, null, "nothing stored");
+  assert.equal(w.logs.filter((l) => l.startsWith("[supervise] routine-refused")).length, 1);
+  assert.match(w.logs.find((l) => l.startsWith("[supervise] routine-refused")), new RegExp(`folder=${MANTA_HOME}$`));
+});
+
+test("AC-R1: a folder that is no project's, and no folder at all, are refused the same way; nothing is stored", async () => {
+  const w = folderWorld();
+  for (const directory of ["/scratch", "", "   ", undefined]) {
+    const err = await w.engine.create(mk({ directory })).catch((e) => e);
+    assert.ok(err instanceof RoutineError, `directory ${JSON.stringify(directory)}`);
+    assert.equal(err.message, FOLDER_SENTENCE);
+  }
+  assert.equal(w.store, null);
+  assert.equal(w.logs.filter((l) => l.startsWith("[supervise] routine-refused")).length, 4, "one line per refusal");
+});
+
+test("AC-R1: a project's folder is accepted, and the first run launches in that folder", async () => {
+  const w = folderWorld();
+  const r = await w.engine.create(mk({ rollUp: false }));
+  assert.equal(r.directory, "/proj");
+  assert.deepEqual(w.folderLookups, ["/proj"]);
+  await w.tickAt(at(9, 0, 10));
+  assert.equal(w.startedJobs.length, 1);
+  assert.equal(w.startedJobs[0].parentDirectory, "/proj");
+  assert.equal(w.logs.filter((l) => l.includes("routine-refused")).length, 0);
+});
+
+test("AC-R1: a failed lookup refuses loudly (500, says why) and stores nothing", async () => {
+  const w = folderWorld();
+  w.folderLookupFails = true;
+  const err = await w.engine.create(mk()).catch((e) => e);
+  assert.ok(err instanceof RoutineError && err.status === 500);
+  assert.match(err.message, /Couldn't tell which project that folder belongs to: the project registry is down/);
+  assert.equal(w.store, null);
+});
+
+test("AC-R1: moving a routine to a folder that is no project's is refused and changes nothing; a project folder is accepted", async () => {
+  const w = folderWorld();
+  const r = await w.engine.create(mk());
+  const err = await w.engine.update(r.id, { directory: MANTA_HOME }).catch((e) => e);
+  assert.equal(err.message, FOLDER_SENTENCE);
+  assert.equal(w.routine(r.id).directory, "/proj");
+  assert.equal(w.logs.filter((l) => l.startsWith("[supervise] routine-refused")).length, 1);
+  const moved = await w.engine.update(r.id, { directory: "/proj/sub" });
+  assert.equal(moved.directory, "/proj/sub");
+});
+
+test("AC-R1: a routine made before the rule can still be edited (same folder, or no folder in the patch), but not moved to another bad folder", async () => {
+  const w = folderWorld();
+  w.store = { version: 1, routines: [{ id: "aaaa1111", name: "Old", prompt: "p", icon: "calendar-clock", directory: MANTA_HOME, cron: "0 9 * * *", access: "read", model: null, notify: "findings", rollUp: false, enabled: true, destination: { type: "new-session" }, catchUpHours: 6, createdAt: 1, updatedAt: 1, createdFrom: null, nextRunAt: at(9), memoryUpdatedByRunId: null, agent: null }], runs: [] };
+  assert.equal((await w.engine.update("aaaa1111", { name: "Renamed" })).name, "Renamed");
+  assert.equal((await w.engine.update("aaaa1111", { directory: MANTA_HOME, name: "Again" })).name, "Again");
+  assert.equal((await w.engine.update("aaaa1111", { directory: "/scratch" }).catch((e) => e)).message, FOLDER_SENTENCE);
+  assert.equal((await w.engine.update("aaaa1111", { directory: "/proj" })).directory, "/proj");
+});
+
+test("AC-R1: the team's own routines (made in an agent's home, no project) are not refused", async () => {
+  const w = folderWorld();
+  w.dirs.add("/home/dev/.manta/agents/dev/home");
+  w.agentsDb.set("dev", { key: "agent-dev", seat: null });
+  const ok = await w.engine.createInternal({ kind: "agent-refresh", agentSlug: "dev", name: "Refresh @dev", cron: "0 9 3 * *", enabled: false, rollUp: true, access: "read", directory: "/home/dev/.manta/agents/dev/home" });
+  assert.equal(ok.directory, "/home/dev/.manta/agents/dev/home");
+  assert.equal(w.folderLookups.length, 0, "no folder lookup for an internal routine");
+});
+
+test("routinesWithoutProjectFolder: the ordinary routines on a folder no project owns, once each; never the team's own, a moved one, or one in a project", async () => {
+  const w = folderWorld();
+  const base = { icon: "calendar-clock", prompt: "p", cron: "0 9 * * *", access: "read", model: null, notify: "findings", rollUp: false, enabled: true, destination: { type: "new-session" }, catchUpHours: 6, createdAt: 1, updatedAt: 1, createdFrom: null, nextRunAt: null, memoryUpdatedByRunId: null, agent: null };
+  w.store = {
+    version: 1,
+    routines: [
+      { ...base, id: "aaaa0001", name: "Home one", directory: MANTA_HOME },
+      { ...base, id: "aaaa0002", name: "Home two (paused)", directory: MANTA_HOME, enabled: false },
+      { ...base, id: "aaaa0003", name: "In a project", directory: "/proj" },
+      { ...base, id: "aaaa0004", name: "Refresh @dev", directory: MANTA_HOME, kind: "agent-refresh", agentSlug: "dev" },
+      { ...base, id: "aaaa0005", name: "Moved to a chat", directory: MANTA_HOME, destination: { type: "session", followupId: "f1" } },
+      { ...base, id: "aaaa0006", name: "Scratch", directory: "/scratch" },
+    ],
+    runs: [],
+  };
+  const before = JSON.stringify(w.store);
+  assert.deepEqual(await w.engine.routinesWithoutProjectFolder(), [
+    { id: "aaaa0001", name: "Home one", directory: MANTA_HOME },
+    { id: "aaaa0002", name: "Home two (paused)", directory: MANTA_HOME },
+    { id: "aaaa0006", name: "Scratch", directory: "/scratch" },
+  ]);
+  assert.deepEqual(w.folderLookups.sort(), [MANTA_HOME, "/proj", "/scratch"].sort(), "one lookup per folder");
+  assert.equal(JSON.stringify(w.store), before, "the routines are only read");
 });

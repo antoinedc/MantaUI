@@ -54,6 +54,7 @@ export default Plugin.define({
     // The http hooks go FIRST. A reload that re-registers this plugin's hooks leaves a
     // window in which OpenCode sees none and signs with its own stored key; the
     // earlier they are registered, the smaller that window is.
+    const fingerprints = createFingerprinter({ log }); // one content-free line per request (lib/fingerprint.ts)
     const exchange = createExchange({
       resolver: createSeatResolver({ fetch: (...args) => fetch(...args), base: () => serverBase() }),
       credentials: createCredentialReader(),
@@ -62,7 +63,8 @@ export default Plugin.define({
       cacheTtlFor: createCacheTtlPolicy({ facts: createSessionFactsLookup((sessionID) => ctx.session.get({ sessionID })) }),
       send: (request) => fetch(request),
       log,
-      fingerprint: createFingerprinter({ log }).record, // one content-free line per request (lib/fingerprint.ts)
+      fingerprint: fingerprints.record,
+      fingerprintResult: fingerprints.result,
     });
 
     for (const providerID of ["anthropic", "openai"]) {
@@ -102,5 +104,14 @@ export default Plugin.define({
       );
     }
 
+    // OpenAI's primary requests travel over a WebSocket, which the http hooks never see: log them from the frame hooks (observation
+    // only). A hook name this OpenCode does not know must never stop the plugin, so each is registered on its own.
+    for (const name of ["experimental.ws.send", "experimental.ws.receive"] as const) {
+      try {
+        await ctx.session.hook(name, (event: any) => (name === "experimental.ws.send" ? exchange.onWsSend(event) : exchange.onWsReceive(event)), { providerID: "openai" });
+      } catch (e) {
+        log("ws_hook_error", { name, msg: String((e as any)?.message ?? e) });
+      }
+    }
   },
 });
