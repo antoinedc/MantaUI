@@ -213,11 +213,14 @@ test("a permission waiting for its second look is forgotten once its session is 
   assert.equal(h.interp.getState("ses_0").permissions.length, 0, "treated as newly seen");
 });
 
-test("a permission waiting for its second look in a session a partial periodic pass did not read is still waiting at the next pass", async () => {
+test("a permission waiting for its second look in a session a partial periodic pass did not read is still waiting when that session is read", async () => {
   const active = Array.from({ length: 100 }, (_, i) => `ses_${i}`);
-  const h = harness({ world: { active, perms: { ses_0: [perm("ses_0")] } }, autoAllow: true });
+  const h = harness({ world: { active, perms: { ses_90: [perm("ses_90")] } }, autoAllow: true });
   await h.reconciler.run({ reason: "reconnect" }); // reads all 100: per_1 seen once
-  assert.equal(h.interp.getState("ses_0").permissions.length, 0);
-  await h.reconciler.run({ reason: "periodic" }); // reads 40 (including ses_0): still there, so shown
-  assert.equal(h.interp.getState("ses_0").permissions.length, 1);
+  assert.equal(h.interp.getState("ses_90").permissions.length, 0);
+  await h.reconciler.run({ reason: "periodic" }); // ses_0..39
+  await h.reconciler.run({ reason: "periodic" }); // ses_40..79
+  assert.equal(h.interp.getState("ses_90").permissions.length, 0, "not read yet");
+  await h.reconciler.run({ reason: "periodic" }); // ses_80..99: still pending, so it is shown
+  assert.equal(h.interp.getState("ses_90").permissions.length, 1);
 });
