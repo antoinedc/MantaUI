@@ -160,6 +160,7 @@ test("a context whose question is gone is settled with no model call: a hold tha
   try {
     const seq = r.event("held", { reason: "scope", text: "old" }, T0);
     r.event("held", { reason: "scope", text: "new" }, T0 + 1);
+    r.fx.handle.run("UPDATE item SET held=? WHERE id=?", JSON.stringify({ reason: "scope", text: "new", since: T0 + 1 }), r.itemId); // the item is still held, by the newer question
     for (const key of [holdKey(r.itemId, seq), "q:task:sq_1", "q:chat:sq_9", reviewKey("job_1"), reviewKey("job_gone"), artifactKey("art_missing")]) r.engine.raise({ key, itemId: null });
     const out = await r.engine.pass(); await r.engine.pass(); await r.engine.pass();
     assert.equal(r.model.dispatched, 0);

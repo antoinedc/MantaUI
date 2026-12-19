@@ -102,7 +102,7 @@ export function createContextReaders({ handle, jobOf = async () => null, questio
   });
 
   // ---- an artifact: a:<artifactId> ----
-  async function artifact(row, now) {
+  async function artifact(row) {
     const id = row.key.slice(artifactKey("").length);
     const a = handle.get(SQL.artifact, id);
     if (!a || a.seen_at != null || a.dismissed_at != null || a.superseded_by != null) return null; // gone, seen, dismissed or replaced by a newer version: nothing to write about
@@ -175,7 +175,7 @@ export function createContextReaders({ handle, jobOf = async () => null, questio
     return finish(parts);
   }
 
-  async function review(row, now) {
+  async function review(row) {
     const jobId = row.key.slice("q:review:".length);
     const job = await jobOf(jobId);
     if (!job || !isOpenDecision(job, { has: () => false })) return null; // gone, or a later round took over
@@ -196,13 +196,13 @@ export function createContextReaders({ handle, jobOf = async () => null, questio
   return { artifact, hold, asked, review };
 }
 
-/** Register a reader for each key prefix (the registry is `contextWiring.mjs`'s). `now` is the clock the readers date a question by when it has no time of its own. */
+/** Register a reader for each key prefix (the registry is `contextWiring.mjs`'s). `now` dates a question or the 14-day look at messages when the question has no time of its own. */
 export function registerContextReaders(gatherers, deps, now = Date.now) {
   const r = createContextReaders(deps);
-  gatherers.register("a:", (row) => r.artifact(row, now()));
+  gatherers.register("a:", (row) => r.artifact(row));
   gatherers.register("q:item:", (row) => r.hold(row, now()));
   gatherers.register("q:task:", (row) => r.asked(row, now()));
   gatherers.register("q:chat:", (row) => r.asked(row, now()));
-  gatherers.register("q:review:", (row) => r.review(row, now()));
+  gatherers.register("q:review:", (row) => r.review(row));
   return r;
 }
