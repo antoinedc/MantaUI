@@ -244,6 +244,30 @@ async function modalCheck(browser, baseURL, on) {
   }
 }
 
+/** The upgrade screen (a full-screen gate; the demo's `upgrade-failed` state): with the switch on its heading is the approved 22px, off it is today's. */
+async function gateCheck(browser, baseURL, on, scheme) {
+  const context = await browser.newContext({ viewport: { width: 1300, height: 900 }, reducedMotion: "reduce", colorScheme: scheme });
+  const page = await context.newPage();
+  try {
+    await preparePage(page, {
+      url: `${baseURL}/app/index.html?demo&desktop&state=upgrade-failed${on ? "&ui=wm" : ""}`,
+      readySelector: '[data-testid="upgrade-gate"]',
+      finalSelector: '[data-testid="upgrade-gate"] h2',
+    });
+    if (on) await page.waitForSelector('html[data-ui="wm"]', { state: "attached", timeout: 10_000 });
+    const r = await page.evaluate(() => {
+      const h2 = document.querySelector('[data-testid="upgrade-gate"] h2');
+      const cs = getComputedStyle(h2);
+      return { size: cs.fontSize, weight: cs.fontWeight, bg: getComputedStyle(document.querySelector('[data-testid="upgrade-gate"]')).backgroundColor };
+    });
+    if (on) check(`upgrade screen (${scheme}, switch on): the heading is 22px at the approved weight`, r.size === "22px" && r.weight === "620", JSON.stringify(r));
+    else check(`upgrade screen (${scheme}, switch off): the heading is today's`, r.size !== "22px", JSON.stringify(r));
+    await page.screenshot({ path: join(OUT_DIR, `wm-settings-upgrade-${scheme}-${on ? "on" : "off"}.png`) });
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   if (!existsSync(join(RENDERER_DIR, "index.html"))) throw new Error(`no built renderer at ${RENDERER_DIR}: run \`npm run build\` first`);
   mkdirSync(OUT_DIR, { recursive: true });
@@ -266,6 +290,7 @@ async function main() {
     }
     await modalCheck(browser, baseURL, true);
     await modalCheck(browser, baseURL, false);
+    for (const scheme of ["light", "dark"]) for (const on of [true, false]) await gateCheck(browser, baseURL, on, scheme);
   } finally {
     await browser.close();
     server.close();

@@ -3703,7 +3703,7 @@ export function ChatPanel({
   return (
     <RoutineRunContext.Provider value={routineCtx}>
     <div
-      className="h-full w-full flex flex-col bg-bg font-sans text-prose relative"
+      className="manta-chat-panel h-full w-full flex flex-col bg-bg font-sans text-prose relative"
       onDragEnter={onPanelDragEnter}
       onDragOver={onPanelDragOver}
       onDragLeave={onPanelDragLeave}

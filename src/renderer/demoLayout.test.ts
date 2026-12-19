@@ -45,6 +45,7 @@ describe("pickDemoState — every member is a valid DemoState", () => {
       "topics",
       "workspaces",
       "background-messages",
+      "work-chat",
     ]);
   });
 });
