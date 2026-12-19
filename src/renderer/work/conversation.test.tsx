@@ -24,8 +24,12 @@ import { mount, resetStore, type Harness } from "../testHarness";
 import { resetGroupExpansion } from "../toolGroupExpansion";
 import { StepsLine } from "./StepsLine";
 import { asst, text, tool, turn, user } from "./stepsFixtures";
-import { clearSwitch, installWithSwitch, resetTranscriptMotion, transcriptProps } from "./conversationTestSupport";
+import { clearSwitch, installWithSwitch, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
+import { viewed } from "../testRunViews";
 import type { StepsSummary } from "./stepSummary";
+
+/** Props for a transcript over `messages` as the box annotates them. */
+const transcriptProps = (messages: Parameters<typeof viewed>[0], running = false) => bareProps(viewed(messages, { running }), running);
 
 let h: Harness | null = null;
 beforeEach(() => {

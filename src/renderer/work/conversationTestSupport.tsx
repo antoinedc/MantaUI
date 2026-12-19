@@ -5,7 +5,6 @@ import type { VirtuosoHandle } from "react-virtuoso";
 import type { OpencodeMessage } from "../../shared/types";
 import { refreshBoxCapabilities } from "../hooks/useBoxCapabilities";
 import { installMockApi } from "../testHarness";
-import { viewed } from "../testRunViews";
 import type { EntryMotionState } from "../chatUtils";
 import type { TranscriptProps } from "../Transcript";
 import { WORK_READS_CAPABILITY } from "./workModes";
@@ -35,10 +34,10 @@ export const resetTranscriptMotion = (): void => {
   motionStateRef.current = null;
 };
 
-/** Props for a bare `<Transcript>` over `messages`, as the box would annotate them. */
+/** Props for a bare `<Transcript>` over `messages`, which the caller has had annotated as the box would (`viewed`, in the test file: only tests may import the stamper). */
 export function transcriptProps(messages: OpencodeMessage[], running = false): TranscriptProps {
   return {
-    messages: viewed(messages, { running }),
+    messages,
     virtuosoRef: createRef<VirtuosoHandle>(),
     sessionId: "s1",
     setMessages: () => {},
