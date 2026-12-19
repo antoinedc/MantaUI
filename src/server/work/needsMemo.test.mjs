@@ -1,7 +1,7 @@
 // One shared Needs-you read per window (review item 3): the RPC, the project summaries and the status reads' counts share one computation.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createNeedsMemo, NEEDS_MEMO_MS } from "./needsMemo.mjs";
+import { createNeedsMemo, NEEDS_MEMO_MS, READ_TIMEOUT_MS } from "./needsMemo.mjs";
 import { createNeedsCounts } from "./needsCounts.mjs";
 import { buildHandlers } from "../rpc.mjs";
 
@@ -178,4 +178,26 @@ test("5.4 a failing read rejects everyone waiting on it, the trailing waiters ge
   assert.equal(h.calls, 2);
   h.gates[1].resolve({ ok: 1 });
   assert.deepEqual(await next, { ok: 1 });
+});
+
+test("a read that never answers times out after 60 s: its waiters get the timeout error, and the next call starts a fresh read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const g = gated(); // every call stays pending until the test settles it: the first one never will
+  const w = world(g.read);
+  const waiting = [w.memo.get(), w.memo.get(), w.memo.get()].map((p) => p.then(() => "ok", (e) => e.message));
+  await tick();
+  assert.equal(g.calls, 1);
+  t.mock.timers.tick(READ_TIMEOUT_MS - 1);
+  assert.equal(await Promise.race([Promise.allSettled(waiting).then(() => "settled"), tick().then(() => "pending")]), "pending", "not before 60 s");
+  t.mock.timers.tick(1);
+  assert.equal(await Promise.race([Promise.allSettled(waiting).then(() => "settled"), tick().then(() => "pending")]), "settled", "at 60 s");
+  for (const m of await Promise.all(waiting)) assert.match(m, /did not answer within 60 s/);
+  const next = w.memo.get(); // the hung read no longer holds the slot, and nothing failed was kept
+  await tick();
+  assert.equal(g.calls, 2, "a fresh read");
+  g.gates[1].resolve({ n: 2 });
+  assert.deepEqual(await next, { n: 2 });
+  g.gates[0].reject(new Error("late")); // the hung read failing long after: no unhandled rejection, no effect
+  await tick();
+  assert.equal(g.calls, 2);
 });

@@ -10,8 +10,11 @@
 //   AFTER wait for ONE trailing read, started when the running one ends and shared by all of them. A stale answer is never kept, so an answer
 //   a person just gave is never read back from the memo, and a burst of N hints costs at most one extra read.
 // - A failed read is shared with the callers waiting on it and never kept.
+// - A read that does not answer within `READ_TIMEOUT_MS` fails like any other: its waiters get a timeout error and the next caller starts a fresh read
+//   (otherwise one hung read would hold the single slot, and every caller after it, forever).
 
 export const NEEDS_MEMO_MS = 3000;
+export const READ_TIMEOUT_MS = 60_000;
 const INVALIDATING_KINDS = new Set(["taskQuestion", "agentChange", "agentFleet"]);
 
 /** @param {{ read: () => Promise<object>, now?: () => number, ttlMs?: number }} deps */
@@ -24,11 +27,16 @@ export function createNeedsMemo({ read, now = Date.now, ttlMs = NEEDS_MEMO_MS })
     const run = { stale: false, promise: null };
     running = run;
     run.promise = (async () => {
+      let timer;
       try {
-        const value = await read();
+        const timedOut = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`the read did not answer within ${READ_TIMEOUT_MS / 1000} s`)), READ_TIMEOUT_MS); });
+        const reading = Promise.resolve(read());
+        reading.catch(() => {}); // (a read that fails after it timed out has no one left to tell)
+        const value = await Promise.race([reading, timedOut]);
         if (!run.stale) kept = { at: now(), value }; // (overtaken by a hint while it ran: an answer for its callers, not one to keep)
         return value;
       } finally {
+        clearTimeout(timer);
         if (running === run) running = null;
         if (trailing) {
           const waiting = trailing;
