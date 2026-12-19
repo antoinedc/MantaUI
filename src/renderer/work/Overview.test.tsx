@@ -124,12 +124,22 @@ describe("Overview", () => {
       expect(rowTitles("now")).toEqual(["#210Send duplicate-merge numbers to PostHog", "#212Second"]);
     });
 
-    it("every row shows the model by its catalogue name, or Auto", async () => {
-      await open({ workProject: () => Promise.resolve(projectData({ now: [nowRow({ model: null })] })) });
-      expect(rows("now")[0].querySelector(".wm-mdl")!.textContent).toBe("Dev · Auto");
+    it("every row shows the model by its catalogue name; Auto is a way of choosing, never a model's name", async () => {
+      await open({ workProject: () => Promise.resolve(projectData({ now: [nowRow({ model: null }), nowRow({ itemId: "itm_212", number: 212, model: "anthropic/claude-sonnet-5-5", auto: true })] })) });
+      expect(rows("now").map((r) => r.querySelector(".wm-mdl")!.textContent)).toEqual(["Dev", "Dev · claude-sonnet-5-5 (auto)"]);
     });
 
-    it("Next is queued, then waits, then open, then scheduled, whatever order the box sent", async () => {
+    it("a long title and a long activity line are one line with an ellipsis, and the whole text is the tooltip", async () => {
+      const title = "Location checks: judge “same area” by geocoded distance, not town or street names (suburbs, neighbouring streets)";
+      const line = "Now I have enough context. Let me look at how the location check compares names today and where the geocoder is called";
+      await open({ workProject: () => Promise.resolve(projectData({ now: [nowRow({ title, line })] })) });
+      const t = rows("now")[0].querySelector<HTMLElement>(".wm-t")!;
+      const s = rows("now")[0].querySelector<HTMLElement>(".wm-s")!;
+      expect([t.className, s.className]).toEqual(["wm-t wm-1line", "wm-s wm-1line"]);
+      expect([t.getAttribute("title"), s.getAttribute("title")]).toEqual([title, `${line} · next: review`]);
+    });
+
+    it("Next is queued, then waits, then scheduled, whatever order the box sent; an open item with no step is not a row", async () => {
       await open({
         workProject: () =>
           Promise.resolve(
@@ -138,12 +148,28 @@ describe("Overview", () => {
                 { kind: "scheduled", title: "Weekly check", at: Date.now() + 86_400_000 },
                 { kind: "open", itemId: "itm_53", number: 53, title: "Open one" },
                 { kind: "wait", title: "", waitKind: "plan", provider: "Codex", count: 16, at: Date.now() + 86_400_000 },
-                { kind: "queued", itemId: "itm_9", number: 9, title: "Queued one" },
+                { kind: "queued", queuedFor: "start", itemId: "itm_9", number: 9, title: "Queued one" },
               ],
             }),
           ),
       });
-      expect(rowTitles("next")).toEqual(["#9Queued one", "16 tasks resume when the Codex plan resets", "#53Open one", "Weekly check"]);
+      expect(rowTitles("next")).toEqual(["#9Queued one", "16 tasks resume when the Codex plan resets", "Weekly check"]);
+    });
+
+    it("tasks waiting for a free slot are one row, in plain words, however many ways the box counted them", async () => {
+      await open({
+        workProject: () =>
+          Promise.resolve(
+            projectData({
+              next: [
+                { kind: "queued", queuedFor: "slot", itemId: "itm_235", number: 235, title: "Menu recognition" },
+                { kind: "wait", title: "", waitKind: "slots", scope: "project", project: "envie", count: 10 },
+              ],
+            }),
+          ),
+      });
+      expect(rowTitles("next")).toEqual(["11 tasks waiting for a free slot (the box is busy)"]);
+      expect(q('[data-testid="wm-activity"]')!.textContent).not.toMatch(/queued/i);
     });
 
     it("Earlier is not drawn when the box has none; a project with nothing in Now or Next then has no Activity either", async () => {
@@ -379,7 +405,9 @@ describe("Overview", () => {
       await h!.flush();
       expect([...panel().querySelectorAll(".wm-kv-row")].map((r) => r.textContent)).toEqual(["NowDev is running the tests", "WhoDev", "Modelclaude-sonnet-5-5", "Running for28 min"]);
       const history = [...panel().querySelectorAll(".wm-sb .wm-row")];
-      expect(history.map((r) => r.querySelector(".wm-t")!.textContent)).toEqual(["Added", "Design · Product designer · gpt-6.2-astra", "Build and tests · Dev · claude-sonnet-5-5"]);
+      expect(history.map((r) => r.querySelector(".wm-t")!.textContent)).toEqual(["Added", "Design", "Build and tests"]);
+      // who did it and on what are parts of their own, under the label: the agent secondary, the model muted
+      expect(history.map((r) => [r.querySelector(".wm-ha")?.textContent ?? null, r.querySelector(".wm-hm")?.textContent ?? null])).toEqual([[null, null], ["Product designer", "gpt-6.2-astra"], ["Dev", "claude-sonnet-5-5"]]);
       expect(history.map((r) => r.querySelector(".wm-logo")!.getAttribute("data-state"))).toEqual(["queued", "ok", "run"]); // the run still going is the one that breathes
     });
 

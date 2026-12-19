@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { NOW } from "./homeFixtures";
-import { ago, itemData } from "./projectFixtures";
+import { ago, itemData, nowRow } from "./projectFixtures";
 import { catalogueOf, timeText } from "./projectView";
 import { PILL, agentOf, factsOf, historyViews, sessionRun, startedLine, taskHeading } from "./taskPanelView";
 
@@ -23,8 +23,9 @@ describe("taskPanelView", () => {
   });
 
   it("the agent is the running row's, else the newest run's in the history", () => {
-    expect(agentOf(itemData())).toEqual({ name: "Dev", model: "anthropic/claude-sonnet-5-5" });
-    expect(agentOf(itemData({ now: null }))).toEqual({ name: "Dev", model: "anthropic/claude-sonnet-5-5" });
+    expect(agentOf(itemData())).toEqual({ name: "Dev", model: "anthropic/claude-sonnet-5-5", auto: false });
+    expect(agentOf(itemData({ now: null }))).toEqual({ name: "Dev", model: "anthropic/claude-sonnet-5-5", auto: false });
+    expect(agentOf(itemData({ now: nowRow({ auto: true }) }))).toMatchObject({ auto: true });
     expect(agentOf(itemData({ now: null, history: [{ at: 1, kind: "created" }] }))).toBeNull();
   });
 
@@ -34,6 +35,9 @@ describe("taskPanelView", () => {
     expect(factsOf(next, NOW, MODELS)).toEqual([]);
     const done = itemData({ header: { pill: "done" }, now: null, result: { status: "done", at: ago(77), text: "Shipped" } });
     expect(factsOf(done, NOW, MODELS).map((f) => [f.label, f.note])).toEqual([["Result", undefined], ["Who", undefined], ["Model", "ran on"]]);
+    // Auto chose it: the model is written with its name and (auto); a model nobody knows yet is no row, and never "Auto"
+    expect(factsOf(itemData({ now: nowRow({ auto: true }) }), NOW, MODELS).find((f) => f.label === "Model")!.value).toBe("Sonnet 5.5 (auto)");
+    expect(factsOf(itemData({ now: nowRow({ model: null }) }), NOW, MODELS).map((f) => f.label)).toEqual(["Now", "Who", "Running for"]);
     const waiting = itemData({ header: { pill: "waiting" }, now: null });
     expect(factsOf(waiting, NOW, MODELS).find((f) => f.label === "Model")!.note).toBe("will run on");
     const held = itemData({ header: { pill: "needs-you" }, now: null, item: { ...itemData().item, held: { reason: "user-visible", text: "Waiting for your decision" } } });
@@ -42,7 +46,7 @@ describe("taskPanelView", () => {
 
   it("the history reads oldest first, one line each; the run still going is the only one that breathes", () => {
     const v = historyViews(itemData(), NOW, MODELS);
-    expect(v.map((x) => [x.text, x.logo])).toEqual([["Added", "queued"], ["Design · Product designer · gpt-6.2-astra", "ok"], ["Build and tests · Dev · Sonnet 5.5", "run"]]);
+    expect(v.map((x) => [x.label, x.agent, x.model, x.logo])).toEqual([["Added", null, null, "queued"], ["Design", "Product designer", "gpt-6.2-astra", "ok"], ["Build and tests", "Dev", "Sonnet 5.5", "run"]]);
     const finished = historyViews(itemData({ header: { pill: "done" } }), NOW, MODELS);
     expect(finished.some((x) => x.logo === "run")).toBe(false);
   });
@@ -62,7 +66,23 @@ describe("taskPanelView", () => {
       NOW,
       MODELS,
     );
-    expect(v.map((x) => [x.text, x.logo])).toEqual([["Shipped", "ok"], ["Stopped", "queued"], ["Didn’t finish · Dev · Auto", "bad"], ["You answered: Google wins", "you"], ["Decided", "ok"]]);
+    expect(v.map((x) => [x.label, x.agent, x.model, x.logo])).toEqual([["Shipped", null, null, "ok"], ["Stopped", null, null, "queued"], ["Didn’t finish", "Dev", null, "bad"], ["You answered: Google wins", null, null, "you"], ["Decided", null, null, "ok"]]);
+  });
+
+  it("a run Auto routed shows the model that ran, 'Sonnet 5.5 (auto)'; one whose model isn't known shows the agent alone, never 'Auto'", () => {
+    const v = historyViews(
+      itemData({
+        header: { pill: "done" },
+        history: [
+          { at: 1, kind: "run-started", agent: "dev", agentName: "Dev", model: "anthropic/claude-sonnet-5-5", auto: true, text: "Build" },
+          { at: 2, kind: "run-ended", agent: "dev", agentName: "Dev", model: "anthropic/claude-sonnet-5-5", auto: true, status: "done", text: "Build" },
+          { at: 3, kind: "run-started", agent: "reviewer", agentName: "Reviewer", model: null, auto: true, text: "Review" },
+        ],
+      }),
+      NOW,
+      MODELS,
+    );
+    expect(v.map((x) => [x.agent, x.model])).toEqual([["Dev", "Sonnet 5.5 (auto)"], ["Dev", "Sonnet 5.5 (auto)"], ["Reviewer", null]]);
   });
 
   it("the run to open is the one going now, else the newest with a session; none when no run has one", () => {

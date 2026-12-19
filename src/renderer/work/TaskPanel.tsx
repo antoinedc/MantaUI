@@ -86,7 +86,9 @@ export function WorkTaskPanel({ onShowWhere }: {
               <div key={f.label} className="wm-kv-row">
                 <dt>{f.label}</dt>
                 <dd>
-                  {f.value}
+                  <span className="wm-clamp" title={f.value}>
+                    {f.value}
+                  </span>
                   {f.note && <span className="wm-muted"> ({f.note})</span>}
                 </dd>
               </div>
@@ -104,7 +106,17 @@ export function WorkTaskPanel({ onShowWhere }: {
                     </span>
                   </span>
                   <div className="wm-b wm-b-still">
-                    <span className="wm-t">{h.text}</span>
+                    <span className="wm-hl">
+                      <span className="wm-t wm-1line" title={h.label}>
+                        {h.label}
+                      </span>
+                      {(h.agent || h.model) && (
+                        <span className="wm-hw">
+                          {h.agent && <span className="wm-ha">{h.agent}</span>}
+                          {h.model && <span className="wm-hm">{h.model}</span>}
+                        </span>
+                      )}
+                    </span>
                     <span className="wm-r">{h.time}</span>
                   </div>
                 </li>
