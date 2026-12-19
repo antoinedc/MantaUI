@@ -832,14 +832,14 @@ const { stop: stopSchedulePoller } = startSchedulePoller(
   { intervalMs: 30000 },
 );
 
+// set once the artifact record and the request store exist (work modes S2): a routine run's report as an artifact, and whether a failed run was picked up
+let routineReportSink = null;
+let routineFailuresSink = null;
 // Routines (src/server/routines.mjs, spec docs/superpowers/specs/2026-10-30-routines-design.md):
 // server-owned scheduled work whose every run starts a fresh HEADLESS opencode session. The
 // poller reconciles runs a previous process left in flight, then ticks (scheduling + the FIFO
 // queue); the opencode pump feeds the engine raw + lifecycle events (observeRaw /
 // observeLifecycle below); `routines:*` rpc channels and /api/routines* serve the UI and the AI.
-// set once the artifact record and the request store exist (work modes S2): a routine run's report as an artifact, and whether a failed run was picked up
-let routineReportSink = null;
-let routineFailuresSink = null;
 const routinesEngine = createRoutinesEngine({
   ...routinesStoreDeps,
   oc,
