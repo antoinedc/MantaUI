@@ -102,6 +102,7 @@ describe("InstructBox", () => {
     type("also keep #16 on Codex");
     await send();
     expect(opts()).toMatchObject({ delivery: "steer" });
+    expect(opts()!.messageID).toMatch(/^msg_[0-9a-f]{32}$/); // the same id on a retry, steering or not
     expect(modelOf()).toBeUndefined();
   });
 
