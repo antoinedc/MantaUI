@@ -40,6 +40,41 @@ describe("windowRows", () => {
     expect(w.terminals.map((t) => t.windowIndex)).toEqual([2]);
   });
 
+  describe("the shared manta-agents workspace", () => {
+    // every project's conversation lives here, and every agent's own: Envie's folder is the project's
+    const shared = (): Project =>
+      workspace({
+        tmuxSession: "manta-agents",
+        defaultCwd: "/home/u/.manta/agents/manta/home",
+        windows: [
+          { index: 0, name: "Manta", active: false, paneCurrentPath: "/home/u/projects/envie", opencodeSessionId: "ses_envie" },
+          { index: 1, name: "Reader debugging", active: false, paneCurrentPath: "/home/u/projects/envie/reader", opencodeSessionId: "ses_reader" },
+          { index: 2, name: "Ronda", active: false, paneCurrentPath: "/home/u/projects/ronda", opencodeSessionId: "ses_ronda" },
+          { index: 3, name: "Envie 2", active: false, paneCurrentPath: "/home/u/projects/envie-old", opencodeSessionId: "ses_old" },
+          { index: 4, name: "Dev", active: false, paneCurrentPath: "/home/u/.manta/agents/dev/home", opencodeSessionId: "ses_dev" },
+          { index: 5, name: "zsh", active: false, paneCurrentPath: "/home/u/projects/envie", opencodeSessionId: null },
+          { index: 6, name: "zsh", active: false, paneCurrentPath: "/home/u/projects/ronda", opencodeSessionId: null },
+        ],
+      });
+
+    it("lists only the windows whose folder is the project's (its folder or inside it); another project's, an agent's own and a lookalike folder are left out", () => {
+      const w = windowRows(shared(), 0);
+      expect(w.main?.windowIndex).toBe(0);
+      expect(w.chats.map((c) => c.name)).toEqual(["Reader debugging"]);
+      expect(w.terminals.map((t) => t.windowIndex)).toEqual([5]);
+    });
+
+    it("with no conversation of the project's to go by there is no folder, and nothing is listed", () => {
+      expect(windowRows(shared(), 9)).toEqual({ main: null, chats: [], terminals: [] });
+    });
+
+    it("a workspace that is the project's own lists every window, as before", () => {
+      const w = windowRows(workspace(), 0);
+      expect(w.chats).toHaveLength(1);
+      expect(w.terminals).toHaveLength(1);
+    });
+  });
+
   it("nothing yet for a workspace the store doesn't have", () => {
     expect(windowRows(null, 0)).toEqual({ main: null, chats: [], terminals: [] });
   });

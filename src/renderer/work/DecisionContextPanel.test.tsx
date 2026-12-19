@@ -149,6 +149,30 @@ describe("the decision Context panel", () => {
       expect(ctx().textContent).not.toContain("hasn’t written this one up yet");
     });
 
+    it("it listens for its own key's needs.context and for nothing else: work.changed is not subscribed to, and when it fires nothing is read again", async () => {
+      let work: ((p: { projects: string[]; version: number }) => void) | null = null;
+      let workSubscriptions = 0;
+      await mountCard(withKey(), {
+        onWorkChanged: (cb: typeof work) => {
+          workSubscriptions += 1;
+          work = cb;
+          return () => {};
+        },
+      });
+      await openIt();
+      // the card list under the panel (NeedsSection) subscribes to nothing of the work reads either
+      expect(workSubscriptions).toBe(0);
+      expect(api.calls.onNeedsContext ?? []).toHaveLength(1);
+      vi.useFakeTimers();
+      try {
+        await act(async () => work?.({ projects: [], version: 5 }));
+        await act(async () => void (await vi.advanceTimersByTimeAsync(3000)));
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(api.calls.needsContext).toHaveLength(1);
+    });
+
     it("a hint for another decision's context does not read again", async () => {
       await mountCard(withKey());
       await openIt();

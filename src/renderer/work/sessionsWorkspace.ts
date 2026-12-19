@@ -2,7 +2,7 @@
 // Conversation tab makes (`agents:open-project-chat`: the project's newest conversation with Manta, or a first one), and the windows are then the store's, kept fresh by it. The answer is
 // the project's own conversation (`mainIndex`), the one the tab marks "Main".
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Project } from "../../shared/types";
 import { errText } from "../agents/agentsView";
 import { fallbackAgentName } from "../agents/fleetView";
@@ -15,10 +15,40 @@ import { catalogueOf } from "./projectView";
 export type Workspace = { tmuxSession: string; mainIndex: number };
 export type WorkspaceRead = { workspace: Workspace | null; /** Its tmux session in the store, kept fresh by it. */ project: Project | null; error: string | null; loading: boolean; retry: () => void };
 
+// What the Sessions tab resolved, per project: a session opened from it reads the same answer and asks the box nothing of its own. The tab asks again each time it is shown.
+const resolved = new Map<string, Workspace>();
+const heard = new Set<() => void>();
+/** What the Sessions tab does once it has the answer (and what a test that mounts a session view alone does in its place). */
+export const rememberWorkspace = (slug: string, ws: Workspace): void => {
+  resolved.set(slug, ws);
+  heard.forEach((l) => l());
+};
+/** Test support: forget what was resolved. */
+export function resetWorkspaces(): void {
+  resolved.clear();
+  heard.forEach((l) => l());
+}
+
 export async function loadWorkspace(slug: string): Promise<Workspace> {
   const r = await window.api.agentsOpenProjectChat({ project: slug });
   await useStore.getState().refresh();
-  return { tmuxSession: r.tmuxSession, mainIndex: r.windowIndex };
+  const ws = { tmuxSession: r.tmuxSession, mainIndex: r.windowIndex };
+  rememberWorkspace(slug, ws);
+  return ws;
+}
+
+/** The project's workspace as the Sessions tab last resolved it, and its tmux session in the store. Asks the box for nothing: null until the tab has resolved it. */
+export function useResolvedWorkspace(slug: string): { workspace: Workspace | null; project: Project | null } {
+  const workspace = useSyncExternalStore(
+    (l) => {
+      heard.add(l);
+      return () => void heard.delete(l);
+    },
+    () => resolved.get(slug) ?? null,
+    () => null,
+  );
+  const project = useStore((s) => (workspace ? (s.projects.find((p) => p.tmuxSession === workspace.tmuxSession) ?? null) : null));
+  return { workspace, project };
 }
 
 export function useProjectWorkspace(slug: string): WorkspaceRead {

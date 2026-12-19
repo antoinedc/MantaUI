@@ -96,6 +96,21 @@ describe("the Sessions tab", () => {
       expect(groups().map((g) => g[0])).toEqual(["Conversations"]);
     });
 
+    it("in the shared manta-agents workspace only the project's own windows are listed, and the other projects' conversations are not", async () => {
+      const shared = workspace({
+        tmuxSession: "manta-agents",
+        windows: [
+          { index: 0, name: "Manta", active: false, paneCurrentPath: "/home/dev/projects/envie", opencodeSessionId: "ses_envie" },
+          { index: 1, name: "Reader debugging", active: false, paneCurrentPath: "/home/dev/projects/envie", opencodeSessionId: "ses_reader" },
+          { index: 2, name: "Ronda chat", active: false, paneCurrentPath: "/home/dev/projects/ronda", opencodeSessionId: "ses_ronda" },
+          { index: 3, name: "Dev", active: false, paneCurrentPath: "/home/dev/.manta/agents/dev/home", opencodeSessionId: "ses_dev" },
+          { index: 4, name: "zsh ronda", active: false, paneCurrentPath: "/home/dev/projects/ronda", opencodeSessionId: null },
+        ],
+      });
+      await open(readOf(fleet([])), { agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 0 }) }, [], shared);
+      expect(groups()).toEqual([["Conversations", ["Envie", "Reader debugging"]]]);
+    });
+
     it("another project's agent sessions are not listed", async () => {
       await open(readOf(fleet([runTask({ project: "ronda", key: "r", jobId: "r" })])));
       expect(groups().map((g) => g[0])).not.toContain("Agent sessions");

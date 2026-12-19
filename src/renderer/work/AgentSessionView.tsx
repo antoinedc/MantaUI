@@ -22,7 +22,7 @@ import { StatusLogo } from "./StatusLogo";
 import { StepItem } from "./StepsLine";
 import { aboutSession, briefAndSteps, sessionHead } from "./agentSession";
 import { windowRows } from "./sessionsView";
-import { useProjectWorkspace, useSessionWords } from "./sessionsWorkspace";
+import { useResolvedWorkspace, useSessionWords } from "./sessionsWorkspace";
 import { openWorkItem } from "./taskPanelStore";
 
 /** The stream frames that mean the session's messages changed (not the text deltas: the view draws no text). */
@@ -53,8 +53,8 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
   });
   const { brief, steps } = useMemo(() => (read.data ? briefAndSteps(read.data) : { brief: null, steps: [] }), [read.data]);
 
-  // Terminal: the project's own (its first terminal window), where it has one
-  const ws = useProjectWorkspace(slug);
+  // Terminal: the project's own (its first terminal window), where it has one. The workspace is the one the Sessions tab resolved: this view asks the box nothing for it.
+  const ws = useResolvedWorkspace(slug);
   const terminal = ws.workspace ? windowRows(ws.project, ws.workspace.mainIndex).terminals[0] : undefined;
 
   // Stop: today's confirmation, then the box's stop

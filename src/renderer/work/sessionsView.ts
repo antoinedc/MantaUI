@@ -7,6 +7,7 @@
 
 import { modelLabel } from "../../shared/workWords.mjs";
 import type { FleetEnded, FleetTask, FleetTasks, Project, SessionTreeNode, TmuxWindow } from "../../shared/types";
+import { AGENTS_TMUX_SESSION } from "../agentDispatch";
 import { rowKey } from "../agents/fleetView";
 import { flattenDescendants, projectTreeRoots } from "../sessionTree";
 import type { LogoState } from "./StatusLogo";
@@ -35,12 +36,23 @@ function roleOf(w: TmuxWindow, nodes: ReadonlyArray<SessionTreeNode> | null): "c
   return w.opencodeSessionId ? "chat" : "terminal";
 }
 
-/** The workspace's conversations (the project's own, `mainIndex`, first) and terminals. A workspace the store doesn't have yet has none. */
+/** Is `path` the folder or inside it? */
+const within = (path: string, folder: string): boolean => path === folder || path.startsWith(`${folder.replace(/\/+$/, "")}/`);
+
+/**
+ * The workspace's conversations (the project's own, `mainIndex`, first) and terminals. A workspace the store doesn't have yet has none.
+ * The `manta-agents` workspace is shared: it holds every project's conversation and every agent's own. Its windows are the project's only where their folder is the project's, which the project's
+ * own conversation (Main) says; with no Main there is no folder to go by, and none is listed.
+ */
 export function windowRows(p: Project | null | undefined, mainIndex: number | null, lastAt: Readonly<Record<number, { lastMessageAt?: number } | undefined>> = {}): { main: WindowRow | null; chats: WindowRow[]; terminals: WindowRow[] } {
   const out: { main: WindowRow | null; chats: WindowRow[]; terminals: WindowRow[] } = { main: null, chats: [], terminals: [] };
   if (!p) return out;
   const nodes = projectTreeRoots(p)?.flatMap((r) => [r, ...flattenDescendants(r)]) ?? null;
+  const shared = p.tmuxSession === AGENTS_TMUX_SESSION;
+  const mainWindow = p.windows.find((w) => w.index === mainIndex);
+  const folder = shared ? (mainWindow?.paneCurrentPath || null) : null;
   for (const w of p.windows) {
+    if (shared && (folder == null || !within(w.paneCurrentPath || p.defaultCwd, folder))) continue;
     const role = roleOf(w, nodes);
     if (!role) continue;
     const row: WindowRow = { windowIndex: w.index, sessionId: w.opencodeSessionId, name: w.name, path: w.paneCurrentPath || p.defaultCwd, at: lastAt[w.index]?.lastMessageAt ?? null };

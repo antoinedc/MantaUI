@@ -17,7 +17,7 @@ const EMPTY: DecisionContextRef = { key: "", title: "", own: "", project: null, 
 
 export function DecisionContextPanel() {
   const ref = useDecisionContextRef();
-  const read = useWorkRead(ref ? () => window.api.needsContext({ key: ref.key }) : null, ref?.key ?? null, { needsContext: ref?.key });
+  const read = useWorkRead(ref ? () => window.api.needsContext({ key: ref.key }) : null, ref?.key ?? null, { needsContext: ref?.key, workChanged: false });
   const data = ref ? read.data : null;
   const now = nowMs();
   // the heading stays while the panel slides out (its body does the same inside Sheet)

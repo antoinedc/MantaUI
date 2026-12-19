@@ -16,7 +16,8 @@
  *   sessions-narrow, session-narrow   390 px
  *
  * It also records, per scheme: Esc and a click outside close the Context panel and focus returns to the question; the fold opens with the keyboard; Stop opens the native dialog and Esc leaves the
- * task alone; the instruct box stays pinned to the bottom of the session view; the terminal fills the page under its bar; nothing overflows sideways at 390 px.
+ * task alone; the instruct box stays pinned to the bottom of the session view; the terminal fills the page under its bar; nothing overflows sideways at 390 px, and there the way back in the session
+ * and terminal bars still reads "Envie · Sessions" in full.
  */
 
 import { chromium } from "playwright";
@@ -181,12 +182,19 @@ async function browserChecks(browser, baseURL, scheme) {
   check("the terminal starts under its bar and runs to the bottom of the window", Math.abs(fit.gap) <= 12 && fit.bottom <= 12, JSON.stringify(fit));
   await tctx.close();
 
-  for (const [name, open] of [["sessions", openSessions], ["session", openAgent]]) {
+  for (const [name, open] of [["sessions", openSessions], ["session", openAgent], ["term", openTerm]]) {
     const nctx = await browser.newContext({ viewport: NARROW, colorScheme: scheme, reducedMotion: "reduce" });
     const np = await nctx.newPage();
     await preparePage(np, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: open });
     const overflow = await np.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(`390 px (${name}): no sideways overflow`, overflow <= 0, `${overflow}px`);
+    if (name !== "sessions") {
+      // the way back keeps its whole name: not shrunk to a letter, not cut
+      const back = await np.locator(".wm-crumb-btn").evaluate((b) => ({ text: b.textContent, w: Math.round(b.getBoundingClientRect().width), cut: b.scrollWidth > b.clientWidth }));
+      check(`390 px (${name}): the back link reads in full ("Envie · Sessions")`, back.text === "Envie · Sessions" && back.w >= 90 && !back.cut, JSON.stringify(back));
+      const inside = await np.evaluate(() => [...document.querySelectorAll('[data-testid="wm-session-bar"] *')].every((e) => e.getBoundingClientRect().right <= innerWidth + 1));
+      check(`390 px (${name}): the whole bar, buttons included, is inside the window`, inside);
+    }
     await nctx.close();
   }
 }

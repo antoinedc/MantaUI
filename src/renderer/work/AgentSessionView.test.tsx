@@ -19,6 +19,7 @@ import { turn, user } from "./stepsFixtures";
 import { closeWorkItem } from "./taskPanelStore";
 import { WorkTaskPanel } from "./TaskPanel";
 import { itemData } from "./projectFixtures";
+import { rememberWorkspace, resetWorkspaces } from "./sessionsWorkspace";
 
 beforeAll(installDialogShim);
 
@@ -40,6 +41,9 @@ describe("an agent session view", () => {
     onOpenTerminal = vi.fn<(tmuxSession: string, windowIndex: number) => void>();
     streams = [];
     useStore.setState({ liveRunning: {} });
+    // the Sessions tab resolved Envie's workspace before a session was opened from it
+    resetWorkspaces();
+    rememberWorkspace("envie", { tmuxSession: "envie", mainIndex: 0 });
   });
   afterEach(() => {
     h?.unmount();
@@ -231,6 +235,23 @@ describe("an agent session view", () => {
     });
   });
 
+  describe("the workspace comes from the Sessions tab", () => {
+    it("the view asks the box which workspace is the project's for nothing: the terminal button comes from what the tab resolved", async () => {
+      await open();
+      expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0);
+      await press(barButton("Terminal"));
+      expect(onOpenTerminal).toHaveBeenCalledWith("envie", 2);
+      expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0);
+    });
+
+    it("with nothing resolved there is no Terminal button, and still no call of its own", async () => {
+      resetWorkspaces();
+      await open();
+      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Stop"]);
+      expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0);
+    });
+  });
+
   describe("A5.3 Stop opens today's stop dialog", () => {
     const dialog = () => document.querySelector<HTMLDialogElement>('dialog[data-testid="stop-dialog"]')!;
 
@@ -256,6 +277,16 @@ describe("an agent session view", () => {
       expect(tasks.reload).toHaveBeenCalled();
       expect(barButtons()).not.toContain("Stop");
       expect(bar().textContent).toContain("Stopped");
+    });
+
+    it("with two tasks running, Stop stops the one whose session is open, not the first in the list", async () => {
+      const second = { jobId: "job_202", key: "job_202", item: { number: 202, title: "Merge round" }, sessionId: "ses_202" };
+      await open(readOf(fleet([runTask(), runTask(second)])), {}, [], "job_202");
+      expect(bar().querySelector('[aria-current="page"]')!.textContent).toBe("#202 Merge round");
+      await press(barButton("Stop"));
+      await press([...dialog().querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Stop task"));
+      await h!.flush();
+      expect(api.calls.delegateStop).toEqual([["job_202"]]);
     });
 
     it("a stop the box refuses says so and leaves Stop to press again", async () => {
