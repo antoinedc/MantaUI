@@ -97,7 +97,8 @@ export function readRequestFacts({ path = requestStorePath(), now = Date.now(), 
  */
 function namedByCaller(db, operationId) {
   if (!operationId || !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'request_delivery'").get()) return false;
-  const rec = db.prepare("SELECT data FROM request_delivery WHERE kind = 'dispatch' AND json_extract(data, '$.operationId') = ? LIMIT 1").get(operationId);
+  // The dispatch record is stored under the operation's producer key (its primary key), so this is a lookup, not a scan of every launch record.
+  const rec = db.prepare("SELECT d.data FROM operation o JOIN request_delivery d ON d.kind = 'dispatch' AND d.id = o.producer_key WHERE o.id = ?").get(operationId);
   return CALLER_NAMED_ATTACH.has(parseJson(rec?.data, {}).attachedBy);
 }
 

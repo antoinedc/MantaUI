@@ -6,13 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
 import { ATTACH_WHY } from "../requests/attachReasons.mjs";
+import { canonical } from "../requests/delivery.mjs";
 import { readRequestFacts, requestTitleOfChild, requestTitleOfMessage, sourceOfChild } from "./requestFacts.mjs";
 
 const NOW = Date.UTC(2026, 11, 10);
 const DAY = 24 * 3600_000;
 
-/** The durable record of how a launch was attached to its request (what the dispatch writes next to the operation). */
-const dispatch = (db, operationId, attachedBy) => db.prepare("INSERT INTO request_delivery VALUES ('dispatch', ?, ?)").run(`key_${operationId}`, JSON.stringify({ key: `key_${operationId}`, operationId, ...(attachedBy ? { attachedBy } : {}) }));
+/** The durable record of how a launch was attached to its request (what the dispatch writes next to the operation, under the operation's own producer key). */
+const dispatch = (db, operationId, attachedBy, key = db.prepare("SELECT producer_key FROM operation WHERE id = ?").get(operationId).producer_key) =>
+  db.prepare("INSERT INTO request_delivery VALUES ('dispatch', ?, ?)").run(key, JSON.stringify({ key, operationId, ...(attachedBy ? { attachedBy } : {}) }));
 
 /** A real request store file (the schema the box really has), filled with rows by hand. */
 function seed() {
@@ -98,6 +100,25 @@ test("the message a child session's work ran for comes back with whether the cal
   }
 });
 
+test("a launch's attach record is found by the operation's own key, not by reading every dispatch record", () => {
+  const s = seed();
+  try {
+    const db = new DatabaseSync(s.path);
+    // a record under another launch's key that merely names op1 is not op1's record
+    db.exec("DELETE FROM request_delivery WHERE id = 'p1'");
+    dispatch(db, "op1", ATTACH_WHY.source, "some other launch's key");
+    db.close();
+    assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, true);
+  } finally {
+    s.done();
+  }
+});
+
+test("the delivery layer's dispatch key is the store's producer key for the same call", () => {
+  const call = ["ses_root", "msg_1", "call_1"];
+  assert.equal(canonical(call), JSON.stringify(call));
+});
+
 test("a pairing is guessed unless the CALLER named the message or the request when the work launched: the launch's own attach reason decides, nothing a later classification does to the request changes it", () => {
   const s = seed();
   try {
@@ -107,21 +128,21 @@ test("a pairing is guessed unless the CALLER named the message or the request wh
     const db = new DatabaseSync(s.path);
     db.exec("INSERT INTO request_label (request_id, implicit, project, explicit) VALUES ('req_a', 0, NULL, 0)");
     db.exec("UPDATE request_label SET implicit = 0 WHERE request_id = 'req_b'");
-    db.exec("DELETE FROM request_delivery WHERE id = 'key_op1'");
+    db.exec("DELETE FROM request_delivery WHERE id = 'p1'");
     dispatch(db, "op1", ATTACH_WHY.implicitNew);
     db.close();
     assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, true, "an implicit request made for the launch stays a guess after it is classified");
     assert.equal(sourceOfChild("ses_child2", { path: s.path }).guessed, true, "clearing the request's flag proves nothing about the launch");
     for (const why of [ATTACH_WHY.projectAsk, ATTACH_WHY.implicitLatest, ATTACH_WHY.recentAsk, ATTACH_WHY.implicitNew, "something nobody wrote", undefined]) {
       const d = new DatabaseSync(s.path);
-      d.exec("DELETE FROM request_delivery WHERE id = 'key_op1'");
+      d.exec("DELETE FROM request_delivery WHERE id = 'p1'");
       dispatch(d, "op1", why);
       d.close();
       assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, true, `guessed for ${why}`);
     }
     for (const why of [ATTACH_WHY.source, ATTACH_WHY.latestRevision, ATTACH_WHY.callerRequest]) {
       const d = new DatabaseSync(s.path);
-      d.exec("DELETE FROM request_delivery WHERE id = 'key_op1'");
+      d.exec("DELETE FROM request_delivery WHERE id = 'p1'");
       dispatch(d, "op1", why);
       d.close();
       assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, false, `confirmed for ${why}`);
