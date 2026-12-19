@@ -84,7 +84,7 @@ describe("Sidebar", () => {
       await mountSidebar();
       act(() => ref.current!.openPalette());
       await h!.flush();
-      const rows = () => [...document.body.querySelectorAll('[role="dialog"][aria-label="Command palette"] button')].map((b) => b.textContent);
+      const rows = () => [...document.body.querySelectorAll('[role="dialog"][aria-label="Command palette"] button')].map((b) => b.textContent ?? "").filter((t) => t !== "ESC");
       expect(rows()[0]).toContain("Inbox");
       expect(rows().join("|")).toContain("chat one");
       const input = h!.docQuery<HTMLInputElement>('[role="dialog"][aria-label="Command palette"] input')!;
@@ -93,7 +93,8 @@ describe("Sidebar", () => {
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
       expect(rows().join("|")).not.toContain("Fix address wrapping");
-      await act(async () => void document.body.querySelectorAll<HTMLElement>('[role="dialog"][aria-label="Command palette"] button').item(1)!.click());
+      const chat = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"][aria-label="Command palette"] button')].find((b) => b.textContent?.includes("chat one"))!;
+      await act(async () => void chat.click());
       expect(useStore.getState().activeProjectName).toBe("newbie");
     });
   });

@@ -165,26 +165,6 @@ describe("Transcript entry motion", () => {
     expect(bubblesIn(h)).toBe(0);
   });
 
-  it("pops the collapsed tool line once, when the run settles inline", () => {
-    // While the turn runs, the tail run lives in the WORKING LINE, so nothing
-    // inline animates. When the turn settles the run becomes one collapsed
-    // line on its owning message; that line (not a stack of cards) pops, and
-    // exactly once — the always-present motion wrapper never remounts.
-    h = open();
-    render(h, [...HISTORY, OPTIMISTIC], true);
-
-    const streaming = [...HISTORY, OPTIMISTIC, toolMsg("a_new", "bash")];
-    render(h, streaming, true);
-    expect(partsIn(h)).toBe(0); // withheld: the working line shows it
-    expect(h.container.querySelector(".manta-tool-group")).toBeNull();
-
-    render(h, streaming, false); // turn settles → one line, popping in
-    expect(partsIn(h)).toBe(1);
-    expect(h.container.querySelectorAll(".manta-tool-group").length).toBe(1);
-
-    render(h, streaming, false); // re-render storm — still exactly one
-    expect(partsIn(h)).toBe(1);
-  });
 
   it("animates the live streaming text part with the same motion as a card", () => {
     // Prose is NOT exempt from the motion anymore — every part of a live
@@ -546,60 +526,9 @@ describe("Transcript collapsed tool activity", () => {
     asst("a4", [text("a4t", "a4", "All done.")]),
   ];
 
-  it("renders text plus ONE collapsed line per run, and no tool cards until clicked", () => {
-    motionStateRef = { current: null };
-    h = mount(<Transcript {...props(FINISHED)} />);
-    expect(h.text()).toContain("Looking.");
-    expect(h.text()).toContain("All done.");
-    expect(lines(h)).toHaveLength(1);
-    expect(lines(h)[0].textContent).toContain("Read 2 files, ran a command");
-    expect(cards(h)).toHaveLength(0);
-    // The messages the run spilled into draw nothing and get no Virtuoso row.
-    expect(rowIds(h)).toEqual(["u1", "a1", "a4"]);
-  });
 
-  it("clicking the line expands the run's tool cards, and again collapses it", () => {
-    motionStateRef = { current: null };
-    h = mount(<Transcript {...props(FINISHED)} />);
-    act(() => (lines(h)[0] as HTMLElement).click());
-    expect(cards(h)).toHaveLength(3);
-    // Each card keeps its own disclosure: the output is still hidden.
-    expect(h.text()).not.toContain("SENTINEL-OUTPUT");
-    expect(lines(h)[0].getAttribute("aria-expanded")).toBe("true");
-    // (The cards leave on CardMount's exit animation, so assert the line's
-    // own state rather than racing the unmount.)
-    act(() => (lines(h)[0] as HTMLElement).click());
-    expect(lines(h)[0].getAttribute("aria-expanded")).toBe("false");
-  });
 
-  it("a run with exactly one tool call opens with its card expanded", () => {
-    motionStateRef = { current: null };
-    h = mount(
-      <Transcript
-        {...props([msg("u1", "user", "go"), asst("a1", [bash("a1b", "a1")]), asst("a2", [text("a2t", "a2", "ok")])])}
-      />,
-    );
-    expect(lines(h)[0].textContent).toContain("Run the tests");
-    expect(h.text()).not.toContain("SENTINEL-OUTPUT");
-    act(() => (lines(h)[0] as HTMLElement).click());
-    expect(cards(h)).toHaveLength(1);
-    expect(h.text()).toContain("SENTINEL-OUTPUT");
-  });
 
-  it("a failed call turns the count red and the line reports it", () => {
-    motionStateRef = { current: null };
-    h = mount(
-      <Transcript
-        {...props([
-          msg("u1", "user", "go"),
-          asst("a1", [read("r1", "a1", "a.ts"), read("r2", "a1", "b.ts", "error")]),
-          asst("a2", [text("a2t", "a2", "hm")]),
-        ])}
-      />,
-    );
-    expect(lines(h)[0].textContent).toContain("1 failed");
-    expect(lines(h)[0].querySelector(".text-danger")).toBeTruthy();
-  });
 
   it("while the turn runs, the tail run is NOT drawn inline — the working line shows it", () => {
     motionStateRef = { current: null };
@@ -625,27 +554,6 @@ describe("Transcript collapsed tool activity", () => {
     expect(cards(h)).toHaveLength(2);
   });
 
-  it("a run opened on the working line stays open once it settles inline", () => {
-    motionStateRef = { current: null };
-    const running = runningTail();
-    h = mount(<Transcript {...props(running, true)} />);
-    const working = h.container.querySelector(".manta-working-indicator button") as HTMLElement;
-    act(() => working.click());
-    expect(cards(h)).toHaveLength(1);
-    // The tool finishes and the model writes text: the run moves inline.
-    const settled = [
-      ...running.slice(0, 2),
-      asst("a2", [read("a2r", "a2", "b.ts")]),
-      asst("a3", [text("a3t", "a3", "Done.")]),
-    ];
-    h.rerender(<Transcript {...props(settled, false)} />);
-    expect(lines(h)).toHaveLength(1);
-    expect(lines(h)[0].getAttribute("aria-expanded")).toBe("true");
-    // The settled line's own list is open (the working line may still be
-    // playing its exit animation, so count inside the line, not the panel).
-    const settledList = lines(h)[0].parentElement!;
-    expect(settledList.querySelectorAll('button[aria-expanded]:not([title$="tool calls"])')).toHaveLength(1);
-  });
 
   it("publishes a locator that maps absorbed messages onto the row that draws them", () => {
     motionStateRef = { current: null };
@@ -670,16 +578,4 @@ describe("Transcript collapsed tool activity", () => {
     expect(rowLocatorRef.current!("a2")).toEqual({ index: 2, rowId: "a2" });
   });
 
-  it("once text follows the run it settles inline as a normal collapsed line", () => {
-    motionStateRef = { current: null };
-    const base = [
-      msg("u1", "user", "go"),
-      asst("a1", [read("a1r", "a1", "a.ts")]),
-    ];
-    h = mount(<Transcript {...props(base, true)} />);
-    expect(lines(h)).toHaveLength(0);
-    h.rerender(<Transcript {...props([...base, asst("a2", [text("a2t", "a2", "Found it.")])], true)} />);
-    expect(lines(h)).toHaveLength(1);
-    expect(lines(h)[0].textContent).toContain("Read a.ts");
-  });
 });

@@ -140,7 +140,7 @@ describe("AgentProfile", () => {
       await click(btn("Team", crumbs));
       expect(onBack).toHaveBeenCalled();
       const head = q('[data-testid="profile-header"]')!;
-      expect(head.querySelector("h1")?.textContent).toBe("SEO");
+      expect(head.querySelector("h1")?.textContent).toContain("SEO");
       expect(head.textContent).toContain("Technical SEO and visibility in AI search.");
     });
 

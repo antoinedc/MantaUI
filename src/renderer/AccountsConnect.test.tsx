@@ -125,7 +125,7 @@ describe("subscription row Connect, with seats", () => {
 
   it("the seat list is shown even while the live login reads as not connected", async () => {
     await mountCard({ connected: false, views: () => [oneSeatView()] });
-    expect(h!.text()).toContain("Claude accounts & seats (1)");
+    expect(h!.text()).toMatch(/1 login\b/);
   });
 
   it("new account succeeds: the panel closes, the list shows it at once, a line names it", async () => {
@@ -156,7 +156,7 @@ describe("subscription row Connect, with seats", () => {
     // The list already shows it (no manual refresh): the store has it and so does the DOM.
     expect(useStore.getState().accounts[0].accounts.map((a) => a.label)).toContain("Zeta");
     expect(h!.container.querySelector('[data-account-id="a2"]') ?? h!.container.querySelector('[data-seat-id="s2"]')).toBeTruthy();
-    expect(h!.text()).toContain("Claude accounts & seats (2)");
+    expect(h!.text()).toMatch(/2 logins?/);
     expect(m.api.calls.usageList?.length ?? 0).toBeGreaterThan(0);
   });
 
@@ -178,7 +178,7 @@ describe("subscription row Connect, with seats", () => {
     await tick();
     expect(h!.container.querySelector('[data-testid="add-seat-flow"]'), "panel closed").toBeNull();
     expect(h!.container.querySelector('[data-testid="seat-notice-anthropic"]')?.textContent).toContain("Added the account “Zeta”");
-    expect(h!.text()).toContain("Claude accounts & seats (2)");
+    expect(h!.text()).toMatch(/2 logins?/);
     expect(h!.text()).toContain("Zeta"); // the panel opened onto the new account
     expect(authActions(providerAuth)).not.toContain("start");
   });
@@ -237,6 +237,6 @@ describe("Add account / Add seat in the seats panel", () => {
     expect(h!.container.querySelector('[data-testid="add-seat-flow"]'), "panel closed").toBeNull();
     expect(h!.container.querySelector('[role="status"]')?.textContent).toContain("Added Seat 2 to Work.");
     expect(h!.container.querySelector('[data-seat-id="s2"]')).toBeTruthy();
-    expect(h!.text()).toContain("Claude accounts & seats (2)");
+    expect(h!.text()).toMatch(/2 logins?/);
   });
 });

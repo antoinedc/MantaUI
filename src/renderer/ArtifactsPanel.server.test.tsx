@@ -180,7 +180,7 @@ describe("ArtifactsPanel — renders the box's artifacts:list", () => {
   });
 
   it("searching filters the plans client-side", async () => {
-    const { h } = await openPanel(vi.fn().mockResolvedValue(result([plan(), { ...plan(), id: "plan:b", label: "other plan" }])));
+    const { h } = await openPanel(vi.fn().mockResolvedValue(result([plan(), { ...plan(), id: "plan:b", label: "other plan", href: "/proj/.opencode/plans/other.md" }])));
     expect(h.text()).toContain("other plan");
     await click(h, buttonByLabel(h, "Search artifacts")!);
     const input = h.container.querySelector<HTMLInputElement>("input")!;

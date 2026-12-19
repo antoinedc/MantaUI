@@ -148,6 +148,9 @@ async function mountApp(active = { name: "p", windowIndex: 0 }) {
   pair(PROJECTS, active);
   h = mount(<App />);
   await h.flush();
+  // the app starts on Home; selecting a window (the store's navigation counter) is what brings its conversation up
+  act(() => useStore.setState((s) => ({ navSeq: s.navSeq + 1 })));
+  await h.flush();
 }
 const mod = { metaKey: true };
 
