@@ -20,12 +20,15 @@ export const WORK_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS item_run_live    ON item_run(project_slug, status) WHERE status IN ('queued','running');
   CREATE INDEX IF NOT EXISTS item_run_ended   ON item_run(project_slug, ended_at);
   CREATE INDEX IF NOT EXISTS item_run_ended_at ON item_run(ended_at) WHERE ended_at IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS item_run_done    ON item_run(project_slug, ended_at) WHERE status='done'; -- finished since the last look: counted from the index alone
+  CREATE INDEX IF NOT EXISTS item_run_strip   ON item_run(ended_at, project_slug, status) WHERE ended_at IS NOT NULL; -- the 24-hour strip and the failed runs: read from the index alone
   CREATE INDEX IF NOT EXISTS item_run_branch  ON item_run(project_slug, branch) WHERE branch IS NOT NULL;
   CREATE INDEX IF NOT EXISTS item_run_session ON item_run(session_id);
   CREATE INDEX IF NOT EXISTS item_link_ref    ON item_link(kind, ref);
   CREATE INDEX IF NOT EXISTS item_run_started ON item_run(project_slug, started_at); -- the project feed: runs that began in a time range (W4)
   CREATE INDEX IF NOT EXISTS request_project  ON request(project_slug, created_at);  -- the project feed: requests in a time range (W4; spec §3.3)
-  CREATE TABLE IF NOT EXISTS work_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);`;
+  CREATE TABLE IF NOT EXISTS work_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS project_mark (project_slug TEXT PRIMARY KEY, last_looked_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);`;
 
 /** Creates the run table, its indexes and `work_meta` on an open request-store handle that is already at schema 4 (it needs `item_link`). */
 export function ensureWorkSchema(db) {

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createRequestStore } from "../../src/server/requests/store.mjs";
 import { createRunBinder } from "../../src/server/work/runItem.mjs";
-import { createWorkFeed, storeVersion } from "../../src/server/work/feed.mjs";
+import { createWorkFeed } from "../../src/server/work/feed.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : null; };
@@ -52,7 +52,7 @@ if (routinesPath && existsSync(routinesPath)) {
   }
 }
 
-const feed = createWorkFeed({ handle, versionOf: storeVersion(handle), now: () => now, lastLooked: () => looked, scheduled: async () => scheduled, agentModels: async () => models });
+const feed = createWorkFeed({ handle, versionOf: () => 0, now: () => now, lastLooked: () => looked, scheduled: async () => scheduled, agentModels: async () => models });
 const timed = async (fn) => { const t = performance.now(); const out = await fn(); return [out, Number((performance.now() - t).toFixed(2))]; };
 const [first, coldMs] = await timed(() => feed.project({ project }));
 const [, cachedMs] = await timed(() => feed.project({ project }));

@@ -76,7 +76,7 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return {}; } };
  *   bodyPath?: (id: string) => string, removeBody?: (id: string) => Promise<void>|void, setTimer?: typeof setTimeout, warn?: (...a) => void }} deps
  *   `handle` is the request store's `trackerHandle()`: the same connection, so a write here and a link there can share a transaction.
  */
-export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn }) {
+export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {} }) {
   let version = 0;
   const cache = { version: -1, entries: new Map() };
   const memo = (key, fn) => {
@@ -100,7 +100,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     h.timer = setTimer(send, Math.max(0, wait));
     h.timer?.unref?.();
   }
-  function changed(project) { version++; hint(project); }
+  function changed(project) { version++; hint(project); try { onChange(project); } catch (e) { warn("[artifacts] change hook failed:", e?.message ?? e); } }
 
   const numbersOf = (rows) => {
     const ids = [...new Set(rows.map((r) => r.item_id).filter(Boolean))];
@@ -317,7 +317,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, all, get, ofItem, seen, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
+  return { record, ready, readyCounts, all, get, ofItem, seen, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);

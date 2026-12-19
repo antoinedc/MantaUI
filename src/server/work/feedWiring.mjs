@@ -1,18 +1,18 @@
 // How the box feeds the project feed (feed.mjs): the readers behind its seams, each small and given what it reads, so index.mjs only names them.
-import { createWorkFeed, storeVersion } from "./feed.mjs";
+import { createWorkFeed } from "./feed.mjs";
+import { SQL as MARK_SQL } from "./projectMark.mjs";
 
-/**
- * The last-looked mark of a project (W3's `project_mark` table), read through one cheap lookup by key. Until that table exists in the store the
- * answer is null (never looked), which makes Earlier show the last 24 hours. The table is asked about once per process once it is there.
- */
+/** The last-looked mark of a project (W3's `project_mark`): one lookup by key; null when the project was never looked at. */
 export function createMarkReader(handle) {
-  let present = false;
-  return (project) => {
-    if (!present) {
-      if (!handle.get("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='project_mark'")) return null;
-      present = true;
-    }
-    return handle.get("SELECT last_looked_at AS at FROM project_mark WHERE project_slug=?", project)?.at ?? null;
+  return (project) => handle.get(MARK_SQL.markOf, project)?.last_looked_at ?? null;
+}
+
+/** W3's status snapshot, as the project read's `status` and `facts` (null for a project the registry doesn't list). */
+export function createStatusBlock(reads) {
+  return async (project) => {
+    const snapshot = await reads.snapshot();
+    const entry = snapshot.home.projects.find((p) => p.slug === project);
+    return entry ? { status: snapshot.rule[project] ?? null, facts: entry.facts } : null;
   };
 }
 
@@ -34,16 +34,16 @@ export function createAgentModelReader(listAgents) {
 }
 
 /**
- * @param {{ store: { trackerHandle(): object }, artifacts: object, liveLine: (jobId: string) => string|null, scheduledWork: Function, projectOfDirectory: Function,
- *   listAgents: Function, versionOf?: (project: string) => number, lastLooked?: Function, statusBlock?: Function }} deps
+ * @param {{ store: { trackerHandle(): object }, versions: { of: (project: string) => number }, statusReads?: object, artifacts: object, liveLine: (jobId: string) => string|null,
+ *   scheduledWork: Function, projectOfDirectory: Function, listAgents: Function }} deps
  */
-export function createBoxWorkFeed({ store, artifacts, liveLine, scheduledWork, projectOfDirectory, listAgents, versionOf, lastLooked, statusBlock = null }) {
+export function createBoxWorkFeed({ store, versions, statusReads = null, artifacts, liveLine, scheduledWork, projectOfDirectory, listAgents }) {
   const handle = store.trackerHandle();
-  const version = storeVersion(handle);
   return createWorkFeed({
-    handle, artifacts, liveLine, statusBlock,
-    versionOf: versionOf ?? (() => version()),
-    lastLooked: lastLooked ?? createMarkReader(handle),
+    handle, artifacts, liveLine,
+    versionOf: (project) => versions.of(project),
+    lastLooked: createMarkReader(handle),
+    statusBlock: statusReads ? createStatusBlock(statusReads) : null,
     scheduled: createScheduledReader({ scheduledWork, projectOf: async (directory) => (await projectOfDirectory(directory))?.slug ?? null }),
     agentModels: createAgentModelReader(listAgents),
   });

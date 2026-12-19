@@ -1,13 +1,16 @@
 // Test support for the project feed: a real request store in a throwaway folder (artifactFixture) with helpers that insert the rows the box's writers would
 // have made — items, runs, events, requests, waiting launches — at chosen times. Not product code.
 import { openFixture } from "./artifactFixture.mjs";
-import { createWorkFeed, storeVersion } from "./feed.mjs";
+import { createWorkFeed } from "./feed.mjs";
 
 export const T = 1_800_000_000_000;
 export const MIN = 60_000;
 export const HOUR = 3_600_000;
 export const DAY = 86_400_000;
 export const P = "envie";
+
+/** A version that moves on any committed write (test support: a stand-in for W3's per-project hook, which writers name by hand). */
+export const storeVersion = (handle) => () => Number(handle.get("SELECT total_changes() AS n").n);
 
 /** `fx` = the artifact fixture; `feed(over)` builds the feed on it with the clock `fx.clock.now`. */
 export function feedFixture({ now = T } = {}) {

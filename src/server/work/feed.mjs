@@ -10,6 +10,7 @@
 // (`lastLooked`) and the status block (`statusBlock`). Every read is cached until the store changes (`versionOf`) and for at most a minute.
 import { holdIsForUser } from "../tracker/batch.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../../shared/subagentSync.mjs";
+import { WorkError, SLUG_RE } from "./statusRpc.mjs";
 import { SQL, SOURCES, CAPABILITY, TAGS, relationOf, pageSql, cursorParams, countSql } from "./feedSql.mjs";
 
 const DAY = 86_400_000;
@@ -31,14 +32,10 @@ const WAITING_MAX = 500;
 const NAMES_FETCH = 200;
 const TEXT_MAX = 140;
 const RESULT_TEXT_MAX = 300;
-const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const CURSOR_RE = /^(\d{1,16}):([a-z])([\w.:-]{1,100})$/;
 const KIND_ORDER = Object.freeze(["shipped", "checks", "decisions", "failed"]); // the template's order; also the tie-break of "the largest kind"
 
-/** A refusal with a safe human sentence (rpc sends `rpcStatus` and the message to the client as is). */
-export class WorkError extends Error {
-  constructor(code, message, status = 400) { super(message); this.name = "WorkError"; this.code = code; this.rpcStatus = status; }
-}
+export { WorkError };
 const bad = (message) => new WorkError("invalid_input", message, 400);
 
 const parse = (s) => { try { return JSON.parse(s) ?? {}; } catch { return {}; } };
@@ -47,9 +44,6 @@ const oneLine = (text, max) => { const t = String(text ?? "").replace(/\s+/g, " 
 const compact = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));
 /** A run's status as a person reads it: a lost run (the box lost its record) is shown as stopped. */
 const statusOf = (s) => (s === "done" || s === "failed" ? s : "stopped");
-
-/** The store's version for the cache: any committed write on the connection moves it. W3's per-project hook replaces it through `versionOf`. */
-export const storeVersion = (handle) => () => Number(handle.get("SELECT total_changes() AS n").n);
 
 function createMemo({ versionOf, now, ttl = CACHE_MS, max = CACHE_ENTRIES }) {
   const entries = new Map();
@@ -82,7 +76,7 @@ function cached(read, { now, ttl = CACHE_MS }) {
 /**
  * @param {object} deps
  * @param {{ get: Function, all: Function }} deps.handle  the request store's `trackerHandle()`
- * @param {(project: string) => number} deps.versionOf    changes when the project's data changes (W3's hook; `storeVersion(handle)` until it lands)
+ * @param {(project: string) => number} deps.versionOf    changes when the project's data changes (W3's per-project hook, `versions.of`)
  * @param {{ ofItem: (itemId: string, limit?: number) => object[] }} [deps.artifacts]  the artifact book (the task panel's artifacts)
  * @param {(project: string) => number|null} [deps.lastLooked]  the project's last-looked mark (W3's `project_mark`); null = never
  * @param {(project: string) => Promise<{status: object, facts: object}|null>|{status: object, facts: object}|null} [deps.statusBlock]  W3's status rule

@@ -23,7 +23,7 @@ export const SQL = Object.freeze({
   seenAgain: "UPDATE item SET seen_again=seen_again+1 WHERE id=?",
   refreshRun: "UPDATE item_run SET status=?, started_at=COALESCE(started_at,?), model=COALESCE(?,model), session_id=COALESCE(?,session_id), branch=COALESCE(?,branch) WHERE job_id=? AND status IN ('queued','running')",
   endRun: "UPDATE item_run SET status=?, ended_at=?, end_reason=?, model=COALESCE(?,model), code_version=? WHERE job_id=? AND status IN ('queued','running')",
-  liveRuns: "SELECT job_id, status FROM item_run WHERE status IN ('queued','running')",
+  liveRuns: "SELECT job_id, status, project_slug FROM item_run WHERE status IN ('queued','running')",
   liveRunOnItem: "SELECT 1 AS x FROM item_run WHERE item_id=? AND status IN ('queued','running') LIMIT 1",
   openLabelOnItem: "SELECT 1 AS x FROM item_label WHERE item_id=? AND removed_at IS NULL LIMIT 1",
   waitingDispatchOnItem: "SELECT 1 AS x FROM dispatch WHERE item_id=? AND state IN ('waiting','claimed') LIMIT 1",
@@ -162,7 +162,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
       // (`handoff`: the tracker keeps its own queued launches of an item apart from a task a chat or routine started on it while that runs)
       if (p.how !== "dispatch") seam.event(itemId, "work-started", ACTOR, { jobId: job.id, agent: job.agent ?? null, model: jobModelOf(job), how: p.how, handoff: true, ...(requestId ? { requestId } : {}) });
       return { fresh: true, itemId };
-    });
+    }, { projects: [p.project] });
   }
 
   const stampOf = (itemId, how) => {
@@ -181,7 +181,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     if (row?.item_id) {
       // already bound (a queued run that starts, a resume, a second call): only its facts move
       const status = liveStatusOf(job);
-      run(SQL.refreshRun, status, status === "running" ? Number(job.startedAt) || now() : null, jobModelOf(job), job.childSessionID ?? null, job.branch ?? null, job.id);
+      seam.tx(() => run(SQL.refreshRun, status, status === "running" ? Number(job.startedAt) || now() : null, jobModelOf(job), job.childSessionID ?? null, job.branch ?? null, job.id), { projects: [row.project_slug] });
       return { item: stampOf(row.item_id, row.how) };
     }
     const p = await plan(job, ctx);
@@ -218,7 +218,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
         settleItem(row.item_id);
       }
       return { ended: true };
-    });
+    }, { projects: [row.project_slug] });
   }
 
   /**
@@ -232,7 +232,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
       const job = byId.get(live.job_id);
       if (!job) { settleGone(live.job_id); continue; }
       if (ENDED.has(job.status)) { runEnded(job); continue; }
-      if (liveStatusOf(job) !== live.status) run(SQL.refreshRun, liveStatusOf(job), Number(job.startedAt) || now(), jobModelOf(job), job.childSessionID ?? null, job.branch ?? null, job.id);
+      if (liveStatusOf(job) !== live.status) seam.tx(() => run(SQL.refreshRun, liveStatusOf(job), Number(job.startedAt) || now(), jobModelOf(job), job.childSessionID ?? null, job.branch ?? null, job.id), { projects: [live.project_slug] });
     }
     let bound = 0;
     for (const job of records) {
@@ -268,7 +268,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     seam.tx(() => {
       run(SQL.endRun, "lost", now(), "record-gone", null, null, jobId);
       if (row.item_id) settleItem(row.item_id);
-    });
+    }, { projects: [row.project_slug] });
   }
 
   /**
