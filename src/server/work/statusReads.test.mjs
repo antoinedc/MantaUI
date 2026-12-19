@@ -295,7 +295,7 @@ test("a launch waiting for want of disk space is a wait in the facts, said as th
   w.waitRow(row.dispatch.id, "disk");
   w.versions.bump(P);
   assert.equal(await w.status(), "blocked");
-  assert.deepEqual((await w.home()).facts.waits, [{ kind: "other", count: 1, reason: "because" }]);
+  assert.deepEqual((await w.home()).facts.waits, [{ kind: "other", scope: "project", count: 1, reason: "because" }]);
 });
 
 test("a failed run on an item that is closed (done or dropped) is not a failure to look at; on an open or active one it is", async (t) => {
