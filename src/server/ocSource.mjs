@@ -60,8 +60,9 @@ function pump(s) {
 }
 
 function abortError(signal) {
-  const e = new DOMException("The operation was aborted", "AbortError");
-  if (signal?.reason !== undefined) e.cause = signal.reason;
+  const e = new Error("The operation was aborted", signal?.reason !== undefined ? { cause: signal.reason } : undefined);
+  e.name = "AbortError";
+  e.code = "ABORT_ERR"; // what node's own aborted requests carry
   return e;
 }
 
