@@ -1388,6 +1388,33 @@ test("S3: a lone ask is named for its project, carries the question as the body,
   }
 });
 
+test("S3: a lone permission ask reaches the phone as kind 'permission' (the gateway's buttons), a counted one as a plain decision", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const jobsPath = await primeDelegateJob("ses_perm");
+  const kinds = [];
+  _resetPushState();
+  _setFanoutFakesForTest({
+    fetchImpl: async (_url, init) => { kinds.push(JSON.parse(init.body).payload.kind); return okJson({ results: [] }); },
+    loadApnsTokens: async () => [{ kind: "apns", token: "f1a1", registeredAt: 1 }],
+    readBoxGatewayIdentity: async () => ({ box_id: FANOUT_BOX_ID, gateway_token: FANOUT_GATEWAY_TOKEN }),
+    gatewayBase: "https://gateway.test.local",
+  });
+  try {
+    await firePush({ id: "perm_e1", type: "permission.asked", properties: { sessionID: "ses_perm", id: "per_1" } }); // (no desktop heartbeat: the phone gets it now)
+    t.mock.timers.tick(WINDOW);
+    await flushAsync();
+    await firePush({ id: "perm_e2", type: "permission.asked", properties: { sessionID: "ses_perm", id: "per_2" } });
+    await firePush({ id: "perm_e3", type: "permission.asked", properties: { sessionID: "ses_perm", id: "per_3" } });
+    t.mock.timers.tick(WINDOW);
+    await flushAsync();
+    assert.deepEqual(kinds, ["permission", "decision"]);
+  } finally {
+    _resetFanoutFakesForTest();
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
+});
+
 test("S3: no ping while the beacon shows that project; a different project still pings", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const jobsPath = await primeDelegateJob("ses_view");

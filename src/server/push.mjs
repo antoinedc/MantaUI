@@ -697,7 +697,8 @@ async function sendPush(payload) {
   // APNs is now the ONLY delivery leg (BET-559 removed the Web Push/VAPID leg
   // along with the retired PWA). Fire it and surface failures as warnings so a
   // gateway/HTTP error never throws out of the notification path.
-  const apnsLeg = sendApnsFanout(payload).catch((e) =>
+  // A lone permission ask keeps the kind the hosted gateway gives the iOS permission buttons to ("MANTA_PERMISSION"); everything else goes as it is.
+  const apnsLeg = sendApnsFanout(payload.apnsKind ? { ...payload, kind: payload.apnsKind } : payload).catch((e) =>
     console.warn("[push] apns fanout failed:", e?.message ?? e),
   );
   await apnsLeg;
@@ -937,13 +938,14 @@ export async function firePush(evt) {
     const placed = await resolveProject(sid);
     const workspace = typeof label === "string" ? label.split(" / ")[0] : "";
     const { requestId, actions, answers } = payload;
+    const lonePermission = payload.kind === "permission" && requestId; // (counted with others it is a plain decision: no buttons)
     _pings.decision({
       id: requestId ?? `${payload.kind}:${sid}`,
       project: placed?.slug ?? null,
       projectName: placed?.name ?? (workspace || null),
       text: classifyPushEvent(evt, {})?.body, // (without the session label's "header — " prefix: the ping's title names the project)
       sessionId: sid,
-      extras: { ...(requestId ? { requestId } : {}), ...(actions ? { actions } : {}), ...(answers ? { answers } : {}) },
+      extras: { ...(requestId ? { requestId } : {}), ...(actions ? { actions } : {}), ...(answers ? { answers } : {}), ...(lonePermission ? { apnsKind: "permission" } : {}) },
     });
   } catch (e) {
     console.warn("[push] firePush error:", e?.message ?? e);
