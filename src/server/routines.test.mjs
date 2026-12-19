@@ -3537,7 +3537,7 @@ test("S2 a run that filed a report with findings hands it to the project's artif
   const { w, r, run } = await deliveryRun();
   assert.deepEqual(w.delivered, [], "nothing while the run is going");
   const { verdict } = await endWithItems(w, run, [item("a")]);
-  assert.deepEqual(w.delivered, [{ runId: run.id, rev: 1, project: "ronda", routineId: r.id, title: "Signups up 18%" }]);
+  assert.deepEqual(w.delivered, [{ runId: run.id, rev: 1, project: "ronda", routineId: r.id, title: "Signups up 18%", ping: true }]);
   assert.equal(verdict.post, true, "the card to the project chat is decided exactly as before: the artifact does not replace it");
   assert.equal(w.run(run.id).artifactRev, 1, "remembered, so the sweep never asks again");
   assert.equal("artifactRev" in runWire(w.run(run.id)), false, "the marker stays on the box");
