@@ -1157,22 +1157,23 @@ export function createTrackerEngine({
    * user: run it on another model now, or wait (spec 2026-12-18-pinned-go-model-at-limit-ask). Once per row and limit episode here; the question store
    * keeps the rule across restarts. A failed ask is logged and the row simply waits, as it always did. Nothing here launches or switches anything.
    */
-  const askedRows = new Set(); // `${dispatchId}:${episode}` asked in this process
+  const askedRows = new Map(); // `${dispatchId}:${episode}` → when it may be looked at again: never once asked, 10 minutes after a decision not to ask
   async function askAboutPinnedLimits(waiting, limits, UNKNOWN) {
     for (const d of waiting) {
       const limit = limits.get(d.id);
       if (!limit || limit === UNKNOWN || !limit.limited || limit.provider !== "opencode-go") continue;
       const episode = Number.isFinite(limit.resetsAt) ? Math.round(limit.resetsAt / HOUR) : "unknown";
       const key = `${d.id}:${episode}`;
-      if (askedRows.has(key)) continue;
+      if ((askedRows.get(key) ?? 0) > now()) continue;
       try {
         const i = itemRow(d.item_id);
         const out = await askPinnedLimit({ work: { kind: "row", id: d.id }, handler: d.handler, limit, project: i.project_slug, number: i.number, title: i.title, label: labelRow(d.label_id).name, parentSessionId: await trackerSession(i.project_slug) });
         if (out?.asked || out?.exists) {
-          askedRows.add(key);
+          askedRows.set(key, Infinity);
           h.tx(() => run("INSERT INTO tracker_pin_ask(dispatch_id, episode, asked_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM tracker_limit WHERE dispatch_id=?) ON CONFLICT(dispatch_id) DO UPDATE SET episode=excluded.episode, asked_at=excluded.asked_at", d.id, Number.isFinite(limit.resetsAt) ? limit.resetsAt : null, now(), d.id));
-        } else if (out && out.asked === false) askedRows.add(key); // (decided not to ask for this episode: not decided again every pass)
+        } else askedRows.set(key, now() + 10 * 60_000); // (decided not to ask, or couldn't: not looked at again every pass)
       } catch (e) {
+        askedRows.set(key, now() + 10 * 60_000);
         log.warn?.(`[tracker] couldn't ask about the plan limit of #${itemRow(d.item_id)?.number ?? "?"}: ${e?.message ?? e}`);
       }
     }

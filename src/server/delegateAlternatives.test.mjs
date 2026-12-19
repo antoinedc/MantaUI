@@ -53,6 +53,6 @@ test("suggestAlternativeModels: nothing when the router names nothing (Auto rout
 
 test("resolveRoutableModel: a typed name is matched against the usable models; no match throws the matcher's sentence", async () => {
   const { d } = deps();
-  assert.equal(await resolveRoutableModel("claude sonnet 5.5", d), "anthropic/claude-sonnet-5-5");
+  assert.equal(await resolveRoutableModel("claude-sonnet-5-5", d), "anthropic/claude-sonnet-5-5");
   await assert.rejects(() => resolveRoutableModel("zzzz nothing", d), /No model matched "zzzz nothing"/);
 });

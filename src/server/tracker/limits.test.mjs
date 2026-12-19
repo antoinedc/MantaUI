@@ -460,7 +460,7 @@ test("a row on another provider's limit, or one the box decided not to ask about
   const b = await itemIn(w, P2, "On Go, nowhere else to go");
   await label(w, P2, b);
   await w.engine.dispatchDue();
-  assert.equal(asks.length, 1);
+  assert.equal(asks.length, 2, "now on Go's limit: both rows of the handler are looked at, and the box answers that it asks about neither");
   assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_pin_ask").n, 0, "nothing was asked, so nothing is marked");
   assert.match(w.posts.find((p) => p.project === P2).text, /Relaunch any of them on another agent or model if they shouldn't wait\.$/);
 });
