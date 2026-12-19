@@ -342,8 +342,9 @@ export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | 
 
 // ---- Needs you, in the mockup's Envie state (`?demo&ui=wm`): the two decisions of r9 `#needs`, asked by the tech lead and the product manager. ----------------------------------
 
-const question = (id: string, agentSlug: string, agentName: string, text: string, options: Array<[string, string]>, askedMinutesAgo: number): TaskQuestion => ({
-  id, rootJobId: "", jobId: "", parentSessionID: "ses_demo_envie", agentSlug, agentName, project: "envie", taskName: "",
+/** `contextKey`: the key the demo's `needs:context` answers (`CONTEXTS`), so the question opens the mockup's Context panel. */
+const question = (id: string, agentSlug: string, agentName: string, text: string, options: Array<[string, string]>, askedMinutesAgo: number, contextKey: string): TaskQuestion => ({
+  contextKey, id, rootJobId: "", jobId: "", parentSessionID: "ses_demo_envie", agentSlug, agentName, project: "envie", taskName: "",
   questions: [{ question: text, options: options.map(([label, description]) => ({ label, description })), multiple: false }],
   state: "open", askedAt: ago(askedMinutesAgo), answeredAt: null, answer: null, delivery: null, delivering: null, error: null,
 });
@@ -353,11 +354,11 @@ const wmNeeds = (): NeedsYou => ({
     question("sq_demo000000000013", "tech-lead", "tech lead", "Reels from other accounts show on a place page. What should happen before outside testers join?", [
       ["Add a “Report reel” button (Recommended)", "Dev builds it next, about a day. Outside testers can join once it ships."],
       ["Hide other accounts' reels", "About an hour. Place pages show only Envie's own reels until a report button exists."],
-    ], 2 * 24 * 60),
+    ], 2 * 24 * 60, "q:item:itm_13:1"),
     question("sq_demo000000000074", "product-manager", "product manager", "Turn on the audio-vs-naming measurement in production?", [
       ["Turn it on (Recommended)", "Goes live with the next deploy. Switches itself off after 30 minutes if more than 1 in 10 reels disagree."],
       ["Not yet", "Stays built but off. Manta asks again after the naming queue ships."],
-    ], 9 * 60 + 46),
+    ], 9 * 60 + 46, "q:item:itm_74:1"),
   ],
   changes: [], reviews: [], count: 2,
 });

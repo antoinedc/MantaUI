@@ -19,6 +19,7 @@ import { ReadState } from "./ReadState";
 import { StatusLogo, type LogoState } from "./StatusLogo";
 import { visitOf } from "./projectVisit";
 import { catalogueOf } from "./projectView";
+import { whenText } from "./readyView";
 import { newChat, newTerminal } from "./sessionsActions";
 import { agentSessions, finishedLabel, windowRows, type AgentSessionRow } from "./sessionsView";
 import { useProjectWorkspace } from "./sessionsWorkspace";
@@ -90,13 +91,15 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
   const now = nowMs();
   const [terminal, setTerminal] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
 
-  const wins = useMemo(() => windowRows(project, ws.workspace?.mainIndex ?? null), [project, ws.workspace?.mainIndex]);
+  const statuses = useStore((s) => (ws.workspace ? s.status[ws.workspace.tmuxSession] : undefined));
+  const wins = useMemo(() => windowRows(project, ws.workspace?.mainIndex ?? null, statuses), [project, ws.workspace?.mainIndex, statuses]);
+  const lastActive = (at: number | null) => (at != null ? `last active ${whenText(at, now)}` : null);
   // finished since the person's last look (the Overview's Earlier keeps it for the visit); none known: today
   const since = visitOf(slug).earlier?.since ?? null;
   const agentRows = agentSessions(tasks.data, slug, now, catalogue, agentName, since);
 
   const addTerminal = async () => {
-    if (!ws.workspace || terminal.busy) return;
+    if (!ws.workspace) return;
     setTerminal({ busy: true, error: null });
     try {
       const cwd = wins.main?.path || project?.defaultCwd || "~";
@@ -155,11 +158,12 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
                       </>
                     }
                     tag="Main"
+                    sub={lastActive(wins.main.at)}
                     onOpen={actions.openMain}
                   />
                 )}
                 {wins.chats.map((c) => (
-                  <Row key={c.windowIndex} logo="idle" name={c.name} title={<b>{c.name}</b>} sub="you started it" onOpen={c.sessionId ? () => actions.openChat(c.sessionId as string) : null} />
+                  <Row key={c.windowIndex} logo="idle" name={c.name} title={<b>{c.name}</b>} sub={["you started it", lastActive(c.at)].filter(Boolean).join(" · ")} onOpen={c.sessionId ? () => actions.openChat(c.sessionId as string) : null} />
                 ))}
               </div>
             </section>

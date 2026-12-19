@@ -22,6 +22,8 @@ export type WindowRow = {
   name: string;
   /** Where a terminal is: its folder. */
   path: string;
+  /** When the conversation last had a message (the store's status stamp); null when it has none on record. */
+  at: number | null;
 };
 
 /** What a window is: the box's own role when its tree names one, else what the window itself says (a chat holds a session, a job's window is a job's). null: not for this tab (a job, a subagent, a routine run, an agent's own conversation). */
@@ -33,14 +35,14 @@ function roleOf(w: TmuxWindow, nodes: ReadonlyArray<SessionTreeNode> | null): "c
 }
 
 /** The workspace's conversations (the project's own, `mainIndex`, first) and terminals. A workspace the store doesn't have yet has none. */
-export function windowRows(p: Project | null | undefined, mainIndex: number | null): { main: WindowRow | null; chats: WindowRow[]; terminals: WindowRow[] } {
+export function windowRows(p: Project | null | undefined, mainIndex: number | null, lastAt: Readonly<Record<number, { lastMessageAt?: number } | undefined>> = {}): { main: WindowRow | null; chats: WindowRow[]; terminals: WindowRow[] } {
   const out: { main: WindowRow | null; chats: WindowRow[]; terminals: WindowRow[] } = { main: null, chats: [], terminals: [] };
   if (!p) return out;
   const nodes = projectTreeRoots(p)?.flatMap((r) => [r, ...flattenDescendants(r)]) ?? null;
   for (const w of p.windows) {
     const role = roleOf(w, nodes);
     if (!role) continue;
-    const row: WindowRow = { windowIndex: w.index, sessionId: w.opencodeSessionId, name: w.name, path: w.paneCurrentPath || p.defaultCwd };
+    const row: WindowRow = { windowIndex: w.index, sessionId: w.opencodeSessionId, name: w.name, path: w.paneCurrentPath || p.defaultCwd, at: lastAt[w.index]?.lastMessageAt ?? null };
     if (role === "terminal") out.terminals.push(row);
     else if (w.index === mainIndex) out.main = row;
     else out.chats.push(row);
