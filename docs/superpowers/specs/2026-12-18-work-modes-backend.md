@@ -477,6 +477,8 @@ On 17 Dec all 75 entries were tracker holds; after the 17 Dec fix only real asks
   - in the reviews source, when a job's `attentionOf` first marks it.
 
   Those are the only five call sites, and each has a test.
+
+  - **As built (W5b), questions wait 10 minutes.** A task's or chat's question (`q:task:`, `q:chat:`) is inserted with its first due time 10 minutes out; a question answered, dismissed or settled sooner is settled before it is due and never costs a call. Measured on this box (Dec 2026): 21 to 44 such questions a day, answered after about 10 minutes (median), 13 of them settled by Manta, so written at once nearly all would be written before they are answered and eat the 60 calls a day. Tracker holds already wait for the settle check and are raised when it hands them to the user, so they have no delay. The estimate is one measurement, not a tuned value (`QUESTION_DELAY_MS`).
 - **Sources:**
   - the item's events (last 20, compact);
   - the asking agent's question with its options and recommendation;

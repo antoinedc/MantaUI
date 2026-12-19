@@ -121,6 +121,7 @@ export function createTaskQuestions({
   mutex = createMutex(),
   projectOf = null,
   sessions = null,
+  context = null, // the context text of a question (work modes W5b, work/contextKeys.mjs `createQuestionContext`): `raiseQuestion(q)` when one is stored open, `settleQuestion(q)` when it leaves the user's list
   afterCapture = null, // (question, form) → called once a question has been stored and its form answered: the settle check (spec 2026-12-15 §5.4) hangs here
   schedule = (fn, ms) => setTimeout(fn, ms).unref?.(), // (a test seam: the reply retries wait on it)
   defer = (fn) => setImmediate(fn), // (a test seam: an answer is delivered after the response that took it in)
@@ -204,6 +205,8 @@ export function createTaskQuestions({
   }
 
   function hint(q) {
+    // every change of a question goes through here: one that is no longer open (answered, dismissed, settled by Manta, lapsed, failed) is never written about again
+    if (q.state !== "open") context?.settleQuestion(q);
     try {
       publish({ id: q.id, parentSessionID: q.parentSessionID, rootJobId: q.rootJobId, state: q.state });
     } catch (e) {
@@ -462,6 +465,7 @@ export function createTaskQuestions({
       return { captured: false, reason: "store" };
     }
     if (stored === "limit") return { captured: false, reason: "limit" };
+    if (stored === "stored") context?.raiseQuestion(rec); // its context text is written later, in the 60 s pass (the same question asked again, `dup`, is not raised twice)
 
     // the placeholder goes to the form, no lock held: the session's turn goes on.
     let replied = reply ? "no" : "n/a";
@@ -799,6 +803,12 @@ export function createTaskQuestions({
   }
 
   /** The forms of stored questions whose placeholder reply is still owed: they are still pending in opencode, and already listed as stored questions (Needs you shows each once). */
+  /** One stored question as it leaves the box (the context writer reads it), or null when there is none by that id. */
+  async function get(id) {
+    const q = (await readLoose()).find((x) => x.id === id);
+    return q ? wire(q) : null;
+  }
+
   async function pendingReplyFormIds() {
     return (await readLoose()).filter((q) => q.pendingReply && q.formID).map((q) => q.formID);
   }
@@ -1070,6 +1080,7 @@ export function createTaskQuestions({
     captureSession,
     keepAborted,
     pendingReplyFormIds,
+    get,
     hasForm,
     answer,
     idle,

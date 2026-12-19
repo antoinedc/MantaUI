@@ -8,6 +8,8 @@
 //  - nothing here opens delegate-jobs.json, routines.json or the opencode database.
 import { readFile, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { raiseContext, settleContext } from "./contextText.mjs";
+import { artifactKey } from "./contextKeys.mjs";
 
 export const KINDS = Object.freeze(["text", "link", "file", "report"]);
 export const ACTION_OF_KIND = Object.freeze({ text: "copy", link: "open", file: "download", report: "read" });
@@ -77,8 +79,9 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return {}; } };
  * @param {{ handle: { get, all, run, tx }, now?: () => number, publish?: (evt: object) => void, projectName?: (slug: string) => string,
  *   bodyPath?: (id: string) => string, removeBody?: (id: string) => Promise<void>|void, setTimer?: typeof setTimeout, warn?: (...a) => void }} deps
  *   `handle` is the request store's `trackerHandle()`: the same connection, so a write here and a link there can share a transaction.
+ *   `contextOf(id)` is the context text of an artifact for its panel (`artifacts:get`): the engine's stored block, never a model call.
  */
-export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {} }) {
+export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {}, contextOf = null }) {
   let version = 0;
   const cache = { version: -1, entries: new Map() };
   const memo = (key, fn) => {
@@ -144,6 +147,8 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
       handle.run(STATEMENTS.insert, id, input.sourceKey, input.versionKey, input.project, input.itemId ?? null, input.requestId ?? null, input.jobId ?? null, input.sessionId ?? null,
         input.kind, input.source, input.title, input.preview ?? null, JSON.stringify(input.payload ?? {}), input.size ?? null,
         input.agent ?? null, input.agentName ?? null, input.model ?? null, input.forUser ? 1 : 0, createdAt, input.expiresAt ?? null, input.seen ? t : null);
+      // an artifact for the person gets a context text, written once, later (the 60 s pass): the row is raised in this very transaction. One already seen (the backfill) gets none.
+      if (input.forUser && !input.seen) raiseContext(handle, { key: artifactKey(id), itemId: input.itemId ?? null }, t);
       const newer = handle.get(STATEMENTS.newerVersion, input.versionKey, createdAt, id);
       if (newer) handle.run(STATEMENTS.supersedeSelf, newer.id, id);
       else handle.run(STATEMENTS.supersedeOlder, id, input.versionKey, id, createdAt);
@@ -275,13 +280,13 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
   function seen(id) {
     const before = found(id);
     const changes = handle.run(STATEMENTS.markSeen, now(), id).changes;
-    if (changes) changed(before.project_slug);
+    if (changes) { settleContext(handle, artifactKey(id), now()); changed(before.project_slug); } // (seen: its context is never written or rewritten; what was written stays readable)
     return { ok: true, row: wireAll([handle.get(STATEMENTS.byId, id)])[0] };
   }
   function dismiss(id) {
     const before = found(id);
     const changes = handle.run(STATEMENTS.markDismissed, now(), id).changes;
-    if (changes) changed(before.project_slug);
+    if (changes) { settleContext(handle, artifactKey(id), now()); changed(before.project_slug); }
     return { ok: true, row: wireAll([handle.get(STATEMENTS.byId, id)])[0] };
   }
 
@@ -308,7 +313,8 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
   }
   /**
    * The row, its body (text/report), and whether it can still be used. Opening a panel never starts a model call and never lists a store:
-   * one row by key, and (a file only) one stat. `context` is the context-text engine's block (W5); null until it is built.
+   * one row by key, and (a file only) one stat. `context` is the context-text engine's stored block (`{state, text, sources, writtenAt, stale}`;
+   * `pending` until the 60 s pass has written it); null for an artifact that never gets one (not for the person, or recorded already seen).
    */
   async function get({ id, markSeen = false } = {}) {
     let r = found(id);
@@ -316,7 +322,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     const availability = await availabilityOf(r, present);
     if (markSeen === true && r.seen_at == null) { seen(id); r = handle.get(STATEMENTS.byId, id); }
     const payload = parse(r.payload);
-    const out = { row: wireAll([r])[0], availability, context: null };
+    const out = { row: wireAll([r])[0], availability, context: r.for_user && r.source !== "backfill" && contextOf ? contextOf(r.id) : null };
     if (body != null) out.body = body;
     if (r.kind === "file") out.file = { sessionId: r.session_id, name: payload.name ?? null, mime: payload.mime ?? null };
     return out;
