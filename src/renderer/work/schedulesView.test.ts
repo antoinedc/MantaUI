@@ -53,6 +53,11 @@ describe("the last outcome in one phrase", () => {
     const t = T(14, 9);
     expect(outcomePhrase(run({ queuedAt: t, startedAt: t, endedAt: t + 60_000, report: report("nothing") }), NOW, "en-US")).toBe("Dec 14: nothing to report");
   });
+  it("a run with nothing to report says only that in the list, even when it wrote a summary (the summary is on the schedule's page)", () => {
+    const r = ended({ report: report("nothing", "1 merge (correct), 0 brake blocks.") });
+    expect(outcomePhrase(r, NOW, "en-US")).toBe("Today: nothing to report");
+    expect(runRows([r], NOW)[0].detail).toBe("1 merge (correct), 0 brake blocks.");
+  });
   it("a run that didn't finish says so, a schedule that never ran says so, a run in flight says what it waits for", () => {
     expect(outcomePhrase(ended({ status: "failed", error: "boom" }), NOW)).toBe("Today: didn’t finish");
     expect(outcomePhrase(ended({ status: "timed_out" }), NOW)).toBe("Today: didn’t finish");
@@ -74,7 +79,7 @@ describe("a row", () => {
   it("is the cadence and the next run, then the outcome", () => {
     const r = byName("Weekly duplicate-merge");
     expect(r.when).toMatch(/^Every Friday at 10:00 · next (Fri,? 25 Dec|Fri,? Dec 25) 10:00$/);
-    expect(r.outcome).toBe("Today: 1 merge (correct), 0 brake blocks, announced counts unchanged. No ping, no artifact.");
+    expect(r.outcome).toBe("Today: nothing to report");
     expect(byName("Daily Ronda pulse").when).toBe("Every day at 9:00 · next Tomorrow 9:00");
     expect(byName("Reader: timeouts").outcome).toBe("Not run yet");
   });

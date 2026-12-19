@@ -142,8 +142,8 @@ export function outcomePhrase(run: RoutineRun | null | undefined, now: number, l
     case "skipped":
       return `${day}: skipped`;
     default: {
-      // a report says what it found; "nothing to report" says that, unless it added a word of its own
-      const said = run.report?.summary.trim() || (run.report?.outcome === "findings" ? run.report.title.trim() : "");
+      // a report says what it found; a run with nothing to report says only that (its summary is on the schedule's own page)
+      const said = run.report?.outcome === "findings" ? run.report.summary.trim() || run.report.title.trim() : "";
       return `${day}: ${said || "nothing to report"}`;
     }
   }
