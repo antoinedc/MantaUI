@@ -482,6 +482,35 @@
         "line1": "Since @2 · 1 shipped",
         "line2": "Shipped Loose end"
       }
+    },
+    {
+      "name": "a kind sent with a zero count is left out as well",
+      "earlier": {
+        "since": 3,
+        "counts": {
+          "shipped": 0,
+          "checks": 0,
+          "decisions": 1,
+          "failed": 0,
+          "failedThenPassed": 0
+        },
+        "names": {
+          "kind": "decisions",
+          "items": [
+            {
+              "itemId": "itm_1",
+              "number": 1,
+              "title": "Pick"
+            }
+          ],
+          "more": 0
+        },
+        "total": 1
+      },
+      "lines": {
+        "line1": "Since @3 · 1 decision",
+        "line2": "Decided #1 Pick"
+      }
     }
   ],
   "modelCases": [
