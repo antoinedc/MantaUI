@@ -5,11 +5,10 @@
 //   xvfb-run -a <electron binary> --no-sandbox scripts/visual/wm-polish-electron.cjs      (after `npm run build`; on a Freestyle VM, as wm-electron-probe.cjs; the base snapshot has the binary)
 //
 // Checks every card of the live-shaped demo (`?demo&desktop&wmstate=live`): the strip is as wide as the card's content, its bars have a width, and the axis keeps its two ends apart.
-// Writes /work/out/electron-home-<scheme>.png when /work/out exists. Exits 1 on a failed check.
+// Exits 1 on a failed check.
 
 const { app, BrowserWindow, nativeTheme } = require("electron");
 const path = require("node:path");
-const fs = require("node:fs");
 
 app.commandLine.appendSwitch("no-sandbox");
 app.disableHardwareAcceleration();
@@ -46,7 +45,6 @@ app.whenReady().then(async () => {
     check(`${scheme}: every card's strip is as wide as the card's content`, r.cards.every((c) => c.strip >= c.inner - 1), r.cards.filter((c) => c.strip < c.inner - 1).map((c) => `${c.slug}: ${c.strip}px of ${c.inner}px`).join(", "));
     check(`${scheme}: every bar has a width`, r.cards.every((c) => c.minBar >= 2), `${Math.min(...r.cards.map((c) => c.minBar))}px`);
     check(`${scheme}: "24 h" and the running count are at the two ends of the axis`, r.cards.every((c) => c.axisGap == null || c.axisGap > 40), r.cards.filter((c) => c.axisGap != null && c.axisGap <= 40).map((c) => `${c.slug}: ${c.axisGap}px`).join(", "));
-    if (fs.existsSync("/work/out")) fs.writeFileSync(`/work/out/electron-home-${scheme}.png`, (await wc.capturePage()).toPNG());
     win.destroy();
   }
   app.exit(failed ? 1 : 0);
