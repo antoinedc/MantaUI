@@ -1435,14 +1435,20 @@ test("S3: a decision carries the chat it was asked in, so a click or tap on it o
   }
 });
 
-test("S3: while the beacon shows that project and there is input, the ask is HELD; with no recent input it goes out; another project pings at once", async (t) => {
+/** A box with one chat in Envie and a desktop sink that collects what is pinged (the S3 tests that watch a project on screen). */
+async function envieBox(t, sessionId) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const jobsPath = await primeDelegateJob("ses_view");
-  const ask = (id) => ({ id: `e_${id}`, type: "permission.asked", properties: { sessionID: "ses_view", id } });
+  const jobsPath = await primeDelegateJob(sessionId);
   _resetPushState();
   const seen = [];
   setDesktopSink((p) => seen.push(p));
   setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
+  return { seen, done: () => { rmSync(jobsPath, { force: true }); _resetPushState(); } };
+}
+
+test("S3: while the beacon shows that project and there is input, the ask is HELD; with no recent input it goes out; another project pings at once", async (t) => {
+  const { seen, done } = await envieBox(t, "ses_view");
+  const ask = (id) => ({ id: `e_${id}`, type: "permission.asked", properties: { sessionID: "ses_view", id } });
   try {
     setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "envie" });
     await firePush(ask("per_looking"));
@@ -1460,8 +1466,7 @@ test("S3: while the beacon shows that project and there is input, the ask is HEL
     await flushAsync();
     assert.equal(seen.length, 1, "once");
   } finally {
-    rmSync(jobsPath, { force: true });
-    _resetPushState();
+    done();
   }
 });
 
@@ -1482,12 +1487,7 @@ test("S3: an ask about another project than the one on screen pings at once", as
 });
 
 test("S3: a decision held while the project was looked at goes out once the desk is away (the heartbeat says so)", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const jobsPath = await primeDelegateJob("ses_view2");
-  _resetPushState();
-  const seen = [];
-  setDesktopSink((p) => seen.push(p));
-  setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
+  const { seen, done } = await envieBox(t, "ses_view2");
   try {
     setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "envie" });
     await firePush({ id: "e_away", type: "permission.asked", properties: { sessionID: "ses_view2", id: "per_away" } });
@@ -1497,8 +1497,7 @@ test("S3: a decision held while the project was looked at goes out once the desk
     await flushAsync();
     assert.equal(seen.length, 1);
   } finally {
-    rmSync(jobsPath, { force: true });
-    _resetPushState();
+    done();
   }
 });
 
