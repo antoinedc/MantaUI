@@ -471,15 +471,13 @@ function Shell() {
   const wmProjectOverview = wmProject.view?.tab === "overview";
   const wmProjectArtifacts = wmProject.view?.tab === "artifacts";
   const paneAside = routinesView != null || agentsView != null || wmHome || wmTeamView != null || wmArtifactsPage || wmProjectOverview || wmProjectArtifacts;
-  // WM-P9 (notifications and toasts): the three pings as toasts, and the project on screen for the presence beacon (work/useWmPings.ts). A link from a ping closes the full-pane page over its target.
+  // WM-P9 (notifications and toasts): the three pings as toasts, and the project on screen for the presence beacon (work/useWmPings.ts). A link from a ping first closes the page over its target.
+  const wmLeavePages = () => { setRoutinesViewRaw(null); setAgentsViewRaw(null); setSettingsOpen(false); useStore.setState({ activeDraftId: null }); };
   const wmPings = useWmPings({
     wm,
     pageSlug: wmProject.view?.slug ?? null,
     conversationOnScreen: !paneAside && !settingsOpen,
-    links: {
-      goHome: () => { setRoutinesView(null); setAgentsView(null); setSettingsOpen(false); setWmView({ page: "home" }); },
-      openProject: (slug) => { setRoutinesView(null); setAgentsView(null); setSettingsOpen(false); wmProject.open(slug); },
-    },
+    links: { goHome: () => { wmLeavePages(); setWmView({ page: "home" }); }, openProject: (slug) => { wmLeavePages(); wmProject.open(slug); } },
   });
   const wmPingsRef = useRef(wmPings);
   wmPingsRef.current = wmPings;
