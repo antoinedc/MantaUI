@@ -633,6 +633,8 @@ export function buildHandlers({
   workStatus = null,
   // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
   readNeedsYou = null,
+  // The box's keyed single-flight memo (src/server/work/needsMemo.mjs `createReadMemos`): `agents:conversations` and `agents:tasks` are read through it. Without it they are read directly.
+  agentReads = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
@@ -2874,8 +2876,18 @@ export function buildHandlers({
     "agents:chats": () => agentsCall("chats", (a) => a.chats()),
     // every conversation of every agent (the sidebar rows, the profile's Conversations tab, the Conversations page); `lines` adds each one's last line
     // delete a whole conversation (its live part and every earlier part of its handoff chain); a part that can't go is named in `failed`
-    "agents:delete-conversation": (input) => agentsCall("delete-conversation", (a) => a.deleteConversation(input)),
-    "agents:conversations": (input) => agentsCall("conversations", (a) => a.conversations({ lines: input?.lines === true })),
+    "agents:delete-conversation": (input) =>
+      agentsCall("delete-conversation", async (a) => {
+        try {
+          return await a.deleteConversation(input);
+        } finally {
+          agentReads?.invalidate(); // the list read right after a delete must not show the conversation (a partial delete changed it too)
+        }
+      }),
+    "agents:conversations": (input) => {
+      const lines = input?.lines === true;
+      return agentsCall("conversations", (a) => (agentReads ? agentReads.get(`agents:conversations:${lines}`, () => a.conversations({ lines })) : a.conversations({ lines })));
+    },
     "agents:approved-models": () => agentsCall("approved-models", (a) => a.approvedModels()),
     // Phase 4 (Manta creates and edits agents): the card's lookup and its three buttons. A refusal is a sentence (AgentError).
     "agents:change-for": (input) => agentsCall("change-for", (a) => a.forCall(input)),
@@ -2895,7 +2907,7 @@ export function buildHandlers({
     "agents:item-wait-dismiss": (input) => agentsCall("item-wait-dismiss", (a) => a.itemWaitDismiss(input)),
     "agents:tracker-item": (input) => agentsCall("tracker-item", (a) => a.trackerItem(input)),
     // Fleet redesign (2026-11-28): the Fleet page's one read — running / paused-by-you tasks and today's ended ones
-    "agents:tasks": () => agentsCall("tasks", (a) => a.fleetTasks()),
+    "agents:tasks": () => agentsCall("tasks", (a) => (agentReads ? agentReads.get("agents:tasks", () => a.fleetTasks()) : a.fleetTasks())),
     // the Projects page's refresh icon: rewrite one project's summary now; resolves when the write has settled ({ok} or {ok:false, error})
     "agents:project-summary-refresh": (input) => agentsCall("project-summary-refresh", (a) => a.refreshProjectSummary(input)),
     // the Projects page tells the box a summary was on screen (or shown fresh after a refresh): {seen:[{slug, writtenAt, via}]} → {ok, recorded, ignored}

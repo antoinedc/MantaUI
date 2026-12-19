@@ -280,7 +280,7 @@ import { createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs
 import { createRunBinder } from "./work/runItem.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts } from "./work/needsCounts.mjs";
-import { createNeedsMemo } from "./work/needsMemo.mjs";
+import { createReadMemos } from "./work/needsMemo.mjs";
 import { createStatusReads } from "./work/statusReads.mjs";
 import { seedProjectMarks } from "./work/projectMark.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
@@ -3035,9 +3035,12 @@ void agentsEngine
 // 15 minutes and only when something changed. The page never waits on it.
 let agentNames = new Map();
 let summarySessionLookup = null;
-// ONE computation of the Needs-you read per window, shared by the RPC, the project summaries and the status reads' per-project counts (src/server/work/needsMemo.mjs)
-const needsYouMemo = createNeedsMemo({ read: () => agentsEngine.needsYou() });
-bus.subscribe((evt) => needsYouMemo.observe(evt));
+// The heavy agent reads (Needs-you, `agents:conversations` per `lines`, `agents:tasks`) are single-flight: ONE computation at a time and per 3 s window, shared by every
+// caller; a hint marks the running read stale and costs at most one trailing read (src/server/work/needsMemo.mjs). Needs-you is shared by the RPC, the project
+// summaries and the status reads' per-project counts.
+const agentReads = createReadMemos();
+const needsYouMemo = { get: () => agentReads.get("agents:needs-you", () => agentsEngine.needsYou()) };
+bus.subscribe((evt) => agentReads.observe(evt));
 projectSummariesWriter = createProjectSummaries({
   store: createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") }),
   readTasks: async () => {
@@ -3314,7 +3317,7 @@ const trackerEngine = createTrackerEngine({
   lastReport: trackerHost.lastReport,
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
   chargeBackground: (job) => backgroundBudget.record({ workType: "tracker-task", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
-  onChange: (info) => { requestHint(); needsYouMemo.invalidate(); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
+  onChange: (info) => { requestHint(); agentReads.invalidate(); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
   log: console,
 });
 // a question a session asked with the `question` tool (a chat's, a job's, a subagent's) is looked at right after it is captured; one the settings already answer is settled
@@ -3435,6 +3438,7 @@ rpcHandlers = buildHandlers({
   workFeed,
   workStatus,
   readNeedsYou: () => needsYouMemo.get(),
+  agentReads,
   topics: topicsEngine,
   researchSources,
   routines: routinesEngine,
