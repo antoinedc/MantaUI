@@ -31,13 +31,15 @@
 .wm-sr-out { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx3); font-size: 12.5px; text-align: right; }
 .wm-sr-out[data-tone="bad"] { color: var(--danger); }
 .wm-sr-out[data-tone="rep"] { color: var(--accent); }
+/* narrow: the outcome goes under the name and the cadence instead of beside them, and the name wraps rather than cuts (the container, not the window, decides) */
 @container (width < 560px) {
   .wm-srow2 { grid-template-columns: 22px minmax(0, 1fr); }
+  .wm-sr-main b { overflow: visible; white-space: normal; }
   .wm-sr-out { grid-column: 2; max-width: none; text-align: left; white-space: normal; }
 }
 
 /* ---- a schedule's page ------------------------------------------------------------------------------------------------------------------------------------------ */
-.wm-sched-h1 { font-size: 22px; }
+.wm-page h1.wm-sched-h1 { font-size: 22px; }
 .wm-lede.wm-small { font-size: 13px; color: var(--tx3); }
 .wm-sched-btns { margin: 14px 0 24px; }
 .wm-small { font-size: 13px; }

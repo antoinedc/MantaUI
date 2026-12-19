@@ -43,7 +43,7 @@ const weekly = (dow: number, h: number, m: number) => ({ next: (now: number) => 
 const ROWS: Row[] = [
   { id: "wk0duplic", project: "Envie", name: "Weekly duplicate-merge and announced-count review", cron: "0 10 * * 5", ...weekly(5, 10, 0), last: (now) => at(now, 0, 10, 0), kind: "ok", summary: "1 merge (correct), 0 brake blocks, announced counts unchanged. No ping, no artifact." },
   { id: "shortname", project: "Envie", name: "Short-name menu survives 60-day refresh (#31)", cron: "0 9 * * 1", ...weekly(1, 9, 0), kind: "ok", summary: "nothing to report" },
-  { id: "readerwk2", project: "Envie", name: "Reader: timeouts and read time, week 2", cron: "0 10 25 12 *", next: (now) => at(now, 7, 10, 0), last: () => 0, kind: "", summary: "" },
+  { id: "readerwk2", project: "Envie", name: "Reader: timeouts and read time, week 2", cron: "0 10 25 12 *", next: (now) => new Date(new Date(now).getFullYear(), 11, 25, 10, 0).getTime(), last: () => 0, kind: "", summary: "" },
   { id: "rondapuls", project: "Ronda", name: "Daily Ronda pulse", cron: "0 9 * * *", ...daily(9, 0), kind: "rep", summary: "1 signup, 32 edits by 2 workspaces" },
   { id: "rondapr65", project: "Ronda", name: "Follow-up PR fix live check (PR #657)", cron: "30 9 * * *", ...daily(9, 30), kind: "fail", summary: "" },
   { id: "rondaweb3", project: "Ronda", name: "Start a new website: 30-day check", cron: "0 9 * * *", ...daily(9, 0), kind: "fail", summary: "" },

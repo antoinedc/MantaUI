@@ -2378,7 +2378,7 @@ function Shell() {
         </div>
       )}
         {/* Narrow new shell (plan row 27): the ≡ above any page that has no top bar of its own (Home has its own). It is the shell's, not the chat header's. */}
-        {narrowWm && !wmHome && wmTeamView == null && !wmArtifactsPage && !wmProject.view && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
+        {narrowWm && !wmHome && wmTeamView == null && !wmArtifactsPage && wmSchedulesView == null && !wmProject.view && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
         {/* A project's page (P2): its own top bar (breadcrumb and tabs) over whichever tab is showing. */}
         {wmProject.view && (
           <ProjectTopBar

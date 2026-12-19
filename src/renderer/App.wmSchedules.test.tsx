@@ -50,6 +50,7 @@ describe("App — Schedules (P8)", () => {
       agentsList: () => Promise.resolve([]),
       agentsProjects: () => Promise.resolve([]),
       routinesSummary: () => Promise.resolve(summary),
+      routinesRunGet: (runId: string) => Promise.resolve(runId === "gone" ? null : { run: { id: runId, routineId: "wk0duplic" } }),
       routinesGet: (id: string) => Promise.resolve(detail[id] ?? { ...detail.wk0duplic, routine: summary.routines.find((r) => r.id === id) ?? detail.wk0duplic.routine, runs: [] }),
     });
     h = mount(<App />);
@@ -94,6 +95,23 @@ describe("App — Schedules (P8)", () => {
     expect(rail(/^Schedules/).getAttribute("aria-current")).toBe("page");
     await press(q('[data-testid="wm-schedule-crumbs"] button')!);
     expect(q('[data-screen="wm-schedules"]')).toBeTruthy();
+  });
+
+  it("on: a chat card's 'Open routine' and a notification for a run open the schedule's new page, not today's pane; a run that is gone is said so", async () => {
+    await mountApp(true);
+    await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: "mantadisk" } })));
+    await h!.flush();
+    expect(q('[data-screen="wm-schedule"]')).toBeTruthy();
+    expect(q('[data-screen="routines"]')).toBeNull();
+    await press(rail(/^Home/));
+    expect(q('[data-screen="wm-schedule"]')).toBeNull();
+    await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { runId: "run1" } })));
+    await h!.flush();
+    await h!.flush();
+    expect(q('[data-screen="wm-schedule"] h1')!.textContent).toBe("Weekly duplicate-merge and announced-count review");
+    await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { runId: "gone" } })));
+    await h!.flush();
+    expect(useStore.getState().appToasts.map((t) => String(t.message)).join(" ")).toContain("That run no longer exists.");
   });
 
   it("on: Home takes the page back from Schedules", async () => {

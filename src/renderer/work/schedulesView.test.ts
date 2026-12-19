@@ -19,6 +19,7 @@ describe("cadence in words (round 9 §2: 'Every Monday at 9:00')", () => {
     ["0 9 7 * *", "Monthly on the 7th at 9:00"],
     ["0 * * * *", "Every hour"],
     ["15 * * * *", "Every hour at :15"],
+    ["0 10 25 12 *", "Every year on 25 Dec at 10:00"],
   ])("%s → %s", (cron, words) => {
     expect(cadenceWords(cron)).toBe(words);
   });

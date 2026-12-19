@@ -89,8 +89,19 @@ export function cadenceWords(cron: string): string {
     case "monthly":
       return `Monthly on the ${s.dom}${ordinal(s.dom)} at ${t}`;
     default:
-      return cadenceText(cron);
+      return yearly(cron) ?? cadenceText(cron);
   }
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A cron with one fixed day and month ("0 10 25 12 *") is a yearly one: "Every year on 25 Dec at 10:00". Anything else the schedule model can't word is the Routines page's own wording. */
+function yearly(cron: string): string | null {
+  const m = /^(\d{1,2}) (\d{1,2}) (\d{1,2}) (\d{1,2}) \*$/.exec(cron.trim());
+  if (!m) return null;
+  const [minute, hour, dom, month] = m.slice(1).map(Number);
+  if (month < 1 || month > 12 || dom < 1 || dom > 31 || hour > 23 || minute > 59) return null;
+  return `Every year on ${dom} ${MONTHS[month - 1]} at ${hour}:${String(minute).padStart(2, "0")}`;
 }
 
 /** The box's sentence for what a schedule tells you (the Notify setting). */
