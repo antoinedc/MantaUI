@@ -11,9 +11,12 @@
 // A failed read never clears state: a failed active-session read skips the whole tick, a failed per-session read
 // skips that session's ask correction. Asks the box has never held are adopted with care (see `adopt`).
 import { startPoller } from "./startPoller.mjs";
+import { createCarryOver } from "./ocSource.mjs";
 
 export const RECONCILE_INTERVAL_MS = 45_000;
 const READ_CONCURRENCY = 4;
+/** A periodic pass reads the asks of this many sessions at most; the rest are first in line at the next pass (a connect or reconnect pass reads them all: it seeds a restarted box). */
+export const PERIODIC_SESSIONS_PER_PASS = 40;
 
 /**
  * @param {{
@@ -36,6 +39,7 @@ export function createStatusReconciler(d) {
   let failing = false;
   // Permissions not adopted yet because trust mode may be about to answer them: adopted if still pending next time.
   let pendingConfirm = new Set();
+  const carry = createCarryOver(PERIODIC_SESSIONS_PER_PASS);
 
   const holdsAsk = (st) => (st?.questions?.length ?? 0) > 0 || (st?.permissions?.length ?? 0) > 0;
   const readAsks = (sid) => Promise.all([d.listPermissions(sid, { strict: true }), d.listQuestions(sid, { strict: true })]);
@@ -77,7 +81,8 @@ export function createStatusReconciler(d) {
     }
     const nextConfirm = new Set();
     let changed = 0;
-    await pool([...candidates], async (sid) => {
+    const periodic = reason === "periodic";
+    await pool(periodic ? carry.take([...candidates]) : [...candidates], async (sid) => {
       // Asks live on sessions that run or that this box already shows as waiting; an idle, ask-free session needs no read.
       const needsAskRead = active.has(sid) || holdsAsk(d.interp.getState(sid));
       let permissions;
@@ -101,7 +106,8 @@ export function createStatusReconciler(d) {
       const r = d.interp.reconcile(sid, { running: active.has(sid), permissions, questions, expectRev: revs.get(sid) ?? -1, adopt });
       if (r.changed) changed++;
     });
-    pendingConfirm = nextConfirm;
+    // a periodic pass that left sessions for the next one keeps what it was waiting to confirm for them (it is dropped once a pass finishes the list)
+    pendingConfirm = periodic && carry.pending() > 0 ? new Set([...pendingConfirm, ...nextConfirm]) : nextConfirm;
     if (changed > 0) log(`[status-reconcile] ${reason}: corrected ${changed} of ${candidates.size} session(s)`);
     return { skipped: false, sessions: candidates.size, changed };
   }

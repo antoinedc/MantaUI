@@ -28,6 +28,7 @@
 // Pure + dependency-injected. Tests: chatSupervisor.test.mjs.
 
 import { latency } from "./latencyStats.mjs";
+import { runAsOcSource, DEFAULT_POLLER_CAP } from "./ocSource.mjs";
 
 const MIN = 60_000;
 export const WAKE_DELAYS_MS = Object.freeze([1 * MIN, 5 * MIN, 30 * MIN]);
@@ -826,7 +827,7 @@ export function createChatSupervisor({
       if (timer) return;
       timer = setInterval(() => {
         if (skipTick?.()) return;
-        void latency.time("poller", "chat-supervisor", sweep);
+        void latency.time("poller", "chat-supervisor", () => runAsOcSource("chat-supervisor", sweep, { cap: DEFAULT_POLLER_CAP }));
       }, everyMs);
       timer.unref?.();
     },

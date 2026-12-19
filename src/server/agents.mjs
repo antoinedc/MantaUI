@@ -55,6 +55,7 @@ import * as autonomy from "./autonomy.mjs";
 import { decisionQuestionsOf, isFinishedTask, isOpenDecision } from "./openDecision.mjs";
 import { holdKey, questionKey, reviewKey } from "./work/contextKeys.mjs";
 import { loadSecretsStrict } from "./secrets.mjs";
+import { mapWithLimit } from "./ocSource.mjs";
 import { createSecretScanner, MIN_SECRET_LENGTH } from "./knowledge/secretScan.mjs";
 
 export const AGENTS_TMUX_SESSION = "manta-agents";
@@ -9274,19 +9275,33 @@ export function createAgentsEngine({
     }
     return out;
   }
-  /** Every chat window of every workspace with its session read, most recently active first (the order both "led chat" questions are answered in). */
-  async function chatWindowsByActivity() {
-    const projects = (await tmux.listProjects()) ?? [];
-    const windows = projects.flatMap((p) => (p.windows ?? []).filter((w) => typeof w?.opencodeSessionId === "string" && w.opencodeSessionId).map((w) => ({ tmuxSession: p.tmuxSession, windowIndex: w.index ?? 0, sessionId: w.opencodeSessionId })));
-    const read = await Promise.all(windows.map(async (w) => {
-      try {
-        const rs = await oc.readSession(w.sessionId);
-        return rs?.state === "found" ? { ...w, rs, at: Number(rs.session?.time?.updated ?? rs.session?.time?.created) || 0 } : null;
-      } catch {
-        return null;
-      }
-    }));
-    return read.filter(Boolean).sort((a, b) => b.at - a.at || b.windowIndex - a.windowIndex);
+  /**
+   * Every chat window of every workspace with its session read, most recently active first (the order both "led chat" questions are answered in).
+   * One opencode read per window, and a box has hundreds of windows: the reads run a few at a time (never all at once in the main pool's
+   * queue: box saturation 2026-12-19), callers that arrive while a pass runs share it, and a background caller that can live with a
+   * minute-old picture (`maxAgeMs`: the supervisor, the sidebar's nesting) is answered from the last pass.
+   */
+  const CHAT_WINDOW_READS = 4;
+  let chatWindowsRead = null;
+  let chatWindowsKept = null; // { at, list }
+  async function chatWindowsByActivity({ maxAgeMs = 0 } = {}) {
+    if (maxAgeMs > 0 && chatWindowsKept && now() - chatWindowsKept.at < maxAgeMs) return chatWindowsKept.list;
+    chatWindowsRead ??= (async () => {
+      const projects = (await tmux.listProjects()) ?? [];
+      const windows = projects.flatMap((p) => (p.windows ?? []).filter((w) => typeof w?.opencodeSessionId === "string" && w.opencodeSessionId).map((w) => ({ tmuxSession: p.tmuxSession, windowIndex: w.index ?? 0, sessionId: w.opencodeSessionId })));
+      const read = await mapWithLimit(windows, CHAT_WINDOW_READS, async (w) => {
+        try {
+          const rs = await oc.readSession(w.sessionId);
+          return rs?.state === "found" ? { ...w, rs, at: Number(rs.session?.time?.updated ?? rs.session?.time?.created) || 0 } : null;
+        } catch {
+          return null;
+        }
+      });
+      const list = read.filter(Boolean).sort((a, b) => b.at - a.at || b.windowIndex - a.windowIndex);
+      chatWindowsKept = { at: now(), list };
+      return list;
+    })().finally(() => { chatWindowsRead = null; });
+    return chatWindowsRead;
   }
   /** The chat Manta leads in this project that a question can be asked in: the most recently active one. null when none is open. */
   async function trackerLedChat(project) {
@@ -9297,12 +9312,13 @@ export function createAgentsEngine({
    * rule — newest first, the chat's own folder belongs to the project, Manta leads it — so the question and the work end up in one chat.
    * `{ [slug]: sessionId }`, a project with none left out.
    */
+  const LED_CHATS_MAX_AGE_MS = 30_000; // the supervisor and the sidebar ask every few seconds; the chats they look for change over minutes
   async function ledChatsByProject(slugs) {
     const wanted = new Set((Array.isArray(slugs) ? slugs : []).filter((x) => typeof x === "string" && x));
     const out = {};
     const lead = wanted.size ? await leadEntry() : null;
     if (!lead) return out;
-    for (const w of await chatWindowsByActivity()) {
+    for (const w of await chatWindowsByActivity({ maxAgeMs: LED_CHATS_MAX_AGE_MS })) {
       if (Object.keys(out).length >= wanted.size) break;
       const project = await trackerProjectOf(w.rs.session?.directory);
       if (!project || !wanted.has(project) || out[project]) continue;
