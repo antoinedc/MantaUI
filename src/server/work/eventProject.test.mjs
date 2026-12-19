@@ -71,3 +71,22 @@ test("a store from before the column gets it, and its index, once; reopening cha
     assert.equal(reopened.get("SELECT project_slug FROM item_event WHERE item_id='i1'").project_slug, null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("a store from before the run's auto flag gets the column once, its rows keep their data with the flag unrecorded", () => {
+  const dir = mkdtempSync(join(tmpdir(), "run-schema-"));
+  try {
+    const path = join(dir, "state.sqlite");
+    const store = createRequestStore({ path });
+    store.trackerHandle().run("INSERT INTO item_run(job_id,project_slug,kind,how,title,status,created_at,model) VALUES ('j1','envie','task','filed','t','done',1,'a/b')");
+    store.close();
+    const old = new DatabaseSync(path);
+    old.exec("ALTER TABLE item_run DROP COLUMN auto_routed");
+    assert.equal(old.prepare("PRAGMA table_info(item_run)").all().some((c) => c.name === "auto_routed"), false);
+    ensureWorkSchema(old);
+    ensureWorkSchema(old);
+    assert.equal(old.prepare("PRAGMA table_info(item_run)").all().filter((c) => c.name === "auto_routed").length, 1);
+    const row = old.prepare("SELECT model, auto_routed FROM item_run WHERE job_id='j1'").get();
+    assert.deepEqual([row.model, row.auto_routed], ["a/b", null]);
+    old.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
