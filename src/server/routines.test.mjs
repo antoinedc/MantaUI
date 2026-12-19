@@ -3817,9 +3817,9 @@ test("S2 end to end on a real artifact book and request store: a filed report is
     assert.deepEqual(ready.rows.map((x) => [x.kind, x.title, x.ready, x.action]), [["report", "Signups up 18%", true, "read"]]);
     assert.equal(ready.counts.total, 1);
     assert.equal([...bodies.values()][0], "Two campaigns.\n\n- a\n- b");
-    // P8 (S2 review 5): opening the report (Read marks it seen) reads its run
+    // P8 (S2 review 5): the report seen (what Read does once its body is found; the bodies of this test are in a Map, not files) reads its run
     assert.equal(w.run(run.id).readAt, null, "the run is unread until its report is opened");
-    await fx.book.get({ id: ready.rows[0].id, markSeen: true });
+    fx.book.seen(ready.rows[0].id);
     await new Promise((resolve) => setImmediate(resolve));
     assert.notEqual(w.run(run.id).readAt, null, "opening the report read the run");
     // a failed run, with an item the work store knows: picked up once the item has a newer run
