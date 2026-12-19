@@ -123,10 +123,15 @@ test("the list is kept 30 s and one caller at a time; when the workspaces can't 
   assert.equal(listings, before + 1, "one read for concurrent callers");
 });
 
-test("the status reads leave a not-real project out of Home and the counts, unless a decision waits on the person in it; nothing else changes for the ones that stay", async (t) => {
+/** A status world whose registry lists P (real) and Q and "junk" (not real), and the slugs Home shows. */
+function hiddenWorld(t) {
   const w = statusWorld(t, { projects: [{ slug: P, name: "One" }, { slug: Q, name: "Two" }, { slug: "junk", name: "Junk" }] });
   w.projectList = [{ slug: P, name: "One", real: true }, { slug: Q, name: "Two", real: false }, { slug: "junk", name: "Junk", real: false }];
-  const home = async () => (await w.reads.home()).projects.map((p) => p.slug);
+  return { w, home: async () => (await w.reads.home()).projects.map((p) => p.slug) };
+}
+
+test("the status reads leave a not-real project out of Home and the counts, unless a decision waits on the person in it; nothing else changes for the ones that stay", async (t) => {
+  const { w, home } = hiddenWorld(t);
   assert.deepEqual(await home(), [P]);
   assert.deepEqual(Object.keys((await w.reads.counts()).projects), [P]);
   w.askYou("junk", 1);
@@ -134,9 +139,7 @@ test("the status reads leave a not-real project out of Home and the counts, unle
 });
 
 test("a not-real project stays on Home and in the counts while an unread Ready artifact or an open failure waits on the person in it; it goes when that is gone", async (t) => {
-  const w = statusWorld(t, { projects: [{ slug: P, name: "One" }, { slug: Q, name: "Two" }, { slug: "junk", name: "Junk" }] });
-  w.projectList = [{ slug: P, name: "One", real: true }, { slug: Q, name: "Two", real: false }, { slug: "junk", name: "Junk", real: false }];
-  const home = async () => (await w.reads.home()).projects.map((p) => p.slug);
+  const { w, home } = hiddenWorld(t);
   assert.deepEqual(await home(), [P]);
   w.ready = { byProject: { [Q]: 1 }, total: 1 };
   w.versions.bump(Q);
