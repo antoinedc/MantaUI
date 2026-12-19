@@ -1618,6 +1618,36 @@ const wmMockup = (route) => async (page) => {
   await page.mouse.move(0, 0);
 };
 
+/** Home is where the new shell starts: press the rail's Team row (at 390 px, behind ≡ first). */
+const wmOpenTeam = async (page) => {
+  const menu = page.locator('.wm-top [aria-label="Menu"]');
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.locator('dialog.wm-drawer[open] nav.wm-side button', { hasText: /^Team/ }).click();
+  } else {
+    await page.locator("nav.wm-side button", { hasText: /^Team/ }).click();
+  }
+};
+
+/** Geometry, not just pixels: every Update the Team list draws is fully inside its card (a clipped one is a control the person can't press). Manta's row has none. */
+const wmTeamUpdatesInside = async (page) => {
+  const bad = await page.evaluate(() => {
+    const card = document.querySelector('[data-screen="wm-team"] .wm-tblwrap').getBoundingClientRect();
+    const rows = [...document.querySelectorAll('[data-testid="wm-team-row"]')];
+    const out = [];
+    for (const row of rows) {
+      const slug = row.getAttribute("data-slug");
+      const b = row.querySelector(".wm-upd button");
+      if (slug === "manta") { if (b) out.push("manta has an Update"); continue; }
+      if (!b) { out.push(`${slug}: no Update`); continue; }
+      const r = b.getBoundingClientRect();
+      if (r.width === 0 || r.left < card.left || r.right > card.right - 1 || r.top < card.top || r.bottom > card.bottom) out.push(`${slug}: Update at ${Math.round(r.left)}–${Math.round(r.right)}, card ${Math.round(card.left)}–${Math.round(card.right)}`);
+    }
+    return out;
+  });
+  if (bad.length) throw new Error(`Team: Update is clipped or missing: ${bad.join("; ")}`);
+};
+
 /** The new shell's rows (P1: Home and the sidebar; the P0 primitives). */
 const WM_SCREENS = [
   {
@@ -1700,6 +1730,66 @@ const WM_SCREENS = [
     mockupRegion: "#home",
     region: '[data-screen="wm-home"]',
     viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  })),
+  // Team and the agent page (P7): the demo's `wmteam` team, reached the way a person does, through the rail
+  ...[
+    {
+      id: "wm-team",
+      title: "Work modes — Team: Waiting for your click (the Architect's proposal and its trial), one row per agent with Update, no subheader",
+      route: "#team",
+      screenRoot: "wm-team",
+      final: '[data-screen="wm-team"] [data-testid="wm-team-row"]',
+      checkUpdates: true,
+    },
+    {
+      id: "wm-agent",
+      title: "Work modes — the agent page: Update Dev…, Past conversations, today's tabs, no Chat",
+      route: "#agent",
+      screenRoot: "wm-agent",
+      final: '[data-screen="wm-agent"] [data-testid="profile-header"]',
+      openAgent: true,
+    },
+    {
+      id: "wm-agent-past",
+      title: "Work modes — the agent page, Past conversations tab (read-only rows)",
+      route: "#agent",
+      screenRoot: "wm-agent",
+      final: '[data-screen="wm-agent"] [data-testid="conversation-row"]',
+      openAgent: true,
+      tab: "cv",
+      tabName: /^Past conversations/,
+    },
+    {
+      id: "wm-team-narrow",
+      title: "Work modes — Team at 390 px: ≡ in the top bar, the agents as labelled cards",
+      route: "#team",
+      final: '[data-screen="wm-team"] [data-testid="wm-team-row"]',
+      narrow: true,
+    },
+  ].map(({ id, title, route, screenRoot, final, openAgent, tab, tabName, narrow, checkUpdates }) => ({
+    id,
+    title,
+    url: `${WM_URL}&wmteam`,
+    ready: '[data-screen="session"]',
+    final,
+    actions: async (page) => {
+      await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible" });
+      await wmOpenTeam(page);
+      await page.waitForSelector('[data-testid="wm-team-row"]', { state: "visible" });
+      if (openAgent) await page.locator('[data-testid="wm-team-row"][data-slug="dev"] .wm-link').click();
+      if (tabName) await page.getByRole("tab", { name: tabName }).click();
+      await page.waitForSelector(final, { state: "visible" });
+      if (checkUpdates) await wmTeamUpdatesInside(page);
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: async (page) => {
+      await wmMockup(route)(page);
+      if (tab) await page.click(`${route} .tabs button[data-t="${tab}"]`);
+    },
+    ...(narrow ? { viewport: WM_NARROW } : { mockupRegion: route, region: `[data-screen="${screenRoot}"]`, viewport: DESKTOP_VIEWPORT }),
     surfacesClosed: [],
   })),
   {
