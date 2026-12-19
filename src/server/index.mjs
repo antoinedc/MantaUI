@@ -238,6 +238,7 @@ import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING
 import * as appControl from "./appControl.mjs";
 import { createBoxRead } from "./boxRead.mjs";
 import { removeLegacyCtoData, removeLegacyCtoAgents } from "./legacyCleanup.mjs";
+import { createScratchRetention } from "./scratchRetention.mjs";
 import { endpointAttempts, setOnProviderAttempt, attemptFromAssistantError } from "./endpointAttempts.mjs";
 import { runEphemeral, createEphemeralReaper, setDefaultResolveReaders, usableModelsNow, resolveModelForClass, KNOWLEDGE_TITLE_PREFIX } from "./backgroundModelRunner.mjs";
 import { searchMessages } from "./messageSearch.mjs";
@@ -2976,6 +2977,9 @@ startPoller(() => agentLearning.runDue(), { intervalMs: 60_000, label: "agent-le
 // leftovers of a crashed trial (a session, a copy of a project, a block) are cleaned at boot; results are kept 30 days
 void agentTrials.recover().catch((e) => console.error("[agent-trials] boot cleanup failed:", e?.message ?? e));
 startPoller(() => agentTrials.sweep(), { intervalMs: 60 * 60_000, label: "agent-trials-sweep", immediate: false });
+// agents' scratch folder (/tmp/opencode): top-level entries with nothing touched inside for 24 h are deleted; first pass an hour after boot
+const scratchRetention = createScratchRetention();
+startPoller(() => scratchRetention.sweep(), { intervalMs: 60 * 60_000, label: "agent-scratch-retention", immediate: false });
 // held proposals whose round ended while nobody was looking (a stop, a crash, a restart) are released every minute; the
 // research store drops what is older than 30 days or over its cap every five
 startPoller(() => agentsEngine.reconcile(), { intervalMs: 60_000, label: "agents-reconcile", immediate: false });
