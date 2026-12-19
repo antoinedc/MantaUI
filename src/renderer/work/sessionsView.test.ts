@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "../../shared/types";
 import { MIN, endedTask, fleet, runTask, workspace } from "./sessionFixtures";
-import { agentSessions, finishedLabel, windowRows } from "./sessionsView";
+import { activeText, agentSessions, finishedLabel, windowRows } from "./sessionsView";
 
 const names = (s: string) => (s === "dev" ? "dev" : s === "tech-lead" ? "tech lead" : s);
 const CAT = new Map([["anthropic/claude-sonnet-5-5", "Sonnet 5.5"], ["anthropic/claude-opus-5-5", "Opus 5.5"]]);
@@ -97,5 +97,14 @@ describe("agentSessions", () => {
 
   it("an older box with no read at all has none", () => {
     expect(agentSessions(null, "envie", T, CAT, names, null)).toMatchObject({ running: [], finished: [] });
+  });
+});
+
+describe("activeText", () => {
+  const T = new Date(2026, 11, 18, 15, 0).getTime();
+  it("a message of today says when; an earlier one says the day", () => {
+    expect(activeText(new Date(2026, 11, 18, 10, 13).getTime(), T)).toMatch(/^today at .*10:13/);
+    expect(activeText(new Date(2026, 11, 16, 10, 13).getTime(), T)).toMatch(/16/);
+    expect(activeText(new Date(2026, 11, 16, 10, 13).getTime(), T)).not.toMatch(/today|:/);
   });
 });

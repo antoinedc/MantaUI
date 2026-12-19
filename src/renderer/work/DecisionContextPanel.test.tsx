@@ -83,14 +83,14 @@ describe("the decision Context panel", () => {
   const headings = () => [...ctx().querySelectorAll("h2")].map((e) => e.textContent);
 
   describe("A4.1 the question opens its Context", () => {
-    it("the question text is the button; pressing it reads needs:context with the box's key and opens the panel titled by the question", async () => {
+    it("the question text is the button; pressing it reads needs:context with the box's key and opens the panel, headed 'Why #13 needs you' for a task's decision", async () => {
       await mountCard(withKey());
       expect(ctx().hasAttribute("open")).toBe(false);
       expect(questionEl().querySelector("button")!.textContent).toContain("Reels from other accounts");
       await openIt();
       expect(ctx().hasAttribute("open")).toBe(true);
       expect(api.calls.needsContext).toEqual([[{ key: KEY }]]);
-      expect(ctx().querySelector("h1")!.textContent).toContain("Reels from other accounts");
+      expect(ctx().querySelector("h1")!.textContent).toBe("Why #13 needs you");
       expect(ctx().querySelector(".wm-pill")!.textContent).toBe("Context");
     });
 
@@ -106,9 +106,8 @@ describe("the decision Context panel", () => {
       await mountCard(withKey());
       await openIt();
       expect(headings()).toEqual(["What led here", "What the rule says", "The options", "If it waits"]);
-      expect(ctx().textContent).toContain("17 Dec 21:46 · The tech lead flagged that place pages show content posted by other people.");
-      expect(ctx().textContent).toContain("Add a “Report reel” button");
-      expect(ctx().textContent).toContain("About a day · Adds a report button before launch.");
+      expect(ctx().textContent).toContain("17 Dec 21:46: The tech lead flagged that place pages show content posted by other people.");
+      expect(ctx().textContent).toContain("Add a “Report reel” button (recommended): About a day · Adds a report button before launch.");
       expect(ctx().textContent).toContain("Outside testers can’t be invited yet.");
       expect(ctx().textContent).toMatch(/Written by Manta today at .* from the question\./);
     });
@@ -186,10 +185,11 @@ describe("the decision Context panel", () => {
       expect(document.querySelector('dialog[data-testid="wm-task-panel"][open]')).not.toBeNull();
     });
 
-    it("a task question (not a tracker hold) opens its context by the key the box named, and has no Open #n", async () => {
+    it("a task question (not a tracker hold) opens its context by the key the box named, headed by the question, and has no Open #n", async () => {
       await mountCard(needsData({ questions: [question({ contextKey: "q:task:sq_1" })] }));
       await openIt();
       expect(api.calls.needsContext).toEqual([[{ key: "q:task:sq_1" }]]);
+      expect(ctx().querySelector("h1")!.textContent).toBe("Turn on the measurement?");
       expect([...ctx().querySelectorAll("button")].some((b) => /^Open /.test(b.textContent ?? ""))).toBe(false);
     });
   });

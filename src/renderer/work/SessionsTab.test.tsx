@@ -65,6 +65,15 @@ describe("the Sessions tab", () => {
       expect(qa("section")[0].querySelectorAll('[data-testid="wm-session-row"]')[1].textContent).toContain("you started it");
     });
 
+    it("a conversation says when it last had a message, where the store knows", async () => {
+      const at = new Date(2026, 11, 16, 10, 13).getTime();
+      act(() => void useStore.setState({ status: { envie: { 0: { running: false, subagents: 0, attention: false, lastMessageAt: Date.now() - 60_000 }, 1: { running: false, subagents: 0, attention: false, lastMessageAt: at } } } as never }));
+      await open(read(fleet([])));
+      const [main, chat] = qa("section")[0].querySelectorAll('[data-testid="wm-session-row"] small');
+      expect(main.textContent).toMatch(/^last active today at /);
+      expect(chat.textContent).toMatch(/^you started it · last active .*16/);
+    });
+
     it("the running agent sessions come first and breathe; the finished ones are folded under 'N finished …' and do not", async () => {
       await open(tasks());
       const agent = qa("section")[1];
