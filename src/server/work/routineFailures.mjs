@@ -44,7 +44,7 @@ export function createRoutineFailures({ handle }) {
 
 /**
  * The failed runs nobody has picked up (work modes S2, round 9 §2): per routine, and in all. A run counts while it failed (or timed out) in the last 24 hours
- * and nothing has taken it up. Picked up means any of:
+ * and nothing has taken it up, and its routine is still active (a paused one isn't counted: nothing will run it again). Picked up means any of:
  *  - re-run: the routine has a newer run (a later scheduled one, Run now, a retry queued), whatever came of it; a `skipped` slot is not a run;
  *  - asked about: the run was put in a chat (the person's "send to chat", or a card);
  *  - picked up: the request store says so (`failurePickedUp(run)`: the run's item was closed, has a newer run, is held or has a launch waiting).
@@ -56,10 +56,11 @@ export function createRoutineFailures({ handle }) {
 export function failedUnpickedOf(store, t, { failurePickedUp = null, log = () => {} } = {}) {
   const newest = new Map();
   for (const r of store.runs) if (r.status !== "skipped" && r.seq > (newest.get(r.routineId) ?? 0)) newest.set(r.routineId, r.seq);
-  const known = new Set(store.routines.map((r) => r.id));
+  // a paused routine (or one the box disabled) has nothing running that could pick its failure up: it isn't on the Schedules badge
+  const active = new Set(store.routines.filter((r) => r.enabled !== false).map((r) => r.id));
   const by = {};
   for (const r of store.runs) {
-    if ((r.status !== "failed" && r.status !== "timed_out") || r.endedAt == null || t - r.endedAt > FAILED_UNPICKED_WINDOW_MS || !known.has(r.routineId)) continue;
+    if ((r.status !== "failed" && r.status !== "timed_out") || r.endedAt == null || t - r.endedAt > FAILED_UNPICKED_WINDOW_MS || !active.has(r.routineId)) continue;
     if (r.seq < (newest.get(r.routineId) ?? 0)) continue; // re-run
     if (r.sent?.length > 0) continue; // asked about
     if (failurePickedUp) {

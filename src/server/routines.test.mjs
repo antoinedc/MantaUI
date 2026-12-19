@@ -3587,6 +3587,43 @@ test("S2 a routine in a folder that belongs to no project has nowhere to put its
   assert.equal(w.run(run.id).artifactRetry, undefined);
 });
 
+test("S2 a late findings report after an 'all clear' first decision is news: the withheld-card decision of the earlier report does not hide it", async () => {
+  const { w, run } = await deliveryRun();
+  await w.report(run.sessionID, { outcome: "nothing", title: "All clear" });
+  await w.endJob(run.id);
+  assert.deepEqual(w.delivered, []);
+  assert.deepEqual(w.run(run.id).delivery, { post: false, newItems: [], stillOpen: 0 });
+  w.t += 10_000;
+  await w.report(run.sessionID, { outcome: "findings", title: "Actually, two problems" });
+  assert.deepEqual(w.delivered.map((d) => [d.rev, d.title]), [[2, "Actually, two problems"]]);
+});
+
+test("S2 the project a run recorded at its start is the one its report goes to, even when the lookup can't answer at its end", async () => {
+  const { w, run } = await deliveryRun();
+  assert.equal(w.run(run.id).projectSlug, "ronda");
+  assert.equal("projectSlug" in runWire(w.run(run.id)), false);
+  delete w.projectOf["/proj"]; // the registry can't place the folder now (it answers "none" when it can't tell)
+  await w.report(run.sessionID, { outcome: "findings" });
+  await w.endJob(run.id);
+  assert.deepEqual(w.delivered.map((d) => d.project), ["ronda"]);
+  assert.equal(w.run(run.id).artifactRev, 1);
+});
+
+test("S2 a run with no recorded project whose lookup throws is retried by the sweep, not given up on", async () => {
+  const { w, run } = await deliveryRun();
+  delete w.store.runs.find((x) => x.id === run.id).projectSlug; // (a run an older box started)
+  await w.report(run.sessionID, { outcome: "findings" });
+  const real = w.projectOf["/proj"];
+  w.projectOf = new Proxy({}, { get: () => { throw new Error("the registry isn't ready"); } });
+  await w.endJob(run.id);
+  assert.deepEqual(w.delivered, []);
+  assert.equal(w.run(run.id).artifactRetry, 1, "left for the sweep");
+  assert.equal(w.run(run.id).artifactRev, undefined, "not marked done");
+  w.projectOf = { "/proj": real };
+  await w.engine.sweep();
+  assert.deepEqual(w.delivered.map((d) => d.project), ["ronda"]);
+});
+
 test("S2 a report that arrives late (within the grace window after the run ended) is delivered again as the newer version", async () => {
   const { w, run } = await deliveryRun();
   await w.report(run.sessionID, { outcome: "findings", title: "First" });
@@ -3669,6 +3706,17 @@ test("S2 a failure is picked up by a re-run: any newer run of the routine, whate
   assert.deepEqual(s.failedUnpickedBy, {});
   // and when that re-run fails too, it is the one that counts, not both
   await w.endJob(again.id, { status: "failed", error: "again" });
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+});
+
+test("S2 a paused routine's failure is not counted; switching it back on counts it again while it is still within the day", async () => {
+  const { w, r, run } = await deliveryRun();
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+  await w.engine.update(r.id, { enabled: false });
+  const s = await w.engine.summary();
+  assert.deepEqual([s.failedUnpicked, s.failedUnpickedBy], [0, {}]);
+  await w.engine.update(r.id, { enabled: true });
   assert.equal((await w.engine.summary()).failedUnpicked, 1);
 });
 

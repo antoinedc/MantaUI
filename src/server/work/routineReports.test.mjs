@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, existsSync, writeFileSync, rmSync, readdirSync
 import { join } from "node:path";
 import { openFixture } from "./artifactFixture.mjs";
 import { createRunLookup } from "./runLookup.mjs";
-import { artifactVerdict, bodyOf, createRoutineReports } from "./routineReports.mjs";
+import { artifactVerdict, bodyOf, createRoutineReports, isAlreadyOpen } from "./routineReports.mjs";
 
 const T0 = 1_800_000_000_000;
 
@@ -80,6 +80,35 @@ test("S2 the artifact is bound to the run's own item, agent and model when the r
     const [row] = r.fx.book.all().rows;
     assert.deepEqual([row.id, row.itemId, row.number, row.agent, row.agentName, row.model], [out.id, item, 7, "agent-dev", "Dev", "anthropic/claude-sonnet"]);
   } finally { r.close(); }
+});
+
+test("S2 two unread runs of one routine are ONE Ready item: the newest report; each run's report is still its own row, and another routine keeps its own", async () => {
+  const r = rig();
+  try {
+    const mine = (over) => r.run({ routineId: "rtn00001", ...over });
+    const first = await r.reports.deliver({ run: mine({ id: "run00000001", endedAt: T0 - 7_200_000 }), routine: r.routine, project: "envie" });
+    const second = await r.reports.deliver({ run: mine({ id: "run00000002", endedAt: T0 - 3_600_000, report: { outcome: "findings", title: "Newer", summary: "", body: "x" } }), routine: r.routine, project: "envie" });
+    assert.deepEqual([first.status, second.status], ["recorded", "recorded"]);
+    assert.deepEqual(r.fx.book.ready({ project: "envie" }).rows.map((x) => x.title), ["Newer"]);
+    assert.equal(r.fx.book.readyCounts().total, 1);
+    assert.equal(r.fx.handle.get("SELECT COUNT(*) AS n FROM artifact").n, 2, "the older report is kept as a row, superseded");
+    assert.equal(r.fx.handle.get("SELECT superseded_by FROM artifact WHERE id=?", first.id).superseded_by, second.id);
+    // a late report of the OLDER run is dated when that run ended: it never supersedes the newer run's
+    await r.reports.deliver({ run: mine({ id: "run00000001", endedAt: T0 - 7_200_000, reportRev: 2, report: { outcome: "findings", title: "Late", summary: "", body: "y" } }), routine: r.routine, project: "envie" });
+    assert.deepEqual(r.fx.book.ready({ project: "envie" }).rows.map((x) => x.title), ["Newer"]);
+    // another routine of the project has its own Ready item
+    await r.reports.deliver({ run: r.run({ id: "run00000009", routineId: "rtn00002", report: { outcome: "findings", title: "Other", summary: "", body: "z" } }), routine: { id: "rtn00002" }, project: "envie" });
+    assert.deepEqual(r.fx.book.ready({ project: "envie" }).rows.map((x) => x.title).sort(), ["Newer", "Other"]);
+  } finally { r.close(); }
+});
+
+test("S2 already-sent is the 'Already sent · still open' test: a held-back card with problems still open and nothing the person sent; a late report with none still open is news", () => {
+  const run = (delivery, sent = []) => ({ id: "r", status: "done", reportCount: 1, report: { outcome: "findings", title: "T" }, delivery, sent });
+  assert.equal(artifactVerdict(run({ post: false, newItems: [], stillOpen: 2 })).reason, "already-sent");
+  assert.equal(artifactVerdict(run({ post: false, newItems: [], stillOpen: 0 })).ok, true, "decided by an earlier 'all clear' report: a late findings report is news");
+  assert.equal(artifactVerdict(run({ post: false, newItems: [], stillOpen: 2 }, [{ via: "composer" }])).ok, true, "the person already put it in a chat: the label is not shown either");
+  assert.equal(artifactVerdict(run({ post: true, newItems: ["a"], stillOpen: 1 })).ok, true);
+  assert.equal(isAlreadyOpen(run(undefined)), false);
 });
 
 test("S2 asking twice for the same revision makes one artifact and leaves one body file", async () => {

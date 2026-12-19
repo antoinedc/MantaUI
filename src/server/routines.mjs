@@ -29,7 +29,7 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
 import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
-import { artifactVerdict } from "./work/routineReports.mjs";
+import { artifactVerdict, isAlreadyOpen } from "./work/routineReports.mjs";
 import { failedUnpickedOf } from "./work/routineFailures.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
@@ -105,8 +105,8 @@ const isLive = (run) => run?.status === "running" || run?.status === "needs_inpu
 // prompt it was sent, persisted BEFORE the session exists so a crash-resend repeats the original, not a rebuild.
 // `chat` / `delivery` (routine runs as background jobs): the project chat picked when the run started, and what the box decided about the run's
 // findings card (what was new, what was already open). Clients read the outcome through `sent` and `alreadyOpen`.
-// `artifactRev` / `artifactRetry` (work modes S2): the report revision handed to the project's artifact book (or found to have nowhere to go), and the one an attempt failed on (the sweep asks again).
-const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry"];
+// `projectSlug` (S2): the project the run started in (a run as a job of its chat). `artifactRev` / `artifactRetry` (work modes S2): the report revision handed to the project's artifact book (or found to have nowhere to go), and the one an attempt failed on (the sweep asks again).
+const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "projectSlug"];
 // `openItems`: the findings a run already sent to the project chat and that are still open (§6.4 of the routines-as-jobs spec).
 const ROUTINE_SERVER_ONLY = ["disabledBy", "openItems"];
 
@@ -458,7 +458,7 @@ export function runWire(run, { memory = true } = {}) {
   for (const k of RUN_SERVER_ONLY) delete out[k];
   if (!memory) out.memoryAtStart = "";
   // A findings run whose problems were all already sent: nothing went to the chat, and the report says why (how many are still open).
-  if (run.delivery && run.delivery.post === false && run.delivery.stillOpen > 0 && !(run.sent?.length > 0)) out.alreadyOpen = run.delivery.stillOpen;
+  if (isAlreadyOpen(run)) out.alreadyOpen = run.delivery.stillOpen;
   return out;
 }
 export function routineWire(routine, projectName = null) {
@@ -1939,7 +1939,7 @@ export function createRoutinesEngine(deps) {
       }
       const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable });
       const jobId = `job_${randomBytes(16).toString("hex")}`;
-      const saved = await patchRun(run.id, { agentKey, openingText, jobId, via: "job", chat: { sessionId: chat.sessionId, chatName: chat.chatName ?? project.name ?? "project" } });
+      const saved = await patchRun(run.id, { agentKey, openingText, jobId, via: "job", projectSlug: project.slug, chat: { sessionId: chat.sessionId, chatName: chat.chatName ?? project.name ?? "project" } });
       if (!saved) return;
       const res = await jobs.start({
         prompt: openingText,
@@ -2374,13 +2374,11 @@ export function createRoutinesEngine(deps) {
     if (reportsInFlight.has(key)) return;
     reportsInFlight.add(key);
     try {
-      let project = null;
-      try {
-        project = chats ? await chats.projectOf(routine.directory) : null;
-      } catch (e) {
-        throw new Error(`couldn't tell which project ${routine.directory} belongs to: ${e?.message ?? e}`);
-      }
-      if (project?.slug) await deliverReport({ run, routine, project: project.slug });
+      // the project the run started in (recorded at start: the registry may be unreadable now, and the lookup answers "none" when it can't tell);
+      // a run with none recorded (a headless one, an older record) is asked, and a lookup that throws reaches the sweep's retry below
+      let slug = typeof run.projectSlug === "string" && run.projectSlug ? run.projectSlug : null;
+      if (!slug && chats) slug = (await chats.projectOf(routine.directory))?.slug ?? null;
+      if (slug) await deliverReport({ run, routine, project: slug });
       await txn(async (store, touch) => {
         const r = store.runs.find((x) => x.id === run.id);
         if (!r) return;

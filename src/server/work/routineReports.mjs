@@ -5,10 +5,13 @@
 // What it records, and what it deliberately doesn't:
 //  - only a run that ENDED `done` with a report it FILED (`reportCount > 0`) whose outcome is `findings`. "Nothing to report" makes no artifact (it stays on the
 //    Schedules page), and a report the box made from the run's last message (the run never filed one) is a guess, not a report: it isn't one either;
-//  - a report whose every problem the project chat was already told about (its findings card was withheld as "still open": `delivery.post === false`) is not
-//    news, so it is not a second Ready item for the same open problems either; it stays on the Schedules page as "Already sent · still open";
+//  - a report whose every problem the project chat was already told about (its findings card was withheld as "still open") is not news, so it is not a second
+//    Ready item for the same open problems either; it stays on the Schedules page as "Already sent · still open" (`isAlreadyOpen`, the very test of that label);
+//    a late report that has no still-open problem is news, whatever the run's first decision was;
+//  - ONE Ready item per routine: the version key is the routine, so the newest report supersedes the older ones (read or not: the Artifacts tab shows the newest);
+//    the history of every run stays on the Schedules page. The source key is per run and revision, so asking twice changes nothing;
 //  - the body is the report's summary and body, in a file (the row never holds it), written before the row; the row is one idempotent step on
-//    `routine-run:<run>:<report revision>`, so a late report (a newer revision) is a newer version of the same artifact and supersedes the first;
+//    `routine-run:<run>:<report revision>`; it is dated when its run ended (also a late revision), so a late report of an older run never supersedes a newer run's;
 //  - nothing here opens routines.json, delegate-jobs.json or the opencode database: the run record is handed in, the producer comes from the request store by key.
 import { randomUUID } from "node:crypto";
 
@@ -20,13 +23,19 @@ export function bodyOf(report) {
   return [report.summary, report.body].map((s) => (typeof s === "string" ? s.trim() : "")).filter(Boolean).join("\n\n") || report.title;
 }
 
+/**
+ * Did the findings card hold back because every problem was already sent, with some still open and nothing the person sent since? The same test as the run's
+ * "Already sent · still open" line (routines.mjs `runWire`), so the page and the artifact agree.
+ */
+export const isAlreadyOpen = (run) => run?.delivery?.post === false && run.delivery.stillOpen > 0 && !(run.sent?.length > 0);
+
 /** Does this run's report become an artifact? A reason (the tests and the replay read it) when not. */
 export function artifactVerdict(run) {
   if (!run || run.status !== "done") return { ok: false, reason: "not-done" };
   const report = run.report;
   if (!report || report.outcome !== "findings") return { ok: false, reason: report ? "nothing-to-report" : "no-report" };
   if (!(run.reportCount > 0)) return { ok: false, reason: "synthesized" };
-  if (run.delivery?.post === false) return { ok: false, reason: "already-sent" };
+  if (isAlreadyOpen(run)) return { ok: false, reason: "already-sent" };
   return { ok: true };
 }
 
@@ -50,13 +59,13 @@ export function createRoutineReports({ book, runs, writeBody, removeBody, now = 
     let out;
     try {
       out = book.record({
-        id, sourceKey: `routine-run:${run.id}:${rev}`, versionKey: `routine-run:${run.id}`,
+        id, sourceKey: `routine-run:${run.id}:${rev}`, versionKey: `routine:${routine?.id ?? run.routineId}`,
         project, itemId: who.itemId ?? null, requestId: who.requestId ?? null, jobId: who.jobId ?? run.jobId ?? null, sessionId: run.sessionID ?? null,
         kind: "report", source: SOURCE, title: report.title, preview: text.replace(/\s+/g, " ").trim().slice(0, PREVIEW_CHARS),
         payload: { bodyFile: `${id}.md`, chars: text.length, routineId: routine?.id ?? run.routineId, runId: run.id },
         size: Buffer.byteLength(text, "utf8"), agent: who.agent ?? null, agentName: who.agentName ?? null, model: who.model ?? null, forUser: true,
-        // the first report is dated when the run ended (a repair days later keeps the honest time); a late one when it arrived
-        createdAt: rev > 1 ? now() : (run.endedAt ?? now()),
+        // dated when the run ended (a repair days later keeps the honest time, and a late report of an older run can't supersede a newer run's)
+        createdAt: run.endedAt ?? now(),
       });
     } catch (e) {
       await removeBody(id).catch((r) => console.warn("[routine-reports] couldn't remove an unused body:", r?.message ?? r));
