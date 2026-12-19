@@ -1061,11 +1061,13 @@ export function describeBackgroundCompaction({ beforeTokens, afterTokens, away }
 }
 
 // Human label per subscription provider. Mirrors SUBSCRIPTION_PROVIDERS in
-// src/server/subscriptionProviders.mjs. One entry per registry row.
+// src/server/subscriptionProviders.mjs. One entry per registry row (Kimi For
+// Coding is one per region on opencode 2.0.30).
 export const AUTH_PROVIDER_LABELS = {
   anthropic: "Claude",
   openai: "Codex",
-  "kimi-for-coding": "Kimi",
+  "kimi-code-plan-cn": "Kimi (kimi.com)",
+  "kimi-code-plan-global": "Kimi (kimi.ai)",
   "opencode-go": "OpenCode Go",
 };
 
@@ -1073,7 +1075,9 @@ export const AUTH_PROVIDER_LABELS = {
 const ACCOUNTS_IDS = {
   anthropic: "claude",
   openai: "codex",
-  "kimi-for-coding": "kimi",
+  // Kimi has no seat alias: the accounts screen is focused by the row's own id.
+  "kimi-code-plan-cn": "kimi-code-plan-cn",
+  "kimi-code-plan-global": "kimi-code-plan-global",
   "opencode-go": "opencode-go",
 };
 

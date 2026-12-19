@@ -599,7 +599,7 @@ final class AccountsFlowTests: XCTestCase {
     }
 
     private let openai = SubscriptionStatus(id: "openai", label: "Codex", plan: "ChatGPT Plus / Pro", connected: false)
-    private let kimi = SubscriptionStatus(id: "kimi-for-coding", label: "Kimi", console: "https://www.kimi.com/code/console", connected: false)
+    private let kimi = SubscriptionStatus(id: "kimi-code-plan-cn", label: "Kimi", console: "https://www.kimi.com/code/console", connected: false)
 
     @MainActor
     func testAKeyThatTheBoxRejectsKeepsTheFormAndClearsTheSecret() async {
@@ -639,7 +639,7 @@ final class AccountsFlowTests: XCTestCase {
                 case "key": return .result(#"{"action":"key","ok":true}"#)
                 case "status":
                     statusReads += 1
-                    return .result(#"{"action":"status","providers":[{"id":"kimi-for-coding","label":"Kimi","connected":\#(statusReads >= 1 ? "true" : "false")}]}"#)
+                    return .result(#"{"action":"status","providers":[{"id":"kimi-code-plan-cn","label":"Kimi","connected":\#(statusReads >= 1 ? "true" : "false")}]}"#)
                 default: return .result("null")
                 }
             case "opencode:restart": return .result(#"{"ok":true}"#)

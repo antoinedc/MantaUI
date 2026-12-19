@@ -703,7 +703,8 @@ const opencodeProviderAuth = (req: unknown): Promise<{ action: "status"; provide
     providers: [
       { id: "anthropic", label: "Claude", plan: "Claude Pro / Max", console: null, docs: "https://claude.com/pricing", connected: true },
       { id: "openai", label: "Codex", plan: "ChatGPT Plus / Pro", console: null, docs: "https://openai.com/chatgpt/pricing", connected: false },
-      { id: "kimi-for-coding", label: "Kimi", plan: "Kimi For Coding", console: "https://www.kimi.com/code/console", docs: "https://kimi.com/code/docs/en/third-party-tools/opencode.html", connected: false },
+      { id: "kimi-code-plan-cn", label: "Kimi (kimi.com)", plan: "Kimi For Coding", console: "https://www.kimi.com/code/console", docs: "https://kimi.com/code/docs/en/third-party-tools/opencode.html", connected: false },
+      { id: "kimi-code-plan-global", label: "Kimi (kimi.ai)", plan: "Kimi For Coding", console: "https://www.kimi.ai/code/console", docs: "https://kimi.com/code/docs/en/third-party-tools/opencode.html", connected: false },
     ],
   });
 };

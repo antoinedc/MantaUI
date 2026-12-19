@@ -2,6 +2,13 @@
 
 Status: **spec / evaluation. Not implemented.** Written 2026-07-27.
 
+> **Update 2026-12-17 (opencode 2.0.30):** this spec predates opencode 2.x and
+> names the Kimi provider `kimi-for-coding`. 2.0.30 no longer has that
+> provider (`GET /api/integration/kimi-for-coding` → 404); Kimi For Coding is
+> now one provider per region — `kimi-code-plan-cn` (kimi.com) and
+> `kimi-code-plan-global` (kimi.ai) — and `kimi-for-coding` survives only as a
+> model id. Read every `kimi-for-coding` provider id below as those two.
+
 Goal: let a user connect a **paid AI subscription** (Claude Max, ChatGPT
 Plus/Pro via Codex, Kimi For Coding, …) from inside MantaUI, with adding the
 Nth provider being a registry edit rather than a feature.

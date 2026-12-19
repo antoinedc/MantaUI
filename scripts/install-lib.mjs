@@ -336,7 +336,7 @@ async function fetchWithTimeout(fetchFn, url, timeoutMs) {
 // when zero providers are connected.
 //
 // Three providers are in scope (BET-308); the IDs match opencode's
-// /provider endpoint contract (anthropic, openai, kimi-for-coding).
+// /provider endpoint contract (anthropic, openai, kimi-code-plan-cn / -global).
 // `opencode auth login -p <id>` is the verified non-interactive
 // invocation that skips opencode's interactive provider picker
 // (verified live against opencode 1.15.12).

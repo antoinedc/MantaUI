@@ -80,15 +80,29 @@ export const SUBSCRIPTION_PROVIDERS = [
     console: null,
     docs: "https://openai.com/chatgpt/pricing",
   },
+  // Kimi For Coding is two memberships with two separate API keys: opencode
+  // 2.0.30 retired the single `kimi-for-coding` integration (GET
+  // /api/integration/kimi-for-coding → 404 IntegrationNotFoundError) and
+  // lists one per region. A key only works on the region that issued it, so
+  // each region is its own row and the user connects the one their key is from.
+  // Both report only an API-key method (plus an env var), so they take the
+  // generic API-key path: `prefer` is empty on purpose, not an oversight.
   {
-    id: "kimi-for-coding",
-    label: "Kimi",
+    id: "kimi-code-plan-cn",
+    label: "Kimi (kimi.com)",
     plan: "Kimi For Coding",
-    // opencode reports no auth methods for this provider; it takes the generic
-    // API-key path. This empty array is correct, not an oversight.
     prefer: [],
     detect: [],
     console: "https://www.kimi.com/code/console",
+    docs: "https://www.kimi.com/code/docs/en/third-party-tools/opencode.html",
+  },
+  {
+    id: "kimi-code-plan-global",
+    label: "Kimi (kimi.ai)",
+    plan: "Kimi For Coding",
+    prefer: [],
+    detect: [],
+    console: "https://www.kimi.ai/code/console",
     docs: "https://www.kimi.com/code/docs/en/third-party-tools/opencode.html",
   },
   {
