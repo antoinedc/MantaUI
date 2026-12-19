@@ -12,9 +12,6 @@ import { useStore } from "../store";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { statusSentence } from "../../shared/workWords.mjs";
 
-const openProject = vi.hoisted(() => vi.fn<(slug: string) => Promise<void>>());
-vi.mock("../shell/openProject", async (importOriginal) => ({ ...(await importOriginal<typeof import("../shell/openProject")>()), openProject }));
-
 import { Home } from "./Home";
 import { LOADER_DELAY_MS } from "./DelayedLoader";
 import { art, facts, homeData, needsData, question } from "./homeFixtures";
@@ -25,13 +22,13 @@ describe("Home", () => {
   let h: Harness | null = null;
   let api: MockApi;
   let onOpenNeedsPage: ReturnType<typeof vi.fn>;
+  let onOpenProject: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     resetStore();
     useStore.setState({ drafts: [], activeDraftId: null });
-    openProject.mockReset();
-    openProject.mockResolvedValue(undefined);
     onOpenNeedsPage = vi.fn();
+    onOpenProject = vi.fn();
   });
   afterEach(() => {
     h?.unmount();
@@ -41,7 +38,7 @@ describe("Home", () => {
 
   const open = async (overrides: Record<string, unknown> = {}, needs: NeedsYou | null = needsData({ questions: [question()] })) => {
     ({ api } = installMockApi({ workHome: () => Promise.resolve(homeData()), artifactsReady: () => Promise.resolve({ rows: [art()], counts: { byProject: { envie: 1 }, total: 1 } }), agentsList: () => Promise.resolve([]), ...overrides }));
-    h = mount(<Home needs={needsRead(needs)} onOpenNeedsPage={onOpenNeedsPage as () => void} />);
+    h = mount(<Home needs={needsRead(needs)} onOpenNeedsPage={onOpenNeedsPage as () => void} onOpenProject={onOpenProject as () => void} />);
     await h.flush();
   };
   const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
@@ -70,7 +67,7 @@ describe("Home", () => {
       h!.unmount();
       const onOpenMenu = vi.fn();
       ({ api } = installMockApi({ workHome: () => Promise.resolve(homeData()), artifactsReady: () => Promise.resolve({ rows: [], counts: { byProject: {}, total: 0 } }), agentsList: () => Promise.resolve([]) }));
-      h = mount(<Home needs={needsRead(needsData())} onOpenNeedsPage={() => {}} onOpenMenu={onOpenMenu} />);
+      h = mount(<Home needs={needsRead(needsData())} onOpenNeedsPage={() => {}} onOpenProject={() => {}} onOpenMenu={onOpenMenu} />);
       await h.flush();
       await press(q('.wm-top [aria-label="Menu"]')!);
       expect(onOpenMenu).toHaveBeenCalledTimes(1);
@@ -95,30 +92,11 @@ describe("Home", () => {
       expect(card("cantina").querySelector(".wm-sent")!.textContent).toContain("Next up: #88");
     });
 
-    it("opens the project's conversation", async () => {
+    it("a card opens the project's page (P2), by its slug", async () => {
       await open();
       await press(card("envie"));
-      expect(openProject).toHaveBeenCalledWith("envie");
-    });
-
-    it("says why when the conversation can't be opened, and can be pressed again", async () => {
-      openProject.mockRejectedValueOnce(new Error("its folder couldn't be found"));
-      await open();
-      await press(card("envie"));
-      await h!.flush();
-      expect(useStore.getState().appToasts.map((t) => [t.tone, t.message])).toEqual([["error", "Couldn’t open Envie: its folder couldn't be found."]]);
-      expect((card("envie") as HTMLButtonElement).disabled).toBe(false);
-      await press(card("envie"));
-      expect(openProject).toHaveBeenCalledTimes(2);
-    });
-
-    it("a second press while one is opening opens nothing more", async () => {
-      openProject.mockImplementation(() => new Promise(() => {}));
-      await open();
-      await press(card("envie"));
-      await press(card("envie"));
-      await press(card("leasebot"));
-      expect(openProject).toHaveBeenCalledTimes(1);
+      await press(card("cantina"));
+      expect(onOpenProject.mock.calls).toEqual([["envie"], ["cantina"]]);
     });
   });
 

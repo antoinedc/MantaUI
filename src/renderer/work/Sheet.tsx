@@ -97,7 +97,17 @@ export function useModalDialog(open: boolean, onClose: () => void, children: Rea
   return { ref, content: open || mounted ? (open ? children : kept.current) : null };
 }
 
-export function Sheet({ open, onClose, title, header, children, testId }: { open: boolean; onClose: () => void; title: ReactNode; /** Above the title: a status pill. */ header?: ReactNode; children: ReactNode; testId?: string }) {
+export function Sheet({ open, onClose, title, header, subtitle, children, testId }: {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  /** Above the title: a status pill. */
+  header?: ReactNode;
+  /** Under the title: one muted line ("Started from … · 09:41"). */
+  subtitle?: ReactNode;
+  children: ReactNode;
+  testId?: string;
+}) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
   const { ref, content } = useModalDialog(open, onClose, children, () => headingRef.current?.focus());
@@ -112,6 +122,7 @@ export function Sheet({ open, onClose, title, header, children, testId }: { open
         <h1 id={titleId} ref={headingRef} tabIndex={-1} className="wm-sheet-title">
           {title}
         </h1>
+        {subtitle ? <div className="wm-sheet-sub">{subtitle}</div> : null}
       </div>
       {content}
     </dialog>

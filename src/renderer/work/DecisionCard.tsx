@@ -10,6 +10,7 @@ import { useId, useRef, useState } from "react";
 import { Button } from "../Button";
 import { errText } from "../agents/agentsView";
 import type { Decision, DecisionOption, Settled } from "./needsCards";
+import { TaskRefs } from "./TaskRefs";
 
 export type Answer = { option: DecisionOption } | { text: string };
 
@@ -94,7 +95,11 @@ export function DecisionCard({ decision, projectName, onAnswer, onDismiss, onDon
         </span>
       </div>
       <h3 className="wm-ask-q">{decision.title}</h3>
-      {decision.about && <p className="wm-ask-about">{decision.about}</p>}
+      {decision.about && (
+        <p className="wm-ask-about">
+          <TaskRefs text={decision.about} project={decision.project} disabled={busy != null} />
+        </p>
+      )}
       <fieldset className="wm-opts" disabled={busy != null}>
         <legend>Your answer</legend>
         {decision.options.map((o, i) => (

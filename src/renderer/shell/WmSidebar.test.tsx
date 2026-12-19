@@ -9,8 +9,8 @@ import { useStore } from "../store";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { resetPackageAgentsForTest } from "../packageAgents";
 
-const opens = vi.hoisted(() => ({ project: vi.fn<(slug: string) => Promise<void>>(), manta: vi.fn<(slug: string) => Promise<void>>() }));
-vi.mock("./openProject", async (importOriginal) => ({ ...(await importOriginal<typeof import("./openProject")>()), openProject: opens.project, openManta: opens.manta }));
+const opens = vi.hoisted(() => ({ manta: vi.fn<(slug: string) => Promise<void>>() }));
+vi.mock("./openProject", async (importOriginal) => ({ ...(await importOriginal<typeof import("./openProject")>()), openManta: opens.manta }));
 
 import { WmRail, type RailPage } from "./WmSidebar";
 import { countsData, homeData } from "../work/homeFixtures";
@@ -18,12 +18,11 @@ import { countsData, homeData } from "../work/homeFixtures";
 describe("WmRail", () => {
   let h: Harness | null = null;
   let api: MockApi;
-  const cb = { onHome: vi.fn(), onTeam: vi.fn(), onSchedules: vi.fn(), onSettings: vi.fn(), onNewProject: vi.fn() };
+  const cb = { onHome: vi.fn(), onOpenProject: vi.fn(), onTeam: vi.fn(), onSchedules: vi.fn(), onSettings: vi.fn(), onNewProject: vi.fn() };
 
   beforeEach(() => {
     resetStore();
     resetPackageAgentsForTest();
-    opens.project.mockReset().mockResolvedValue(undefined);
     opens.manta.mockReset().mockResolvedValue(undefined);
     Object.values(cb).forEach((f) => f.mockReset());
   });
@@ -32,9 +31,9 @@ describe("WmRail", () => {
     h = null;
   });
 
-  const open = async (page: RailPage = "home", overrides: Record<string, unknown> = {}) => {
+  const open = async (page: RailPage = "home", overrides: Record<string, unknown> = {}, projectSlug: string | null = null) => {
     ({ api } = installMockApi({ workCounts: () => Promise.resolve(countsData()), workHome: () => Promise.resolve(homeData()), agentsList: () => Promise.resolve([{ slug: "manta", name: "Manta", role: "lead", description: "", isolation: "none", model: null, color: null, builtIn: true }]), ...overrides }));
-    h = mount(<WmRail page={page} {...cb} />);
+    h = mount(<WmRail page={page} projectSlug={projectSlug} {...cb} />);
     await h.flush();
     await h.flush();
   };
@@ -83,7 +82,7 @@ describe("WmRail", () => {
   });
 
   describe("A1.5 every row does something", () => {
-    it("Home, Team, Schedules, Settings and + call their opener, Manta and each project open their conversation", async () => {
+    it("Home, Team, Schedules, Settings and + call their opener, Manta opens its conversation and each project its page", async () => {
       await open();
       await press(row(/^Home/));
       await press(row(/^Team/));
@@ -92,10 +91,10 @@ describe("WmRail", () => {
       await press(q('[aria-label="New project"]')!);
       await press(row(/^Manta/));
       for (const slug of ["envie", "leasebot", "cantina"]) {
-        opens.project.mockClear();
+        cb.onOpenProject.mockClear();
         await press(projectRow(slug));
         await h!.flush();
-        expect(opens.project).toHaveBeenCalledWith(slug);
+        expect(cb.onOpenProject).toHaveBeenCalledWith(slug);
       }
       expect([cb.onHome, cb.onTeam, cb.onSchedules, cb.onSettings, cb.onNewProject].map((f) => f.mock.calls.length)).toEqual([1, 1, 1, 1, 1]);
       expect(opens.manta).toHaveBeenCalledWith("manta");
@@ -103,7 +102,7 @@ describe("WmRail", () => {
 
     it("no button of the rail is inert: pressing each one changes something the test can see", async () => {
       await open();
-      const calls = () => Object.values(cb).reduce((n, f) => n + f.mock.calls.length, 0) + opens.project.mock.calls.length + opens.manta.mock.calls.length;
+      const calls = () => Object.values(cb).reduce((n, f) => n + f.mock.calls.length, 0) + opens.manta.mock.calls.length;
       const buttons = qa("nav button");
       expect(buttons.length).toBe(1 + 1 + 1 + 3 + 3); // Home, Manta, +, three projects, Team, Schedules, Settings
       for (const b of buttons) {
@@ -134,21 +133,20 @@ describe("WmRail", () => {
       expect(row(/^Schedules/).querySelector(".wm-cnt")).toBeNull();
     });
 
-    it("a project that can't be opened says why in a toast, and the rail can be used again", async () => {
-      opens.project.mockRejectedValueOnce(new Error("its folder couldn't be found"));
-      await open();
-      await press(projectRow("envie"));
-      await h!.flush();
-      expect(useStore.getState().appToasts.map((t) => t.message)).toEqual(["Couldn’t open Envie: its folder couldn't be found."]);
-      expect((projectRow("leasebot") as HTMLButtonElement).disabled).toBe(false);
-    });
-
-    it("a second press while a conversation is opening opens nothing more", async () => {
-      opens.project.mockImplementation(() => new Promise(() => {}));
+    it("a project row opens that project's page, by its slug", async () => {
       await open();
       await press(projectRow("envie"));
       await press(projectRow("leasebot"));
-      expect(opens.project).toHaveBeenCalledTimes(1);
+      expect(cb.onOpenProject.mock.calls).toEqual([["envie"], ["leasebot"]]);
+    });
+
+    it("Manta's conversation that can't be opened says why in a toast, and the rail can be used again", async () => {
+      opens.manta.mockRejectedValueOnce(new Error("its folder couldn't be found"));
+      await open();
+      await press(row(/^Manta/));
+      await h!.flush();
+      expect(useStore.getState().appToasts.map((t) => t.message)).toEqual(["Couldn’t open Manta: its folder couldn't be found."]);
+      expect((projectRow("leasebot") as HTMLButtonElement).disabled).toBe(false);
     });
   });
 
@@ -160,6 +158,10 @@ describe("WmRail", () => {
         h!.unmount();
         h = null;
       }
+    });
+    it("a project's page marks that project's row, and no other", async () => {
+      await open("project", {}, "leasebot");
+      expect(qa("nav [aria-current]").map((b) => b.getAttribute("data-slug"))).toEqual(["leasebot"]);
     });
     it("with a conversation on screen (no page) it marks Manta's when Manta's window is the one open, else nothing", async () => {
       useStore.setState({ activeProjectName: "manta-agents", activeWindowByProject: { "manta-agents": 0 } });

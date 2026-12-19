@@ -1,14 +1,15 @@
-// Opening a project's conversation and Manta's own (UI build plan rows 1–3). Until the project page lands (P2) a project opens on its Conversation: the box picks the project's
-// conversation (`agents:open-project-chat`), the window is selected, and the store's navigation counter closes whatever full-pane view was over it. Both outcomes are the caller's:
+// Opening a project's conversation and Manta's own (UI build plan rows 1–3). A project's Conversation tab (P2) asks the box for the project's conversation (`agents:open-project-chat`) and
+// selects its window; the store's navigation counter closes whatever full-pane view was over it, unless the project's page asks to stay (`projectWindowIsActive`). Both outcomes are the caller's:
 // a window opens, or the sentence that says why not is thrown.
 //
-// The project last opened from the new shell is remembered here so the sidebar can mark its row while that window is the one on screen (the box maps a project to its window; the
-// store only knows windows).
+// The project whose window was last opened from the new shell is remembered here (the box maps a project to its window; the store only knows windows). It is set BEFORE the window is
+// selected, so the navigation that selecting causes can tell it was the project's own.
 
 import { useSyncExternalStore } from "react";
 import { openConversation } from "../agents/conversationActions";
 import { openChatWindow } from "../agents/useOpenTask";
 import { errText } from "../agents/agentsView";
+import { resolveSessionOwner, useStore } from "../store";
 
 export type OpenedProject = { slug: string; tmuxSession: string; windowIndex: number } | null;
 
@@ -19,22 +20,54 @@ const subscribe = (l: () => void) => {
   listeners.add(l);
   return () => void listeners.delete(l);
 };
+const notify = () => {
+  for (const l of listeners) l();
+};
+
+/** Is the window on screen the one this project's page opened last? (The navigation that selecting it caused must not close the project's page.) */
+export function projectWindowIsActive(slug: string): boolean {
+  if (opened?.slug !== slug) return false;
+  const s = useStore.getState();
+  return s.activeProjectName === opened.tmuxSession && s.activeWindowByProject[opened.tmuxSession] === opened.windowIndex;
+}
 
 /** The project whose conversation was last opened from the new shell. */
 export const useOpenedProject = (): OpenedProject => useSyncExternalStore(subscribe, () => opened, () => null);
 
 export async function openProject(slug: string): Promise<void> {
   const r = await window.api.agentsOpenProjectChat({ project: slug });
-  await openChatWindow(r.tmuxSession, r.windowIndex);
+  const before = opened;
   opened = { slug, tmuxSession: r.tmuxSession, windowIndex: r.windowIndex };
-  for (const l of listeners) l();
+  try {
+    await openChatWindow(r.tmuxSession, r.windowIndex);
+  } catch (e) {
+    opened = before;
+    throw e;
+  }
+  notify();
+}
+
+/** The window of the conversation `sessionId` (a message of it started a task): selected as the project's. Throws when it is not open any more. */
+export async function openSessionWindow(slug: string, sessionId: string): Promise<void> {
+  await useStore.getState().refresh();
+  const owner = resolveSessionOwner(useStore.getState().projects, sessionId);
+  if (!owner) throw new Error("that conversation isn’t open any more");
+  const before = opened;
+  opened = { slug, tmuxSession: owner.tmuxSession, windowIndex: owner.windowIndex };
+  try {
+    await useStore.getState().activateWindow(owner.tmuxSession, owner.windowIndex);
+  } catch (e) {
+    opened = before;
+    throw e;
+  }
+  notify();
 }
 
 /** Manta's own conversation: its newest, or a first one (the lead's row of today's Agents section does the same). */
 export async function openManta(leadSlug: string): Promise<void> {
   await openConversation(leadSlug, null);
   opened = null;
-  for (const l of listeners) l();
+  notify();
 }
 
 /** The sentence for a failed open, after "Couldn’t open X:". */
