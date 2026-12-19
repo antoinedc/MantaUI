@@ -37,7 +37,7 @@ import type { Api } from "../../shared/api.js";
 import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, WorktreeInfo, DirListing } from "../../shared/types.js";
 import { DEMO_T0, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
 import { demoArtifactsList } from "./demoArtifacts.js";
-import { demoWorkApi } from "./demoWork.js";
+import { demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { annotateView } from "../../server/transcriptView.mjs";
 import { pickDemoState, type DemoState } from "../demoLayout.js";
 import { useStore } from "../store.js";
@@ -771,6 +771,8 @@ export const explicitMethods = {
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
   // Work modes: the r9 mockup's Envie state. Served in every state; nothing reads it unless the work-modes switch is on.
   ...demoWorkApi,
+  // the work-modes Home (`?ui=wm`) shows the mockup's two Envie decisions instead of the fleet demo's
+  ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).get("ui") === "wm" ? demoWmNeedsApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
   ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),
   ...(IS_WORKSPACES ? createDemoWorkspacesApi() : {}),

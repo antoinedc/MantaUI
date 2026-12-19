@@ -15,6 +15,7 @@ import type {
   ActivityRow, ArtifactGet, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
   WorkCounts, WorkHome, WorkItem, WorkProject, WorkStatusState, ArtifactContextText, ContextBlock, ContextSource, NeedsContext,
 } from "../../shared/workTypes.js";
+import type { NeedsYou, TaskQuestion } from "../../shared/types.js";
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -289,7 +290,10 @@ const artifactsGet = async ({ id, markSeen }: { id: string; markSeen?: boolean }
   const a = bySeed.get(id);
   if (!a) throw new Error("Artifact not found");
   if (markSeen) readyState.set(id, { seenAt: nowMs(), ...readyState.get(id) });
-  return { row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available", context: ARTIFACT_CONTEXTS[id] ?? null };
+  return {
+    row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available", context: ARTIFACT_CONTEXTS[id] ?? null,
+    ...(a.kind === "file" ? { file: { sessionId: "ses_demo_envie", name: a.title.replace(/[^\w.-]+/g, "-").toLowerCase() + ".zip", mime: "application/zip" } } : {}),
+  };
 };
 
 const write = (id: string, patch: { seenAt?: number; dismissedAt?: number }) => {
@@ -307,4 +311,47 @@ export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | 
   artifactsSeen: async ({ id }) => write(id, { seenAt: nowMs() }),
   artifactsDismiss: async ({ id }) => write(id, { dismissedAt: nowMs() }),
   onWorkChanged: subscribe(workHeard), onArtifactsChanged: subscribe(artifactsHeard), onNeedsContext: subscribe(contextHeard),
+};
+
+
+// ---- Needs you, in the mockup's Envie state (`?demo&ui=wm`): the two decisions of r9 `#needs`, asked by the tech lead and the product manager. ----------------------------------
+
+const question = (id: string, agentSlug: string, agentName: string, text: string, options: Array<[string, string]>, askedMinutesAgo: number): TaskQuestion => ({
+  id, rootJobId: "", jobId: "", parentSessionID: "ses_demo_envie", agentSlug, agentName, project: "envie", taskName: "",
+  questions: [{ question: text, options: options.map(([label, description]) => ({ label, description })), multiple: false }],
+  state: "open", askedAt: ago(askedMinutesAgo), answeredAt: null, answer: null, delivery: null, delivering: null, error: null,
+});
+
+const wmNeeds = (): NeedsYou => ({
+  questions: [
+    question("sq_demo000000000013", "tech-lead", "tech lead", "Reels from other accounts show on a place page. What should happen before outside testers join?", [
+      ["Add a “Report reel” button (Recommended)", "Dev builds it next, about a day. Outside testers can join once it ships."],
+      ["Hide other accounts' reels", "About an hour. Place pages show only Envie's own reels until a report button exists."],
+    ], 2 * 24 * 60),
+    question("sq_demo000000000074", "product-manager", "product manager", "Turn on the audio-vs-naming measurement in production?", [
+      ["Turn it on (Recommended)", "Goes live with the next deploy. Switches itself off after 30 minutes if more than 1 in 10 reels disagree."],
+      ["Not yet", "Stays built but off. Manta asks again after the naming queue ships."],
+    ], 9 * 60 + 46),
+  ],
+  changes: [], reviews: [], count: 2,
+});
+
+/** The Needs-you read and its two writes for the work-modes Home in the demo: answering or dismissing resolves, as the box does, and the next read no longer lists the question. */
+const settled = new Set<string>();
+export const demoWmNeedsApi: Pick<Api, "agentsNeedsYou" | "agentsQuestionAnswer" | "agentsQuestionDismiss"> = {
+  agentsNeedsYou: async () => {
+    const all = wmNeeds();
+    const questions = all.questions.filter((q) => !settled.has(q.id));
+    return { ...all, questions, count: questions.length };
+  },
+  agentsQuestionAnswer: async ({ id }) => {
+    settled.add(id);
+    version += 1;
+    return { ...wmNeeds().questions.find((q) => q.id === id)!, state: "answered" };
+  },
+  agentsQuestionDismiss: async ({ id }) => {
+    settled.add(id);
+    version += 1;
+    return { ...wmNeeds().questions.find((q) => q.id === id)!, state: "dismissed" };
+  },
 };

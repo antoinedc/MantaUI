@@ -128,6 +128,31 @@ describe("useWorkRead", () => {
     expect(reads).toBe(2);
   });
 
+  it("P0 review note: the hint filter belongs to the hook's restart key: the same screen shown for another project listens for THAT project, and for nothing of the old one", async () => {
+    h = mount(<Probe read={read} hints={{ project: "envie" }} />);
+    await h.flush();
+    expect(reads).toBe(1);
+    // the same screen, the same `key`, another project: no new read is asked for by the caller, the hook must restart on its own
+    h.rerender(<Probe read={read} hints={{ project: "ronda" }} />);
+    await h.flush();
+    expect(reads).toBe(2);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    emitWork(["envie"]);
+    await settle(1100);
+    expect(reads).toBe(2); // envie is no longer what this screen shows
+    emitWork(["ronda"]);
+    await settle(1100);
+    expect(reads).toBe(3);
+    // and an artifacts screen that stops being one, or one that starts to be, is re-subscribed the same way
+    vi.useRealTimers();
+    h.rerender(<Probe read={read} hints={{ project: "ronda", artifacts: true }} />);
+    await h.flush();
+    expect(artifacts.size).toBe(1);
+    h.rerender(<Probe read={read} hints={{ project: "ronda" }} />);
+    await h.flush();
+    expect(artifacts.size).toBe(0);
+  });
+
   it("stops listening when the screen goes away", async () => {
     h = mount(<Probe read={read} hints={{ project: "envie", artifacts: true, needsContext: "k" }} />);
     await h.flush();

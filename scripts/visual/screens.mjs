@@ -994,7 +994,7 @@ export const SCREENS = [
   },
   {
     id: "topics-new",
-    title: "Project chat — a brand-new project (no topics yet: no status buttons, no All topics button)",
+    title: "Project chat — a brand-new project (no topics yet: no All topics button)",
     url: topicsUrl("new"),
     ready: '[data-screen="session"]',
     mockup: TOPICS_MOCKUP,
@@ -1008,7 +1008,7 @@ export const SCREENS = [
     title: "Project chat — two topics going, two plain-chat rounds, a 'This became a topic' line and a card",
     url: topicsUrl("two"),
     ready: '[data-screen="session"]',
-    final: '[data-testid="topic-status-bar"]',
+    final: '[data-testid="topic-card"]',
     mockup: TOPICS_MOCKUP,
     mockupActions: topicsMockup(2),
     mockupRegion: ".conv",
@@ -1017,12 +1017,12 @@ export const SCREENS = [
   },
   {
     id: "topics-back",
-    title: "Project chat — back after a week (waiting topic first, status buttons, cards, Since you were here)",
+    title: "Project chat — back after a week (cards, Since you were here)",
     url: topicsUrl("back"),
     ready: '[data-screen="session"]',
-    final: '[data-testid="topic-status-bar"]',
+    final: '[data-testid="topic-card"]',
     actions: async (page) => {
-      await page.locator('[data-testid="topic-status-bar"]').waitFor();
+      await page.locator('[data-testid="topic-card"]').first().waitFor();
       await page.mouse.move(0, 0);
     },
     mockup: TOPICS_MOCKUP,
@@ -1030,27 +1030,6 @@ export const SCREENS = [
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
     surfacesClosed: topicsSurfaces(5),
-  },
-  {
-    id: "topics-focus",
-    title: "Project chat — one topic focused: its messages only, 'Replying in …' chip, the focus line",
-    url: topicsUrl("focus"),
-    ready: '[data-screen="session"]',
-    final: '[data-testid="topic-focus-line"]',
-    actions: async (page) => {
-      await page.locator('[data-testid="topic-status-button"][data-group="inProgress"]').click();
-      await page.locator('[data-testid="topic-status-row"][data-topic-id="t_quote"]').click();
-      await page.locator('[data-testid="topic-focus-line"]').waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: TOPICS_MOCKUP,
-    mockupActions: async (page) => {
-      await topicsMockup(3)(page);
-      await page.locator("#chips .chip").nth(2).click();
-    },
-    mockupRegion: ".conv",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(1),
   },
   {
     id: "topics-move",

@@ -159,7 +159,14 @@ export type ContextBlock<T = ArtifactContextText | QuestionContextText> = {
   stale: boolean;
 };
 
-export type ArtifactGet = { row: ArtifactRow; body?: string | null; context: ContextBlock<ArtifactContextText> | null; availability: ArtifactAvailability };
+/** `file`: a file artifact's place in the outbox (`~/.manta-outbox/<sessionId>/<name>`), which is what the download route serves; only on a `file` row. */
+export type ArtifactGet = {
+  row: ArtifactRow;
+  body?: string | null;
+  context: ContextBlock<ArtifactContextText> | null;
+  availability: ArtifactAvailability;
+  file?: { sessionId: string | null; name: string | null; mime: string | null };
+};
 
 /** `artifacts:seen` / `artifacts:dismiss`. */
 export type ArtifactWrite = { ok: boolean; row: ArtifactRow };

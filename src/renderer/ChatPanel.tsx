@@ -3926,12 +3926,6 @@ export function ChatPanel({
         />
       ) : (
       <>
-      {/* The topic chips (consolidated work, phase 3): one toggle per active topic; the selected one is the reply target. */}
-      {topics.chips && (
-        <div className="shrink-0">
-          <MeasureColumn>{topics.chips}</MeasureColumn>
-        </div>
-      )}
       <Composer
         {...composer.composerProps}
         showHandoffMode={!agentChat}

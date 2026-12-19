@@ -1,16 +1,16 @@
 // Everything the chat panel needs to draw topics, in one hook (consolidated work, phase 3), so ChatPanel itself grows by a handful of
-// lines: the status buttons above the composer, the selection (focus + reply target), the object the transcript draws topics from, the
-// "All topics" header button, the "seen" reports, and the key that leaves a focus.
+// lines: the selection (focus + reply target), the object the transcript draws topics from, the "All topics" header button, the "seen"
+// reports, and the key that leaves a focus. (The status buttons and the "Replying in" chip above the composer are gone, in both shells:
+// work modes P1; a topic is now only reached from the All topics panel.)
 //
-// It is inert — `active` false, nothing drawn — on a box without topics and in any chat that is not the project chat: the chat then
-// draws exactly as before.
+// It is inert — `active` false, nothing drawn, nothing read — on a box without topics, in any chat that is not the project chat, and in the work-modes shell
+// (phase 0 stopped creating topics, so there is nothing new to show and the new shell makes no topic read): the chat then draws exactly as before.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
 import type { OpencodeMessage, OpencodePart } from "../../shared/types";
 import type { TopicSummary } from "../../shared/topicsWire";
 import { nowMs } from "../clock";
 import { shownRightPanel, toggleTopicsPanel, useShownRightPanel } from "../explorer/explorerStore";
-import { TopicStatusBar } from "./TopicStatusBar";
 import { TopicFocusHeader } from "./TopicFocusHeader";
 import { cardAnchoredIn, extrasByMessage, focusedJobKeys, focusedMessageIds, foldedResultIds, type TopicExtra } from "./focus";
 import { isSupportedMembership, isSupportedThread, selectableTopic, selectionStillValid, showAllTopicsButton, whenLabel, type SupportedMembership } from "./model";
@@ -18,12 +18,11 @@ import { reportLeft, setSeenTarget } from "./seenTracker";
 import { getTopicsEntry, registerTopicSelect, setTopicFocus, useTopicsEntry, watchTopics } from "./topicsStore";
 import type { TopicsTranscript } from "./types";
 import { withViewTransition } from "./viewTransition";
+import { useWorkModes } from "../work/workModes";
 
 export type ProjectTopics = {
   /** This chat is the project chat of a box with topics: the status bar, focus and cards are drawn. */
   active: boolean;
-  /** The status bar (three group buttons and the "Replying in" chip) for above the composer; null when there is nothing to show. */
-  chips: ReactNode;
   /** The session header's "All topics" button; null unless a topic is not in the status groups (done, older). */
   allTopicsButton: { count: number; open: boolean; onToggle: () => void } | null;
   /** For the transcript; undefined = draw the chat exactly as without topics. */
@@ -69,7 +68,9 @@ const NO_EXTRAS: ReadonlyMap<string, ReadonlyArray<TopicExtra>> = new Map();
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_PARTS: ReadonlyMap<string, OpencodePart> = new Map();
 
-export function useProjectTopics({ sessionId, isActive, messages, enabled, scrollerElRef, followingRef, scrollToMessage, scrollToTail, openSource }: Args): ProjectTopics {
+export function useProjectTopics({ sessionId, isActive, messages, enabled: enabledHere, scrollerElRef, followingRef, scrollToMessage, scrollToTail, openSource }: Args): ProjectTopics {
+  const wm = useWorkModes();
+  const enabled = enabledHere && !wm;
   useEffect(() => (enabled ? watchTopics(sessionId) : undefined), [enabled, sessionId]);
   const entry = useTopicsEntry(enabled ? sessionId : null);
   const rightPanel = useShownRightPanel(sessionId);
@@ -209,11 +210,6 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
     };
   }, [active, canMove, sessionId, focusIds, hiddenIds, extras, resultParts, selectedId, since, firstUse, header]);
 
-  const chips = useMemo(
-    () => (active && thread ? <TopicStatusBar thread={thread} older={entry.older} selectedId={selectedId} onSelect={select} /> : null),
-    [active, thread, entry.older, selectedId, select],
-  );
-
   const allTopicsButton = useMemo(
     () => (active && thread && (showAllTopicsButton(thread) || rightPanel === "topics") ? { count: thread.topics.length + thread.olderCount, open: rightPanel === "topics", onToggle: () => toggleTopicsPanel(sessionId) } : null),
     [active, thread, rightPanel, sessionId],
@@ -251,5 +247,5 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
     [sessionId, select],
   );
 
-  return { active, chips, allTopicsButton, transcript, selectedTopicId: selectedId, focusJobKeys, replyTopicIdRef, noteSent, onKeyDown };
+  return { active, allTopicsButton, transcript, selectedTopicId: selectedId, focusJobKeys, replyTopicIdRef, noteSent, onKeyDown };
 }
