@@ -37,7 +37,7 @@ import type { Api } from "../../shared/api.js";
 import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, WorktreeInfo, DirListing } from "../../shared/types.js";
 import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
 import { demoArtifactsList } from "./demoArtifacts.js";
-import { demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
+import { WM_STATE, demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { demoOnDesktopNotify } from "./demoPings.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
 import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmModels, demoWmSessionsApi } from "./demoSessions.js";
@@ -528,7 +528,7 @@ const opencodeListSessions = (_directory?: string): Promise<typeof demoState.ses
   Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : WM_SESSIONS ? [...demoState.sessions, ...demoEnvieSessionList] : demoState.sessions);
 
 const opencodeModels = (): Promise<typeof demoState.models> =>
-  Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : WM_SESSIONS ? [...demoState.models, ...demoWmModels] : demoState.models);
+  Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : WM_SESSIONS || WM_STATE === "live" ? [...demoState.models, ...demoWmModels] : demoState.models);
 
 const opencodeDefaultModel = (): Promise<{ providerID: string; modelID: string } | null> =>
   Promise.resolve(demoState.config.defaultModel ?? null);

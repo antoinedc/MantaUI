@@ -13,6 +13,8 @@ const fs = require("node:fs");
 
 app.commandLine.appendSwitch("no-sandbox");
 app.disableHardwareAcceleration();
+// a closed window must not quit the app between the two schemes
+app.on("window-all-closed", () => {});
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
