@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generate, run } from "./gen-swift-tokens.mjs";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { CSS_PATH, generate, run } from "./gen-swift-tokens.mjs";
 
 // A minimal tokens.css covering every token the generator requires, for both
 // themes AND the :root metrics block. Real `src/renderer/tokens.css` is never
@@ -119,4 +121,36 @@ test("normal mode does not write when identical", () => {
   const code = h.run({ check: false });
   assert.equal(code, 0);
   assert.equal(h.writes.length, 0);
+});
+
+// ---- the iPhone theme is frozen (UI build plan P11 / decision 3, revised: the iPhone app does not change at the cut-over) ----------------------------------
+// The renderer's tokens.css carries the new palette. The generator reads scripts/ios-tokens.css instead: a verbatim copy of the palette from before the
+// cut-over. These tests fail if the generator is pointed back at the renderer's file, if the frozen file's values move, or if Theme.swift changes.
+const repoFile = (rel) => fileURLToPath(new URL(`../${rel}`, import.meta.url));
+
+test("the generator reads the frozen iOS file, not the renderer's tokens.css", () => {
+  assert.equal(CSS_PATH, repoFile("scripts/ios-tokens.css"));
+  assert.ok(existsSync(CSS_PATH));
+});
+
+test("the committed Theme.swift is byte-identical to what the frozen iOS tokens generate", () => {
+  const committed = readFileSync(repoFile("generated/swift/Theme.swift"), "utf8");
+  assert.equal(generate(readFileSync(CSS_PATH, "utf8")), committed);
+});
+
+test("the frozen iOS palette keeps its pre-cut-over values (pinned literals)", () => {
+  const css = readFileSync(CSS_PATH, "utf8");
+  const block = (theme) => new RegExp(`\\[data-theme="${theme}"\\]\\s*\\{([\\s\\S]*?)\\}`).exec(css)[1];
+  const val = (theme, name) => new RegExp(`--${name}:\\s*([^;]+);`).exec(block(theme))[1].trim();
+  const pinned = {
+    light: { canvas: "#FAF9F7", accent: "#2E6BFF" },
+    dark: { canvas: "#0B1020", accent: "#5A88FF" },
+  };
+  for (const [theme, tokens] of Object.entries(pinned)) for (const [name, v] of Object.entries(tokens)) assert.equal(val(theme, name), v, `${theme} --${name}`);
+});
+
+test("the renderer palette has moved on: its tokens.css is not the iOS one", () => {
+  const renderer = readFileSync(repoFile("src/renderer/tokens.css"), "utf8");
+  assert.doesNotMatch(renderer, /data-ui/);
+  assert.notEqual(generate(renderer), generate(readFileSync(CSS_PATH, "utf8")), "the renderer's palette differs from the frozen iOS palette");
 });

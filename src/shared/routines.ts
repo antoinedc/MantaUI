@@ -139,6 +139,12 @@ export interface FollowupRow {
 export interface RoutinesSummary {
   needsYou: number; // runs in needs_input
   unread: number; // unread runs (see §6.4)
+  /**
+   * Failed (or timed-out) runs of the last 24 h that nobody has picked up: no newer run of the routine, never put in a chat, and nothing in the work tracker
+   * picked them up (its item closed, a newer run, held, a launch waiting). Absent on a box that predates it. `failedUnpickedBy` is per routine id (only the ones above 0).
+   */
+  failedUnpicked?: number;
+  failedUnpickedBy?: Record<string, number>;
   concurrency: number; // configured slots
   routines: Routine[]; // all, sorted by name
   lastRuns: Record<string, RoutineRun | null>; // routineId → most recent run (any status)

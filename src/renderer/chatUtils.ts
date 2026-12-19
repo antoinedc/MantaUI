@@ -6,7 +6,7 @@
 import { formatBytes } from "../shared/formatBytes.mjs";
 import type { ReactNode } from "react";
 import type { ConnectionStateName } from "../shared/net/state.js";
-import type { StreamAttentionPayload, StreamEnvelope, StreamRunningPayload, AppControlPayload, MediaEventPayload, OpencodeAgent, OpencodeMessage, OpencodeModel, OpencodePart, ProgressRecord, ProgressState, Project, RepoHit, TmuxWindow, UsageSnapshot, UsageWindow, WidgetEventPayload, WindowStatusPayload, ProviderView, AccountView, SeatView, SeatProviderId, SessionSeat, AccountsError } from "../shared/types";
+import type { StreamAttentionPayload, StreamEnvelope, StreamRunningPayload, AppControlPayload, MediaEventPayload, OpencodeAgent, OpencodeMessage, OpencodeModel, OpencodePart, ProgressRecord, ProgressState, RepoHit, UsageSnapshot, UsageWindow, WidgetEventPayload, WindowStatusPayload, ProviderView, AccountView, SeatView, SeatProviderId, SessionSeat, AccountsError } from "../shared/types";
 import type { SessionMode } from "./chatShared";
 import type { VoiceNoteRecord } from "../shared/types";
 import { isBackgroundResultMessage } from "./backgroundRun";
@@ -119,7 +119,6 @@ export type {
   StaleCacheResult,
   SubagentInfo,
 } from "../shared/streamInterpretation.mjs";
-
 
 // Compact "Nk" / "NM" display for a model's context window (e.g. 200_000 →
 // "200k", 1_000_000 → "1M", 1_500_000 → "1.5M"). Returns null for a
@@ -381,15 +380,6 @@ export function decodeDataUri(dataUri: string): { mime: string; data: Uint8Array
     data = new TextEncoder().encode(decodeURIComponent(payload));
   }
   return { mime, data };
-}
-
-// Short expiry label for a hosted-page state pill: "23h" / "2h" for live/soon
-// pages (whole hours, floor at 1 so a fresh page never reads "0h"), "" for an
-// expired or unexpiring artifact (the pill is omitted entirely then).
-export function expiryLabel(expiresAt: number | null | undefined, now: number): string {
-  if (expiresAt == null || !Number.isFinite(expiresAt) || expiresAt <= now) return "";
-  const hours = Math.floor((expiresAt - now) / 3_600_000);
-  return `${Math.max(1, hours)}h`;
 }
 
 // Compact wall-clock duration (no spaces): "59s", "1m44s", "2h3m4s".
@@ -1750,28 +1740,9 @@ export function authProviderSeatId(providerID: string | null | undefined): SeatP
   return undefined;
 }
 
-/** A banner provider that signs in with an API key and has no seat panel (Kimi). */
+/** A banner provider that signs in with an API key and has no seat panel (Kimi, OpenCode Go). */
 export function isKeyOnlyAuthProvider(providerID: string | null | undefined): boolean {
-  return providerID === "kimi-for-coding";
-}
-
-// ===== Background delegation job rows (BET-381) =====
-//
-// Pure helpers for the sidebar / mobile session list second line and the jobs
-// management card. The renderer never computes the activity text itself — it
-// comes from the job record's `activity` field (server-computed on a 10s
-// poll, no model call). This helper only decides WHETHER a window is a job
-// row; the box writes every job sentence (delegate:list `statusLabel` / `summary`).
-
-// A window is a job row when the jobs map has an entry for its opencode
-// session id. False for ordinary chat/terminal windows and when the window
-// has no opencode session id (a claude-TUI window).
-export function isJobRow(
-  jobs: Record<string, { name: string; status: string; activity: string | null }>,
-  opencodeSessionId: string | null | undefined,
-): boolean {
-  if (!opencodeSessionId) return false;
-  return Object.prototype.hasOwnProperty.call(jobs, opencodeSessionId);
+  return providerID === "kimi-for-coding" || providerID === "opencode-go";
 }
 
 // ===== Background-job completion turn suppression (BET-418 §C) =====
@@ -1859,40 +1830,6 @@ export function parsePinId(id: string): {
   const idx = Number(id.slice(slash + 1));
   if (!Number.isInteger(idx) || idx < 0) return null;
   return { tmuxSession: id.slice(0, slash), windowIndex: idx };
-}
-
-// Resolve a pin id to the live (project, window) it refers to, or null when
-// the window no longer exists (killed remotely). Used both to render the
-// pinned section and to prune stale pins.
-export function resolvePin(
-  projects: Project[],
-  pinId: string,
-): { project: Project; window: TmuxWindow } | null {
-  const parsed = parsePinId(pinId);
-  if (!parsed) return null;
-  const proj = projects.find((p) => p.tmuxSession === parsed.tmuxSession);
-  if (!proj) return null;
-  const win = proj.windows.find((w) => w.index === parsed.windowIndex);
-  return win ? { project: proj, window: win } : null;
-}
-
-// The project a rail nav key belongs to, or null when it names no project.
-// `group:<session>` → `<session>`; `win:<session>:<idx>` and
-// `job:<session>:<idx>` → `<session>`. `pin:<id>` and any other key → null
-// (the caller resolves pins via `resolvePin`, and a malformed key names
-// nothing). The encoding always ends in a trailing `:<index>`, so the session
-// is everything after the 4-char kind/colon prefix and before the LAST colon
-// — safe even for a session name that itself contains a colon.
-export function projectForNavKey(key: string | null): string | null {
-  if (!key) return null;
-  if (key.startsWith("group:")) return key.slice("group:".length);
-  if (key.startsWith("conv:")) return key.slice("conv:".length); // a workspace's row in the Projects list (live feedback, phase 3)
-  if (key.startsWith("win:") || key.startsWith("job:")) {
-    const rest = key.slice(4);
-    const colon = rest.lastIndexOf(":");
-    return colon < 0 ? null : rest.slice(0, colon);
-  }
-  return null;
 }
 
 // ⌘K palette fuzzy match. Subsequence match (case-insensitive) across the
@@ -2005,7 +1942,6 @@ export function fastModelId(modelID: string): string {
 // compared — and is re-exported here so renderer consumers call it, never
 // re-compare the literal.
 export { isDeprecated };
-
 
 export type FastToggleState = {
   /** The toggle can be clicked (a counterpart exists that keeps the effort). */
@@ -4321,4 +4257,13 @@ export function uncertainChatSendCopy(error: unknown): string | null {
   return ["AbortError", "TimeoutError"].includes(e?.name ?? "") || /failed to fetch|fetch failed|networkerror|network request failed|couldn't confirm this was sent/i.test(message)
     ? "Couldn't confirm this was sent — check pending messages"
     : null;
+}
+
+// Short expiry label for a hosted-page state pill: "23h" / "2h" for live/soon
+// pages (whole hours, floor at 1 so a fresh page never reads "0h"), "" for an
+// expired or unexpiring artifact (the pill is omitted entirely then).
+export function expiryLabel(expiresAt: number | null | undefined, now: number): string {
+  if (expiresAt == null || !Number.isFinite(expiresAt) || expiresAt <= now) return "";
+  const hours = Math.floor((expiresAt - now) / 3_600_000);
+  return `${Math.max(1, hours)}h`;
 }

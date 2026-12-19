@@ -52,7 +52,6 @@ import {
   type ClaimOutcome,
 } from "../../shared/claim.mjs";
 import type { RoutinesUpdatedPayload } from "../../shared/routines.js";
-import type { TopicMembership, TopicMoveResult, TopicThread } from "../../shared/topicsWire.js";
 import { WsReconnectController, type WsLike } from "../net/wsTransport.js";
 import { getMantaPreload } from "../preloadAccess.js";
 import { useStore } from "../store.js";
@@ -445,10 +444,12 @@ type Kind =
   | "runningSet"
   | "sync"
   | "routines.updated"
-  | "topics.updated"
   | "agentChange"
   | "taskQuestion"
-  | "agentFleet";
+  | "agentFleet"
+  | "work.changed"
+  | "artifacts.changed"
+  | "needs.context";
 
 // Stream-kind listeners receive the DERIVED envelope `{sub, sessionId, payload}`
 // (see dispatchFrame), not just `payload` — the bus event carries the extra
@@ -481,10 +482,12 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   runningSet: new Set(),
   sync: new Set(),
   "routines.updated": new Set(),
-  "topics.updated": new Set(),
   agentChange: new Set(),
   taskQuestion: new Set(),
   agentFleet: new Set(),
+  "work.changed": new Set(),
+  "artifacts.changed": new Set(),
+  "needs.context": new Set(),
 };
 
 // The live event stream is a WebSocket (not SSE/EventSource): iOS standalone
@@ -1190,7 +1193,6 @@ export const httpApi: Api = {
       sessionId, text, model, attachments, mentions, agent, delivery: opts?.delivery,
       ...(opts?.messageID ? { messageID: opts.messageID } : {}),
       ...(opts?.appGenerated === true ? { appGenerated: true } : {}),
-      ...(opts?.topicId ? { topicId: opts.topicId } : {}),
     }], retried ? PROMPT_ATTEMPT_TIMEOUT_MS : undefined, retried);
   },
 
@@ -1198,8 +1200,8 @@ export const httpApi: Api = {
   opencodeInbox: (sessionId) => rpc(IPC.opencodeInbox, sessionId),
   opencodeInboxCancel: (input) => rpc(IPC.opencodeInboxCancel, input),
   opencodeInboxSetDelivery: (input) => rpc(IPC.opencodeInboxSetDelivery, input),
-  opencodePermissions: (sessionId) =>
-    rpc(IPC.opencodePermissions, sessionId),
+  opencodePermissions: (sessionId, opts) =>
+    opts ? rpc(IPC.opencodePermissions, sessionId, opts) : rpc(IPC.opencodePermissions, sessionId),
 
   /**
    * Preload packs: ipcRenderer.invoke(IPC.opencodePermissionReply, { requestId, reply, sessionId })
@@ -1208,7 +1210,7 @@ export const httpApi: Api = {
     rpc(IPC.opencodePermissionReply, { requestId, reply, sessionId }),
 
   // -- question tool --
-  opencodeQuestions: (sessionId) => rpc(IPC.opencodeQuestions, sessionId),
+  opencodeQuestions: (sessionId, opts) => (opts ? rpc(IPC.opencodeQuestions, sessionId, opts) : rpc(IPC.opencodeQuestions, sessionId)),
 
   /**
    * Preload packs: ipcRenderer.invoke(IPC.opencodeQuestionReply, { requestId, answers, sessionId })
@@ -1288,15 +1290,6 @@ export const httpApi: Api = {
   routinesMoveBack: (id) => rpc(IPC.routinesMoveBack, id),
   onRoutinesUpdated: (cb) => on<RoutinesUpdatedPayload>("routines.updated", cb),
 
-  // Topics in the project chat (phase 3). An older box has no `topics:*` channel: the reads then say "not supported" (the chat draws
-  // as without topics) and the two writes say so in a sentence the caller toasts, never a silent success.
-  topicsThread: (input) => rpcOptional<TopicThread>(IPC.topicsThread, { supported: false }, input),
-  topicsList: (input) => rpcOptional(IPC.topicsList, { supported: false as const }, input),
-  topicsMembership: (input) => rpcOptional<TopicMembership>(IPC.topicsMembership, { supported: false }, input),
-  topicsMove: (input) => rpcOptional<TopicMoveResult>(IPC.topicsMove, { ok: false, error: "This box can't sort messages into topics yet. Update the box to use topics." }, input),
-  topicsUndoMove: (input) => rpcOptional(IPC.topicsUndoMove, { ok: false as const, error: "This box can't sort messages into topics yet. Update the box to use topics." }, input),
-  topicsSeen: (input) => rpcOptional(IPC.topicsSeen, { ok: true as const }, input),
-  onTopicsUpdated: (cb) => on<{ sessionIds: string[] }>("topics.updated", cb),
 
   // -- subscription plan usage (manta-server owned; in-process on mobile) --
   usageList: () => rpc(IPC.usageList),
@@ -1430,6 +1423,22 @@ export const httpApi: Api = {
   researchSourcesTest: (input) => rpc("research:sources-test", input),
   onTaskQuestion: (cb) => on<TaskQuestionEvent>("taskQuestion", cb),
   onAgentFleet: (cb) => on<unknown>("agentFleet", () => cb()),
+  // Work modes (backend spec §6): every read is one existing /rpc channel; the box publishes `work.changed`, `artifacts.changed` and `needs.context` as hints.
+  workCounts: () => rpc("work:counts"),
+  workHome: () => rpc("work:home"),
+  workProject: (input) => rpc("work:project", input),
+  workActivity: (input) => rpc("work:activity", input),
+  workItem: (input) => rpc("work:item", input),
+  workLooked: (input) => rpc("work:looked", input),
+  needsContext: (input) => rpc("needs:context", input),
+  artifactsReady: (input) => rpc("artifacts:ready", input ?? {}),
+  artifactsAll: (input) => rpc("artifacts:all", input ?? {}),
+  artifactsGet: (input) => rpc("artifacts:get", input),
+  artifactsSeen: (input) => rpc("artifacts:seen", input),
+  artifactsDismiss: (input) => rpc("artifacts:dismiss", input),
+  onWorkChanged: (cb) => on("work.changed", cb),
+  onArtifactsChanged: (cb) => on("artifacts.changed", cb),
+  onNeedsContext: (cb) => on("needs.context", cb),
   // BET-418 §A: pre-flight approval poll + approve/decline. The renderer polls
   // pending-approvals for the viewed parent session and shows ONE card.
   delegatePendingApprovals: (sessionId) =>

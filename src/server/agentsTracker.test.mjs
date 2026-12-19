@@ -2,7 +2,7 @@
 // take (`tracker_duties`), and the dispatcher's one launch. Fakes for opencode, the delegate and the project registry; nothing live.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile, readFile, realpath } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA
 
 const PREMINT = { jobId: "job_11111111-aaaa", childSessionId: "ses_22222222-bbbb", launchMessageId: "msg_33333333-cccc", completionMessageId: "msg_44444444-dddd" };
 
-async function fixture({ human = true, gate = null, link = null, branchState = null, wanted = null, mantaTurn = null, oc = {}, extra = {} } = {}) {
+async function fixture({ human = true, gate = null, hasItem = null, branchState = null, wanted = null, mantaTurn = null, oc = {}, extra = {} } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-tracker-"));
   const root = join(base, "agents"), home = join(base, "home");
   const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true });
@@ -41,7 +41,7 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
   const delegate = {
     loadRecords: async () => world.records.map((j) => structuredClone(j)),
     loadRecordsStrict: async () => world.records.map((j) => structuredClone(j)),
-    continueJob: async (id, i) => ({ ok: true, job: { id: "job_cont", continues: id } }),
+    continueJob: async (id, i) => (world.continued?.push({ id, ...i }), { ok: true, job: { id: "job_cont", continues: id } }),
     startJob: async (i) => (world.started.push(i), world.startResult ?? { ok: true, job: { id: i.premint?.jobId ?? "job_x" } }),
     startJobWithApproval: async (i) => {
       world.started.push(i);
@@ -58,7 +58,7 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
     configGet: async () => ({ chatAutoAllow: true }), autonomyPolicy: async () => world.policy, listApprovedModels: async () => [],
     isUserAuthored: async () => world.human, syncState: { refreshNow: async () => {} },
     ...(wanted ? { trackerStillWanted: wanted } : {}), ...(mantaTurn ? { trackerMantaTurn: mantaTurn } : {}),
-    ...(gate ? { backgroundGate: gate } : {}), ...(link ? { trackerLink: link } : {}), ...(branchState ? { branchState } : {}), ...extra,
+    ...(gate ? { backgroundGate: gate } : {}), ...(hasItem ? { trackerHasItem: hasItem } : {}), ...(branchState ? { branchState } : {}), ...extra,
   });
   await engine.init();
   return { base, root, folders, engine, world, host: engine.trackerHost, cleanup: () => rm(base, { recursive: true, force: true }) };
@@ -265,9 +265,9 @@ test("agent-only work waits when the background budget says no and starts when i
   }, { gate: { check: async (q) => { asked.push(q); return verdict; } } });
 });
 
-test("a handoff that names an item is linked to it; a tracker that is down or throws never stops the handoff", async () => {
-  const links = [];
-  let fail = false;
+test("A1.3 a handoff that names an item the project doesn't have is refused before anything starts; a known one reaches the launch as the item the task is for", async () => {
+  const asked = [];
+  let down = false;
   await run(async (f) => {
     const hand = (over = {}) => {
       const input = { agent: "dev", title: "Fix it", brief: "Fix the table", item: "#3", ...over };
@@ -275,16 +275,20 @@ test("a handoff that names an item is linked to it; a tracker that is down or th
       f.world.messages.ses_lead.at(-1).parts[0].tool = "agent_handoff";
       return { ...body };
     };
+    const refused = await f.engine.handoff(hand({ item: "9" }));
+    assert.deepEqual([refused.ok, refused.error], [false, "No item #9 in this project. Pass an existing item, or none and the box will file one."]);
+    assert.equal(f.world.started.length, 0, "no job record is created");
     const ok = await f.engine.handoff(hand());
     assert.equal(ok.ok, true, JSON.stringify(ok));
-    assert.deepEqual(links.map((l) => [l.item, l.project, l.jobId]), [["#3", RONDA, ok.jobId]]);
-    fail = true;
-    const down = await f.engine.handoff(hand());
-    assert.equal(down.ok, true, "the task started whatever the tracker did");
+    assert.deepEqual(f.world.started.at(-1).itemRef, { item: "#3", project: RONDA });
+    assert.deepEqual(asked, [["9", RONDA], ["#3", RONDA]]);
     const plain = await f.engine.handoff(hand({ item: undefined }));
     assert.equal(plain.ok, true);
-    assert.equal(links.length, 1, "no item named: nothing linked");
-  }, { link: async (l) => { if (fail) throw new Error("the tracker is down"); links.push(l); } });
+    assert.equal("itemRef" in f.world.started.at(-1), false, "no item named: the box picks one when the run is bound");
+    down = true;
+    const unreadable = await f.engine.handoff(hand());
+    assert.equal(unreadable.ok, true, "a tracker that can't be read never stops the task");
+  }, { hasItem: ({ item, project }) => { asked.push([item, project]); if (down) throw new Error("the tracker is down"); return item === "#3"; } });
 });
 
 test("tracker_duties: sort, chase and handle <label name>; anything else is refused, in a file and in a draft", () => {
@@ -486,16 +490,103 @@ test("ledChatsByProject: the same chat the tracker posts a project's question in
   assert.equal(f.world.prompts.at(-1).sessionId, found[RONDA]);
 }));
 
-test("a continued handoff that names an item links it, like a new one; a tracker that is down never stops either", async () => {
-  const links = [];
+test("ledChatsByProject: 300 chat windows are read four at a time, callers that arrive meanwhile share the pass, and a background call within 30 s is answered from it", () => {
+  let live = 0, peak = 0, reads = 0, world = null;
+  return run(async (f) => {
+    world = f.world;
+    const windows = [];
+    for (let i = 0; i < 300; i++) {
+      world.sessions[`ses_w${i}`] = { id: `ses_w${i}`, directory: i === 299 ? f.folders[RONDA] : join(f.base, "elsewhere", String(i)), time: { created: 1, updated: 1000 + i } };
+      windows.push({ index: i + 1, opencodeSessionId: `ses_w${i}`, paneCurrentPath: f.folders[RONDA] });
+    }
+    world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows });
+    const [a, b, c] = await Promise.all([f.engine.ledChatsByProject([RONDA]), f.engine.ledChatsByProject([RONDA]), f.engine.ledChatsByProject([RONDA])]);
+    assert.deepEqual([a, b, c], [{ [RONDA]: "ses_w299" }, { [RONDA]: "ses_w299" }, { [RONDA]: "ses_w299" }]);
+    assert.equal(reads, 300, "one read per window for the three callers together, not 900");
+    assert.ok(peak <= 4, `at most 4 reads in flight (saw ${peak})`);
+    assert.equal(peak, 4, "and the 4 were used");
+    assert.deepEqual(await f.engine.ledChatsByProject([RONDA]), { [RONDA]: "ses_w299" });
+    assert.equal(reads, 300, "a second background call within 30 s reads nothing");
+  }, { oc: { readSession: async (sid) => {
+    reads += 1; live += 1; peak = Math.max(peak, live);
+    await new Promise((r) => setTimeout(r, 1));
+    live -= 1;
+    return world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" };
+  } } });
+});
+
+test("a caller that wants a fresh chat list never gets a pass that began before its call: it waits, then shares one new pass with the other fresh callers", () => {
+  let world = null, gate = null, passes = 0;
+  return run(async (f) => {
+    world = f.world;
+    const at = (sid, updated) => { world.sessions[sid] = { id: sid, directory: f.folders[RONDA], time: { created: 1, updated } }; };
+    at("ses_old", 1_000);
+    world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: [{ index: 1, opencodeSessionId: "ses_old", paneCurrentPath: f.folders[RONDA] }] });
+    let release;
+    gate = new Promise((r) => (release = r));
+    const background = f.engine.ledChatsByProject([RONDA]); // a pass starts and waits on its first read
+    await new Promise((r) => setTimeout(r, 20));
+    // a newer chat is opened after that pass began
+    at("ses_new", 2_000);
+    world.tmuxProjects[0].windows.push({ index: 2, opencodeSessionId: "ses_new", paneCurrentPath: f.folders[RONDA] });
+    const fresh1 = f.host.postToManta({ project: RONDA, messageId: "msg_f1", text: "one" });
+    const fresh2 = f.host.postToManta({ project: RONDA, messageId: "msg_f2", text: "two" });
+    await new Promise((r) => setTimeout(r, 30)); // both fresh callers are waiting for the pass that is under way
+    release();
+    assert.deepEqual(await background, { [RONDA]: "ses_old" }, "the background caller got the pass it joined");
+    assert.deepEqual(await Promise.all([fresh1, fresh2]), [{ ok: true }, { ok: true }]);
+    assert.deepEqual(world.prompts.map((p) => p.sessionId), ["ses_new", "ses_new"], "both fresh callers saw the chat opened after the first pass began");
+    assert.equal(passes, 2, "one pass for the background caller, ONE more for the two fresh callers together");
+  }, { oc: { readSession: async (sid) => {
+    if (sid === "ses_old") { passes += 1; if (passes === 1) await gate; } // the window list read of each pass reads ses_old once
+    return world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" };
+  } } });
+});
+
+test("supervisedChat: a chat in a project's folder is that project's, one in the lead's own home is Manta's conversation, a live task's or a specialist's chat is not led; a read that fails throws", () => { let w = null; return run(async (f) => {
+  w = f.world;
+  f.world.sessions.ses_conv = { id: "ses_conv", directory: join(f.root, "manta", "home") };
+  f.world.sessions.ses_spec = { id: "ses_spec", directory: join(f.root, "dev", "home") };
+  f.world.sessions.ses_loose = { id: "ses_loose", directory: join(f.base, "elsewhere") };
+  assert.deepEqual(await f.engine.supervisedChat("ses_lead"), { kind: "project", project: RONDA });
+  assert.deepEqual(await f.engine.supervisedChat("ses_conv"), { kind: "manta" });
+  assert.deepEqual(await f.engine.supervisedChat("ses_loose"), { kind: "project", project: null }, "a chat Manta leads whose folder no project owns");
+  assert.equal(await f.engine.supervisedChat("ses_spec"), null, "a specialist's own conversation");
+  assert.equal(await f.engine.supervisedChat("ses_job"), null, "a live task's session");
+  assert.equal(await f.engine.supervisedChat("ses_gone"), null, "a session that does not exist");
+  await assert.rejects(f.engine.supervisedChat("ses_boom"), /couldn't tell whether ses_boom is a chat Manta leads/);
+}, { oc: { readSession: async (sid) => { if (sid === "ses_boom") throw new Error("opencode down"); return w.sessions[sid] ? { state: "found", session: w.sessions[sid] } : { state: "missing" }; } } }); });
+
+test("a handoff whose project can't be told is not refused over an item: the check is skipped and the binder decides", async () => {
+  const asked = [];
   await run(async (f) => {
-    f.world.records.push({ id: "job_prev", childSessionID: "ses_prev", status: "done", agent: "agent-dev", requestedBy: "manta", parentSessionID: "ses_lead", parentDirectory: f.folders[RONDA], project: { slug: RONDA, name: "Ronda" } });
-    const body = call(f, "handoff", "ses_lead", { agent: "dev", title: "Fix round", brief: "Again", continueJob: "job_prev", item: "#4" }, { agent: "build" });
+    f.world.continued = [];
+    // a finished task that records no project, in a folder the registry doesn't know
+    f.world.records.push({ id: "job_orphan", childSessionID: "ses_orphan", status: "done", agent: "agent-dev", requestedBy: "manta", parentSessionID: "ses_lead", parentDirectory: join(f.base, "nowhere") });
+    const body = call(f, "handoff", "ses_lead", { agent: "dev", title: "Fix round", brief: "Again", continueJob: "job_orphan", item: "#99" }, { agent: "build" });
     f.world.messages.ses_lead.at(-1).parts[0].tool = "agent_handoff";
     const res = await f.engine.handoff(body);
     assert.equal(res.ok, true, JSON.stringify(res));
-    assert.deepEqual(links.map((l) => [l.item, l.project, l.jobId]), [["#4", RONDA, "job_cont"]]);
-  }, { link: async (l) => { links.push(l); } });
+    assert.deepEqual(asked, [], "no existence check without a project");
+    assert.deepEqual(f.world.continued.map((c) => c.itemRef), [{ item: "#99", project: null }]);
+  }, { hasItem: ({ item, project }) => { asked.push([item, project]); return false; } });
+});
+
+test("a continued handoff that names an item is checked and passed to the round, like a new one", async () => {
+  await run(async (f) => {
+    f.world.continued = [];
+    f.world.records.push({ id: "job_prev", childSessionID: "ses_prev", status: "done", agent: "agent-dev", requestedBy: "manta", parentSessionID: "ses_lead", parentDirectory: f.folders[RONDA], project: { slug: RONDA, name: "Ronda" } });
+    const send = (item) => {
+      const body = call(f, "handoff", "ses_lead", { agent: "dev", title: "Fix round", brief: "Again", continueJob: "job_prev", item }, { agent: "build" });
+      f.world.messages.ses_lead.at(-1).parts[0].tool = "agent_handoff";
+      return f.engine.handoff(body);
+    };
+    assert.equal((await send("#99")).ok, false);
+    assert.equal(f.world.continued.length, 0, "refused before the round is made");
+    const res = await send("#4");
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(f.world.continued.map((c) => [c.id, c.itemRef]), [["job_prev", { item: "#4", project: RONDA }]]);
+  }, { hasItem: ({ item }) => item === "#4" });
 });
 
 // ---------------------------------------------------------------------------
@@ -676,6 +767,11 @@ test("Needs you lists what the tracker asks, with names instead of slugs, the qu
   assert.equal(needs.count, 4);
 }, { extra: { trackerFleetView: () => VIEW } }));
 
+test("each Needs-you entry that has a context text names its key: a tracker hold by its hold, never a conflict (no item) or a hold with no number", () => run(async (f) => {
+  const waits = (await f.engine.needsYou()).itemWaits;
+  assert.deepEqual(waits.map((w) => w.contextKey), ["q:item:itm_9:42", undefined, undefined]);
+}, { extra: { trackerFleetView: () => ({ ...VIEW, waits: [{ ...VIEW.waits[0], holdSeq: 42 }, VIEW.waits[2], { ...VIEW.waits[3], holdSeq: undefined }] }) } }));
+
 test("Needs you counts only the tracker's real asks and the bookkeeping holds sent back after a day; the ones with Manta are not listed or counted", async () => {
   const dir = await mkdtemp(join(tmpdir(), "agents-tracker-holds-"));
   const clock = { now: 1_800_000_000_000 };
@@ -702,8 +798,8 @@ test("Needs you counts only the tracker's real asks and the bookkeeping holds se
       clock.now += 25 * 3_600_000;
       await tracker.tick();
       const after = await f.engine.needsYou();
-      assert.deepEqual(after.itemWaits.map((w) => [w.itemId, w.afterManta]), [[asked, undefined], [looping, true]], "sent back with the mark");
-      assert.equal(after.count, 2);
+      assert.deepEqual(after.itemWaits.map((w) => w.itemId), [asked], "the looping item went to the project's lead, never to the user");
+      assert.equal(after.count, 1);
     }, { extra: { trackerFleetView: (opts) => tracker.fleetView(opts) } });
   } finally {
     tracker.stop();
@@ -816,6 +912,20 @@ test("routines' chat: a project's chat is the topics chat while it exists, else 
   } finally { await f.cleanup(); }
 });
 
+test("routineFolderOf: a project's folder gives that project's folder; a folder in no project, Manta's own folder (the Box project has none) and a project whose folders are gone give null", () => run(async (f) => {
+  const folder = f.folders[RONDA];
+  assert.equal(await f.engine.routineFolderOf(folder), await realpath(folder));
+  assert.equal(await f.engine.routineFolderOf("/nowhere/x"), null, "a folder in no project");
+  assert.equal(await f.engine.routineFolderOf(""), null);
+  const mantaHome = join(f.world.home, ".manta", "agents", "manta", "home");
+  await mkdir(mantaHome, { recursive: true });
+  f.world.dirSlug.set(mantaHome, "box");
+  f.world.projects.set("box", { slug: "box", canonicalId: "box", displayName: "Box", paths: [] });
+  assert.equal(await f.engine.routineFolderOf(mantaHome), null, "Manta's home maps to a project that has no folder");
+  f.world.projects.get(RONDA).paths = [join(f.base, "projects", "gone")];
+  assert.equal(await f.engine.routineFolderOf(folder), null, "a project with no usable folder left");
+}));
+
 test("routines' chat: two runs of a project that has no chat yet, started together, make ONE chat and both get it as their parent", async () => {
   const holder = { f: null };
   const tmux = chatMakingTmux(holder, 25); // the window takes a moment: a second lookup in that moment must wait, not make its own
@@ -895,4 +1005,17 @@ test("a question to Manta from an inline answer makes a chat in the project's fo
   assert.deepEqual(await f.host.postToManta({ project: RONDA, messageId: "msg_q3", text: "again", createChat: true }), { ok: true });
   assert.equal(f.world.newWindows.length, made);
   assert.equal(f.world.prompts.at(-1).sessionId, "ses_lead");
+}));
+
+test("AC-B4: a tracker launch runs on the model the agent is pinned to and no other, and the host says which that is (it is what a plan limit is read for)", () => run(async (f) => {
+  const file = join(f.root, "dev", "agent.md");
+  const text = await readFile(file, "utf8");
+  const spec = { handler: "dev", project: RONDA, label: { id: "lbl_1", name: "L1" }, number: 7, title: "Fix the table", prompt: "p", ids: PREMINT, trackerSessionId: "ses_tracker", tracker: { itemId: "itm_7", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_7", project: RONDA } };
+  assert.equal(await f.host.modelOf("dev"), null, "an agent with no pin has no model of its own");
+  await f.host.launch(spec);
+  assert.equal("model" in f.world.started[0], false, "none is named for it");
+  await writeFile(file, text.replace(/^---\n/, "---\nmodel: openai/gpt-6.2-sol\n"));
+  assert.equal(await f.host.modelOf("dev"), "openai/gpt-6.2-sol");
+  await f.host.launch({ ...spec, ids: { ...PREMINT, jobId: "job_other" } });
+  assert.equal(f.world.started[1].model, "openai/gpt-6.2-sol", "the pin, exactly");
 }));

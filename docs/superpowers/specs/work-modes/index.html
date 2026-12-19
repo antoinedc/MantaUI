@@ -1,0 +1,140 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>Index — work modes mockup</title><style>:root{color-scheme:dark;
+--canvas:light-dark(#FAF9F7,#0B1020);--panel:light-dark(#F2F0EC,#0F1526);--card:light-dark(#FFFFFF,#151C33);--raised:light-dark(#EAE7E1,#1C2440);
+--bs:light-dark(#E8E4DD,#222C49);--bd:light-dark(#DAD5CC,#33406B);
+--tx1:light-dark(#33302B,#E3E8F2);--tx2:light-dark(#48433C,#BDC7DB);--tx3:light-dark(#665F55,#939FB8);--tx4:light-dark(#8A8275,#6B7690);
+--accent:light-dark(#2E6BFF,#5A88FF);--accent-tx:light-dark(#1F55D6,#7BA0FF);--accent-solid:light-dark(#1F55D6,#5A88FF);--on-accent:light-dark(#FFFFFF,#0B1020);
+--ok:light-dark(#0A7A53,#3DD9A4);--warn:light-dark(#6E6200,#FACC15);--danger:light-dark(#BE2F3C,#FF6B7A);--info:light-dark(#0B6E85,#49D7F5);
+--fill:light-dark(rgba(26,24,21,.035),rgba(255,255,255,.04));--fill-h:light-dark(rgba(26,24,21,.06),rgba(255,255,255,.07));
+--new:#C026D3;--new-bg:light-dark(#FAE8FF,#3B0A45);
+--sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:var(--canvas);color:var(--tx1);font:15px/1.45 var(--sans)}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+a{color:var(--accent-tx)}
+/* mock annotation bar: not product UI */
+.mockbar{position:sticky;top:0;z-index:5;display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:8px 14px;background:#111;color:#eee;font-size:12px;border-bottom:2px solid var(--new)}
+.mockbar b{color:#F0ABFC;font-weight:600}.mockbar a{color:#F0ABFC}
+.mockbar [role=tablist]{display:flex;gap:2px;background:#222;border-radius:8px;padding:2px}
+.mockbar [role=tab]{background:none;border:0;color:#bbb;padding:4px 10px;border-radius:6px;cursor:pointer;font-size:12px}
+.mockbar [role=tab][aria-selected=true]{background:#eee;color:#111}
+.new{display:inline-block;background:var(--new);color:#fff;font:600 10px/1 var(--sans);letter-spacing:.04em;padding:3px 5px;border-radius:4px;vertical-align:middle;margin-left:6px;text-transform:uppercase}
+.note{border-left:3px solid var(--new);background:var(--new-bg);color:var(--tx1);font-size:12.5px;padding:8px 10px;border-radius:0 6px 6px 0;margin:10px 0}
+/* app frame */
+.app{display:grid;grid-template-columns:236px 1fr;min-height:calc(100vh - 40px)}
+.side{background:var(--panel);border-right:1px solid var(--bs);padding:12px 8px;font-size:14px}
+.side h4{font-size:11px;color:var(--tx4);text-transform:uppercase;letter-spacing:.06em;margin:14px 8px 6px}
+.srow{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:6px 10px;border-radius:8px;border:0;background:none;text-align:left;cursor:pointer;color:var(--tx2)}
+.srow:hover{background:var(--fill-h)}.srow[aria-current=page]{background:var(--fill-h);color:var(--tx1);font-weight:500}
+.srow .n{margin-left:auto;font-size:11px;font-weight:600;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--danger);color:#fff;display:inline-flex;align-items:center;justify-content:center}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none;animation:pulse 1.6s infinite}
+.dot.idle{background:var(--tx4);animation:none;opacity:.5}
+@keyframes pulse{50%{opacity:.35}}@media (prefers-reduced-motion:reduce){.dot{animation:none}}
+.main{min-width:0;display:flex;flex-direction:column}
+.hdr{display:flex;align-items:center;gap:12px;padding:12px 24px;border-bottom:1px solid var(--bs)}
+.hdr h1{font-size:15px;margin:0;font-weight:600;letter-spacing:-.01em}
+.hdr .meta{color:var(--tx4);font-size:12px;margin-left:auto}
+.switch{display:inline-flex;background:var(--fill);border:1px solid var(--bs);border-radius:9px;padding:2px}
+.switch [role=tab]{border:0;background:none;padding:4px 12px;border-radius:7px;cursor:pointer;color:var(--tx3);font-size:13px;min-height:26px}
+.switch [role=tab][aria-selected=true]{background:var(--card);color:var(--tx1);box-shadow:0 0 0 1px var(--bd);font-weight:500}
+.page{padding:20px 24px 96px;max-width:960px;width:100%}
+.sec{margin:0 0 22px}
+.sec>h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--tx3);margin:0 0 8px;font-weight:600;display:flex;gap:8px;align-items:center}
+.sec>h2 .c{color:var(--tx4);font-weight:500}
+.card{background:var(--card);border:1px solid var(--bs);border-radius:12px}
+.need{border-left:3px solid var(--danger)}
+.row{display:grid;grid-template-columns:18px 1fr auto;gap:10px;align-items:start;padding:10px 14px;border-top:1px solid var(--bs)}
+.row:first-child{border-top:0}
+.row .t{font-weight:500}.row .s{color:var(--tx3);font-size:13px}.row .r{color:var(--tx4);font-size:12px;white-space:nowrap;text-align:right}
+.num{font-family:var(--mono);font-size:12px;color:var(--tx4);margin-right:6px}
+.who{display:inline-block;font-size:12px;color:var(--tx2);background:var(--fill-h);border-radius:5px;padding:1px 6px;margin-right:6px}
+.next{font-size:12.5px;color:var(--tx3);margin-top:3px}.next b{color:var(--tx2);font-weight:500}
+.btn{border:1px solid var(--bd);background:var(--card);border-radius:8px;padding:5px 10px;font-size:13px;cursor:pointer;min-height:28px}
+.btn:hover{background:var(--fill-h)}.btn.p{background:var(--accent-solid);color:var(--on-accent);border-color:transparent;font-weight:500}
+.btn.l{border-color:transparent;background:none;color:var(--accent-tx);padding:5px 6px}
+.ic{width:14px;height:14px;margin-top:4px;border-radius:50%;border:2px solid var(--tx4)}
+.ic.run{border-color:var(--accent);border-right-color:transparent;animation:spin 1.2s linear infinite}
+.ic.need{border:0;background:var(--danger)}.ic.done{border:0;background:var(--ok)}.ic.wait{border-style:dashed}.ic.block{border-color:var(--warn)}
+@keyframes spin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.ic.run{animation:none}}
+details>summary{cursor:pointer;list-style:none}details>summary::-webkit-details-marker{display:none}
+.runs{margin:6px 0 2px;padding:6px 0 0 0;border-top:1px dashed var(--bs);font-size:12.5px;color:var(--tx3)}
+.runs div{display:flex;gap:8px;padding:2px 0}.runs code{font-family:var(--mono);font-size:11.5px;color:var(--tx4)}
+.fold{padding:10px 14px;border-top:1px solid var(--bs);color:var(--tx3);font-size:13px}
+.tell{position:sticky;bottom:0;margin-top:auto;padding:10px 24px;background:linear-gradient(transparent,var(--canvas) 30%)}
+.tell form{display:flex;gap:8px;max-width:912px;background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:6px 6px 6px 12px;align-items:center}
+.tell input{flex:1;border:0;background:none;color:var(--tx1);font:inherit;outline:none;min-height:28px}
+.ack{max-width:912px;font-size:13px;color:var(--tx2);margin:0 0 6px;padding:6px 10px;border-radius:8px;background:var(--fill-h)}
+.muted{color:var(--tx4)}.small{font-size:12.5px}
+.skel{height:14px;border-radius:5px;background:var(--fill-h);margin:8px 0}
+[hidden]{display:none!important}
+@media (max-width:760px){.app{grid-template-columns:1fr}.side{display:none}.page{padding:16px}.row{grid-template-columns:16px 1fr}.row .r{grid-column:2;text-align:left}}
+</style></head><body><!--title:Index-->
+<div class="mockbar"><b>Work modes — mockups (proposal, 18 Dec 2026)</b><span>Theme</span><div role="tablist" aria-label="Theme"><button role="tab" data-theme="dark" aria-selected="true">Dark</button><button role="tab" data-theme="light">Light</button></div><a href="index.html">All screens</a></div>
+<div class="page" style="margin:0 auto">
+<h1 style="font-size:22px;margin:8px 0 4px">Round 9 (current): Sessions, Schedules, notifications, states, narrow, iOS</h1>
+<p class="muted">Spec: <code>docs/superpowers/specs/2026-12-18-work-modes-round-9.md</code>. Round 7’s mockup plus this round, now in <code>r9/app.html</code>.</p>
+<div class="card" style="margin-bottom:28px"><div class="row"><span class="ic run"></span><div><div class="t"><a href="r9/app.html#sessions">Open the mockup (r9/app.html)</a></div><div class="s">Try: Envie → Sessions (agent session, terminal), Schedules, Notify in the mock bar (toasts), the State select (Loading / Error / Empty), and a window under 760 px wide.</div></div><span></span></div></div>
+<h1 style="font-size:18px;margin:8px 0 4px">Round 8: every screen accounted for, and Settings</h1>
+<p class="muted">Spec: <code>docs/superpowers/specs/2026-12-18-work-modes-round-8.md</code>. Same mockup as round 7, with Settings drawn (Accounts, Models, Background work, Sessions) and the “New” label removed.</p>
+<div class="card" style="margin-bottom:28px"><div class="row"><span class="ic run"></span><div><div class="t"><a href="r7/app.html">Open the mockup (r7/app.html), then Settings</a></div><div class="s">The doc has the inventory of all 37 of today’s screens and what each needs.</div></div><span></span></div></div>
+<h1 style="font-size:18px;margin:8px 0 4px">Round 7: artifacts, agent updates, a simpler card</h1>
+<p class="muted">Spec: <code>docs/superpowers/specs/2026-12-18-work-modes-round-7.md</code>. Decision card back to all answers; no chat with individual agents (use “Update Dev…”); no Search row; artifacts get a “Ready for you” section, an Artifacts tab and a Context panel.</p>
+<div class="card" style="margin-bottom:28px">
+<div class="row"><span class="ic run"></span><div><div class="t"><a href="r7/app.html">Open the round 7 mockup (r7/app.html)</a></div><div class="s">Try: Ready for you on Home and Envie (Copy, Download, Context), Envie → Artifacts with filters, the TestFlight card in Conversation, Team → Update, Dev → Update Dev….</div></div><span></span></div>
+</div>
+<h1 style="font-size:18px;margin:8px 0 4px">Round 6 (superseded): status rule, Now first, navigation, the real composer</h1>
+<p class="muted">Spec: <code>docs/superpowers/specs/2026-12-18-work-modes-round-6.md</code>. One file: Home, Envie (Overview · Conversation · Sessions), your Manta conversation, New project, Team and an agent, Schedules, Settings, plus the decision-card and composer studies.</p>
+<div class="card" style="margin-bottom:28px">
+<div class="row"><span class="ic run"></span><div><div class="t"><a href="r6/app.html">Open the round 6 mockup (r6/app.html)</a></div><div class="s">Try: the status pill on Envie, “Show all” in Earlier, the “steps” lines in Conversation (option A / B), Manta in the sidebar, “+” next to Projects, Team, and the Composer study.</div></div><span></span></div>
+</div>
+<h1 style="font-size:18px;margin:8px 0 4px">Round 5 (superseded): calmer, one file</h1>
+<p class="muted">Spec: <code>docs/superpowers/specs/2026-12-18-work-modes-round-5.md</code>. Everything is in one self-contained file: Home (24-hour strip cards), Envie overview, Conversation, and the decision card study, switched in-page. Running is a gently breathing Manta logo; the circling loader only appears at boot. Sections with nothing to report disappear.</p>
+<div class="card" style="margin-bottom:28px">
+<div class="row"><span class="ic run"></span><div><div class="t"><a href="r5/app.html">Open the round 5 mockup (r5/app.html)</a></div><div class="s">Try: a task number in Conversation, any Activity row, Context on a decision, “Show where it started”, and “All answered” in the mock bar.</div></div><span></span></div>
+</div>
+<h1 style="font-size:18px;margin:8px 0 4px">Round 4 (superseded): refined, with the Manta identity</h1>
+<p class="muted">Spec: <code>docs/superpowers/specs/2026-12-18-work-modes-round-4.md</code>. Activity with Earlier / Now / Next in a label column on one rail, redesigned decision cards, task panel buttons defined, project cards on Home, more contrast in the conversation, and the logo and loader as the visual theme. Each screen has a Dark toggle.</p>
+<div class="card" style="margin-bottom:28px">
+<div class="row"><span class="ic need"></span><div><div class="t"><a href="r4/home.html">Home: project cards (A · Manta ring / B · 24-hour strip)</a></div><div class="s">Needs you on top, then one card per project with a calm visual status. Includes the all-clear state.</div></div><span></span></div>
+<div class="row"><span class="ic run"></span><div><div class="t"><a href="r4/project.html">Project overview (Envie)</a></div><div class="s">Status, decision cards, Activity rail (Earlier / Now / Next), task side panel with “Open dev's session” and “Show where it started”.</div></div><span></span></div>
+<div class="row"><span class="ic"></span><div><div class="t"><a href="r4/needs-you.html">Decision card study</a></div><div class="s">Every state: default, other choice, own answer, Sending…, sent, send failed, already settled, dismissed.</div></div><span></span></div>
+<div class="row"><span class="ic done"></span><div><div class="t"><a href="r4/chat.html">Conversation (Envie)</a></div><div class="s">More contrast: Manta's replies as cards, your messages as blue bubbles, status pills; Details switch.</div></div><span></span></div>
+</div>
+<h1 style="font-size:18px;margin:8px 0 4px">Round 3 (superseded): calm and clear</h1>
+<p class="muted">Spec: <code>docs/superpowers/specs/2026-12-18-work-modes-round-3.md</code>. A standard desktop app shell, one sentence of status first, decisions answerable in place, and the work as Earlier / Now / Next with Replay. Light first; each screen has a Dark toggle.</p>
+<div class="card" style="margin-bottom:28px">
+<div class="row"><span class="ic need"></span><div><div class="t"><a href="r3/home.html">Home (all projects)</a></div><div class="s">Replaces Needs you and Fleet: one sentence for the box, the decisions waiting, one calm row per project. Includes the all-clear state.</div></div><span></span></div>
+<div class="row"><span class="ic run"></span><div><div class="t"><a href="r3/project.html">Project overview (Envie)</a></div><div class="s">Status pill and sentence, Needs you, Activity (Earlier / Now / Next), Replay, task side sheet, one instruction box.</div></div><span></span></div>
+<div class="row"><span class="ic done"></span><div><div class="t"><a href="r3/chat.html">Conversation (Envie)</a></div><div class="s">Bare by default with status lines; the Details switch shows steps and run reports.</div></div><span></span></div>
+</div>
+<h2 style="font-size:16px;margin:0 0 4px" class="muted">Round 2 (superseded): bold concepts</h2>
+<h1 style="font-size:18px;margin:8px 0 4px">Round 2: three different ideas of the screen</h1>
+<p class="muted">Spec: <code>docs/superpowers/specs/2026-12-18-work-modes-round-2.md</code>. Recommendation: arrive with <b>The Edition</b>, work with <b>The Rundown</b>, talk from either. Mockups use macOS-bundled faces (Futura, Charter, Avenir Next); other systems fall back.</p>
+<div class="card" style="margin-bottom:28px">
+<div class="row"><span class="ic need"></span><div><div class="t"><a href="r2/edition.html">Concept 1 · The Edition (briefing)</a> <span class="new">Recommended</span></div><div class="s">Your box written as a two-minute paper: your calls first (answer with 1 / 2), what changed per project, reply in the margin, “Read it to me”. Switch to Envie's own edition.</div></div><span></span></div>
+<div class="row"><span class="ic run"></span><div><div class="t"><a href="r2/rundown.html">Concept 3 · The Rundown (timeline)</a> <span class="new">Recommended, live view</span></div><div class="s">One time axis: the night behind the now-line, runs growing into it, the queue ahead. Calls are beacons with a waiting line; drop instruction chips on a lane or a bar's end; replay the night.</div></div><span></span></div>
+<div class="row"><span class="ic"></span><div><div class="t"><a href="r2/floor.html">Concept 2 · The Floor (spatial)</a></div><div class="s">A site plan of projects; zoom into a floor where items move through stations, pile up at a closed gate, and land on “Your desk” when they need you. Not recommended as a view (it hard-codes a workflow); its desk and zoom ideas are kept.</div></div><span></span></div>
+</div>
+<h2 style="font-size:16px;margin:0 0 4px" class="muted">Round 1 (superseded): restyled lists</h2>
+<h1 style="font-size:18px;margin:8px 0 4px">Work modes: classify work by item, show it in Work and Chat</h1>
+<p class="muted">Proposal for approval, no code. Spec: <code>docs/superpowers/specs/2026-12-18-work-modes-proposal.md</code>. Every control the product doesn't have today is marked <span class="new">New</span>. Data is Envie's real state on 18 Dec 2026 around 10:10; Manta's reply wording is illustrative.</p>
+<div class="card">
+<div class="row"><span class="ic run"></span><div><div class="t"><a href="work-mode.html">1 · Work mode (Envie)</a></div><div class="s">Needs you · Running · Since you last looked · Up next · Scheduled. Options A by state (recommended), B by area, C board. States: ideal, loading, read failed, empty.</div></div><span></span></div>
+<div class="row"><span class="ic"></span><div><div class="t"><a href="chat-mode.html">2 · Chat mode: bare, with Details</a></div><div class="s">Today's real Envie messages. Option A one Details switch (recommended), B per-turn disclosure.</div></div><span></span></div>
+<div class="row"><span class="ic need"></span><div><div class="t"><a href="home-inbox.html">3 · Home: Needs you + projects</a></div><div class="s">Needs you and Fleet folded into one page (A, recommended) or kept apart (B). States: questions waiting, all clear.</div></div><span></span></div>
+<div class="row"><span class="ic done"></span><div><div class="t"><a href="sidebar-and-switch.html">4 · Sidebar and the Chat · Work switch</a></div><div class="s">Today's topic rows vs projects only; notification → Work → answer in place; default mode A (Work) or B (last used).</div></div><span></span></div>
+</div>
+<p class="note">Why: Envie got 124 topics in 7 days (24 in the last 24 h, 60 open). 121 hold at most one of your messages, 22 are titled “keep going”, “try again”, “retry 5 handoffs”… Runs are attached to the message the turn was answering, so “summarize what was built overnight” collected 8 unrelated runs.</p>
+</div>
+<script>// Mock behaviour only. Tablists: a button with data-show="id1 id2" shows those ids and hides its siblings' ids.
+document.querySelectorAll('[role=tablist]').forEach(list=>{
+  const tabs=[...list.querySelectorAll('[role=tab]')];
+  const ids=x=>(x.dataset.show||'').split(' ').filter(Boolean).map(id=>document.getElementById(id)).filter(Boolean);
+  const sel=t=>{tabs.forEach(x=>{const on=x===t;x.setAttribute('aria-selected',on);x.tabIndex=on?0:-1;if(!on)ids(x).forEach(el=>el.hidden=true)});ids(t).forEach(el=>el.hidden=false);
+    if(t.dataset.theme)document.documentElement.style.colorScheme=t.dataset.theme;if(t.dataset.fn&&window[t.dataset.fn])window[t.dataset.fn](t)};
+  tabs.forEach((t,i)=>{t.addEventListener('click',()=>sel(t));t.addEventListener('keydown',e=>{const d=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!d)return;e.preventDefault();const n=tabs[(i+d+tabs.length)%tabs.length];n.focus();sel(n)})});
+  const cur=tabs.find(t=>t.getAttribute('aria-selected')==='true')||tabs[0];sel(cur);
+});
+document.querySelectorAll('[data-say]').forEach(b=>b.addEventListener('click',()=>{const o=document.getElementById(b.dataset.out||'toast');if(o){o.textContent=b.dataset.say;o.hidden=false}}));
+document.querySelectorAll('form[data-ack]').forEach(f=>f.addEventListener('submit',e=>{e.preventDefault();const i=f.querySelector('input');const o=document.getElementById(f.dataset.ack);if(!i.value.trim()){i.focus();return}o.textContent='You: “'+i.value+'” — Manta: Got it. I\'ll add that to #210 and tell you when the counts reach PostHog.';o.hidden=false;i.value=''}));
+</script></body></html>

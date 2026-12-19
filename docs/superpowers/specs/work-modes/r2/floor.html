@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Concept 2 · The Floor — Manta work modes, round 2</title>
+<style>
+:root{--g:#0F1D1A;--g2:#152723;--line:#2A4640;--line2:#3D6159;--tx:#E8E2CF;--tx2:#B4B9A6;--tx3:#7E8E85;
+--tok:#F1E7C9;--amber:#F0A63A;--rose:#F26D6D;--teal:#5FC7B4;--violet:#A896F2;--sky:#7DB7F0;
+--ui:"Avenir Next","Avenir","Segoe UI Variable Text",system-ui,sans-serif;--cond:"Avenir Next Condensed","DIN Condensed","Roboto Condensed","Arial Narrow",sans-serif}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--g);color:var(--tx);font:15px/1.4 var(--ui);overflow:hidden}
+::selection{background:var(--amber);color:#1a1200}
+:focus-visible{outline:2px solid var(--amber);outline-offset:3px;border-radius:6px}[tabindex="-1"]:focus{outline:none}
+button{font:inherit;color:inherit;cursor:pointer}
+.new{font:600 10px/1 var(--ui);background:#C026D3;color:#fff;padding:3px 5px;border-radius:3px;letter-spacing:.04em;margin-left:6px;text-transform:uppercase;vertical-align:middle}
+.mock{position:fixed;right:12px;top:12px;z-index:30;font:12px var(--ui);background:#000;color:#eee;padding:7px 10px;border-radius:8px;display:flex;gap:10px;align-items:center}
+.mock a,.mock b{color:#F0ABFC}
+.stage{position:absolute;inset:0;background:
+ radial-gradient(circle at 30% 20%,#173029 0,transparent 55%),
+ repeating-linear-gradient(0deg,transparent 0 47px,rgb(61 97 89/.18) 47px 48px),
+ repeating-linear-gradient(90deg,transparent 0 47px,rgb(61 97 89/.18) 47px 48px),var(--g)}
+.crumbs{position:absolute;left:28px;top:22px;z-index:5;display:flex;gap:6px;align-items:center;font:600 13px var(--cond);text-transform:uppercase;letter-spacing:.08em;color:var(--tx3)}
+.crumbs button{background:none;border:0;color:var(--tx2);padding:4px 6px;font:inherit;letter-spacing:inherit}
+.crumbs button[aria-current]{color:var(--tx)}
+.title{position:absolute;left:28px;top:50px;z-index:5;font:600 44px/1 var(--cond);letter-spacing:-.01em;text-transform:uppercase;margin:0}
+.title small{display:block;font:500 15px var(--ui);text-transform:none;color:var(--tx2);margin-top:8px;letter-spacing:0}
+.view{position:absolute;inset:0}.view[hidden]{display:none}
+/* ---------- portfolio ---------- */
+.plot{position:absolute;border:1.5px solid var(--line2);border-radius:28px;background:rgb(21 39 35/.85);padding:16px 18px;width:250px;height:170px;transition:border-color .2s,transform .3s cubic-bezier(.2,1,.3,1)}
+.plot:hover{border-color:var(--tx2);transform:translateY(-3px)}
+.plot h3{margin:0;font:600 24px/1 var(--cond);text-transform:uppercase}
+.plot p{margin:6px 0 0;color:var(--tx2);font-size:13px}
+.plot .flow{position:absolute;left:18px;right:18px;bottom:18px;height:34px;display:flex;gap:4px;align-items:flex-end}
+.plot .flow i{flex:1;background:var(--line2);border-radius:3px 3px 0 0;min-height:3px}
+.plot .flow i.hot{background:var(--amber)}
+.plot .need{position:absolute;right:14px;top:14px;min-width:28px;height:28px;border-radius:14px;background:var(--rose);color:#2a0606;font:700 14px/28px var(--ui);text-align:center}
+.plot.big{width:330px;height:220px}
+.plot.quiet{opacity:.6}
+.pipe{position:absolute;height:2px;background:linear-gradient(90deg,transparent,var(--line2),transparent)}
+/* ---------- floor ---------- */
+.floor{position:absolute;left:28px;right:28px;top:140px;bottom:150px;display:grid;grid-template-columns:repeat(6,1fr);gap:14px}
+.st{position:relative;border:1.5px dashed var(--line2);border-radius:20px;padding:44px 10px 10px;min-height:0}
+.st h4{position:absolute;left:14px;top:12px;margin:0;font:600 15px var(--cond);text-transform:uppercase;letter-spacing:.1em;color:var(--tx2)}
+.st h4 span{color:var(--tx3);font-weight:500;margin-left:6px}
+.st.gate{border-color:var(--amber);border-style:solid}
+.st.gate::after{content:"Codex plan closed · reopens Mon 23:02";position:absolute;left:10px;right:10px;bottom:10px;font:600 12px var(--ui);color:#1a1200;background:var(--amber);border-radius:10px;padding:6px 8px;text-align:center}
+.tok{position:relative;display:flex;align-items:center;gap:10px;background:var(--tok);color:#1D2622;border-radius:16px;padding:8px 10px;margin:0 0 8px;font-size:13px;line-height:1.25;border:0;width:100%;text-align:left;box-shadow:0 6px 14px -8px #000;transition:transform .2s}
+.tok:hover{transform:translateY(-2px)}
+.tok b{font:700 13px var(--ui);font-variant-numeric:tabular-nums}
+.tok .ag{flex:none;width:26px;height:26px;border-radius:50%;border:3px solid var(--c,#999);display:grid;place-items:center;font:700 10px var(--ui);color:#1D2622;background:#fff}
+.tok.work .ag{animation:orbit 2.4s linear infinite;border-right-color:transparent}
+@keyframes orbit{to{transform:rotate(360deg)}}
+.tok .ag span{display:inline-block}
+.tok.work .ag span{animation:orbit 2.4s linear infinite reverse}
+.tok.dot{width:22px;height:22px;padding:0;border-radius:50%;display:inline-block;margin:0 4px 4px 0;box-shadow:none}
+.heap{display:flex;flex-wrap:wrap;align-content:flex-start}
+.tok small{display:block;color:#56625C;font-size:11.5px}
+/* your desk */
+.desk{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);width:min(980px,calc(100% - 56px));background:linear-gradient(#F3B04B,#E8962A);color:#2A1700;border-radius:26px 26px 18px 18px;padding:14px 18px 16px;box-shadow:0 18px 40px -18px #000,inset 0 2px 0 rgb(255 255 255/.35);display:flex;gap:14px;align-items:stretch;z-index:6}
+.desk h2{margin:0;font:700 22px/1 var(--cond);text-transform:uppercase;writing-mode:vertical-rl;transform:rotate(180deg);letter-spacing:.06em}
+.slip{flex:1;background:#FFF6E4;border-radius:14px;padding:10px 12px;font-size:14px;display:flex;flex-direction:column;gap:8px;transition:opacity .4s,transform .5s cubic-bezier(.2,1,.3,1)}
+.slip b{font-weight:700}.slip .row{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto}
+.slip button{border:1.5px solid #2A1700;background:none;border-radius:99px;padding:4px 12px;font:600 13px var(--ui)}
+.slip button:first-child{background:#2A1700;color:#FFF6E4}
+.slip.gone{opacity:0;transform:translateY(30px) scale(.96)}
+.desk .empty{flex:1;display:none;align-items:center;font:600 16px var(--ui)}
+.desk.clear .empty{display:flex}
+/* item zoom */
+.item{position:absolute;inset:130px 28px 160px;display:grid;grid-template-columns:420px 1fr;gap:28px}
+.card{background:var(--tok);color:#1D2622;border-radius:28px;padding:26px 28px;view-transition-name:itemcard}
+.card h2{margin:6px 0 12px;font:700 30px/1.1 var(--cond);text-transform:uppercase}
+.card p{margin:0 0 10px}
+.trail{position:relative;padding-left:26px}
+.trail::before{content:"";position:absolute;left:8px;top:6px;bottom:6px;width:2px;background:var(--line2)}
+.trail div{position:relative;margin:0 0 18px;color:var(--tx2)}
+.trail div::before{content:"";position:absolute;left:-23px;top:5px;width:12px;height:12px;border-radius:50%;background:var(--g);border:2px solid var(--line2)}
+.trail div.on{color:var(--tx)}.trail div.on::before{background:var(--amber);border-color:var(--amber)}
+.trail b{display:block;font:600 16px var(--cond);text-transform:uppercase;letter-spacing:.06em;color:var(--tx)}
+/* steer */
+.steer{position:absolute;right:28px;top:60px;z-index:6;display:flex;gap:8px;align-items:center}
+.steer input{width:360px;background:var(--g2);border:1.5px solid var(--line2);border-radius:99px;padding:10px 16px;color:var(--tx);font:15px var(--ui)}
+.steer input::placeholder{color:var(--tx3)}.steer input:focus{outline:none;border-color:var(--amber)}
+.toast{position:absolute;right:28px;top:110px;z-index:6;background:var(--tok);color:#1D2622;border-radius:14px;padding:8px 12px;font-size:13px;max-width:400px}
+.toast[hidden]{display:none}
+.legend{position:absolute;left:28px;top:118px;font-size:12px;color:var(--tx3);display:flex;gap:14px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-width:1100px){.floor{grid-template-columns:repeat(3,1fr);overflow:auto}.steer input{width:220px}}
+</style></head><body>
+<div class="mock" role="note"><b>Concept 2 · The Floor</b><span>Zoom: portfolio → Envie → an item. A token moves every few seconds (mock).</span><a href="../index.html">All screens</a></div>
+<div class="stage">
+<nav class="crumbs" aria-label="Zoom level"><button id="c0" aria-current="page">Your box</button><span>/</span><button id="c1">Envie</button><span id="c2s" hidden>/</span><button id="c2" hidden>#210</button></nav>
+
+<!-- ============ PORTFOLIO ============ -->
+<section class="view" id="v0" aria-label="All projects">
+<h1 class="title" tabindex="-1" id="t0">Your box<small>6 projects · 8 runs moving · 2 waiting at your desk</small></h1>
+<i class="pipe" style="left:330px;top:330px;width:240px"></i><i class="pipe" style="left:700px;top:420px;width:200px"></i>
+<button class="plot big" style="left:12%;top:200px;view-transition-name:envieplot" data-go="1" aria-label="Envie: 5 running, 2 need you. Zoom in"><h3>Envie</h3><p>5 moving · 9 shipped overnight · 16 behind a closed gate</p><span class="need">2</span><span class="flow" aria-hidden="true"><i style="height:30%"></i><i style="height:45%"></i><i class="hot" style="height:100%"></i><i style="height:70%"></i><i style="height:40%"></i><i style="height:55%"></i></span></button>
+<button class="plot" style="left:44%;top:170px" aria-label="Leasebot"><h3>Leasebot</h3><p>1 moving · disk full blocks tests</p><span class="flow"><i style="height:20%"></i><i class="hot" style="height:90%"></i><i style="height:30%"></i><i style="height:20%"></i><i style="height:10%"></i><i style="height:25%"></i></span></button>
+<button class="plot" style="left:70%;top:220px" aria-label="Ronda"><h3>Ronda</h3><p>1 moving · 21 shipped yesterday</p><span class="flow"><i style="height:15%"></i><i style="height:20%"></i><i style="height:25%"></i><i style="height:35%"></i><i style="height:30%"></i><i style="height:100%"></i></span></button>
+<button class="plot" style="left:30%;top:470px" aria-label="MantaUI"><h3>MantaUI</h3><p>1 moving · 64 active items</p><span class="flow"><i class="hot" style="height:100%"></i><i style="height:60%"></i><i style="height:45%"></i><i style="height:30%"></i><i style="height:10%"></i><i style="height:15%"></i></span></button>
+<button class="plot quiet" style="left:58%;top:480px" aria-label="Cantina, quiet"><h3>Cantina</h3><p>quiet · DB volume 99% is next</p><span class="flow"><i style="height:40%"></i><i style="height:30%"></i><i style="height:20%"></i><i style="height:10%"></i><i style="height:5%"></i><i style="height:30%"></i></span></button>
+<button class="plot quiet" style="left:80%;top:500px;width:200px" aria-label="Ethernal, quiet"><h3>Ethernal</h3><p>quiet</p></button>
+<p class="legend">Bars = items at each station, left to right: asked → shaping → building → checking → landing → shipped. Amber = where it piles up.</p>
+</section>
+
+<!-- ============ ENVIE FLOOR ============ -->
+<section class="view" id="v1" hidden aria-label="Envie floor">
+<h1 class="title" tabindex="-1" id="t1" style="view-transition-name:envieplot">Envie<small>Items move left to right. Ringed tokens are being carried by an agent.</small></h1>
+<div class="floor" id="floor">
+ <div class="st" data-s="asked"><h4>Asked <span>23</span></h4><div class="heap">
+  <button class="tok" data-i="53"><span class="ag" style="--c:var(--tx3)"><span>–</span></span><span><b>#53</b> Bullet prices dropped<small>urgent · next: build</small></span></button>
+  <button class="tok" data-i="208"><span class="ag" style="--c:var(--tx3)"><span>–</span></span><span><b>#208</b> Test pool crash<small>high</small></span></button>
+  <span aria-label="21 more asked"><i class="tok dot"></i><i class="tok dot"></i><i class="tok dot"></i><i class="tok dot"></i><i class="tok dot"></i><i class="tok dot"></i><i class="tok dot"></i><i class="tok dot"></i><i class="tok dot"></i><i class="tok dot"></i><i class="tok dot"></i><i class="tok dot"></i></span></div></div>
+ <div class="st" data-s="shaping"><h4>Shaping <span>2</span></h4><div class="heap">
+  <button class="tok"><span class="ag" style="--c:var(--violet)"><span>PM</span></span><span><b>#194</b> Reels series review<small>2-week check</small></span></button></div></div>
+ <div class="st gate" data-s="building"><h4>Building <span>19</span></h4><div class="heap" id="building">
+  <button class="tok work" data-i="210" id="tok210"><span class="ag" style="--c:var(--sky)"><span>dev</span></span><span><b>#210</b> PostHog numbers<small>44 min · tests</small></span></button>
+  <button class="tok work"><span class="ag" style="--c:var(--sky)"><span>dev</span></span><span><b>#202</b> Merge round<small>34 min</small></span></button>
+  <span aria-label="16 items behind the closed gate"><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i><i class="tok dot" style="background:var(--amber)"></i></span></div></div>
+ <div class="st" data-s="checking"><h4>Checking <span>3</span></h4><div class="heap" id="checking">
+  <button class="tok work"><span class="ag" style="--c:var(--teal)"><span>TL</span></span><span><b>#211</b> Reader timeouts<small>verdict: round 3</small></span></button>
+  <button class="tok work"><span class="ag" style="--c:var(--violet)"><span>rev</span></span><span><b>#212</b> Google wins<small>review · 12 min</small></span></button>
+  <button class="tok work"><span class="ag" style="--c:var(--teal)"><span>TL</span></span><span><b>#99</b> Grasso fix<small>owner review</small></span></button></div></div>
+ <div class="st" data-s="landing"><h4>Landing <span>2</span></h4><div class="heap">
+  <button class="tok"><span class="ag" style="--c:var(--tx3)"><span>–</span></span><span><b>#200</b> Worker + app deploy<small>waits for #190</small></span></button></div></div>
+ <div class="st" data-s="shipped"><h4>Shipped <span>9</span></h4><div class="heap">
+  <button class="tok" style="opacity:.75"><span class="ag" style="--c:#6BBF7A"><span>ok</span></span><span><b>#205</b> Split words<small>23:08</small></span></button>
+  <button class="tok" style="opacity:.75"><span class="ag" style="--c:#6BBF7A"><span>ok</span></span><span><b>#148</b> “waiting” label<small>23:06</small></span></button>
+  <span><i class="tok dot" style="opacity:.5"></i><i class="tok dot" style="opacity:.5"></i><i class="tok dot" style="opacity:.5"></i><i class="tok dot" style="opacity:.5"></i><i class="tok dot" style="opacity:.5"></i><i class="tok dot" style="opacity:.5"></i><i class="tok dot" style="opacity:.5"></i></span></div></div>
+</div>
+</section>
+
+<!-- ============ ITEM ============ -->
+<section class="view" id="v2" hidden aria-label="Item #210">
+<h1 class="title" tabindex="-1" id="t2">#210<small>Envie · Building · carried by @dev</small></h1>
+<div class="item">
+ <div class="card"><b>#210 · building · 44 min</b><h2>Duplicate-merge and announced-count numbers go to PostHog</h2>
+ <p>From your message at 09:41: “can we also log those measurement in posthog”.</p>
+ <p><b>Now:</b> running the targeted tests, then mutation proofs and the API suite.</p>
+ <p><b>Next:</b> review, then it ships with the Friday weekly review routine.</p></div>
+ <div class="trail" aria-label="Item path">
+  <div class="on"><b>Asked · 09:41</b>Your message in the Envie chat. Manta filed the item.</div>
+  <div class="on"><b>Shaping · 09:42–09:47</b>@product-designer: which events, which properties. Done.</div>
+  <div class="on"><b>Building · since 09:47</b>@dev on branch build-duplicate-merge. 2 runs so far.</div>
+  <div><b>Checking</b>@reviewer, then the tech lead if the review asks for it.</div>
+  <div><b>Landing</b>Deploy with the weekly review, Friday 10:00.</div>
+ </div>
+</div>
+</section>
+
+<form class="steer" id="steer" aria-label="Steer"><input aria-label="Instruction for Manta" placeholder="Steer: “hold Landing until Monday”"><span class="new">New</span></form>
+<p class="toast" id="toast" hidden role="status"></p>
+
+<section class="desk" id="desk" aria-label="Your desk"><h2>Your desk</h2>
+ <div class="slip"><span><b>Envie #13.</b> Reels from other accounts on a place page: add a “Report reel” button or hide them?</span><span class="row"><button>Add the button</button><button>Hide them</button><button>Talk it through</button></span></div>
+ <div class="slip"><span><b>Envie #74.</b> Turn on the audio-vs-naming measurement? It stops itself if 1 in 10 differ.</span><span class="row"><button>Ship it</button><button>Not yet</button></span></div>
+ <p class="empty">Your desk is clear. 8 runs keep moving.</p>
+</section>
+</div>
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+let level=0;
+function zoom(n){const upd=()=>{level=n;[0,1,2].forEach(i=>$('#v'+i).hidden=i!==n);$('#c1').toggleAttribute('aria-current',n===1);$('#c0').toggleAttribute('aria-current',n===0);$('#c2').hidden=$('#c2s').hidden=n!==2;$('#c2').toggleAttribute('aria-current',n===2)};
+ const done=()=>$('#t'+n).focus();
+ if(!document.startViewTransition||matchMedia('(prefers-reduced-motion: reduce)').matches){upd();done();return}
+ if(n===2)$('#tok210').style.viewTransitionName='itemcard';
+ document.startViewTransition(upd).finished.then(()=>{$('#tok210').style.viewTransitionName='';done()})}
+$('#c0').onclick=()=>zoom(0);$('#c1').onclick=()=>zoom(1);
+$$('[data-go]').forEach(b=>b.onclick=()=>zoom(1));
+$('#tok210').onclick=()=>zoom(2);
+$$('.slip button').forEach(b=>b.onclick=()=>{if(b.textContent==='Talk it through'){toast('Mock: opens the Envie chat with #13 named.');return}const s=b.closest('.slip');s.classList.add('gone');setTimeout(()=>{s.remove();if(!$$('.slip').length)$('#desk').classList.add('clear')},450);toast('Answered: '+b.textContent+'. The item walks back to its station.')});
+function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeout(e._t);e._t=setTimeout(()=>e.hidden=true,4000)}
+$('#steer').onsubmit=e=>{e.preventDefault();const i=e.target.querySelector('input');if(!i.value.trim())return i.focus();toast('Manta: Holding Landing until Mon 09:00. #200 stays put; everything else keeps moving.');i.value=''};
+// a token moves from Building to Checking (mock of live flow)
+let moved=false;setInterval(()=>{if(level!==1||matchMedia('(prefers-reduced-motion: reduce)').matches)return;const t=$('#building .tok:not(#tok210)');const dest=moved?$('#building'):$('#checking');const el=moved?$('#checking .tok[data-m]'):t;if(!el)return;
+ const go=()=>{moved?dest.prepend(el):dest.prepend(el);el.toggleAttribute('data-m',!moved);el.querySelector('small').textContent=moved?'34 min':'merged · tech-lead sign-off';moved=!moved};
+ el.style.viewTransitionName='mover';document.startViewTransition?document.startViewTransition(go).finished.then(()=>el.style.viewTransitionName=''):go()},5000);
+</script>
+</body></html>

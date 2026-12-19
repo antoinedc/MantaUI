@@ -166,8 +166,8 @@ export const tools: ToolDef[] = [
           "Optional: where the task runs, the project's id from agent_projects (not its name). Empty: the project of this chat. " +
             "Required in your own conversation, which has no project. A fix round (continueJob) stays in its task's project.",
         ),
-        item: str("Optional: a tracker item (its id or #number) this task is for. The task is linked to it; the handoff starts whatever the tracker's state."),
-        topic: str("Optional: the id of a topic of this chat (from the topic note's list) whose work this task continues: a fix round, a retry, the user's follow-up on it. The task then joins that topic instead of opening another."),
+        item: str("Optional: pass the item this work is for (its id or #number); without one the box uses the task it continues, its branch, or files one from your title. An item that isn't in the project refuses the handoff."),
+        topic: str("Optional: the id of an existing topic of this chat (from the topic note's list) whose work this task continues: a fix round, a retry, the user's follow-up on it. The task then joins that topic. Leave it out otherwise: topics are retired and no new one is made."),
         base: str(
           "Optional, for a new task that edits files and must stack on unmerged work: the branch (or commit) its branch starts from, e.g. another task's branch from `delegate_list`. " +
             "Leave it out: the task starts from the remote's default branch, freshly fetched, and its first message says which commit. Not for a fix round (continueJob). An unknown name refuses the handoff.",
@@ -265,9 +265,10 @@ export const tools: ToolDef[] = [
           "The self-contained brief: goal, why, done when, output wanted, scope (in / out), decisions made in this conversation. The task has NOT seen this conversation.",
         ),
         continueJob: str("Optional: the id of a FINISHED task you started from this conversation, to send it another round (same session and branch)."),
+        item: str("Optional: pass the item this work is for (its id or #number); without one the box uses the task it continues, or files one from your title. An item that isn't in the project refuses the task."),
         ...requestFields(),
       },
-      ["continueJob", ...requestOptional],
+      ["continueJob", "item", ...requestOptional],
     ),
     async execute(args, context) {
       let res: any;
@@ -280,6 +281,7 @@ export const tools: ToolDef[] = [
           title: args.title,
           brief: args.brief,
           ...(args.continueJob ? { continueJob: args.continueJob } : {}),
+          ...(args.item ? { item: args.item } : {}),
           ...requestArgs(args),
         });
       } catch (e: any) {

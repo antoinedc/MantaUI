@@ -69,6 +69,7 @@ export function createJobLiveness({
       generation: ++generation,
       reconstructedAt: null,
       todos: null,
+      line: null, // the one line the activity poll writes on the record ("what it is doing"), kept here too so a screen reads it from memory
       usageDelta: { tokens: 0, costUsd: null, partial: false },
       usageSeen: new Set(),
       buckets: new Map(),
@@ -299,6 +300,12 @@ export function createJobLiveness({
     takeUsageDelta,
     evidence,
     get: (jobId) => jobs.get(jobId) ?? null,
+    /** The activity line of a running job, from memory only (null: not live here, or none yet). The activity poll sets it. */
+    lineOf: (jobId) => jobs.get(jobId)?.line ?? null,
+    setLine(jobId, line) {
+      const live = jobs.get(jobId);
+      if (live) live.line = typeof line === "string" && line ? line : null;
+    },
     jobIdOf: (sessionId) => index.get(sessionId) ?? null,
     /** A running, Manta-owned, `delegate`-launched job's own session or one below it (the A5 backstop's question). */
     ownsSession(sessionId) {

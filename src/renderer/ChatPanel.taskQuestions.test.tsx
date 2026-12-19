@@ -139,6 +139,40 @@ describe("ChatPanel — task questions", () => {
     expect(sendErrorText()).toBe("");
   });
 
+  it("A1 Submit reads Sending… with both buttons disabled while the box has not answered and until the list no longer holds the question; a second press makes no second call", async () => {
+    let ack!: (v: TaskQuestion) => void;
+    let refetch: Promise<TaskQuestion[]> | null = null;
+    await open({ agentsQuestionAnswer: () => new Promise<TaskQuestion>((r) => (ack = r)), agentsQuestions: () => refetch ?? Promise.resolve(list) });
+    await click(byText("Submit"));
+    expect(byText("Sending…")!.disabled).toBe(true);
+    expect(byText("Dismiss")!.disabled).toBe(true);
+    await click(byText("Sending…"));
+    expect(api.calls.agentsQuestionAnswer).toHaveLength(1);
+    // the box has taken the answer in (it lists the question no more; delivering it goes on after its response), but the new list is still on its way:
+    // the card must not flash back to a pressable "Submit" in between
+    let landed!: (v: TaskQuestion[]) => void;
+    refetch = new Promise<TaskQuestion[]>((r) => (landed = r));
+    await act(async () => ack(tq("tq_1", { delivering: { messageID: "msg_1", at: 1 } })));
+    expect(byText("Sending…")!.disabled).toBe(true);
+    expect(byText("Submit")).toBeUndefined();
+    await act(async () => landed([]));
+    await h!.flush();
+    expect(h!.text()).not.toContain("Which pages first?");
+    expect(sendErrorText()).toBe("");
+  });
+
+  it("A1 a refused answer leaves the card pressable again (Submit, not Sending…) with the reason on the send-error line", async () => {
+    let refuse!: (e: Error) => void;
+    await open({ agentsQuestionAnswer: () => new Promise<TaskQuestion>((_, rej) => (refuse = rej)) });
+    await click(byText("Submit"));
+    expect(byText("Sending…")).toBeTruthy();
+    await act(async () => refuse(new Error("Already sending your answer")));
+    await h!.flush();
+    expect(byText("Sending…")).toBeUndefined();
+    expect(byText("Submit")!.disabled).toBe(false);
+    expect(sendErrorText()).toBe("Already sending your answer");
+  });
+
   it("the card leaves when the hint refetch no longer lists the question", async () => {
     await open({ agentsQuestionAnswer: () => Promise.resolve(tq("tq_1", { state: "answered" })) });
     list = [];
@@ -200,10 +234,10 @@ describe("ChatPanel — task questions", () => {
     expect(api.calls.agentsQuestionDismiss ?? []).toHaveLength(0);
   });
 
-  it("the task's run card shows how many questions it has open", async () => {
+  it("the task's status line says how many questions it has open", async () => {
     await open({}, { jobs: { ses_c1: seoJob() } });
-    const chip = h!.container.querySelector('[data-testid="background-questions"]');
-    expect(chip?.textContent).toBe("· 1 question");
+    const line = h!.container.querySelector(".wm-st-text");
+    expect(line?.textContent).toContain("· 1 question waiting");
   });
 
   it("nothing is asked of the box in a chat that has no open task question", async () => {

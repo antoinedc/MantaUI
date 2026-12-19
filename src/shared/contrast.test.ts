@@ -36,15 +36,15 @@ describe("contrastRatio", () => {
 describe("parseThemeVars", () => {
   it("parses the dark block from the live tokens.css", () => {
     const vars = parseThemeVars("dark");
-    expect(vars.canvas).toBe("#0B1020");
-    expect(vars.tx3).toBe("#939FB8");
-    expect(vars.tx4).toBe("#6B7690");
-    expect(vars["border-strong"]).toBe("#5E6C9B");
+    expect(vars.canvas).toBe("#0D1118");
+    expect(vars.tx3).toBe("#8590A1");
+    expect(vars.tx4).toBe("#6B7789");
+    expect(vars["border-strong"]).toBe("#627086");
   });
   it("parses the light block from the live tokens.css", () => {
     const vars = parseThemeVars("light");
-    expect(vars.canvas).toBe("#FAF9F7");
-    expect(vars.tx3).toBe("#665F55");
+    expect(vars.canvas).toBe("#F3F6FA");
+    expect(vars.tx3).toBe("#5F6D80");
     expect(vars.onaccent ?? vars["on-accent"]).toBeTruthy();
   });
   it("ignores comments and non-hex values", () => {

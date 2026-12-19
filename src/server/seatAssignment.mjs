@@ -1251,7 +1251,11 @@ export function createSeatAssigner({
     // After the write, and never allowed to fail the request.
     if (assignmentsChanged) tell(() => onChange?.(provider));
     if (movedEvent) tell(() => onMoved?.(movedEvent));
-    return { result: seatResult(provider, states.seats.find((x) => x.seatId === decision.seatId)), decision };
+    const result = seatResult(provider, states.seats.find((x) => x.seatId === decision.seatId));
+    // The answer that moved the conversation says why (exhausted / load / unusable / reset-soon / rebalance / manual): the plugin's
+    // request log records it. Diagnostics only; nothing reads it to decide anything.
+    if (decision.reason === "moved") result.moveReason = decision.why ?? "exhausted";
+    return { result, decision };
   }
 
   /**

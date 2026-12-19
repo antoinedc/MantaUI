@@ -21,10 +21,12 @@ import { expandTilde, patchPath } from "../shared/paths.mjs";
 import { readOpencodePassword } from "./upgradeV2Service.mjs";
 import { isPlanAgent } from "../shared/planMode.mjs";
 // @ts-ignore  src/shared/opencodeV2.d.mts declares only toolTitle, so these exports read as missing
-import { mapTimeline, sessionFromV2, permissionFromV2, permissionKeyToV2, isQuestionForm, questionFromForm, formAnswerFromAnswers } from "../shared/opencodeV2.mjs";
+import { mapTimeline, sessionFromV2, errorFromV2, permissionFromV2, permissionKeyToV2, isQuestionForm, questionFromForm, formAnswerFromAnswers } from "../shared/opencodeV2.mjs";
 import { readModalities, isDeprecated } from "../shared/modelGuide.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { createOcClient, statusError, plainError } from "./opencodeClient.mjs";
+import { currentLane } from "./ocLane.mjs";
+import { acquireOcSlot } from "./ocSource.mjs";
 import { beginInternalSession } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
@@ -129,6 +131,40 @@ export function _getOcAgent() {
   return ocAgent;
 }
 
+// The INTERACTIVE lane (box saturation 2026-12-19, F3, ocLane.mjs): its own small pool, so a person's send, answer, Stop or the
+// pending-ask reads never wait in the main pool's queue behind sweeps and list reads. Same keep-alive settings; 8 sockets is room for
+// a few people's clicks at once and keeps the total to opencode at 24.
+const INTERACTIVE_MAX_SOCKETS = 8;
+const interactiveAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 10_000,
+  maxSockets: INTERACTIVE_MAX_SOCKETS,
+  maxFreeSockets: INTERACTIVE_MAX_SOCKETS,
+});
+
+/** Test-only accessor for the interactive lane's pool. */
+export function _getInteractiveAgent() {
+  return interactiveAgent;
+}
+
+function agentStats(agent) {
+  let queued = 0;
+  let busy = 0;
+  for (const list of Object.values(agent.requests)) queued += list.length;
+  for (const list of Object.values(agent.sockets)) busy += list.length;
+  return { queued, busy, max: agent.maxSockets };
+}
+
+/** Both lanes' pool state: requests waiting for a socket, sockets in use, socket cap. Read-only, cheap. */
+export function ocPoolStats() {
+  return { main: agentStats(ocAgent), interactive: agentStats(interactiveAgent) };
+}
+
+/** Requests waiting for a socket in the MAIN pool: what a sweep checks before it adds more (ocBackoff.mjs). */
+export function mainPoolQueued() {
+  return agentStats(ocAgent).queued;
+}
+
 // The transport ocFetch uses. Production = the pooled http.request impl below
 // (`pooledOcRequest`). Tests can swap in a `(url, init) => Promise<Response>`
 // stub via `_setOcTransport` so they intercept requests without a live server
@@ -163,7 +199,19 @@ export function _pooledOcRequest(url, init) {
 // technique the desktop's previous pooledRequest used (over the SSH forward);
 // here the same pattern goes straight to opencode on this box.
 async function ocFetch(url, init) {
-  return (ocTransport ?? pooledOcRequest)(url, await withAuth(init));
+  const authed = await withAuth(init);
+  // The request's source (a poller, an rpc channel: ocSource.mjs) may have only so many requests in flight: the rest wait in its own queue,
+  // not in the pool's. The slot is held until the response is finished (the real transport releases it when the body is done; a test stub
+  // is finished when its promise settles).
+  const release = await acquireOcSlot({ signal: authed?.signal });
+  if (ocTransport) {
+    try {
+      return await ocTransport(url, authed);
+    } finally {
+      release();
+    }
+  }
+  return pooledOcRequest(url, authed, false, undefined, release);
 }
 
 // ---- reused-connection reset retry (GET / HEAD only) ----
@@ -203,7 +251,7 @@ function noteReuseReset(kind) {
   reuseResetTimer.unref?.();
 }
 
-function pooledOcRequest(url, init, retried = false) {
+function pooledOcRequest(url, init, retried = false, agent = currentLane() === "interactive" ? interactiveAgent : ocAgent, release = null) {
   return new Promise((resolve, reject) => {
     const method = (init?.method ?? "GET").toString();
     /** @type {Record<string, string>} */
@@ -212,8 +260,9 @@ function pooledOcRequest(url, init, retried = false) {
       for (const [k, v] of Object.entries(init.headers)) headers[k] = String(v);
     }
     let responded = false;
-    const req = http.request(url, { method, headers, agent: ocAgent, signal: init?.signal }, (msg) => {
+    const req = http.request(url, { method, headers, agent, signal: init?.signal }, (msg) => {
       responded = true;
+      msg.once("close", () => release?.()); // the socket is free again: so is the source's slot (ocSource.mjs)
       const body = new ReadableStream({
         start(controller) {
           msg.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk)));
@@ -254,12 +303,13 @@ function pooledOcRequest(url, init, retried = false) {
       // on a different socket. A reset on a FRESH connection means opencode is down or dropping work: that still fails.
       if (!retried && isReusedSocketReset(err, req, responded, method, init?.signal)) {
         noteReuseReset("retried");
-        pooledOcRequest(url, init, true).then(resolve, (second) => {
+        pooledOcRequest(url, init, true, agent, release).then(resolve, (second) => {
           noteReuseReset("failed");
           reject(second);
         });
         return;
       }
+      release?.();
       reject(err);
     });
     const bodyInit = init?.body;
@@ -1409,11 +1459,11 @@ export async function listChildSessions(parentId, { signal } = {}) {
  * `subagent` tool blocks that the message mapper hides or reshapes. `type`
  * narrows server-side ("synthetic", "assistant", "user", …). Throws on failure.
  * @param {string} sessionId
- * @param {{ type?: string, signal?: AbortSignal, maxPages?: number }} [opts] `maxPages` bounds the read to the NEWEST
- *   `maxPages` pages (a page is `TIMELINE_PAGE` records); the result is still chronological
+ * @param {{ type?: string, signal?: AbortSignal, maxPages?: number, limit?: number }} [opts] `maxPages` bounds the read to the NEWEST
+ *   `maxPages` pages (a page is `limit` records, at most `TIMELINE_PAGE`); the result is still chronological
  * @returns {Promise<any[]>}
  */
-export async function listRawTimeline(sessionId, { type, signal, maxPages = TIMELINE_MAX_PAGES } = {}) {
+export async function listRawTimeline(sessionId, { type, signal, maxPages = TIMELINE_MAX_PAGES, limit = TIMELINE_PAGE } = {}) {
   const desc = [];
   let cursor = null;
   for (let page = 0; page < Math.min(TIMELINE_MAX_PAGES, Math.max(1, maxPages)); page++) {
@@ -1421,7 +1471,7 @@ export async function listRawTimeline(sessionId, { type, signal, maxPages = TIME
       "listRawTimeline",
       (c, o) =>
         c.message.list(
-          { sessionID: sessionId, limit: TIMELINE_PAGE, ...(cursor ? { cursor } : { order: "desc" }), ...(type ? { type: /** @type {any} */ (type) } : {}) },
+          { sessionID: sessionId, limit: Math.min(TIMELINE_PAGE, Math.max(1, limit | 0)), ...(cursor ? { cursor } : { order: "desc" }), ...(type ? { type: /** @type {any} */ (type) } : {}) },
           o,
         ),
       { signal, onHttpError: (f) => { throw plainError("listRawTimeline", f); } },
@@ -1432,6 +1482,23 @@ export async function listRawTimeline(sessionId, { type, signal, maxPages = TIME
     if (!cursor || rows.length === 0) break;
   }
   return desc.reverse();
+}
+
+/**
+ * How a session's newest turns ended, from its `idle` records (`{ outcome: "succeeded"|"failed"|"interrupted", error?, time }`): one small read of
+ * the newest 20 timeline records, never the whole transcript. `{ outcome, error (the stream's shape), at, succeededAt }` of the newest end, `succeededAt` being the newest
+ * normal one among them (null: none in the window), or null when the session has no end yet. Throws on failure.
+ * @param {string} sessionId
+ * @param {{ signal?: AbortSignal }} [opts]
+ */
+export async function readLastTurnEnd(sessionId, { signal } = {}) {
+  // (the API's `type` filter has no "idle": the newest page is read and the idle records picked out of it)
+  const idle = await listRawTimeline(sessionId, { maxPages: 1, limit: 20, signal });
+  const ends = idle.filter((r) => r?.type === "idle" && Number.isFinite(r.time?.created) && typeof r.outcome === "string");
+  const last = ends[ends.length - 1];
+  if (!last) return null;
+  const ok = [...ends].reverse().find((r) => r.outcome === "succeeded");
+  return { outcome: last.outcome, ...(last.error ? { error: errorFromV2(last.error) } : {}), at: last.time.created, succeededAt: ok ? ok.time.created : null };
 }
 
 /**
@@ -2003,14 +2070,31 @@ function extractAssistantText(msgs) {
  *  return []) rather than blanking the card the user is waiting on.
  *  @param {(c: import("@opencode/client").OpenCodeClient, o: { headers: Record<string, string> }) => Promise<any>} read  the client listing
  *  @param {string} label     caller name, for the warning.
- *  @param {{ strict?: boolean, signal?: AbortSignal }} [o]  `signal` cancels the request; `strict`: a non-OK answer throws instead of reading as "nothing pending"
- *    (the periodic reconcile must never clear state because opencode answered badly).
+ *  @param {{ strict?: boolean, signal?: AbortSignal, sessionId?: string }} [o]  `signal` cancels the request; `strict`: a non-OK answer throws instead of reading as "nothing pending"
+ *    (the periodic reconcile must never clear state because opencode answered badly); `sessionId`: the session the listing is for (a gone folder is remembered per session).
  *  @returns {Promise<any[]>}
  */
-async function fetchPendingList(read, label, { strict = false, signal } = {}) {
+async function fetchPendingList(read, label, { strict = false, signal, sessionId } = {}) {
+  const gone = sessionId ? goneLocations.get(sessionId) : undefined;
+  if (gone) {
+    if (!existsSync(gone.directory)) {
+      // still gone: opencode would answer the same 404, so it is not asked (the answer a strict reader gets is the one it got)
+      if (strict) throw plainError(label, gone.failure);
+      return [];
+    }
+    goneLocations.delete(sessionId); // the folder is back (a resumed job's worktree): read for real again
+  }
   const body = await ocCall(label, read, {
     signal,
     onHttpError: (f) => {
+      const directory = sessionId ? locationNotFoundDirectory(f) : null;
+      if (directory) {
+        if (!goneLocations.has(sessionId)) console.warn(`opencode ${label}: the folder of ${sessionId} is gone (${directory}); its pending items are not asked for again until the folder exists`);
+        goneLocations.set(sessionId, { directory, failure: { status: f.status, text: f.text } });
+        while (goneLocations.size > GONE_LOCATIONS_MAX) goneLocations.delete(goneLocations.keys().next().value);
+        if (strict) throw plainError(label, f);
+        return [];
+      }
       if (strict) throw plainError(label, f);
       console.warn(`opencode ${label}: non-OK ${f.status} (${f.text}); treating as no pending items`);
       return [];
@@ -2018,6 +2102,27 @@ async function fetchPendingList(read, label, { strict = false, signal } = {}) {
   });
   const all = body && typeof body === "object" && !Array.isArray(body) ? body.data : body;
   return Array.isArray(all) ? all : [];
+}
+
+// A session whose folder is gone (a deleted worktree: its task ended and the worktree was removed) answers every read of its pending
+// items with a 404 `LocationNotFoundError`, for ever: about 36 failing reads a minute on a busy box, each logged. The first such answer
+// is remembered (session id -> the folder and the failure); the next reads of that session answer from it, with no request, until the
+// folder exists again (a resumed job's worktree is put back), checked with one `existsSync` per read. Spec 2026-12-17-send-responsiveness §4.4.4.
+const goneLocations = new Map();
+const GONE_LOCATIONS_MAX = 500;
+/** Test seam: forget every gone folder. */
+export function _resetGoneLocations() {
+  goneLocations.clear();
+}
+/** The folder a 404 `LocationNotFoundError` names, or null for any other failure. */
+function locationNotFoundDirectory(f) {
+  if (f?.status !== 404) return null;
+  try {
+    const body = JSON.parse(f.text);
+    return body?._tag === "LocationNotFoundError" && typeof body.location?.directory === "string" && body.location.directory ? body.location.directory : null;
+  } catch {
+    return null; // (not JSON: some other 404, read as before)
+  }
 }
 
 /** List pending tool-use permissions (one session's, or every session's), in the PermissionCard's shape.
@@ -2028,7 +2133,7 @@ export async function listPermissions(sessionId, opts) {
   const list = await fetchPendingList(
     sessionId ? (c, o) => c.permission.list({ sessionID: sessionId }, o) : (c, o) => c.permission.request.list(undefined, o),
     "listPermissions",
-    opts,
+    { ...opts, sessionId },
   );
   return list.map(permissionFromV2).filter((p) => !sessionId || p.sessionID === sessionId);
 }
@@ -2055,9 +2160,18 @@ export async function replyPermission({ requestId, reply, sessionId }) {
  */
 export async function listQuestions(sessionId, opts) {
   const forms = (
-    await fetchPendingList(sessionId ? (c, o) => c.session.form.list({ sessionID: sessionId }, o) : (c, o) => c.form.list(undefined, o), "listQuestions", opts)
+    await fetchPendingList(sessionId ? (c, o) => c.session.form.list({ sessionID: sessionId }, o) : (c, o) => c.form.list(undefined, o), "listQuestions", { ...opts, sessionId })
   ).filter(isQuestionForm);
   return forms.map(questionFromForm).filter((q) => !sessionId || q.sessionID === sessionId);
+}
+
+/** Pending question forms exactly as opencode holds them (the capture sweep captures one the box never saw `form.created` for: the reply needs its fields).
+ *  @param {string} [sessionId]
+ *  @param {{ strict?: boolean, signal?: AbortSignal }} [opts]
+ */
+export async function listQuestionForms(sessionId, opts) {
+  const forms = (await fetchPendingList(sessionId ? (c, o) => c.session.form.list({ sessionID: sessionId }, o) : (c, o) => c.form.list(undefined, o), "listQuestionForms", { ...opts, sessionId })).filter(isQuestionForm);
+  return forms.filter((f) => !sessionId || f.sessionID === sessionId);
 }
 
 async function findForm(requestId, sessionId) {

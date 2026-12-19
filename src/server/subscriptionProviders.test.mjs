@@ -39,10 +39,10 @@ const PROMPTS_METHODS = [
 // ---------------------------------------------------------------------------
 
 describe("SUBSCRIPTION_PROVIDERS", () => {
-  it("declares exactly the three providers the epic allows (no more, no less)", () => {
+  it("declares exactly the four providers the registry allows (no more, no less), OpenCode Go after Kimi", () => {
     assert.deepEqual(
       SUBSCRIPTION_PROVIDERS.map((p) => p.id),
-      ["anthropic", "openai", "kimi-for-coding"],
+      ["anthropic", "openai", "kimi-for-coding", "opencode-go"],
     );
   });
 
@@ -269,8 +269,17 @@ describe("subscriptionStatuses", () => {
     const rows = subscriptionStatuses([]);
     assert.deepEqual(
       rows.map((r) => r.id),
-      ["anthropic", "openai", "kimi-for-coding"],
+      ["anthropic", "openai", "kimi-for-coding", "opencode-go"],
     );
+  });
+
+  it("OpenCode Go's row carries its label, plan and key console (AC1)", () => {
+    const go = subscriptionStatuses([]).find((r) => r.id === "opencode-go");
+    assert.equal(go.label, "OpenCode Go");
+    assert.equal(go.plan, "Go / Go Plus / Go Teams");
+    assert.equal(go.console, "https://opencode.ai/console");
+    assert.equal(go.docs, "https://opencode.ai/docs/go");
+    assert.equal(go.connected, false);
   });
 
   it("marks exactly the connected providers and leaves the others false", () => {

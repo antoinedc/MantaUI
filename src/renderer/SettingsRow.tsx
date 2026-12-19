@@ -29,6 +29,9 @@ const NAME = "block text-body font-medium text-text";
 const HELP = "block text-[12.5px] leading-[1.5] text-text-faint mt-[3px] max-w-[62ch]";
 const CTL = "shrink-0 flex items-center gap-2 pt-[2px]";
 
+// The row also carries `wm-*` hooks (settingsWm.css: label, one muted line, the control on the right).
+const WM = { row: "wm-srow ", lab: "wm-slab ", name: "wm-sname ", help: "wm-shelp ", ctl: "wm-sctl " } as const;
+
 export function SettingsRow({
   name,
   help,
@@ -42,12 +45,35 @@ export function SettingsRow({
   children: ReactNode;
 }) {
   return (
-    <div className={ROW}>
-      <span className={LAB}>
-        <span className={NAME}>{name}</span>
-        {help != null && <span className={HELP}>{help}</span>}
+    <div className={WM.row + ROW}>
+      <span className={WM.lab + LAB}>
+        <span className={WM.name + NAME}>{name}</span>
+        {help != null && <span className={WM.help + HELP}>{help}</span>}
       </span>
-      <span className={CTL}>{children}</span>
+      <span className={WM.ctl + CTL}>{children}</span>
     </div>
+  );
+}
+
+/**
+ * A block of explanatory text with a button beside it (Backup, Danger zone, Run setup again…): a row of the one pattern, `name` as the label, the text as the
+ * muted line, the button on the right.
+ */
+export function ActionRow({
+  name,
+  help,
+  children,
+}: {
+  /** The row's label. */
+  name: ReactNode;
+  /** The explanation. */
+  help: ReactNode;
+  /** The control: a button, usually. */
+  children: ReactNode;
+}) {
+  return (
+    <SettingsRow name={name} help={help}>
+      {children}
+    </SettingsRow>
   );
 }

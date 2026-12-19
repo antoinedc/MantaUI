@@ -1,7 +1,7 @@
 // Pure logic of the agent screens' pages (agent screens spec §2.1, §2.2, §5.2).
 
 import { describe, expect, it } from "vitest";
-import type { AgentChange, AgentProfile, FleetCell, NeedsYouReview } from "../../shared/types";
+import type { AgentChange, AgentProfile, FleetCell } from "../../shared/types";
 import {
   appliedHistory,
   canRestore,
@@ -20,7 +20,6 @@ import {
   nextTab,
   profileTabs,
   researchHealth,
-  reviewPart,
   seatFolder,
   seatNotesLabel,
 } from "./agentsView";
@@ -77,20 +76,6 @@ describe("cellView", () => {
   it("an idle cell has no task to open", () => {
     expect(cellView(cell({ state: "idle", jobId: "", title: "Idle", detail: "last task 3d ago" }))).toMatchObject({ line: "last task 3d ago", tone: "idle", openable: false });
     expect(cellView(cell({ state: "idle", detail: "" }))).toMatchObject({ line: "Idle", openable: false });
-  });
-});
-
-describe("reviewPart", () => {
-  const r: NeedsYouReview = { jobId: "job9", agentSlug: "dev", project: "manta", name: "Fix the crash", finishedAt: 5, filesChanged: 3, branch: "agent/dev/x", resultText: "Fixed it.", reason: "Branch ready to merge · 3 files" };
-  it("builds the finished-card part from the review item, with no chat to open a panel in", () => {
-    const p = reviewPart(r);
-    expect(p).toMatchObject({ type: "background-result", jobId: "job9", state: "done", name: "Fix the crash", agent: "agent-dev", text: "Fixed it." });
-    expect(p.sessionID).toBeUndefined();
-    expect(p.childSessionId).toBe("job9");
-    expect(p.endedBlocked).toBeUndefined();
-  });
-  it("carries the decision case onto the card, so it reads 'Needs a decision'", () => {
-    expect(reviewPart({ ...r, reason: "Needs a decision", endedBlocked: true }).endedBlocked).toBe(true);
   });
 });
 
@@ -252,7 +237,6 @@ describe("seats", () => {
     expect(memoryLabel("none")).toBe("no access");
   });
 });
-
 
 describe("seatFolder", () => {
   const seat = { project: "manta-aaaaaaaaaa", projectName: "Manta" };

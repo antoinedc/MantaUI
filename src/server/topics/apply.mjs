@@ -9,6 +9,11 @@
 // topics nobody has touched. A conversation of that run that is still waiting for the model writes nothing and its old rows stay as they are.
 import { createResort } from "./resort.mjs";
 
+/**
+ * @param {object} p
+ * @param {boolean} [p.d.plansRetired]  the sorting is retired (the box sets it): no saved plan is ever written into the topic tables, so applying makes no topic
+ *   (the old rows stay as they are, the live session still follows the handoff chain). Off by default only so the sorting's own tests can still run it.
+ */
 export function createApply({ core, d }) {
   const { live } = core;
   const store = d.store;
@@ -113,6 +118,11 @@ export function createApply({ core, d }) {
       try {
         store.ensure();
         live.ensure();
+        if (d.plansRetired) {
+          const moved = followHandoffs();
+          if (moved.length) live.touchThreads(moved);
+          return { applied: 0, failed: 0, runId: null };
+        }
         const run = runToApply();
         if (!run) return { applied: 0, failed: 0, runId: null };
         const needed = store.unitsOfRun(run.runId, { state: "planned" }).length > 0 || !live.applied(run.runId);

@@ -106,6 +106,9 @@ const api = {
     return () => ipcRenderer.removeListener(IPC.desktopNotify, listener);
   },
 
+  // The project on screen (or null), for the presence beacon: the box sends no ping about it while it is in front (work modes P9).
+  reportViewedProject: (slug: string | null): void => ipcRenderer.send(IPC.presenceProject, slug),
+
   // Electron 31+ removed File.path; webUtils.getPathForFile is the replacement.
   // Returns "" for files that don't have an OS path (e.g. dragged from a webpage).
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),

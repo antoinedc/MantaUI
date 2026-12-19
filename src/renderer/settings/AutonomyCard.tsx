@@ -11,7 +11,7 @@
 // the table a real <table>, results announced in a status/alert region. The mode uses the repo's Segmented primitive
 // (the chrome-ownership gate forbids a second segmented look).
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "../Button";
 import { Card } from "../Card";
 import { Segmented } from "../Segmented";
@@ -108,11 +108,18 @@ export function AutonomyCard() {
   }, [refresh]);
 
   if (load.kind === "loading" || load.kind === "unsupported") return null;
+  // What it draws sits in a group's card. Only what it draws: while it draws nothing there is no card at all.
+  const framed = (node: ReactNode) => (
+    <section className="wm-group">
+      <div className="wm-card">{node}</div>
+    </section>
+  );
+  const rootClass = "wm-flat";
 
   const heading = <span className="text-micro uppercase text-text-faint">Agents autonomy</span>;
   if (load.kind === "error") {
-    return (
-      <div data-testid="autonomy-card">
+    return framed(
+      <div data-testid="autonomy-card" className={rootClass}>
         <Card header={heading}>
           <div className="space-y-3">
             <div role="alert" className="text-meta text-danger break-words">
@@ -123,7 +130,7 @@ export function AutonomyCard() {
             </Button>
           </div>
         </Card>
-      </div>
+      </div>,
     );
   }
 
@@ -170,8 +177,8 @@ export function AutonomyCard() {
     void save({ mode: saved.mode, overrides: {} });
   };
 
-  return (
-    <div data-testid="autonomy-card">
+  return framed(
+    <div data-testid="autonomy-card" className={rootClass}>
       <Card header={heading}>
         <div className="space-y-5" aria-busy={saving || undefined}>
           <p id={helpId} className="m-0 text-meta text-text-faint max-w-[62ch]">
@@ -258,6 +265,6 @@ export function AutonomyCard() {
           </div>
         </div>
       </Card>
-    </div>
+    </div>,
   );
 }

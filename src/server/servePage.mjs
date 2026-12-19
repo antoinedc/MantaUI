@@ -193,6 +193,7 @@ export async function registerPage(
     url: pageUrl(baseUrl, subdomain),
     subdomain,
     expiresAt,
+    ...(capture ? { receiptId: capture.receiptId } : {}),
   };
 }
 

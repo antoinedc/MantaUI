@@ -41,12 +41,13 @@ import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
 import { decisionLines, decisionFromForm, waitingLine, TASK_GONE, TASK_PAUSED } from "./taskDecision.mjs";
 import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
-import { createFileSnapshotCache } from "./fileSnapshot.mjs";
+import { createFileSnapshotCache, defaultFreeze } from "./fileSnapshot.mjs";
 import {
   readProgressRecord as defaultReadProgress,
   clearProgress as defaultClearProgress,
 } from "./progress.mjs";
 import { startPoller } from "./startPoller.mjs";
+import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
 import { slugifyProjectName } from "../shared/projectName.mjs";
 import {
   parseGitStatus,
@@ -102,6 +103,8 @@ import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS 
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
+import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
+import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree } from "./worktreeLock.mjs";
 
 const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
 
@@ -264,9 +267,77 @@ const APPROVAL_TIMEOUT_MS = 2 * 60_000;
 // Store (atomic, same pattern as capabilities.mjs / schedule.mjs)
 // ---------------------------------------------------------------------------
 
+// ---- the two files of the job store --------------------------------------------------------------------------------------------------
+// `delegate-jobs.json` is the whole list (3+ MB) and is rewritten ONLY when something that matters changes: a launch, an end, a result,
+// a slot, a stop, a pause. What a RUNNING job changes all the time (the activity line, the effective model, the time of its last
+// progress, its to-do list / reports / milestones / usage / file count: `VOLATILE_KEYS`) goes to the small `delegate-jobs.json.live`
+// beside it instead, which holds those fields for the running records only. Spec 2026-12-17-send-responsiveness §4.4.2: the big file
+// used to be re-read, re-parsed and rewritten ~17 times a minute (about 170 ms of frozen main thread each).
+//
+// A reader sees ONE list: the main file with the live file laid over its running records (`loadJobs`, `loadJobsStrict`, the shared
+// snapshot). Nothing is delayed or debounced: a progress change is on disk (atomic rename) before its writer returns, so a crash loses
+// nothing; it is just a 7 KB file instead of a 3.4 MB one. A full save (`saveJobs`) writes both, main FIRST, each carrying a fresh
+// `gen`: the live file only counts while its `gen` is the main file's, so a crash between the two renames leaves a live file that is
+// ignored (the main file already holds every field as of that save), never one that mixes two saves.
+export const VOLATILE_KEYS = ["activity", "model", "lastProgressAt", "jobProgress"];
+const livePathOf = (path) => `${path}.live`;
+
+const volatileOf = (job) => {
+  const out = {};
+  for (const k of VOLATILE_KEYS) if (job[k] !== undefined) out[k] = job[k];
+  return out;
+};
+/** The live file's content for a list: the volatile fields of every running record. */
+function liveDocOf(jobs, gen) {
+  const entries = {};
+  for (const j of jobs) if (j?.status === "running" && typeof j.id === "string") entries[j.id] = volatileOf(j);
+  return { gen, jobs: entries };
+}
+/** `jobs` with the live file laid over its running records; `jobs` itself when nothing applies. `inPlace`: the list is the caller's own fresh parse. */
+function overlayLive(jobs, live, gen, { inPlace = false } = {}) {
+  const entries = live && typeof live === "object" && typeof gen === "string" && live.gen === gen ? live.jobs : null;
+  if (!entries || typeof entries !== "object") return jobs;
+  let out = jobs;
+  for (let i = 0; i < jobs.length; i++) {
+    const j = jobs[i];
+    const entry = j?.status === "running" ? entries[j.id] : undefined;
+    if (!entry) continue;
+    if (out === jobs && !inPlace) out = [...jobs];
+    const merged = { ...j };
+    for (const k of VOLATILE_KEYS) delete merged[k];
+    out[i] = Object.assign(merged, entry);
+  }
+  return out;
+}
+// What a failed read of the live file already said once (so a sweep does not repeat it every minute).
+const liveReadWarned = new Set();
+function readLiveSync(path) {
+  const file = livePathOf(path);
+  let text;
+  try {
+    text = readFileSync(file, "utf-8");
+  } catch (e) {
+    if (e?.code !== "ENOENT") warnLiveOnce(file, e);
+    return null;
+  }
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    warnLiveOnce(file, e);
+    return null;
+  }
+}
+function warnLiveOnce(file, e) {
+  const why = String(e?.message ?? e);
+  if (liveReadWarned.has(`${file}|${why}`)) return;
+  liveReadWarned.add(`${file}|${why}`);
+  console.warn(`[delegate] couldn't read ${file} (${why}): the progress of running jobs is taken from the main store as of its last full save`);
+}
+
 export async function loadJobs(path = STORE_PATH) {
   const parsed = readJsonSync(path, {});
-  return Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+  const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+  return overlayLive(jobs, jobs.length > 0 ? readLiveSync(path) : null, parsed?.gen, { inPlace: true });
 }
 
 /**
@@ -283,17 +354,35 @@ export async function loadJobsStrict(path = STORE_PATH) {
   }
   const parsed = JSON.parse(text);
   if (!Array.isArray(parsed?.jobs)) throw new Error("the jobs store has no jobs list");
-  return parsed.jobs;
+  return overlayLive(parsed.jobs, readLiveSync(path), parsed.gen, { inPlace: true });
 }
 
 // The shared, frozen, parsed job list for READ-ONLY callers (see fileSnapshot.mjs): re-read only when the file changed.
 // A caller that mutates the records and saves them must use `loadJobs` (its own fresh parse), never this.
+const mainGens = new WeakMap(); // a snapshot list -> the `gen` of the main file it was parsed from
 const jobsSnapshot = createFileSnapshotCache({
-  select: (parsed) => (Array.isArray(parsed?.jobs) ? parsed.jobs : []),
+  select: (parsed) => {
+    const list = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+    mainGens.set(list, parsed?.gen);
+    return list;
+  },
   validate: (parsed) => Array.isArray(parsed?.jobs),
 });
+const liveSnapshot = createFileSnapshotCache({ validate: (parsed) => parsed && typeof parsed === "object" && typeof parsed.gen === "string" && parsed.jobs && typeof parsed.jobs === "object" });
+const mergedSnapshots = new Map(); // store path -> { base, live, merged }: the overlay of the two snapshots, rebuilt only when either changed
+function mergedSnapshot(path, strict) {
+  const base = strict ? jobsSnapshot.getStrict(path, EMPTY_JOBS) : jobsSnapshot.get(path, EMPTY_JOBS);
+  if (base.length === 0) return base;
+  const live = liveSnapshot.get(livePathOf(path), null);
+  const hit = mergedSnapshots.get(path);
+  if (hit && hit.base === base && hit.live === live) return hit.merged;
+  const overlaid = overlayLive(base, live, mainGens.get(base));
+  const merged = overlaid === base ? base : defaultFreeze(overlaid);
+  mergedSnapshots.set(path, { base, live, merged });
+  return merged;
+}
 export async function loadJobsShared(path = STORE_PATH) {
-  return jobsSnapshot.get(path, EMPTY_JOBS);
+  return mergedSnapshot(path, false);
 }
 /**
  * `loadJobsStrict` for READ-ONLY callers: the same shared snapshot, and the same refusal (a missing file is `[]`, anything else
@@ -301,16 +390,113 @@ export async function loadJobsShared(path = STORE_PATH) {
  * whole file per call without ever reading an unreadable store as an empty one.
  */
 export async function loadJobsStrictShared(path = STORE_PATH) {
-  return jobsSnapshot.getStrict(path, EMPTY_JOBS);
+  return mergedSnapshot(path, true);
 }
 const EMPTY_JOBS = Object.freeze([]);
 export const jobsSnapshotStats = () => jobsSnapshot.stats;
 
-export async function saveJobs(jobs, path = STORE_PATH) {
-  // compact: the file is read by programs only, and indenting it cost a third of its size
-  await writeJsonAtomic(path, JSON.stringify({ jobs }));
-  jobsSnapshot.invalidate(path); // the shared snapshot too: an mtime can repeat within one clock tick
+// One writer at a time per store path, for the pair of files (the jobs lock already serialises the engine's own writers; a direct
+// `saveJobs` call must not interleave its two renames with another's).
+const storeLocks = new Map();
+const storeLockFor = (path) => {
+  let m = storeLocks.get(path);
+  if (!m) storeLocks.set(path, (m = createMutex()));
+  return m;
+};
+const dropStoreCaches = (path) => {
+  jobsSnapshot.invalidate(path); // the shared snapshots too: an mtime can repeat within one clock tick
+  liveSnapshot.invalidate(livePathOf(path));
+  mergedSnapshots.delete(path);
   ownerIndexCache.delete(path); // every in-process write drops the index (an mtime can repeat within one clock tick)
+};
+
+/** A FULL save: the whole list to the main file, then its running records' volatile fields to the live file. */
+export async function saveJobs(jobs, path = STORE_PATH) {
+  await storeLockFor(path).runExclusive(async () => {
+    const gen = randomBytes(8).toString("hex");
+    try {
+      // compact: the file is read by programs only, and indenting it cost a third of its size
+      await writeJsonAtomic(path, JSON.stringify({ jobs, gen }));
+      await writeJsonAtomic(livePathOf(path), JSON.stringify(liveDocOf(jobs, gen)));
+    } finally {
+      dropStoreCaches(path);
+    }
+  });
+}
+
+/** The `gen` of the main file as the shared snapshot last read it (undefined: a store written by an older release, or none). */
+const genOf = (path) => mainGens.get(jobsSnapshot.get(path, EMPTY_JOBS));
+
+/**
+ * A progress-only save: `jobs` is the whole current list, `gen` the main file's generation when it was read. Writes the small live
+ * file only. `false` when it can't be done that way (the main file has no `gen` yet: a store from an older release), and the caller
+ * then makes a full save.
+ */
+async function saveJobsLive(jobs, gen, path) {
+  if (typeof gen !== "string") return false;
+  await storeLockFor(path).runExclusive(async () => {
+    try {
+      await writeJsonAtomic(livePathOf(path), JSON.stringify(liveDocOf(jobs, gen)));
+    } finally {
+      liveSnapshot.invalidate(livePathOf(path));
+      mergedSnapshots.delete(path);
+    }
+  });
+  return true;
+}
+
+// Which store a `load` / `save` pair reads and writes, when it is the real one (the defaults, or the pair `boundStore` makes): only
+// those may take the progress-only path above. A pair a test injects is an in-memory store of its own, read and saved as a whole.
+const STORE_OF = Symbol("storePath");
+function boundStore(path) {
+  const load = () => loadJobs(path);
+  const save = (jobs) => saveJobs(jobs, path);
+  load[STORE_OF] = path;
+  save[STORE_OF] = path;
+  return { load, save };
+}
+function storeBackedPath(deps) {
+  const of = (fn, dflt) => (fn === undefined || fn === dflt ? STORE_PATH : fn[STORE_OF] ?? null);
+  const l = of(deps.load, loadJobs);
+  const s = of(deps.save, saveJobs);
+  return l && l === s ? l : null;
+}
+/** The jobs for a read-only periodic pass: the shared snapshot when the store is the real one, else whatever `deps.load` gives. */
+function peekJobs(deps) {
+  const path = storeBackedPath(deps);
+  return path ? loadJobsShared(path) : (deps.load ?? loadJobs)();
+}
+
+/**
+ * Change records of RUNNING jobs under the jobs lock. `compute(jobs)` reads the current list (never mutate it) and answers the records
+ * that change as a Map id → next record, or null for none. When every change is confined to `VOLATILE_KEYS` and the store is the real
+ * one, only the small live file is written; any other change (and any store that is not the real one) is a full save of the list.
+ * Resolves with what `compute` answered.
+ */
+async function updateRecords(deps, compute) {
+  const { load = loadJobs, save = saveJobs } = deps;
+  const path = storeBackedPath(deps);
+  return jobsLock.runExclusive(async () => {
+    const jobs = path ? await loadJobsShared(path) : await load();
+    const gen = path ? genOf(path) : undefined;
+    const changed = await compute(jobs);
+    if (!changed || changed.size === 0) return changed;
+    const next = jobs.map((j) => changed.get(j.id) ?? j);
+    if (path && isVolatileOnly(jobs, changed) && (await saveJobsLive(next, gen, path))) return changed;
+    await save(next);
+    return changed;
+  });
+}
+/** Does every record in `changed` differ from its current one only in `VOLATILE_KEYS`? (same values, by identity, everywhere else) */
+function isVolatileOnly(jobs, changed) {
+  for (const [id, rec] of changed) {
+    const old = jobs.find((j) => j.id === id);
+    if (!old || old.status !== "running" || rec.status !== "running") return false;
+    for (const k of new Set([...Object.keys(old), ...Object.keys(rec)])) {
+      if (!VOLATILE_KEYS.includes(k) && !Object.is(old[k], rec[k])) return false;
+    }
+  }
+  return true;
 }
 
 function genId() {
@@ -330,6 +516,9 @@ function genId() {
 // ---------------------------------------------------------------------------
 // Pure helpers (exported for unit tests)
 // ---------------------------------------------------------------------------
+
+// The one line a specialist is given about `deliver` (work modes W6; the lead brief has the same line in agents.mjs MECHANICS).
+const DELIVER_LINE = "When the founder asks for text to paste or a document to read, deliver it with `deliver`; mention it in one sentence.\n\n";
 
 /**
  * The opening prompt injected into the child session. The git paragraph is
@@ -356,6 +545,8 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
     'what you recommend in the question itself (mark the option you recommend "(Recommended)").\n\n';
   // a specialist's task (Agents Phase 3): what needs the user's go-ahead and what is not allowed
   const autonomySection = typeof autonomy === "string" && autonomy.trim() ? `${autonomy.trim()}\n\n` : "";
+  // a specialist's one line on `deliver` (work modes W6): what the user should paste or read is handed over, not left in the transcript
+  const deliverLine = specialist ? DELIVER_LINE : "";
   if (!worktree) {
     return (
       head +
@@ -365,6 +556,7 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
       // (`canRun`: a routine's read-only run still runs commands — only its edit tools are denied)
       (readOnly ? (canRun ? "You can read, search and run commands, but you cannot edit files.\n\n" : "You can read and search, but you cannot edit files or run commands.\n\n") : "") +
       autonomySection +
+      deliverLine +
       budget +
       (readOnly
         ? specialist
@@ -390,6 +582,7 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
         "Do not open pull requests; the lead and the user decide what ships.\n" +
         "Never merge, never force-push, and never touch any other checkout.\n\n") +
     autonomySection +
+    deliverLine +
     budget +
     (specialist ? "When you are done, write a short summary of what you changed and why." : "When you are done, end with a short summary of what you changed and why.")
   );
@@ -797,6 +990,8 @@ const topicStampOf = (input) => ({
   ...(typeof input?.topicId === "string" && input.topicId ? { topicId: input.topicId } : {}),
   ...(typeof input?.turnMessageId === "string" && input.turnMessageId ? { turnMessageId: input.turnMessageId } : {}),
 });
+/** The item a launch names, as the record keeps it (`{ item, project }`), or nothing. */
+const itemRefOf = (input) => (typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {});
 /** The routine run a launch is the work of (`{routineId, runId}`), or null. Stamped on the record, the child session's metadata and the wire. */
 function routineRefOf(input) {
   const r = input?.routine;
@@ -1038,7 +1233,7 @@ export async function adoptExistingSession(input, deps = {}) {
   const { childSessionID, owner, parentSessionID = null, sessionParentID = null, name, prompt = "", model = null, origin, runStartedAt } = input ?? {};
   if (!childSessionID || !owner?.tmuxSession) return { ok: false, error: "childSessionID and an owning workspace are required" };
 
-  return withSessionResources(childSessionID, () =>
+  const adopted = await withSessionResources(childSessionID, () =>
     jobsLock.runExclusive(async () => {
       const jobs = await load();
       const records = jobs.filter((j) => j.childSessionID === childSessionID);
@@ -1138,6 +1333,9 @@ export async function adoptExistingSession(input, deps = {}) {
       return { ok: true, job };
     }),
   );
+  // an adopted session that continues a run (or was started from one's session) belongs to that run's item; any other is no launch of ours
+  if (adopted?.ok && adopted.job) adopted.job = await bindRunFor(adopted.job, deps, { adopted: true });
+  return adopted;
 }
 
 /**
@@ -1572,13 +1770,53 @@ async function startsInFolder(directory, { gitRun }) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The lock a running job's worktree carries (worktreeLock.mjs)
+//
+// "This worktree belongs to a running job" used to exist only in this registry, so a cleanup that did not read it removed a live
+// job's working directory (2026-12-16, #78). While a run is in progress its worktree is LOCKED in git with the reason
+// "manta job <id> running": a first launch creates it locked (`prepareWorktree`), a resumed or continued run locks it again, and the
+// lock is lifted when the run ends (finishV2Job, stopJob, a released launch) — a finished job's kept worktree is NOT locked, so the
+// retention sweep can age it out. `reconcileWorktreeLocks` (boot and every settle pass) repairs whatever a crash or an unusual path
+// left: a lock whose job is not running is lifted, a running job without one gets it, and a running job whose directory is gone is
+// put back from its branch and says so. Manta only ever lifts a lock with its own reason.
+// ---------------------------------------------------------------------------
+
+/** Does this record's worktree take Manta's lock? A session Manta only observes keeps whatever it had: its worktree is not a job's. */
+const lockable = (job, deps) => !!job?.worktree && !!job.parentDirectory && typeof deps.gitRun === "function" && job.origin !== "observed" && completionOwnerOf(job) === "manta";
+
+const gitFor = (deps) => (args, opts) => deps.gitRun(args, opts);
+
+/**
+ * Lock the worktree of a run that starts (a resume, a continuation). Never throws: a run must not fail to start for want of a safety
+ * mark, and the next settle pass locks it again (`reconcileWorktreeLocks`); the failure is logged there and here.
+ */
+async function lockRunWorktree(job, deps) {
+  if (!lockable(job, deps)) return;
+  try {
+    await lockJobWorktree(gitFor(deps), job.parentDirectory, job.worktree, job.id);
+  } catch (e) {
+    console.warn(`[delegate] locking the worktree of ${job.id} failed (the next settle pass retries):`, e?.message ?? e);
+  }
+}
+
+/** Lift Manta's lock on the worktree of a run that ended (any other lock stays). Never throws: the next settle pass retries. */
+async function unlockRunWorktree(job, deps) {
+  if (!lockable(job, deps)) return;
+  try {
+    await unlockMantaWorktree(gitFor(deps), job.parentDirectory, job.worktree);
+  } catch (e) {
+    console.warn(`[delegate] unlocking the worktree of ${job.id} failed (the next settle pass retries):`, e?.message ?? e);
+  }
+}
+
 // Create the job's worktree + record its baseSha. A folder with no commit to branch
 // from (see `startsInFolder`) runs in place. Otherwise a worktree failure continues
 // with worktree = branch = baseSha = null and cwd = parentDirectory — UNLESS the
 // caller demands isolation (§8.1: for implementation work, isolationRequired is
 // true and a worktree failure must fail BEFORE prompting, never fall back to the
 // original repository directory), which returns `{ refusal }`.
-async function prepareWorktree({ input, name, parentDirectory, checkout }, deps) {
+async function prepareWorktree({ input, name, parentDirectory, checkout, jobId }, deps) {
   const { gitAddWorktree, gitRun } = deps;
   if (await startsInFolder(parentDirectory, deps)) return { worktree: null, branch: null, baseSha: null, cwd: parentDirectory, startedBare: true };
   let worktree = null;
@@ -1590,7 +1828,8 @@ async function prepareWorktree({ input, name, parentDirectory, checkout }, deps)
   // out. A request-bound fix round starts at its pinned commit; a caller that must stack on another branch names it as `base`.
   const base = checkout?.commitSha ?? (typeof input?.base === "string" && input.base.trim() ? input.base.trim() : undefined);
   try {
-    const wt = await gitAddWorktree({ cwd: parentDirectory, name, fromRemote: true, ...(base ? { base } : {}) });
+    // created locked (one `git worktree add`, no gap): the run is in progress from the first moment, see "The lock a running job's worktree carries"
+    const wt = await gitAddWorktree({ cwd: parentDirectory, name, lockReason: jobLockReason(jobId), fromRemote: true, ...(base ? { base } : {}) });
     worktree = wt.path;
     branch = wt.branch;
     branchedFrom = wt.base ?? null;
@@ -2174,13 +2413,13 @@ export function effectiveModelFromMessages(messages) {
 }
 
 export async function tickActivity(deps) {
-  const { load = loadJobs, save = saveJobs, listMessages, now = () => Date.now() } = deps;
+  const { listMessages } = deps;
   // Under the jobs-store lock: the read-compare-write of `activity` is atomic,
   // so a stale poller write can never overwrite a terminal transition a
   // concurrent writer just persisted, or resurrect a completed job to running.
-  return jobsLock.runExclusive(async () => {
-    const jobs = await load();
-    let changed = false;
+  // (`activity` and `model` are progress fields: they go to the small live file, never to the 3 MB main one.)
+  return updateRecords(deps, async (jobs) => {
+    const changed = new Map();
     await Promise.all(
       jobs.map(async (job) => {
         if (job.status !== "running") return;
@@ -2188,37 +2427,29 @@ export async function tickActivity(deps) {
         // transcript to summarise — skip it rather than warn every tick.
         if (job.launchState === "creating" || (job.launchState === "uncertain" && job.submittedAt == null)) return;
         let activity = null;
-        let activityChanged = false;
-        let modelChanged = false;
+        let model = null;
         try {
           const messages = listMessages ? await listMessages(job.childSessionID) : [];
           activity = describeChatActivity(summarizeTranscript(messages));
-          const model = effectiveModelFromMessages(messages);
-          if (model !== null && model !== job.model) {
-            job.model = model;
-            modelChanged = true;
-          }
+          model = effectiveModelFromMessages(messages);
         } catch (e) {
           console.warn(`[delegate] activity poll failed for ${job.id}:`, e?.message ?? e);
           return;
         }
-        if (activity !== job.activity) {
-          job.activity = activity;
-          activityChanged = true;
-        }
-        if (activityChanged || modelChanged) {
-          changed = true;
-          emitUpdate(deps, job, {});
-        }
+        deps.liveness?.setLine?.(job.id, activity); // the work screens read the line from memory (never from the job store)
+        const modelChanged = model !== null && model !== job.model;
+        if (activity === job.activity && !modelChanged) return;
+        const next = { ...job, activity, ...(modelChanged ? { model } : {}) };
+        changed.set(job.id, next);
+        emitUpdate(deps, next, {});
       }),
     );
-    if (changed) await save(jobs);
-    void now;
+    return changed;
   });
 }
 
 export function startActivityPoller(deps = {}, { intervalMs = ACTIVITY_INTERVAL_MS } = {}) {
-  return startPoller(() => tickActivity(deps), { intervalMs, label: "delegate-activity" });
+  return startPoller(() => tickActivity(deps), { intervalMs, label: "delegate-activity", skip: backoffWhileOcQueued("delegate-activity") });
 }
 
 // ---------------------------------------------------------------------------
@@ -2246,8 +2477,9 @@ export async function sweepDelegateJobs(deps = {}, { settle = true } = {}) {
     if (settle) await reconcileV2Jobs(deps);
     await retryPendingDeliveries(deps);
     await reconcileTaskQuestions(deps);
+    await sweepRunItems(deps);
 
-    const jobs = await load();
+    const jobs = await peekJobs(deps); // (looked at, never changed: the shared snapshot)
     if (jobs.length === 0) return;
     const nowMs = now();
 
@@ -2331,7 +2563,7 @@ const jobsBackupFor = (deps) => {
 // lock (OUTER), so it runs before the store lock (INNER), and never for a superseded run
 // (its window belongs to the successor).
 async function persistRetention({ load, save, deps }, nowMs) {
-  const peek = (await load()) ?? [];
+  const peek = (await peekJobs({ ...deps, load, save })) ?? []; // (the plan only: the write below re-reads under the lock)
   if (peek.length === 0) return { pruned: 0, slimmed: 0 };
   const plan = applyRetention(peek, nowMs);
   if (plan.pruned.length > 0 || plan.slimmed > 0) {
@@ -2378,7 +2610,7 @@ export async function compactJobsStore(deps = {}) {
   try {
     const before = sizeOf();
     const { pruned, slimmed, skipped } = await persistRetention({ load, save, deps }, (deps.now ?? Date.now)());
-    const leftovers = await removeStaleTempFiles(path);
+    const leftovers = (await removeStaleTempFiles(path)) + (await removeStaleTempFiles(livePathOf(path)));
     if (skipped) return { pruned, slimmed, leftovers, skipped }; // (reported by the backup; the server starts as usual)
     if (pruned > 0 || slimmed > 0 || leftovers > 0) {
       console.log(`[delegate] compacted the jobs store: ${pruned} records dropped, ${slimmed} slimmed, ${before ?? 0} → ${sizeOf() ?? 0} bytes, ${leftovers} leftover temp files removed`);
@@ -2496,11 +2728,7 @@ function applyRetention(jobs, nowMs) {
  * delivery or retention pass can no longer delay a release, and a stalled settle read can no longer hold retention.
  */
 export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS, settleIntervalMs = SETTLE_INTERVAL_MS, slowSettleMs = SLOW_SETTLE_PASS_MS } = {}) {
-  const pathBound = {
-    ...deps,
-    load: () => loadJobs(deps.storePath ?? STORE_PATH),
-    save: (jobs) => saveJobs(jobs, deps.storePath ?? STORE_PATH),
-  };
+  const pathBound = { ...deps, ...boundStore(deps.storePath ?? STORE_PATH) };
   // (what the agents engine hands the delegate engine after this poller started: read when a pass runs, never copied)
   for (const name of ["restoreQueuedInput", "queuedStartGate"]) Object.defineProperty(pathBound, name, { get: () => deps[name], enumerable: true, configurable: true });
   const now = deps.now ?? (() => Date.now());
@@ -2514,7 +2742,7 @@ export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS, settle
       // (in the background: starting work takes longer than a settle pass may)
       void startQueued(pathBound).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));
     },
-    { intervalMs: settleIntervalMs, label: "delegate-settle" },
+    { intervalMs: settleIntervalMs, label: "delegate-settle", skip: backoffWhileOcQueued("delegate-settle", { threshold: PRIORITY_QUEUE_THRESHOLD }) },
   );
   return {
     stop() {
@@ -2818,12 +3046,20 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
     return { ok: true, deliver: updated.completionDelivery === "pending", stopped: updated };
   }, { allowPaused: true });
   if (stopped?.stopped) {
+    await unlockRunWorktree(stopped.stopped, deps);
     await notifyJobEnded(stopped.stopped, deps);
     if (stopped.deliver) await deliverJobResult(id, deps);
     await finishV2Cleanup(stopped.stopped, deps);
     return { ok: true };
   }
   return stopped;
+}
+
+// The record `id` names, or the 404 refusal the owned stop / steer answer when it is gone (one place, so the two don't repeat it).
+async function jobOrNotFound(id, deps) {
+  const { load = loadJobs } = deps;
+  const job = ((await load()) ?? []).find((j) => j.id === id);
+  return job ? { job } : { refusal: { ok: false, status: 404, error: "that background job no longer exists" } };
 }
 
 /**
@@ -2835,9 +3071,9 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
  * @param {{ sessionID: string }} input `sessionID` is the caller's own session
  */
 export async function stopOwnedJob(id, input, deps = {}) {
-  const { load = loadJobs } = deps;
-  const job = ((await load()) ?? []).find((j) => j.id === id);
-  if (!job) return { ok: false, status: 404, error: "that background job no longer exists" };
+  const found = await jobOrNotFound(id, deps);
+  if (!found.job) return found.refusal;
+  const { job } = found;
   if (!callerOwnsJob(job, input?.sessionID, deps)) return NOT_YOURS;
   const res = await stopJob(id, deps);
   if (res?.ok) return { ok: true, ...(res.queued ? { queued: true } : {}) };
@@ -2855,9 +3091,9 @@ export async function stopOwnedJob(id, input, deps = {}) {
  * @param {{ prompt: string, sessionID: string }} input `sessionID` is the caller's own session
  */
 export async function steerOwnedJob(id, input, deps = {}) {
-  const { load = loadJobs } = deps;
-  const job = ((await load()) ?? []).find((j) => j.id === id);
-  if (!job) return { ok: false, status: 404, error: "that background job no longer exists" };
+  const found = await jobOrNotFound(id, deps);
+  if (!found.job) return found.refusal;
+  const { job } = found;
   if (job.status !== "running") return { ok: false, notRunning: true };
   if (!callerOwnsJob(job, input?.sessionID, deps)) return NOT_YOURS;
   if (typeof input?.prompt !== "string" || !input.prompt.trim()) return { ok: false, status: 400, error: "prompt is required" };
@@ -3184,6 +3420,9 @@ export async function resumeJob(id, deps = {}) {
   });
 
   if (!reg.ok) return reg;
+  // (the same record, so its run is already bound; a record from before runs had items is bound now)
+  reg.job = await bindRunFor(reg.job, deps, { named: reg.job.itemRef });
+  await lockRunWorktree(reg.job, deps); // the parked worktree is in use again
   // Fresh child the same way a first launch makes one (create → move → window →
   // prompt); the job id, result id and worktree are unchanged.
   try {
@@ -3534,6 +3773,51 @@ async function patchJob(id, patch, deps = {}, { onlyIf } = {}) {
     });
     return next;
   });
+}
+
+const BIND_TIMEOUT_MS = 2_000; // a launch never waits longer than this for its item: the record is pending and the sweep binds it
+/** `work` (a promise) as it settles, or a rejection after `ms` (the bind goes on in the background and is idempotent, so the sweep finds it done or does it). */
+function withinBindTime(work, ms, id) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`binding ${id} to an item took more than ${ms} ms`)), ms); timer.unref?.(); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Binds a record that was just made to its tracker item (src/server/work/runItem.mjs; spec 2026-12-18-work-modes-backend §1.3): called after the
+ * record is saved and before the first network call, outside the jobs lock. It never refuses or delays a launch. The answer is stamped on the
+ * record: `item` (its id, number, project and the rule that chose it), `itemSkip` for work that is no run of a project, or `itemPending` when
+ * the item store couldn't be used (the 60 s sweep binds it later). `ctx.named` is the item this launch names. Returns the record as stamped.
+ */
+async function bindRunFor(job, deps, ctx = {}) {
+  if (!job || job.id == null) return job;
+  let stamp;
+  try {
+    const out = typeof deps.bindRun === "function" ? await withinBindTime(deps.bindRun(job, ctx), deps.bindTimeoutMs ?? BIND_TIMEOUT_MS, job.id) : null;
+    if (!out) return job; // (no binder wired: nothing is tracked)
+    if (out.skip && ctx.adopted) return job; // (an adopted session is no launch of ours: nothing to stamp, and one of these starts for every subagent)
+    stamp = out.item ? { item: out.item, itemPending: undefined, itemPendingAt: undefined } : { itemSkip: true, itemPending: undefined, itemPendingAt: undefined };
+  } catch (e) {
+    console.warn(`[work] couldn't bind ${job.id} to an item; the sweep will:`, e?.message ?? e);
+    stamp = { itemPending: true, itemPendingAt: (deps.now ?? Date.now)() };
+  }
+  try {
+    return (await patchJob(job.id, stamp, deps)) ?? { ...job, ...stamp };
+  } catch (e) {
+    console.warn(`[work] couldn't stamp the item on ${job.id}:`, e?.message ?? e);
+    return { ...job, ...stamp };
+  }
+}
+
+/** The 60 s sweep's part of the run table: rows of finished or lost records are settled, records with no item are bound (`deps.workSweep`). */
+async function sweepRunItems(deps) {
+  if (typeof deps.workSweep !== "function") return;
+  try {
+    const { stamps = [] } = (await deps.workSweep(await peekJobs(deps))) ?? {};
+    for (const s of stamps) await patchJob(s.id, s.patch, deps);
+  } catch (e) {
+    console.warn("[work] the run sweep failed:", e?.message ?? e);
+  }
 }
 
 /**
@@ -3920,6 +4204,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   if (guardSkipped) return { ok: true, skipped: "guard" };
   if (paused) {
     pauseInterrupts.delete(paused.id);
+    await unlockRunWorktree(paused, deps); // a parked run is not in progress; resuming it locks the worktree again
     // an Architect's round that is parked stops the trial runs it started (they cost money and hold a copy of a project), as when it ends
     if (paused.architect && typeof deps.onJobPaused === "function") {
       try {
@@ -3931,6 +4216,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     return { ok: true, paused: true, status: "paused" };
   }
   if (!updated) return { ok: true, alreadyTerminal: true };
+  await unlockRunWorktree(updated, deps); // the run is over: before anything that reads, posts or cleans up
   const endedAs = updated.status;
   // Everything after the terminal write (the hooks, the post to the parent, the cleanup) can wait on a parent that never answers.
   // The slot is already free; a caller that settles many jobs in one pass (`detachTail`) must not hold the next job behind that wait.
@@ -4046,9 +4332,8 @@ async function settleDeferred(job, deps) {
 export async function reconcileTaskQuestions(deps = {}) {
   const tq = deps.taskQuestions;
   if (!tq) return;
-  const { load = loadJobs } = deps;
   try {
-    for (const j of ((await load()) ?? []).filter((x) => isTerminal(x) && x.gateFailed === true && !x.supersededBy && completionOwnerOf(x) === "manta")) {
+    for (const j of ((await peekJobs(deps)) ?? []).filter((x) => isTerminal(x) && x.gateFailed === true && !x.supersededBy && completionOwnerOf(x) === "manta")) {
       await withSessionResources(j.childSessionID, async () => {
         try {
           await takeBackSteeredAnswers(j, deps);
@@ -4058,7 +4343,7 @@ export async function reconcileTaskQuestions(deps = {}) {
         }
       });
     }
-    for (const j of ((await load()) ?? []).filter((x) => isTerminal(x) && x.completionDelivery === "deferred" && !settlingDeferred.has(x.id))) {
+    for (const j of ((await peekJobs(deps)) ?? []).filter((x) => isTerminal(x) && x.completionDelivery === "deferred" && !settlingDeferred.has(x.id))) {
       if (j.supersededBy) {
         await patchJob(j.id, { completionDelivery: "not-needed" }, deps, { onlyIf: (x) => x.completionDelivery === "deferred" });
         continue;
@@ -4276,9 +4561,8 @@ async function tellCardDelivery(job, state, deps) {
 
 /** Retry every result still `pending` (the sweeper tick and boot). Sequential; a failure never stops the rest. */
 export async function retryPendingDeliveries(deps = {}) {
-  const { load = loadJobs } = deps;
   if (typeof deps.postSynthetic !== "function") return 0;
-  const pending = (await load()).filter((j) => isTerminal(j) && j.completionDelivery === "pending");
+  const pending = (await peekJobs(deps)).filter((j) => isTerminal(j) && j.completionDelivery === "pending");
   for (const j of pending) {
     try {
       await deliverJobResult(j.id, deps);
@@ -4907,6 +5191,7 @@ async function releaseLaunch(job, message, deps) {
     { onlyIf: (j) => isFirstLaunch(j, ["uncertain", "submitting"]) && j.submittedAt === job.submittedAt }, // the LIVE record, atomically with the write (`submitting`: a reconcile that claimed the send and was refused before it went out)
   );
   if (!released) return false;
+  await unlockRunWorktree(released, deps); // its worktree is kept, but nothing runs in it
   deps.liveness?.drop(job.id);
   abandonRequestOf(released, message, deps);
   return true;
@@ -4945,19 +5230,107 @@ async function settleUnadmitted(job, deps) {
 }
 
 /**
+ * Boot and every settle pass: make the worktree locks match the registry (see "The lock a running job's worktree carries").
+ *   - a running (launched) job's worktree that is on disk and not locked gets Manta's lock (a lock that failed to be taken, a record from before locks);
+ *   - a RUNNING job's worktree that is gone from disk (something removed it behind the run's back) is put back from the job's branch,
+ *     locked, and the job says so (`restoreRemovedWorktree`);
+ *   - a worktree that carries Manta's lock but belongs to no running job (a crash between the end and the unlock) is unlocked.
+ * One `git worktree list` per repository. Never throws: one repository's trouble is logged and the pass goes on.
+ */
+export async function reconcileWorktreeLocks(deps = {}) {
+  if (typeof deps.gitRun !== "function") return;
+  let jobs;
+  try {
+    jobs = ((await peekJobs(deps)) ?? []).filter((j) => lockable(j, deps));
+  } catch (e) {
+    console.warn("[delegate] reading the jobs to check their worktree locks failed:", e?.message ?? e);
+    return;
+  }
+  // (a run still being launched or recovered is locked, or restored locked, by that path itself: only a launched run is checked here)
+  const running = jobs.filter((j) => j.status === "running" && j.launchState === "running" && !inLaunch.has(j.id) && !resuming.has(j.id));
+  const held = new Set(jobs.filter((j) => j.status === "running").map((j) => canonicalPath(j.worktree)));
+  // an ended run's worktree that is still on disk (kept) may still carry a stale lock; one whose cleanup ran is gone
+  const ended = jobs.filter((j) => !["running", "queued"].includes(j.status) && j.cleanedUp !== true && !held.has(canonicalPath(j.worktree)));
+  const locksOf = new Map(); // repository directory → { locks } | { error }
+  const locksIn = async (dir) => {
+    if (!locksOf.has(dir)) {
+      try {
+        locksOf.set(dir, { locks: parseWorktreeLocks((await deps.gitRun(["-C", dir, "worktree", "list", "--porcelain"]))?.stdout) });
+      } catch (e) {
+        console.warn(`[delegate] listing the worktrees of ${dir} to check their locks failed:`, e?.message ?? e);
+        locksOf.set(dir, { error: e });
+      }
+    }
+    return locksOf.get(dir).locks ?? null;
+  };
+  for (const job of running) {
+    const locks = await locksIn(job.parentDirectory);
+    if (!locks) continue;
+    if (!(await pathExistsVia(deps, job.worktree))) {
+      await restoreRemovedWorktree(job, deps);
+    } else if (!locks.has(canonicalPath(job.worktree))) {
+      await lockRunWorktree(job, deps);
+    }
+  }
+  const seen = new Set();
+  for (const job of ended) {
+    const key = canonicalPath(job.worktree);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const locks = await locksIn(job.parentDirectory);
+    if (!locks || jobLockJobId(locks.get(key)) === null) continue;
+    console.warn(`[delegate] the worktree ${job.worktree} still carried Manta's lock for ${job.id}, which is not running: lifting it`);
+    await unlockRunWorktree(job, deps);
+  }
+}
+
+/**
+ * A running job's worktree directory is gone — something removed it (a cleanup, a person, a script) while the run was in progress. Put it back
+ * from the job's branch (locked, so the next cleanup meets the lock), and say so where the job is read: a milestone on the job (it is in the job's
+ * progress and in its result) and one log line naming the path and the job. Only what was committed on the branch comes back: changes that
+ * were not committed went with the directory, and the milestone says so. If the branch cannot be put back the failure is recorded once on the job.
+ */
+async function restoreRemovedWorktree(job, deps) {
+  if (job.worktreeRestoreFailed) return; // already told; the record says why
+  const { load = loadJobs } = deps;
+  await withSessionResources(job.childSessionID, async () => {
+    const live = ((await load()) ?? []).find((j) => j.id === job.id);
+    if (!live || live.status !== "running" || live.worktreeRestoreFailed || !live.worktree || (await pathExistsVia(deps, live.worktree))) return;
+    const at = (deps.now ?? (() => Date.now()))();
+    const restored = await restoreWorktree(live, deps);
+    if (!restored.ok) {
+      const why = restored.error ?? "its branch or repository is not available";
+      console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed and could not be restored: ${why}`);
+      const note = `Worktree ${live.worktree} was removed mid-run and could not be put back: ${why}`;
+      await patchJob(live.id, (j) => ({ worktreeRestoreFailed: why, jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }), deps, { onlyIf: (j) => j.status === "running" });
+      return;
+    }
+    console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed while it ran; restored from branch ${live.branch}`);
+    const note = `Worktree ${live.worktree} was removed mid-run; put back from ${live.branch}. Uncommitted work is gone.`;
+    const next = await patchJob(
+      live.id,
+      (j) => ({ worktreeRestoredAt: [...(Array.isArray(j.worktreeRestoredAt) ? j.worktreeRestoredAt : []), at], jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }),
+      deps,
+      { onlyIf: (j) => j.status === "running" },
+    );
+    if (next) deps.jobViews?.notify(next.id);
+  });
+}
+
+/**
  * Re-check every unfinished job (boot, reconnect, each sweep).
  * At most SETTLE_CONCURRENCY jobs at a time: a box with a handful of background rows must not fan out reads, but the jobs behind a few
  * hung reads (15 s each) are not made to wait for them one after another either.
  */
 export async function reconcileV2Jobs(deps = {}) {
   deps = limitReads(deps);
-  const { load = loadJobs } = deps;
   // A pre-C2 record is settled before anything reads the store as V2 (the boot call
   // and the sweeper's first tick can overlap; whichever comes first does it, once).
   await reconcileJobsOnBoot(deps);
+  await reconcileWorktreeLocks(deps);
   if (typeof deps.listActiveIds !== "function") return 0;
   // (a paused job has no run to re-check: it is parked until someone resumes it)
-  const targets = (await load()).filter((j) => j.status === "running" && j.childSessionID);
+  const targets = (await peekJobs(deps)).filter((j) => j.status === "running" && j.childSessionID);
   await settlePool(targets, async (job) => {
     try {
       if (job.launchState === "request-reserved") {
@@ -5152,17 +5525,24 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
 // session is never deleted. Everything from the record write through its window step (and any
 // undo) runs inside `sessionResources(childSessionID)`.
 
-// A `git worktree add` for a worktree a finished run's cleanup removed (its branch survives).
+// A `git worktree add` for a worktree a finished run's cleanup removed, or one removed behind a running job's back (its branch
+// survives). It is for a run that starts or is in progress, so the worktree comes back LOCKED. A removed directory keeps its locked
+// registration (that is what the lock is for) and git refuses to add over it: Manta's own lock is lifted and the registration pruned first.
 async function restoreWorktree(job, deps) {
   const dir = job.parentDirectory;
   if (!dir || !job.branch || !job.worktree || typeof deps.gitRun !== "function") return { ok: false };
   try {
     try {
+      await unlockMantaWorktree(gitFor(deps), dir, job.worktree);
+    } catch (e) {
+      console.warn(`[delegate] reading the lock of the missing worktree of ${job.id} failed (the add below says if it matters):`, e?.message ?? e);
+    }
+    try {
       await deps.gitRun(["-C", dir, "worktree", "prune"]);
     } catch {
       /* best-effort: a stale registration would make the add refuse */
     }
-    await deps.gitRun(["-C", dir, "worktree", "add", job.worktree, job.branch]);
+    await deps.gitRun(["-C", dir, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), job.worktree, job.branch]);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: String(e?.message ?? e) };
@@ -5187,6 +5567,8 @@ async function rollbackContinuation(job, deps, { createdWindow = null, worktreeR
     } catch (e) {
       console.warn(`[delegate] removing the re-added worktree of ${job.id} failed:`, e?.message ?? e);
     }
+  } else if (job.worktree) {
+    await unlockRunWorktree(job, deps); // the worktree was there already: no run is going to happen in it
   }
   await jobsLock.runExclusive(async () => {
     const jobs = await load();
@@ -5293,7 +5675,9 @@ export async function continueJob(id, input, deps = {}) {
     return startJob({ ...old, ...input, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
       prompt: input.prompt, permission: old.basePermission ?? old.permission, model: input.model ?? old.launch?.model,
       ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
-      isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none" }, deps);
+      isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none",
+      // the shell-output cap trial: a follow-up round stays in its task's arm (a fresh session id must not re-draw it)
+      shellCapFrom: { arm: old.shellCap, task: old.shellCapTask } }, deps);
   }
   return wireResult(await continueJobRecord(id, input, deps));
 }
@@ -5402,7 +5786,7 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, ...inherited } = old;
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
       // the model this round is sent on: the named one, else the one the task last ran on (nothing pinned when it named none)
       const roundModel = namedModel ?? toDeliverModel(old.launch?.model) ?? parseModelString(old.requestedModel ?? old.model);
@@ -5423,6 +5807,8 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
         ...(input?.allowPr === false ? { allowPr: false } : {}),
         // the topic and turn of THIS round (not the earlier round's)
         ...topicStampOf(input),
+        // the item this round names, when it names one (else the box takes the item of the run it continues)
+        ...itemRefOf(input),
         status: "running",
         createdAt: t,
         startedAt: t,
@@ -5471,6 +5857,7 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
       return { ok: true, job: started };
     });
     if (!reg.ok) return reg;
+    reg.job = await bindRunFor(reg.job, deps, { named: input?.itemRef });
     if (reg.queued) {
       void startQueued(deps).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));
       return reg;
@@ -5487,6 +5874,8 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
           return { ok: false, status: 409, error: `that job's branch ${job.branch} no longer exists` };
         }
         undo.worktreeRestored = true;
+      } else {
+        await lockRunWorktree(job, deps); // a kept worktree: the new round is in progress in it
       }
       // 2. its window
       let placed;
@@ -5647,6 +6036,8 @@ async function recoverContinuation(job, deps) {
           await finishV2Job(live, "failed", `its branch ${live.branch} no longer exists`, deps, held);
           return;
         }
+      } else {
+        await lockRunWorktree(live, deps);
       }
 
       // (c) the window — found by the session's stamp; the recorded index proves nothing
@@ -6063,7 +6454,7 @@ function askerFieldsOf(input) {
     ...topicStampOf(input),
     // a routine run's own task (routines as background jobs of the project chat): the run whose report it files
     ...(routineRefOf(input) ? { routine: routineRefOf(input) } : {}),
-    ...(typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {}),
+    ...itemRefOf(input),
     ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
     ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
     ...(input?.allowPr === false ? { allowPr: false } : {}),
@@ -6211,11 +6602,13 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       await save(jobs);
       reserved.id = reservation.id;
     } else if (!queuedStub) currentUntrackedLaunch()?.beginLaunch?.();
+    // (minted before the worktree: the lock the worktree is created with names the job)
+    const jobId = tracked?.operation.jobId ?? preminted?.jobId ?? genId();
     // An agent with isolation "none" works read-only in the parent's own folder: no worktree is made at all.
     const readOnly = input?.isolation === "none";
     const wt = readOnly
       ? { worktree: null, branch: null, baseSha: null, cwd: parentDirectory }
-      : await prepareWorktree({ input, name, parentDirectory, checkout: tracked?.checkout }, deps);
+      : await prepareWorktree({ input, name, parentDirectory, checkout: tracked?.checkout, jobId }, deps);
     if (wt.refusal) return wt.refusal;
     const { worktree, branch, baseSha, branchedFrom, startedBare } = wt;
     // an editing task never runs under Manta's own folders: in its worktree, or in the folder itself when it has no worktree
@@ -6286,7 +6679,6 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       specialist,
     }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}.\nrequest_context lists this request's scoped inputs. Output that isn't committed is not recorded as a code version. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
     const contextReport = await taskContextReport({ input, prompt, launchText, directory: executionDirectory, now: t, deps });
-    const jobId = tracked?.operation.jobId ?? preminted?.jobId ?? genId();
     const job = {
       ...askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }),
       parentSessionID,
@@ -6322,6 +6714,9 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...(architect ? { architect: { rootJobId: jobId, attempt: 1, mode: architectModeOf(architectMode) } } : {}),
       // the task this round belongs to (agent screens §6.1): its own id for the first round; continuations and resumes copy it
       rootJobId: jobId,
+      // the shell-output cap trial's arm (from this job's own session id, or its task's first round's for a tracked follow-up) and task key
+      // (shellCapTrial.mjs); a resume keeps them, and `launchDelegate` stamps them on the child
+      ...shellCapStampOf({ from: input?.shellCapFrom, childSessionId: childSessionID, jobId }),
       // this launch placed the agent in a project it had no seat in (the run card says so)
       ...(seatAddedOf(input?.seatAdded) ? { seatAdded: seatAddedOf(input.seatAdded) } : {}),
       // what an agent's task says about who asked and where it is placed (see `askerFieldsOf`), and the seat it owes once its launch is confirmed
@@ -6405,6 +6800,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     return refusal;
   });
   if (!reg.ok) return reg;
+  // its item, before the first network call (a queued record has one too; a duplicate of a record that waits already has its own)
+  if (!reg.duplicate) reg.job = await bindRunFor(reg.job, deps, { named: input?.itemRef });
   if (reg.queued) {
     // (older queued work may be waiting only because this call came first: the pass starts whatever a free slot can take)
     void startQueued(deps).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));
@@ -6493,7 +6890,8 @@ async function launchDelegate(job, deps) {
       // OpenCode copies the parent's metadata onto a child created without its own, so a task started under a hidden parent (the tracker's
       // conversation, stamped `manta.internal`) would itself read as internal: the knowledge pin refuses such a session, and a launch
       // that must be pinned to its project is then undone. A job's child is its own session, whoever its parent is.
-      metadata: { manta: job.routine ? { routineId: job.routine.routineId, runId: job.routine.runId } : {} },
+      // the shell-output cap trial's stamp (shellCapTrial.mjs); the plugin reads `shellCap` from here
+      metadata: { manta: { ...(job.routine ? { routineId: job.routine.routineId, runId: job.routine.runId } : {}), ...shellCapMetadataOf(job) } },
       agent: job.agent,
       model: job.launch.model ?? undefined,
       // a job never waits on a person: a question it asks is answered at once with a note and kept for the user (the server captures it)
@@ -7200,19 +7598,21 @@ export async function setJobLabel(id, label, { clearPrefix = "" } = {}, deps = {
   return !!out;
 }
 
-/** A guarded patch of a RUNNING record's progress fields under the jobs lock; publishes (throttled) when it wrote. */
+/**
+ * A guarded patch of a RUNNING record's progress fields under the jobs lock; publishes (throttled) when it wrote. A patch that stays
+ * inside the progress fields (`VOLATILE_KEYS`) is written to the small live file only; one that touches anything else (`decision`,
+ * the defaults a legacy record lacks) is a full save.
+ */
 async function mutateJobProgress(id, deps, fn) {
-  const { load = loadJobs, save = saveJobs } = deps;
-  const out = await jobsLock.runExclusive(async () => {
-    const jobs = await load();
-    const idx = jobs.findIndex((j) => j.id === id);
-    if (idx === -1 || jobs[idx].status !== "running") return null;
-    const job = withLivenessDefaults(jobs[idx]);
+  let out = null;
+  await updateRecords(deps, (jobs) => {
+    const cur = jobs.find((j) => j.id === id);
+    if (!cur || cur.status !== "running") return null;
+    const job = withLivenessDefaults(cur);
     const patch = fn(job);
-    if (!patch && !lacksLivenessDefaults(jobs[idx])) return null;
-    jobs[idx] = { ...job, ...(patch ?? {}) };
-    await save(jobs);
-    return jobs[idx];
+    if (!patch && !lacksLivenessDefaults(cur)) return null;
+    out = { ...job, ...(patch ?? {}) };
+    return new Map([[id, out]]);
   });
   if (out) deps.jobViews?.notify(out.id);
   return out;
@@ -7383,9 +7783,8 @@ async function refreshJobProgress(job, deps) {
 }
 
 async function sweepLiveness(skipIds, deps) {
-  const { load = loadJobs } = deps;
   const { liveness } = deps;
-  let jobs = (await load()) ?? [];
+  let jobs = (await peekJobs(deps)) ?? [];
   liveness?.syncRoots(jobs);
   deps.jobViews?.prune(jobs.map((j) => j.id));
   const manta = (j) => j.status === "running" && !skipIds.has(j.id) && !!j.childSessionID && completionOwnerOf(j) === "manta";
@@ -7402,7 +7801,7 @@ async function sweepLiveness(skipIds, deps) {
   }
 
   // The store may have moved while those reads ran: judge from the current records (each end re-checks under the lock).
-  jobs = (await load()) ?? [];
+  jobs = (await peekJobs(deps)) ?? [];
   for (const j of jobs.filter((x) => manta(x) || unreadAdopted(x))) {
     // An uncertain launch is never ended on a clock: nothing proves the run did not start. A job with a handoff
     // pending is not judged under it either: the limit is re-evaluated once the handoff commits or fails.
@@ -7414,7 +7813,7 @@ async function sweepLiveness(skipIds, deps) {
     }
   }
 
-  jobs = (await load()) ?? [];
+  jobs = (await peekJobs(deps)) ?? [];
   await pool(jobs.filter((j) => manta(j) && j.launchState === "running"), SWEEP_IO_CONCURRENCY, (j) => refreshJobProgress(j, deps));
   // time moves the view even when nothing happened (a model label ages out, the quiet quantum): re-publish what changed
   for (const j of jobs) if (j.status === "running") deps.jobViews?.notify(j.id);
@@ -7839,6 +8238,8 @@ export function createDelegateEngine(baseDeps) {
     },
     recordDeployed: (info) => deps.livenessLog?.recordDeployed(info),
     liveness,
+    /** What a running job is doing this minute, from the live index (memory only, no store read): null when it isn't live or has no line yet. */
+    liveLine: (jobId) => liveness.lineOf(jobId),
     jobViews,
     /** The raw job records (no progress reads) — the cheap read behind the read-only-job guard. */
     // Read-only callers only (the shared, frozen snapshot): anything that mutates + saves must use its own fresh `load`.

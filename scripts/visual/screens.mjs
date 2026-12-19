@@ -112,29 +112,6 @@ async function exMockupTheme(page) {
 }
 
 
-/** Topics rows (consolidated work, phase 3): the `topics` demo state, `&variant=` picks the moment of docs/screens/consolidated-work/mockup-r4.html. */
-const topicsUrl = (variant) => `/app/index.html?demo&desktop&state=topics&variant=${variant}`;
-const TOPICS_MOCKUP = "docs/screens/consolidated-work/mockup-r4.html";
-const TOPICS_SURFACES = ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"];
-/** The ⋯ of every user message is a popup trigger the row does not open (one entry per message shown). */
-const topicsSurfaces = (moreCount) => [...TOPICS_SURFACES, ...Array(moreCount).fill("manta-topic-more")];
-
-/** The mockup shows one of its three moments; follow the capture's colour scheme like the app does. */
-const topicsMockup = (moment) => async (page) => {
-  await page.evaluate(() => {
-    document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  });
-  await page.locator(`#mSeg [data-m="${moment}"]`).click();
-};
-
-/** Hover the first user message of the chat, then press its ⋯ (a real pointer gesture). */
-async function topicsOpenMoveMenu(page) {
-  const row = page.locator(".manta-topic-row").filter({ has: page.locator('[data-testid="topic-move-trigger"]') }).first();
-  await row.hover();
-  await row.locator('[data-testid="topic-move-trigger"]').click();
-  await page.locator('[data-testid="topic-move-menu"]').waitFor({ state: "visible" });
-}
-
 /** Background-message rows (docs/screens/background-messages): the `background-messages` demo state, `&variant=` picks the transcript. */
 const bgMessagesUrl = (variant) => `/app/index.html?demo&desktop&state=background-messages&variant=${variant}`;
 /** Taller than the desktop default so the whole chat (six rows and an open question) is in view without scrolling. */
@@ -151,13 +128,6 @@ const bgMessagesMockup = (tab, data = "full") => async (page) => {
   if (data !== "full") await page.locator(`#data [data-data="${data}"]`).click();
 };
 
-/** Background-job card rows: the `background` demo state (six running jobs, one per card state). */
-const BACKGROUND_URL = "/app/index.html?demo&desktop&state=background";
-// Taller than the desktop default: six cards plus an open Details panel must sit in view without the
-// capture scrolling the transcript, or a header overlay lands on the card depending on scroll timing.
-/** Agent pages: taller than the desktop default so a whole page is in view (the page scrolls inside its pane). */
-const AGENTS_VIEWPORT = { width: DESKTOP_VIEWPORT.width, height: 1500 };
-const BACKGROUND_VIEWPORT = { width: DESKTOP_VIEWPORT.width, height: 1600 };
 const bgCard = (jobId) => `[data-testid="background-card"][data-job-id="${jobId}"]`;
 
 /** Open a job card's Details disclosure with a real click, then park the pointer. */
@@ -168,7 +138,7 @@ async function bgOpenDetails(page, jobId) {
 }
 
 /** @type {Screen[]} */
-export const SCREENS = [
+const BASE_SCREENS = [
   {
     id: "welcome",
     title: "Welcome / new session composer (zero projects)",
@@ -543,148 +513,6 @@ export const SCREENS = [
       "manta-session-menu-trigger",
     ],
   },
-  {
-    // BET-659 §Design conformance: the state this issue actually finishes —
-    // the panel chrome with an empty Links tab. `final`/`region`/`mockupRegion`
-    // crop the real page via the required `.manta-artifacts-panel` hook; the
-    // row compares it against `docs/screens/artifacts/mockup.html` (`.mk-empty`).
-    // Body rows for Links/Images/Files contents stay OUT (BET-660 adds them).
-    id: "artifacts-empty",
-    title: "Artifacts panel — empty Links tab",
-    url: "/app/index.html?demo&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-artifacts-panel",
-    region: ".manta-artifacts-panel",
-    mockupRegion: ".mk-empty",
-    mockup: "docs/screens/artifacts/mockup.html",
-    viewport: DESKTOP_VIEWPORT,
-    actions: async (page) => {
-      await page
-        .locator('[aria-label="Show artifacts"]')
-        .filter({ visible: true })
-        .first()
-        .click();
-    },
-    surfacesClosed: [
-      "manta-ctx-pill",
-      "manta-effort-picker-btn",
-      "manta-model-picker-btn",
-      "manta-session-menu-trigger",
-    ],
-  },
-  {
-    // BET-661: the preview overlay, opened from the Images tab's first row.
-    // `snapshot`/`region` are set explicitly because the overlay does not exist
-    // at boot — without `snapshot`, the structure root would fall back to
-    // `ready` and snapshot the whole app shell instead of the dialog
-    // (screens.mjs:26-29, 68-72). The row uses the isolated `artifacts` demo
-    // state, which seeds one image artifact via a data: URL so the overlay
-    // renders without a box. The mockup's `.mk-preview` shows the image
-    // renderer — that is the one under pixel conformance; PDF/text renderers
-    // are covered by the unit tests + manual checks.
-    id: "artifacts-preview",
-    title: "Artifacts panel — preview overlay",
-    url: "/app/index.html?demo&state=artifacts&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-artifact-preview",
-    snapshot: ".manta-artifact-preview",
-    region: ".manta-artifact-preview",
-    mockupRegion: ".mk-preview",
-    mockup: "docs/screens/artifacts/mockup.html",
-    viewport: DESKTOP_VIEWPORT,
-    actions: async (page) => {
-      await page
-        .locator('[aria-label="Show artifacts"]')
-        .filter({ visible: true })
-        .first()
-        .click();
-      await page.getByRole("tab", { name: /Images/ }).click();
-      await page.getByRole("button", { name: /Screenshot/ }).first().click();
-    },
-    surfacesClosed: [
-      "manta-ctx-pill",
-      "manta-effort-picker-btn",
-      "manta-model-picker-btn",
-      "manta-session-menu-trigger",
-    ],
-  },
-  {
-    // BET-660 §Design conformance — one region row per real tab. All crop the
-    // real `.manta-artifacts-panel` against the same mockup; they differ only
-    // in the tab the `actions` gesture selects and the `mockupRegion` compared.
-    id: "artifacts-links",
-    title: "Artifacts panel — Links tab",
-    url: "/app/index.html?demo&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-artifacts-panel",
-    region: ".manta-artifacts-panel",
-    mockupRegion: ".mk-links",
-    mockup: "docs/screens/artifacts/mockup.html",
-    viewport: DESKTOP_VIEWPORT,
-    actions: async (page) => {
-      await page
-        .locator('[aria-label="Show artifacts"]')
-        .filter({ visible: true })
-        .first()
-        .click();
-    },
-    surfacesClosed: [
-      "manta-ctx-pill",
-      "manta-effort-picker-btn",
-      "manta-model-picker-btn",
-      "manta-session-menu-trigger",
-    ],
-  },
-  {
-    id: "artifacts-images",
-    title: "Artifacts panel — Images tab",
-    url: "/app/index.html?demo&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-artifacts-panel",
-    region: ".manta-artifacts-panel",
-    mockupRegion: ".mk-images",
-    mockup: "docs/screens/artifacts/mockup.html",
-    viewport: DESKTOP_VIEWPORT,
-    actions: async (page) => {
-      await page
-        .locator('[aria-label="Show artifacts"]')
-        .filter({ visible: true })
-        .first()
-        .click();
-      await page.getByRole("tab", { name: /Images/ }).click();
-    },
-    surfacesClosed: [
-      "manta-ctx-pill",
-      "manta-effort-picker-btn",
-      "manta-model-picker-btn",
-      "manta-session-menu-trigger",
-    ],
-  },
-  {
-    id: "artifacts-files",
-    title: "Artifacts panel — Files tab",
-    url: "/app/index.html?demo&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-artifacts-panel",
-    region: ".manta-artifacts-panel",
-    mockupRegion: ".mk-files",
-    mockup: "docs/screens/artifacts/mockup.html",
-    viewport: DESKTOP_VIEWPORT,
-    actions: async (page) => {
-      await page
-        .locator('[aria-label="Show artifacts"]')
-        .filter({ visible: true })
-        .first()
-        .click();
-      await page.getByRole("tab", { name: /Files/ }).click();
-    },
-    surfacesClosed: [
-      "manta-ctx-pill",
-      "manta-effort-picker-btn",
-      "manta-model-picker-btn",
-      "manta-session-menu-trigger",
-    ],
-  },
   // BET-1322: the inline-widget design's conformance regions. BOTH renderers
   // (desktop React, iOS Swift) are stage 2 — there is no app demo route yet,
   // so these are MOCKUP-ONLY rows: they capture the design itself (docs/screens/
@@ -746,189 +574,6 @@ export const SCREENS = [
     surfacesClosed: [],
   },
 
-  // ---- Routines (docs/screens/routines) ----------------------------------
-  // Every row boots the `routines` demo state (Thu 30 Oct 2025 10:01) and
-  // reaches its screen with real gestures. `ready` is the app shell (the
-  // Routines pane does not exist until the sidebar row opens it); `final` is
-  // the pane under review. `mockupActions` clicks the mockup's own tab.
-  {
-    id: "routines-overview",
-    title: "Routines page — needs you, unread, queue, routines",
-    url: "/app/index.html?demo&state=routines&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-routines-pane",
-    region: ".manta-routines-pane",
-    actions: async (page) => {
-      await page.getByRole("button", { name: "Open Routines" }).click();
-      await page.waitForSelector(".manta-routines-table", { state: "visible" });
-    },
-    mockup: "docs/screens/routines/mockup.html",
-    mockupActions: async (page) => {
-      await page.click('[data-s="overview"]');
-    },
-    mockupRegion: ".mainpane",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
-  },
-  {
-    id: "routines-detail",
-    title: "One routine — the run list and the selected run's report (the run inbox)",
-    url: "/app/index.html?demo&state=routines&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-routines-detail",
-    region: ".manta-routines-detail",
-    actions: async (page) => {
-      await page.getByRole("button", { name: "Open Routines" }).click();
-      await page.locator(".manta-routines-table").getByText("Daily analytics digest").click();
-      // The newest unread run is selected and reads itself: wait for its dot to go.
-      await page.waitForSelector(".manta-routines-reading .manta-routines-report", { state: "visible" });
-      await page.waitForSelector('.manta-routines-runlist [aria-selected="true"] .invisible', { state: "attached" });
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/routines/run-inbox-options.html",
-    mockupActions: async (page) => {
-      await page.click('[data-s="b"]');
-    },
-    mockupRegion: ".screen.on",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
-  },
-  {
-    id: "routines-about",
-    title: "One routine — About selected: hero, memory, instructions, settings",
-    url: "/app/index.html?demo&state=routines&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-routines-memory",
-    region: ".manta-routines-detail",
-    actions: async (page) => {
-      await page.getByRole("button", { name: "Open Routines" }).click();
-      await page.locator(".manta-routines-table").getByText("Daily analytics digest").click();
-      await page.waitForSelector(".manta-routines-reading .manta-routines-report", { state: "visible" });
-      await page.getByRole("option", { name: /About this routine/ }).click();
-      await page.waitForSelector(".manta-routines-memory", { state: "visible" });
-      await page.mouse.move(0, 0);
-    },
-    mockup: null,
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
-  },
-  {
-    id: "routines-run",
-    title: "One run — header, run bar, instructions, report card",
-    url: "/app/index.html?demo&state=routines&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-routines-report",
-    region: ".manta-routines-run",
-    actions: async (page) => {
-      await page.getByRole("button", { name: "Open Routines" }).click();
-      await page.locator(".manta-routines-table").getByText("Daily analytics digest").click();
-      // The selected run's report is in the reading pane; the transcript is one click further.
-      await page.waitForSelector(".manta-routines-reading .manta-routines-report", { state: "visible" });
-      await page.getByRole("button", { name: "See transcript" }).click();
-      await page.waitForSelector(".manta-routines-run", { state: "visible" });
-      await page.waitForSelector(".manta-routines-report", { state: "visible" });
-    },
-    mockup: "docs/screens/routines/mockup.html",
-    mockupActions: async (page) => {
-      await page.click('[data-s="run"]');
-    },
-    mockupRegion: ".mainpane",
-    viewport: DESKTOP_VIEWPORT,
-    // (the routine's composer is the lightened one: no model / effort pickers of its own, only the header's)
-    surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
-  },
-  {
-    id: "routines-create",
-    title: "New routine modal",
-    url: "/app/index.html?demo&state=routines&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-routines-editor",
-    region: ".manta-routines-editor",
-    actions: async (page) => {
-      await page.getByRole("button", { name: "Open Routines" }).click();
-      await page.getByRole("button", { name: "New routine" }).first().click();
-      await page.waitForSelector(".manta-routines-editor", { state: "visible" });
-      // The mockup draws the form filled in: type it the way a person would.
-      await page.getByLabel("Name", { exact: true }).fill("Weekly bug triage — ethernal");
-      await page
-        .getByLabel("What should it do each time?")
-        .fill(
-          "Read the bug reports opened or updated in the last 7 days (GitHub issues labelled bug + Sentry new issues). De-duplicate, give each a priority P0–P3 with one line of reasoning, and list the top 5 to fix this week. Ask me before closing anything.",
-        );
-      await page.locator(".manta-routines-editor").getByRole("button", { name: "Weekly", exact: true }).click();
-      await page.getByLabel("Time", { exact: true }).fill("10:00");
-    },
-    mockup: "docs/screens/routines/mockup.html",
-    mockupActions: async (page) => {
-      await page.click('[data-s="create"]');
-    },
-    mockupRegion: ".screen.on .modal",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
-  },
-  {
-    id: "routines-created-card",
-    title: "Created-from-chat card in the transcript",
-    url: "/app/index.html?demo&state=routines-chat&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-routines-created-card",
-    region: ".manta-routines-created-card",
-    mockup: "docs/screens/routines/mockup.html",
-    mockupActions: async (page) => {
-      await page.click('[data-s="chat"]');
-    },
-    mockupRegion: ".screen.on .rcard",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
-  },
-  {
-    id: "routines-convert",
-    title: "Follow-up → routine modal",
-    url: "/app/index.html?demo&state=routines&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-routines-convert",
-    region: ".manta-routines-convert",
-    actions: async (page) => {
-      // "Make it a routine" lives on a follow-up row of the chat's ⏰ card.
-      await page.getByText("Deploy new billing service").first().click();
-      await page.getByRole("button", { name: "schedules" }).click();
-      await page.getByRole("button", { name: "Make it a routine" }).nth(1).click();
-      await page.waitForSelector(".manta-routines-convert", { state: "visible" });
-      await page.getByText("Write up what changed in the billing service this week").first().waitFor();
-    },
-    mockup: "docs/screens/routines/mockup.html",
-    mockupActions: async (page) => {
-      await page.click('[data-s="toroutine"]');
-    },
-    mockupRegion: ".screen.on .modal",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
-    id: "routines-tochat",
-    title: "Routine → chat modal",
-    url: "/app/index.html?demo&state=routines&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-routines-tochat",
-    region: ".manta-routines-tochat",
-    actions: async (page) => {
-      await page.getByRole("button", { name: "Open Routines" }).click();
-      await page.locator(".manta-routines-table").getByText("Daily analytics digest").click();
-      // The destination chip lives in the About pane.
-      await page.getByRole("option", { name: /About this routine/ }).click();
-      await page.waitForSelector(".manta-routines-memory", { state: "visible" });
-      await page.getByRole("button", { name: /New session each run/ }).click();
-      await page.getByRole("option", { name: /Inside a chat/ }).click();
-      await page.waitForSelector(".manta-routines-tochat", { state: "visible" });
-    },
-    mockup: "docs/screens/routines/mockup.html",
-    mockupActions: async (page) => {
-      await page.click('[data-s="tochat"]');
-    },
-    mockupRegion: ".screen.on .modal",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
-  },
 
   // ---- Topics in the project chat (docs/screens/consolidated-work, phase 3) ----
   // Every row boots the `topics` demo state; a moment is a `variant`, a state inside a moment is reached with real gestures.
@@ -992,151 +637,6 @@ export const SCREENS = [
     viewport: BGMSG_TALL_VIEWPORT,
     surfacesClosed: BGMSG_SURFACES,
   },
-  {
-    id: "topics-new",
-    title: "Project chat — a brand-new project (no topics yet: no status buttons, no All topics button)",
-    url: topicsUrl("new"),
-    ready: '[data-screen="session"]',
-    mockup: TOPICS_MOCKUP,
-    mockupActions: topicsMockup(1),
-    mockupRegion: ".conv",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: TOPICS_SURFACES,
-  },
-  {
-    id: "topics-two",
-    title: "Project chat — two topics going, two plain-chat rounds, a 'This became a topic' line and a card",
-    url: topicsUrl("two"),
-    ready: '[data-screen="session"]',
-    final: '[data-testid="topic-status-bar"]',
-    mockup: TOPICS_MOCKUP,
-    mockupActions: topicsMockup(2),
-    mockupRegion: ".conv",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(4),
-  },
-  {
-    id: "topics-back",
-    title: "Project chat — back after a week (waiting topic first, status buttons, cards, Since you were here)",
-    url: topicsUrl("back"),
-    ready: '[data-screen="session"]',
-    final: '[data-testid="topic-status-bar"]',
-    actions: async (page) => {
-      await page.locator('[data-testid="topic-status-bar"]').waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: TOPICS_MOCKUP,
-    mockupActions: topicsMockup(3),
-    mockupRegion: ".conv",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(5),
-  },
-  {
-    id: "topics-focus",
-    title: "Project chat — one topic focused: its messages only, 'Replying in …' chip, the focus line",
-    url: topicsUrl("focus"),
-    ready: '[data-screen="session"]',
-    final: '[data-testid="topic-focus-line"]',
-    actions: async (page) => {
-      await page.locator('[data-testid="topic-status-button"][data-group="inProgress"]').click();
-      await page.locator('[data-testid="topic-status-row"][data-topic-id="t_quote"]').click();
-      await page.locator('[data-testid="topic-focus-line"]').waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: TOPICS_MOCKUP,
-    mockupActions: async (page) => {
-      await topicsMockup(3)(page);
-      await page.locator("#chips .chip").nth(2).click();
-    },
-    mockupRegion: ".conv",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(1),
-  },
-  {
-    id: "topics-move",
-    title: "Project chat — ⋯ → Move to topic… open on a user message",
-    url: topicsUrl("move"),
-    ready: '[data-screen="session"]',
-    final: '[data-testid="topic-move-menu"]',
-    actions: topicsOpenMoveMenu,
-    mockup: TOPICS_MOCKUP,
-    mockupActions: async (page) => {
-      await topicsMockup(3)(page);
-      await page.locator('[data-act="menu"]').first().click();
-    },
-    mockupRegion: ".conv",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(3),
-  },
-  {
-    id: "topics-panel",
-    title: "Project chat — All topics open in the right slot",
-    url: topicsUrl("panel"),
-    ready: '[data-screen="session"]',
-    final: '[data-testid="all-topics-panel"]',
-    actions: async (page) => {
-      await page.locator('[data-testid="all-topics-button"]').click();
-      await page.locator('[data-testid="all-topics-panel"]').waitFor({ state: "visible" });
-      await page.mouse.move(0, 0);
-    },
-    mockup: TOPICS_MOCKUP,
-    mockupActions: async (page) => {
-      await topicsMockup(3)(page);
-      await page.locator("#hdrR button").first().click();
-    },
-    mockupRegion: "#main",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(5),
-  },
-  {
-    id: "topics-outcome",
-    title: "Project chat — outcome cards: done with links, went quiet, dropped",
-    url: topicsUrl("outcome"),
-    ready: '[data-screen="session"]',
-    final: '[data-testid="topic-outcome"]',
-    actions: async (page) => {
-      await page.locator('[data-testid="topic-outcome"]').first().waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: TOPICS_MOCKUP,
-    mockupActions: async (page) => {
-      await topicsMockup(3)(page);
-    },
-    mockupRegion: ".conv",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(3),
-  },
-  // ---- The sidebar's Projects list (docs/screens/consolidated-work, live feedback phase 3) ----
-  // Every row boots the `workspaces` demo state; the region is the sidebar, compared with the mockup's `#sb` (`renderSb`). `oldbox` is today's sidebar (no
-  // `conversation` from the box), which the mockup does not draw.
-  ...[
-    ["running", "Projects list — one row per workspace: dots running / waiting / idle, the selected row solid"],
-    ["waiting", "Projects list — three workspaces waiting on you"],
-    ["terminal", "Projects list — a workspace with two terminal windows: ordinary rows under its row"],
-    ["transient", "Projects list — an old chat on screen: the one transient row under its workspace"],
-    ["manta", "Projects list — Manta's row opens the one Manta conversation (no list, no New conversation)"],
-    ["mixed", "Projects list — a workspace the box sent no conversation for keeps today's group"],
-    ["oldbox", "Projects list — an older box: today's sidebar, unchanged"],
-  ].map(([variant, title]) => ({
-    id: `workspaces-${variant}`,
-    title,
-    url: `/app/index.html?demo&desktop&state=workspaces&variant=${variant}`,
-    ready: '[data-screen="session"]',
-    region: '[data-testid="sidebar"]',
-    mockup: variant === "oldbox" ? null : TOPICS_MOCKUP,
-    ...(variant === "oldbox" ? {} : { mockupActions: topicsMockup(3), mockupReady: "#sb .srow", mockupRegion: "#sb" }),
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: TOPICS_SURFACES,
-  })),
-  {
-    id: "topics-unsupported",
-    title: "Project chat — a box without topics: the phase-1 chat, nothing added",
-    url: topicsUrl("unsupported"),
-    ready: '[data-screen="session"]',
-    mockup: null,
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: TOPICS_SURFACES,
-  },
 
   // ---- File explorer (docs/screens/explorer) -----------------------------
   // Every row boots the `explorer` demo state and reaches its screen with real
@@ -1171,7 +671,7 @@ export const SCREENS = [
     actions: async (page) => {
       await exOpen(page, "src/server/peek.mjs:28");
       await page.waitForSelector(".manta-explorer-code", { state: "visible" });
-      await page.getByRole("button", { name: "Hide sidebar" }).click();
+      await page.keyboard.press("Control+b"); // ⌘B: the rail has no hide button
       await page.getByRole("button", { name: "Show file tree" }).click();
       await page.waitForSelector(".manta-explorer-tree", { state: "visible" });
       await page.locator(".manta-explorer-tree").getByRole("treeitem", { name: /docs/ }).click();
@@ -1204,24 +704,6 @@ export const SCREENS = [
     surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
   },
   {
-    id: "explorer-links",
-    title: "Path links in the transcript — every link state",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: '[data-message-id="msg_ex_links"] .manta-file-link',
-    region: '[data-message-id="msg_ex_links"]',
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await page.waitForSelector('[data-message-id="msg_ex_links"] .manta-file-link', { state: "visible" });
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-links .amsg",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
     id: "explorer-states",
     title: "File explorer — empty (nothing open yet)",
     url: EXPLORER_URL,
@@ -1238,45 +720,6 @@ export const SCREENS = [
     mockupRegion: ".mk-states .refuse:nth-child(1)",
     viewport: DESKTOP_VIEWPORT,
     surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-states-error",
-    title: "File explorer — couldn't load (the box didn't answer)",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: ".manta-explorer-state",
-    region: ".manta-explorer-state",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/notes/flaky.md", '[data-message-id="msg_ex_cant"]');
-      await page.waitForSelector(".manta-explorer-state", { state: "visible" });
-      await page.getByText("Couldn’t load this file").waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-states .refuse:nth-child(3)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-states-loading",
-    title: "File explorer — loading skeleton (slow box)",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: '.manta-explorer-state[aria-label="Loading"]',
-    region: ".manta-explorer-state",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/notes/slow.md", '[data-message-id="msg_ex_cant"]');
-      await page.waitForSelector('.manta-explorer-state[aria-label="Loading"]', { state: "visible" });
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-states .refuse:nth-child(2)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
   },
   {
     id: "explorer-narrow",
@@ -1345,82 +788,6 @@ export const SCREENS = [
     surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
   },
   {
-    id: "explorer-refusal",
-    title: "File explorer can't preview — Too large to preview",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: ".manta-explorer-refusal",
-    region: ".manta-explorer-refusal",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/downloads/video.mov", '[data-message-id="msg_ex_cant"]');
-      await page.locator(".manta-explorer-refusal", { hasText: "Too large to preview" }).waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-refusals .refuse:nth-child(1)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-refusal-binary",
-    title: "File explorer can't preview — Binary file",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: ".manta-explorer-refusal",
-    region: ".manta-explorer-refusal",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/downloads/app.sqlite", '[data-message-id="msg_ex_cant"]');
-      await page.locator(".manta-explorer-refusal", { hasText: "Binary file" }).waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-refusals .refuse:nth-child(2)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-refusal-missing",
-    title: "File explorer can't preview — No longer exists",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: ".manta-explorer-refusal",
-    region: ".manta-explorer-refusal",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/notes/old-plan.md", '[data-message-id="msg_ex_cant"]');
-      await page.locator(".manta-explorer-refusal", { hasText: "No longer exists" }).waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-refusals .refuse:nth-child(3)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-refusal-permission",
-    title: "File explorer can't preview — Can’t read this file",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: ".manta-explorer-refusal",
-    region: ".manta-explorer-refusal",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/notes/private.txt", '[data-message-id="msg_ex_cant"]');
-      await page.locator(".manta-explorer-refusal", { hasText: "Can’t read this file" }).waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-refusals .refuse:nth-child(4)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
     id: "explorer-quickopen",
     title: "File explorer — quick open, query “peek”",
     url: EXPLORER_URL,
@@ -1441,189 +808,268 @@ export const SCREENS = [
     viewport: DESKTOP_VIEWPORT,
     surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
   },
-  {
-    id: "background-card-steps",
-    title: "Background job card — working, with steps (chip, headline, bar)",
-    url: BACKGROUND_URL,
-    ready: '[data-screen="session"]',
-    final: bgCard("job-steps"),
-    region: bgCard("job-steps"),
-    mockup: null,
-    viewport: BACKGROUND_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
-  },
-  {
-    id: "background-card-plain",
-    title: "Background job card — working, no steps (bar row reserved)",
-    url: BACKGROUND_URL,
-    ready: '[data-screen="session"]',
-    final: bgCard("job-plain"),
-    region: bgCard("job-plain"),
-    mockup: null,
-    viewport: BACKGROUND_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
-  },
-  {
-    id: "background-card-needs-decision",
-    title: "Background job card — needs a decision (amber headline)",
-    url: BACKGROUND_URL,
-    ready: '[data-screen="session"]',
-    final: bgCard("job-blocked"),
-    region: bgCard("job-blocked"),
-    mockup: null,
-    viewport: BACKGROUND_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
-  },
-  {
-    id: "background-card-quiet",
-    title: "Background job card — quiet for 6 min (Details open)",
-    url: BACKGROUND_URL,
-    ready: '[data-screen="session"]',
-    final: bgCard("job-quiet"),
-    region: bgCard("job-quiet"),
-    actions: async (page) => {
-      await bgOpenDetails(page, "job-quiet");
-    },
-    mockup: null,
-    viewport: BACKGROUND_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
-  },
-  {
-    id: "background-card-details",
-    title: "Background job card — Details open (checklist, milestones, tool, files, spend, time left)",
-    url: BACKGROUND_URL,
-    ready: '[data-screen="session"]',
-    final: bgCard("job-details"),
-    region: bgCard("job-details"),
-    actions: async (page) => {
-      await bgOpenDetails(page, "job-details");
-    },
-    mockup: null,
-    viewport: BACKGROUND_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
-  },
-  {
-    id: "background-card-plan-grew",
-    title: "Background job card — plan grew (Details open)",
-    url: BACKGROUND_URL,
-    ready: '[data-screen="session"]',
-    final: bgCard("job-grew"),
-    region: bgCard("job-grew"),
-    actions: async (page) => {
-      await bgOpenDetails(page, "job-grew");
-    },
-    mockup: null,
-    viewport: BACKGROUND_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
-  },
 
-  // ---- Agent screens (docs/screens/agents) -------------------------------
-  // The Fleet and Needs you pages and the profile are longer than the desktop default: they sit in view in a taller capture so
-  // the page's own scroller doesn't hide the lists or the tabs.
-  // Both rows boot the `agents` demo state (demoAgents.ts) and reach their page with the sidebar's own rows. The mockup's
-  // tab strip is clicked for the matching screen; its region is the page pane (the sidebar and chrome are not under review).
-  // Fleet and Needs you (docs/screens/fleet, mockup v10): two pages of their own, each against the v10 mockup's matching view.
-  {
-    id: "agents-fleet",
-    title: "Fleet page — decisions card, tasks by project, ended today",
-    url: "/app/index.html?demo&state=agents&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-agents-fleet",
-    region: ".manta-agents-fleet",
-    actions: async (page) => {
-      await page.locator('[data-testid="agents-nav-fleet"]').click();
-      await page.waitForSelector('[data-testid="fleet-column"]', { state: "visible" });
-      await page.waitForSelector('[data-testid="fleet-ended"]', { state: "visible" });
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/fleet/mockup-v10.html",
-    mockupActions: async (page) => {
-      await page.click('#dview [data-v="projects"]');
-    },
-    mockupReady: "#pane",
-    mockupRegion: "#pane",
-    viewport: AGENTS_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
-  },
-  {
-    id: "agents-needs",
-    title: "Needs you page — decisions and open questions under project headings",
-    url: "/app/index.html?demo&state=agents&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-agents-needs",
-    region: ".manta-agents-needs",
-    actions: async (page) => {
-      await page.locator('[data-testid="agents-nav-needs"]').click();
-      await page.waitForSelector('[data-testid="needs-you-project"]', { state: "visible" });
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/fleet/mockup-v10.html",
-    mockupActions: async (page) => {
-      await page.click('#dview [data-v="needs"]');
-    },
-    mockupReady: "#pane",
-    mockupRegion: "#pane",
-    viewport: AGENTS_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
-  },
-  {
-    id: "agents-profile",
-    title: "Agent profile — header, Use it when / Not for, tabs (Overview: instructions and the Sections index)",
-    url: "/app/index.html?demo&state=agents&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-agents-profile",
-    region: ".manta-agents-profile",
-    actions: async (page) => {
-      await page.locator('[data-testid="agent-row"][data-slug="seo"]').click();
-      await page.waitForSelector('[data-testid="profile-header"]', { state: "visible" });
-      await page.waitForSelector('[data-testid="profile-howto"]', { state: "visible" });
-      await page.waitForSelector('[data-testid="profile-instructions"]', { state: "visible" });
-      await page.mouse.move(0, 0);
-    },
-    // Profile v5 (docs/screens/agents/profile-v5.html): the mockup draws Dev / Architect / Product Designer; the demo draws SEO.
-    mockup: "docs/screens/agents/profile-v5.html",
-    mockupReady: ".app .hero",
-    mockupRegion: ".app",
-    viewport: AGENTS_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
-  },
-  // The profile's other tabs (profile v5: one column, no side pane), each against the v5 mockup.
-  ...[
-    { tab: "research", title: "Agent profile — Research tab (entries with sources, the library note under them)", wait: '[data-testid="research-entries"]' },
-    { tab: "seats", title: "Agent profile — Seats tab (seats with access, add-a-seat)", wait: '[data-testid="seat-list"]' },
-    {
-      tab: "history",
-      title: "Agent profile — History tab (applied changes, one line each, the newest open)",
-      wait: '[data-testid="history-list"]',
-      open: '[data-testid="history-row"][data-id="chg_3"] summary',
-      done: '[data-testid="history-row"][data-id="chg_3"] [data-testid="history-how"]',
-    },
-    { tab: "settings", title: "Agent profile — Settings tab (fields that save when you leave them, read-only handle)", wait: '[data-testid="profile-settings"]' },
-  ].map(({ tab, title, wait, open, done }) => ({
-    id: `agents-profile-${tab}`,
-    title,
-    url: "/app/index.html?demo&state=agents&desktop",
-    ready: '[data-screen="session"]',
-    final: ".manta-agents-profile",
-    region: ".manta-agents-profile",
-    actions: async (page) => {
-      await page.locator('[data-testid="agent-row"][data-slug="seo"]').click();
-      await page.waitForSelector('[data-testid="profile-header"]', { state: "visible" });
-      await page.getByRole("tab", { name: new RegExp(`^${tab}`, "i") }).click();
-      await page.waitForSelector(wait, { state: "visible" });
-      if (open) {
-        await page.locator(open).click();
-        await page.waitForSelector(done, { state: "visible" });
-      }
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/agents/profile-v5.html",
-    mockupReady: ".app .hero",
-    mockupRegion: ".app",
-    viewport: AGENTS_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
-  })),
 ];
+
+// ---- Work modes (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md): the new shell, against the round-9 mockup ----
+// Every row boots the demo box (it offers `work-reads-1`). The mockup is one file with hash routes, so `mockupActions` goes to the route and,
+// when the capture is dark, presses the mockup's own Dark button (it sets `color-scheme` itself). Layer 3 only (judgement): these rows have no recorded baseline until P11 (UI build plan §7).
+const WM_URL = "/app/index.html?demo&desktop";
+const WM_MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+/** A phone: under 760 px the sidebar is behind ≡ (plan row 27). */
+const WM_NARROW = { width: 390, height: 844 };
+const wmMockup = (route) => async (page) => {
+  await page.evaluate((r) => { location.hash = r; }, route);
+  // what the mockup's own Dark button does (that button is not shown under 760 px)
+  await page.evaluate(() => { if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.style.colorScheme = "dark"; });
+  await page.mouse.move(0, 0);
+};
+
+/** Home is where the new shell starts: press a row of the rail (at 390 px, behind ≡ first). */
+const wmOpenRail = async (page, label) => {
+  const menu = page.locator('.wm-top [aria-label="Menu"]');
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.locator('dialog.wm-drawer[open] nav.wm-side button', { hasText: label }).click();
+  } else {
+    await page.locator("nav.wm-side button", { hasText: label }).click();
+  }
+};
+const wmOpenTeam = (page) => wmOpenRail(page, /^Team/);
+
+/** Geometry, not just pixels: every Update the Team list draws is fully inside its card (a clipped one is a control the person can't press). Manta's row has none. */
+const wmTeamUpdatesInside = async (page) => {
+  const bad = await page.evaluate(() => {
+    const card = document.querySelector('[data-screen="wm-team"] .wm-tblwrap').getBoundingClientRect();
+    const rows = [...document.querySelectorAll('[data-testid="wm-team-row"]')];
+    const out = [];
+    for (const row of rows) {
+      const slug = row.getAttribute("data-slug");
+      const b = row.querySelector(".wm-upd button");
+      if (slug === "manta") { if (b) out.push("manta has an Update"); continue; }
+      if (!b) { out.push(`${slug}: no Update`); continue; }
+      const r = b.getBoundingClientRect();
+      if (r.width === 0 || r.left < card.left || r.right > card.right - 1 || r.top < card.top || r.bottom > card.bottom) out.push(`${slug}: Update at ${Math.round(r.left)}–${Math.round(r.right)}, card ${Math.round(card.left)}–${Math.round(card.right)}`);
+    }
+    return out;
+  });
+  if (bad.length) throw new Error(`Team: Update is clipped or missing: ${bad.join("; ")}`);
+};
+
+/** The new shell's rows (P1: Home and the sidebar; the P0 primitives). */
+const WM_SCREENS = [
+  {
+    id: "wm-home",
+    title: "Work modes — Home: greeting and sentence, Needs you (decision cards), Ready for you, project cards with the 24-hour strip",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-project-card"]',
+    actions: async (page) => {
+      await page.waitForSelector('[data-testid="wm-decision"]', { state: "visible" });
+      await page.waitForSelector('[data-testid="wm-artifact"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    mockupRegion: "#home",
+    region: '[data-screen="wm-home"]',
+    viewport: { width: DESKTOP_VIEWPORT.width, height: 1500 },
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-home-narrow",
+    title: "Work modes — Home at 390 px, drawer closed: the ≡ in the top bar, one column, no sidebar",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-project-card"]',
+    actions: async (page) => {
+      await page.waitForSelector('.wm-top [aria-label="Menu"]', { state: "visible" });
+      await page.waitForSelector('[data-testid="wm-decision"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    viewport: WM_NARROW,
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-home-narrow-drawer",
+    title: "Work modes — Home at 390 px with the drawer open (≡ pressed): the rail in a modal drawer over a dimmed page",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-project-card"]',
+    actions: async (page) => {
+      await page.locator('.wm-top [aria-label="Menu"]').click();
+      await page.waitForSelector("dialog.wm-drawer[open]", { state: "visible" });
+      await page.waitForSelector('dialog.wm-drawer [data-testid="wm-rail-project"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: async (page) => {
+      await wmMockup("#home")(page);
+      await page.locator("#home [data-menu]").click();
+    },
+    viewport: WM_NARROW,
+    surfacesClosed: [],
+  },
+  // Home's states (round 9 §4): the demo box's `wmstate` and the mockup's State select
+  ...[
+    { state: "load", id: "wm-home-loading", title: "Work modes — Home Loading: the greeting and the circling loader under it, after 300 ms", wait: ".wm-loader" },
+    { state: "err", id: "wm-home-error", title: "Work modes — Home Error: one calm line, “Couldn’t load your projects.” and Retry", wait: ".wm-read-error" },
+    { state: "empty", id: "wm-home-empty", title: "Work modes — Home Empty: no Needs you and no Ready for you, only the project cards", wait: '[data-testid="wm-project-card"]' },
+  ].map(({ state, id, title, wait }) => ({
+    id,
+    title,
+    url: `${WM_URL}&wmstate=${state}`,
+    ready: '[data-screen="session"]',
+    final: wait,
+    actions: async (page) => {
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: async (page) => {
+      await wmMockup("#home")(page);
+      await page.selectOption("#mstate", state);
+    },
+    mockupRegion: "#home",
+    region: '[data-screen="wm-home"]',
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  })),
+  // Team and the agent page (P7): the demo's `wmteam` team, reached the way a person does, through the rail
+  ...[
+    {
+      id: "wm-team",
+      title: "Work modes — Team: Waiting for your click (the Architect's proposal and its trial), one row per agent with Update, no subheader",
+      route: "#team",
+      screenRoot: "wm-team",
+      final: '[data-screen="wm-team"] [data-testid="wm-team-row"]',
+      checkUpdates: true,
+    },
+    {
+      id: "wm-agent",
+      title: "Work modes — the agent page: Update Dev…, Past conversations, today's tabs, no Chat",
+      route: "#agent",
+      screenRoot: "wm-agent",
+      final: '[data-screen="wm-agent"] [data-testid="profile-header"]',
+      openAgent: true,
+    },
+    {
+      id: "wm-agent-past",
+      title: "Work modes — the agent page, Past conversations tab (read-only rows)",
+      route: "#agent",
+      screenRoot: "wm-agent",
+      final: '[data-screen="wm-agent"] [data-testid="conversation-row"]',
+      openAgent: true,
+      tab: "cv",
+      tabName: /^Past conversations/,
+    },
+    {
+      id: "wm-team-narrow",
+      title: "Work modes — Team at 390 px: ≡ in the top bar, the agents as labelled cards",
+      route: "#team",
+      final: '[data-screen="wm-team"] [data-testid="wm-team-row"]',
+      narrow: true,
+    },
+  ].map(({ id, title, route, screenRoot, final, openAgent, tab, tabName, narrow, checkUpdates }) => ({
+    id,
+    title,
+    url: `${WM_URL}&wmteam`,
+    ready: '[data-screen="session"]',
+    final,
+    actions: async (page) => {
+      await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible" });
+      await wmOpenTeam(page);
+      await page.waitForSelector('[data-testid="wm-team-row"]', { state: "visible" });
+      if (openAgent) await page.locator('[data-testid="wm-team-row"][data-slug="dev"] .wm-link').click();
+      if (tabName) await page.getByRole("tab", { name: tabName }).click();
+      await page.waitForSelector(final, { state: "visible" });
+      if (checkUpdates) await wmTeamUpdatesInside(page);
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: async (page) => {
+      await wmMockup(route)(page);
+      if (tab) await page.click(`${route} .tabs button[data-t="${tab}"]`);
+    },
+    ...(narrow ? { viewport: WM_NARROW } : { mockupRegion: route, region: `[data-screen="${screenRoot}"]`, viewport: DESKTOP_VIEWPORT }),
+    surfacesClosed: [],
+  })),
+  {
+    id: "wm-sidebar",
+    title: "Work modes — the sidebar: Home and Manta, projects with status logo, needs (blue) and ready (green), Team, Schedules, Settings",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-rail-project"]',
+    region: '[data-testid="sidebar"]',
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    mockupRegion: ".side",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-primitives",
+    title: "Work modes — the P0 primitives page: StatusLogo in every state, the delayed loader, the read-error line, the side panel",
+    url: "/app/index.html?demo&desktop&gallery=wm-primitives",
+    ready: '[data-testid="wm-gallery"]',
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  },
+];
+
+// P8: Schedules (UI build plan row 21; mockup `#routines`, `#schedule`). `&wmschedules` serves the mockup's thirteen schedules; the list's rail row carries the red 3.
+const WM_SCHEDULES_ROWS = [
+  { id: "wm-schedules", title: "Work modes — Schedules: one card per project, Project and Last-run filters, status logo, cadence in words, last outcome; the rail's red failed count", route: "#routines", screenRoot: "wm-schedules", final: '[data-screen="wm-schedules"] [data-testid="wm-schedule-row"]' },
+  { id: "wm-schedule", title: "Work modes — a schedule's page: Active, Change it…, Run now, the runs newest first, what a run can produce", route: "#schedule", screenRoot: "wm-schedule", final: '[data-screen="wm-schedule"] [data-testid="wm-schedule-run"]', open: true },
+  { id: "wm-schedules-narrow", title: "Work modes — Schedules at 390 px: ≡ in the top bar, the outcome under each name", route: "#routines", final: '[data-screen="wm-schedules"] [data-testid="wm-schedule-row"]', narrow: true },
+].map(({ id, title, route, screenRoot, final, open, narrow }) => ({
+  id,
+  title,
+  url: `${WM_URL}&wmschedules`,
+  ready: '[data-screen="session"]',
+  final,
+  actions: async (page) => {
+    await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible" });
+    await wmOpenRail(page, /^Schedules/);
+    await page.waitForSelector('[data-testid="wm-schedule-row"]', { state: "visible" });
+    if (open) await page.locator('[data-testid="wm-schedule-row"]', { hasText: "Weekly duplicate-merge" }).click();
+    await page.waitForSelector(final, { state: "visible" });
+    await page.mouse.move(0, 0);
+  },
+  mockup: WM_MOCKUP,
+  mockupReady: "main.screen:not([hidden])",
+  mockupActions: wmMockup(route),
+  ...(narrow ? { viewport: WM_NARROW } : { mockupRegion: route, region: `[data-screen="${screenRoot}"]`, viewport: DESKTOP_VIEWPORT }),
+  surfacesClosed: [],
+}));
+
+// the rail with the red failed count beside Schedules (the mockup's `.side` on `#routines`)
+WM_SCHEDULES_ROWS.push({
+  id: "wm-schedules-rail",
+  title: "Work modes — the sidebar with Schedules' one red count: failed runs nobody has picked up",
+  url: `${WM_URL}&wmschedules`,
+  ready: '[data-screen="session"]',
+  final: '[data-testid="wm-rail-project"]',
+  region: '[data-testid="sidebar"]',
+  mockup: WM_MOCKUP,
+  mockupReady: "main.screen:not([hidden])",
+  mockupActions: wmMockup("#routines"),
+  mockupRegion: ".side",
+  viewport: DESKTOP_VIEWPORT,
+  surfacesClosed: [],
+});
+
+export const SCREENS = [...BASE_SCREENS, ...WM_SCREENS, ...WM_SCHEDULES_ROWS];
 
 /** Look up one screen by id, or throw with the list of valid ids. */
 export function getScreen(id) {

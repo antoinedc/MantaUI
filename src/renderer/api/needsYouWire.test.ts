@@ -17,7 +17,7 @@ import { createTrackerEngine } from "../../server/tracker/engine.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA } from "../../server/fixtures/agentProjectFixture.mjs";
 import { httpApi } from "./httpApi.js";
 import type { NeedsYouItemWait } from "../../shared/types";
-import { isAnswerableWait, itemEventWords, itemWaitAnswered, itemWaitDismissed, itemWaitNext, itemWaitQuestion, itemWaitSettled } from "../agents/trackerView";
+import { isAnswerableWait, itemWaitNext, itemWaitQuestion, itemWaitSettled } from "../agents/trackerView";
 
 const T0 = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -125,32 +125,6 @@ describe("Needs you: the renderer's client against the box's real engines", () =
     expect((await httpApi.agentsNeedsYou()).itemWaits ?? []).toEqual([]);
   });
 
-  it("a typed answer settles a question with no options", async () => {
-    const id = await w.file("Which release?");
-    await w.ask(id, { reason: "priority", text: "How urgent is this?" });
-    const wait = await waitOf(id);
-    expect(wait.options).toBeUndefined();
-    expect(await httpApi.agentsItemWaitAnswer({ waitId: wait.waitId as string, holdSeq: wait.holdSeq as number, answer: "Before Friday" })).toEqual({ ok: true, route: "sorter" });
-    const view = await httpApi.agentsTrackerItem({ itemId: id });
-    if (!view.ok) throw new Error(view.error);
-    expect(view.item.question).toBeNull();
-    const answered = view.item.events.find((e) => e.kind === "answered");
-    expect([answered?.who, answered?.by, answered?.answer]).toEqual(["you", "you", "Before Friday"]);
-    expect(itemEventWords(answered!)).toBe("You answered: “Before Friday”");
-  });
-
-  it("a dismissal settles the question and the history says so", async () => {
-    const id = await w.file("Rename the tab");
-    await w.ask(id, { reason: "priority", text: "How urgent is this?" });
-    const wait = await waitOf(id);
-    expect(await httpApi.agentsItemWaitDismiss({ waitId: wait.waitId as string, holdSeq: wait.holdSeq as number })).toEqual({ ok: true, route: "sorter" });
-    const view = await httpApi.agentsTrackerItem({ itemId: id });
-    if (!view.ok) throw new Error(view.error);
-    const answered = view.item.events.find((e) => e.kind === "answered")!;
-    expect([answered.by, answered.dismissed, answered.answer]).toEqual(["you", true, undefined]);
-    expect(itemEventWords(answered)).toBe("You dismissed the question.");
-  });
-
   it("a hold that moved on is refused STALE with a sentence the card shows after 'Already settled:'", async () => {
     const id = await w.file("Which part?");
     await w.ask(id, { reason: "scope", text: "Which part should it cover?" });
@@ -177,25 +151,6 @@ describe("Needs you: the renderer's client against the box's real engines", () =
     if (!view.ok) throw new Error(view.error);
     expect([view.item.question, view.item.number, view.item.project, view.item.projectName]).toEqual(["", null, null, ""]);
     expect(await httpApi.agentsItemWaitAnswer({ waitId: wait.waitId as string, holdSeq: wait.holdSeq as number, choice: RONDA })).toEqual({ ok: true, route: "apply" });
-  });
-
-  it("View item: the names, the events oldest first, and who settled the question", async () => {
-    const id = await w.file("Goes round");
-    await w.ask(id, { reason: "scope", text: "Which part should it cover?" });
-    let view = await httpApi.agentsTrackerItem({ itemId: id });
-    if (!view.ok) throw new Error(view.error);
-    expect([view.item.id, view.item.number, view.item.project, view.item.projectName, view.item.title, view.item.state, view.item.question]).toEqual([id, 1, RONDA, "Ronda", "Goes round", "open", "Which part should it cover?"]);
-    expect(view.item.events.map((e) => e.seq)).toEqual([...view.item.events.map((e) => e.seq)].sort((a, b) => a - b));
-    expect(view.item.events.map((e) => e.kind)).toEqual(["created", "held"]);
-    expect(view.item.events[1].note).toBe("Which part should it cover?");
-    // the item is closed: the question lapses on the box's facts, and the history says who settled it
-    await w.tracker.set(you, { item: id, state: "done" });
-    view = await httpApi.agentsTrackerItem({ itemId: id });
-    if (!view.ok) throw new Error(view.error);
-    const lapsed = view.item.events.find((e) => e.kind === "answered")!;
-    expect([lapsed.who, lapsed.by]).toEqual(["box", "facts"]);
-    expect(itemEventWords(lapsed)).toMatch(/^The question was settled on its own: /);
-    expect(await httpApi.agentsTrackerItem({ itemId: "itm_gone" })).toMatchObject({ ok: false, code: "NOT_FOUND" });
   });
 
   // The two lines of a card ("If you answer" / "If you dismiss") and the row left after a press are said before the press, so each must be what the box then does.
@@ -287,7 +242,7 @@ describe("Needs you: the renderer's client against the box's real engines", () =
       expect(hold(d)).toBeNull();
     });
 
-    it("sorter: an answer and a dismissal both make the item due for the sorter at once", async () => {
+    it("sorter: an answer is posted to the project's lead chat, which carries it out, and leaves the sorter alone; a dismissal makes the item due for the sorter at once", async () => {
       const make = async (title: string) => {
         const id = await w.file(title);
         await w.ask(id, { reason: "priority", text: "How urgent is this?" });
@@ -299,7 +254,9 @@ describe("Needs you: the renderer's client against the box's real engines", () =
       const wd = await pressed(d, "dismiss");
       expect([wa.next, wd.next]).toEqual([{ kind: "sorter" }, { kind: "sorter" }]);
       expect([itemWaitNext(wa).answer, itemWaitNext(wd).dismiss]).toEqual(["Manta picks the next step with your answer.", "Manta picks the next step without asking this again."]);
-      expect([dueAt(a), dueAt(d), hold(a), hold(d)]).toEqual([T0, T0, null, null]);
+      expect([dueAt(a), dueAt(d), hold(a), hold(d)]).toEqual([null, T0, null, null]);
+      expect(w.posts).toHaveLength(1);
+      expect(w.posts[0].text).toContain("How urgent is this?");
     });
 
     it("no project: an answer places the item in the project; a dismissal drops it", async () => {
@@ -334,13 +291,6 @@ describe("Needs you: the renderer's client against the box's real engines", () =
       expect(await httpApi.agentsItemWaitDismiss({ waitId: chase.waitId as string, holdSeq: chase.holdSeq as number })).toEqual({ ok: true, route: "apply" });
       expect(dutyOf("chase")).toBeUndefined();
       expect(((await httpApi.agentsNeedsYou()).itemWaits ?? []).some((x) => x.waitId === chase.waitId)).toBe(false);
-    });
-
-    it("the rows left after a press say the same thing the lines did", async () => {
-      const id = await handlerAsked("Dismissed");
-      const wait = await waitOf(id);
-      expect(itemWaitDismissed(wait)).toBe("Dismissed. Dev doesn’t pick it up again. Manta picks the next step without asking this again.");
-      expect(itemWaitAnswered(wait, "Only the API")).toBe("Answer sent: “Only the API”. Dev picks this up again with your answer.");
     });
   });
 });

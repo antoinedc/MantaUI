@@ -676,6 +676,8 @@ All ids live in `src/server/boxCapabilities.mjs` `BOX_CAPABILITIES`; format
 | `transcript-view-1` | WS11 | D8/D9 | D, WS11 | `BoxCapabilitiesStore` |
 | `questions-plan-1` | WS11 | D10 | D, WS11 | `BoxCapabilitiesStore` |
 | `transcript-runs-1` | WS11 | D11 | D, WS11 | `BoxCapabilitiesStore` |
+| `work-reads-1` | work modes | S1: `work:counts` / `home` / `project` / `activity` / `item` / `looked`, `artifacts:ready` / `all` / `get` / `seen` / `dismiss` | UI P0 | accessor; unknown channel |
+| `needs-context-1` | work modes | S1 (W5b): `needs:context`, `contextKey` on Needs-you entries | UI P0 | accessor; unknown channel |
 
 ## Shared member registry
 

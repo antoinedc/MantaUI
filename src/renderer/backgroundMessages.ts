@@ -8,8 +8,11 @@
 // Nothing here calls a model, stores anything or changes delivery.
 
 import type { OpencodeMessage, ScheduledJob, WebhookMeta } from "../shared/types";
-import { isBoxPostedMessage } from "./topics/focus";
 import { concatUserMessageText, describeCron, formatClockTime } from "./chatUtils";
+
+/** A message the box posted (a background result, a card it drew): never an answer to the user message before it. */
+export const isBoxPostedMessage = (m: OpencodeMessage): boolean =>
+  m.info.background === true || m.parts.some((p) => p.type === "background-result" || p.type === "topic-outcome" || p.type === "live-card" || p.type === "topic-note");
 
 export type BackgroundKind = "schedule" | "webhook" | "peer" | "plugin" | "tracker";
 

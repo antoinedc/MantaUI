@@ -68,7 +68,7 @@ function world({ jobs: seed = [], paths = [] } = {}) {
       calls.git.push(args);
       if (args.includes("add")) {
         if (fail.add) throw fail.add;
-        existing.add(args[args.indexOf("add") + 1]);
+        existing.add(args.at(-2)); // `worktree add [--lock --reason r] <path> <branch>`
       }
       return { stdout: "" };
     },
@@ -256,7 +256,8 @@ test("send: a NEW record on the same session, the old one superseded; worktree r
   assert.equal(next.launch.model, null);
 
   // re-added from the branch (from the repo of parentDirectory), then a window by stamp, then the send
-  assert.deepEqual(w.calls.git.at(-1), ["-C", REPO, "worktree", "add", WT, "job/fix"]);
+  // (locked for the round that now runs in it: the id is the new record's own)
+  assert.deepEqual(w.calls.git.at(-1), ["-C", REPO, "worktree", "add", "--lock", "--reason", `manta job ${res.job.id} running`, WT, "job/fix"]);
   assert.equal(w.calls.window.length, 1);
   assert.equal(w.calls.window[0].existingSessionId, CHILD);
   assert.equal(w.calls.window[0].cwd, WT);
@@ -359,7 +360,7 @@ test("send: recovery before the worktree restore / window creation / send (never
   w.jobs[0] = { ...w.jobs[0], supersededBy: "bbbb2222" };
   w.jobs.push(next);
   await reconcileV2Jobs(w.deps);
-  assert.deepEqual(w.calls.git.at(-1), ["-C", REPO, "worktree", "add", WT, "job/fix"], "worktree restored first");
+  assert.deepEqual(w.calls.git.at(-1), ["-C", REPO, "worktree", "add", "--lock", "--reason", "manta job bbbb2222 running", WT, "job/fix"], "worktree restored first, locked for the round");
   assert.equal(w.calls.window.length, 1);
   assert.equal(w.calls.send.length, 1);
   assert.equal(w.calls.send[0].messageID, "msg_again");
@@ -783,6 +784,19 @@ test("adoptExistingSession: a session with a terminal record gets a NEW record l
   assert.equal(again.alreadyAdopted, true);
   assert.equal(w.jobs.length, 2);
   assert.equal(newestRecordFor(w.jobs, "ses_adopted").id, out.job.id);
+});
+
+test("run item: an adopted session is handed to the binder as an adoption (the box files nothing for it); a skip stamps nothing, an item is stamped", async () => {
+  const w = world({ jobs: [finishedJob({ childSessionID: "ses_adopted" })] });
+  const asked = [];
+  w.deps.bindRun = async (job, ctx) => (asked.push([job.id, job.continues, ctx]), { skip: "not-a-run" });
+  const skipped = await adoptExistingSession(adoptInput({ runStartedAt: T0 + 500 }), w.deps);
+  assert.deepEqual(asked, [[skipped.job.id, "aaaa1111", { adopted: true }]]);
+  assert.deepEqual(["itemSkip", "item", "itemPending"].filter((k) => k in w.job(skipped.job.id)), []);
+  const other = world({ jobs: [finishedJob({ childSessionID: "ses_adopted" })] });
+  other.deps.bindRun = async () => ({ item: { id: "itm_1", number: 4, project: "p", how: "continues" } });
+  const bound = await adoptExistingSession(adoptInput({ runStartedAt: T0 + 500 }), other.deps);
+  assert.equal(other.job(bound.job.id).item.number, 4);
 });
 
 test("adoptExistingSession: a worktree that is gone is not inherited; a stale signal about an ended run is not a new run", async () => {

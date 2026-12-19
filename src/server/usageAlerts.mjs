@@ -21,7 +21,7 @@ const REMIND_OFFSET_MS = 60_000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const RANK = { none: 0, warn: 1, limit: 2 };
 
-const PROVIDER_LABELS = { claude: "Claude", codex: "OpenAI", kimi: "Kimi" };
+const PROVIDER_LABELS = { claude: "Claude", codex: "OpenAI", kimi: "Kimi", "opencode-go": "OpenCode Go" };
 
 export function providerLabel(provider) {
   const p = String(provider ?? "");
