@@ -23,32 +23,21 @@ import { MOTION_BASE, MOTION_EASE } from "./chatMotion";
 import {
   ArrowDown,
   ArrowUp,
-  ChevronRight,
   ClipboardList,
-  Download,
   ExternalLink,
   FileText,
-  Link2,
-  Paperclip,
   Search,
 } from "lucide-react";
-import type {
-  ArtifactCounts,
-  ArtifactExpiry,
-  ArtifactsListResult,
-} from "../shared/artifactsTypes";
+import type { ArtifactsListResult } from "../shared/artifactsTypes";
 import { useStore } from "./store";
 import {
   groupByDay,
   type Artifact,
-  type ArtifactKind,
   type ArtifactOrigin,
   type PlanStatus,
 } from "./artifacts";
 import {
   decodeDataUri,
-  expiryLabel,
-  formatBytes,
   isUnknownChannelError,
   resolvePreviewType,
 } from "./chatUtils";

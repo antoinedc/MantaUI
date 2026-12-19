@@ -4,7 +4,6 @@
 // **Update <name>…**, which types "Update <slug> to " into Manta's conversation.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
 import type { AgentInfo, AgentProfile as Profile } from "../../shared/types";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { useStore } from "../store";

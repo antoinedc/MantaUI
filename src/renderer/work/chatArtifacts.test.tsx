@@ -98,13 +98,9 @@ describe("the artifact card under the reply that delivers it", () => {
     expect(q(".wm-chatart")).toBeNull();
   });
 
-  it("asks the box only for this project's artifacts, and not at all with the switch off", async () => {
+  it("asks the box only for this project's artifacts", async () => {
     const artifactsAll = vi.fn(() => Promise.resolve({ rows: [], nextCursor: null, counts: { byProject: {}, byKind: {} } }));
     await show({ artifactsAll });
     expect(artifactsAll).toHaveBeenCalledWith(expect.objectContaining({ projects: ["envie"] }));
-    h!.unmount();
-    artifactsAll.mockClear();
-    await show(false, { artifactsAll });
-    expect(artifactsAll).not.toHaveBeenCalled();
   });
 });

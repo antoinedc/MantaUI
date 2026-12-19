@@ -11,6 +11,7 @@ import type { AgentsRead } from "../agents/useAgentsRead";
 import { installMockApi, mount, type Harness, type MockApi } from "../testHarness";
 import { DONE_ROW_MS, NeedsSection } from "./NeedsSection";
 import { needsData, question, wait } from "./homeFixtures";
+import type { OtherNeed } from "./needsCards";
 
 const read = (data: NeedsYou | null, over: Partial<AgentsRead<NeedsYou>> = {}): AgentsRead<NeedsYou> => ({
   data, error: null, refreshError: null, updatedAt: 1, unsupported: false, loading: false, reload: vi.fn(() => Promise.resolve()), ...over,
@@ -19,7 +20,7 @@ const read = (data: NeedsYou | null, over: Partial<AgentsRead<NeedsYou>> = {}): 
 describe("NeedsSection", () => {
   let h: Harness | null = null;
   let api: MockApi;
-  let onOpenNeed: ReturnType<typeof vi.fn>;
+  let onOpenNeed: ReturnType<typeof vi.fn<(need: OtherNeed) => void>>;
   beforeEach(() => {
     onOpenNeed = vi.fn();
   });
