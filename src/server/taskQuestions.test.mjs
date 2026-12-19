@@ -135,6 +135,8 @@ async function rig({ jobs = [JOB()] } = {}) {
   const timers = [];
   const lines = { info: [], warn: [] };
   const after = [];
+  // what a question the box wrote does when answered, and whether it is still worth asking
+  const box = { calls: [], carry: async () => ({ ok: true }), stale: async () => null };
   const tq = createTaskQuestions({
     root,
     now: () => state.now,
@@ -146,6 +148,14 @@ async function rig({ jobs = [JOB()] } = {}) {
     sessions,
     schedule: (fn, ms) => timers.push({ fn, ms }),
     afterCapture: (q) => after.push(q.id),
+    boxAction: {
+      carryOut: async (q, a) => {
+        noMutex("carryOut");
+        box.calls.push({ q, a });
+        return box.carry(q, a);
+      },
+      stale: async (q) => box.stale(q),
+    },
     log: { info: (l) => lines.info.push(l), warn: (l) => lines.warn.push(l) },
   });
   const file = join(root, QUESTIONS_FILE);
@@ -157,6 +167,7 @@ async function rig({ jobs = [JOB()] } = {}) {
       return ack.done ? ack.done : ack;
     },
     sess,
+    box,
     state,
     calls,
     fail,
@@ -1452,4 +1463,153 @@ test("A8 sweep: a claim whose delivery this process is still running is not judg
   await reached.tq.sweep();
   assert.deepEqual((await reached.stored()).map((x) => [x.state, x.delivery, x.error]), [["answered", "steer", null]]);
   await reached.cleanup();
+});
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// a question the BOX writes (spec 2026-12-18-pinned-go-model-at-limit-ask FR-002, FR-005, FR-006, FR-007, FR-008)
+// ---------------------------------------------------------------------------------------------------------------------
+
+const BOX_Q = (over = {}) => ({
+  questions: [{ question: "@tech-lead's task stopped: Go is at its weekly limit. Run it on another model now, or wait?", options: [{ label: "Run it on A (Recommended)", description: "" }, { label: "Wait for the reset (Mon 21 Dec 01:00)", description: "" }], multiple: false }],
+  action: { kind: "switch-model", provider: "opencode-go", episode: T0 + 3 * DAY, work: { kind: "job", id: "job1" }, suggestions: ["a/a"] },
+  owner: { kind: "job", jobId: "job1" },
+  rootJobId: "job1",
+  jobId: "job1",
+  parentSessionID: PARENT,
+  agentSlug: "seo",
+  agentName: "SEO",
+  project: "manta",
+  taskName: "pricing copy",
+  ...over,
+});
+
+test("captureBox stores one open box-written question per piece of work and episode, whatever state the first is in", async () => {
+  const r = await rig();
+  try {
+    const first = await r.tq.captureBox(BOX_Q());
+    assert.equal(first.created, true);
+    const [q] = await r.stored();
+    assert.equal(q.by, "box");
+    assert.equal(q.state, "open");
+    assert.deepEqual(q.action.work, { kind: "job", id: "job1" });
+    assert.equal(r.calls.reply.length, 0, "no form: nothing is replied to");
+    assert.deepEqual(r.after, [], "the settle check never sees it");
+    assert.equal((await r.tq.listOpen()).length, 1);
+
+    const again = await r.tq.captureBox(BOX_Q());
+    assert.deepEqual([again.created, again.id], [false, first.id], "the same work in the same episode is not asked twice");
+    await r.tq.dismiss(first.id);
+    assert.equal((await r.tq.captureBox(BOX_Q())).created, false, "a dismissed one is not asked again in its episode");
+    assert.equal((await r.tq.captureBox(BOX_Q({ action: { ...BOX_Q().action, episode: T0 + 10 * DAY } }))).created, true, "a new episode asks again");
+    assert.equal((await r.tq.captureBox(BOX_Q({ action: { ...BOX_Q().action, work: { kind: "job", id: "job2" } } }))).created, true, "another piece of work asks its own");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("the settle check can never settle a box-written question", async () => {
+  const r = await rig();
+  try {
+    const { id } = await r.tq.captureBox(BOX_Q());
+    const out = await r.tq.settle(id, { option: "Run it on A (Recommended)", kind: "wait", level: "auto", why: "settings allow" });
+    assert.equal(out.ok, false);
+    assert.equal((await r.stored())[0].state, "open");
+    assert.equal(r.calls.deliver.length, 0);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("answering a box-written question runs the box's action with the picked answer and sends no text to the task", async () => {
+  const r = await rig();
+  try {
+    const { id } = await r.tq.captureBox(BOX_Q());
+    const out = await r.answered(id, [["Run it on A (Recommended)"]]);
+    assert.equal(out.ok, true);
+    assert.deepEqual(r.box.calls.map((c) => c.a), [[["Run it on A (Recommended)"]]]);
+    assert.equal(r.box.calls[0].q.action.work.id, "job1");
+    assert.equal(r.calls.deliver.length, 0, "nothing is steered or continued by the store");
+    assert.equal(r.sess.sent.length, 0);
+    const [q] = await r.stored();
+    assert.equal(q.state, "answered");
+    assert.deepEqual(q.answer, [["Run it on A (Recommended)"]]);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a refused action leaves the box-written question open with the box's sentence, and the same answer can be pressed again", async () => {
+  const r = await rig();
+  try {
+    const { id } = await r.tq.captureBox(BOX_Q());
+    r.box.carry = async () => ({ ok: false, error: "That task no longer exists; ask in a chat instead." });
+    const refused = await r.answered(id, [["Run it on A (Recommended)"]]);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.error, "That task no longer exists; ask in a chat instead.");
+    const [q] = await r.stored();
+    assert.deepEqual([q.state, q.error, q.answer, q.delivering], ["open", "That task no longer exists; ask in a chat instead.", null, null]);
+    r.box.carry = async () => ({ ok: true });
+    assert.equal((await r.answered(id, [["Run it on A (Recommended)"]])).ok, true);
+    assert.equal((await r.stored())[0].state, "answered");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("dismissing a box-written question tells nobody", async () => {
+  const r = await rig();
+  try {
+    const { id } = await r.tq.captureBox(BOX_Q());
+    const out = await r.tq.dismiss(id);
+    assert.equal(out.ok, true);
+    assert.equal(out.warning, undefined);
+    assert.equal(r.calls.deliver.length, 0);
+    assert.equal(r.sess.sent.length, 0);
+    assert.equal((await r.stored())[0].state, "dismissed");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("the sweep lapses a box-written question the box says is no longer worth asking, and keeps the others; a check that fails proves nothing", async () => {
+  const r = await rig();
+  try {
+    const a = await r.tq.captureBox(BOX_Q());
+    const b = await r.tq.captureBox(BOX_Q({ action: { ...BOX_Q().action, work: { kind: "job", id: "job1b" } } }));
+    r.box.stale = async (q) => (q.id === a.id ? "Go's limit has reset" : null);
+    await r.tq.sweep();
+    let list = await r.stored();
+    assert.deepEqual(list.map((q) => [q.id === a.id ? "a" : "b", q.state, q.error]), [["a", "lapsed", "Go's limit has reset"], ["b", "open", null]]);
+    assert.deepEqual((await r.tq.listOpen()).map((q) => q.id), [b.id]);
+    r.box.stale = async () => {
+      throw new Error("meter unreadable");
+    };
+    await r.tq.sweep();
+    list = await r.stored();
+    assert.equal(list.find((q) => q.id === b.id).state, "open");
+    assert.ok(r.lines.warn.some((l) => /meter unreadable/.test(l)));
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a box-written question's claim lost in a restart is cleared, never taken for a sent message", async () => {
+  const r = await rig();
+  try {
+    const { id } = await r.tq.captureBox(BOX_Q());
+    const [q] = await r.stored();
+    q.delivering = { messageID: "msg_lost", at: T0 - 10 * MIN };
+    q.answer = [["Run it on A (Recommended)"]];
+    q.sent = { messageID: "msg_lost", text: "x" };
+    await r.write([q]);
+    r.fail.readMessage = new Error("opencode unreachable"); // (a session read that can't answer would keep an ordinary claim for ever: nothing was sent into a session here)
+    await r.tq.sweep();
+    const [after] = await r.stored();
+    assert.equal(after.id, id);
+    assert.deepEqual([after.state, after.delivering, after.answer], ["open", null, null]);
+    assert.ok(after.error, "the user is told the answer wasn't carried out");
+  } finally {
+    await r.cleanup();
+  }
 });

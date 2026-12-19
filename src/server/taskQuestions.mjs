@@ -109,6 +109,9 @@ const shortAnswer = (answer) =>
  * @param {{ runExclusive(fn: () => Promise<any>): Promise<any> }} [deps.mutex]  the store mutex (a test seam)
  * @param {(job: object) => string | null | Promise<string | null>} [deps.projectOf]  the registry slug of a task's folder
  * @param {(fn: () => void) => void} [deps.defer]  runs `fn` after the current response has been written (default `setImmediate`)
+ * @param {{ carryOut(question: object, answer: string[][]): Promise<{ok: boolean, error?: string, delivery?: string}>, stale?(question: object): Promise<string | null> } | null} [deps.boxAction]
+ *   what a question the BOX wrote (`by: "box"`, `captureBox`) needs: `carryOut` does what the answer says (it never delivers text anywhere; a refusal is one plain sentence),
+ *   `stale` says why an open one is not worth asking any more (null: still is). Such a question is never settled for the user.
  * @param {{ warn?: Function }} [deps.log]
  */
 export function createTaskQuestions({
@@ -124,6 +127,7 @@ export function createTaskQuestions({
   afterCapture = null, // (question, form) → called once a question has been stored and its form answered: the settle check (spec 2026-12-15 §5.4) hangs here
   schedule = (fn, ms) => setTimeout(fn, ms).unref?.(), // (a test seam: the reply retries wait on it)
   defer = (fn) => setImmediate(fn), // (a test seam: an answer is delivered after the response that took it in)
+  boxAction = null,
   log = console,
 } = {}) {
   const file = join(root, QUESTIONS_FILE);
@@ -554,6 +558,56 @@ export function createTaskQuestions({
     return store(form, sessionBase(form, ctx), { reply: false, bypassLimit: true });
   }
 
+  /**
+   * A question the BOX writes itself (never a model): stored open with `by: "box"` and the `action` that says what an answer does. It is not a form, so
+   * nothing is replied to and the settle check never sees it; answering it runs `boxAction.carryOut` instead of sending text to anyone.
+   * One per piece of work and episode: `action.work` + `action.episode` already stored, in any state, is the same question (`created: false`).
+   * @param {{ questions: object[], action: {kind: string, episode: number|null, work: {kind: string, id: string}}, owner: object, rootJobId?: string, jobId?: string,
+   *   parentSessionID: string, agentSlug?: string|null, agentName: string, project?: string|null, taskName?: string }} spec
+   * @returns {Promise<{created: boolean, id: string} | {created: false, error: string}>}
+   */
+  async function captureBox(spec) {
+    const { work, episode } = spec.action;
+    const rec = {
+      id: mintQuestionId(),
+      rootJobId: spec.rootJobId ?? "",
+      jobId: spec.jobId ?? "",
+      owner: spec.owner,
+      sessionID: spec.parentSessionID,
+      parentSessionID: spec.parentSessionID,
+      agentSlug: spec.agentSlug ?? null,
+      agentName: spec.agentName || "Agent",
+      project: spec.project ?? null,
+      taskName: spec.taskName ?? "",
+      childSessionID: spec.parentSessionID,
+      questions: spec.questions,
+      state: "open",
+      askedAt: now(),
+      answeredAt: null,
+      answer: null,
+      delivery: null,
+      delivering: null,
+      error: null,
+      by: "box",
+      action: structuredClone(spec.action),
+      pendingReply: false,
+    };
+    let stored;
+    try {
+      stored = await mutate((list) => {
+        const again = list.find((q) => q.by === "box" && q.action?.work?.kind === work.kind && q.action.work.id === work.id && (q.action.episode ?? null) === (episode ?? null));
+        if (again) return { write: false, result: { id: again.id, created: false } };
+        list.push(rec);
+        return { write: true, result: { id: rec.id, created: true } };
+      });
+    } catch (e) {
+      log.warn?.(`[task-questions] ${errorText(e)}`);
+      return { created: false, error: errorText(e) };
+    }
+    if (stored.created) hint(rec);
+    return stored;
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------
   // answer / dismiss
   // ---------------------------------------------------------------------------------------------------------------------
@@ -632,11 +686,19 @@ export function createTaskQuestions({
     while (inflight.size > 0) await Promise.all([...inflight.values()].map((x) => x.run));
   };
 
+  /** An answer to a question the box wrote: the box does what it says (no text goes to any session). A refusal is the sentence it gave, and the question stays open. */
+  async function carryOutBox(q) {
+    if (!boxAction?.carryOut) return { failed: true, error: "Answers to this question aren't available on this box yet" };
+    const out = await boxAction.carryOut(structuredClone(q), structuredClone(q.answer));
+    if (!out?.ok) return { failed: true, error: typeof out?.error === "string" && out.error ? out.error : "Couldn't carry out your answer." };
+    return { failed: false, delivery: out.delivery ?? "none" };
+  }
+
   /** The delivery of a claimed answer, no lock held: deliver, record the outcome, hint, milestone. Never throws for a failed delivery or an unwritable store. */
   async function deliverClaimed(id, claim) {
     let sent;
     try {
-      sent = await deliver(claim.target, { text: claim.text, parentText: claim.parentText, messageID: claim.messageID });
+      sent = claim.target.by === "box" ? await carryOutBox(claim.target) : await deliver(claim.target, { text: claim.text, parentText: claim.parentText, messageID: claim.messageID });
     } catch (e) {
       sent = { failed: true, error: `Couldn't send your answer: ${errorText(e)}` };
     }
@@ -699,6 +761,7 @@ export function createTaskQuestions({
     if (out.unchanged) return { ok: true, question: out.unchanged };
     if (out.refusal) return { ok: false, error: out.refusal };
     hint(out.question);
+    if (out.target.by === "box") return { ok: true, question: out.question }; // the box asked: nobody else is told, the work waits as it did
     let warning;
     try {
       // a task is told by a steer only (a finished one is left as is); a chat hears of it as a message, a subagent's parent too once it has ended
@@ -732,6 +795,7 @@ export function createTaskQuestions({
       claim = await mutate((list) => {
         const q = list.find((x) => x.id === id);
         if (!q || q.state !== "open" || q.delivering) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
+        if (q.by === "box") return { write: false, result: { refusal: "That question is the user's to answer" } }; // never settled for the user (spec 2026-12-18 FR-005)
         const messageID = mintMessageId();
         q.delivering = { messageID, at: now() };
         return { write: true, result: { messageID, target: structuredClone(q) } };
@@ -957,7 +1021,9 @@ export function createTaskQuestions({
       const live = inflight.get(messageID);
       if (live && t - live.at <= INFLIGHT_MAX_MS) continue;
       let found = null;
-      if (records?.some((r) => r?.launch?.messageId === messageID && r.launch?.continuation)) found = "continue";
+      // (a question the box wrote sent nothing into a session: its lost claim is simply cleared, and carrying the answer out again checks the work first)
+      if (q.by === "box") found = null;
+      else if (records?.some((r) => r?.launch?.messageId === messageID && r.launch?.continuation)) found = "continue";
       else {
         // where the message may be: the asking session, and (a subagent that had ended) its parent
         const where = [q.childSessionID ?? q.sessionID, ...(ownerKind(q) === "subagent" ? [q.owner?.parentSessionID] : [])].filter(Boolean);
@@ -1043,6 +1109,18 @@ export function createTaskQuestions({
         }
       }
     }
+    // a question the box wrote that is no longer worth asking (its limit has reset, its work ran again): the box says why
+    const stale = new Map();
+    if (boxAction?.stale) {
+      for (const q of (await readLoose()).filter((x) => x.state === "open" && x.by === "box" && seen.has(x.id))) {
+        try {
+          const why = await boxAction.stale(structuredClone(q));
+          if (why) stale.set(q.id, why);
+        } catch (e) {
+          log.warn?.(`[task-questions] couldn't check whether ${q.id} is still worth asking: ${errorText(e)}`); // unknown proves nothing: it stays
+        }
+      }
+    }
     try {
       const lapsed = await mutate((list) => {
         const t = now();
@@ -1050,7 +1128,7 @@ export function createTaskQuestions({
         for (const q of list) {
           if (q.state !== "open" || q.delivering || !seen.has(q.id)) continue;
           // a job's question lapses with its task; a chat's or a subagent's with its conversation (checked below), and any with age
-          const why = q.rootJobId && tasks && !tasks.has(q.rootJobId) ? TASK_GONE : !q.rootJobId && gone.has(q.id) ? CHAT_GONE : t - (q.askedAt ?? t) > KEEP_MS ? TOO_OLD : null;
+          const why = stale.get(q.id) ?? (q.rootJobId && tasks && !tasks.has(q.rootJobId) ? TASK_GONE : !q.rootJobId && gone.has(q.id) ? CHAT_GONE : t - (q.askedAt ?? t) > KEEP_MS ? TOO_OLD : null);
           if (!why) continue;
           q.state = "lapsed";
           q.lapsedAt = t;
@@ -1068,6 +1146,7 @@ export function createTaskQuestions({
   return {
     capture,
     captureSession,
+    captureBox,
     keepAborted,
     pendingReplyFormIds,
     hasForm,

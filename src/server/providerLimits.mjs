@@ -81,14 +81,16 @@ export function createProviderLimits({ windowsOf = () => null, adapterForProvide
     if (!hot.length) return { limited: false, fetchedAt: snap.fetchedAt };
     const resets = hot.map((w) => w.resetsAt).filter((r) => Number.isFinite(r));
     const resetsAt = resets.length ? Math.max(...resets) : null;
-    return resetsAt != null && resetsAt > now() ? { limited: true, resetsAt } : null; // at 100 % with no future reset time: nothing to wait until
+    // the window that holds the plan up until the reset (session / weekly / monthly), so a caller can tell a 5-hour pause from a week's
+    const window = hot.find((w) => w.resetsAt === resetsAt)?.kind ?? null;
+    return resetsAt != null && resetsAt > now() ? { limited: true, resetsAt, window } : null; // at 100 % with no future reset time: nothing to wait until
   }
 
-  const result = (adapter, resetsAt, source) => ({ limited: true, provider: adapter, label: PROVIDER_LABELS[adapter] ?? adapter, resetsAt, source });
+  const result = (adapter, resetsAt, source, window = null) => ({ limited: true, provider: adapter, label: PROVIDER_LABELS[adapter] ?? adapter, resetsAt, source, window });
 
   /**
    * Is this provider's plan at its limit right now? `seatId` reads that seat's own meter; `modelID` lets a model-scoped window apply only to its model.
-   * @returns {{ limited: false, roomAt?: number } | { limited: true, provider: string, label: string, resetsAt: number, source: "refusal"|"meter" }}
+   * @returns {{ limited: false, roomAt?: number } | { limited: true, provider: string, label: string, resetsAt: number, source: "refusal"|"meter", window: "session"|"weekly"|"monthly"|null }}
    */
   function limitOf(providerID, seatId = null, modelID = null) {
     const adapter = adapterOf(providerID);
@@ -101,8 +103,8 @@ export function createProviderLimits({ windowsOf = () => null, adapterForProvide
       else if (m && !m.limited && m.fetchedAt > entry.at) entries.delete(adapter); // a reading taken after the refusal says the plan has room
     }
     const live = entries.get(adapter);
-    if (live) return result(adapter, live.resetsAt, "refusal");
-    if (m?.limited) return result(adapter, m.resetsAt, "meter");
+    if (live) return result(adapter, live.resetsAt, "refusal", live.window ?? null);
+    if (m?.limited) return result(adapter, m.resetsAt, "meter", m.window ?? null);
     // `roomAt`: a fresh poller reading says the plan has room (taken at that time). No reading is not room: it says nothing.
     return m && !m.limited ? { limited: false, roomAt: m.fetchedAt } : { limited: false };
   }
@@ -117,10 +119,12 @@ export function createProviderLimits({ windowsOf = () => null, adapterForProvide
     if (!adapter || isMeterExemptModel(adapter, modelID)) return null;
     if (!classifyLimitSignal({ provider: adapter, errorName, errorMessage, error })) return null;
     const t = now();
-    const resetsAt = parseResetsAt(error, t) ?? (() => { const m = meter(adapter, seatId, modelID); return m?.limited ? m.resetsAt : null; })();
+    const m = meter(adapter, seatId, modelID);
+    const resetsAt = parseResetsAt(error, t) ?? (m?.limited ? m.resetsAt : null);
     if (resetsAt == null) return null;
-    entries.set(adapter, { resetsAt, at: t, seatId });
-    return result(adapter, resetsAt, "refusal");
+    const window = m?.limited && m.resetsAt === resetsAt ? m.window ?? null : null; // (a reset time the refusal named itself says nothing of which window it is)
+    entries.set(adapter, { resetsAt, at: t, seatId, window });
+    return result(adapter, resetsAt, "refusal", window);
   }
 
   /** A call on this provider went through: the wall is not up. */
