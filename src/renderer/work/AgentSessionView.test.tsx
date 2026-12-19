@@ -14,7 +14,7 @@ import { viewed } from "../testRunViews";
 import { installDialogShim } from "./dialogShim";
 import { resetInstructDrafts } from "./instructDraft";
 import { AgentSessionView } from "./AgentSessionView";
-import { endedTask, fleet, runTask, workspace } from "./sessionFixtures";
+import { endedTask, fleet, readOf, runTask, workspace } from "./sessionFixtures";
 import { turn, user } from "./stepsFixtures";
 import { closeWorkItem } from "./taskPanelStore";
 import { WorkTaskPanel } from "./TaskPanel";
@@ -22,9 +22,6 @@ import { itemData } from "./projectFixtures";
 
 beforeAll(installDialogShim);
 
-const read = (data: FleetTasks | null, over: Partial<AgentsRead<FleetTasks>> = {}): AgentsRead<FleetTasks> => ({
-  data, error: null, refreshError: null, updatedAt: 1, unsupported: false, loading: false, reload: vi.fn(() => Promise.resolve()), ...over,
-});
 const TRANSCRIPT = () => viewed([user("u1", "Send the weekly duplicate-merge numbers to PostHog as two events."), ...turn().slice(1)]);
 
 describe("an agent session view", () => {
@@ -52,7 +49,7 @@ describe("an agent session view", () => {
     vi.useRealTimers();
   });
 
-  const open = async (tasks: AgentsRead<FleetTasks> = read(fleet([runTask()])), overrides: Record<string, unknown> = {}, absent: string[] = [], key = "job_210") => {
+  const open = async (tasks: AgentsRead<FleetTasks> = readOf(fleet([runTask()])), overrides: Record<string, unknown> = {}, absent: string[] = [], key = "job_210") => {
     ({ api } = installMockApi(
       {
         opencodeMessages: () => Promise.resolve(TRANSCRIPT()),
@@ -172,7 +169,7 @@ describe("an agent session view", () => {
       expect((q('[data-testid="wm-instruct"] input') as HTMLInputElement).value).toBe("half a thought");
       h!.unmount();
       h = null;
-      await open(read(fleet([runTask({ key: "job_202", jobId: "job_202", item: { number: 202, title: "Merge round" } })])), {}, [], "job_202");
+      await open(readOf(fleet([runTask({ key: "job_202", jobId: "job_202", item: { number: 202, title: "Merge round" } })])), {}, [], "job_202");
       expect((q('[data-testid="wm-instruct"] input') as HTMLInputElement).value).toBe("");
       expect(q('[data-testid="wm-instruct"] input')!.getAttribute("placeholder")).toBe("Tell Manta about #202…");
     });
@@ -207,26 +204,26 @@ describe("an agent session view", () => {
     });
 
     it("E1: no task number, no Task #n", async () => {
-      await open(read(fleet([runTask({ item: undefined })])));
+      await open(readOf(fleet([runTask({ item: undefined })])));
       expect(barButtons()).toEqual(["Envie · Sessions", "Terminal", "Stop"]);
     });
 
     it("E1: no terminal window in the workspace, no Terminal", async () => {
       act(() => void useStore.setState({ projects: [workspace({ windows: workspace().windows.slice(0, 2) })] as never, refresh: (() => Promise.resolve()) as never }));
       ({ api } = installMockApi({ opencodeMessages: () => Promise.resolve(TRANSCRIPT()), agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie", windowIndex: 0 }), agentsList: () => Promise.resolve([]), workItem: () => Promise.resolve(itemData()) }));
-      h = mount(<AgentSessionView slug="envie" name="Envie" sessionKey="job_210" tasks={read(fleet([runTask()]))} onBack={onBack} onOpenTerminal={onOpenTerminal} />);
+      h = mount(<AgentSessionView slug="envie" name="Envie" sessionKey="job_210" tasks={readOf(fleet([runTask()]))} onBack={onBack} onOpenTerminal={onOpenTerminal} />);
       await h.flush();
       await h.flush();
       expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Stop"]);
     });
 
     it("E1: a transport with no stop call has no Stop", async () => {
-      await open(read(fleet([runTask()])), {}, ["delegateStop"]);
+      await open(readOf(fleet([runTask()])), {}, ["delegateStop"]);
       expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Terminal"]);
     });
 
     it("a finished session has no Stop, and says how it ended", async () => {
-      await open(read(fleet([], [endedTask()])), {}, [], "job_205");
+      await open(readOf(fleet([], [endedTask()])), {}, [], "job_205");
       expect(barButtons()).toEqual(["Envie · Sessions", "Task #205", "Terminal"]);
       expect(q(".wm-sesshead")!.textContent).toMatch(/Done · dev with .* ended at /);
     });
@@ -248,7 +245,7 @@ describe("an agent session view", () => {
     });
 
     it("confirming stops the task by its job, then the view says Stopped and the list is read again", async () => {
-      const tasks = read(fleet([runTask()]));
+      const tasks = readOf(fleet([runTask()]));
       await open(tasks);
       await press(barButton("Stop"));
       await press([...dialog().querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Stop task"));
@@ -298,12 +295,12 @@ describe("an agent session view", () => {
     });
 
     it("a session the box no longer lists says so; a session with no transcript says so", async () => {
-      await open(read(fleet([])), {}, [], "job_gone");
+      await open(readOf(fleet([])), {}, [], "job_gone");
       expect(q('[role="status"]')!.textContent).toBe("This session isn’t in the box’s list any more.");
       expect(q('[data-testid="wm-instruct"]')).toBeNull(); // nothing to be told about
       h!.unmount();
       h = null;
-      await open(read(fleet([runTask({ sessionId: null })])));
+      await open(readOf(fleet([runTask({ sessionId: null })])));
       expect(q('[role="status"]')!.textContent).toBe("This session has no transcript to read.");
       expect(api.calls.opencodeMessages ?? []).toHaveLength(0);
     });

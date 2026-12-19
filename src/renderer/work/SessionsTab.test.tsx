@@ -11,12 +11,9 @@ import { installMockApi, mount, resetStore, type Harness, type MockApi } from ".
 import { useStore } from "../store";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { endVisit, visitOf } from "./projectVisit";
-import { endedTask, fleet, runTask, workspace } from "./sessionFixtures";
+import { endedTask, fleet, readOf, runTask, workspace } from "./sessionFixtures";
 import { SessionsTab, type SessionsActions } from "./SessionsTab";
 
-const read = (data: FleetTasks | null, over: Partial<AgentsRead<FleetTasks>> = {}): AgentsRead<FleetTasks> => ({
-  data, error: null, refreshError: null, updatedAt: 1, unsupported: false, loading: false, reload: vi.fn(() => Promise.resolve()), ...over,
-});
 
 describe("the Sessions tab", () => {
   let h: Harness | null = null;
@@ -51,7 +48,7 @@ describe("the Sessions tab", () => {
   const button = (name: string) => qa("button").find((b) => b.textContent === name);
 
   describe("A5.1 grouping", () => {
-    const tasks = () => read(fleet([runTask(), runTask({ jobId: "job_202", key: "job_202", item: { number: 202, title: "Merge round" } })], [endedTask()]));
+    const tasks = () => readOf(fleet([runTask(), runTask({ jobId: "job_202", key: "job_202", item: { number: 202, title: "Merge round" } })], [endedTask()]));
 
     it("Conversations, Agent sessions and Terminals, in that order, with the project's own conversation first and marked Main", async () => {
       await open(tasks());
@@ -68,7 +65,7 @@ describe("the Sessions tab", () => {
     it("a conversation says when it last had a message, where the store knows", async () => {
       const at = new Date(2026, 11, 16, 10, 13).getTime();
       act(() => void useStore.setState({ status: { envie: { 0: { running: false, subagents: 0, attention: false, lastMessageAt: Date.now() - 60_000 }, 1: { running: false, subagents: 0, attention: false, lastMessageAt: at } } } as never }));
-      await open(read(fleet([])));
+      await open(readOf(fleet([])));
       const [main, chat] = qa("section")[0].querySelectorAll('[data-testid="wm-session-row"] small');
       expect(main.textContent).toMatch(/^last active today at /);
       expect(chat.textContent).toMatch(/^you started it · last active .*16/);
@@ -90,22 +87,22 @@ describe("the Sessions tab", () => {
     it("the fold says 'since' the time of the person's last look when this visit has one", async () => {
       const midday = new Date(new Date().setHours(0, 0, 1, 0)).getTime();
       visitOf("envie").earlier = { since: midday, counts: { shipped: 0, checks: 0, decisions: 0, failed: 0, failedThenPassed: 0 }, names: { kind: "shipped", items: [], more: 0 }, total: 0 };
-      await open(read(fleet([runTask()], [endedTask({ endedAt: Date.now() - 1000 })])));
+      await open(readOf(fleet([runTask()], [endedTask({ endedAt: Date.now() - 1000 })])));
       expect(qa("summary")[0].textContent).toMatch(/^1 finished since /);
     });
 
     it("a group with nothing in it is not drawn: no agent sessions, no terminals", async () => {
-      await open(read(fleet([])), {}, [], workspace({ windows: workspace().windows.slice(0, 2) }));
+      await open(readOf(fleet([])), {}, [], workspace({ windows: workspace().windows.slice(0, 2) }));
       expect(groups().map((g) => g[0])).toEqual(["Conversations"]);
     });
 
     it("another project's agent sessions are not listed", async () => {
-      await open(read(fleet([runTask({ project: "ronda", key: "r", jobId: "r" })])));
+      await open(readOf(fleet([runTask({ project: "ronda", key: "r", jobId: "r" })])));
       expect(groups().map((g) => g[0])).not.toContain("Agent sessions");
     });
 
     it("an agent session with no transcript to read is a row that does not open", async () => {
-      await open(read(fleet([runTask({ sessionId: null })])));
+      await open(readOf(fleet([runTask({ sessionId: null })])));
       const row = qa('[data-testid="wm-session-row"]').find((r) => r.getAttribute("data-name")?.startsWith("Send"))!;
       expect(row.tagName).toBe("DIV");
     });
@@ -113,7 +110,7 @@ describe("the Sessions tab", () => {
 
   describe("what a row opens", () => {
     it("Main opens the project's conversation, a chat opens by its session, an agent session by its key, a terminal by its window", async () => {
-      await open(read(fleet([runTask()], [endedTask()])));
+      await open(readOf(fleet([runTask()], [endedTask()])));
       const row = (n: string) => qa('[data-testid="wm-session-row"]').find((r) => r.getAttribute("data-name") === n);
       await press(row("Envie"));
       expect(acts.openMain).toHaveBeenCalledTimes(1);
@@ -128,7 +125,7 @@ describe("the Sessions tab", () => {
 
   describe("A5.4 New chat and New terminal", () => {
     it("New chat is the sidebar's '+': a new-session draft in the project's workspace", async () => {
-      await open(read(fleet([])));
+      await open(readOf(fleet([])));
       expect(useStore.getState().drafts).toHaveLength(0);
       await press(button("New chat"));
       const drafts = useStore.getState().drafts;
@@ -138,7 +135,7 @@ describe("the Sessions tab", () => {
     });
 
     it("New terminal asks the box for a plain terminal window in the workspace's folder, then opens it", async () => {
-      await open(read(fleet([])), { tmuxNewWindow: () => Promise.resolve({ sessionId: null, windowIndex: 3, projects: [] }) });
+      await open(readOf(fleet([])), { tmuxNewWindow: () => Promise.resolve({ sessionId: null, windowIndex: 3, projects: [] }) });
       await press(button("New terminal"));
       await h!.flush();
       expect(api.calls.tmuxNewWindow).toEqual([[{ sessionName: "envie", windowName: "Terminal", cwd: "/home/dev/projects/envie", chatMode: false }]]);
@@ -146,7 +143,7 @@ describe("the Sessions tab", () => {
     });
 
     it("a terminal the box refuses says why, opens nothing, and the button comes back", async () => {
-      await open(read(fleet([])), { tmuxNewWindow: () => Promise.reject(new Error("tmux isn’t running")) });
+      await open(readOf(fleet([])), { tmuxNewWindow: () => Promise.reject(new Error("tmux isn’t running")) });
       await press(button("New terminal"));
       await h!.flush();
       expect(q('[role="alert"]')!.textContent).toBe("Couldn’t open a terminal: tmux isn’t running.");
@@ -156,7 +153,7 @@ describe("the Sessions tab", () => {
 
     it("a second press while the first is out makes no second window", async () => {
       let done: (v: unknown) => void = () => {};
-      await open(read(fleet([])), { tmuxNewWindow: () => new Promise((r) => (done = r)) });
+      await open(readOf(fleet([])), { tmuxNewWindow: () => new Promise((r) => (done = r)) });
       await press(button("New terminal"));
       await press(button("Opening…"));
       expect(api.calls.tmuxNewWindow).toHaveLength(1);
@@ -168,7 +165,7 @@ describe("the Sessions tab", () => {
 
   describe("states and E1", () => {
     it("the box's list failing is one calm line with Retry, which reads again; the header's buttons are drawn only with a workspace", async () => {
-      const tasks = read(null, { error: "boom" });
+      const tasks = readOf(null, { error: "boom" });
       await open(tasks);
       expect(q('[role="alert"]')!.textContent).toContain("Couldn’t load Envie’s sessions.");
       await press(button("Retry"));
@@ -176,20 +173,20 @@ describe("the Sessions tab", () => {
     });
 
     it("a project whose conversation the box can't name says so, and has no New chat or New terminal", async () => {
-      await open(read(fleet([])), { agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn’t be found")) });
+      await open(readOf(fleet([])), { agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn’t be found")) });
       expect(q('[role="alert"]')!.textContent).toContain("Couldn’t load Envie’s sessions.");
       expect(button("New chat")).toBeUndefined();
       expect(button("New terminal")).toBeUndefined();
     });
 
     it("an older box with no agents:tasks has no agent sessions and the rest still works", async () => {
-      await open(read(null, { unsupported: true }));
+      await open(readOf(null, { unsupported: true }));
       expect(groups().map((g) => g[0])).toEqual(["Conversations", "Terminals"]);
     });
   });
 
   it("E2 no polling: ten minutes on the tab ask the box for nothing more", async () => {
-    await open(read(fleet([runTask()])));
+    await open(readOf(fleet([runTask()])));
     const calls = () => Object.values(api.calls).reduce((n, c) => n + c.length, 0);
     const before = calls();
     vi.useFakeTimers();

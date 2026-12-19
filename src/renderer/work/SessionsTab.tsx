@@ -8,20 +8,15 @@
 import { useMemo, useState, type ReactNode } from "react";
 import type { FleetTasks } from "../../shared/types";
 import type { AgentsRead } from "../agents/useAgentsRead";
-import { fallbackAgentName } from "../agents/fleetView";
 import { errText } from "../agents/agentsView";
 import { Button } from "../Button";
-import { nowMs, useAgeTick } from "../clock";
-import { useModelCatalog } from "../modelCatalog";
-import { usePackageAgents } from "../packageAgents";
 import { useStore } from "../store";
 import { ReadState } from "./ReadState";
 import { StatusLogo, type LogoState } from "./StatusLogo";
 import { visitOf } from "./projectVisit";
-import { catalogueOf } from "./projectView";
 import { newChat, newTerminal } from "./sessionsActions";
 import { activeText, agentSessions, finishedLabel, windowRows, type AgentSessionRow } from "./sessionsView";
-import { useProjectWorkspace } from "./sessionsWorkspace";
+import { useProjectWorkspace, useSessionWords } from "./sessionsWorkspace";
 
 export type SessionsActions = {
   /** The project's own conversation (its Conversation tab). */
@@ -81,13 +76,8 @@ function AgentRow({ r, onOpen }: { r: AgentSessionRow; onOpen: (key: string) => 
 
 export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name: string; tasks: AgentsRead<FleetTasks>; actions: SessionsActions }) {
   const ws = useProjectWorkspace(slug);
-  const project = useStore((s) => (ws.workspace ? (s.projects.find((p) => p.tmuxSession === ws.workspace?.tmuxSession) ?? null) : null));
-  const { models } = useModelCatalog();
-  const catalogue = useMemo(() => catalogueOf(models), [models]);
-  const { agents } = usePackageAgents();
-  const agentName = (s: string) => agents?.find((a) => a.slug === s)?.name || fallbackAgentName(s);
-  useAgeTick();
-  const now = nowMs();
+  const { project } = ws;
+  const { catalogue, agentName, now } = useSessionWords();
   const [terminal, setTerminal] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
 
   const statuses = useStore((s) => (ws.workspace ? s.status[ws.workspace.tmuxSession] : undefined));

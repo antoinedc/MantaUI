@@ -9,25 +9,20 @@
 import { useMemo, useState } from "react";
 import type { FleetTasks } from "../../shared/types";
 import { errText } from "../agents/agentsView";
-import { fallbackAgentName, rowKey } from "../agents/fleetView";
+import { rowKey } from "../agents/fleetView";
 import { StopTaskDialog } from "../agents/StopTaskDialog";
 import { useAgentsRead, type AgentsRead } from "../agents/useAgentsRead";
 import { Button } from "../Button";
 import { formatClockTime } from "../chatUtils";
-import { nowMs, useAgeTick } from "../clock";
-import { useModelCatalog } from "../modelCatalog";
-import { usePackageAgents } from "../packageAgents";
 import { opencodeMessagesTracked } from "../runEpoch";
-import { useStore } from "../store";
 import { InstructBox, canTell } from "./InstructBox";
 import { ReadState } from "./ReadState";
 import { SessionBar } from "./SessionBar";
 import { StatusLogo } from "./StatusLogo";
 import { StepItem } from "./StepsLine";
 import { aboutSession, briefAndSteps, sessionHead } from "./agentSession";
-import { catalogueOf } from "./projectView";
 import { windowRows } from "./sessionsView";
-import { useProjectWorkspace } from "./sessionsWorkspace";
+import { useProjectWorkspace, useSessionWords } from "./sessionsWorkspace";
 import { openWorkItem } from "./taskPanelStore";
 
 /** The stream frames that mean the session's messages changed (not the text deltas: the view draws no text). */
@@ -45,12 +40,7 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
   onOpenMenu?: () => void;
   menuOpen?: boolean;
 }) {
-  const { models } = useModelCatalog();
-  const catalogue = useMemo(() => catalogueOf(models), [models]);
-  const { agents } = usePackageAgents();
-  const agentName = (s: string) => agents?.find((a) => a.slug === s)?.name || fallbackAgentName(s);
-  useAgeTick();
-  const now = nowMs();
+  const { catalogue, agentName, now } = useSessionWords();
 
   const run = tasks.data?.running.find((t) => rowKey(t) === sessionKey);
   const end = run ? undefined : tasks.data?.ended.find((t) => rowKey(t) === sessionKey);
@@ -65,8 +55,7 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
 
   // Terminal: the project's own (its first terminal window), where it has one
   const ws = useProjectWorkspace(slug);
-  const project = useStore((s) => (ws.workspace ? (s.projects.find((p) => p.tmuxSession === ws.workspace?.tmuxSession) ?? null) : null));
-  const terminal = ws.workspace ? windowRows(project, ws.workspace.mainIndex).terminals[0] : undefined;
+  const terminal = ws.workspace ? windowRows(ws.project, ws.workspace.mainIndex).terminals[0] : undefined;
 
   // Stop: today's confirmation, then the box's stop
   const canStop = typeof window.api.delegateStop === "function";

@@ -2,12 +2,18 @@
 // Conversation tab makes (`agents:open-project-chat`: the project's newest conversation with Manta, or a first one), and the windows are then the store's, kept fresh by it. The answer is
 // the project's own conversation (`mainIndex`), the one the tab marks "Main".
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { Project } from "../../shared/types";
 import { errText } from "../agents/agentsView";
+import { fallbackAgentName } from "../agents/fleetView";
+import { nowMs, useAgeTick } from "../clock";
+import { useModelCatalog } from "../modelCatalog";
+import { usePackageAgents } from "../packageAgents";
 import { useStore } from "../store";
+import { catalogueOf } from "./projectView";
 
 export type Workspace = { tmuxSession: string; mainIndex: number };
-export type WorkspaceRead = { workspace: Workspace | null; error: string | null; loading: boolean; retry: () => void };
+export type WorkspaceRead = { workspace: Workspace | null; /** Its tmux session in the store, kept fresh by it. */ project: Project | null; error: string | null; loading: boolean; retry: () => void };
 
 export async function loadWorkspace(slug: string): Promise<Workspace> {
   const r = await window.api.agentsOpenProjectChat({ project: slug });
@@ -30,5 +36,15 @@ export function useProjectWorkspace(slug: string): WorkspaceRead {
     };
   }, [slug, attempt]);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
-  return { ...state, loading: state.workspace == null && state.error == null, retry };
+  const project = useStore((s) => (state.workspace ? (s.projects.find((p) => p.tmuxSession === state.workspace?.tmuxSession) ?? null) : null));
+  return { ...state, project, loading: state.workspace == null && state.error == null, retry };
+}
+
+/** What the session rows say in words: the model catalogue, an agent's name, and the clock (a render each tick, never a read: "running for 28 min" moves on its own). */
+export function useSessionWords(): { catalogue: Map<string, string>; agentName: (slug: string) => string; now: number } {
+  const { models } = useModelCatalog();
+  const catalogue = useMemo(() => catalogueOf(models), [models]);
+  const { agents } = usePackageAgents();
+  useAgeTick();
+  return { catalogue, agentName: (s) => agents?.find((a) => a.slug === s)?.name || fallbackAgentName(s), now: nowMs() };
 }

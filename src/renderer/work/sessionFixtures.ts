@@ -1,6 +1,8 @@
 // Fixtures for the Sessions tab and the agent session view tests: the wire shapes of `agents:tasks` rows and the workspace's windows, in the numbers of the round-9 mockup's Envie state. Test support only.
 
+import { vi } from "vitest";
 import type { FleetEnded, FleetTask, FleetTasks, Project } from "../../shared/types";
+import type { AgentsRead } from "../agents/useAgentsRead";
 import { MIN, ago } from "./projectFixtures";
 
 export const SONNET = "anthropic/claude-sonnet-5-5";
@@ -13,6 +15,11 @@ export const runTask = (over: Partial<FleetTask> = {}): FleetTask => ({
 export const endedTask = (over: Partial<FleetEnded> = {}): FleetEnded => ({
   jobId: "job_205", rootJobId: "job_205", title: "Fix words", agentSlug: "dev", project: "envie", projectName: "Envie", startedAt: ago(90), branch: null, askedBy: { by: "manta", sessionId: "ses_envie" }, endedAt: ago(40),
   outcome: "done", sentence: "Done.", facts: "", model: SONNET, item: { number: 205, title: "Words split across lines in PDFs" }, key: "job_205", kind: "task", sessionId: "ses_205", ...over,
+});
+
+/** App's one `agents:tasks` read, as the screens are handed it. */
+export const readOf = (data: FleetTasks | null, over: Partial<AgentsRead<FleetTasks>> = {}): AgentsRead<FleetTasks> => ({
+  data, error: null, refreshError: null, updatedAt: 1, unsupported: false, loading: false, reload: vi.fn(() => Promise.resolve()), ...over,
 });
 
 export const fleet = (running: FleetTask[], ended: FleetEnded[] = []): FleetTasks => ({ asOf: Date.now(), running, ended, cap: 10, full: false });
