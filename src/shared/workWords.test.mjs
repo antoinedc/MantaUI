@@ -31,3 +31,23 @@ test("missing facts read as zero: an older box's partial answer never throws", (
   assert.equal(statusSentence({}, fmt), "Nothing is running or waiting.");
   assert.equal(statusSentence(undefined, fmt), "Nothing is running or waiting.");
 });
+
+import { earlierLines, modelLabel, defaultClockFormat } from "./workWords.mjs";
+
+for (const c of fixture.earlierCases) {
+  test(`earlierLines: ${c.name}`, () => {
+    assert.deepEqual(earlierLines(c.earlier, fmt), c.lines);
+  });
+}
+
+for (const c of fixture.modelCases) {
+  test(`modelLabel: ${c.name}`, () => {
+    assert.equal(modelLabel(c.key, c.catalogue), c.label);
+  });
+}
+
+test("modelLabel reads a Map catalogue too, and earlierLines' default writes the system locale's time of day", () => {
+  assert.equal(modelLabel("a/b", new Map([["a/b", "Bee"]])), "Bee");
+  assert.equal(defaultClockFormat(Date.parse("2026-12-21T21:40:00"), "en-GB"), "21:40");
+  assert.match(earlierLines({ since: Date.parse("2026-12-21T21:40:00"), counts: { shipped: 1 }, names: null, total: 1 }).line1, /^Since \d{2}:\d{2} · 1 shipped$/);
+});
