@@ -16,14 +16,32 @@ import { dispatch } from "./rpc.mjs";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const json = () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
 
-/** A stub transport that counts how many requests are in flight at once, and holds each for a tick. */
+/**
+ * A stub transport that counts how many requests are in flight at once, and holds each for a tick.
+ * `seen.holdUntil(n)` makes the requests that follow wait until n of them are in flight together (then all go): a request reaches the
+ * transport only after ocFetch has read the password file, so without it the first ones can finish before the last one arrives and the
+ * peak of an uncapped source depends on disk timing. The wait gives up after 2 s, so a cap that wrongly holds requests back fails on
+ * the peak assertion instead of hanging.
+ */
 function countingTransport() {
-  const seen = { now: 0, peak: 0, total: 0 };
+  const seen = { now: 0, peak: 0, total: 0, gate: null, holdUntil: null };
+  seen.holdUntil = (n) => {
+    let open;
+    const opened = new Promise((r) => (open = r));
+    const timer = setTimeout(open, 2000);
+    opened.then(() => clearTimeout(timer));
+    seen.gate = { n, opened, open };
+  };
   oc._setOcTransport(async () => {
     seen.now += 1;
     seen.total += 1;
     seen.peak = Math.max(seen.peak, seen.now);
-    await sleep(1);
+    if (seen.gate) {
+      if (seen.now >= seen.gate.n) seen.gate.open();
+      await seen.gate.opened;
+    } else {
+      await sleep(1);
+    }
     seen.now -= 1;
     return json();
   });
@@ -79,6 +97,7 @@ test("a poller can set its own cap, and a source without a cap is counted but no
     await runAsOcSource("two-at-a-time", () => Promise.all(Array.from({ length: 40 }, () => oc.listActiveSessionIds())), { cap: 2 });
     assert.equal(seen.peak, 2);
     seen.peak = 0;
+    seen.holdUntil(40);
     await runAsOcSource("uncapped", () => Promise.all(Array.from({ length: 40 }, () => oc.listActiveSessionIds())));
     assert.equal(seen.peak, 40, "no cap: as before");
     assert.ok(ocSourceStats().some((s) => s.label === "uncapped" && s.cap === null));
@@ -162,6 +181,7 @@ test("the rpc dispatcher counts a channel under its name and caps the app's star
     await dispatch(handlers, "opencode:permissions", ["ses_1", { background: true }]);
     assert.equal(seen.peak, 4, "the start-up fan-out has 4 reads in flight at most");
     seen.peak = 0;
+    seen.holdUntil(60);
     await dispatch(handlers, "opencode:sessions", []);
     assert.equal(seen.peak, 60, "a person's own list read is not held back");
     assert.ok(ocSourceStats().some((s) => s.label === "rpc:opencode:sessions"));
