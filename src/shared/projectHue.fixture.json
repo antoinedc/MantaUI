@@ -1,0 +1,58 @@
+{
+  "algorithm": "FNV-1a 32-bit over the UTF-8 bytes of the slug, modulo 8; the hue is --hue-<index+1>",
+  "hues": 8,
+  "cases": [
+    {
+      "slug": "envie",
+      "index": 6
+    },
+    {
+      "slug": "ronda",
+      "index": 7
+    },
+    {
+      "slug": "mantaui",
+      "index": 2
+    },
+    {
+      "slug": "leasebot",
+      "index": 2
+    },
+    {
+      "slug": "cantina",
+      "index": 3
+    },
+    {
+      "slug": "ethernal",
+      "index": 2
+    },
+    {
+      "slug": "capo",
+      "index": 4
+    },
+    {
+      "slug": "azcat",
+      "index": 6
+    },
+    {
+      "slug": "a",
+      "index": 4
+    },
+    {
+      "slug": "",
+      "index": 5
+    },
+    {
+      "slug": "misc",
+      "index": 1
+    },
+    {
+      "slug": "plugin-builder",
+      "index": 0
+    },
+    {
+      "slug": "projects_ethernal-main",
+      "index": 7
+    }
+  ]
+}

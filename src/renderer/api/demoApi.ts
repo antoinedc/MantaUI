@@ -37,6 +37,7 @@ import type { Api } from "../../shared/api.js";
 import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, WorktreeInfo, DirListing } from "../../shared/types.js";
 import { DEMO_T0, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
 import { demoArtifactsList } from "./demoArtifacts.js";
+import { demoWorkApi } from "./demoWork.js";
 import { annotateView } from "../../server/transcriptView.mjs";
 import { pickDemoState, type DemoState } from "../demoLayout.js";
 import { useStore } from "../store.js";
@@ -625,7 +626,7 @@ const getServerVersion = (): Promise<{ version: string; minClient: string; openc
     minClient: DEMO_STATE === "version-skew" ? "0.1.0" : "0.0.0",
     opencodeVersion: "0.0.0",
     // The demo box groups tool calls into runs (viewed() above).
-    capabilities: ["transcript-runs-1"],
+    capabilities: ["transcript-runs-1", "work-reads-1"],
   });
 
 // Box upgrade gate (OpenCode V2 cutover C4, contract K3). Every state but
@@ -768,6 +769,8 @@ export const explicitMethods = {
   ...(IS_ROUTINES ? { scheduleList: routinesStore.scheduleList } : {}),
   ...(IS_BGMSG ? { scheduleList: () => Promise.resolve(bgMessagesSchedules) } : {}),
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
+  // Work modes: the r9 mockup's Envie state. Served in every state; nothing reads it unless the work-modes switch is on.
+  ...demoWorkApi,
   ...(IS_AGENTS ? demoAgentsApi : {}),
   ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),
   ...(IS_WORKSPACES ? createDemoWorkspacesApi() : {}),

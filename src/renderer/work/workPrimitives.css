@@ -1,0 +1,123 @@
+/* The work-modes primitives (UI build plan §2.2): StatusLogo, DelayedLoader, ReadState, Sheet. Only classes of those components, so nothing here matches until
+   one of them is rendered, i.e. never while the work-modes switch is off. Colours come from the tokens (tokens-wm.css when the switch is on). */
+
+/* ---- StatusLogo: the mark as a mask, coloured by state --------------------------------------------------------------------------------------------------- */
+.wm-logo {
+  display: inline-block;
+  width: 18px;
+  height: 12px;
+  flex: none;
+  -webkit-mask: url("../assets/manta-mark-128.png") center / contain no-repeat;
+  mask: url("../assets/manta-mark-128.png") center / contain no-repeat;
+  background: var(--c, var(--tx3));
+}
+.wm-logo[data-state="run"] { --c: var(--accent); }
+.wm-logo[data-state="ok"] { --c: var(--ok); }
+.wm-logo[data-state="you"] { --c: var(--accent); }
+.wm-logo[data-state="wait"] { --c: var(--wait, var(--warn)); }
+.wm-logo[data-state="bad"] { --c: var(--danger); }
+.wm-logo[data-state="queued"] { --c: var(--line2, var(--border)); }
+.wm-logo[data-state="idle"] { --c: var(--tx3); opacity: 0.45; }
+/* Breathing: opacity 1 → .45 and scale 1 → .92, 2.6 s. Reduced motion is "no animation at all", so it is only declared where motion is allowed: the mark then
+   stays at full opacity. */
+@keyframes wm-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.92); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wm-logo[data-state="run"] { animation: wm-breathe 2.6s ease-in-out infinite; }
+}
+@media (forced-colors: active) {
+  .wm-logo { forced-color-adjust: none; }
+}
+
+/* ---- DelayedLoader / ReadState --------------------------------------------------------------------------------------------------------------------------- */
+.wm-loader {
+  display: flex;
+  justify-content: center;
+  padding: 60px 0;
+}
+.wm-read-error {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 14px 18px;
+  font-size: 13.5px;
+  color: var(--tx2);
+}
+
+/* ---- Sheet: the side panel ------------------------------------------------------------------------------------------------------------------------------- */
+dialog.wm-sheet {
+  margin: 0 0 0 auto;
+  height: 100vh;
+  max-height: 100vh;
+  width: min(500px, 92vw);
+  border: 0;
+  border-left: 1px solid var(--border-subtle);
+  padding: 0;
+  background: var(--card);
+  color: var(--tx1);
+  box-shadow: -20px 0 40px -20px rgb(16 40 80 / 0.3);
+  overflow: auto;
+}
+/* Without these, scrolling over the backdrop or inside the panel scrolls the page behind it (guide `dialog`). */
+dialog.wm-sheet:modal { overscroll-behavior: contain; }
+dialog.wm-sheet::backdrop {
+  background: rgb(13 20 35 / 0.2);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.wm-sheet-head {
+  padding: 22px 24px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.wm-sheet-x {
+  float: right;
+  border: 0;
+  background: none;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  color: var(--tx3);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+.wm-sheet-x:hover { color: var(--tx1); }
+.wm-sheet-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wm-sheet-title {
+  margin: 8px 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.wm-sheet-title:focus { outline: none; }
+
+/* Slide in from the right and fade; out the same way (guide `animate-to-from-top-layer`: the discrete display and overlay transitions keep the panel in the top
+   layer while it leaves). Only where motion is allowed: under reduced motion it simply appears and disappears. */
+@media (prefers-reduced-motion: no-preference) {
+  dialog.wm-sheet {
+    opacity: 0;
+    transform: translateX(24px);
+    transition: opacity 0.26s var(--ease-out), transform 0.26s var(--ease-out), display 0.26s, overlay 0.26s;
+    transition-behavior: allow-discrete;
+  }
+  dialog.wm-sheet[open] {
+    opacity: 1;
+    transform: none;
+  }
+  @starting-style {
+    dialog.wm-sheet[open] {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+  }
+  dialog.wm-sheet::backdrop {
+    opacity: 0;
+    transition: opacity 0.26s var(--ease-out), display 0.26s, overlay 0.26s;
+    transition-behavior: allow-discrete;
+  }
+  dialog.wm-sheet[open]::backdrop { opacity: 1; }
+  @starting-style {
+    dialog.wm-sheet[open]::backdrop { opacity: 0; }
+  }
+}

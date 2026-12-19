@@ -29,6 +29,9 @@ export type SessionLink = {
 
 export type AppConfig = {
   projects: ProjectMeta[];
+  // The work-modes layout switch (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md §3). Read from the DESKTOP's local config.json at boot; there is no
+  // Settings control for it. It takes effect only when the box also advertises `work-reads-1`. Absent / false: today's layout.
+  ui?: { workModes?: boolean };
   // ----- HTTP/relay transport (M6 onboarding, BET-49) -----
   // Base URL of the manta-server the desktop pairs with, e.g.
   // "http://box.example:8787" (or a relay URL later). Set during onboarding
