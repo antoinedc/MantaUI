@@ -145,12 +145,13 @@ async function statRow(path, name, sessionID, now) {
 }
 
 // Copy a local file into the workspace-linked mailbox and return its row. The
-// source is NOT removed (the push is a copy; the AI keeps its working copy).
+// source is NOT removed (the push is a copy; the AI keeps its working copy). `name`: the file name the person sees, when the copy is read from
+// another path than the one the sender named (a resolved symlink).
 // Used by the `send_file` tool via POST /api/outbox/push.
 export async function pushArtifact(
   filePath,
   sessionID,
-  { root = defaultOutboxRoot(), ttlHours, messageID, callID, media, announce, deliveryCapture } = {},
+  { root = defaultOutboxRoot(), ttlHours, messageID, callID, media, announce, deliveryCapture, name } = {},
 ) {
   if (!sessionID || typeof sessionID !== "string" || !sessionID.trim()) {
     return { ok: false, error: "sessionID is required" };
@@ -169,7 +170,7 @@ export async function pushArtifact(
   } catch {
     return { ok: false, error: `Source file "${filePath}" not found or not readable` };
   }
-  const safe = basename(filePath).replace(/["\\/]/g, "_");
+  const safe = basename(typeof name === "string" && name ? name : filePath).replace(/["\\/]/g, "_");
   const destDir = join(root, sessionID);
   await mkdir(destDir, { recursive: true });
   const dest = join(destDir, safe);
@@ -192,7 +193,7 @@ export async function pushArtifact(
   }
   const row = await statRow(dest, safe, sessionID, Date.now());
   if (capture) await capture.complete({ expiresAt: row.expiresAt });
-  return { ok: true, row };
+  return { ok: true, row, ...(capture ? { receiptId: capture.receiptId } : {}) };
 }
 
 // Remove expired artifacts (TTL past) and prune now-empty session dirs.
@@ -342,11 +343,12 @@ export function createOutboxScanner(bus, root) {
  * @param {object} [opts]
  * @param {number} [opts.intervalMs=3000]
  * @param {string} [opts.root]  - outbox dir override (tests)
+ * @param {() => boolean} [opts.skip]  - asked before each tick; true skips it (opencode's main pool has a queue: ocBackoff.mjs)
  * @returns {{ stop: () => void }}
  */
-export function startOutboxPoller(bus, { intervalMs = POLL_MS, root } = {}) {
+export function startOutboxPoller(bus, { intervalMs = POLL_MS, root, skip = null } = {}) {
   const outboxRoot = root ?? defaultOutboxRoot();
   const { tick } = createOutboxScanner(bus, outboxRoot);
 
-  return startPoller(tick, { intervalMs, label: "outbox" });
+  return startPoller(tick, { intervalMs, label: "outbox", skip });
 }

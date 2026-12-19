@@ -1,0 +1,166 @@
+// The work-modes conversation's demo transcript (`?demo&state=work-chat`): the round-9 mockup's Envie conversation (docs/superpowers/specs/work-modes/r9/app.html,
+// `#chat`), so the app and the mockup show the same content and the visual check can compare them. Served only in this state, so no other baseline moves.
+// Tool calls are real opencode parts; the box's own annotation (`viewed` in demoApi) turns them into runs, so the "N steps" line is computed exactly as live.
+
+import type { DelegateJob, OpencodeMessage, OpencodePart } from "../../shared/types";
+import type { ActivityRow, ArtifactRow } from "../../shared/workTypes";
+import { demoActiveSessionId, demoState } from "./demoFixture.js";
+
+// Dec 18 2026, local: the mockup's "today". The clock stamps on the step rows are local time.
+const at = (h: number, m: number): number => new Date(2026, 11, 18, h, m).getTime();
+
+const user = (id: string, text: string, t: number): OpencodeMessage =>
+  ({ info: { id, sessionID: demoState.activeSessionId, role: "user", time: { created: t } }, parts: [{ id: `${id}_t`, messageID: id, type: "text", text }] }) as unknown as OpencodeMessage;
+const reply = (id: string, parts: OpencodePart[], t: number): OpencodeMessage =>
+  ({
+    info: { id, sessionID: demoState.activeSessionId, role: "assistant", modelID: "claude-sonnet-5-5", providerID: "anthropic", time: { created: t, completed: t + 4000 } },
+    parts,
+  }) as unknown as OpencodeMessage;
+const text = (mid: string, body: string): OpencodePart => ({ id: `${mid}_x`, messageID: mid, type: "text", text: body }) as OpencodePart;
+let n = 0;
+const tool = (mid: string, name: string, input: Record<string, unknown>, t: number, output = "ok"): OpencodePart =>
+  ({ id: `${mid}_c${++n}`, messageID: mid, type: "tool", tool: name, state: { status: "completed", input, output, time: { start: t, end: t + 800 } } }) as unknown as OpencodePart;
+
+/** Built per call: ids restart, so two reads give the same transcript. */
+export function workChatTranscript(): OpencodeMessage[] {
+  n = 0;
+  const t1 = at(9, 26);
+  const t3 = at(9, 41);
+  return [
+    user("wc_u1", "summarize what was built overnight and decisions taken", t1),
+    reply(
+      "wc_a1",
+      [
+        tool("wc_a1", "read", { filePath: "/envie/tracker/overnight.md" }, t1),
+        tool("wc_a1", "read", { filePath: "/envie/tracker/decisions.md" }, t1 + 1000),
+        tool("wc_a1", "read", { filePath: "/envie/reader/CHANGELOG.md" }, t1 + 2000),
+        tool("wc_a1", "read", { filePath: "/envie/app/CHANGELOG.md" }, t1 + 3000),
+        tool("wc_a1", "bash", { command: "git log --since=21:40 --oneline", description: "Checked git since 21:40" }, t1 + 4000),
+        tool("wc_a1", "bash", { command: "git log --since=21:40 --oneline", description: "Checked git in the app" }, t1 + 5000),
+        text("wc_a1", "Four fixes shipped overnight: split words in PDFs #205, “waiting” instead of “failed” #148, and two Google-matching fixes #82 #84. Two live checks ran; results are on the tasks.\n\nYour “Google wins” decision is built and in review #212. Two decisions still need you: #13 and #74."),
+        tool("wc_a1", "agent_start_task", { title: "Merge with main", project: "envie-0a1b2c3d4e" }, t1 + 240_000),
+        tool("wc_a1", "agent_start_task", { title: "Reader timeouts", project: "envie-0a1b2c3d4e" }, t1 + 241_000),
+        tool("wc_a1", "agent_start_task", { title: "Independent review", project: "envie-0a1b2c3d4e" }, t1 + 242_000),
+      ],
+      t1,
+    ),
+    reply("wc_a1b", [text("wc_a1b", "I started three tasks: the merge, the reader timeouts and the review.")], t1 + 250_000),
+    workChatResultMessage(),
+    user("wc_u2", "I thought I saw some kind of weekly duplicate check being built? what's that? i'm not sure i like it", at(9, 38)),
+    reply(
+      "wc_a2",
+      [
+        tool("wc_a2", "read", { filePath: "/envie/schedules/weekly-duplicate-merge.md" }, at(9, 39)),
+        text("wc_a2", "It's a scheduled check: every Friday at 10:00 it counts how many duplicate places were merged and how many announced counts were shown, to catch regressions. It changes nothing in the app."),
+      ],
+      at(9, 39),
+    ),
+    user("wc_u3", "ok lets keep it running, is that a routine? can we also log those measurement in posthog", t3),
+    reply(
+      "wc_a3",
+      [
+        tool("wc_a3", "agent_start_task", { title: "Send the weekly numbers to PostHog", project: "envie-0a1b2c3d4e" }, t3),
+        text("wc_a3", "Yes, it runs Fridays at 10:00. Sending the numbers to PostHog is new work, so I created #210; dev is on it. I'll tell you when the first numbers arrive."),
+      ],
+      t3,
+    ),
+    user("wc_u4", "also mac is now up", at(9, 51)),
+    // the reply that delivers the notes: the artifact below was made while it was running (work/artifactMatch.ts)
+    reply("wc_a4", [text("wc_a4", "Thanks. The iOS build ran on it at 09:54 and passed. The tester notes for this build are ready.")], at(9, 58) - 3_000),
+  ];
+}
+
+// ---- what the box would say about this conversation (served only in this state; the project is Envie) ---------------------------------------------------------------
+
+const MODEL = { sonnet: "anthropic/claude-sonnet-5-5", opus: "anthropic/claude-opus-5-5" } as const;
+const TASKS = [
+  { n: 202, id: "job_wc_202", itemId: "itm_202", title: "Merge with main", agent: "dev", agentName: "Dev", model: MODEL.sonnet, at: at(9, 30) + 5_000 },
+  { n: 211, id: "job_wc_211", itemId: "itm_211", title: "Reader timeouts", agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, at: at(9, 30) + 8_000 },
+  { n: 212, id: "job_wc_212", itemId: "itm_212", title: "Independent review", agent: "reviewer", agentName: "Reviewer", model: MODEL.opus, at: at(9, 30) + 11_000 },
+] as const;
+
+/** The three tasks of the first reply: two running, the review finished (its result is in the transcript). */
+export function workChatJobs(): DelegateJob[] {
+  return TASKS.map(
+    (t) =>
+      ({
+        id: t.id,
+        name: t.title.toLowerCase().replace(/\s+/g, "-"),
+        title: t.title,
+        prompt: "",
+        model: null,
+        modelUsed: t.model,
+        agent: `agent-${t.agent}`,
+        parentSessionID: demoActiveSessionId,
+        parentDirectory: "/home/dev/projects/envie",
+        childSessionID: `ses_wc_${t.n}`,
+        tmuxSession: null,
+        windowIndex: null,
+        worktree: null,
+        branch: null,
+        baseSha: null,
+        status: t.n === 212 ? "done" : "running",
+        activity: null,
+        createdAt: t.at,
+        startedAt: t.at,
+        finishedAt: t.n === 212 ? at(9, 36) : null,
+        result: null,
+        error: null,
+        filesChanged: null,
+        origin: "delegate",
+        engine: "v2",
+        completionOwner: "manta",
+        launchState: "running",
+        attempt: 1,
+        startedFrom: "agent-chat",
+        project: { slug: "envie", name: "Envie" },
+      }) as unknown as DelegateJob,
+  );
+}
+
+/** The finished review's result, which reached the conversation after the reply that started it. */
+export function workChatResultMessage(): OpencodeMessage {
+  return {
+    info: { id: "wc_r212", sessionID: demoState.activeSessionId, role: "assistant", time: { created: at(9, 36), completed: at(9, 36) + 1_000 }, background: true },
+    parts: [
+      {
+        id: "wc_r212_bg",
+        messageID: "wc_r212",
+        type: "background-result",
+        childSessionId: "ses_wc_212",
+        jobId: "job_wc_212",
+        state: "completed",
+        name: "Independent review",
+        agent: "agent-reviewer",
+        model: MODEL.opus,
+        text: '[background job "Independent review" done]\nThe change is sound; one nit on the closing-time label, already fixed.',
+      } as unknown as OpencodePart,
+    ],
+  } as unknown as OpencodeMessage;
+}
+
+/** The feed's rows for those runs: which task each one is (work/taskIndex.ts matches them to the conversation by agent and time). */
+export function workChatActivity(): ActivityRow[] {
+  return TASKS.map((t) => ({ at: t.at + 2_000, kind: "run-started", jobId: t.id, itemId: t.itemId, number: t.n, title: t.title, agent: t.agent, agentName: t.agentName, model: t.model }) as ActivityRow);
+}
+
+/** The notes the iOS build left, made while the last reply was running. */
+export function workChatArtifacts(): ArtifactRow[] {
+  return [
+    {
+      id: "art_a1",
+      project: "envie",
+      projectName: "Envie",
+      kind: "text",
+      source: "demo",
+      title: "TestFlight “What to test” notes, build 0.9.14",
+      action: "copy",
+      agent: "dev",
+      agentName: "Dev",
+      model: MODEL.sonnet,
+      createdAt: at(9, 58),
+      sessionId: demoActiveSessionId, // made in this conversation (work/artifactMatch.ts)
+      ready: true,
+    },
+  ];
+}

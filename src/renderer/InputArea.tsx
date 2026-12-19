@@ -431,6 +431,8 @@ export function InputArea({
         onAccept={onAcceptScreenshots}
         onDiscard={onDiscardScreenshot}
       />
+      {/* The message row and the controls row share ONE box (mockup r9 `.box`); a wrapper only, nothing moves between components. */}
+      <div className="wm-composer-box">
       {/* Real input shell (BET-415): a bordered card with focus-within state
           replaces the old hairline-dividers-around-a-naked-textarea. Voice
           recording is now signalled by THIS border — a fourth treatment
@@ -796,6 +798,7 @@ export function InputArea({
           )}
         </span>
         )}
+      </div>
       </div>
       {/* Trust toggle — labelled control with a Shield icon (BET-415).
           Shared TrustRow (also used by the new-session composer). In plan

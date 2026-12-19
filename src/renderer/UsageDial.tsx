@@ -53,11 +53,6 @@ const ResignSeatFlow = lazy(() => import("./ResignSeatFlow").then((m) => ({ defa
 /** The seat a "Logged out" badge was pressed on. */
 type ResignTarget = { provider: SeatProviderId; seat: SeatView; accountLabel: string };
 
-// Lucide icons render a 24-unit viewBox scaled to size. A stroked circle
-// draws r ± strokeWidth/2 (the stroke straddles the path), so at size 16 the
-// Clock's outer disc spans (2·10 + 2)/24·16 = 22/24 of the box and its ring
-// is 2/24 of the box. The dial mirrors that drawn geometry exactly.
-const ICON_PX = 16;
 import { mbtn } from "./ComposerParts";
 
 // The ONLY provider-name-aware thing in this file — an icon/label lookup
@@ -175,7 +170,6 @@ export const UsageDial = memo(function UsageDial({ providerID, sessionId = null 
   ]);
 
   const ringColor = toneRingColor(state.tone);
-  const trackColor = cssVar("--border-subtle");
   const pctClamped = Math.max(0, Math.min(100, state.pct));
   const label = providerLabel(snapshot.provider);
   const windowLabel = state.window?.label ?? "usage";
@@ -224,65 +218,12 @@ export const UsageDial = memo(function UsageDial({ providerID, sessionId = null 
         aria-label="plan usage"
         title={title}
       >
-        {/* A 16×16 BOX holding a disc sized to a stroked lucide circle. The
-            box keeps the button's metrics identical to the 16px lucide icons
-            beside it (so the row does not shift), while the disc matches what
-            those icons actually DRAW: a lucide circle is r=10 stroked at
-            strokeWidth=2 in a 24 viewBox, and the stroke straddles the path,
-            so the drawn outer is (2·10 + 2)/24 of the box and the ring is
-            2/24 of the box, both scaled by the 16px icon size. */}
-        <span
-          aria-hidden="true"
-          className={
-            "inline-flex items-center justify-center" +
-            (state.awaitingReset ? " animate-pulse" : "")
-          }
-          style={{ width: 16, height: 16 }}
-        >
-          <span
-            aria-hidden="true"
-            className="relative block rounded-full"
-            style={{
-              width: (22 / 24) * ICON_PX,
-              height: (22 / 24) * ICON_PX,
-              background:
-                state.tone === "over"
-                  ? ringColor
-                  : `conic-gradient(${ringColor} 0% ${pctClamped}%, ${trackColor} ${pctClamped}% 100%)`,
-            }}
-          >
-            {/* Inner disc in the surrounding surface colour turns the pie into
-                a ring — skipped for tone "over" (>=100%), which is a solid
-                disc with no hole per the design spec. The stroke straddles
-                the circle path, so the inner hole is (2·10 - 2)/24 of the box
-                and sits in by the ring width 2/24, both scaled by the 16px
-                icon size — matching the neighbours' strokeWidth={2}
-                (unchanged from BET-756). */}
-            {state.tone !== "over" && (
-              <span
-                aria-hidden="true"
-                className="block rounded-full bg-bg"
-                style={{
-                  width: (18 / 24) * ICON_PX,
-                  height: (18 / 24) * ICON_PX,
-                  margin: (2 / 24) * ICON_PX,
-                }}
-              />
-            )}
-            {/* Automatic mode, seat past the move line and rule 3 would move
-                this conversation: the ring keeps its tone, a small ↷ says a
-                move is coming. */}
-            {moveComing && (
-              <span
-                aria-hidden="true"
-                data-move-coming="true"
-                className="manta-usage-move absolute flex items-center justify-center rounded-full bg-bg border border-border text-text font-bold leading-none"
-                style={{ top: -5, right: -7, width: 11, height: 11, fontSize: 9 }}
-              >
-                ↷
-              </span>
-            )}
+        <span aria-hidden="true" className={"wm-usage" + (state.awaitingReset ? " animate-pulse" : "")} data-testid="wm-usage">
+          <span className="wm-usage-bar">
+            <i style={{ width: `${pctClamped}%`, background: ringColor }} />
           </span>
+          {pctClamped}%
+          {moveComing && <span data-move-coming="true">↷</span>}
         </span>
       </button>
 

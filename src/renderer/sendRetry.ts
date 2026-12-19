@@ -8,6 +8,9 @@
 // did reach the box never creates a second message. A slash command carries no
 // id (V2's command route takes none), so it must NOT go through here.
 
+/** The id a message is sent with (opencode's `msg_…` form): the same id on every attempt is what makes a retry safe. The composer and the project page's instruct box mint theirs here. */
+export const mintMessageId = (): string => `msg_${crypto.randomUUID().replaceAll("-", "")}`;
+
 /** Waits before the 2nd and 3rd attempt: 3 attempts in about 7.5 s plus the requests' own time. */
 export const SEND_RETRY_DELAYS_MS: readonly number[] = [2500, 5000];
 

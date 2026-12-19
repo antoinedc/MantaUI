@@ -42,7 +42,7 @@ const sorted = (a) => [...a].sort();
 // Written from the spec (rules 2 and 3) and from the code that keys on a name, NOT derived from the list under test.
 // renderer: ToolCall / toolActivity / routineToolParts / transcriptView / the outbox; box: verifyInvocation (agents.mjs), the autonomy rules (autonomy.mjs).
 const KEYED_BY_NAME = [
-  "todo_write", "send_file", "serve_page", "media_begin", "media_save", "media_show", "handoff", "notify",
+  "todo_write", "send_file", "serve_page", "deliver", "media_begin", "media_save", "media_show", "handoff", "notify",
   "routine_create", "routine_update", "routine_report", "agent_start_task", "research_library_save", "request_context", "request_report",
   "delegate", "delegate_list", "delegate_send", "delegate_stop", "delegate_extend",
   "agent_handoff", "agent_change", "agent_projects", "agent_propose", "agent_read", "agent_trial", "agent_trial_read", "agent_trial_wait", "skills_installed",
@@ -153,7 +153,7 @@ describe("tools the box verifies by call id are never behind Code Mode (derived 
   test("a tool whose request carries its call id is not behind Code Mode; the derivation finds the tools the box is known to verify", async () => {
     const sent = await requestsOfEveryTool();
     const verified = [...sent].filter(([, reqs]) => reqs.some((r) => r.includes(CALL))).map(([n]) => n);
-    for (const n of ["agent_handoff", "agent_change", "topic_start", "tracker_label", "tracker_set", "tracker_file", "tracker_suggest", "tracker_duty", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "delegate", "serve_page", "send_file"]) {
+    for (const n of ["agent_handoff", "agent_change", "topic_suggest", "tracker_label", "tracker_set", "tracker_file", "tracker_suggest", "tracker_duty", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "delegate", "serve_page", "send_file", "deliver"]) {
       assert.ok(verified.includes(n), `the derivation should find ${n} (it sends its call id): the check itself is broken`);
     }
     for (const n of verified) assert.ok(!CODE_MODE_TOOLS.includes(n), `${n} sends its call id (the box verifies the call by name and id) but is behind Code Mode`);

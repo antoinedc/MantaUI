@@ -13,11 +13,14 @@
 // a seat). The last two are soft: a failed read leaves out what they feed. Every press ends visibly: a window opens, a sentence says why not.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Ban, Check, MessageSquare } from "lucide-react";
+import { Ban, Check } from "lucide-react";
 import type { AgentChange, AgentProfile as Profile, AgentTrackerLine } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
-import { PageColumn } from "../RoutinesParts";
+import { WmNavButton } from "../shell/WmNarrow";
+import { openFailure } from "../shell/openProject";
+import { updatePrompt } from "../work/teamRows";
+import { openMantaWith, useLeadSlug } from "../work/updateAgent";
 import { conversationsOf } from "../agentConversations";
 import { AgentConversationsTab } from "./AgentConversationsTab";
 import { AgentHistory } from "./AgentHistory";
@@ -27,12 +30,9 @@ import { AgentResearch } from "./AgentResearch";
 import { AgentSeats } from "./AgentSeats";
 import { AgentSettings } from "./AgentSettings";
 import { AgentSkills } from "./AgentSkills";
-import { AgentsHeader, Crumbs } from "./AgentsParts";
-import { appliedHistory, errText, factsLine, nextTab, profileTabs, type ProfileTab } from "./agentsView";
+import { appliedHistory, factsLine, nextTab, profileTabs, type ProfileTab } from "./agentsView";
 import { useAgentConversations } from "./useAgentConversations";
 import { useAgentsRead, type AgentsRead } from "./useAgentsRead";
-import { newConversation } from "./conversationActions";
-import { openChatWindow } from "./useOpenTask";
 import { trackerLineText } from "./trackerView";
 
 const TAB_CLASS =
@@ -85,13 +85,15 @@ function TrackerLine({ line }: { line: AgentTrackerLine | undefined }) {
 export function AgentProfile({
   slug,
   onBack,
-  onOpenWindow = openChatWindow,
+  onOpenMenu,
+  menuOpen = false,
 }: {
   slug: string;
-  /** Back to the Fleet page. */
+  /** Back to the Team page. */
   onBack: () => void;
-  /** Select an agent's chat window (the box made or found it). */
-  onOpenWindow?: (tmuxSession: string, windowIndex: number) => Promise<void>;
+  /** The narrow layout's ≡ (the sidebar is behind it): drawn in the top bar when given. */
+  onOpenMenu?: () => void;
+  menuOpen?: boolean;
 }) {
   const profile = useAgentsRead<Profile>(() => window.api.agentsProfile({ slug }), slug);
   const history = useAgentsRead<AgentChange[]>(() => window.api.agentsHistory({ slug }), slug);
@@ -100,9 +102,9 @@ export function AgentProfile({
   // the tab's count only (no last lines: the tab reads those itself when it is shown)
   const conversations = useAgentConversations();
   const [tab, setTab] = useState<ProfileTab>("overview");
-  const [startingNew, setStartingNew] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [openingChat, setOpeningChat] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const leadSlug = useLeadSlug();
   const base = useId();
   const tabRefs = useRef<Partial<Record<ProfileTab, HTMLButtonElement | null>>>({});
 
@@ -124,13 +126,18 @@ export function AgentProfile({
   const p = profile.data;
   const name = p?.info.name || slug;
   const shell = (body: ReactNode) => (
-    <div className="manta-agents-pane manta-agents-profile flex h-full w-full flex-col bg-bg" data-screen="agents-profile">
-      <AgentsHeader>
-        <Crumbs trail={[{ label: "Agents", onClick: onBack }]} current={name} />
-      </AgentsHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <PageColumn>{body}</PageColumn>
+    <div className="wm-screen wm-agent" data-screen="wm-agent">
+      <div className="wm-top">
+        <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
+        <nav aria-label="Breadcrumbs" className="wm-crumbs" data-testid="agents-crumbs">
+          <button type="button" className="wm-link wm-crumb" onClick={onBack}>
+            Team
+          </button>
+          <span aria-hidden="true">/</span>
+          <b aria-current="page">{name}</b>
+        </nav>
       </div>
+      <div className="wm-page">{body}</div>
     </div>
   );
 
@@ -149,7 +156,7 @@ export function AgentProfile({
             Try again
           </Button>
           <Button tone="ghost" onClick={onBack}>
-            Back to the Fleet
+            Back to the Team
           </Button>
         </div>
       ) : (
@@ -159,84 +166,56 @@ export function AgentProfile({
   }
 
   const { info } = p;
-  const isArchitect = info.role === "architect";
-
-  const openChat = async () => {
-    if (openingChat) return;
-    setOpeningChat(true);
-    setActionError(null);
-    try {
-      const r = await window.api.agentsOpenChat({ slug });
-      await onOpenWindow(r.tmuxSession, r.windowIndex);
-    } catch (e) {
-      setActionError(`Couldn't open ${info.name || slug}'s chat: ${errText(e)}`);
-    } finally {
-      setOpeningChat(false);
-    }
-  };
-
-  // Only Manta (the lead) can start a conversation here. A specialist's Chat opens the latest one it already has, so it shows only when it
-  // has one (the box refuses to make a first one, and its existing conversations stay readable on the Conversations tab).
+  // Only Manta (the lead) has no Update: the others are changed by saying so to Manta.
   const isLead = info.role === "lead";
-  const hasConversation = conversationsOf(conversations.data, slug).length > 0;
 
-  const startNew = async () => {
-    if (startingNew) return;
-    setStartingNew(true);
+  // the one way to change an agent: say it to Manta, in Manta's conversation, with the sentence started for you (nothing is sent)
+  const canUpdate = !isLead && typeof window.api.agentsOpenChat === "function";
+  const update = async () => {
+    if (updating) return;
+    setUpdating(true);
     setActionError(null);
     try {
-      await newConversation(slug);
+      await openMantaWith(leadSlug, updatePrompt(slug));
     } catch (e) {
-      setActionError(`Couldn't start a new conversation with ${info.name || slug}: ${errText(e)}`);
+      setActionError(openFailure("Manta", e));
     } finally {
-      setStartingNew(false);
+      setUpdating(false);
     }
   };
+
+  const howTo = (
+    <section aria-label={`How to use ${info.name || slug}`} data-testid="profile-howto" className="grid grid-cols-1 gap-x-6 gap-y-4 rounded-lg bg-bg-elev p-4 [@container(min-width:640px)]:grid-cols-2 [[data-theme=dark]_&]:shadow-[inset_0_0_0_1px_var(--border-subtle)]">
+      <UseLine label="Use it when" icon={<Check size={14} aria-hidden="true" className="text-ok" />} text={info.useWhen} empty={p.info.role === "specialist" ? "Nothing written yet. Add it in Settings." : "Nothing written yet. Change it through Manta."} />
+      <UseLine label="Not for" icon={<Ban size={14} aria-hidden="true" className="text-text-faint" />} text={info.notFor} empty={p.info.role === "specialist" ? "Nothing written yet. Add it in Settings." : "Nothing written yet. Change it through Manta."} />
+    </section>
+  );
 
   const header = (
     <div className="flex flex-col gap-6">
-      <div className="flex items-start gap-4" data-testid="profile-header">
-        <AgentBadge size="lg" agent={{ name: info.name, slug: info.slug, color: info.color }} />
-        <div className="min-w-0 flex-1">
-          <h1 className="m-0 text-display font-semibold text-text">{info.name || slug}</h1>
-          {!info.error && (
-            <div data-testid="profile-facts" className="mt-1 flex flex-wrap text-label text-text-faint [&>span+span]:before:mx-2 [&>span+span]:before:text-text-quiet [&>span+span]:before:[content:'·'_/_'']">
-              {factsLine(p).map((f) => (
-                <span key={f}>{f}</span>
-              ))}
-            </div>
-          )}
-          <p className="m-0 mt-3 max-w-[68ch] text-prose text-text">{info.description}</p>
-          {!info.error && <TrackerLine line={p.tracker} />}
-        </div>
+      <div data-testid="profile-header">
+        <h1 className="wm-agent-h1">
+          <AgentBadge size="lg" agent={{ name: info.name, slug: info.slug, color: info.color }} />
+          {info.name || slug}
+        </h1>
         {!info.error && (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-            {isArchitect ? (
-              <span className="max-w-[12.5rem] pt-1 text-right text-meta leading-snug text-text-faint">Works through Manta: ask in any chat.</span>
-            ) : (
-              <>
-                {isLead && (
-                  <Button tone="default" loading={startingNew} onClick={() => void startNew()} title={`Starts a fresh conversation with ${info.name || slug}; the others stay listed`}>
-                    New conversation
-                  </Button>
-                )}
-                {(isLead || hasConversation) && (
-                  <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={isLead ? `Opens your conversation with ${info.name || slug}` : `Opens your latest conversation with ${info.name || slug}`}>
-                    <MessageSquare size={14} aria-hidden="true" />
-                    Chat
-                  </Button>
-                )}
-              </>
-            )}
+          <div data-testid="profile-facts" className="wm-facts">
+            {factsLine(p).map((f) => (
+              <span key={f}>{f}</span>
+            ))}
+          </div>
+        )}
+        <p className="wm-lede">{info.description}</p>
+        {!info.error && <TrackerLine line={p.tracker} />}
+        {canUpdate && (
+          <div className="wm-btns">
+            <button type="button" className="wm-btn wm-btn-p" disabled={updating} aria-busy={updating || undefined} onClick={() => void update()}>
+              Update {info.name || slug}…
+            </button>
           </div>
         )}
       </div>
-      {!info.error && (
-        <section aria-label={`How to use ${info.name || slug}`} data-testid="profile-howto" className="grid grid-cols-1 gap-x-6 gap-y-4 rounded-lg bg-bg-elev p-4 [@container(min-width:640px)]:grid-cols-2 [[data-theme=dark]_&]:shadow-[inset_0_0_0_1px_var(--border-subtle)]">
-          <UseLine label="Use it when" icon={<Check size={14} aria-hidden="true" className="text-ok" />} text={info.useWhen} empty={p.info.role === "specialist" ? "Nothing written yet. Add it in Settings." : "Nothing written yet. Change it through Manta."} />
-          <UseLine label="Not for" icon={<Ban size={14} aria-hidden="true" className="text-text-faint" />} text={info.notFor} empty={p.info.role === "specialist" ? "Nothing written yet. Add it in Settings." : "Nothing written yet. Change it through Manta."} />
-        </section>
-      )}
+      {!info.error && howTo}
     </div>
   );
 

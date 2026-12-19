@@ -29,9 +29,9 @@ routing matrix + scenarios in `docs/manta-tools-notify.md`. Key facts:
   active session locally — no need to plumb it to the server. Mobile's
   equivalent stays server-side (`/push/focus`) because a push can't be unsent.
 - **Tiers (Slack/Discord parity).** `notifTier`: **blocking**
-  (permission/question/error, or `notify` with `urgent:true`) → every device
-  now, no delay. **informational** ("done", normal `notify`) → desktop-first
-  ladder.
+  (`notify` with `urgent:true`) → every device now, no delay. **informational**
+  (a normal `notify`, and S3's three pings: decision, artifact, failure) →
+  desktop-first ladder.
 - **Cross-device routing (desktop-first, then deferred mobile).** The desktop
   reports raw observations (idle + lock) every 30s; the server merges the idle
   (10 min) and lock (5 min) thresholds into ONE away instant via `computeAwayAt`
@@ -46,7 +46,8 @@ routing matrix + scenarios in `docs/manta-tools-notify.md`. Key facts:
   or a same-`tag` re-notify supersedes. The phone receives at most ONE delivery
   per notification.
 - **Blocking tier is unchanged:** both devices immediately, mobile suppressed
-  only when the phone is foregrounded on that same session.
+  only when the phone is foregrounded on that same session. (Since S3 the only
+  blocking notification is an urgent `notify`; see `web-push.md`.)
 - **The `notify` tool** (`docs/opencode-tools/notify.ts`, COPIED to
   `~/.config/opencode/tools/` plus the shared `manta-auth.ts` module it imports,
   restart `opencode-serve`) is a thin registrar →

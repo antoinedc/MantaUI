@@ -3,9 +3,8 @@
 // Everything the Fleet page and the agent profile decide that has no DOM in it: which page is showing, how a fleet cell
 // reads, what a history row says, whether Restore is offered, how a tab key moves. The components stay thin.
 
-import type { AgentChange, AgentProfile, AgentResearchEntry, FleetCell, NeedsYouReview } from "../../shared/types";
-import type { BackgroundResultPart } from "../backgroundRun";
-import { PACKAGE_AGENT_PREFIX, resolvePickerProject } from "../agentDispatch";
+import type { AgentChange, AgentProfile, AgentResearchEntry, FleetCell } from "../../shared/types";
+import { resolvePickerProject } from "../agentDispatch";
 import { agentChangeTitle } from "../agentChange";
 import { isUnknownChannelError } from "../chatUtils";
 
@@ -15,18 +14,10 @@ export const FLEET_REFETCH_DEBOUNCE_MS = 1000;
 export const HISTORY_LIMIT = 50;
 export const SEAT_BRIEF_MAX = 4000;
 
-// ---- which page is showing ----
-
-/**
- * null = closed. Needs you is its own page (Fleet redesign): the Fleet page, the Needs you page, the Conversations page, or one agent's
- * profile (always opens on its Overview).
- */
-export type AgentsView = null | { page: "fleet" } | { page: "needs" } | { page: "profile"; slug: string };
-
 export type ProfileTab = "overview" | "conversations" | "skills" | "seats" | "learned" | "history" | "research" | "settings";
 const TAB_LABEL: Record<ProfileTab, string> = {
   overview: "Overview",
-  conversations: "Conversations",
+  conversations: "Past conversations",
   skills: "Skills",
   seats: "Seats",
   learned: "Learned",
@@ -38,7 +29,7 @@ const TAB_LABEL: Record<ProfileTab, string> = {
 /**
  * The tabs a profile shows, in this order: Overview, Conversations, Skills, Seats, Learned, History, Research, Settings. The Architect
  * works in every project, so it has no Seats and (it has no conversation of its own) no Conversations; Learned is shown when the box
- * sends the agent's rules (even none), never for the lead. Trial runs are part of History, so there is no Tests tab.
+ * sends the agent's rules (even none), never for the lead. Trial runs are part of History, so there is no Tests tab. Conversations is called Past conversations: they can be read, none can be started or continued from here.
  */
 export function profileTabs(profile: { learned?: ReadonlyArray<unknown>; info?: { role?: string } }): ReadonlyArray<{ id: ProfileTab; label: string }> {
   const role = profile.info?.role;
@@ -114,22 +105,6 @@ export function cellView(cell: FleetCell | null | undefined): CellView {
     default:
       return { kind: "cell", title: cell.title || "Idle", line: detail || "Idle", tone: "idle", openable: false };
   }
-}
-
-/** The part the finished-task card is fed with from a Needs-you review item (spec §2.1). No `sessionID`: no chat to open a panel in. */
-export function reviewPart(r: NeedsYouReview): BackgroundResultPart {
-  return {
-    type: "background-result",
-    id: `review-${r.jobId}`,
-    messageID: "",
-    childSessionId: r.jobId,
-    jobId: r.jobId,
-    state: "done",
-    name: r.name,
-    agent: `${PACKAGE_AGENT_PREFIX}${r.agentSlug}`,
-    text: r.resultText,
-    ...(r.endedBlocked ? { endedBlocked: true } : {}),
-  };
 }
 
 // ---- Profile ----

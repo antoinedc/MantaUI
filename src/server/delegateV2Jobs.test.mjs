@@ -54,6 +54,7 @@ import { buildResultSynthetic } from "./delegate.mjs";
 import { MAX_ENTRIES_ERROR, projectPatterns, validateEntry } from "./projectActions.mjs";
 import { createJobViews } from "./jobViews.mjs";
 import { decisionLines, decisionFromForm, DECISION_HEADER } from "./taskDecision.mjs";
+import { P, runWorld } from "./work/runItemWorld.mjs";
 
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
@@ -5490,4 +5491,129 @@ test("dedupe: with the approval card in play a duplicate is refused BEFORE any c
   const again = await createDelegateEngine({ ...w.deps, publish: (e) => raised.push(e) }).startJobWithApproval({ ...input(dev()), tools: [{ permission: "bash", pattern: "pytest *" }], trustMode: false });
   assert.equal(again.code, "ALREADY_RUNNING");
   assert.equal(raised.some((e) => e.kind === "delegate.approval.requested"), false, "the user was not asked to approve work that is refused");
+});
+
+// ---------------------------------------------------------------------------
+// every run of a project belongs to an item (spec 2026-12-18-work-modes-backend §1.3): the binder is called where a record is made
+// ---------------------------------------------------------------------------
+
+/** A world whose binder records what it was asked and answers `answer`; `bound` lists `{ id, ctx, status, created }` where `created` is how many child sessions existed by then. */
+function bindingWorld(answer = (job) => ({ item: { id: "itm_1", number: 7, project: "p", how: "named" } })) {
+  const w = liveWorld();
+  w.bound = [];
+  w.deps.bindRun = async (job, ctx) => {
+    w.bound.push({ id: job.id, ctx, status: job.status, created: w.calls.create.length });
+    return answer(job, ctx);
+  };
+  return w;
+}
+const finishTask = async (w, id) => {
+  const child = w.job(id).childSessionID;
+  w.finish(child, "succeeded", T0 + 1);
+  await w.engine.observeRaw(raw("session.execution.succeeded", child));
+};
+
+test("run item: a launch is bound before the first network call, with the item it names, and the record carries the answer", async () => {
+  const w = bindingWorld();
+  const id = await start(w, { itemRef: { item: "#7", project: "p" } });
+  assert.deepEqual(w.bound, [{ id, ctx: { named: { item: "#7", project: "p" } }, status: "running", created: 0 }]);
+  assert.deepEqual(w.job(id).item, { id: "itm_1", number: 7, project: "p", how: "named" });
+  assert.equal(w.calls.create.length, 1, "the launch went on");
+});
+
+test("run item: work that is no run of a project is marked so (nothing to bind again); no binder wired leaves the record as it was", async () => {
+  const w = bindingWorld(() => ({ skip: "no-project" }));
+  const id = await start(w);
+  assert.deepEqual([w.job(id).item, w.job(id).itemSkip, w.job(id).itemPending], [undefined, true, undefined]);
+  const plain = world();
+  const pid = await start(plain);
+  assert.deepEqual(["item", "itemSkip", "itemPending"].filter((k) => k in plain.job(pid)), []);
+});
+
+test("A1.9 run item: a binder that fails never holds the launch; the record is pending and the next sweep binds it", async () => {
+  let fail = true;
+  const w = bindingWorld(() => { if (fail) throw new Error("database is locked"); return { item: { id: "itm_2", number: 9, project: "p", how: "filed" } }; });
+  const id = await start(w);
+  assert.equal(w.calls.send.length, 1, "the opening prompt was sent");
+  assert.deepEqual([w.job(id).itemPending, w.job(id).itemPendingAt, w.job(id).item], [true, T0, undefined]);
+  // the sweep hands the binder the records and writes back what it answers
+  const seen = [];
+  w.deps.workSweep = async (records) => {
+    seen.push(records.filter((j) => j.itemPending).map((j) => j.id));
+    return { stamps: [{ id, patch: { item: { id: "itm_2", number: 9, project: "p", how: "filed" }, itemPending: undefined, itemPendingAt: undefined } }] };
+  };
+  fail = false;
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.deepEqual(seen, [[id]]);
+  assert.deepEqual([w.job(id).item.id, w.job(id).itemPending, w.job(id).itemPendingAt], ["itm_2", undefined, undefined]);
+});
+
+test("run item: a binder that doesn't answer in time doesn't hold the launch: the record is pending, and the late answer is idempotent for the sweep", async () => {
+  const w = liveWorld();
+  w.deps.bindTimeoutMs = 20;
+  w.deps.bindRun = () => new Promise(() => {}); // never answers
+  const started = Date.now();
+  const id = await start(w);
+  assert.ok(Date.now() - started < 1500, "the launch went on after the bind time");
+  assert.equal(w.calls.send.length, 1, "the opening prompt was sent");
+  assert.deepEqual([w.job(id).itemPending, w.job(id).item], [true, undefined]);
+  w.deps.bindRun = async () => ({ item: { id: "itm_1", number: 2, project: "p", how: "filed" } });
+  w.deps.workSweep = async (records) => ({ stamps: records.filter((j) => j.itemPending).map((j) => ({ id: j.id, patch: { item: { id: "itm_1", number: 2, project: "p", how: "filed" }, itemPending: undefined, itemPendingAt: undefined } })) });
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.deepEqual([w.job(id).item.number, w.job(id).itemPending], [2, undefined]);
+});
+
+test("run item: a continuing round is bound with ITS own named item and never inherits the earlier round's stamp", async () => {
+  const w = bindingWorld();
+  const id = await start(w);
+  await finishTask(w, id);
+  w.bound.length = 0;
+  w.deps.bindRun = async (job, ctx) => (w.bound.push({ id: job.id, ctx, continues: job.continues, inherited: job.item }), { skip: "no-project" });
+  const res = await continueJob(id, { prompt: "next round", sessionID: PARENT, itemRef: { item: "#9", project: "p" } }, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(w.bound, [{ id: res.job.id, ctx: { named: { item: "#9", project: "p" } }, continues: id, inherited: undefined }]);
+  assert.equal(w.job(res.job.id).item, undefined, "the earlier round's item is not copied: the binder decides");
+  assert.deepEqual(w.job(res.job.id).itemRef, { item: "#9", project: "p" });
+});
+
+test("run item: a resumed job is bound again under its own id, and a binder that failed once leaves the resume going", async () => {
+  const w = bindingWorld();
+  const id = await pausedJob(w);
+  w.bound.length = 0;
+  w.deps.bindRun = async (job) => (w.bound.push(job.id), Promise.reject(new Error("database is locked")));
+  assert.equal((await resumeJob(id, w.deps)).ok, true);
+  assert.deepEqual(w.bound, [id]);
+  assert.equal(w.job(id).itemPending, true);
+  assert.equal(w.job(id).status, "running");
+});
+
+test("A1.1 run item: with the real binder every launch path makes exactly one row with an item, and the end settles it", async (t) => {
+  const rw = runWorld(t);
+  rw.folders.set(REPO, P);
+  const w = liveWorld();
+  w.deps.bindRun = (job, ctx) => rw.binder.bindRun(job, ctx);
+  w.deps.afterJobEnded = async (job) => void rw.binder.runEnded(job);
+  const rows = () => Object.fromEntries(rw.rows().map((r) => [r.job_id, [r.how, r.status]]));
+  const first = await start(w, { title: "Fix the parser" });
+  assert.deepEqual(rows(), { [first]: ["filed", "running"] });
+  assert.equal(w.job(first).item.how, "filed");
+  await finishTask(w, first);
+  assert.deepEqual(rows(), { [first]: ["filed", "done"] });
+  assert.equal(rw.item(w.job(first).item.id).state_category, "open", "R6: nothing runs, the item is open again");
+  assert.equal(w.job(first).completionDelivery, "delivered");
+  const next = await continueJob(first, { prompt: "next round", sessionID: PARENT }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  const round = next.job;
+  assert.deepEqual(rows(), { [first]: ["filed", "done"], [round.id]: ["continues", "running"] });
+  assert.equal(rw.item(w.job(round.id).item.id).state_category, "active");
+  assert.equal(w.job(round.id).item.id, w.job(first).item.id);
+  const child = w.job(round.id).childSessionID;
+  await pauseJob(round.id, w.deps);
+  w.finish(child, "interrupted", T0 + 3);
+  await w.engine.observeRaw(raw("session.execution.interrupted", child));
+  assert.equal((await resumeJob(round.id, w.deps)).ok, true);
+  assert.equal(rw.rows().length, 2, "a resume is the same run");
+  await stopJob(round.id, w.deps);
+  assert.deepEqual(rows(), { [first]: ["filed", "done"], [round.id]: ["continues", "stopped"] });
+  assert.equal(rw.events(w.job(round.id).item.id, "work-ended").length, 2);
 });

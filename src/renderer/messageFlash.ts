@@ -1,6 +1,7 @@
 import { planHighlightRanges } from "./chatUtils";
 
 export const FLASH_MS = 1200;
+const FLASH_CLASS = "manta-message-flash";
 export const FLASH_WAIT_MS = 2000;
 export const FLASH_POLL_MS = 50;
 
@@ -64,9 +65,13 @@ export function flashMessageRow(
   messageId: string,
   root: ParentNode = document,
   query?: string,
-  /** `afterRender`: the caller just changed what is drawn (opened a folded block), so look for the row once React has had a turn to draw it. */
-  opts: { afterRender?: boolean } = {},
+  /**
+   * `afterRender`: the caller just changed what is drawn (opened a folded block), so look for the row once React has had a turn to draw it.
+   * `className` / `durationMs`: another look and length (work modes' "Show where it started": a ring for 2.4 s). The default is the 1.2 s flash.
+   */
+  opts: { afterRender?: boolean; className?: string; durationMs?: number } = {},
 ): () => void {
+  const flashClass = opts.className ?? FLASH_CLASS;
   let cancelled = false;
   let removeTimer: number | null = null;
   let pollTimer: number | null = null;
@@ -88,14 +93,14 @@ export function flashMessageRow(
   };
 
   const applyFlash = (el: Element) => {
-    el.classList.add("manta-message-flash");
+    el.classList.add(flashClass);
     if (query) clearHighlight = highlightMatchesIn(el, query);
     removeTimer = window.setTimeout(() => {
-      el.classList.remove("manta-message-flash");
+      el.classList.remove(flashClass);
       clearHighlight?.();
       clearHighlight = null;
       removeTimer = null;
-    }, FLASH_MS);
+    }, opts.durationMs ?? FLASH_MS);
   };
 
   const check = () => {
@@ -117,7 +122,7 @@ export function flashMessageRow(
     cancelled = true;
     if (pollTimer !== null) clearTimeout(pollTimer);
     if (removeTimer !== null) clearTimeout(removeTimer);
-    find()?.classList.remove("manta-message-flash");
+    find()?.classList.remove(flashClass);
     clearHighlight?.();
     clearHighlight = null;
   };

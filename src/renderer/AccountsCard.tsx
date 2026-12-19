@@ -32,7 +32,7 @@ import { X } from "lucide-react";
 import type { AccountsRowStates, DiscoverResult, ProviderEndpoint, ProviderView, SubscriptionStatus } from "../shared/types";
 import { autoEligibility, describeMissing } from "../shared/autoEligibility.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
-import { isKeyOnlyAuthProvider, selectProviderView } from "./chatUtils";
+import { formatWindowReset, isKeyOnlyAuthProvider, selectProviderView } from "./chatUtils";
 import { resolveIdentity, type ModelDeclaration } from "../shared/modelIdentity.mjs";
 import { qualityScore } from "../shared/modelQuality.mjs";
 import { ConfirmInline } from "./ConfirmInline";
@@ -45,12 +45,12 @@ import { UnpricedModelsPanel } from "./ModelPriceForm";
 import { ModelChecklist } from "./ModelChecklist";
 import { UpdateBoxNote } from "./components/UpdateBoxNote";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
-import { SettingsRow } from "./SettingsRow";
 import { MantaLoader } from "./MantaLoader";
 import { useCachedResource } from "./useCachedResource";
 import { useRoutingCatalog, type RoutingCatalog } from "./routingCatalog";
 import { refreshModelCatalog } from "./modelCatalog";
 import { useStore } from "./store";
+import { Meter, ProviderTile, StatePill } from "./work/settingsParts";
 
 // ===== Pure row logic (unit-tested) =====
 
@@ -219,6 +219,19 @@ function fallbackControl(row: AccountRowModel, rawHealth?: string): "retry" | "d
 
 // ===== The one row component =====
 
+/** A custom endpoint's Refresh (a read-only model probe). On the row today; in the "Models and prices" fold with the work-modes switch on. */
+function RefreshButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={busy}
+      className="px-2 py-1 text-meta bg-bg-soft border border-border rounded-xs text-text-muted hover:text-text disabled:opacity-40"
+    >
+      {busy ? "…" : "Refresh"}
+    </button>
+  );
+}
+
 function AccountRow({
   row,
   state: boxState,
@@ -231,7 +244,6 @@ function AccountRow({
   onConnectChange,
   onDisconnect,
   onRetry,
-  onDiscover,
   onRemove,
 }: {
   row: AccountRowModel;
@@ -257,7 +269,6 @@ function AccountRow({
   onConnectChange: (id: string, label: string) => void;
   onDisconnect: (id: string) => void;
   onRetry: (id: string) => void;
-  onDiscover: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
   // No row state from the box (an older box, or one not read yet): its raw health label and the plain data-driven
@@ -296,12 +307,12 @@ function AccountRow({
     </div>
   );
 
-  let control: ReactNode;
+  // On a custom endpoint Refresh is in its "Models and prices" fold (AccountsCard draws it there); the row keeps Send probe and Remove.
+  let actions: ReactNode;
 
   if (state.control === "retry") {
-    control = (
+    actions = (
       <>
-        <span className={STATE_TONE_CLASS[state.tone]}>{state.text}</span>
         <button
           onClick={() => onRetry(row.id)}
           disabled={isBusy}
@@ -317,9 +328,8 @@ function AccountRow({
       </>
     );
   } else {
-    control = (
+    actions = (
       <>
-        <span className={STATE_TONE_CLASS[state.tone]}>{state.text}</span>
         {row.className === "Custom" ? (
           removeConfirmId === row.id ? (
             confirmBlock(
@@ -329,13 +339,6 @@ function AccountRow({
             )
           ) : (
             <>
-              <button
-                onClick={() => onDiscover(row.id)}
-                disabled={isBusy}
-                className="px-2 py-1 text-meta bg-bg-soft border border-border rounded-xs text-text-muted hover:text-text disabled:opacity-40"
-              >
-                {isBusy ? "…" : "Refresh"}
-              </button>
               <button
                 onClick={() => {
                   if (busy !== null) return;
@@ -386,10 +389,17 @@ function AccountRow({
   }
 
   return (
-    <div className="space-y-2">
-      <SettingsRow name={row.name} help={helpText(row)}>
-        {control}
-      </SettingsRow>
+    <div className="wm-acc-row">
+      <div className="wm-acc-head">
+        <ProviderTile id={row.id} name={row.name} />
+        <div className="wm-acc-id">
+          <div>
+            <b>{row.name}</b> <span className="wm-acc-sub">· {helpText(row)}</span>
+          </div>
+          {state.text && <StatePill tone={state.tone}>{state.text}</StatePill>}
+        </div>
+        <div className="wm-acc-btns">{actions}</div>
+      </div>
 
       {row.className !== "Custom" && !seatView && row.connected && row.managedExternally && (
         <div className="pl-4 text-meta text-text-muted break-words" data-testid={`external-signin-hint-${row.id}`}>
@@ -474,6 +484,7 @@ type AccountsData = {
 export function AccountsCard() {
   const usageSlice = useStore((s) => s.usage);
   const snapshots = usageSlice ?? [];
+  const [nowMs] = useState(() => Date.now());
   const seatViews = useStore((s) => s.accounts);
   const accountsCopyCap = useBoxCapability("accounts-copy-1");
   const routingCatalog = useRoutingCatalog();
@@ -789,8 +800,18 @@ export function AccountsCard() {
     [busy, mutate, refresh],
   );
 
+  const modelChecklist = (ep: ProviderEndpoint, rowId: string) => (
+    <ModelChecklist
+      models={discovered[ep.id] ?? ep.enabledModels.map((id) => ({ id }))}
+      checked={new Set(ep.enabledModels)}
+      onToggle={(id) => void toggleModel(ep, id)}
+      disabled={busy === rowId}
+      states={endpointStatesFor(ep.id)}
+    />
+  );
+
   return (
-    <div className="space-y-2">
+    <div className="wm-flat">
       <div className="text-meta text-text-faint">
         Subscriptions and custom endpoints are both a way to reach a model that
         costs something and can run out.
@@ -817,15 +838,21 @@ export function AccountsCard() {
       ) : rows.length === 0 ? (
         <div className="text-meta text-text-faint py-2">No accounts configured yet.</div>
       ) : (
-        <div className="space-y-4">
+        <div className="wm-flat">
           {rows.map((row) => {
             const ep =
               row.className === "Custom"
                 ? data?.providers.find((p) => p.id === row.id)
                 : undefined;
+            // The control the row shows (the box's, else the older-box fallback): an out-of-credit row offers Try again and no Refresh, in the fold too.
+            const rowControl = rowStates?.[row.id]?.control ?? fallbackControl(row, data?.health?.providers?.[row.id]?.state);
             const seatView = row.kind === "subscription" ? selectProviderView(seatViews, snapshots, row.id) : null;
+            // The provider's windows as meters, from the usage slice the composer dial already reads (no new read).
+            const meterWindows = row.kind === "subscription"
+              ? (snapshots.find((sn) => sn.providerIDs?.includes(row.id))?.windows ?? []).filter((w) => w.active !== false)
+              : [];
             return (
-              <div key={row.id}>
+              <div key={row.id} className="wm-acc">
                 <AccountRow
                   row={row}
                   state={rowStates?.[row.id] ?? null}
@@ -845,9 +872,17 @@ export function AccountsCard() {
                   onConnectChange={onConnectChange}
                   onDisconnect={(id) => void disconnect(id)}
                   onRetry={(id) => void retry(id)}
-                  onDiscover={() => ep && void discover(ep)}
                   onRemove={() => ep && void removeEndpoint(ep)}
                 />
+                {meterWindows.map((w) => (
+                  <Meter
+                    key={w.kind}
+                    label={w.label}
+                    pct={w.stale ? null : w.pct}
+                    tone={w.tone}
+                    note={formatWindowReset(w.resetsAt, nowMs)}
+                  />
+                ))}
                 {seatView && <SeatsPanel view={seatView} openSignal={seatNotice[row.id]?.n} />}
                 {seatNotice[row.id] && (
                   <div role="status" data-testid={`seat-notice-${row.id}`} className="text-meta text-ok pl-4 break-words">
@@ -863,7 +898,7 @@ export function AccountsCard() {
                   </div>
                 )}
                 {ep && (
-                  <div className="pl-4 space-y-1">
+                  <div className="wm-ep">
                     <code className="text-meta text-text-faint truncate block">{ep.baseURL}</code>
                     <EndpointRegisterLine
                       providerID={ep.id}
@@ -891,13 +926,13 @@ export function AccountsCard() {
                         {discovered[ep.id].length === 1 ? "" : "s"}
                       </div>
                     )}
-                    <ModelChecklist
-                      models={discovered[ep.id] ?? ep.enabledModels.map((id) => ({ id }))}
-                      checked={new Set(ep.enabledModels)}
-                      onToggle={(id) => void toggleModel(ep, id)}
-                      disabled={busy === row.id}
-                      states={endpointStatesFor(ep.id)}
-                    />
+                    <details className="wm-fold">
+                      <summary>Models and prices</summary>
+                      <div className="wm-fold-body">
+                        {removeConfirmId !== row.id && rowControl !== "retry" && <RefreshButton busy={busy === row.id} onClick={() => void discover(ep)} />}
+                        {modelChecklist(ep, row.id)}
+                      </div>
+                    </details>
                   </div>
                 )}
               </div>

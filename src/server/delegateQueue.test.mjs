@@ -185,6 +185,18 @@ test("the 11th handoff is queued at position 1: a record with its ids, and nothi
   assert.equal("queued" in res.job, false, "the stored input stays on the box");
 });
 
+test("run item: a queued launch is bound while it waits and again when it starts, under the same id", async () => {
+  const bound = [];
+  const w = world({ running: MAX_RUNNING_JOBS, extra: { bindRun: async (job, ctx) => (bound.push([job.id, job.status, ctx.named]), { item: { id: "itm_1", number: 3, project: "p", how: "named" } }) } });
+  const named = { item: "#3", project: "p" };
+  const id = (await startJob(chatInput({ itemRef: named }), w.deps)).job.id;
+  assert.deepEqual(bound, [[id, "queued", named]]);
+  assert.equal(w.job(id).item.number, 3, "the waiting record already has its item");
+  await stopJob(w.jobs[0].id, w.deps);
+  await until(() => bound.length === 2);
+  assert.deepEqual(bound.slice(1), [[id, "running", named]], "the stored launch still names its item when it starts");
+});
+
 test("without queueIfFull a full box still refuses with the cap error (the tracker, the inbox, the forge)", async () => {
   const w = world({ running: MAX_RUNNING_JOBS });
   const res = await startJob(chatInput({ queueIfFull: undefined }), w.deps);

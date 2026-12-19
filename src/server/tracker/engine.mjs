@@ -12,6 +12,10 @@ import { LEVEL_WORDS, checkQuestions } from "./settle.mjs";
 import { LAUNCHES_PER_ROUND, LAUNCH_SPACING_MS, LIMIT_POST_EVERY_MS, createLimitBook, jitterOf } from "./limits.mjs";
 import { LEAD_REMIND_AFTER_MS, leadAnswerMessageId, leadAnswerText, leadHoldsText, leadPostMessageId } from "./leadPost.mjs";
 import { formatResetTime } from "../providerLimits.mjs";
+import { createTouchLog } from "./touchLog.mjs";
+import { capTitle, whyWithFullTitle } from "./titleCap.mjs";
+import { raiseContext } from "../work/contextText.mjs";
+import { holdKey, settleItemHolds } from "../work/contextKeys.mjs";
 import { ACT_KINDS, ASK_REASONS, BATCH_MAX, LEAD_HOLD_REASONS, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, TASK_FAILED, PRIORITIES, buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
 
 /** The ids of the tasks that are live in the job store's records: running, or queued for a slot. A task a chat handed an item to counts from the moment it is queued. */
@@ -154,6 +158,8 @@ export function createTrackerEngine({
   if (!requestStore?.trackerHandle) throw new Error("createTrackerEngine: requestStore.trackerHandle is required");
   const h = requestStore.trackerHandle();
   const { get, all, run } = h;
+  let lastChanges = Number(get("SELECT total_changes() AS n").n); // (the connection's write counter at the last change hook)
+  const touchLog = createTouchLog(h); // which projects a write touched (touchLog.mjs): what the change hook names, and what keeps a pass that changed nothing silent
   const limitBook = createLimitBook({ h, now: () => now(), formatTime, log });
 
   // ---------------------------------------------------------------------------------------------------------------------------
@@ -197,7 +203,7 @@ export function createTrackerEngine({
     run("UPDATE item SET deadline_at=?, chase_count=?, updated_at=? WHERE id=?", deadline, progress ? 0 : i.chase_count, now(), itemId);
   }
   function event(itemId, kind, actor, data = {}, cause = null) {
-    const { lastInsertRowid } = run("INSERT INTO item_event(item_id,kind,actor,cause_seq,data,at) VALUES (?,?,?,?,?,?)", itemId, kind, json(actor), cause, json(data), now());
+    const { lastInsertRowid } = run("INSERT INTO item_event(item_id,kind,actor,cause_seq,data,at,project_slug) VALUES (?,?,?,?,?,?,(SELECT project_slug FROM item WHERE id=?))", itemId, kind, json(actor), cause, json(data), now(), itemId); // (the project rides along: the work feed reads events by it)
     // the user's answer is progress too: it restarts the item's deadline and the chase count, so an answered item is not held "stuck" by the next chase
     touch(itemId, (PROGRESS_EVENTS.has(kind) || (kind === "answered" && actor?.kind === "you")) && !data.noop);
     return Number(lastInsertRowid);
@@ -234,6 +240,8 @@ export function createTrackerEngine({
     else if (heldForManta(current)) run("UPDATE item SET sort_due_at=NULL WHERE id=?", itemId); // the sorter's hold became the lead's: nothing is due for the sorter
     const seq = event(itemId, "held", actor, held, cause);
     if (handedAtOnce && !lead) event(itemId, "held-to-lead", { kind: "system", id: "tracker" }, { reason, why });
+    if (current) settleItemHolds(h, itemId, now()); // the question it replaces is no longer the open one
+    if (holdIsForUser(held)) raiseContext(h, { key: holdKey(itemId, seq), itemId }, now()); // the person is now asked: its context is written later, in the 60 s pass (a hold that is the settle check's or the lead's is no ask yet)
     return seq;
   }
   /**
@@ -259,6 +267,7 @@ export function createTrackerEngine({
   function clearHeld(row) {
     const mine = heldForManta(row.held ? parse(row.held) : null);
     run(`UPDATE item SET held=NULL${mine ? ", sort_due_at=NULL" : ""} WHERE id=?`, row.id);
+    settleItemHolds(h, row.id, now()); // answered, dismissed or lapsed: its context text is never written or shown again
   }
 
   /**
@@ -655,7 +664,15 @@ export function createTrackerEngine({
     const handed = get(`SELECT MIN(json_extract(held,'$.manta.since')) AS at FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL AND ${HELD_FOR_MANTA}`)?.at;
     if (handed != null) wakes.push(handed + MANTA_HOLD_DAYS_MS);
     for (const d of launchable(100, { onlyDue: false })) wakes.push(d.next_at);
-    for (const i of all(`SELECT * FROM item WHERE state_category IN ('open','active') AND deadline_at IS NOT NULL AND held IS NULL AND (priority IS NULL OR priority<>'low') AND project_slug IS NOT NULL AND ${NOT_LIMIT_WAITING}`)) wakes.push(chaseAt(i));
+    // The chase wake: the earliest `chaseAt` (max(deadline, last chase + window)) of the items a chase pass may take, in ONE statement. This runs after EVERY write, so it reads no item
+    // one by one: each item joins its latest chase from a single grouped read of the chases of the last window (a chase older than one window is over by now, so it adds nothing to
+    // the deadline). The window is the item's own (`windowFor`): 24 h active, 48 h unsorted.
+    const chase = get(`SELECT MIN(MAX(item.deadline_at, COALESCE(c.last + CASE item.state_category WHEN 'active' THEN ? ELSE ? END, 0))) AS at
+      FROM item LEFT JOIN (SELECT item_id, MAX(at) AS last FROM item_event WHERE kind='chased' AND at>? GROUP BY item_id) c ON c.item_id=item.id
+      WHERE state_category IN ('open','active') AND deadline_at IS NOT NULL AND held IS NULL AND (priority IS NULL OR priority<>'low') AND project_slug IS NOT NULL
+        AND item.id NOT IN (SELECT dl.item_id FROM tracker_limit tl JOIN dispatch dl ON dl.id=tl.dispatch_id WHERE dl.state='waiting')`, // (NOT_LIMIT_WAITING, asked once: per item it searched every waiting row)
+    ACTIVE_MS, UNSORTED_MS, t - Math.max(ACTIVE_MS, UNSORTED_MS))?.at;
+    if (chase != null) wakes.push(chase);
     return wakes.length ? Math.min(...wakes) : null;
   }
   function rearm() {
@@ -670,8 +687,16 @@ export function createTrackerEngine({
     timer?.unref?.();
   }
   /** After a write: tell the listeners, re-arm the timer, and (unless the writer is the dispatcher itself) launch what is due now. */
-  function wrote({ kick = true } = {}) {
-    try { onChange(); } catch (e) { log.warn?.(`[tracker] change hook failed: ${e?.message ?? e}`); }
+  function wrote({ kick = true, projects = null } = {}) {
+    // The hook runs when the connection wrote something since the last call (a pass that wrote nothing says nothing). It names the projects whose rows the work-modes reads
+    // show and that really changed (the caller's own, and what the connection's log recorded); `unknown` when the log could not tell (every project).
+    const touched = touchLog.take();
+    const changes = Number(get("SELECT total_changes() AS n").n); // (after the log was emptied: its own delete is not a write of the tracker's)
+    const named = [...new Set([...(projects ?? []), ...touched.projects])];
+    if (changes !== lastChanges || named.length > 0 || touched.unknown) {
+      lastChanges = changes;
+      try { onChange({ projects: named, unknown: touched.unknown }); } catch (e) { log.warn?.(`[tracker] change hook failed: ${e?.message ?? e}`); }
+    }
     rearm();
     if (kick && autoKick && !kickPending && launchable(1).length) {
       kickPending = true;
@@ -688,6 +713,21 @@ export function createTrackerEngine({
     if (value == null) return null;
     if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) fail("INVALID", "notBefore is a date, YYYY-MM-DD");
     return Date.parse(`${value}T00:00:00Z`);
+  }
+
+  /** A new open item (inside a transaction): its number is the project's next, and it is due for sorting unless it is dated or has no project. */
+  function insertItem({ project, title: filedTitle, why: filedWhy, filerKind, filerId, key, suggested, parentId = null, notBefore = null }) {
+    // a long title is cut at a word boundary (ITEM_TITLE_MAX); what it said in full is kept at the end of the why
+    const capped = capTitle(filedTitle);
+    const title = capped.title;
+    const why = capped.cut ? whyWithFullTitle(filedWhy, String(filedTitle).replace(/\s+/g, " ").trim()) : filedWhy;
+    const t = now();
+    const hiddenNow = notBefore != null && notBefore > t;
+    const id = mint("itm");
+    const number = Number(get("SELECT COALESCE(MAX(number),0)+1 AS n FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'')", project).n);
+    run("INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,parent_id,not_before,dedupe_key,sort_due_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      id, project, number, title, why, filerKind, filerId, "open", json(suggested), parentId, notBefore, key, hiddenNow || project == null ? null : t, t, t);
+    return { id, number, title, why };
   }
 
   async function file(caller, input = {}) {
@@ -725,18 +765,13 @@ export function createTrackerEngine({
         if ((parent.project_slug ?? null) !== (project ?? null)) fail("INVALID", "A follow-up belongs to the same project as its parent");
         parentId = parent.id;
       }
-      const t = now();
-      const hiddenNow = notBefore != null && notBefore > t;
-      const id = mint("itm");
-      const number = Number(get("SELECT COALESCE(MAX(number),0)+1 AS n FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'')", project).n);
       const suggested = { labels: Array.isArray(input.suggestLabels) ? input.suggestLabels.slice(0, 5).map((l) => oneLine(l, 80)) : [], priority: input.suggestPriority ?? null };
-      run("INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,parent_id,not_before,dedupe_key,sort_due_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        id, project, number, title, why, filerKind, filerId, "open", json(suggested), parentId, notBefore, key, hiddenNow || project == null ? null : t, t, t);
+      const { id, title: storedTitle, why: storedWhy } = insertItem({ project, title, why, filerKind, filerId, key, suggested, parentId, notBefore });
       if (caller.jobId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)", id, caller.jobId);
       if (caller.runId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'routine-run',?)", id, caller.runId);
-      event(id, "created", actor, { title, why, suggested, parent: input.parent ?? null, notBefore: input.notBefore ?? null, ...(project == null ? { unplaced: true } : {}) });
+      event(id, "created", actor, { title: storedTitle, why: storedWhy, suggested, parent: input.parent ?? null, notBefore: input.notBefore ?? null, ...(project == null ? { unplaced: true } : {}) });
       // an item with no project: Manta places it (or asks) in whatever chat it is next in
-      if (project == null) queueNote("", `unplaced:${id}`, "unplaced", `An item has no project: "${oneLine(title, 100)}" (item ${id}). If it plainly belongs to this chat's project, place it yourself with tracker_set (item "${id}", project "{project}"); if you can't tell, ask the user in one line which project it is for.`, { itemId: id });
+      if (project == null) queueNote("", `unplaced:${id}`, "unplaced", `An item has no project: "${oneLine(storedTitle, 100)}" (item ${id}). If it plainly belongs to this chat's project, place it yourself with tracker_set (item "${id}", project "{project}"); if you can't tell, ask the user in one line which project it is for.`, { itemId: id });
       return { ok: true, deduped: false, item: view(itemRow(id)) };
     });
   }
@@ -876,8 +911,10 @@ export function createTrackerEngine({
     const number = Number(get("SELECT COALESCE(MAX(number),0)+1 AS n FROM item WHERE project_slug=?", project).n);
     if (get("SELECT 1 AS x FROM item WHERE project_slug=? AND dedupe_key=? AND state_category IN ('open','active')", project, target.dedupe_key)) fail("INVALID", "The project already has an open item like this one. Merge them instead");
     run("UPDATE item SET project_slug=?, number=?, sort_due_at=? WHERE id=?", project, number, now(), target.id);
+    run("UPDATE item_event SET project_slug=? WHERE item_id=?", project, target.id); // the events it already has belong to its project now
     run("UPDATE tracker_note SET told_at=COALESCE(told_at,?) WHERE key=?", now(), `unplaced:${target.id}`);
     run("UPDATE item SET held=NULL WHERE id=? AND json_extract(held,'$.reason')='no-project'", target.id);
+    if (!itemRow(target.id).held) settleItemHolds(h, target.id, now()); // (the "which project?" question was the one held: it is answered by this write)
     event(target.id, "project-set", actor, { project });
   }
 
@@ -2261,7 +2298,9 @@ export function createTrackerEngine({
       if (!row?.held || latestHeld(itemId)?.seq !== seq) return;
       const held = parse(row.held);
       if (!held.settle?.pending) return;
-      run("UPDATE item SET held=? WHERE id=?", json({ ...held, settle: { checked: true, ...(why ? { why: oneLine(why, 200) } : {}) } }), itemId);
+      const handed = { ...held, settle: { checked: true, ...(why ? { why: oneLine(why, 200) } : {}) } };
+      run("UPDATE item SET held=? WHERE id=?", json(handed), itemId);
+      if (holdIsForUser(handed)) raiseContext(h, { key: holdKey(itemId, seq), itemId }, now()); // the question reaches the person now (the hold's own `held` event is the key's seq)
     });
   }
 
@@ -2680,8 +2719,25 @@ export function createTrackerEngine({
     return ticking;
   }
 
+  /**
+   * The seam of the run binder (src/server/work/runItem.mjs): a run's item is found, filed and linked, its events written and its state moved in
+   * ONE transaction, with the engine's own row, event and filing helpers (so a deadline, a dedupe key and an event read as the tracker's do).
+   * `tx` announces the change like any other write, without waking the dispatcher.
+   */
+  const workSeam = {
+    get, all, run, itemRow, event, insertItem, ensureProject, oneLine, normalise,
+    tx: (fn, { projects = null } = {}) => { const out = h.tx(fn); wrote({ kick: false, projects }); return out; }, // `projects`: the projects the write touched (the change hook's argument), when the caller knows
+    /** The item a launch names (`#n` or `itm_…`) in a project, or null. */
+    itemNamed(project, ref) {
+      try {
+        const row = find({ kind: "system", project }, ref, { input: { project }, mutate: false });
+        return row.project_slug === project ? row : null; // (an `itm_…` id of another project is not this project's item)
+      } catch (e) { if (e?.code === "NOT_FOUND") return null; throw e; }
+    },
+  };
+
   return {
-    file, read, suggest, comment, label, set, duty,
+    file, read, suggest, comment, label, set, duty, workSeam,
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,

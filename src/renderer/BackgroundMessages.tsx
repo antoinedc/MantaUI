@@ -18,6 +18,7 @@ import { Linkified } from "./Linkified";
 import { DisclosureChevron } from "./ToolGroup";
 import { setGroupExpanded, useGroupExpanded } from "./toolGroupExpansion";
 import type { Block } from "./toolActivity";
+import type { StepsSummary } from "./work/stepSummary";
 import type { MediaEntry, WidgetEntry } from "./chatUtils";
 import { bgGroupKey, bgRowKey, bgSentKey, describeUnit, digestUnits, sentPreview, timeSpan, type BackgroundBlock, type BackgroundKind, type BackgroundUnit, type SourceNames } from "./backgroundMessages";
 
@@ -38,6 +39,8 @@ export type ReplyDrawing = {
   widgetsByMessageId: Map<string, WidgetEntry>;
   liveMediaHandles: ReadonlySet<string>;
   blocksByMessage: Map<string, Block[]>;
+  /** Work modes: the "N steps" line of a folded reply, by message id (absent with the switch off). */
+  stepsByMessage?: ReadonlyMap<string, StepsSummary>;
 };
 
 const NO_BLOCKS: Block[] = [];
@@ -59,6 +62,7 @@ function Replies({ replies, d }: { replies: ReadonlyArray<OpencodeMessage>; d: R
           liveMediaHandles={d.liveMediaHandles}
           widget={d.widgetsByMessageId.get(m.info.id) ?? null}
           blocks={d.blocksByMessage.get(m.info.id) ?? NO_BLOCKS}
+          steps={d.stepsByMessage?.get(m.info.id) ?? null}
         />
       ))}
     </>

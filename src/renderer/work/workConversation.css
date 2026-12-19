@@ -1,0 +1,373 @@
+/* The work-modes conversation (P6): the "N steps" line, the composer and the session header in the approved look (mockup r9 `.steps`, `.stepl`, `.box`, `.top`).
+ *
+ * RULE, pinned by workConversation.test.ts: every selector here is either a `.wm-` class (drawn only by work-mode components) or starts with
+ * `:root`. Colours are tokens (tokens.css re-values them per theme); `light-dark()` only for the conversation's own background, which follows `color-scheme`. */
+
+/* ---- the conversation surface ------------------------------------------------------------------------------------------------------------------------------ */
+:root .manta-chat-panel {
+  background: light-dark(#E9EEF5, #0B0F15);
+}
+
+/* ---- session header: the 52px bar with the blurred canvas and the hairline that warms to the brand in the middle -------------------------------------------- */
+:root .manta-session-header {
+  position: relative;
+  height: 52px;
+  border-bottom-width: 0;
+  background: color-mix(in srgb, var(--canvas) 86%, transparent);
+  backdrop-filter: blur(8px);
+  font-size: 13px;
+}
+:root .manta-session-header::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--border-subtle), color-mix(in srgb, var(--accent) 35%, var(--border-subtle)) 50%, var(--border-subtle));
+}
+
+/* ---- composer: the box ------------------------------------------------------------------------------------------------------------------------------------- */
+/* Chips and buttons inside draw their corners from --r-md / --r-sm: the mockup's are 7px. */
+:root .manta-composer {
+  --r-md: 7px;
+  --r-sm: 7px;
+}
+/* One box (InputArea's WorkModesBox) holds the message row and the controls row, as the mockup draws it. The row inside gives its own border, fill and padding up. */
+.wm-composer-box {
+  margin-bottom: 8px;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--line2);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 10px 30px -16px rgb(16 60 140 / 0.28);
+}
+.wm-composer-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+:root .wm-composer-box > .manta-composer-input-row {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+:root .wm-composer-box > .manta-composer-input-row textarea {
+  font-size: 14px;
+  line-height: 1.5;
+}
+/* The row's own states (a take being recorded, paused, a background refresh) keep their signal, now on the box that holds it. */
+.wm-composer-box:has(> .manta-recording) {
+  border-color: var(--danger);
+  animation: manta-recording-pulse 2s ease-in-out infinite;
+}
+.wm-composer-box:has(> .manta-recording-paused) {
+  border-color: var(--warn);
+}
+.wm-composer-box:has(> .border-accent) {
+  border-color: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .wm-composer-box:has(> .manta-recording) {
+    animation: none;
+  }
+}
+/* The optimizer's saving, quiet text rather than a pill. */
+:root .manta-composer .composer-saving-pill {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 12px;
+  color: var(--tx3);
+}
+
+/* ---- plan usage drawn as a small bar (UsageDial, work modes) ----------------------------------------------------------------------------------------------- */
+.wm-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--tx3);
+}
+.wm-usage-bar {
+  width: 34px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+.wm-usage-bar > i {
+  display: block;
+  height: 100%;
+}
+
+/* ---- the "N steps" line and its list ------------------------------------------------------------------------------------------------------------------------ */
+/* Pulls the line in from the row's --block-gap to the tool-line gap, as the tool run's line always did (ToolGroup.tsx). */
+.wm-steps {
+  margin-block: calc(var(--tool-line-gap) - var(--block-gap));
+}
+.wm-steps-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin: 0 0 0 2px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--tx3);
+  text-align: left;
+  cursor: pointer;
+}
+.wm-steps-line:hover {
+  background: var(--hover);
+  color: var(--tx2);
+}
+.wm-steps-line:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.wm-steps-chev {
+  flex: none;
+}
+.wm-steps-line[aria-expanded="true"] .wm-steps-chev {
+  rotate: 90deg;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wm-steps-chev {
+    transition: rotate 0.2s;
+  }
+}
+.wm-step-list {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 2px;
+  padding: 10px 12px;
+  list-style: none;
+  border-radius: 10px;
+  background: var(--sunk);
+  font-size: 13px;
+}
+.wm-step {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: 8px;
+  align-items: start;
+  color: var(--tx2);
+}
+.wm-step-ic {
+  margin-top: 3px;
+  color: var(--tx3);
+}
+/* the row's head is the disclosure: the same quiet text as before, a chevron after it */
+.wm-step-head {
+  display: inline;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wm-step-head:hover {
+  color: var(--tx1);
+}
+.wm-step-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.wm-step-head > svg {
+  display: inline;
+  vertical-align: -1px;
+  margin-left: 6px;
+  color: var(--tx3);
+}
+.wm-step-head[aria-expanded="true"] > svg {
+  rotate: 90deg;
+}
+.wm-step-out {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.wm-step-out:empty {
+  display: none;
+}
+.wm-step-text b {
+  font-weight: 500;
+  color: var(--tx1);
+}
+.wm-step-detail {
+  overflow-wrap: anywhere;
+}
+.wm-step-failed {
+  color: var(--danger);
+  white-space: nowrap;
+}
+.wm-step-tm {
+  font-size: 12px;
+  color: var(--tx3);
+}
+
+/* ---- a task started, in the steps list --------------------------------------------------------------------------------------------------------------------- */
+.wm-step-tasks {
+  display: grid;
+  gap: 2px;
+  margin: 3px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.wm-step-who {
+  color: var(--tx1);
+}
+
+/* ---- status lines: one pill per task Manta started (mockup `.st.exp` and `.stbody`) ------------------------------------------------------------------------- */
+.wm-stlines {
+  display: grid;
+  gap: 2px;
+}
+.wm-stline {
+  display: grid;
+  justify-items: center;
+}
+.wm-st {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 14px auto;
+  padding: 7px 14px 7px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 99px;
+  background: var(--card);
+  font: inherit;
+  font-size: 13px;
+  color: var(--tx2);
+  cursor: pointer;
+}
+.wm-st:hover {
+  border-color: var(--line2);
+}
+.wm-st:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.wm-st-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wm-st-tm {
+  flex: none;
+  font-size: 12px;
+  color: var(--tx3);
+}
+.wm-st-chev {
+  flex: none;
+  color: var(--tx3);
+}
+.wm-st[aria-expanded="true"] .wm-st-chev {
+  rotate: 90deg;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wm-st-chev {
+    transition: rotate 0.2s;
+  }
+}
+.wm-st-body {
+  box-sizing: border-box;
+  width: min(100%, 560px);
+  margin: -6px auto 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--card);
+  font-size: 13px;
+  color: var(--tx2);
+  overflow-wrap: anywhere;
+}
+.wm-st-body p {
+  margin: 0;
+}
+.wm-st-body p + p {
+  margin-top: 6px;
+}
+.wm-st-who {
+  color: var(--tx1);
+}
+.wm-st-note {
+  color: var(--tx3);
+}
+.wm-st-err {
+  color: var(--danger);
+}
+.wm-st-open {
+  margin-top: 2px;
+}
+
+/* ---- the compact artifact card under the reply that delivers it (mockup `.achat`) ------------------------------------------------------------------------- */
+.wm-chatarts {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+.wm-chatart {
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--card);
+}
+.wm-chatart .wm-arow {
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border-top: 0;
+}
+.wm-chatart .wm-akind {
+  width: 30px;
+  height: 30px;
+}
+.wm-chatart .wm-abtn {
+  width: 112px;
+}
+
+/* ---- "Show where it started": the message ringed for 2.4 s (mockup `.me.hl`) ------------------------------------------------------------------------------- */
+.wm-message-hl {
+  border-radius: 12px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand-2, var(--accent)) 60%, transparent);
+  animation: wm-message-hl 2.4s ease-out;
+}
+/* a message of yours is the bubble, not the full-width row it sits in */
+.wm-message-hl:has([data-user-bubble]) {
+  box-shadow: none;
+  animation: none;
+}
+.wm-message-hl [data-user-bubble] {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand-2, var(--accent)) 60%, transparent);
+  animation: wm-message-hl 2.4s ease-out;
+}
+@keyframes wm-message-hl {
+  0%,
+  80% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand-2, var(--accent)) 60%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wm-message-hl,
+  .wm-message-hl [data-user-bubble] {
+    animation: none;
+  }
+}

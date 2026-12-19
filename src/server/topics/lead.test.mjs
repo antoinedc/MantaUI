@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeLive, job, NOW, HOUR } from "./liveKit.mjs";
+import { TOPICS_RETIRED_START } from "./lead.mjs";
 
 const run = async (spec, fn) => {
   const w = makeLive({ history: (a) => (a.op === "assistantAfter" ? { id: `a_after_${a.messageId}` } : a.op === "userBefore" ? { id: "m_user_before" } : a.op === "lastExchanges" ? { lines: ["one", "two", "three"] } : {}), ...spec });
@@ -13,54 +14,26 @@ const run = async (spec, fn) => {
 };
 const S = "ses_chat";
 
-test("lead.start makes a topic on the message being answered, hangs the card under the reply, and returns the topic id", async () => {
+test("lead.start makes no topic: whatever it is asked (a title, earlier messages to promote, a message that already has a topic), it answers the retirement sentence and writes nothing", async () => {
   await run({}, async (w) => {
-    const r = await w.engine.lead.start({ sessionId: S, messageId: "m_now", title: "Fix the addresses", messageIds: [] });
-    assert.equal(r.ok, true);
-    const t = w.live.topic(r.topicId);
-    assert.deepEqual([t.title, t.createdBy, t.project, t.threadKey], ["Fix the addresses", "manta", "envie", "ses_chat"]);
-    assert.equal(w.live.row(S, "m_now").topic_id, r.topicId);
-    assert.deepEqual((await w.engine.membership({ sessionId: S })).cards, { a_after_m_now: r.topicId });
-    assert.deepEqual((await w.engine.membership({ sessionId: S })).promotions, {});
-  });
-});
-
-test("a promotion moves the earlier plain messages in (oldest first, anchor = the oldest), records the promotion line, and is created_by promotion", async () => {
-  await run({}, async (w) => {
-    w.topic("t_other", { messages: ["m_in_topic"] });
-    const r = await w.engine.lead.start({ sessionId: S, messageId: "m_now", title: "Billing", messageIds: ["m_e1", "m_e2", "m_in_topic", "m_now"] });
-    assert.equal(r.ok, true);
-    assert.equal(w.live.topic(r.topicId).createdBy, "promotion");
-    assert.deepEqual(w.live.membersOfTopic(r.topicId).map((m) => [m.message_id, m.reason]), [["m_e1", "promotion"], ["m_e2", "promotion"], ["m_now", "manta"]], "a message already in a topic stays there");
-    assert.equal(w.live.row(S, "m_in_topic").topic_id, "t_other");
-    assert.deepEqual((await w.engine.membership({ sessionId: S })).promotions, { a_after_m_now: { topicId: r.topicId, movedCount: 2 } });
-    assert.equal((await w.engine.thread({ sessionId: S })).topics.find((t) => t.id === r.topicId).anchorMessageId, "m_e1");
-  });
-});
-
-test("lead.start refuses a message that already has a topic, naming it; a title and a message are required", async () => {
-  await run({}, async (w) => {
+    const retired = { ok: false, error: TOPICS_RETIRED_START };
+    assert.equal(TOPICS_RETIRED_START, "Topics are retired; nothing was started.");
+    assert.deepEqual(await w.engine.lead.start({ sessionId: S, messageId: "m_now", title: "Fix the addresses", messageIds: [] }), retired);
+    assert.deepEqual(await w.engine.lead.start({ sessionId: S, messageId: "m_now", title: "Billing", messageIds: ["m_e1", "m_e2", "m_now"] }), retired, "a promotion makes none either");
     w.topic("t_a", { title: "Existing", messages: ["m1"] });
-    assert.deepEqual(await w.engine.lead.start({ sessionId: S, messageId: "m1", title: "New", messageIds: [] }), { ok: false, error: "This message is already in Existing." });
-    assert.equal((await w.engine.lead.start({ sessionId: S, messageId: "m2", title: " ", messageIds: [] })).ok, false);
-    assert.equal((await w.engine.lead.start({ sessionId: S, title: "x", messageIds: [] })).ok, false);
-    assert.equal(w.live.topicsOfThread("ses_chat").length, 1);
-  });
-});
-
-test("a topic whose reply can't be found is still made (without its card) and the box says so once in its log", async () => {
-  await run({ history: () => ({ id: null }) }, async (w) => {
-    const r = await w.engine.lead.start({ sessionId: S, messageId: "m_now", title: "T", messageIds: [] });
-    assert.equal(r.ok, true);
+    assert.deepEqual(await w.engine.lead.start({ sessionId: S, messageId: "m1", title: "New", messageIds: [] }), retired);
+    assert.deepEqual(await w.engine.lead.start({ sessionId: "ses_nowhere", messageId: "m", title: "T", messageIds: [] }), retired, "the same sentence in a chat the box can't place");
+    assert.deepEqual(await w.engine.lead.start(), retired);
+    assert.deepEqual(w.live.topicsOfThread("ses_chat").map((t) => t.id), ["t_a"], "only the topic that already existed");
+    assert.equal(w.live.row(S, "m_now"), null);
+    assert.deepEqual((await w.engine.membership({ sessionId: S })).promotions, {});
     assert.deepEqual((await w.engine.membership({ sessionId: S })).cards, {});
-    assert.ok(w.rec.logs.some((l) => /no card/.test(l)));
   });
 });
 
 test("every lead call refuses a topic of another project, and a chat the box can't place — with one plain sentence", async () => {
   await run({}, async (w) => {
-    w.live.createThread({ project: "other", key: "ses_other", liveSessionId: "ses_other", createdBy: "migration" });
-    w.live.createTopic({ id: "t_x", project: "other", threadKey: "ses_other", title: "Elsewhere", createdBy: "manta" });
+    w.foreignTopic("t_x");
     const notMine = { ok: false, error: "That topic isn't in this chat." };
     assert.deepEqual(await w.engine.lead.suggest({ sessionId: S, assistantMessageId: "a1", topicId: "t_x" }), notMine);
     assert.deepEqual(await w.engine.lead.done({ sessionId: S, topicId: "t_x", conclusion: "x", kind: "done" }), notMine);
@@ -68,7 +41,6 @@ test("every lead call refuses a topic of another project, and a chat the box can
     assert.equal(w.live.topic("t_x").title, "Elsewhere");
     assert.equal(w.live.topic("t_x").doneAt, null);
     const unplaced = { ok: false, error: "This chat isn't sorted into topics." };
-    assert.deepEqual(await w.engine.lead.start({ sessionId: "ses_nowhere", messageId: "m", title: "T", messageIds: [] }), unplaced);
     assert.deepEqual(await w.engine.lead.turnContext({ sessionId: "ses_nowhere", messageId: "m" }), unplaced);
   });
 });
@@ -76,8 +48,7 @@ test("every lead call refuses a topic of another project, and a chat the box can
 test("lead.topicInChat accepts a topic of this chat (also one a re-sort replaced), refuses another chat's topic, an unknown one and a chat the box can't place", async () => {
   await run({}, async (w) => {
     w.topic("t_mine", { title: "Logo" });
-    w.live.createThread({ project: "other", key: "ses_other", liveSessionId: "ses_other", createdBy: "migration" });
-    w.live.createTopic({ id: "t_x", project: "other", threadKey: "ses_other", title: "Elsewhere", createdBy: "manta" });
+    w.foreignTopic("t_x");
     assert.deepEqual(w.engine.lead.topicInChat({ sessionId: S, topicId: "t_mine" }), { ok: true, topicId: "t_mine" });
     assert.deepEqual(w.engine.lead.topicInChat({ sessionId: S, topicId: "t_x" }), { ok: false, error: "That topic isn't in this chat." });
     assert.deepEqual(w.engine.lead.topicInChat({ sessionId: S, topicId: "t_nope" }), { ok: false, error: "That topic isn't in this chat." });
@@ -140,9 +111,10 @@ test("turnContext's waiting is ONE plain line, a string", async () => {
 
 test("a failure inside a lead call is one plain sentence to the model and a log line on the box", async () => {
   await run({}, async (w) => {
-    w.live.createTopic = () => { throw new Error("/home/u/.manta/topics/state.sqlite: disk full"); };
-    const r = await w.engine.lead.start({ sessionId: S, messageId: "m", title: "T", messageIds: [] });
-    assert.deepEqual(r, { ok: false, error: "Couldn't start the topic just now." });
+    w.topic("t_a", { messages: ["m1"] });
+    w.live.setTitle = () => { throw new Error("/home/u/.manta/topics/state.sqlite: disk full"); };
+    const r = w.engine.lead.title({ sessionId: S, topicId: "t_a", title: "New title" });
+    assert.deepEqual(r, { ok: false, error: "Couldn't rename the topic just now." });
     assert.equal(JSON.stringify(r).includes("sqlite"), false);
     assert.ok(w.rec.logs.some((l) => /disk full/.test(l)));
   });

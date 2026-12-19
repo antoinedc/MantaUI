@@ -23,7 +23,13 @@ import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { Virtuoso, type ListProps, type VirtuosoHandle } from "react-virtuoso";
 import { TaskContext, type TaskContextValue, presentVerbFor } from "./chatShared";
 import { ActiveTodos, MessageRow } from "./MessageRow";
-import { MantaLoader } from "./MantaLoader";
+import { useStore } from "./store";
+import { StatusLogo } from "./work/StatusLogo";
+import { WorkChatProvider, useProjectArtifacts } from "./work/WorkChatProvider";
+import { ChatArtifactCards } from "./work/ChatArtifactCard";
+import { conversationJobIds, matchArtifacts, stabilizeArtifacts, type ArtifactsByMessage } from "./work/artifactMatch";
+import { RunStatusLines } from "./work/TaskStatusLine";
+import { NO_STEPS, computeSteps, stabilizeSteps, withoutToolBlocks, type StepsByMessage } from "./work/stepSummary";
 import { MOTION_FAST } from "./chatMotion";
 import { CardMount } from "./components/CardMount";
 import { DisclosureChevron, ToolActivityList } from "./ToolGroup";
@@ -45,15 +51,6 @@ import { QuestionCard } from "./Cards";
 import { Button } from "./Button";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { PendingVoiceRow, type PendingVoiceNote } from "./VoiceNote";
-import { BackgroundRunCards } from "./BackgroundCards";
-import { MoveMenu } from "./topics/MoveMenu";
-import { FirstUse } from "./topics/FirstUse";
-import { SinceDivider } from "./topics/SinceDivider";
-import { scrollSettled } from "./topics/scrollSettled";
-import { TopicRowExtras } from "./topics/TopicRowExtras";
-import type { TopicsTranscript } from "./topics/types";
-import type { TopicExtra } from "./topics/focus";
-import { applyTopicFilter } from "./topics/focus";
 import { anchorBackgroundCards, type BackgroundCard } from "./backgroundRun";
 import { BackgroundBlockRow, type ReplyDrawing } from "./BackgroundMessages";
 import { planBackground, revealFor, stabilizePlan, type BackgroundPlan, type SourceNames } from "./backgroundMessages";
@@ -112,8 +109,6 @@ export type TranscriptContext = {
   handoffCards?: React.ReactNode;
   // A continued agent conversation's "Earlier part" fold, rendered at the very top of the transcript (above "Load earlier messages").
   earlierPart?: React.ReactNode;
-  // A focused topic's header (the focus line, "Earlier, in …", its card when no reply shows it), rendered at the very top of the transcript.
-  topicsHeader?: React.ReactNode;
   // BET-837: the pending voice-note row (upload/transcribe in flight) renders
   // here — after the message list, before the working indicator. When it
   // resolves into a real note it lands as a VoicePlayer on its message row.
@@ -140,8 +135,6 @@ export type TranscriptContext = {
 const NO_BLOCKS: Block[] = [];
 const NO_NAMES: SourceNames = new Map();
 
-type TopicExtras = ReadonlyArray<TopicExtra>;
-
 // The inputs `isRenderableRow` needs for one message. Pure, so both the live
 // `visibleMessages` memo and the load-earlier prediction (which runs it over a
 // FRESH layout / turn map) can share it and list their real dependencies.
@@ -153,9 +146,11 @@ function rowContext(
   media: TranscriptProps["mediaByMessageId"],
   widgets: TranscriptProps["widgetsByMessageId"],
   liveMediaHandles: ReadonlySet<string>,
+  steps: StepsByMessage = NO_STEPS,
 ) {
   return {
     blocks: blocksByMessage.get(m.info.id),
+    hasSteps: steps.has(m.info.id),
     hasMedia: media.has(m.info.id) || canonicalMediaToDraw(m.view?.media, liveMediaHandles).length > 0,
     hasWidget: widgets.has(m.info.id),
     hasFooter:
@@ -256,7 +251,6 @@ export function LoadEarlierHeader({
 // inset column.
 const LoadEarlier = ({ context }: { context: TranscriptContext }) => (
   <div style={{ ...TRANSCRIPT_INSET, paddingTop: "var(--sp-6)" }}>
-    {context.topicsHeader && <ErrorBoundary><div className="pb-3">{context.topicsHeader}</div></ErrorBoundary>}
     {context.earlierPart && <ErrorBoundary><div className="pb-3">{context.earlierPart}</div></ErrorBoundary>}
     <LoadEarlierHeader
       showLoadEarlier={context.showLoadEarlier}
@@ -296,6 +290,7 @@ export function WorkingIndicator({
   // while running — CardMount unmounts it when idle — so no ticker runs
   // between turns.
   useClockTick(WORKING_TICK_MS);
+  // A turn in flight is the breathing logo; the circling loader stays for short loads (UI build plan §2.2 #7).
   // Keyed by the run's id and shared with ToolGroupRow: when the run settles
   // inline, the list the user opened here stays open there.
   const [expanded, toggleExpanded] = useGroupExpanded(toolGroup?.id ?? null);
@@ -348,7 +343,7 @@ export function WorkingIndicator({
 
   const content = (
     <>
-      <MantaLoader />
+      <StatusLogo state="run" />
       {headline != null && (
         <span className="text-text font-medium truncate min-w-0">{headline}</span>
       )}
@@ -539,9 +534,6 @@ export type TranscriptProps = {
   handoffCards?: React.ReactNode;
   // The continued conversation's "Earlier part" fold (see TranscriptContext.earlierPart).
   earlierPart?: React.ReactNode;
-  // Topics in the project chat (consolidated work, phase 3): one memoized object, or undefined = the chat as without topics. The
-  // transcript filters its DATA with it and draws its extras OUTSIDE the memoized MessageRow.
-  topics?: TopicsTranscript;
   // What the chat already knows about the senders of its background messages (schedule / routine / hook names, cadences), keyed by
   // `nameKey(kind, ref)`. One memoized Map from ChatPanel; absent = the row names its kind only.
   backgroundNames?: SourceNames;
@@ -564,7 +556,16 @@ export type TranscriptProps = {
   rowLocatorRef?: React.MutableRefObject<((messageId: string) => RowLocation | null) | null>;
 };
 
-export function Transcript({
+/** The transcript, inside what the conversation shares with its rows (its project, its tasks). */
+export function Transcript(props: TranscriptProps) {
+  return (
+    <WorkChatProvider sessionId={props.sessionId} enabled>
+      <TranscriptBody {...props} />
+    </WorkChatProvider>
+  );
+}
+
+function TranscriptBody({
   messages,
   virtuosoRef,
   sessionId,
@@ -593,7 +594,6 @@ export function Transcript({
   backgroundCards,
   handoffCards,
   earlierPart,
-  topics,
   backgroundNames = NO_NAMES,
   scrollerElRef,
   followingRef,
@@ -649,6 +649,28 @@ export function Transcript({
     return layoutRef.current;
   }, [messages, running, showThinking, runMap, runsAvailable]);
 
+  // A finished reply is bare text and its tool runs are told by ONE "N steps" line (work/stepSummary.ts). The layout
+  // above stays whole (the working line, jump-to-message and the run map read it); `drawBlocks` is what rows draw and what the row predicate sees. Both
+  // derived values are stable by content, so the memoized rows keep their props.
+  const stripCache = useRef(new WeakMap<Block[], Block[]>());
+  const drawBlocks = useMemo(() => withoutToolBlocks(layout.blocksByMessage, stripCache.current), [layout]);
+  const stepsRef = useRef<StepsByMessage | null>(null);
+  const stepsByMessage = useMemo<StepsByMessage>(() => {
+    stepsRef.current = stabilizeSteps(stepsRef.current, computeSteps(messages, layout.blocksByMessage, { running }));
+    return stepsRef.current;
+  }, [messages, layout, running]);
+
+  // The compact artifact card under the reply that delivers it (work/artifactMatch.ts). Stable by content, and drawn beside the memoized row (like a background card), never as one of its props.
+  const projectArtifacts = useProjectArtifacts();
+  const artifactsRef = useRef<ArtifactsByMessage | null>(null);
+  // the jobs of this conversation in the job store, as one primitive (a poll that changes nothing here changes nothing)
+  const storedJobIds = useStore((s) => Object.values(s.jobs).filter((j) => j.parentSessionID === sessionId).map((j) => j.id).sort().join(","));
+  const artifactsByMessage = useMemo<ArtifactsByMessage>(() => {
+    const jobIds = conversationJobIds(messages, storedJobIds ? storedJobIds.split(",") : []);
+    artifactsRef.current = stabilizeArtifacts(artifactsRef.current, matchArtifacts(messages, projectArtifacts, { sessionId, jobIds }));
+    return artifactsRef.current;
+  }, [messages, projectArtifacts, sessionId, storedJobIds]);
+
   // Every live media handle in the session: a canonical card for the same handle is not drawn a second time.
   const liveMediaHandles = useMemo(() => {
     const set = new Set<string>();
@@ -663,25 +685,19 @@ export function Transcript({
           m,
           rowContext(
             m,
-            layout.blocksByMessage,
+            drawBlocks,
             turnInfo,
             finishByMessageId,
             mediaByMessageId,
             widgetsByMessageId,
             liveMediaHandles,
+            stepsByMessage,
           ),
         ),
       ),
-    [messages, layout, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles],
+    [messages, drawBlocks, stepsByMessage, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles],
   );
-  // Topics (consolidated work, phase 3): a selected topic shows only its messages, and a background result drawn inside a topic's card is
-  // not also a row. This filters Virtuoso's DATA; it never reaches a memoized row. Without topics this IS the list above.
-  const topicFocusIds = topics?.focusIds ?? null;
-  const topicHiddenIds = topics?.hiddenIds;
-  const visibleMessages = useMemo(
-    () => applyTopicFilter(drawnMessages, topicFocusIds, topicHiddenIds),
-    [drawnMessages, topicFocusIds, topicHiddenIds],
-  );
+  const visibleMessages = drawnMessages;
 
   // Background messages (docs/screens/background-messages): a user message the box says a program sent is drawn as one source row with Manta's
   // reply folded under it. The list Virtuoso draws is `rows`: the messages left standing, a background row standing for its reply too. This
@@ -697,8 +713,8 @@ export function Transcript({
   }, [visibleMessages, askingMessageIds]);
   const rows = bgPlan.rows;
   const replyDrawing = useMemo<ReplyDrawing>(
-    () => ({ showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, blocksByMessage: layout.blocksByMessage }),
-    [showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, layout],
+    () => ({ showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, blocksByMessage: drawBlocks, stepsByMessage }),
+    [showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, drawBlocks, stepsByMessage],
   );
 
   const backgroundByRowRef = useRef<Map<string, BackgroundCard[]>>(new Map());
@@ -755,21 +771,6 @@ export function Transcript({
     rowLocatorRef.current = locateRow;
   }
 
-  // Topics: what hangs under a reply, and the "Since you were here" divider, each placed on the VISIBLE row that draws its message (a reply
-  // absorbed into a tool run has no row of its own). Plain lookups, built once per change — never an object literal inside the row map.
-  const topicExtrasByRow = useMemo(() => {
-    const out = new Map<string, TopicExtras>();
-    if (!topics || topics.extras.size === 0) return out;
-    for (const [messageId, list] of topics.extras) {
-      const at = locateRow(messageId);
-      if (!at) continue;
-      const prev = out.get(at.rowId);
-      out.set(at.rowId, prev ? [...prev, ...list] : list);
-    }
-    return out;
-  }, [topics, locateRow]);
-  const sinceRowId = useMemo(() => (topics?.since ? (locateRow(topics.since.messageId)?.rowId ?? null) : null), [topics, locateRow]);
-
   // Load earlier (tail → full history) via Virtuoso's firstItemIndex. Prepending
   // is Virtual's anchor-preservation mechanism: lowering firstItemIndex by the
   // number of prepended rows keeps the user's scroll position without any
@@ -797,6 +798,9 @@ export function Transcript({
           runsAvailable,
         });
         const nextTurns = turnInfoFromView(newMessages);
+        // With the steps line the rows are the ones it leaves: predict with the same derived blocks and lines (a prepended tool-only row is not a row).
+        const nextBlocks = withoutToolBlocks(nextLayout.blocksByMessage, stripCache.current);
+        const nextSteps = computeSteps(newMessages, nextLayout.blocksByMessage, { running });
         // NOTE: the media / widget / finish maps used below only cover the
         // messages loaded SO FAR, so a prepended message's media or widget row
         // can't be predicted here. That is why the shift is anchored on the id
@@ -805,23 +809,20 @@ export function Transcript({
         // a run starting in a prepended message can absorb rows that were
         // visible before, so the two lists differ in more than the prepended
         // rows. Do not "simplify" this back to `next.length - current.length`.
-        const nextVisible = applyTopicFilter(
-          newMessages.filter((m) =>
-            isRenderableRow(
+        const nextVisible = newMessages.filter((m) =>
+          isRenderableRow(
+            m,
+            rowContext(
               m,
-              rowContext(
-                m,
-                nextLayout.blocksByMessage,
-                nextTurns,
-                finishByMessageId,
-                mediaByMessageId,
-                widgetsByMessageId,
-                liveMediaHandles,
-              ),
+              nextBlocks,
+              nextTurns,
+              finishByMessageId,
+              mediaByMessageId,
+              widgetsByMessageId,
+              liveMediaHandles,
+              nextSteps,
             ),
           ),
-          topicFocusIds,
-          topicHiddenIds,
         );
         // Rows prepended = how many now sit before the row that was first on
         // screen. Falls back to the count difference if that row got absorbed
@@ -862,7 +863,6 @@ export function Transcript({
     planCard,
     handoffCards,
     earlierPart,
-    topicsHeader: topics?.header,
     pendingVoiceNote,
     onRetryVoiceNote,
   };
@@ -881,29 +881,6 @@ export function Transcript({
     virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasMessages]);
-
-  // Topics: on open, scroll to "Since you were here" instead of the tail — once per divider (its token), and only while the user has not
-  // scrolled yet (the transcript is still following the tail it opened at). Detaches the follow explicitly so the next streamed chunk
-  // does not pull it back; "Jump to latest" works as always. Once the scroll has finished the divider flashes (scroll-completion-effects).
-  const sinceScrolled = useRef<string | null>(null);
-  const sinceToken = topics?.scrollToSinceToken ?? null;
-  useEffect(() => {
-    if (!sinceToken || !hasMessages || sinceScrolled.current === sinceToken) return;
-    if (!followingRef.current) {
-      sinceScrolled.current = sinceToken;
-      return;
-    }
-    const at = topics?.since ? locateRow(topics.since.messageId) : null;
-    if (!at) return;
-    sinceScrolled.current = sinceToken;
-    onFollowingChange(false);
-    virtuosoRef.current?.scrollToIndex({ index: at.index, align: "start", behavior: "auto" });
-    const scroller = scrollerElRef.current;
-    void scrollSettled(scroller).then(() => {
-      scroller?.querySelector<HTMLElement>('[data-testid="since-divider"]')?.setAttribute("data-arrived", "");
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sinceToken, hasMessages, visibleMessages]);
 
   // The transcript's ONLY auto-follow. `totalListHeightChanged` fires whenever
   // the scrollable content changes height for ANY reason — a new message row,
@@ -1036,21 +1013,15 @@ export function Transcript({
                 paddingInline: "var(--transcript-inset)",
               }}
             >
-              <div className={topics?.firstUse && !topics.focusIds ? "my-auto flex flex-col" : "mt-auto flex flex-col"} style={{ gap: "var(--block-gap)" }}>
-                {topics?.focusIds ? (
-                  topics.header && <ErrorBoundary>{topics.header}</ErrorBoundary>
-                ) : topics?.firstUse ? (
-                  <FirstUse projectName={topics.firstUse.projectName} />
-                ) : (
-                  <div className="text-text-faint">
-                    <span style={{ color: "var(--accent)" }}>✻</span>{" "}
-                    Welcome. Type a message below to start.
-                  </div>
-                )}
+              <div className="mt-auto flex flex-col" style={{ gap: "var(--block-gap)" }}>
+                <div className="text-text-faint">
+                  <span style={{ color: "var(--accent)" }}>✻</span>{" "}
+                  Welcome. Type a message below to start.
+                </div>
                 {/* A background run can be the very first thing a session does;
                     its card must not wait for a first message to exist. */}
                 {backgroundCards && backgroundCards.length > 0 && (
-                  <ErrorBoundary><BackgroundRunCards cards={backgroundCards} /></ErrorBoundary>
+                  <ErrorBoundary><RunStatusLines cards={backgroundCards} /></ErrorBoundary>
                 )}
                 {handoffCards && <ErrorBoundary>{handoffCards}</ErrorBoundary>}
               </div>
@@ -1119,26 +1090,26 @@ export function Transcript({
                         : widgetsByMessageId.get(m.info.id) ?? null
                     }
                     entering={entryMotion.entering.has(m.info.id)}
-                    blocks={layout.blocksByMessage.get(m.info.id) ?? NO_BLOCKS}
+                    blocks={drawBlocks.get(m.info.id) ?? NO_BLOCKS}
+                    steps={stepsByMessage.get(m.info.id) ?? null}
                   />
                 );
                 // Always wrapped, so a row whose turn-start status flips (an
                 // earlier row loads or settles) restyles instead of remounting.
                 const bg = backgroundByRow.get(m.info.id);
-                // Topics (phase 3): the divider, the ⋯ and the extras sit beside the memoized row, never inside it.
-                const topicExtras = topics ? topicExtrasByRow.get(m.info.id) : undefined;
+                const delivered = artifactsByMessage.get(m.info.id);
                 return (
-                  <div className={topics ? "manta-topic-row relative" : undefined} style={turnStartIds.has(m.info.id) ? TURN_START_PAD : undefined}>
-                    {topics?.since && sinceRowId === m.info.id && <SinceDivider label={topics.since.label} />}
+                  <div style={turnStartIds.has(m.info.id) ? TURN_START_PAD : undefined}>
                     {row}
-                    {topics?.canMove && m.info.role === "user" && !m.info.optimistic && <MoveMenu sessionId={topics.sessionId} messageId={m.info.id} />}
-                    {topicExtras && (
-                      <TopicRowExtras extras={topicExtras} sessionId={topics!.sessionId} resultParts={topics!.resultParts} embedResults={topics!.embedResults} />
-                    )}
                     {bg && (
                       <div style={{ marginTop: "var(--block-gap)" }}>
-                        <ErrorBoundary><BackgroundRunCards cards={bg} /></ErrorBoundary>
+                        <ErrorBoundary><RunStatusLines cards={bg} /></ErrorBoundary>
                       </div>
+                    )}
+                    {delivered && (
+                      <ErrorBoundary>
+                        <ChatArtifactCards rows={delivered} />
+                      </ErrorBoundary>
                     )}
                   </div>
                 );

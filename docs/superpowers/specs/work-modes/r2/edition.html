@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Concept 1 · The Edition — Manta work modes, round 2</title>
+<style>
+:root{--paper:#E4E9E1;--paper2:#D7DED3;--ink:#13201A;--ink2:#3B4A41;--ink3:#5C6B61;--rule:#B9C4B6;
+--call:#F4C23D;--callink:#2A2100;--envie:#F4C23D;--lease:#2F7F78;--ronda:#4B4FC4;--manta:#2F6BD8;--cantina:#7C8B2E;--ethernal:#8A3D7A;
+--head:Futura,"Futura PT","Avenir Next","Century Gothic",system-ui,sans-serif;--body:Charter,"Bitstream Charter","Iowan Old Style","Sitka Text",Cambria,serif;--num:"Avenir Next",system-ui,sans-serif}
+*{box-sizing:border-box}html{background:var(--paper);color:var(--ink);scrollbar-color:var(--ink3) var(--paper2)}
+body{margin:0;font:19px/1.55 var(--body);font-variant-numeric:oldstyle-nums}
+::selection{background:var(--call);color:var(--callink)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}[tabindex="-1"]:focus{outline:none}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:inherit;text-decoration-thickness:1px;text-underline-offset:3px}
+.mock{position:fixed;inset:auto 12px 12px auto;z-index:20;font:12px/1.3 var(--num);background:#111;color:#eee;border-radius:10px;padding:8px 10px;display:flex;gap:10px;align-items:center;max-width:calc(100vw - 24px)}
+.mock a,.mock b{color:#F0ABFC}.mock button{background:#2a2a2a;border:0;color:#eee;border-radius:6px;padding:4px 8px}.mock button[aria-pressed=true]{background:#eee;color:#111}
+.new{font:600 10px/1 var(--num);background:#C026D3;color:#fff;padding:3px 5px;border-radius:3px;letter-spacing:.04em;vertical-align:.35em;margin-left:6px;text-transform:uppercase}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:0 64px;max-width:1360px;margin:0 auto;padding:40px 48px 120px}
+.mast{grid-column:1/-1;display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding-bottom:18px;border-bottom:3px solid var(--ink)}
+.mast h1{font:700 clamp(44px,6vw,84px)/.92 var(--head);letter-spacing:-.025em;margin:0}
+.mast p{margin:0;font:500 15px/1.4 var(--num);color:var(--ink2);text-align:right}
+.mast nav{display:flex;gap:4px;margin-top:10px;justify-content:flex-end}
+.mast nav button{border:1.5px solid var(--ink);background:none;border-radius:99px;padding:4px 14px;font:600 14px var(--num)}
+.mast nav button[aria-current=page]{background:var(--ink);color:var(--paper)}
+main{min-width:0}
+/* calls */
+.calls{margin:36px 0 10px}
+.calls h2,.side h2,.story h3{font:700 15px/1.2 var(--head);text-transform:uppercase;letter-spacing:.06em;margin:0 0 12px}
+.call{background:var(--call);color:var(--callink);border-radius:4px 22px 4px 4px;padding:22px 26px 20px;margin:0 0 14px;box-shadow:0 10px 24px -14px rgb(60 50 0/.55);transition:transform .5s cubic-bezier(.2,1,.3,1),opacity .4s,max-height .6s cubic-bezier(.2,1,.3,1);max-height:400px;overflow:hidden}
+.call .who{font:600 13px var(--num);opacity:.8}
+.call h4{font:700 26px/1.15 var(--head);letter-spacing:-.01em;margin:6px 0 8px}
+.call p{margin:0 0 14px;font-size:17px}
+.opts{display:flex;gap:8px;flex-wrap:wrap}
+.opts button{border:2px solid var(--callink);background:transparent;border-radius:99px;padding:7px 16px;font:600 15px var(--num)}
+.opts button:first-child{background:var(--callink);color:var(--call)}
+.opts kbd{font:600 11px var(--num);opacity:.7;margin-right:6px}
+.call.done{transform:translateX(30px) rotate(-1deg);opacity:0;max-height:0;padding-top:0;padding-bottom:0;margin:0}
+.fin{display:none;font:700 30px/1.1 var(--head);padding:26px 0;border-top:3px solid var(--ink);border-bottom:1px solid var(--ink)}
+.fin small{display:block;font:400 17px var(--body);margin-top:8px;color:var(--ink2)}
+.calls.clear .fin{display:block;animation:stamp .7s cubic-bezier(.2,1.4,.4,1)}
+@keyframes stamp{from{transform:scale(1.15);opacity:0}}
+/* stories */
+.story{padding:30px 0 8px;border-top:1px solid var(--rule);margin-top:26px;position:relative}
+.story .band{position:absolute;left:-48px;top:30px;width:10px;height:56px;background:var(--c)}
+.story h3{display:flex;gap:10px;align-items:baseline}.story h3 span{font:500 14px var(--num);text-transform:none;letter-spacing:0;color:var(--ink3)}
+.story h2{font:700 clamp(30px,3.4vw,46px)/1.05 var(--head);letter-spacing:-.02em;margin:0 0 14px;max-width:20ch;text-wrap:balance}
+.story p{max-width:64ch;margin:0 0 14px;position:relative}
+.story p.lead{font-size:22px;line-height:1.45}
+.it{font:600 .78em var(--num);background:var(--paper2);border-radius:4px;padding:1px 5px;white-space:nowrap;text-decoration:none;font-variant-numeric:lining-nums}
+.live::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#1F9E6E;margin-right:6px;vertical-align:.1em;animation:breathe 2s ease-in-out infinite}
+@keyframes breathe{50%{opacity:.3}}
+.reply{position:absolute;right:-44px;top:2px;border:0;background:none;width:32px;height:32px;border-radius:50%;opacity:0;transition:opacity .2s}
+.reply svg{width:18px;height:18px}
+.story p:hover .reply,.reply:focus-visible{opacity:1}
+.margin{display:none;margin:-4px 0 16px;max-width:64ch;border-left:3px solid var(--ink);padding:6px 0 6px 14px}
+.margin.open{display:block;animation:in .35s cubic-bezier(.2,1,.3,1)}
+@keyframes in{from{opacity:0;transform:translateY(-6px)}}
+.margin form{display:flex;gap:8px}.margin input{flex:1;border:0;border-bottom:2px solid var(--ink);background:transparent;font:17px var(--body);padding:6px 0;color:var(--ink)}
+.margin input:focus{outline:none;border-bottom-color:var(--lease)}
+.margin button{border:0;background:var(--ink);color:var(--paper);border-radius:99px;padding:6px 14px;font:600 14px var(--num)}
+.margin .ack{font-size:16px;color:var(--ink2);margin:8px 0 0}
+.brief{columns:2 280px;column-gap:40px;font-size:17px}.brief p{break-inside:avoid;margin:0 0 12px}
+.brief b{font:700 15px var(--head)}
+.foot{font:500 14px/1.5 var(--num);color:var(--ink3);max-width:64ch}
+details summary{cursor:pointer;font:600 14px var(--num);color:var(--ink2);margin:6px 0}
+/* side */
+.side{padding-top:36px;position:sticky;top:0;align-self:start}
+.listen{background:var(--ink);color:var(--paper);border-radius:22px 4px 22px 22px;padding:20px 22px}
+.listen button{display:flex;align-items:center;gap:12px;background:var(--paper);color:var(--ink);border:0;border-radius:99px;padding:10px 18px 10px 12px;font:700 16px var(--head)}
+.listen button svg{width:22px;height:22px}
+.listen p{font:500 14px/1.45 var(--num);opacity:.8;margin:12px 0 0}
+.wave{display:flex;gap:3px;height:22px;align-items:center;margin-top:12px}.wave i{width:3px;background:var(--call);border-radius:2px;height:4px;transition:height .15s}
+.speaking .wave i{animation:w .9s ease-in-out infinite}.wave i:nth-child(3n){animation-delay:-.3s}.wave i:nth-child(4n){animation-delay:-.6s}
+@keyframes w{50%{height:20px}}
+.said{background:color-mix(in oklab,var(--call) 55%,transparent);border-radius:3px;box-shadow:0 0 0 3px color-mix(in oklab,var(--call) 55%,transparent)}
+.now{margin-top:26px}
+.now ol{list-style:none;margin:0;padding:0;font:500 15px/1.35 var(--num)}
+.now li{display:grid;grid-template-columns:10px 1fr auto;gap:10px;padding:9px 0;border-top:1px solid var(--rule);align-items:baseline}
+.now li i{width:8px;height:8px;border-radius:50%;background:var(--c)}
+.now li span{color:var(--ink3);font-size:13px;font-variant-numeric:tabular-nums}
+.ask{margin-top:26px;font:500 14px var(--num);color:var(--ink2)}
+.ask form{display:flex;border:2px solid var(--ink);border-radius:99px;padding:4px 4px 4px 16px;margin-top:8px;background:#EEF2EC}
+.ask input{flex:1;border:0;background:none;font:16px var(--body);color:var(--ink)}.ask input:focus{outline:none}
+.ask button{border:0;background:var(--ink);color:var(--paper);border-radius:99px;padding:7px 14px;font:600 14px var(--num)}
+.view[hidden]{display:none}
+#ed-envie h2.big,#ed-all .story[data-p=envie] h2{view-transition-name:envie-head}
+.week{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;font:500 13px/1.3 var(--num);margin:6px 0 16px}
+.week div{border-top:3px solid var(--ink);padding-top:6px;min-height:76px}.week div b{display:block;font:700 13px var(--head)}
+.week em{display:block;font-style:normal;background:var(--paper2);border-radius:3px;padding:2px 4px;margin-top:4px}
+@media (max-width:980px){.wrap{grid-template-columns:1fr;padding:24px 20px 120px}.side{position:static}.story .band{left:-20px}.reply{right:-8px;opacity:1}.mast{flex-direction:column;align-items:flex-start}.mast p{text-align:left}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+<div class="mock" role="note"><b>Concept 1 · The Edition</b><span>Data: Envie and portfolio, 18 Dec 10:15. Manta's sentences are illustrative.</span><button aria-pressed="false" id="reset">Reset calls</button><a href="../index.html">All screens</a></div>
+
+<div class="wrap">
+<header class="mast">
+ <div><h1 id="title">Friday, 18&nbsp;December</h1></div>
+ <div><p>Morning edition · 6 projects · 2 calls for you · about 2 minutes<span class="new">New</span></p>
+ <nav aria-label="Edition"><button aria-current="page" data-v="all">All projects</button><button data-v="envie">Envie</button><button disabled title="Mock: only Envie is drawn">Leasebot</button></nav></div>
+</header>
+
+<main>
+<!-- ============ PORTFOLIO EDITION ============ -->
+<div class="view" id="ed-all">
+<section class="calls" id="calls" aria-labelledby="hc"><h2 id="hc">Your calls <span class="new">New</span></h2>
+ <article class="call" data-k="1"><div class="who">Envie · #13 · asked by the tech lead two days ago</div>
+  <h4>Reels from other accounts show on a place page. Before outside testers join, what do we do?</h4>
+  <p>Apple's rule 1.2 wants a way to report what other people post. A button is a day of work; hiding them is an hour.</p>
+  <div class="opts"><button data-a="Add a Report button"><kbd>1</kbd>Add a “Report reel” button</button><button data-a="Hide them"><kbd>2</kbd>Hide other accounts' reels</button><button data-a="discuss">Talk it through</button></div></article>
+ <article class="call" data-k="2"><div class="who">Envie · #74 · built and reviewed</div>
+  <h4>Turn on the audio-versus-naming measurement in production?</h4>
+  <p>It switches itself off after 30 minutes if more than 1 reel in 10 disagrees.</p>
+  <div class="opts"><button data-a="Ship it"><kbd>1</kbd>Ship it</button><button data-a="Not yet"><kbd>2</kbd>Not yet</button></div></article>
+ <div class="fin" role="status">That's everything that needs you.<small>Next edition at 18:00, or sooner if a question comes up. 8 runs keep going on their own.</small></div>
+</section>
+
+<article class="story" data-p="envie" style="--c:var(--envie)"><i class="band"></i>
+ <h3>Envie <span>5 running · 9 done overnight</span></h3>
+ <h2>The menu reader had a good night; the reels queue waits on a plan limit.</h2>
+ <p class="lead">Four reader fixes shipped while you slept: split words in menu PDFs now survive (<a class="it" href="#">#205</a>), slow reads say “waiting” instead of “failed” (<a class="it" href="#">#148</a>), and two Google-matching fixes landed (<a class="it" href="#">#82</a>, <a class="it" href="#">#84</a>).<button class="reply" aria-label="Reply to this paragraph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16v11H9l-5 4z"/></svg></button></p>
+ <div class="margin"><form><input aria-label="Reply about this paragraph" placeholder="Reply to Manta about this…"><button>Send</button></form></div>
+ <p><span class="live">Right now</span> @dev is sending the duplicate-merge numbers to PostHog (<a class="it" href="#">#210</a>), as you asked at 09:41. Your “Google wins” decision is built and in review. The <a class="it" href="#">#202</a> merge round and the <a class="it" href="#">#99</a> owner review follow.<button class="reply" aria-label="Reply to this paragraph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16v11H9l-5 4z"/></svg></button></p>
+ <div class="margin"><form><input aria-label="Reply about this paragraph" placeholder="Reply to Manta about this…"><button>Send</button></form></div>
+ <p>Sixteen items wait for the Codex plan until Monday 23:02, including the Sign in with Apple key (<a class="it" href="#">#16</a>). Say the word and they move to another model.<button class="reply" aria-label="Reply to this paragraph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16v11H9l-5 4z"/></svg></button></p>
+ <div class="margin"><form><input aria-label="Reply about this paragraph" placeholder="Reply to Manta about this…" value="Move them to Sonnet, except #16"><button>Send</button></form></div>
+ <p class="foot"><button data-v="envie" style="border:0;background:none;padding:0;font:inherit;text-decoration:underline;text-underline-offset:3px">Read the full Envie edition →</button></p>
+</article>
+
+<section class="story" style="--c:var(--ink)"><i class="band"></i><h3>Elsewhere</h3>
+<div class="brief">
+ <p style="--c:var(--lease)"><b>Leasebot.</b> The outreach round 3 fixes are building. The dev box disk is full (#77, urgent), which blocks remote test runs; Manta has it next.</p>
+ <p><b>Ronda.</b> 21 items closed yesterday. #76 is in its merge round. Nothing for you.</p>
+ <p><b>MantaUI.</b> One fix in flight on how review steps are routed. The same full disk is #87.</p>
+ <p><b>Cantina.</b> Quiet. The pilot's database volume is 99% full (#47); it's first in line.</p>
+ <p><b>Ethernal.</b> Quiet. Next is the “click the padlock” wording for newer Chrome (#31).</p>
+</div>
+<details><summary>Footnotes: 11 stuck items Manta is handling without you, 36 bookkeeping closes</summary><p class="foot">Envie #99, #109 · Cantina #54, #27, #43, #11 · Leasebot #47, #33 · MantaUI #45 · Ethernal #4 · Ronda #84, #85, #78.</p></details>
+</section>
+</div>
+
+<!-- ============ ENVIE EDITION ============ -->
+<div class="view" id="ed-envie" hidden tabindex="-1">
+<article class="story" style="--c:var(--envie);border-top:0"><i class="band"></i>
+ <h3>Envie <span>edition of 10:15 · since you last read at 21:40</span></h3>
+ <h2 class="big" style="font-size:clamp(36px,4.4vw,60px);max-width:18ch">The menu reader had a good night; the reels queue waits on a plan limit.</h2>
+ <p class="lead">Four fixes shipped, two live checks ran, one decision of yours got built. Two calls wait for you, both above in the morning edition and here.</p>
+ <div class="opts" style="margin:0 0 26px"><button onclick="go('all')" style="border:2px solid var(--ink);background:var(--ink);color:var(--paper);border-radius:99px;padding:7px 16px;font:600 15px var(--num)">Answer #13 and #74</button></div>
+ <h3>What changed</h3>
+ <p><b style="font-family:var(--head)">Shipped.</b> <a class="it">#205</a> PDF words split by an apostrophe stay whole. <a class="it">#148</a> budget deferrals say “waiting”. <a class="it">#82</a> Google's first result is accepted when it is the restaurant's own. <a class="it">#84</a> the Place Details parser is tested on a real reply. <a class="it">#196</a>, <a class="it">#161</a> and <a class="it">#96</a> closed too.</p>
+ <p><b style="font-family:var(--head)">Checked.</b> Live reads for <a class="it">#126</a>+<a class="it">#203</a> at 02:05 and L7 at 07:49; results are on each item.</p>
+ <p><b style="font-family:var(--head)">Learned.</b> The Instagram timeouts weren't caused by the early-exit change; the tech lead is looking at the reader itself.</p>
+ <h3 style="margin-top:28px">In flight</h3>
+ <p><span class="live"></span><a class="it">#210</a> PostHog numbers, @dev, 44 min, then review. <span class="live"></span><a class="it">#202</a> merge round, @dev, 34 min. <span class="live"></span><a class="it">#211</a> reader timeouts, round 3 next. <span class="live"></span><a class="it">#212</a> “Google wins”, in review. <span class="live"></span><a class="it">#99</a> owner review of the Grasso fix.</p>
+ <h3 style="margin-top:28px">Coming up</h3>
+ <div class="week" aria-label="Next 7 days"><div><b>Fri</b>#53 bullet prices (urgent)</div><div><b>Sat</b></div><div><b>Sun</b></div><div><b>Mon</b><em>Codex plan back 23:02</em><em>menu refresh check</em></div><div><b>Tue</b>#16 Apple key</div><div><b>Wed</b></div><div><b>Thu</b></div></div>
+ <p class="foot">Further out: reader timeouts week 2 (Fri 25), named-scopes check (Thu 31), skipped menu pages (15 Jan). 46 open items behind these.</p>
+</article>
+</div>
+</main>
+
+<aside class="side" aria-label="Listen and live">
+ <div class="listen" id="listen"><button id="speak" aria-pressed="false"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>Read it to me</span></button><span class="new">New</span>
+ <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+ <p>2 min 10 s. The calls come last, so you can answer them out loud or with 1 and 2.</p></div>
+ <section class="now"><h2>Running now · 8</h2><ol>
+  <li style="--c:var(--envie)"><i></i>#210 PostHog numbers<span>44 min</span></li>
+  <li style="--c:var(--envie)"><i></i>#202 merge round<span>34 min</span></li>
+  <li style="--c:var(--envie)"><i></i>#211 reader timeouts<span>15 min</span></li>
+  <li style="--c:var(--envie)"><i></i>#212 Google wins · review<span>12 min</span></li>
+  <li style="--c:var(--envie)"><i></i>#99 owner review<span>2 min</span></li>
+  <li style="--c:var(--lease)"><i></i>Leasebot outreach round 3<span>21 min</span></li>
+  <li style="--c:var(--ronda)"><i></i>Ronda #76 merge round<span>9 min</span></li>
+  <li style="--c:var(--manta)"><i></i>MantaUI review routing<span>31 min</span></li></ol></section>
+ <div class="ask">Ask anything, or give an instruction. It goes to the right project's chat.<form id="askf"><input aria-label="Message Manta" placeholder="e.g. pause Cantina until Monday"><button>Send</button></form><p id="askack" class="foot" hidden></p></div>
+</aside>
+</div>
+
+<script>
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const calls=$('#calls');
+function answer(card,label){card.querySelector('.who').textContent+=' · you chose: '+label;card.classList.add('done');setTimeout(()=>{if(!$$('.call:not(.done)').length)calls.classList.add('clear')},500)}
+$$('.call').forEach(c=>$$('.opts button',c).forEach(b=>b.addEventListener('click',()=>{if(b.dataset.a==='discuss'){const m=c.nextElementSibling;alert('Mock: opens a reply under this call, threaded to #13 in the Envie chat.');return}answer(c,b.dataset.a)})));
+document.addEventListener('keydown',e=>{if(e.target.closest('input'))return;const c=$('.call:not(.done)');if(!c)return;const i={'1':0,'2':1}[e.key];if(i===undefined)return;const b=$$('.opts button',c)[i];if(b)b.click()});
+$('#reset').onclick=()=>{$$('.call').forEach(c=>{c.classList.remove('done');c.querySelector('.who').textContent=c.querySelector('.who').textContent.split(' · you chose')[0]});calls.classList.remove('clear')};
+$$('.reply').forEach(b=>b.addEventListener('click',()=>{const m=b.closest('p').nextElementSibling;m.classList.toggle('open');if(m.classList.contains('open'))m.querySelector('input').focus()}));
+$$('.margin form').forEach(f=>f.addEventListener('submit',e=>{e.preventDefault();const v=f.querySelector('input').value.trim();if(!v)return f.querySelector('input').focus();let a=f.parentElement.querySelector('.ack');if(!a){a=document.createElement('p');a.className='ack';f.after(a)}a.textContent='Manta: Done. Moving 15 items to Sonnet now; #16 stays on Codex. I\'ll say so in the next edition.';f.querySelector('input').value=''}));
+$('#askf').addEventListener('submit',e=>{e.preventDefault();const i=e.target.querySelector('input');if(!i.value.trim())return i.focus();const a=$('#askack');a.hidden=false;a.textContent='Sent to Cantina · Manta: Pausing Cantina until Monday 09:00. Nothing was running.';i.value=''});
+function go(v){const upd=()=>{$('#ed-all').hidden=v!=='all';$('#ed-envie').hidden=v!=='envie';$$('.mast nav button').forEach(b=>b.toggleAttribute('aria-current',b.dataset.v===v));if(b=$$('.mast nav button').find(b=>b.dataset.v===v))b.setAttribute('aria-current','page');$('#title').textContent=v==='all'?'Friday, 18 December':'Envie'};
+ if(!document.startViewTransition||matchMedia('(prefers-reduced-motion: reduce)').matches){upd();focusView(v);return}
+ document.startViewTransition(upd).finished.then(()=>focusView(v))}
+function focusView(v){const el=v==='all'?$('#hc'):$('#ed-envie');el.setAttribute('tabindex','-1');el.focus({preventScroll:false})}
+let b;$$('[data-v]').forEach(x=>x.addEventListener('click',()=>go(x.dataset.v)));
+// spoken briefing: browser speech, sentence by sentence, highlighted
+const speak=$('#speak');let q=[],on=false;
+speak.onclick=()=>{if(on){speechSynthesis.cancel();stop();return}
+ if(!('speechSynthesis' in window)){alert('This browser has no speech engine; the mock would fall back to highlighting only.');return}
+ q=$$('#ed-all .story p.lead, #ed-all .story[data-p=envie] p:not(.foot), #ed-all .brief p, #ed-all .call h4');on=true;speak.setAttribute('aria-pressed','true');speak.querySelector('span').textContent='Stop';$('#listen').classList.add('speaking');next()};
+function next(){$$('.said').forEach(x=>x.classList.remove('said'));const el=q.shift();if(!el||!on)return stop();el.classList.add('said');el.scrollIntoView({block:'center',behavior:'smooth'});const u=new SpeechSynthesisUtterance(el.innerText.replace(/#/g,'number '));u.rate=1.05;u.onend=next;speechSynthesis.speak(u)}
+function stop(){on=false;$$('.said').forEach(x=>x.classList.remove('said'));speak.setAttribute('aria-pressed','false');speak.querySelector('span').textContent='Read it to me';$('#listen').classList.remove('speaking')}
+</script>
+</body></html>

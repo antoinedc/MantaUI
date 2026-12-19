@@ -91,6 +91,12 @@ async function bootDemo(): Promise<void> {
   // BET-409: demo has no config — default to "system" so the demo shell still
   // follows the OS (and re-themes live) without needing a configGet.
   applyTheme();
+  // The work-modes primitives page for the visual check (scripts/visual/wm-foundations.mjs): demo mode only, instead of the app.
+  if (demoParams.get("gallery") === "wm-primitives") {
+    const { PrimitivesGallery } = await import("./work/PrimitivesGallery");
+    ReactDOM.createRoot(document.getElementById("root")!).render(<React.StrictMode><PrimitivesGallery /></React.StrictMode>);
+    return;
+  }
   // Same React render as the real path — the demoApi satisfies the Api
   // contract, so App renders identically against the fixture.
   ReactDOM.createRoot(document.getElementById("root")!).render(

@@ -786,6 +786,19 @@ test("adoptExistingSession: a session with a terminal record gets a NEW record l
   assert.equal(newestRecordFor(w.jobs, "ses_adopted").id, out.job.id);
 });
 
+test("run item: an adopted session is handed to the binder as an adoption (the box files nothing for it); a skip stamps nothing, an item is stamped", async () => {
+  const w = world({ jobs: [finishedJob({ childSessionID: "ses_adopted" })] });
+  const asked = [];
+  w.deps.bindRun = async (job, ctx) => (asked.push([job.id, job.continues, ctx]), { skip: "not-a-run" });
+  const skipped = await adoptExistingSession(adoptInput({ runStartedAt: T0 + 500 }), w.deps);
+  assert.deepEqual(asked, [[skipped.job.id, "aaaa1111", { adopted: true }]]);
+  assert.deepEqual(["itemSkip", "item", "itemPending"].filter((k) => k in w.job(skipped.job.id)), []);
+  const other = world({ jobs: [finishedJob({ childSessionID: "ses_adopted" })] });
+  other.deps.bindRun = async () => ({ item: { id: "itm_1", number: 4, project: "p", how: "continues" } });
+  const bound = await adoptExistingSession(adoptInput({ runStartedAt: T0 + 500 }), other.deps);
+  assert.equal(other.job(bound.job.id).item.number, 4);
+});
+
 test("adoptExistingSession: a worktree that is gone is not inherited; a stale signal about an ended run is not a new run", async () => {
   const w = world({ jobs: [finishedJob({ childSessionID: "ses_adopted", finishedAt: T0 + 400 })] });
   const stale = await adoptExistingSession(adoptInput({ runStartedAt: T0 + 100 }), w.deps);

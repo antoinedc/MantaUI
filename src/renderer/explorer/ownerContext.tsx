@@ -3,15 +3,11 @@
 // surfaces without an Explorer (routines, drafts) provide nothing, so
 // no path links render there (spec §Path links → Ownership).
 
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, type ReactNode } from "react";
 import type { ExplorerOwner } from "./types";
 
 export const ExplorerOwnerContext = createContext<ExplorerOwner | null>(null);
 
 export function ExplorerOwnerProvider({ owner, children }: { owner: ExplorerOwner | null; children: ReactNode }) {
   return <ExplorerOwnerContext.Provider value={owner}>{children}</ExplorerOwnerContext.Provider>;
-}
-
-export function useExplorerOwner(): ExplorerOwner | null {
-  return useContext(ExplorerOwnerContext);
 }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createLatencyRecorder, httpRouteKey, MAX_KEYS, MAX_PRINTED, OTHER_KEY, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
+import { createLatencyRecorder, httpRouteKey, MAX_KEYS, MAX_PRINTED, OTHER_KEY, startGaugeSampler, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
 
 test("drain: per name n, p50, p95, max and sum (nearest rank), busiest first, then the window starts over", () => {
   const r = createLatencyRecorder();
@@ -119,5 +119,36 @@ test("startLatencyReporter prints the window every interval and stops; a throwin
   assert.doesNotThrow(() => ticks[ticks.length - 1].fn());
   stop();
   assert.equal(ticks.length, 0); // stop() cleared the timer
+  stop2();
+});
+
+test("gauge: the minute's line carries each level's peak and latest value (the pool queue depth); a window of zeros prints nothing", () => {
+  const r = createLatencyRecorder();
+  const lines = [];
+  for (const q of [0, 3, 14, 6]) r.gauge("oc-main-queue", q);
+  for (const q of [0, 0, 0, 0]) r.gauge("oc-interactive-queue", q);
+  r.flush((l) => lines.push(l));
+  assert.deepEqual(lines, ["[latency] gauge 60s | oc-main-queue max=14 last=6 | oc-interactive-queue max=0 last=0"]);
+  r.gauge("oc-main-queue", 0);
+  r.flush((l) => lines.push(l));
+  assert.equal(lines.length, 1, "the next window started over, and a quiet one is not printed");
+});
+
+test("startGaugeSampler: samples into the recorder every interval; a throwing sample never escapes; stop() clears the timer", () => {
+  const r = createLatencyRecorder();
+  const ticks = [];
+  let level = 2;
+  const stop = startGaugeSampler({ sample: () => ({ q: level }), recorder: r, intervalMs: 1000, setTimer: (fn, ms) => (ticks.push({ fn, ms }), { unref() {} }), clearTimer: () => ticks.splice(0) });
+  assert.equal(ticks[0].ms, 1000);
+  ticks[0].fn();
+  level = 9;
+  ticks[0].fn();
+  const lines = [];
+  r.flush((l) => lines.push(l));
+  assert.match(lines[0], /q max=9 last=9$/);
+  const stop2 = startGaugeSampler({ sample: () => { throw new Error("no"); }, recorder: r, setTimer: (fn) => (ticks.push({ fn }), { unref() {} }), clearTimer: () => {} });
+  assert.doesNotThrow(() => ticks[ticks.length - 1].fn());
+  stop();
+  assert.equal(ticks.filter((t) => t.ms === 1000).length, 0);
   stop2();
 });

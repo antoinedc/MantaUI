@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 import {
   X,
   Search,
@@ -39,12 +39,10 @@ import { SecretsSettings } from "./SecretsSettings";
 import { getMantaPreload } from "./preloadAccess";
 import { applyTheme, type ThemePref } from "./theme";
 import { ChipGroup } from "./Chip";
-import { Card } from "./Card";
 import { Field } from "./Field";
 import { Button } from "./Button";
-import { Eyebrow } from "./Eyebrow";
 import { useApplySetting } from "./settingsApply";
-import { SettingsRow } from "./SettingsRow";
+import { ActionRow, SettingsRow } from "./SettingsRow";
 import { BANNER_BTN } from "./Toast";
 import { errorDisclosure } from "./settingsError";
 import { isUnknownChannelError } from "./chatUtils";
@@ -194,7 +192,7 @@ function SettingField({ entry, value, onCommit, credential }: {
   // (so an external change — a rollback, a reset — is picked up,
   // but an in-progress edit is never stomped).
   useEffect(() => { if (!focused.current) setDraft(value); }, [value]);
-  return (
+  const field = (
     <Field
       id={id}
       label={entry.label}
@@ -233,6 +231,8 @@ function SettingField({ entry, value, onCommit, credential }: {
       }
     />
   );
+  // drawn as a row: label and help on the left, the input on the right
+  return <div className="wm-field">{field}</div>;
 }
 
 // 15px stroked icon per section, inheriting currentColor (BET-461 §1).
@@ -255,18 +255,21 @@ const SECTION_ICONS: Record<SettingSectionId, typeof SettingsIcon> = {
 // (--card bg, --border edge, --r-lg radius, 12px v / 16px h padding) lives on
 // the Card primitive; GroupCard keeps only its group title + the space-y gap
 // between its entries (BET-531).
+// The active section's name: it is the page's heading, so a group of the same name does not repeat it.
+const SectionLabelContext = createContext<string | undefined>(undefined);
+
 function GroupCard({ title, danger = false, children }: {
   title?: string;
   danger?: boolean;
   children: ReactNode;
 }) {
+  // A small heading over a hairline card whose children are rows.
+  const sectionLabel = useContext(SectionLabelContext);
   return (
-    <div>
-      {title && <Eyebrow>{title}</Eyebrow>}
-      <Card danger={danger}>
-        <div className="space-y-4">{children}</div>
-      </Card>
-    </div>
+    <section className="wm-group">
+      {title && title !== sectionLabel && <h2 className="wm-group-h">{title}</h2>}
+      <div className={`wm-card${danger ? " wm-card-danger" : ""}`}>{children}</div>
+    </section>
   );
 }
 
@@ -1031,6 +1034,7 @@ export function Settings({
   const schemaEntries = settingsForSection(SETTINGS, activeTab, PLATFORM);
   const simpleEntries = schemaEntries.filter((e) => e.control !== "custom");
   const wideSection = SETTING_SECTIONS.find((s) => s.id === activeTab)?.wide === true;
+  const activeLabel = SETTING_SECTIONS.find((s) => s.id === activeTab)?.label;
 
   const renderField = (entry: SettingEntry): ReactNode => {
     if (entry.id === "pluginsEnabled") {
@@ -1097,6 +1101,17 @@ export function Settings({
       const backupAvailable = backupPreview?.available === true;
       const backupRestorable = backupPreview?.restorable ?? 0;
       const backupCapturedAt = backupPreview?.capturedAt ?? null;
+      const restoreButton = (
+        <Button
+          onClick={() => void restoreTopology()}
+          disabled={restoring || backupRestorable === 0}
+          loading={restoring}
+          title={backupRestorable === 0 ? "Nothing to restore — every saved window is already open." : undefined}
+          tone="default"
+        >
+          Restore windows
+        </Button>
+      );
       return (
         <>
           <GroupCard title="About">
@@ -1146,46 +1161,31 @@ export function Settings({
             <ReclaimRow />
           </GroupCard>
           <GroupCard title="Backup">
-            <div className="space-y-3">
-              {/* This recovers a tmux SERVER death (parent scope table) — never
-                  promise undo-close: a deliberately closed window is gone, the
-                  next listing overwrote the snapshot. */}
-              <div className="text-body text-text-faint">Manta saves your chat window layout — names, order and grouping — so it can be rebuilt if the box's terminal server restarts. Your conversations are stored separately and are never affected.</div>
-              {backupAvailable && (
-                <div className="flex items-center gap-3">
-                  <Button
-                    onClick={() => void restoreTopology()}
-                    disabled={restoring || backupRestorable === 0}
-                    loading={restoring}
-                    title={backupRestorable === 0 ? "Nothing to restore — every saved window is already open." : undefined}
-                    tone="default"
-                  >
-                    Restore windows
-                  </Button>
-                  {backupCapturedAt != null && (
-                    <span className="text-meta text-text-faint">
-                      Last backup {new Date(backupCapturedAt).toLocaleString()} · {backupWindows} windows across {backupProjects} projects
-                    </span>
+            {/* One row of the pattern: the sentences, the button and handler, the status lines folded under the label's line. */}
+              <SettingsRow
+              name={backupAvailable ? "Restore windows" : "Window layout"}
+              help={
+                <>
+                  Manta saves your chat window layout — names, order and grouping — so it can be rebuilt if the box's terminal server restarts. Your conversations are stored separately and are never affected.
+                  {backupAvailable && backupCapturedAt != null && (
+                    <span className="block">Last backup {new Date(backupCapturedAt).toLocaleString()} · {backupWindows} windows across {backupProjects} projects</span>
                   )}
-                </div>
-              )}
-              {backupAvailable && (
-                <div className="text-body text-text-faint">
-                  {backupRestorable > 0
-                    ? `${backupRestorable} window(s) can be restored.`
-                    : "Every saved window is already open."}
-                </div>
-              )}
-              {backupPreview?.available === false && (
-                <div className="text-body text-text-faint">No backup yet. Manta saves your window layout automatically as you work.</div>
-              )}
-            </div>
+                  {backupAvailable && (
+                    <span className="block">{backupRestorable > 0 ? `${backupRestorable} window(s) can be restored.` : "Every saved window is already open."}</span>
+                  )}
+                  {backupPreview?.available === false && (
+                    <span className="block">No backup yet. Manta saves your window layout automatically as you work.</span>
+                  )}
+                </>
+              }
+            >
+              {backupAvailable ? restoreButton : null}
+            </SettingsRow>
           </GroupCard>
           <GroupCard title="Danger zone" danger>
-            <div className="space-y-3">
-              <div className="text-body text-text-faint">Restore every setting below to its default. This does not remove your server pairing or projects.</div>
+            <ActionRow name="Reset all settings" help="Restore every setting below to its default. This does not remove your server pairing or projects.">
               <Button onClick={() => setConfirmReset(true)} tone="danger">Reset all settings…</Button>
-            </div>
+            </ActionRow>
           </GroupCard>
         </>
       );
@@ -1197,30 +1197,29 @@ export function Settings({
           {/* Read-only status card — the URL lives here; changing it means
               re-pairing, so there is no editable Connection block (BET-420). */}
           <GroupCard>
-            <div className="flex items-center gap-2">
-              <span aria-hidden className={`inline-block w-2 h-2 rounded-full ${connected ? "bg-ok" : "bg-text-faint"}`} />
-              <span className="text-body font-medium text-text">{connected ? "Connected" : "Not paired"}</span>
-            </div>
-            <dl className="space-y-1 text-meta">
-              <div className="flex gap-2">
-                <dt className="text-text-faint shrink-0">Server URL</dt>
-                <dd className="text-text-muted font-mono break-all">{serverUrl || "—"}</dd>
-              </div>
-              {serverVersion && (
-                <div className="flex gap-2">
-                  <dt className="text-text-faint shrink-0">Server</dt>
-                  <dd className="text-text-muted font-mono">v{serverVersion}</dd>
-                </div>
-              )}
-            </dl>
+            <SettingsRow
+              name={
+                <span className="inline-flex items-center gap-2">
+                  <span aria-hidden className={`inline-block w-2 h-2 rounded-full ${connected ? "bg-ok" : "bg-text-faint"}`} />
+                  {connected ? "Connected" : "Not paired"}
+                </span>
+              }
+              help={<>Server URL <span className="font-mono break-all">{serverUrl || "—"}</span></>}
+            >
+              {null}
+            </SettingsRow>
+            {serverVersion && (
+              <SettingsRow name="Server" help={<span className="font-mono">v{serverVersion}</span>}>
+                {null}
+              </SettingsRow>
+            )}
           </GroupCard>
 
           <GroupCard title="Devices">
             <AddPhonePanel />
-            <div className="space-y-3">
-              <div className="text-body text-text-faint">Re-run the guided setup (pairing, providers, first project).</div>
+            <ActionRow name="Run setup again" help="Re-run the guided setup (pairing, providers, first project).">
               <Button onClick={() => { void useStore.getState().relaunchOnboarding(); onClose(); }} tone="default">Run setup again</Button>
-            </div>
+            </ActionRow>
           </GroupCard>
 
           {/* Advanced — opencodePort, exposed in the UI for the first time
@@ -1247,12 +1246,11 @@ export function Settings({
           </GroupCard>
 
           <GroupCard title="Danger zone" danger>
-            <div className="space-y-3">
-              <div className="text-body text-text-faint">Forget this server on the desktop. If the server is reachable, its current token is revoked too.</div>
+            <ActionRow name="Remove server" help="Forget this server on the desktop. If the server is reachable, its current token is revoked too.">
               <Button onClick={() => setConfirmRemove(true)} disabled={removingBox} tone="default">
                 {removingBox ? "Removing…" : "Remove server"}
               </Button>
-            </div>
+            </ActionRow>
             {removeResult && !removeResult.ok && <div role="alert" className="text-body text-warn">{removeResult.message}</div>}
           </GroupCard>
         </>
@@ -1292,8 +1290,12 @@ export function Settings({
         </GroupCard>
       );
     }
+    // Brings its own layout; with the switch on it frames itself in a group's card, and only when it has something to show.
     if (section === "sessions") return <AutonomyCard />;
     if (section === "extensions") {
+      const openPluginsFolder = (
+        <button onClick={() => { const preload = getMantaPreload(); if (preload?.revealInFolder) void preload.revealInFolder("~/.manta/plugins"); }} className="text-body px-4 py-2 rounded-xs border border-border text-text-muted hover:text-text">Open plugins folder</button>
+      );
       return (
         <>
           <GroupCard>
@@ -1320,7 +1322,7 @@ export function Settings({
                 ))}
               </div>
             )}
-            <button onClick={() => { const preload = getMantaPreload(); if (preload?.revealInFolder) void preload.revealInFolder("~/.manta/plugins"); }} className="text-body px-4 py-2 rounded-xs border border-border text-text-muted hover:text-text">Open plugins folder</button>
+            <div>{openPluginsFolder}</div>
           </GroupCard>
           <GroupCard title="Forge">
             {/* Connected account row: presence dot · GitHub · where the token
@@ -1477,7 +1479,11 @@ export function Settings({
         </GroupCard>
       );
     }
-    if (section === "secrets") return <SecretsSettings onNavigated={onClose} addKey={secretsAddKey ?? undefined} onAddKeyUsed={() => setSecretsAddKey(null)} />;
+    // Secrets brings its own layout too; it sits in a group's card like every other section.
+    if (section === "secrets") {
+      const secrets = <SecretsSettings onNavigated={onClose} addKey={secretsAddKey ?? undefined} onAddKeyUsed={() => setSecretsAddKey(null)} />;
+      return <GroupCard>{secrets}</GroupCard>;
+    }
     return null;
   };
 
@@ -1498,7 +1504,7 @@ export function Settings({
         {grouped.map((g) => (
           <GroupCard key={g.title} title={g.title}>
             {g.entries.map((entry) => (
-              <div key={entry.id}>{renderField(entry)}</div>
+              <div key={entry.id} className="wm-flat">{renderField(entry)}</div>
             ))}
           </GroupCard>
         ))}
@@ -1508,7 +1514,7 @@ export function Settings({
   };
 
   return (
-    <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" className="fixed inset-0 bg-bg z-50 flex">
+    <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" className="wm-set fixed inset-0 bg-bg z-50 flex">
       {/* Left sidebar navigation (tablist) */}
       <div className="w-48 bg-bg-soft border-r border-border flex flex-col shrink-0">
         <div className="titlebar-drag h-10 shrink-0" />
@@ -1592,7 +1598,8 @@ export function Settings({
             </div>
           ) : (
             <div role="tabpanel" id={`panel-${activeTab}`} aria-labelledby={`tab-${activeTab}`} className={`${wideSection ? "max-w-[1100px]" : "max-w-2xl"} space-y-6`}>
-              {renderSection(activeTab)}
+              <h1 className="wm-set-h1">{activeLabel}</h1>
+              <SectionLabelContext.Provider value={activeLabel}>{renderSection(activeTab)}</SectionLabelContext.Provider>
             </div>
           )}
         </div>

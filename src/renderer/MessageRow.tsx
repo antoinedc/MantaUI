@@ -41,6 +41,8 @@ import { Linkified } from "./Linkified";
 import { VoicePlayer } from "./VoiceNote";
 import { RoutineRunContext } from "./routineRunContext";
 import { RoutinePromptBlock } from "./RoutineRunParts";
+import { StepsLine } from "./work/StepsLine";
+import type { StepsSummary } from "./work/stepSummary";
 
 // ===== Active todos =====
 //
@@ -264,6 +266,7 @@ export const MessageRow = memo(function MessageRow({
   widget = null,
   entering = false,
   blocks,
+  steps = null,
 }: {
   msg: OpencodeMessage;
   showThinking: boolean;
@@ -331,6 +334,9 @@ export const MessageRow = memo(function MessageRow({
   // the memo effective. Omitted (TaskCard, tests): the row lays itself out
   // alone.
   blocks?: readonly Block[];
+  // Work modes (P6): the quiet "N steps" line under a finished reply and the readable list it opens. A memoized lookup from Transcript
+  // (stabilised by content, `stabilizeSteps`), never an object built inline, so the memo chain is untouched. Absent with the switch off.
+  steps?: StepsSummary | null;
 }) {
   const isUser = msg.info.role === "user";
   // A routine run draws its first user turn (the routine's own prompt) as the instruction block.
@@ -363,6 +369,7 @@ export const MessageRow = memo(function MessageRow({
       hasMedia: media != null || canonicalMediaToDraw(msg.view?.media, liveMediaHandles).length > 0,
       hasWidget: widget != null,
       hasFooter: turnDurationMs != null || truncation != null,
+      hasSteps: steps != null,
     })
   ) {
     return null;
@@ -522,9 +529,11 @@ export const MessageRow = memo(function MessageRow({
             // user. A loaded transcript passes `entering=false`, so history is
             // still.
             entering={entering}
+            at={msg.info.time?.created ?? null}
           />
         ),
       )}
+      {steps && <StepsLine steps={steps} showThinking={showThinking} />}
       {/* Turn-level duration footer — only on the FINAL assistant message */}
       {/* of a turn. Vertical spacing is owned by the turn wrapper's */}
       {/* `gap: var(--block-gap)` (BET-411) — no per-child mt/mb. The old */}

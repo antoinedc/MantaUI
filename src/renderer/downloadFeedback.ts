@@ -37,17 +37,19 @@ export function savedToastMessage(localPath: string): string | null {
  *
  * Never throws — a download is an incidental action, so a failure is a toast,
  * not an exception the caller has to remember to catch (forgetting is what put
- * the "Uncaught (in promise)" in the console).
+ * the "Uncaught (in promise)" in the console). It answers whether the file was
+ * saved, for the caller whose next step depends on it (a Ready row is only
+ * marked seen once its download worked).
  */
-export async function saveToDownloads(remotePath: string): Promise<void> {
-  if (!remotePath) return;
+export async function saveToDownloads(remotePath: string, { quietFailure = false }: { /** The caller shows the failure itself (a Ready row's own line): no error toast. */ quietFailure?: boolean } = {}): Promise<boolean> {
+  if (!remotePath) return false;
   const { pushAppToast } = useStore.getState();
   try {
     const localPath = await window.api.agentPullFile(remotePath);
     const message = savedToastMessage(localPath);
     // No local path → mobile/web, where the browser already shows its own
     // download UI. Staying silent there is deliberate, not a missing case.
-    if (!message) return;
+    if (!message) return true;
     pushAppToast({
       message,
       actions: [
@@ -57,12 +59,15 @@ export async function saveToDownloads(remotePath: string): Promise<void> {
         },
       ],
     });
+    return true;
   } catch {
     // The source file stays on the box (downloads are non-destructive), so a
     // retry is always safe — say so instead of failing silently.
+    if (quietFailure) return false;
     pushAppToast({
       tone: "error",
       message: "Couldn’t save the file — it’s still on the server, try again.",
     });
+    return false;
   }
 }

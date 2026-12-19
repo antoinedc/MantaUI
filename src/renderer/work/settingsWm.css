@@ -1,0 +1,501 @@
+/* The restyle of Settings and of the surfaces around it: modals, the full-screen gates (onboarding, upgrade) (UI build plan P10, round 8 §2, mockup `#settings`).
+ *
+ * EVERY selector starts with `:root` (src/renderer/work/settingsWm.test.tsx fails if one does not). The colours are the tokens (src/renderer/tokens.css);
+ * nothing here sets a colour literal.
+ *
+ * The component side: Settings.tsx and the cards carry the `wm-*` hooks below. What the hooks mean:
+ *   .wm-set      the Settings window          .wm-group / .wm-group-h / .wm-card   a group: small heading over a hairline card
+ *   .wm-flat     a wrapper that adds no box (display: contents), so its children are rows of the card
+ *   .wm-srow …   the one row pattern: label, one muted line, the control on the right
+ *   .wm-field    a text field drawn as a row  .wm-acc* / .wm-tile / .wm-pill / .wm-meter*   Accounts as drawn
+ *   .wm-seats*   the seats row                .wm-fold                                      "Models and prices"
+ */
+
+/* ---- the window: a section list at the left, the section at the right ------------------------------------------------------------------------------------- */
+:root .wm-set {
+  background: var(--canvas);
+  font-variant-numeric: tabular-nums;
+}
+:root .wm-set > :first-child {
+  width: 224px;
+  background: var(--sunk);
+  border-right: 1px solid var(--border-subtle);
+}
+:root .wm-set > :first-child > :nth-child(2) {
+  border-bottom: 0;
+  padding: 4px 18px 8px;
+}
+:root .wm-set #settings-title {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+:root .wm-set #settings-title:focus {
+  outline: none; /* the heading takes focus when the window opens, so a screen reader starts at its name; it is not a control */
+}
+:root .wm-set [role="tablist"] {
+  padding: 4px 10px 12px;
+  display: grid;
+  gap: 2px;
+  align-content: start;
+}
+:root .wm-set [role="tablist"] > div > [aria-hidden="true"] {
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  color: var(--tx3);
+  padding: 12px 10px 4px;
+}
+:root .wm-set [role="tab"] {
+  min-height: 32px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--tx2);
+}
+:root .wm-set [role="tab"]:hover {
+  background: var(--hover);
+  color: var(--tx1);
+}
+:root .wm-set [role="tab"][aria-selected="true"] {
+  background: var(--card);
+  color: var(--tx1);
+  font-weight: 550;
+  box-shadow: 0 0 0 1px var(--border-subtle), 0 1px 2px rgb(16 40 80 / 0.06);
+}
+
+/* the top bar: search at the left, close at the right, a hairline under it */
+:root .wm-set > :last-child > :nth-child(2) {
+  height: 52px;
+  padding: 0 32px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+:root .wm-set > :last-child > :nth-child(2) input {
+  padding: 6px 10px 6px 32px;
+  font-size: 13px;
+  line-height: 1.4;
+  border-radius: 8px;
+  border-color: var(--line2);
+  background: var(--card);
+}
+:root .wm-set > :last-child > :nth-child(3) {
+  padding: 32px 32px 120px;
+}
+:root .wm-set [role="tabpanel"] {
+  max-width: 760px;
+  margin-inline: auto;
+}
+:root .wm-set [role="tabpanel"].max-w-\[1100px\] {
+  max-width: 1000px;
+}
+:root .wm-set .wm-set-h1 {
+  margin: 0 0 4px;
+  font-size: 22px;
+  font-weight: var(--weight-heading, 620);
+  line-height: 1.2;
+  letter-spacing: var(--tracking-heading, -0.018em);
+  color: var(--tx1);
+}
+
+/* ---- a group: a small heading over a card of hairline-separated rows --------------------------------------------------------------------------------------- */
+:root .wm-set .wm-group-h {
+  margin: 0 0 10px;
+  font-size: var(--font-size-h2, 13px);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--tx2);
+}
+/* The hairlines are the grid's 1px gap over the line colour, so they hold between rows that sit behind a `wm-flat` wrapper too. */
+:root .wm-set .wm-card {
+  display: grid;
+  gap: 1px;
+  background: var(--border-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+:root .wm-set .wm-card.wm-card-danger {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border-subtle));
+}
+:root .wm-set .wm-flat {
+  display: contents;
+}
+:root .wm-set .wm-card > :not(.wm-flat),
+:root .wm-set .wm-card > .wm-flat > :not(.wm-flat),
+:root .wm-set .wm-card > .wm-flat > .wm-flat > * {
+  background: var(--card);
+  padding: 14px 18px;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+}
+/* A wrapper that has nothing to show (no update rows yet, say) is not an empty row. */
+:root .wm-set .wm-card > :empty,
+:root .wm-set .wm-card > .wm-flat > :empty,
+:root .wm-set .wm-card > .wm-flat > .wm-flat > :empty {
+  display: none;
+}
+/* Today's own cards, inside a group, are rows of it: no second frame. */
+:root .wm-set .wm-card > .rounded-lg,
+:root .wm-set .wm-card > .wm-flat > .rounded-lg,
+:root .wm-set .wm-card > .wm-flat > .wm-flat > .rounded-lg {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* ---- the row: label and one muted line at the left, the control at the right ------------------------------------------------------------------------------- */
+:root .wm-set .wm-srow {
+  padding: 0;
+  border: 0;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  font-size: 13.5px;
+}
+:root .wm-set .wm-slab {
+  flex: 1 1 0;
+  min-width: 0;
+}
+:root .wm-set .wm-sname {
+  font-size: 13.5px;
+  font-weight: 450;
+  color: var(--tx1);
+}
+:root .wm-set .wm-shelp {
+  margin-top: 1px;
+  font-size: 12.5px;
+  color: var(--tx3);
+}
+:root .wm-set .wm-sctl {
+  padding-top: 0;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+/* Text fields inside a card: the mockup's compact input. */
+:root .wm-set .wm-card input:is([type="text"], [type="password"], [type="number"], :not([type])),
+:root .wm-set .wm-card textarea {
+  padding: 6px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  border-radius: 8px;
+  background: var(--card);
+  border-color: var(--line2);
+}
+/* A yes / no setting at the right of its row is the mockup's switch. It stays the checkbox it is (same input, same label, same keyboard); only its box is drawn as a track. */
+:root .wm-set .wm-sctl label > input[type="checkbox"] + span[aria-hidden="true"] {
+  position: relative;
+  display: block;
+  width: 32px;
+  height: 19px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--line2);
+}
+:root .wm-set .wm-sctl label > input[type="checkbox"] + span[aria-hidden="true"] > svg {
+  display: none;
+}
+:root .wm-set .wm-sctl label > input[type="checkbox"] + span[aria-hidden="true"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--tx2);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+}
+:root .wm-set .wm-sctl label > input[type="checkbox"]:checked + span[aria-hidden="true"] {
+  background: var(--accent-solid);
+}
+:root .wm-set .wm-sctl label > input[type="checkbox"]:checked + span[aria-hidden="true"]::after {
+  background: var(--on-accent);
+  transform: translateX(13px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root .wm-set .wm-sctl label > input[type="checkbox"] + span[aria-hidden="true"]::after {
+    transition: transform 0.2s;
+  }
+}
+/* A text field, drawn as a row: label and help at the left, the input at the right. */
+:root .wm-set .wm-field > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 300px);
+  column-gap: 20px;
+  align-items: start;
+}
+:root .wm-set .wm-field > div > * {
+  margin: 0;
+  grid-column: 1;
+}
+:root .wm-set .wm-field label {
+  font-size: 13.5px;
+  font-weight: 450;
+  color: var(--tx1);
+  text-transform: none;
+  letter-spacing: 0;
+}
+:root .wm-set .wm-field > div > .relative {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+}
+:root .wm-set .wm-field input {
+  padding: 6px 10px;
+  font-size: 13px;
+  border-radius: 8px;
+  background: var(--card);
+  border-color: var(--line2);
+}
+
+/* ---- controls: the mockup's button, segmented choice and select ------------------------------------------------------------------------------------------- */
+:root .wm-set button.rounded-md:not([role="switch"]) {
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 550;
+  min-height: 32px;
+}
+:root .wm-set button.bg-bg:not([role="switch"]) {
+  background: var(--card);
+  border-color: var(--line2);
+  box-shadow: var(--shadow-sm);
+}
+:root .wm-set button.bg-bg:not([role="switch"]):hover {
+  background: var(--hover);
+}
+:root .wm-set select {
+  border: 1px solid var(--line2);
+  background: var(--card);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 13px;
+  color: var(--tx1);
+}
+/* A single choice among a few (chips, the segmented control) reads as one segmented control. */
+:root .wm-set [role="group"]:has(> button[aria-pressed]) {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 0;
+  padding: 2px;
+  background: var(--sunk);
+  border: 0;
+  border-radius: 9px;
+}
+:root .wm-set [role="group"] > button[aria-pressed] {
+  border: 0;
+  background: transparent;
+  border-radius: 7px;
+  padding: 4px 12px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--tx2);
+  box-shadow: none;
+}
+:root .wm-set [role="group"] > button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--tx1);
+  font-weight: 550;
+  box-shadow: 0 1px 2px rgb(16 40 80 / 0.1);
+}
+/* the sliding pill of the Segmented control is the selected button's own background here */
+:root .wm-set [data-segmented-pill] {
+  display: none;
+}
+
+/* ---- Accounts, as drawn ------------------------------------------------------------------------------------------------------------------------------------ */
+:root .wm-set .wm-acc {
+  display: grid;
+  gap: 0;
+}
+:root .wm-set .wm-acc-head {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+}
+:root .wm-set .wm-acc-sub {
+  color: var(--tx3);
+}
+:root .wm-set .wm-acc-id {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  font-size: 13.5px;
+}
+:root .wm-set .wm-acc-btns {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+:root .wm-set .wm-tile {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: var(--card);
+  font-size: 13px;
+  font-weight: 700;
+}
+:root .wm-set .wm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 8px;
+  border-radius: 99px;
+  font-size: 12.5px;
+  font-weight: 550;
+  background: var(--sunk);
+  color: var(--tx2);
+}
+:root .wm-set .wm-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+:root .wm-set .wm-pill[data-tone="ok"] {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+:root .wm-set .wm-pill[data-tone="warn"] {
+  background: var(--wait-bg);
+  color: var(--wait);
+}
+:root .wm-set .wm-pill[data-tone="danger"] {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+:root .wm-set .wm-meter {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) 44px minmax(0, 190px);
+  gap: 12px;
+  align-items: center;
+  font-size: 13px;
+  margin-top: 10px;
+}
+:root .wm-set .wm-meter-l {
+  color: var(--tx2);
+}
+:root .wm-set .wm-meter-bar {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line2);
+  overflow: hidden;
+}
+:root .wm-set .wm-meter-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+:root .wm-set .wm-meter-bar > i[data-tone="warn"] {
+  background: var(--wait);
+}
+:root .wm-set .wm-meter-bar > i[data-tone="danger"],
+:root .wm-set .wm-meter-bar > i[data-tone="over"] {
+  background: var(--danger);
+}
+:root .wm-set .wm-meter-v {
+  text-align: right;
+  font-weight: 550;
+}
+:root .wm-set .wm-meter-r {
+  color: var(--tx3);
+  font-size: 12.5px;
+}
+/* the seats row, under the meters */
+:root .wm-set .wm-seats {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: grid;
+  gap: 12px;
+}
+:root .wm-set .wm-seats-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+}
+:root .wm-set .wm-seats-txt {
+  display: grid;
+  min-width: 0;
+  font-size: 13.5px;
+}
+:root .wm-set .wm-seats-help {
+  font-size: 12.5px;
+  color: var(--tx3);
+}
+:root .wm-set .wm-seats-ctl {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex: none;
+}
+:root .wm-set .wm-btn {
+  border: 1px solid var(--line2);
+  background: var(--card);
+  border-radius: 8px;
+  padding: 6px 12px;
+  min-height: 32px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--tx1);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+}
+:root .wm-set .wm-btn:hover {
+  background: var(--hover);
+}
+/* a custom endpoint: its address, probe and the "Models and prices" fold */
+:root .wm-set .wm-ep {
+  margin: 8px 0 0 44px;
+  display: grid;
+  gap: 4px;
+}
+:root .wm-set .wm-fold > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--accent-tx);
+  width: fit-content;
+}
+:root .wm-set .wm-fold-body {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding-top: 8px;
+}
+
+/* ---- modals and full-screen gates ---------------------------------------------------------------------------------------------------------------------------- */
+:root [role="dialog"][aria-modal="true"].bg-bg-elev {
+  background: var(--card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+}
+:root .bg-black\/40 {
+  background: rgb(13 20 35 / 0.32);
+}
+:root [role="dialog"][aria-modal="true"] h2.text-title,
+:root [role="dialog"][aria-modal="true"] h3.text-title {
+  font-weight: var(--weight-heading, 620);
+  letter-spacing: var(--tracking-heading, -0.018em);
+}
+/* onboarding and the upgrade screen: the same canvas and heading as the rest, a hairline card for the body */
+:root .fixed.inset-0.z-50.bg-bg.text-text.flex {
+  background: var(--canvas);
+}
+:root .fixed.inset-0.z-50.bg-bg.text-text.flex h2.text-title {
+  font-size: 22px;
+  font-weight: var(--weight-heading, 620);
+  letter-spacing: var(--tracking-heading, -0.018em);
+}
+:root .fixed.inset-0.z-50.bg-bg.text-text.flex .text-title.font-semibold.tracking-tight {
+  font-weight: 650;
+}

@@ -31,21 +31,16 @@ import {
   type OpenFileRequest,
 } from "./explorer/types";
 import { saveToDownloads } from "./downloadFeedback";
-import { GlobalToasts } from "./GlobalToasts";
+import { WmToasts } from "./work/WmToasts"; // WM-P9
+import { useWmPings } from "./work/useWmPings"; // WM-P9
 import { Settings } from "./Settings";
-import { RoutinesRoot, type RoutinesView } from "./RoutinesRoot";
-import { AgentsRoot } from "./agents/AgentsRoot";
-import type { AgentsView } from "./agents/agentsView";
-import { inProgressCount, sidebarNeeds } from "./agents/fleetView";
 import { useAgentsRead } from "./agents/useAgentsRead";
-import { TaskSidePanel } from "./TaskSidePanel";
-import { AllTopicsPanel } from "./topics/AllTopicsPanel";
 import { useRoutinesSummary } from "./routinesData";
 import { SearchPalette } from "./SearchPalette";
 import { SETTING_SECTIONS, type SettingSectionId } from "../shared/settingsSchema";
 import { Onboarding } from "./Onboarding";
 import { NewSessionScreen } from "./NewSessionScreen";
-import { useStore, flatSessions, resolveSessionOwner } from "./store";
+import { useStore, flatSessions, resolveSessionOwner, installBackgroundSyncReset } from "./store";
 import { resolveTransportMode } from "../shared/transport.mjs";
 import { getMantaPreload } from "./preloadAccess";
 import { describe as describeConnection } from "../shared/net/state.js";
@@ -61,6 +56,25 @@ import { chooseUpdateSkewVariant, isTransientUpdateNetworkError, isUnknownChanne
 import { useCompatibilityCard } from "./hooks/useCompatibilityCard";
 import { useUpgradeGate } from "./hooks/useUpgradeGate";
 import { refreshBoxCapabilities, resetBoxCapabilities, useBoxCapability } from "./hooks/useBoxCapabilities";
+import { useBoxTooOld } from "./work/workModes";
+import { useOpenNeed } from "./work/openNeed";
+import { Home } from "./work/Home";
+import { WmRail, type RailPage } from "./shell/WmSidebar";
+import { TeamRoot } from "./work/TeamRoot";
+import { SchedulesRoot } from "./work/SchedulesRoot"; // P8
+import { scheduleIdOfRun } from "./work/openSchedule"; // P8
+import { WmDrawer, WmNarrowBar, useNarrow } from "./shell/WmNarrow";
+import type { WmView } from "./shell/wmView";
+import { keepWmView, useWmProject } from "./shell/useWmProject";
+import { Overview } from "./work/Overview";
+import { ArtifactPanels } from "./work/ArtifactPanels";
+import { DecisionContextPanel } from "./work/DecisionContextPanel";
+import { AgentSessionView } from "./work/AgentSessionView";
+import { SessionsTab } from "./work/SessionsTab";
+import { TerminalBar } from "./work/TerminalBar";
+import { ArtifactsScreen } from "./work/ArtifactsScreen";
+import { ProjectTopBar } from "./work/ProjectTopBar";
+import { WorkTaskPanel } from "./work/TaskPanel";
 import { UpgradeGate } from "./UpgradeGate";
 import { boxNeedsMajorUpgrade } from "./upgradeGateLogic";
 import { UpdateBar } from "./UpdateBar";
@@ -239,6 +253,9 @@ function Shell() {
   // so the name is kept to preserve the moved JSX verbatim.
   const showOnboarding = false;
 
+  // The box answered the capability list and has no work reads: say so, in one line, instead of screens that can't read.
+  const boxTooOld = useBoxTooOld();
+
   const loaded = useStore((s) => s.loaded);
   const projects = useStore((s) => s.projects);
   const activeProjectName = useStore((s) => s.activeProjectName);
@@ -277,39 +294,71 @@ function Shell() {
   useEffect(() => {
     const bump = () => setApiGeneration((g) => g + 1);
     window.addEventListener("manta-api-installed", bump);
-    return () => window.removeEventListener("manta-api-installed", bump);
+    const offSyncReset = installBackgroundSyncReset(window); // a new transport: the background sync's "already read" memory is void
+    return () => {
+      window.removeEventListener("manta-api-installed", bump);
+      offSyncReset();
+    };
   }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // Routines pane (spec §7): null = closed, else which page. Mutually exclusive with the Agents pane.
-  const [routinesView, setRoutinesViewRaw] = useState<RoutinesView>(null);
-  // Agent pages (agent screens spec §1.1): null = closed, else the Fleet page or one agent's profile. One full-pane view at a
-  // time, like the Routines pane: opening one closes the other.
-  const [agentsView, setAgentsViewRaw] = useState<AgentsView>(null);
-  const setRoutinesView = useCallback((v: RoutinesView) => {
-    setRoutinesViewRaw(v);
-    if (v) {
-      setAgentsViewRaw(null);
-    }
-  }, []);
-  const setAgentsView = useCallback((v: AgentsView) => {
-    setAgentsViewRaw(v);
-    if (v) {
-      setRoutinesViewRaw(null);
-    }
-  }, []);
-  // What waits for the user, box-wide: one read for the sidebar badge and the Fleet page's Needs you (kept fresh by the box's
+  // The shell's own page (null: a conversation or a terminal is on screen). Home is where it starts.
+  const [wmView, setWmView] = useState<WmView>({ page: "home" });
+  // What waits for the user, box-wide: one read for the rail's count and Home's and the Overview's Needs you (kept fresh by the box's
   // hints). A pre-pairing transport has no such method, an older box no such channel: both read as nothing waiting.
   const needs = useAgentsRead(window.api?.agentsNeedsYou ? () => window.api.agentsNeedsYou() : null, apiGeneration);
-  // The Fleet page's read (in progress / paused / ended today): one subscription for the sidebar's Fleet count and the page.
+  // The running and ended tasks: one subscription for the Sessions tab and the Team page.
   const fleetTasks = useAgentsRead(window.api?.agentsTasks ? () => window.api.agentsTasks() : null, apiGeneration);
-  const needsBadge = useMemo(() => sidebarNeeds(needs.data), [needs.data]);
-  const fleetCount = useMemo(() => inProgressCount(fleetTasks.data?.running), [fleetTasks.data]);
-  // One summary subscription for the sidebar badge and the pane (it also polls every 60 s).
-  const { summary: routinesSummary, error: routinesError, reload: reloadRoutines } = useRoutinesSummary(60_000, apiGeneration);
-  const routinesBadge = useMemo(
-    () => ({ needsYou: routinesSummary?.needsYou ?? 0, unread: routinesSummary?.unread ?? 0 }),
-    [routinesSummary],
+  // Home is on screen. Like every page it takes the main area: the chat and terminal panels stay mounted but step aside.
+  const wmHome = wmView?.page === "home";
+  // Team and an agent's page (P7): the same slot
+  const wmTeamView = wmView?.page === "team" || wmView?.page === "agent" ? wmView : null;
+  // the global Artifacts screen (P3): the same slot
+  const wmArtifactsPage = wmView?.page === "artifacts";
+  // P8: the Schedules list and one schedule's page: the same slot
+  const wmSchedulesView = wmView?.page === "schedules" || wmView?.page === "schedule" ? wmView : null;
+  const openWmPage = useCallback((v: WmView) => {
+    useStore.setState({ activeDraftId: null });
+    setWmView(v);
+  }, []);
+  const openSchedules = useCallback(() => openWmPage({ page: "schedules" }), [openWmPage]);
+  // What the box counts as waiting that the card can't answer: a row opens the place where it is answered.
+  const openNeed = useOpenNeed(useCallback(() => openWmPage({ page: "team" }), [openWmPage]));
+  // Under 760 px the sidebar is behind a ≡ (UI build plan row 27): the rail is hidden beside the page and shown in a drawer.
+  const narrow = useNarrow();
+  const [wmDrawerOpen, setWmDrawerOpen] = useState(false);
+  useEffect(() => {
+    if (!narrow) setWmDrawerOpen(false);
+  }, [narrow]);
+  const wmRailEl = (onNavigate?: () => void) => (
+    <WmRail
+      page={railPage}
+      onNavigate={onNavigate}
+      projectSlug={wmProject.view?.slug ?? null}
+      failedSchedules={routinesSummary?.failedUnpicked ?? 0}
+      onHome={() => openWmPage({ page: "home" })}
+      onOpenProject={(slug) => {
+        useStore.setState({ activeDraftId: null });
+        wmProject.open(slug);
+      }}
+      onTeam={() => openWmPage({ page: "team" })}
+      onArtifacts={typeof window.api.artifactsAll === "function" ? () => openWmPage({ page: "artifacts" }) : undefined}
+      onSchedules={openSchedules}
+      onSettings={() => setSettingsOpen(true)}
+      onNewProject={openNewProject}
+    />
   );
+  // One summary subscription for the rail's failed count and the Schedules pages (it also polls every 60 s).
+  const { summary: routinesSummary, error: routinesError, reload: reloadRoutines } = useRoutinesSummary(60_000, apiGeneration);
+  // A run named from outside (a notification, a chat card): the Schedules page of the schedule it belongs to.
+  const openRoutineRunRef = useRef<(runId: string) => void>(() => {});
+  useEffect(() => {
+    openRoutineRunRef.current = (runId) => {
+      scheduleIdOfRun(runId).then(
+        (id) => openWmPage({ page: "schedule", id }),
+        (e: unknown) => useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t open the run: ${e instanceof Error ? e.message : String(e)}` }),
+      );
+    };
+  }, [openWmPage]);
   // ⌘F conversation search palette (SearchPalette). Only reachable in chat
   // mode with an active session (see the keydown handler).
   const [searchOpen, setSearchOpen] = useState(false);
@@ -345,24 +394,16 @@ function Shell() {
       ? s.drafts.find((d) => d.id === s.activeDraftId) ?? null
       : null,
   );
-  // A new-session draft (+ / ⌘N) takes over the main pane, so the
-  // Routines pane steps aside; and a chat card's "Open routine" opens the routine's page.
-  const activeDraftId = activeDraft?.id ?? null;
-  useEffect(() => {
-    if (activeDraftId) {
-      setRoutinesViewRaw(null);
-      setAgentsViewRaw(null);
-    }
-  }, [activeDraftId]);
+  // A chat card's "Open routine" opens the schedule's page.
   useEffect(() => {
     const onOpen = (e: Event) => {
       const detail = (e as CustomEvent<{ id?: string; runId?: string }>).detail;
-      if (detail?.runId) setRoutinesView({ page: "open-run", runId: detail.runId });
-      else if (detail?.id) setRoutinesView({ page: "routine", id: detail.id });
+      if (detail?.runId) openRoutineRunRef.current(detail.runId);
+      else if (detail?.id) openWmPage({ page: "schedule", id: detail.id });
     };
     window.addEventListener("manta-open-routine", onOpen);
     return () => window.removeEventListener("manta-open-routine", onOpen);
-  }, [setRoutinesView]);
+  }, [openWmPage]);
   // One-shot first-prompt for a freshly-created session (draft → new session):
   // App passes it to the matching ChatPanel, which auto-submits then clears it.
   const autoSubmitPrompt = useStore((s) => s.autoSubmitPrompt);
@@ -394,6 +435,25 @@ function Shell() {
         ?.windows.find((w) => w.index === activeWindowByProject[activeProjectName])
     : null;
   const activeChatSessionId = activeWin?.opencodeSessionId ?? null;
+
+  // A project's page (P2): Overview is a pane like Home; Conversation and File explorer are today's chat panel and Explorer, under the project's own top bar.
+  const wmProject = useWmProject({ wmView, setWmView, activeChatSessionId });
+  const wmProjectOverview = wmProject.view?.tab === "overview";
+  const wmProjectArtifacts = wmProject.view?.tab === "artifacts";
+  // Sessions (P5): the tab and an agent's view are pages of the new shell; a terminal opened from it is today's terminal window, so it is not an aside
+  const wmSession = wmProject.view?.tab === "sessions" ? (wmProject.view.session ?? null) : null;
+  const wmProjectSessions = wmProject.view?.tab === "sessions" && wmSession?.kind !== "terminal";
+  const paneAside = wmHome || wmTeamView != null || wmArtifactsPage || wmSchedulesView != null || wmProjectOverview || wmProjectArtifacts || wmProjectSessions;
+  // WM-P9 (notifications and toasts): the three pings as toasts, and the project on screen for the presence beacon (work/useWmPings.ts). A link from a ping first closes the page over its target.
+  const wmLeavePages = () => { setSettingsOpen(false); useStore.setState({ activeDraftId: null }); };
+  const wmPings = useWmPings({
+    pageSlug: wmProject.view?.slug ?? null,
+    conversationOnScreen: !paneAside && !settingsOpen,
+    links: { goHome: () => { wmLeavePages(); setWmView({ page: "home" }); }, openProject: (slug) => { wmLeavePages(); wmProject.open(slug); } },
+  });
+  const wmPingsRef = useRef(wmPings);
+  wmPingsRef.current = wmPings;
+  const railPage: RailPage = settingsOpen ? "settings" : wmSchedulesView ? "schedules" : wmTeamView ? "team" : wmArtifactsPage ? "artifacts" : wmHome ? "home" : wmProject.view ? "project" : null;
 
   // BET-730: record the active chat in an effect, not during render (render-
   // time ref mutation is a StrictMode hazard). A re-render that just touches
@@ -652,7 +712,8 @@ function Shell() {
     // runBackgroundSync fires replayChatAttention + backfillLastMessageTimes
     // together (unchanged behavior — both still run in parallel), bounding
     // each fan-out's concurrency and toggling `backgroundSyncing` for the
-    // sidebar's "Syncing…" indicator (BET-135).
+    // sidebar's "Syncing…" indicator (BET-135). A change of the session set
+    // reads only the sessions not read yet, one run at a time (F2, 2026-12-19).
     void useStore.getState().runBackgroundSync();
   }, [chatSessionKey]);
 
@@ -774,8 +835,8 @@ function Shell() {
   useEffect(() => {
     if (navSeq === prevNavSeq.current) return;
     prevNavSeq.current = navSeq;
-    setRoutinesViewRaw(null);
-    setAgentsViewRaw(null);
+    // the project's page stays when the window selected is its own conversation
+    setWmView(keepWmView);
   }, [navSeq]);
 
   // ---- Subscription usage alerts (BET-739, server-first WS09) ----
@@ -1357,6 +1418,9 @@ function Shell() {
         "perm=",
         Notification.permission,
       );
+      // WM-P9: a ping is the new shell's to place: a toast when the window is in front, nothing while that project is on screen, else the OS banner below
+      const wmRoute = wmPingsRef.current.route(payload);
+      if (wmRoute === "suppress" || wmRoute === "toast") return;
       const sid = payload.sessionId;
       if (document.hasFocus() && sid && activeChatRef.current === sid) return;
       if (typeof Notification === "undefined") return;
@@ -1373,10 +1437,11 @@ function Shell() {
             } catch {
               /* no-op */
             }
+            if (wmPingsRef.current.follow(payload)) return; // WM-P9: a ping leads to its Home card, artifact or task
             // A routine notification carries only the run id: the pane resolves its routine and
             // opens the routine page with that run selected (spec §5.4).
             if (payload.routineRunId) {
-              setRoutinesView({ page: "open-run", runId: payload.routineRunId });
+              openRoutineRunRef.current(payload.routineRunId);
               return;
             }
             if (!sid) return;
@@ -1395,7 +1460,7 @@ function Shell() {
       show();
     });
     return off;
-  }, [setActive, setRoutinesView]);
+  }, [setActive]);
 
   // BET-211: request Notification permission ONCE at startup, not lazily on
   // first event. The lazy request raced with the first directive arriving —
@@ -1425,7 +1490,7 @@ function Shell() {
 
   // The Explorer's window keys only apply while a chat pane is the visible view.
   const explorerKeysLive =
-    activeChatSessionId != null && mode === "chat" && !routinesView && !agentsView && !settingsOpen;
+    activeChatSessionId != null && mode === "chat" && !paneAside && !settingsOpen;
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -1471,7 +1536,7 @@ function Shell() {
       // Option+Cmd+Up/Down = step through (project, window) tuples in sidebar
       // order, wrapping around at both ends.
       if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-        const flat = flatSessions(projects, { project: activeProjectName, windowIndex: activeProjectName ? activeWindowByProject[activeProjectName] : undefined });
+        const flat = flatSessions(projects);
         if (flat.length === 0) return;
         const curIdx = activeProjectName
           ? flat.findIndex(
@@ -1542,7 +1607,7 @@ function Shell() {
       // Cmd+1..9 = jump to nth (project, window) tuple in sidebar order
       if (/^[1-9]$/.test(e.key) && !e.altKey) {
         const idx = parseInt(e.key, 10) - 1;
-        const flat = flatSessions(projects, { project: activeProjectName, windowIndex: activeProjectName ? activeWindowByProject[activeProjectName] : undefined });
+        const flat = flatSessions(projects);
         const target = flat[idx];
         if (target) {
           jumpToWindow(target.project.tmuxSession, target.window.index);
@@ -1572,16 +1637,16 @@ function Shell() {
       window.removeEventListener("manta-open-settings", handler as EventListener);
   }, []);
 
-  // The agent conversation's "Profile" button (profile v5): same window-CustomEvent convention; the agent's profile page replaces the
-  // chat pane, and the agent's rows / the profile's Chat button come back.
+  // The agent conversation's "Profile" button: same window-CustomEvent convention; the agent's page replaces the chat pane.
   useEffect(() => {
     const handler = (ev: Event) => {
       const slug = (ev as CustomEvent<{ slug?: string }>).detail?.slug;
-      if (slug) setAgentsView({ page: "profile", slug });
+      if (!slug) return;
+      setWmView({ page: "agent", slug });
     };
     window.addEventListener("manta-open-agent-profile", handler);
     return () => window.removeEventListener("manta-open-agent-profile", handler);
-  }, [setAgentsView]);
+  }, []);
 
   // BET-869: the "Review changes" button in the branch popover opens the
   // artifacts panel (ArtifactsPanel separately switches itself to its Review
@@ -2081,18 +2146,11 @@ function Shell() {
     >
       <Sidebar
         ref={sidebarRef}
-        hidden={sidebarHidden}
-        onOpenSettings={() => setSettingsOpen(true)}
+        hidden={sidebarHidden || narrow}
         onNewProject={openNewProject}
         onNewSessionInProject={openNewSessionInProject}
         onOpenResumeModal={() => setResumeModalOpen(true)}
-        onOpenRoutines={() => setRoutinesView({ page: "list" })}
-        routinesBadge={routinesBadge}
-        routinesOpen={routinesView != null}
-        agentsView={agentsView}
-        needsBadge={needsBadge}
-        fleetCount={fleetCount}
-        onOpenAgents={setAgentsView}
+        rail={wmRailEl()}
       />
       <main className="flex-1 flex flex-col min-w-0">
         {/* At most ONE full-width bar (BET-416 §E). `activeBanner` is the
@@ -2134,6 +2192,11 @@ function Shell() {
               dismiss();
             }}
           />
+        )}
+        {boxTooOld && (
+          <div role="note" data-testid="box-too-old" className="shrink-0 border-b border-border bg-warn-bg px-4 py-2 text-label text-text">
+            This box is too old for this version of Manta. Update the box to continue.
+          </div>
         )}
         {/* In-flight update bar — rendered UNCONDITIONALLY (not gated on
             `activeBanner`) so banner priority can't hide it. When the box
@@ -2191,9 +2254,9 @@ function Shell() {
             busyLabel={boxRestarting ? "Restarting the server…" : "Updating the server…"}
           />
         )}
-        {/* The Routines and Agents panes carry their own header; this one would
+        {/* The pages carry their own header; this one would
             stack above it naming the hidden terminal. */}
-        {!isChatPaneActive && !routinesView && !agentsView && (
+        {!isChatPaneActive && !paneAside && (
         <div
           className="titlebar-drag h-11 border-b border-border flex items-center pr-4 gap-2 min-w-0"
           style={{ paddingLeft: "max(var(--sp-4), var(--pane-inset-x, 0px))" }}
@@ -2265,6 +2328,31 @@ function Shell() {
           <div className="titlebar-inset-right" />
         </div>
       )}
+        {/* Narrow new shell (plan row 27): the ≡ above any page that has no top bar of its own (Home has its own). It is the shell's, not the chat header's. */}
+        {narrow && !wmHome && wmTeamView == null && !wmArtifactsPage && wmSchedulesView == null && !wmProject.view && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
+        {/* A project's page (P2): its own top bar (breadcrumb and tabs) over whichever tab is showing. */}
+        {wmProject.view && wmSession == null && (
+          <ProjectTopBar
+            name={wmProject.name}
+            tab={wmProject.view.tab}
+            busy={wmProject.busy}
+            onTab={(t) => void wmProject.selectTab(t)}
+            onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined}
+            menuOpen={wmDrawerOpen}
+          />
+        )}
+        {/* A terminal opened from the Sessions tab (P5): today's terminal, full height, under a bar of its own. */}
+        {wmProject.view && wmSession?.kind === "terminal" && (
+          <TerminalBar
+            project={wmProject.name}
+            tmuxSession={wmSession.tmuxSession}
+            windowIndex={wmSession.windowIndex}
+            onChat={() => void wmProject.selectTab("conversation")}
+            onClose={() => wmProject.sessions?.back()}
+            onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined}
+            menuOpen={wmDrawerOpen}
+          />
+        )}
         <div className="flex-1 relative">
           {projects.length === 0 && !loaded ? (
             // Config hasn't arrived yet. `loaded` is false on the FIRST paint
@@ -2302,8 +2390,7 @@ function Shell() {
                   share this loop — `tmuxTarget` is the only diff (BET-347). */}
               {[...visitedModes.current.entries()].map(([key, m]) => {
                 const isActiveThisMode =
-                  !routinesView &&
-                  !agentsView &&
+                  !paneAside &&
                   activeProjectName === m.tmuxSession &&
                   activeWin?.index === m.windowIndex &&
                   mode === (m.modeId === "terminal" ? "terminal" : `tui:${m.modeId}`);
@@ -2333,7 +2420,7 @@ function Shell() {
                 // still has the panel mounted — fork/delete buttons
                 // gracefully no-op then.
                 const owner = resolveSessionOwner(projects, sid);
-                const isActiveChat = !routinesView && !agentsView && sid === activeChatSessionId && mode === "chat";
+                const isActiveChat = !paneAside && sid === activeChatSessionId && mode === "chat";
                 const ownerWinName = owner
                   ? (projects
                       .find((p) => p.tmuxSession === owner.tmuxSession)
@@ -2372,23 +2459,42 @@ function Shell() {
                   switching back to a real session (setActive clears
                   activeDraftId) reveals it with state intact. The sidebar
                   stays visible so the user can click another session. */}
-              <PanelShell key="routines" active={routinesView != null}>
-                {routinesView && (
-                  <RoutinesRoot
-                    view={routinesView}
-                    setView={setRoutinesView}
-                    summary={routinesSummary}
-                    error={routinesError}
-                    reload={reloadRoutines}
+              {/* Home (UI build plan P1). */}
+              <PanelShell key="wm-home" active={wmHome}>
+                {wmHome && <Home needs={needs} onOpenNeed={openNeed} onOpenProject={wmProject.open} onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
+              </PanelShell>
+              {/* A project's Overview (P2): the same slot. Its Conversation and File explorer tabs are the chat panel above. */}
+              <PanelShell key="wm-project" active={wmProjectOverview || wmProjectArtifacts || wmProjectSessions}>
+                {wmProjectOverview && wmProject.view && <Overview key={wmProject.view.slug} slug={wmProject.view.slug} name={wmProject.name} needs={needs} onOpenNeed={openNeed} />}
+                {wmProjectArtifacts && wmProject.view && <ArtifactsScreen key={wmProject.view.slug} project={{ slug: wmProject.view.slug, name: wmProject.name }} />}
+                {wmProjectSessions && wmProject.view && wmProject.sessions && wmSession == null && <SessionsTab key={wmProject.view.slug} slug={wmProject.view.slug} name={wmProject.name} tasks={fleetTasks} actions={wmProject.sessions} />}
+                {wmProjectSessions && wmProject.view && wmProject.sessions && wmSession?.kind === "agent" && (
+                  <AgentSessionView
+                    key={`${wmProject.view.slug}:${wmSession.key}`}
+                    slug={wmProject.view.slug}
+                    name={wmProject.name}
+                    sessionKey={wmSession.key}
+                    tasks={fleetTasks}
+                    onBack={wmProject.sessions.back}
+                    onOpenTerminal={wmProject.sessions.openTerminal}
+                    onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined}
+                    menuOpen={wmDrawerOpen}
                   />
                 )}
               </PanelShell>
-              {/* Agent pages (agent screens spec §2.1, §2.2): the Fleet page or one agent's profile, in the same slot as the
-                  Routines pane. */}
-              <PanelShell key="agents" active={agentsView != null}>
-                {agentsView && <AgentsRoot view={agentsView} setView={setAgentsView} needs={needs} tasks={fleetTasks} />}
+              {/* The global Artifacts screen (P3): the same slot. */}
+              <PanelShell key="wm-artifacts" active={wmArtifactsPage}>
+                {wmArtifactsPage && <ArtifactsScreen onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
               </PanelShell>
-              {activeDraft && !routinesView && !agentsView && (
+              {/* The new shell's Team list and agent pages (P7): the same slot. */}
+              {/* The new shell's Schedules list and a schedule's page (P8): the same slot. */}
+              <PanelShell key="wm-schedules" active={wmSchedulesView != null}>
+                {wmSchedulesView && <SchedulesRoot view={wmSchedulesView} setView={setWmView} summary={routinesSummary} error={routinesError} reload={reloadRoutines} onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
+              </PanelShell>
+              <PanelShell key="wm-team" active={wmTeamView != null}>
+                {wmTeamView && <TeamRoot view={wmTeamView} setView={setWmView} needs={needs} tasks={fleetTasks} onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
+              </PanelShell>
+              {activeDraft && (
                 <div className="absolute inset-0 z-30 bg-bg">
                   <NewSessionScreen draftId={activeDraft.id} />
                 </div>
@@ -2397,27 +2503,29 @@ function Shell() {
           )}
         </div>
       </main>
+      {narrow && (
+        <WmDrawer open={wmDrawerOpen} onClose={() => setWmDrawerOpen(false)}>
+          {wmRailEl(() => setWmDrawerOpen(false))}
+        </WmDrawer>
+      )}
       {/* BET-723 §D4: ONE global toast host, rendered over every pane type
           (terminal / TUI / draft / chat) as a sibling of <main>. */}
-      {!showOnboarding && <GlobalToasts />}
+      {/* WM-P9: the new shell draws its own toast region (work/WmToasts), top right, with the pings */}
+      {!showOnboarding && <WmToasts onOpen={wmPings.open} />}
+      {/* The task side panel (P2): one for the whole app; anything that names a task opens it (work/taskPanelStore). */}
+      <WorkTaskPanel onShowWhere={wmProject.showWhere} />
+      <ArtifactPanels onShowWhere={wmProject.showWhere} />
+      <DecisionContextPanel />
       {/* BET-659: the Artifacts panel — a fixed-width sibling of <main>, so a
           chat pane is required for it to show (there's no panel to open in a
           terminal). The outer shell is already `flex` and <main> is
           `flex-1 min-w-0`, so this needs no layout change. */}
-      {isChatPaneActive && !routinesView && !agentsView && (
+      {isChatPaneActive && !paneAside && (
         <ArtifactsPanel
           sessionId={activeChatSessionId}
           cwd={activeChatCwd}
           open={shownRight === "artifacts"}
         />
-      )}
-      {/* An agent task's details (agent screens spec §2.5): the same right slot, so opening it closes Explorer / Artifacts. */}
-      {isChatPaneActive && !routinesView && !agentsView && shownRight === "task" && (
-        <TaskSidePanel sessionId={activeChatSessionId} />
-      )}
-      {/* The project chat's "All topics" (consolidated work, phase 3): the same right slot, so opening it closes Explorer / Artifacts / the task panel. */}
-      {isChatPaneActive && !routinesView && !agentsView && shownRight === "topics" && activeChatSessionId && (
-        <AllTopicsPanel sessionId={activeChatSessionId} />
       )}
       {settingsOpen && (
         <Settings
@@ -2529,7 +2637,7 @@ function Shell() {
           entries={whatsNew.view.entries}
           previous={whatsNew.view.previous}
           onClose={whatsNew.close}
-          onOpenRoutines={() => setRoutinesView({ page: "list" })}
+          onOpenRoutines={openSchedules}
           onOpenSettings={(section) => {
             setSettingsSection(section);
             setSettingsOpen(true);
