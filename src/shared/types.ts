@@ -694,20 +694,21 @@ export type ForgePullRequestView = {
 };
 
 // forge:status result — presence + identity ONLY, never a token. `connected`
-// is true when the box can resolve a forge token (gh CLI or a stored secret);
+// is true when the box can resolve a forge token (gh CLI, Manta's own sign-in or a shared secret);
 // `login` is the non-secret gh login when available; `kind` is the forge the
 // resolved token authenticates to ("github" — the only adapter today);
 // `source` is the §3.3 ladder rung the box's credential came from
-// ("cli" | "env" | "stored") so Settings can say where the token came from.
+// ("cli" | "env" | "signin" | "shared") so Settings can say where the token came from.
 export type ForgeStatusResult =
   | {
       connected: true;
       login: string | null;
       kind: "github";
-      source: "cli" | "env" | "stored" | null;
+      source: "cli" | "env" | "signin" | "shared" | null;
       /** null = not probed; true = probed and accepted; false = probed and
-       *  rejected (only reachable for a `gh` CLI / env credential — a rejected
-       *  stored credential is cleared, so it reports `connected: false`). */
+       *  rejected (reachable for a `gh` CLI / env credential or a shared secret
+       *  — Manta never deletes those; a rejected Manta sign-in is cleared, so it
+       *  reports `connected: false`). */
       valid: boolean | null;
       /** The row's second line, worded by the box (WS11 D3 / X9); absent on an older box. */
       secondary?: string;

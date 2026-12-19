@@ -43,12 +43,16 @@ export function forgeCredentialSecondary(status) {
     if (status.source === "env") {
       return "GitHub rejected the MANTA_GITHUB_TOKEN environment variable on your server. Replace it there, or Disconnect.";
     }
+    if (status.source === "shared") {
+      return "GitHub rejected the shared secret GITHUB_TOKEN. Replace it in Secrets, or Disconnect.";
+    }
     return "GitHub rejected this sign-in. Disconnect, then connect again.";
   }
   const where =
     status?.source === "cli" ? "from the gh CLI on your server"
     : status?.source === "env" ? "from the MANTA_GITHUB_TOKEN env var"
-    : status?.source === "stored" ? "signed in on this server"
+    : status?.source === "signin" ? "signed in on this server"
+    : status?.source === "shared" ? "from the shared secret GITHUB_TOKEN (every agent can use it)"
     : "connected";
   return status?.login ? `@${status.login} · ${where}` : where;
 }

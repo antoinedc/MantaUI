@@ -10,11 +10,16 @@
 //      (src/server/launchers.mjs) — the same helper the repo probe's
 //      detectForgeCli() uses. This is the default and covers the overwhelmingly
 //      common case of a box that is already a dev machine.
-//   3. A stored secret in the box secrets vault (~/.manta-secrets, 0600), read
+//   3. (github.com only) Manta's own sign-in — the "Connect GitHub" device grant —
+//      from Manta's private store (signIn.mjs), which no secret tool, listing or
+//      RPC reaches. It is NOT a shared secret: a shared secret goes to every
+//      agent, and this credential must not (tracker #119).
+//   4. A SHARED secret in the box secrets vault (~/.manta-secrets, 0600), read
 //      via resolveSecret. Both the BET-788 canonical key (`GITHUB_TOKEN` /
 //      `GITLAB_TOKEN`) and the BET-797 legacy key (`github.token` /
 //      `gitlab.token`) are accepted so a secret stored through either
-//      documentation path resolves. Reading the value in-process is fine: the
+//      documentation path resolves. Anything here is the owner's own choice to
+//      hand to agents. Reading the value in-process is fine: the
 //      secrets-store invariant is that a value never enters an AGENT's
 //      transcript, not that it never enters the server's memory.
 //
@@ -29,12 +34,13 @@
 //
 // HARD RULES (issue §1 + Do-NOT): never log the token, never return it over
 // RPC (forge:status only ever surfaces `login`, computed elsewhere), never
-// write it to disk. The only thing a caller outside this module may do with a
+// write it to disk (bar Manta's own sign-in store, signIn.mjs). The only thing a caller outside this module may do with a
 // resolved token is pass it to the fetch layer.
 
 import { randomBytes, createHash } from "node:crypto";
 import { runLoginShell } from "../launchers.mjs";
-import { resolveSecret, loadSecrets, setSecret, listSecrets, deleteSecret } from "../secrets.mjs";
+import { resolveSecret, loadSecrets } from "../secrets.mjs";
+import { readGithubSignIn, saveGithubSignIn, deleteGithubSignIn } from "./signIn.mjs";
 import { configGet, configUpdate } from "../local.mjs";
 import { readFile as fsReadFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -190,7 +196,7 @@ export function parseGlabToken(text, host) {
   return null;
 }
 
-function storedToken(host, loadSecretsFn) {
+function sharedToken(host, loadSecretsFn) {
   const keys = storedTokenKeys(host);
   if (!keys || keys.length === 0) return null;
   try {
@@ -209,19 +215,24 @@ function storedToken(host, loadSecretsFn) {
  * Resolve the box-side token for a forge host per §3.3's ladder, or null when
  * no leg yields one (callers surface "not connected").
  *
- * Priority: env var → CLI (`gh auth token`) → stored secret. A resolved value
- * is cached for TTL_MS; a miss is cached briefly too so a not-connected box
- * doesn't re-spawn the CLI on every poll. Pass `now` / `env` / `shell` /
- * `loadSecretsFn` to control the clock and I/O in tests;
- * `invalidateToken` clears a host's entry for the rotation case.
+ * Priority: env var → CLI (`gh auth token`) → Manta's own sign-in (github.com
+ * only) → shared secret. A resolved value is cached for TTL_MS; a miss is
+ * cached briefly too so a not-connected box doesn't re-spawn the CLI on every
+ * poll. Pass `now` / `env` / `shell` / `loadSecretsFn` / `loadSignIn` to
+ * control the clock and I/O in tests; `invalidateToken` clears a host's entry
+ * for the rotation case.
+ *
+ * `source` says which rung answered: "env" | "cli" | "signin" (Manta's own
+ * sign-in: the only credential Manta may delete) | "shared" (a shared secret
+ * the owner stored: never deleted by Manta).
  *
  * @param {string} host
- * @param {{ shell?: (cmd: string) => Promise<{stdout: string}>, loadSecretsFn?: () => unknown, env?: NodeJS.ProcessEnv, now?: () => number, getConfig?: () => Promise<{ forgeDisconnected?: boolean }> }} [opts]
- * @returns {Promise<{ token: string, source: "env" | "cli" | "stored" } | null>}
+ * @param {{ shell?: (cmd: string) => Promise<{stdout: string}>, loadSecretsFn?: () => unknown, loadSignIn?: () => Promise<string | null>, env?: NodeJS.ProcessEnv, now?: () => number, getConfig?: () => Promise<{ forgeDisconnected?: boolean }> }} [opts]
+ * @returns {Promise<{ token: string, source: "env" | "cli" | "signin" | "shared" } | null>}
  */
 export async function resolveToken(
   host,
-  { shell = runLoginShell, loadSecretsFn = loadSecrets, env = process.env, now = Date.now, readFile, home, getConfig = configGet } = {},
+  { shell = runLoginShell, loadSecretsFn = loadSecrets, loadSignIn = readGithubSignIn, env = process.env, now = Date.now, readFile, home, getConfig = configGet } = {},
 ) {
   if (typeof host !== "string" || !host) return null;
 
@@ -257,10 +268,24 @@ export async function resolveToken(
     return { token: cli, source: "cli" };
   }
 
-  const stored = storedToken(host, loadSecretsFn);
-  if (stored) {
-    CACHE.set(host, { at: now(), found: true, token: stored, source: "stored" });
-    return { token: stored, source: "stored" };
+  if (host === GITHUB_CLI_HOST) {
+    let own = null;
+    try {
+      own = await loadSignIn();
+    } catch (e) {
+      // An unreadable sign-in store is not "signed out": say so, then let the shared-secret rung answer.
+      console.warn(`[forge] couldn't read Manta's GitHub sign-in: ${e?.message ?? e}`);
+    }
+    if (own) {
+      CACHE.set(host, { at: now(), found: true, token: own, source: "signin" });
+      return { token: own, source: "signin" };
+    }
+  }
+
+  const shared = sharedToken(host, loadSecretsFn);
+  if (shared) {
+    CACHE.set(host, { at: now(), found: true, token: shared, source: "shared" });
+    return { token: shared, source: "shared" };
   }
 
   CACHE.set(host, { at: now(), found: false });
@@ -301,22 +326,20 @@ export function invalidateToken(host) {
 }
 
 /**
- * Delete the shared GITHUB_TOKEN secret that Manta's own device flow wrote, and
- * drop every cached resolution for it. The ONLY credential Manta may delete —
- * an env var and the user's `gh` CLI login are not ours to touch.
+ * Delete Manta's own GitHub sign-in (the device flow's token in Manta's private
+ * store), and drop every cached resolution for it. The ONLY credential Manta
+ * may delete — an env var, the user's `gh` CLI login and a shared secret the
+ * owner stored are not ours to touch.
  *
  * Deliberately does NOT set `forgeDisconnected`: that flag means "the user asked
  * us to ignore GitHub", which is a different thing from "this credential is dead".
  * Setting it here would also suppress a perfectly good `gh` CLI login.
  */
-export async function clearStoredToken({ list = listSecrets, remove = deleteSecret } = {}) {
-  const entry = list({ includeAll: true }).find(
-    (s) => s.key === "GITHUB_TOKEN" && s.scope === "shared",
-  );
-  if (entry) await remove(entry.id);
+export async function clearSignIn({ remove = deleteGithubSignIn } = {}) {
+  const cleared = await remove();
   invalidateToken(GITHUB_CLI_HOST);
   clearVerdicts();
-  return { cleared: Boolean(entry) };
+  return { cleared: Boolean(cleared) };
 }
 
 /**
@@ -332,15 +355,15 @@ export async function clearDisconnect({ update = configUpdate } = {}) {
 // §7.4 case C — the device grant (BET-796): step 3 of the ladder, INTERACTIVE
 // ===========================================================================
 //
-// resolveToken above is the passive ladder (env → CLI → stored secret). A
+// resolveToken above is the passive ladder (env → CLI → Manta sign-in → shared secret). A
 // freshly provisioned box has none of those, so the UI runs an explicit device
 // flow (the "Connect GitHub" screen): POST /login/device/code, the user signs
 // in on github.com/login/device and enters the user_code, and we poll
 // /login/oauth/access_token until it yields a token. That token is stored in
-// the existing secrets vault under `GITHUB_TOKEN` (shared scope) — the same key
-// resolveToken's step 2 already checks — so every subsequent boot picks it up
-// with no re-auth. No new credential store, no GitHub App, no client secret:
-// the device grant authenticates with only a PUBLIC client_id.
+// Manta's own sign-in store (signIn.mjs) — NOT the secrets vault, whose shared
+// entries go to every agent — so every subsequent boot picks it up with no
+// re-auth. No GitHub App, no client secret: the device grant authenticates
+// with only a PUBLIC client_id.
 //
 // Spec rules, all mandatory:
 //   1. `device_code` is an internal identifier and NEVER crosses RPC or reaches
@@ -418,7 +441,14 @@ export class ExpiredCodeError extends Error {
 }
 
 async function defaultStoreToken(token) {
-  return setSecret({ key: "GITHUB_TOKEN", value: token, scope: "shared" });
+  try {
+    await saveGithubSignIn(token);
+    return { ok: true };
+  } catch (e) {
+    // The raw error can name a path; the person sees a sentence, the log has the detail.
+    console.warn(`[forge] couldn't save the GitHub sign-in: ${e?.message ?? e}`);
+    return { ok: false, error: "Couldn't save the GitHub sign-in on this server. Check the box's disk space and permissions, then connect again." };
+  }
 }
 
 /**
@@ -481,9 +511,8 @@ export function cancelDeviceGrant(grantId) {
 
 /**
  * Poll an in-flight device grant for its token. On success the token is stored
- * in the secrets vault under `GITHUB_TOKEN` (shared scope) via storeToken and
- * the ladder's resolution cache is invalidated so the stored secret is picked
- * up next boot. `authorization_pending` returns `{ status: "pending" }`;
+ * in Manta's own sign-in store (never the shared secrets) via storeToken and
+ * the ladder's resolution cache is invalidated so it is picked up at once. `authorization_pending` returns `{ status: "pending" }`;
  * `slow_down` trusts GitHub's authoritative `interval` (falling back to +5s
  * when it's absent/invalid); `expired_token` throws ExpiredCodeError ([E2]).
  *

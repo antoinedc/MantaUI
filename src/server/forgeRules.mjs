@@ -268,9 +268,9 @@ export async function saveRules(
       webhook = {
         registered: false,
         error:
-          `no ${parts.host} token configured — authenticate the forge CLI (gh auth login) ` +
-          "on the box, set MANTA_GITHUB_TOKEN (or MANTA_GITLAB_TOKEN), or store the PAT as a " +
-          "shared secret named GITHUB_TOKEN (github.token for the legacy key; gitlab.token for GitLab)",
+          `no ${parts.host} token configured — for GitHub, connect it in Settings; or authenticate the forge CLI (gh auth login) ` +
+          "on the box; or set MANTA_GITHUB_TOKEN (or MANTA_GITLAB_TOKEN). A token stored as a shared secret " +
+          "(GITHUB_TOKEN; github.token for the legacy key; gitlab.token for GitLab) also works, but a shared secret goes to every agent",
       };
     } else {
       const key = repoKey(parts);

@@ -175,7 +175,7 @@ test("forgeStatus: disconnected when no token resolves", async () => {
 test("forgeStatus: validate omitted → no adapter call at all, valid null", async () => {
   let adapterCalls = 0;
   const status = await forgeStatus({
-    resolveToken: async () => ({ token: "t", source: "stored" }),
+    resolveToken: async () => ({ token: "t", source: "signin" }),
     detectCli: async () => ({ installed: true, authenticated: true, login: "octocat" }),
     getAdapterFn: () => {
       adapterCalls++;
@@ -189,7 +189,7 @@ test("forgeStatus: validate omitted → no adapter call at all, valid null", asy
 test("forgeStatus: probe succeeds → valid true, login comes from the probe", async () => {
   const status = await forgeStatus({
     validate: true,
-    resolveToken: async () => ({ token: "t", source: "stored" }),
+    resolveToken: async () => ({ token: "t", source: "signin" }),
     detectCli: async () => ({ installed: true, authenticated: true, login: "cli-login" }),
     getAdapterFn: () => ({ getViewer: async () => ({ data: { login: "probe-login" }, stale: false }) }),
   });
@@ -201,7 +201,7 @@ test("forgeStatus: probe succeeds → valid true, login comes from the probe", a
 test("forgeStatus: probe succeeds twice → adapter is called ONCE (verdict cached)", async () => {
   let probeCalls = 0;
   const getAdapterFn = () => ({ getViewer: async () => { probeCalls++; return { data: { login: "probe" }, stale: false }; } });
-  const resolveToken = async () => ({ token: "t", source: "stored" });
+  const resolveToken = async () => ({ token: "t", source: "signin" });
   const detectCli = async () => ({ installed: true, authenticated: true, login: "cli" });
   const first = await forgeStatus({ validate: true, resolveToken, detectCli, getAdapterFn });
   const second = await forgeStatus({ validate: true, resolveToken, detectCli, getAdapterFn });
@@ -210,14 +210,14 @@ test("forgeStatus: probe succeeds twice → adapter is called ONCE (verdict cach
   assert.equal(probeCalls, 1, "second read is served from the verdict cache");
 });
 
-test("forgeStatus: probe throws 401, source stored → clears credential; ladder empty → connected false", async () => {
+test("forgeStatus: probe throws 401, source signin → clears credential; ladder empty → connected false", async () => {
   let cleared = 0;
   let resolveCalls = 0;
   const status = await forgeStatus({
     validate: true,
     resolveToken: async () => {
       resolveCalls++;
-      return resolveCalls === 1 ? { token: "storedtok", source: "stored" } : null;
+      return resolveCalls === 1 ? { token: "storedtok", source: "signin" } : null;
     },
     detectCli: async () => ({ installed: true, authenticated: false, login: null }),
     getAdapterFn: () => ({ getViewer: async () => { throw { status: 401 }; } }),
@@ -227,14 +227,14 @@ test("forgeStatus: probe throws 401, source stored → clears credential; ladder
   assert.deepEqual(status, { connected: false });
 });
 
-test("forgeStatus: probe throws 401, source stored, ladder then yields a cli credential → transparently reconnected", async () => {
+test("forgeStatus: probe throws 401, source signin, ladder then yields a cli credential → transparently reconnected", async () => {
   let cleared = 0;
   let resolveCalls = 0;
   const status = await forgeStatus({
     validate: true,
     resolveToken: async () => {
       resolveCalls++;
-      return resolveCalls === 1 ? { token: "storedtok", source: "stored" } : { token: "clitok", source: "cli" };
+      return resolveCalls === 1 ? { token: "storedtok", source: "signin" } : { token: "clitok", source: "cli" };
     },
     detectCli: async () => ({ installed: true, authenticated: true, login: "cli-login" }),
     getAdapterFn: () => ({ getViewer: async () => { throw { status: 401 }; } }),
@@ -257,12 +257,25 @@ test("forgeStatus: probe throws 401, source cli → NOT cleared, valid false", a
   assert.equal(status.valid, false);
 });
 
+test("forgeStatus: probe throws 401, source shared → NOT cleared, valid false (a shared secret is the owner's, never deleted)", async () => {
+  let cleared = 0;
+  const status = await forgeStatus({
+    validate: true,
+    resolveToken: async () => ({ token: "ghp_shared", source: "shared" }),
+    detectCli: async () => ({ installed: true, authenticated: false, login: null }),
+    getAdapterFn: () => ({ getViewer: async () => { throw { status: 401 }; } }),
+    clearStored: async () => { cleared++; },
+  });
+  assert.equal(cleared, 0);
+  assert.deepEqual(status, { connected: true, login: null, kind: "github", source: "shared", valid: false });
+});
+
 // forgeStatus run twice against a probe that always throws `error`.
 async function statusTwiceWithFailingProbe(error) {
   let cleared = 0;
   let probeCalls = 0;
   const getAdapterFn = () => ({ getViewer: async () => { probeCalls++; throw error; } });
-  const resolveToken = async () => ({ token: "t", source: "stored" });
+  const resolveToken = async () => ({ token: "t", source: "signin" });
   const detectCli = async () => ({ installed: true, authenticated: true, login: "cli" });
   const clearStored = async () => { cleared++; };
   const first = await forgeStatus({ validate: true, resolveToken, detectCli, getAdapterFn, clearStored });
@@ -293,21 +306,32 @@ test("forgeStatus: probe throws 403 → NOT cleared, valid null, nothing cached"
 test("forgeListRepos: success passes repos through unchanged", async () => {
   const repos = [{ name: "a" }, { name: "b" }];
   const r = await forgeListRepos({
-    resolveToken: async () => ({ token: "t", source: "stored" }),
+    resolveToken: async () => ({ token: "t", source: "signin" }),
     getAdapterFn: () => ({ listMyRepos: async () => ({ data: repos, stale: true }) }),
   });
   assert.deepEqual(r, { repos, stale: true, error: null });
 });
 
-test("forgeListRepos: 401 with source stored → error rejected and credential cleared", async () => {
+test("forgeListRepos: 401 with source signin → error rejected and credential cleared", async () => {
   let cleared = 0;
   const r = await forgeListRepos({
-    resolveToken: async () => ({ token: "t", source: "stored" }),
+    resolveToken: async () => ({ token: "t", source: "signin" }),
     getAdapterFn: () => ({ listMyRepos: async () => { throw { status: 401 }; } }),
     clearStored: async () => { cleared++; },
   });
   assert.equal(cleared, 1, "a rejected stored credential is cleared");
   assert.deepEqual(r, { repos: [], stale: false, error: "rejected", message: "GitHub isn't connected. Go back and sign in again.", needsSignIn: true });
+});
+
+test("forgeListRepos: 401 with source shared → error rejected, NOT cleared", async () => {
+  let cleared = 0;
+  const r = await forgeListRepos({
+    resolveToken: async () => ({ token: "t", source: "shared" }),
+    getAdapterFn: () => ({ listMyRepos: async () => { throw { status: 401 }; } }),
+    clearStored: async () => { cleared++; },
+  });
+  assert.equal(cleared, 0, "a shared secret is never deleted");
+  assert.equal(r.error, "rejected");
 });
 
 test("forgeListRepos: 401 with source env → error rejected, NOT cleared", async () => {
@@ -324,7 +348,7 @@ test("forgeListRepos: 401 with source env → error rejected, NOT cleared", asyn
 test("forgeListRepos: network failure → error network, NOT cleared", async () => {
   let cleared = 0;
   const r = await forgeListRepos({
-    resolveToken: async () => ({ token: "t", source: "stored" }),
+    resolveToken: async () => ({ token: "t", source: "signin" }),
     getAdapterFn: () => ({ listMyRepos: async () => { throw new Error("offline"); } }),
     clearStored: async () => { cleared++; },
   });

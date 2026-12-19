@@ -414,9 +414,9 @@ test("research_search github: repositories with name, url, stars, last push, lic
   }
 });
 
-test("research_search github with a shared GITHUB_TOKEN: the token goes to api.github.com only, the search is repositories only, and no redirect is followed", async () => {
+test("research_search github with the box's GitHub token (from the forge lookup): the token goes to api.github.com only, the search is repositories only, and no redirect is followed", async () => {
   const f = await fixture({
-    secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_secretvalue" }],
+    engineExtra: { githubToken: async () => "ghp_secretvalue" },
     routes: {
       "*": (req) => {
         const u = new URL(req.url);
@@ -436,7 +436,7 @@ test("research_search github with a shared GITHUB_TOKEN: the token goes to api.g
   } finally {
     await f.cleanup();
   }
-  const g = await fixture({ secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_secretvalue" }], routes: { "*": reply(302, { location: "https://evil.example.com/" }, "") } });
+  const g = await fixture({ engineExtra: { githubToken: async () => "ghp_secretvalue" }, routes: { "*": reply(302, { location: "https://evil.example.com/" }, "") } });
   try {
     const r = await g.engine.search(call({ source: "github", query: "cro" }));
     assert.equal(r.ok, false);
@@ -447,8 +447,8 @@ test("research_search github with a shared GITHUB_TOKEN: the token goes to api.g
   }
 });
 
-test("research_search github: a project- or session-scoped GITHUB_TOKEN is ignored; an unreadable secrets store refuses the search (fail closed)", async () => {
-  const f = await fixture({ secrets: [{ key: "GITHUB_TOKEN", scope: "project", value: "ghp_nope" }], routes: { "*": ghJson({ items: [repoItem()] }) } });
+test("research_search github: the search never reads GITHUB_TOKEN from the secrets itself (shared, project or session); an unreadable secrets store refuses the search (fail closed)", async () => {
+  const f = await fixture({ secrets: [{ key: "GITHUB_TOKEN", scope: "project", value: "ghp_nope" }, { key: "GITHUB_TOKEN", scope: "shared", value: "ghp_shared_nope" }], routes: { "*": ghJson({ items: [repoItem()] }) } });
   try {
     assert.equal((await f.engine.search(call({ source: "github", query: "cro" }))).ok, true);
     assert.equal(f.calls[0].headers.Authorization, undefined);
@@ -466,13 +466,13 @@ test("research_search github: a project- or session-scoped GITHUB_TOKEN is ignor
   }
 });
 
-test("the skills source also lists SKILL.md files on GitHub when a shared GITHUB_TOKEN exists (code search moved here from the plain github source); a failing code search keeps the skills index and says so", async () => {
+test("the skills source also lists SKILL.md files on GitHub when the box has a GitHub connection (code search moved here from the plain github source); a failing code search keeps the skills index and says so", async () => {
   const code = (req) => {
     const u = new URL(req.url);
     if (u.pathname === "/search/code") return ghJson({ items: [{ name: "SKILL.md", path: "skills/cro/SKILL.md", html_url: "https://github.com/acme/cro-skill/blob/main/skills/cro/SKILL.md", repository: { full_name: "acme/cro-skill", description: "A skill" } }] });
     throw new Error("unexpected");
   };
-  const f = await fixture({ secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_secretvalue" }], routes: { "*": code }, engineExtra: { exec: skillsExec([]) } });
+  const f = await fixture({ routes: { "*": code }, engineExtra: { githubToken: async () => "ghp_secretvalue", exec: skillsExec([]) } });
   try {
     const r = await f.engine.search(call({ source: "skills", query: "cro" }));
     assert.equal(r.ok, true, r.error);
@@ -484,7 +484,7 @@ test("the skills source also lists SKILL.md files on GitHub when a shared GITHUB
   } finally {
     await f.cleanup();
   }
-  const h = await fixture({ secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_x" }], routes: { "*": reply(422, { "content-type": "application/json" }, "{}") }, engineExtra: { exec: skillsExec([]) } });
+  const h = await fixture({ routes: { "*": reply(422, { "content-type": "application/json" }, "{}") }, engineExtra: { githubToken: async () => "ghp_x", exec: skillsExec([]) } });
   try {
     const r = await h.engine.search(call({ source: "skills", query: "cro" }));
     assert.equal(r.ok, true, r.error);
@@ -2682,7 +2682,7 @@ test("a known gap in an answer that still has usable results is `partial` with t
   }
   // the skills source: an index with no hit and a code search that failed is not "nothing matched"
   const noSkills = async (file, args, opts) => (file === "npm" ? skillsExec([])(file, args, opts) : { stdout: 'No skills found for "cro"' });
-  const g = await fixture({ secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_x" }], routes: { "*": reply(422, { "content-type": "application/json" }, "{}") }, engineExtra: { exec: noSkills } });
+  const g = await fixture({ routes: { "*": reply(422, { "content-type": "application/json" }, "{}") }, engineExtra: { githubToken: async () => "ghp_x", exec: noSkills } });
   try {
     const r = await g.engine.search(call({ source: "skills", query: "cro" }));
     assert.equal(r.ok, true, r.error);
@@ -2767,7 +2767,7 @@ test("the recorded YouTube player fixture holds no live signature: every caption
   }
 });
 
-test("github: a shared token can see private and internal repositories, but only public ones are returned, recorded or cached — repository search and the skills source's code search alike", async () => {
+test("github: the box's token can see private and internal repositories, but only public ones are returned, recorded or cached — repository search and the skills source's code search alike", async () => {
   const vis = (name, over) => repoItem({ full_name: `acme/${name}`, html_url: `https://github.com/acme/${name}`, ...over });
   const items = [
     vis("pub", { private: false, visibility: "public" }),
@@ -2778,8 +2778,7 @@ test("github: a shared token can see private and internal repositories, but only
   const file = (name, repository) => ({ name: "SKILL.md", path: `skills/${name}/SKILL.md`, html_url: `https://github.com/acme/${name}/blob/main/skills/${name}/SKILL.md`, repository: { full_name: `acme/${name}`, description: "d", ...repository } });
   const code = [file("pub", { private: false, visibility: "public" }), file("secret-repo", { private: true, visibility: "private" }), file("internal-repo", { private: false, visibility: "internal" })];
   const f = await fixture({
-    secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_secretvalue" }],
-    engineExtra: { exec: skillsExec([]) },
+    engineExtra: { githubToken: async () => "ghp_secretvalue", exec: skillsExec([]) },
     routes: { "*": (req) => (new URL(req.url).pathname === "/search/code" ? ghJson({ items: code }) : ghJson({ items })) },
   });
   try {

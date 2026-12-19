@@ -36,7 +36,7 @@ import { createSession as ocCreateSession, sendPrompt as ocSendPrompt, listMessa
 import { buildPrDescriptionPrompt, parsePrDescription, extractTranscriptText, extractCompletedAssistantText } from "./shipDescription.mjs";
 import { gitRemoteOrigin as localGitRemoteOrigin, detectForgeCli as localDetectForgeCli, gitPush as localGitPush, configGet as localConfigGet } from "../local.mjs";
 import { detectForgeWithHosts } from "./selfhost.mjs";
-import { resolveToken as authResolveToken, readVerdict, writeVerdict, clearStoredToken } from "./auth.mjs";
+import { resolveToken as authResolveToken, readVerdict, writeVerdict, clearSignIn } from "./auth.mjs";
 import { startDeviceGrant as authStartDeviceGrant, pollDeviceGrant as authPollDeviceGrant, cancelDeviceGrant as authCancelDeviceGrant, ExpiredCodeError, DeviceFlowNotConfiguredError } from "./auth.mjs";
 import { getCloneStore } from "./clone.mjs";
 import {
@@ -371,7 +371,7 @@ async function detectFromConfig(origin, { getConfig = localConfigGet } = {}) {
  * forge:status — `{ connected, login, kind, source } | { connected: false }`.
  * `login` comes from `gh auth status` (a non-secret identity); `connected` is
  * whether a token resolves; `source` is the §3.3 ladder rung the box's token
- * came from ("cli" | "env" | "stored") — surfaced in Settings so the UI can
+ * came from ("cli" | "env" | "signin" | "shared") — surfaced in Settings so the UI can
  * say *where* the credential came from. A token NEVER appears in this result —
  * the value the caller is pointed at is only ever used to authenticate the
  * fetch layer.
@@ -383,7 +383,7 @@ export async function forgeStatus({
   resolveToken = authResolveToken,
   detectCli = localDetectForgeCli,
   getAdapterFn = getAdapter,
-  clearStored = clearStoredToken,
+  clearStored = clearSignIn,
   now = Date.now,
 } = {}) {
   const [cli, tok] = await Promise.all([detectCli(), resolveToken(GH_HOST)]);
@@ -406,8 +406,8 @@ export async function forgeStatus({
       return { ...base, valid: null };
     }
     writeVerdict(GH_HOST, tok.token, "rejected", { now });
-    if (tok.source !== "stored") {
-      // An env var or the user's `gh` CLI login: report it, never delete it.
+    if (tok.source !== "signin") {
+      // An env var, the user's `gh` CLI login or a shared secret they stored: report it, never delete it.
       return { ...base, valid: false };
     }
     await clearStored();
@@ -459,7 +459,7 @@ export async function forgeDeviceStart(
 /**
  * Poll an in-flight device grant. Returns `{ status: "pending", pollInterval }`,
  * `{ status: "done" }`, or `{ status: "expired" }` ([E2]) — never throws. On
- * success the token is already stored under GITHUB_TOKEN by the auth layer.
+ * success the token is already in Manta's own sign-in store (not a shared secret) by the auth layer.
  *
  * @param {string} grantId
  * @param {{ poll?: typeof authPollDeviceGrant }} [deps]
@@ -502,7 +502,7 @@ export function forgeDeviceCancel(
 export async function forgeListRepos({
   resolveToken = authResolveToken,
   getAdapterFn = getAdapter,
-  clearStored = clearStoredToken,
+  clearStored = clearSignIn,
   now = Date.now,
 } = {}) {
   const tok = await resolveToken(GH_HOST);
@@ -515,7 +515,7 @@ export async function forgeListRepos({
     const kind = classifyForgeError(e);
     if (kind === "rejected") {
       writeVerdict(GH_HOST, tok.token, "rejected", { now });
-      if (tok.source === "stored") await clearStored();
+      if (tok.source === "signin") await clearStored();
     }
     return decorateRepoList({ repos: [], stale: false, error: kind });
   }

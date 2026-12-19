@@ -2,8 +2,10 @@
 // subprocess, no real secrets vault: shell + loadSecretsFn are injected.
 
 import { test, beforeEach } from "node:test";
+import { loadSecretsStrict, provideSecret } from "../secrets.mjs";
+import { readGithubSignIn, deleteGithubSignIn } from "./signIn.mjs";
 import assert from "node:assert/strict";
-import { resolveToken, invalidateToken, normalizeUserCode, startDeviceGrant, pollDeviceGrant, ExpiredCodeError, DeviceFlowNotConfiguredError, DEVICE_CLIENT_ID, DEVICE_CLIENT_ID_PLACEHOLDER, clearStoredToken, readVerdict, writeVerdict, clearVerdicts } from "./auth.mjs";
+import { resolveToken, invalidateToken, normalizeUserCode, startDeviceGrant, pollDeviceGrant, ExpiredCodeError, DeviceFlowNotConfiguredError, DEVICE_CLIENT_ID, DEVICE_CLIENT_ID_PLACEHOLDER, clearSignIn, readVerdict, writeVerdict, clearVerdicts } from "./auth.mjs";
 
 // The module-level auth cache persists across test cases in this file — clear
 // it before each so a cached github.com resolution from one test can't leak
@@ -42,13 +44,13 @@ test("resolveToken: CLI wins over stored", async () => {
   assert.deepEqual(r, { token: "ghp_cli", source: "cli" });
 });
 
-test("resolveToken: stored secret used when no CLI token", async () => {
+test("resolveToken: a shared secret is the last rung, used when no CLI token and no Manta sign-in", async () => {
   const r = await resolveToken("github.com", {
     env: NO_ENV,
     shell: shellReturning(""),
     loadSecretsFn: loadWith(STORED),
   });
-  assert.deepEqual(r, { token: "ghp_stored", source: "stored" });
+  assert.deepEqual(r, { token: "ghp_stored", source: "shared" });
 });
 
 test("resolveToken: env var wins over CLI and stored", async () => {
@@ -67,7 +69,7 @@ test("resolveToken: legacy github.token secret still resolves", async () => {
     shell: shellReturning(""),
     loadSecretsFn: loadWith(legacy),
   });
-  assert.deepEqual(r, { token: "ghp_legacy", source: "stored" });
+  assert.deepEqual(r, { token: "ghp_legacy", source: "shared" });
 });
 
 test("resolveToken: canonical GITHUB_TOKEN wins over legacy github.token", async () => {
@@ -80,7 +82,7 @@ test("resolveToken: canonical GITHUB_TOKEN wins over legacy github.token", async
     shell: shellReturning(""),
     loadSecretsFn: loadWith(both),
   });
-  assert.deepEqual(r, { token: "ghp_canonical", source: "stored" });
+  assert.deepEqual(r, { token: "ghp_canonical", source: "shared" });
 });
 
 test("resolveToken: gitlab env var + legacy secret resolve", async () => {
@@ -90,7 +92,7 @@ test("resolveToken: gitlab env var + legacy secret resolve", async () => {
     shell: shellReturning(""),
     loadSecretsFn: loadWith(legacy),
   });
-  assert.deepEqual(r, { token: "glpat_legacy", source: "stored" });
+  assert.deepEqual(r, { token: "glpat_legacy", source: "shared" });
   invalidateToken("gitlab.com"); // drop the cached legacy resolution so the env leg is re-tried
   const envR = await resolveToken("gitlab.com", {
     env: { MANTA_GITLAB_TOKEN: "glpat_env" },
@@ -128,7 +130,7 @@ test("resolveToken: CLI failure (gh missing) falls through to stored", async () 
     },
     loadSecretsFn: loadWith(STORED),
   });
-  assert.deepEqual(r, { token: "ghp_stored", source: "stored" });
+  assert.deepEqual(r, { token: "ghp_stored", source: "shared" });
 });
 
 test("resolveToken: persisted disconnect flag returns null even when every rung matches", async () => {
@@ -262,7 +264,7 @@ test("device grant: happy path returns a RENDERER-SAFE shape and stores the toke
   assert.deepEqual(pending, { status: "pending", pollInterval: 5 });
   const done = await pollDeviceGrant(started.grantId, { fetch: fetchFn, now: clock.now, storeToken: async (t) => (stored = t, { ok: true }), clearDisconnect: async () => {} });
   assert.deepEqual(done, { status: "done" });
-  assert.equal(stored, "ghp_device_ok", "token stored under GITHUB_TOKEN");
+  assert.equal(stored, "ghp_device_ok", "token handed to the sign-in store");
   // The device_code used on the wire is the box-side secret, never surfaced.
   assert.ok(seen.every((d) => d === "DEVICE_CODE_SECRET"));
 });
@@ -325,17 +327,53 @@ test("device grant: grant past its TTL throws ExpiredCodeError too", async () =>
   );
 });
 
-test("device grant: token is reused at next boot (stored secret resolves)", async () => {
-  // Simulate: device flow stored ghp_device_ok, then a fresh resolveToken (no
-  // CLI, no env) finds it via the stored GITHUB_TOKEN secret.
-  const stored = [{ id: "s1", key: "GITHUB_TOKEN", value: "ghp_device_ok", scope: "shared", sessionID: null, project: null }];
+test("device grant: token is reused at next boot (Manta's own sign-in resolves, no secret involved)", async () => {
+  // Simulate: device flow stored gho_device_ok in Manta's store, then a fresh resolveToken (no
+  // CLI, no env, no shared secrets) finds it there.
   const r = await resolveToken("github.com", {
     env: NO_ENV,
     shell: shellReturning(""),
-    loadSecretsFn: loadWith(stored),
+    loadSecretsFn: loadWith([]),
+    loadSignIn: async () => "gho_device_ok",
   });
-  assert.deepEqual(r, { token: "ghp_device_ok", source: "stored" });
+  assert.deepEqual(r, { token: "gho_device_ok", source: "signin" });
   invalidateToken("github.com");
+});
+
+test("resolveToken order: env, then gh, then Manta's sign-in, then a shared secret", async () => {
+  const signIn = async () => "gho_manta";
+  const all = { shell: shellReturning("ghp_cli"), loadSecretsFn: loadWith(STORED), loadSignIn: signIn };
+  assert.deepEqual(await resolveToken("github.com", { ...all, env: { MANTA_GITHUB_TOKEN: "ghp_env" } }), { token: "ghp_env", source: "env" });
+  invalidateToken("github.com");
+  assert.deepEqual(await resolveToken("github.com", { ...all, env: NO_ENV }), { token: "ghp_cli", source: "cli" });
+  invalidateToken("github.com");
+  assert.deepEqual(await resolveToken("github.com", { ...all, env: NO_ENV, shell: shellReturning("") }), { token: "gho_manta", source: "signin" });
+  invalidateToken("github.com");
+  assert.deepEqual(await resolveToken("github.com", { ...all, env: NO_ENV, shell: shellReturning(""), loadSignIn: async () => null }), { token: "ghp_stored", source: "shared" });
+});
+
+test("resolveToken: Manta's sign-in is a GitHub-only rung; GitLab never reads it", async () => {
+  const r = await resolveToken("gitlab.com", { env: NO_ENV, loadSecretsFn: loadWith([]), loadSignIn: async () => assert.fail("not for GitLab"), readFile: async () => { throw new Error("none"); }, home: "/nonexistent" });
+  assert.equal(r, null);
+});
+
+test("resolveToken: the disconnect choice also hides Manta's sign-in", async () => {
+  const r = await resolveToken("github.com", { env: NO_ENV, shell: shellReturning(""), loadSecretsFn: loadWith([]), loadSignIn: async () => assert.fail("disconnected: nothing is read"), getConfig: async () => ({ forgeDisconnected: true }) });
+  assert.equal(r, null);
+});
+
+test("resolveToken: an unreadable sign-in store warns and falls through to the shared secret (it is not 'signed out')", async () => {
+  const warned = [];
+  const orig = console.warn;
+  console.warn = (m) => warned.push(String(m));
+  try {
+    const r = await resolveToken("github.com", { env: NO_ENV, shell: shellReturning(""), loadSecretsFn: loadWith(STORED), loadSignIn: async () => { throw new Error("the sign-in store isn't valid JSON"); } });
+    assert.deepEqual(r, { token: "ghp_stored", source: "shared" });
+  } finally {
+    console.warn = orig;
+  }
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /couldn't read Manta's GitHub sign-in/);
 });
 
 test("device grant: success path clears the persisted disconnect flag (reconnect)", async () => {
@@ -389,46 +427,53 @@ test("device grant: the production default client_id is real, not the placeholde
   assert.equal(started.pollInterval, 5, "the default id is unguarded — the device flow actually runs");
 });
 
-// ---- clearStoredToken (BET-1054) -------------------------------------------
+// ---- clearSignIn (BET-1054, #119) -------------------------------------------
 // Injection is mandatory — this suite runs on a live box and must never reach
-// the real secrets store. list/remove are stubbed in every case below.
+// the real stores. The deleter is stubbed in every case below.
 
-test("clearStoredToken deletes the shared GITHUB_TOKEN and returns {cleared:true}", async () => {
-  const removed = [];
-  const secrets = [
-    { id: "s1", key: "GITHUB_TOKEN", value: "ghp_shared", scope: "shared", sessionID: null, project: null },
-    { id: "s2", key: "OTHER", value: "v", scope: "shared", sessionID: null, project: null },
-  ];
-  const r = await clearStoredToken({
-    list: () => secrets,
-    remove: (id) => (removed.push(id), Promise.resolve()),
-  });
+test("clearSignIn deletes Manta's own sign-in and returns {cleared:true}", async () => {
+  let calls = 0;
+  const r = await clearSignIn({ remove: async () => (calls++, true) });
   assert.deepEqual(r, { cleared: true });
-  assert.deepEqual(removed, ["s1"], "only the shared GITHUB_TOKEN is removed");
+  assert.equal(calls, 1);
 });
 
-test("clearStoredToken is a no-op returning {cleared:false} when no such secret exists", async () => {
-  const removed = [];
-  const r = await clearStoredToken({
-    list: () => [{ id: "s1", key: "OTHER", scope: "shared", sessionID: null, project: null }],
-    remove: (id) => (removed.push(id), Promise.resolve()),
-  });
-  assert.deepEqual(r, { cleared: false });
-  assert.deepEqual(removed, []);
+test("clearSignIn is a no-op returning {cleared:false} when there is no sign-in", async () => {
+  assert.deepEqual(await clearSignIn({ remove: async () => false }), { cleared: false });
 });
 
-test("clearStoredToken does not delete a non-shared GITHUB_TOKEN nor other keys", async () => {
-  const removed = [];
-  const secrets = [
-    { id: "s1", key: "GITHUB_TOKEN", value: "ghp", scope: "session", sessionID: "ses_1", project: null },
-    { id: "s2", key: "OTHER", value: "v", scope: "shared", sessionID: null, project: null },
-  ];
-  const r = await clearStoredToken({
-    list: () => secrets,
-    remove: (id) => (removed.push(id), Promise.resolve()),
-  });
-  assert.deepEqual(r, { cleared: false });
-  assert.deepEqual(removed, []);
+test("clearSignIn never touches a shared GITHUB_TOKEN: it has no way to reach the secrets store", async () => {
+  // a shared secret survives Disconnect: after clearing, the ladder still sees it (and the disconnect flag, not deletion, is what hides it)
+  await clearSignIn({ remove: async () => true });
+  invalidateToken("github.com");
+  const r = await resolveToken("github.com", { env: NO_ENV, shell: shellReturning(""), loadSecretsFn: loadWith(STORED), loadSignIn: async () => null });
+  assert.deepEqual(r, { token: "ghp_stored", source: "shared" });
+});
+
+test("US-1: a finished device sign-in lands in Manta's own store (the sandboxed state folder) and never in the secrets: the secret tool finds no GITHUB_TOKEN", async () => {
+  const clock = makeClock();
+  const fetchFn = makeFetch(async () => ({ access_token: "gho_new_signin", token_type: "bearer" }));
+  const started = await startDeviceGrant({ clientId: "Iv1.realclientid", fetch: fetchFn, now: clock.now });
+  try {
+    // no storeToken injected: the default writer runs, into MANTA_STATE_HOME (the test sandbox)
+    assert.deepEqual(await pollDeviceGrant(started.grantId, { fetch: fetchFn, now: clock.now, clearDisconnect: async () => {} }), { status: "done" });
+    assert.equal(await readGithubSignIn(), "gho_new_signin");
+    assert.ok(!loadSecretsStrict().some((s) => s.key === "GITHUB_TOKEN"), "nothing was written to the secrets store");
+    const provided = await provideSecret({ key: "GITHUB_TOKEN", sessionID: "ses_1", project: null });
+    assert.deepEqual(provided, { ok: false, error: 'No secret named "GITHUB_TOKEN" is available to this session.' });
+  } finally {
+    await deleteGithubSignIn();
+  }
+});
+
+test("device grant: a store that can't save fails the sign-in with a plain sentence", async () => {
+  const clock = makeClock();
+  const fetchFn = makeFetch(async () => ({ access_token: "gho_x", token_type: "bearer" }));
+  const started = await startDeviceGrant({ clientId: "Iv1.realclientid", fetch: fetchFn, now: clock.now });
+  await assert.rejects(
+    () => pollDeviceGrant(started.grantId, { fetch: fetchFn, now: clock.now, storeToken: async () => ({ ok: false, error: "Couldn't save the GitHub sign-in on this server. Check the box's disk space and permissions, then connect again." }), clearDisconnect: async () => {} }),
+    /Couldn't save the GitHub sign-in on this server/,
+  );
 });
 
 // ---- verdict cache (BET-1056) ----------------------------------------------

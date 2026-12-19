@@ -95,7 +95,7 @@ import { loadChangelog } from "./changelog.mjs";
 import { loadAuth } from "./auth.mjs";
 import { forgeDiffForCwd, forgeStatus, pullRequestForCwd, shipPullRequest, shipPreview, mergePullRequest, draftGetForCwd, draftCommentForCwd, draftSubmitForCwd, replyThreadForCwd, forgeInbox, forgeDeviceStart, forgeDevicePoll, forgeDeviceCancel, forgeListRepos, forgeCloneStart, forgeCloneStatus, forgeCloneCancel } from "./forge/index.mjs";
 import { listRules as forgeListRules, formatIssueRef, parseIssueRef } from "./forgeRules.mjs";
-import { clearStoredToken } from "./forge/auth.mjs";
+import { clearSignIn } from "./forge/auth.mjs";
 import { parseRules as parseForgeRules } from "../shared/forgeRules.mjs";
 import { resolveProjectCwd as sharedResolveProjectCwd } from "./projectCwd.mjs";
 import { createFiles } from "./files.mjs";
@@ -1242,13 +1242,14 @@ export function buildHandlers({
     // preload: ipcRenderer.invoke(IPC.forgeDisconnect) → no args
     // BET-942: Disconnect is now a PERSISTED opt-out, not a 60s-cache clear.
     // While the flag is set the credential ladder (auth.mjs resolveToken)
-    // resolves nothing regardless of env/CLI/secret — so the gh CLI is NOT
+    // resolves nothing regardless of env/CLI/sign-in/secret — so the gh CLI is NOT
     // logged out (not ours to touch) but the box ignores it. We also delete
-    // the shared GITHUB_TOKEN secret Manta's own device flow wrote (a missing
-    // secret is not an error). A successful device sign-in clears the flag.
+    // Manta's own device sign-in (a missing one is not an error); a shared
+    // secret the owner stored is never deleted. A successful device sign-in
+    // clears the flag.
     "forge:disconnect": async () => {
       await local.configUpdate({ forgeDisconnected: true });
-      await clearStoredToken();
+      await clearSignIn();
       return { ok: true };
     },
 
