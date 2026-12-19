@@ -11,7 +11,7 @@ import type { NeedsContext, QuestionContextText } from "../../shared/workTypes";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { DecisionContextPanel } from "./DecisionContextPanel";
-import { closeDecisionContext } from "./decisionContextStore";
+import { closeDecisionContext, openDecisionContext } from "./decisionContextStore";
 import { installDialogShim } from "./dialogShim";
 import { needsData, question, wait } from "./homeFixtures";
 import { itemData } from "./projectFixtures";
@@ -152,17 +152,22 @@ describe("the decision Context panel", () => {
     it("it listens for its own key's needs.context and for nothing else: work.changed is not subscribed to, and when it fires nothing is read again", async () => {
       let work: ((p: { projects: string[]; version: number }) => void) | null = null;
       let workSubscriptions = 0;
-      await mountCard(withKey(), {
+      ({ api } = installMockApi({
+        ...CAPS,
+        needsContext: () => Promise.resolve(written()),
         onWorkChanged: (cb: typeof work) => {
           workSubscriptions += 1;
           work = cb;
           return () => {};
         },
-      });
-      await openIt();
-      // the card list under the panel (NeedsSection) subscribes to nothing of the work reads either
+      }));
+      h = mount(<DecisionContextPanel />); // alone: the task panel and the card list subscribe to work.changed on their own
+      await act(async () => openDecisionContext({ key: KEY, title: "Q", own: "q", project: "envie", item: null }));
+      await h.flush();
+      await h.flush();
+      expect(api.calls.needsContext).toHaveLength(1);
       expect(workSubscriptions).toBe(0);
-      expect(api.calls.onNeedsContext ?? []).toHaveLength(1);
+      expect(api.calls.onNeedsContext).toHaveLength(1);
       vi.useFakeTimers();
       try {
         await act(async () => work?.({ projects: [], version: 5 }));
