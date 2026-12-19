@@ -51,11 +51,11 @@ test("git_publish that the box refuses throws the box's message (what to do next
 
 test("git_fetch returns the copy's path and the command that brings it into the repository", async (t) => {
   const { calls, tool, answer } = await load(t);
-  answer(200, { ok: true, copyPath: "/home/u/.manta/agent-repos/abc.git", updated: ["refs/heads/main"] });
+  answer(200, { ok: true, copyPath: "/home/u/.manta-agent-repos/abc.git", updated: ["refs/heads/main"] });
   const out = await tool("git_fetch").execute({}, CONTEXT);
   assert.deepEqual(calls, [{ url: "http://manta.test/api/agent/fetch", method: "POST", body: { sessionID: "ses_one", messageID: "msg_one", callID: "call_one" } }]);
   assert.match(out, /Updated in its copy: refs\/heads\/main/);
-  assert.match(out, /git fetch \/home\/u\/\.manta\/agent-repos\/abc\.git '\+refs\/heads\/\*:refs\/remotes\/origin\/\*'/);
+  assert.match(out, /git fetch \/home\/u\/\.manta-agent-repos\/abc\.git '\+refs\/heads\/\*:refs\/remotes\/origin\/\*'/);
   answer(200, { ok: false, error: "fetch_failed", message: "Manta couldn't fetch the remote: boom" });
   await assert.rejects(() => tool("git_fetch").execute({}, CONTEXT), { message: "Manta couldn't fetch the remote: boom" });
 });

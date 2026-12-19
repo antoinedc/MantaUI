@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import { realpath as fsRealpath } from "node:fs/promises";
 import { join } from "node:path";
-import { statePath } from "../shared/paths.mjs";
+import { agentReposRoot } from "../shared/paths.mjs";
 import { gitRun } from "./gitExec.mjs";
 import { ensureBareCopy, isSafeRemoteUrl, REMOTE_CALL_CONFIG, scrubCredentials } from "./agentPublish.mjs";
 
@@ -64,4 +64,4 @@ export function createShipPush({ git, copiesDir, realpath = fsRealpath, allowLoc
 }
 
 /** The box's Ship push: the hardened runner, copies beside the agents' publish copies. */
-export const shipPush = createShipPush({ git: gitRun, copiesDir: statePath("agent-repos") });
+export const shipPush = createShipPush({ git: gitRun, copiesDir: agentReposRoot() });

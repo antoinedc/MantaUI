@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, extname, normalize, basename } from "node:path";
 import { homedir, hostname } from "node:os";
 import { pipeline } from "node:stream/promises";
-import { uploadRoot, statePath } from "../shared/paths.mjs";
+import { uploadRoot, statePath, agentReposRoot } from "../shared/paths.mjs";
 import { WebSocketServer } from "ws";
 import { createCounterfactualStore, validateCounterfactualReport, isLegacyReport } from "./optimizer/counterfactual.mjs";
 import { createOptimizerSummary } from "./optimizer/summary.mjs";
@@ -2197,7 +2197,7 @@ const stopBackgroundBudgetUsageTick = bus.subscribe((evt) => {
 const AGENT_PUBLISH_PATH = statePath("agent-publish.json");
 const agentPublisher = createAgentPublisher({
   git: (args, opts) => gitRun(args, opts),
-  copiesDir: statePath("agent-repos"),
+  copiesDir: agentReposRoot(),
   store: { read: async () => readJsonSync(AGENT_PUBLISH_PATH, null), write: (s) => writeJsonAtomic(AGENT_PUBLISH_PATH, JSON.stringify(s)) },
   sessionDirectory: (sid) => oc.getSessionDirectory(sid),
   projectDirectory: (sid) => delegateEngine.jobProjectDirectory(sid),
