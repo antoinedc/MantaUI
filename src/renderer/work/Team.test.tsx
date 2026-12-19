@@ -10,6 +10,7 @@ import type { AgentsRead } from "../agents/useAgentsRead";
 import { changeRecord } from "../agents/agentsTestFixtures";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { useStore } from "../store";
+import { refreshModelCatalog } from "../modelCatalog";
 import { installMockApi, installDialogPolyfill, mount, resetStore, type Harness } from "../testHarness";
 
 const opens = vi.hoisted(() => ({ typeIn: vi.fn<(lead: string, text: string) => Promise<void>>(), manta: vi.fn<(lead: string) => Promise<{ tmuxSession: string; windowIndex: number }>>() }));
@@ -89,6 +90,17 @@ describe("Team", () => {
       expect(row("dev").children[3].textContent).toBe("3 running"); // a paused task is not running
       expect(row("tech-lead").children[3].textContent).toBe("1 running");
       expect(row("architect").children[3].textContent).toBe("");
+    });
+
+    it("names each model the way the model picker does (the catalog's name), and falls back to the id for one it doesn't list", async () => {
+      await open({ overrides: { opencodeModels: () => Promise.resolve([{ providerID: "anthropic", id: "claude-sonnet-5-5", name: "Sonnet 5.5" }]) } });
+      refreshModelCatalog();
+      await act(async () => {
+        await h!.flush();
+      });
+      await h!.flush();
+      expect(row("dev").children[2].textContent).toBe("Sonnet 5.5");
+      expect(row("tech-lead").children[2].textContent).toBe("claude-opus-5-5");
     });
 
     it("has no subheader under the title (round 6 removed it)", async () => {

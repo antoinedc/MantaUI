@@ -104,4 +104,46 @@ describe("A7.1 in the real chat panel", () => {
     expect([box.selectionStart, box.selectionEnd]).toEqual([14, 14]);
     expect(Object.keys(api.calls).filter((k) => /send|prompt|command/i.test(k))).toEqual([]);
   });
+
+  async function openWithDraft(draft: string, words = updatePrompt("dev")) {
+    installMockApi({ opencodeMessages: () => Promise.resolve([]), agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 2 }) });
+    resetStore({ jobs: {}, jobSkew: {} } as never);
+    opened.chatWindow.mockReset().mockResolvedValue(undefined);
+    seedStore();
+    h = mount(<AsApp />);
+    await h.flush();
+    await h.flush();
+    await h.flush();
+    const box = () => h!.container.querySelector("textarea") as HTMLTextAreaElement;
+    if (draft) {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+      await act(async () => {
+        setter?.call(box(), draft);
+        box().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await h.flush();
+    }
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await act(async () => {
+      await openMantaWith("manta", words);
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    return box();
+  }
+
+  it("a draft already in the box is kept: the words go on a new line after it, with the cursor at the end", async () => {
+    const box = await openWithDraft("half typed");
+    expect(box.value).toBe("half typed\nUpdate dev to ");
+    expect(document.activeElement).toBe(box);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([box.value.length, box.value.length]);
+  });
+
+  it("pressing Update twice does not double the words", async () => {
+    const box = await openWithDraft("half typed");
+    await act(async () => {
+      await openMantaWith("manta", updatePrompt("dev"));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(box.value).toBe("half typed\nUpdate dev to ");
+  });
 });

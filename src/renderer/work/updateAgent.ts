@@ -1,6 +1,6 @@
 // "Update dev…", "Update" on a Team row and "New agent": open Manta's own conversation and put the words in its message box, cursor at the end, so the person finishes the sentence. Nothing is sent
 // (UI build plan row 20, A7.1). It is the app's existing way of filling a composer without sending: the store's `seedPrompt` (the Inbox's "Start a session" and "Quote in new session" use it)
-// and the request to put the cursor in that conversation's box (`composerFocus`, which ⌘T uses). A composer that already holds a draft is replaced by the words, as with those two.
+// and the request to put the cursor in that conversation's box (`composerFocus`, which ⌘T uses). A composer that already holds a draft keeps it: the words go on a new line after it (`withPrefill`, applied by the chat panel's seed effect).
 //
 // It throws why not (no conversation could be opened, or it has no session yet); the caller shows it.
 

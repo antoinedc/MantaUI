@@ -1629,6 +1629,25 @@ const wmOpenTeam = async (page) => {
   }
 };
 
+/** Geometry, not just pixels: every Update the Team list draws is fully inside its card (a clipped one is a control the person can't press). Manta's row has none. */
+const wmTeamUpdatesInside = async (page) => {
+  const bad = await page.evaluate(() => {
+    const card = document.querySelector('[data-screen="wm-team"] .wm-tblwrap').getBoundingClientRect();
+    const rows = [...document.querySelectorAll('[data-testid="wm-team-row"]')];
+    const out = [];
+    for (const row of rows) {
+      const slug = row.getAttribute("data-slug");
+      const b = row.querySelector(".wm-upd button");
+      if (slug === "manta") { if (b) out.push("manta has an Update"); continue; }
+      if (!b) { out.push(`${slug}: no Update`); continue; }
+      const r = b.getBoundingClientRect();
+      if (r.width === 0 || r.left < card.left || r.right > card.right - 1 || r.top < card.top || r.bottom > card.bottom) out.push(`${slug}: Update at ${Math.round(r.left)}–${Math.round(r.right)}, card ${Math.round(card.left)}–${Math.round(card.right)}`);
+    }
+    return out;
+  });
+  if (bad.length) throw new Error(`Team: Update is clipped or missing: ${bad.join("; ")}`);
+};
+
 /** The new shell's rows (P1: Home and the sidebar; the P0 primitives). */
 const WM_SCREENS = [
   {
@@ -1721,6 +1740,7 @@ const WM_SCREENS = [
       route: "#team",
       screenRoot: "wm-team",
       final: '[data-screen="wm-team"] [data-testid="wm-team-row"]',
+      checkUpdates: true,
     },
     {
       id: "wm-agent",
@@ -1747,7 +1767,7 @@ const WM_SCREENS = [
       final: '[data-screen="wm-team"] [data-testid="wm-team-row"]',
       narrow: true,
     },
-  ].map(({ id, title, route, screenRoot, final, openAgent, tab, tabName, narrow }) => ({
+  ].map(({ id, title, route, screenRoot, final, openAgent, tab, tabName, narrow, checkUpdates }) => ({
     id,
     title,
     url: `${WM_URL}&wmteam`,
@@ -1760,6 +1780,7 @@ const WM_SCREENS = [
       if (openAgent) await page.locator('[data-testid="wm-team-row"][data-slug="dev"] .wm-link').click();
       if (tabName) await page.getByRole("tab", { name: tabName }).click();
       await page.waitForSelector(final, { state: "visible" });
+      if (checkUpdates) await wmTeamUpdatesInside(page);
       await page.mouse.move(0, 0);
     },
     mockup: WM_MOCKUP,

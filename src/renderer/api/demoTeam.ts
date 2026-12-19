@@ -24,9 +24,9 @@ const agent = (slug: string, name: string, color: string, model: string, over: P
 const TEAM: AgentInfo[] = [
   agent("manta", "Manta", "oklch(55% 0.19 258)", "anthropic/claude-opus-5-5", { role: "lead", description: "Leads every project." }),
   agent("architect", "Architect", "#7c5cd6", "anthropic/claude-opus-5-5", { role: "architect", description: "Builds agents from research." }),
-  agent("tech-lead", "Tech lead", "#178a5e", "anthropic/claude-opus-5-5", { description: "Owns the technical areas it is given, end to end.", isolation: "worktree", seats: ["envie", "ronda", "mantaui"] }),
+  agent("tech-lead", "Tech lead", "#178a5e", "anthropic/claude-opus-5-5", { description: "Senior engineer: owns the technical areas its brief names end to end (root-cause spec, @dev brief, branch review, sign-off) and picks the approach for other fixes and costly designs.", isolation: "worktree", seats: ["envie", "ronda", "mantaui"] }),
   agent("dev", "Dev", "#2f6bd8", "anthropic/claude-sonnet-5-5", { description: "Writes and fixes code in the current project, on its own branch, proven by tests.", isolation: "worktree", useWhen: "Code needs writing or fixing and a test can prove it.", notFor: "Design calls or specs that don't exist yet.", seats: PROJECTS.map((p) => p.slug) }),
-  agent("reviewer", "Reviewer", "#c46a1a", "anthropic/claude-opus-5-5", { description: "Reviews and runs a finished branch against its spec.", seats: PROJECTS.map((p) => p.slug) }),
+  agent("reviewer", "Reviewer", "#c46a1a", "anthropic/claude-opus-5-5", { description: "Independently reviews and runs a finished code branch against its spec, and returns a clear verdict with numbered, evidenced findings.", seats: PROJECTS.map((p) => p.slug) }),
   agent("product-designer", "Product designer", "#b0417f", "openai/gpt-6-2-astra", { description: "Designs features, flows and screens.", seats: ["envie", "mantaui"] }),
 ];
 

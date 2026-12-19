@@ -31,9 +31,12 @@
 .wm-tbl td { padding: 12px 14px; border-top: 1px solid var(--border-subtle); vertical-align: middle; }
 .wm-tbl tbody tr:first-child td { border-top: 0; }
 .wm-tbl .wm-upd { width: 1%; text-align: right; white-space: nowrap; }
+/* The Agent column takes what the others leave and shrinks below its content (the name and the description truncate), so the cells after it, Update among them, are never pushed out of the card. */
+.wm-tbl td:first-child { width: 100%; max-width: 0; }
 .wm-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .wm-who-t { display: flex; flex-direction: column; min-width: 0; }
-.wm-who-t small { max-width: 40ch; overflow: hidden; color: var(--tx3); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.wm-who-t .wm-link { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-who-t small { overflow: hidden; color: var(--tx3); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
 .wm-tbl td[data-label] { white-space: nowrap; }
 .wm-runct { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); font-weight: 500; }
 .wm-runct .wm-logo { width: 14px; height: 14px; }
@@ -46,6 +49,7 @@
   .wm-tbl tbody tr:first-child { border-top: 0; }
   .wm-tbl td { padding: 2px 0; border-top: 0; }
   .wm-tbl td[data-label]:not(:empty)::before { content: attr(data-label) ": "; color: var(--tx3); }
+  .wm-tbl td:first-child { width: auto; max-width: none; }
   .wm-tbl .wm-upd { width: auto; text-align: left; }
   .wm-tbl .wm-upd .wm-btn { margin-left: -12px; }
 }
