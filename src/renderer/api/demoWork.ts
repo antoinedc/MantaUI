@@ -42,7 +42,7 @@ const MODEL = { sonnet: "anthropic/claude-sonnet-5-5", opus: "anthropic/claude-o
 type ProjectSeed = { slug: string; name: string; running: number; needs: number; sentence: Partial<SentenceFacts>; strip: number[]; failed?: number };
 
 const PLAN_RESET = NOW + 3 * 24 * HOUR;
-const PROJECTS: ProjectSeed[] = [
+const MIXED_PROJECTS: ProjectSeed[] = [
   { slug: "envie", name: "Envie", running: 5, needs: 2, strip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 4, 3, 1, 0, 0, 1, 0, 0, 1, 2, 1],
     sentence: { finishedSinceLook: 4, waits: [{ kind: "plan", provider: "Codex", count: 16, until: PLAN_RESET }], nextUp: { itemId: "itm_53", number: 53, title: "Prices after a bullet (“Dish • 18€”) are dropped" } } },
   { slug: "leasebot", name: "Leasebot", running: 1, needs: 0, strip: [0, 1, 0, 0, 2, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], sentence: { finishedSinceLook: 1 } },
@@ -51,6 +51,27 @@ const PROJECTS: ProjectSeed[] = [
   { slug: "cantina", name: "Cantina", running: 0, needs: 0, strip: [1, 1, 2, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { nextUp: { itemId: "itm_88", number: 88, title: "The pilot database volume is 99% full" } } },
   { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 2, 1, 0, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { nextUp: { itemId: "itm_410", number: 410, title: "The “click the padlock” wording for newer Chrome" } } },
 ];
+
+
+/** `?wmstate=live`: a box shaped like the live one (many projects, long titles, a full box with waiting tasks, failures); the Home and Envie screenshots of the polish round are taken on it. */
+const LIVE = WM_STATE === "live";
+const LIVE_PROJECTS: ProjectSeed[] = [
+  { slug: "cantina", name: "Cantina", running: 2, needs: 0, failed: 2, strip: [3, 0, 1, 1, 4, 0, 2, 2, 6, 4, 1, 7, 4, 9, 8, 5, 3, 1, 2, 5, 5, 4, 3, 0],
+    sentence: { waits: [{ kind: "slots", count: 10 }], nextUp: { itemId: "itm_64", number: 64, title: "Remove orphaned dev-cantina review VM after Freestyle API recovers" } } },
+  { slug: "leasebot", name: "Leasebot", running: 2, needs: 0, strip: [0, 0, 0, 1, 0, 2, 0, 1, 1, 4, 3, 4, 4, 1, 2, 6, 1, 1, 2, 7, 6, 6, 7, 0],
+    sentence: { finishedSinceLook: 26, waits: [{ kind: "slots", count: 11 }], nextUp: { itemId: "itm_76", number: 76, title: "Rent: TurboTenant payout for a tenancy's first month, deposited before the start date, is never auto-placed" } } },
+  { slug: "mantaui", name: "MantaUI", running: 1, needs: 0, strip: [0, 1, 1, 2, 5, 7, 0, 3, 3, 10, 11, 8, 15, 13, 8, 6, 1, 4, 4, 9, 5, 6, 3, 0],
+    sentence: { waits: [{ kind: "plan", provider: "Codex", count: 1, until: NOW + 2 * 24 * HOUR }, { kind: "slots", count: 18 }], nextUp: { itemId: "itm_5", number: 5, title: "Composer: retry sends on connection reset, never lose the message" } } },
+  { slug: "envie", name: "Envie", running: 3, needs: 0, strip: [0, 0, 0, 0, 2, 0, 0, 2, 0, 5, 2, 2, 2, 4, 5, 3, 3, 3, 1, 5, 4, 3, 6, 0],
+    sentence: { finishedSinceLook: 1, waits: [{ kind: "slots", count: 10 }], nextUp: { itemId: "itm_234", number: 234, title: "Triage 3 stale “ready to ship” menu items (#53, #48, #72)…" } } },
+  { slug: "ronda", name: "Ronda", running: 0, needs: 0, strip: [0, 0, 0, 2, 2, 2, 0, 0, 2, 1, 2, 1, 2, 5, 0, 1, 0, 1, 4, 4, 3, 2, 2, 0],
+    sentence: { finishedSinceLook: 1, waits: [{ kind: "slots", count: 8 }], nextUp: { itemId: "itm_92", number: 92, title: "Create the P+7 routine that measures run_one_off (#76) when ChatGPT 1.5.0 is published" } } },
+  { slug: "box", name: "Box", running: 0, needs: 0, strip: Array(24).fill(0), sentence: { waits: [{ kind: "other", count: 1, reason: "couldn't prepare the launch: Box has no folder on this box" }] } },
+  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], sentence: { finishedSinceLook: 2, nextUp: { itemId: "itm_55", number: 55, title: "Local block explorer comparison page: Anvil trace claim gate now has live evidence (from #54)" } } },
+  { slug: "airtranscript", name: "Airtranscript", running: 0, needs: 0, strip: Array(24).fill(0), sentence: {} },
+  { slug: "parcel-otc", name: "Parcel OTC", running: 0, needs: 0, strip: Array(24).fill(0), sentence: {} },
+];
+const PROJECTS: ProjectSeed[] = LIVE ? LIVE_PROJECTS : MIXED_PROJECTS;
 
 // ---- artifacts ---------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -77,7 +98,7 @@ const ARTIFACT_SEEDS: ArtifactSeed[] = [
 
 const nameOf = (slug: string) => PROJECTS.find((p) => p.slug === slug)?.name ?? slug;
 const readyState = new Map<string, { seenAt?: number; dismissedAt?: number }>();
-const isReady = (a: ArtifactSeed) => WM_STATE !== "empty" && WM_PROJECT_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
+const isReady = (a: ArtifactSeed) => !LIVE && WM_STATE !== "empty" && WM_PROJECT_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
 
 function rowOf(a: ArtifactSeed): ArtifactRow {
   const { seen: _seen, body: _body, availability: _availability, ...rest } = a;
@@ -91,7 +112,7 @@ const count = (rows: ArtifactSeed[], key: (a: ArtifactSeed) => string) => rows.r
 
 // ---- the project's tasks -----------------------------------------------------------------------------------------------------------------------------------
 
-const NOW_ROWS: NowRow[] = [
+const MIXED_NOW_ROWS: NowRow[] = [
   { itemId: "itm_210", number: 210, title: "Send duplicate-merge numbers to PostHog", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, startedAt: ago(28), line: "Dev is running the tests", step: "Review", jobId: "job_210", sessionId: "ses_demo_210" },
   { itemId: "itm_202", number: 202, title: "Menu reader stops early on long one-page menus", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, startedAt: ago(34), line: "Dev is merging with main", step: "Tech lead sign-off", jobId: "job_202", sessionId: "ses_demo_202" },
   { itemId: "itm_211", number: 211, title: "Reader timeouts", runs: 1, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, startedAt: ago(15), line: "Tech lead asked for one more short round", step: "Dev fixes it", jobId: "job_211", sessionId: "ses_demo_211" },
@@ -99,13 +120,29 @@ const NOW_ROWS: NowRow[] = [
   { itemId: "itm_99", number: 99, title: "Menu PDF prices printed apart from the dish", runs: 1, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, startedAt: ago(2), line: "Tech lead is reviewing the fix", step: "Merge and live check", jobId: "job_99", sessionId: "ses_demo_99" },
 ];
 
-const NEXT_ROWS: NextRow[] = [
-  { kind: "open", itemId: "itm_53", number: 53, title: "Prices after a bullet (“Dish • 18€”) are dropped", agent: "dev", model: MODEL.sonnet },
-  { kind: "open", itemId: "itm_208", number: 208, title: "Test pool crash on main", agent: "dev", model: MODEL.sonnet },
+const MIXED_NEXT_ROWS: NextRow[] = [
+  { kind: "queued", queuedFor: "start", itemId: "itm_53", number: 53, title: "Prices after a bullet (“Dish • 18€”) are dropped", agent: "dev", model: MODEL.sonnet },
+  { kind: "queued", queuedFor: "start", itemId: "itm_208", number: 208, title: "Test pool crash on main", agent: "dev", model: MODEL.sonnet },
   { kind: "scheduled", title: "Weekly check: short-name menus survive refresh", agent: "dev", model: MODEL.sonnet, at: NOW + 3 * 24 * HOUR - HOUR },
   { kind: "wait", title: "16 tasks resume when the Codex plan resets", agent: "dev", model: MODEL.sol, at: PLAN_RESET, waitKind: "plan", provider: "Codex", count: 16 },
   { kind: "scheduled", title: "Weekly duplicate-merge review", agent: "dev", model: MODEL.sonnet, at: NOW + 7 * 24 * HOUR },
 ];
+
+/** The live Envie page: three long titles and lines, one run on a model Auto chose, a free-slot wait, the schedules (never an open item: the box stopped sending them). */
+const LIVE_NOW_ROWS: NowRow[] = [
+  { itemId: "itm_236", number: 236, title: "Location checks: judge “same area” by geocoded distance, not town or street names (suburbs, neighbouring streets)", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, auto: true, startedAt: ago(117), line: "Now I have enough context. Let me look at how the location check compares names today and where the geocoder is called", step: null, jobId: "job_236", sessionId: "ses_demo_236" },
+  { itemId: "itm_241", number: 241, title: "Build D-76: share opens the restaurant page, filling in…", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, startedAt: ago(104), line: "Now the implementation.", step: null, jobId: "job_241", sessionId: "ses_demo_241" },
+  { itemId: "itm_235", number: 235, title: "Menu recognition: fix the root causes behind every open menu miss (one combined task)", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.opus, startedAt: ago(52), line: "todo: Pull in #221 option-2 area, then the parser tests, then run the live check on the failing menus", step: "Review", jobId: "job_235", sessionId: "ses_demo_235" },
+];
+const LIVE_NEXT_ROWS: NextRow[] = [
+  { kind: "queued", queuedFor: "start", itemId: "itm_234", number: 234, title: "Triage 3 stale “ready to ship” menu items (#53, #48, #72)…", agent: "dev", model: MODEL.sonnet },
+  { kind: "wait", waitKind: "slots", scope: "project", project: "envie", title: "", count: 10 },
+  { kind: "scheduled", title: "Envie: short-name menu survives 60-day refresh (#31)", at: NOW + 2 * 24 * HOUR },
+  { kind: "scheduled", title: "Envie: weekly duplicate-merge and announced-count review", at: NOW + 6 * 24 * HOUR },
+  { kind: "scheduled", title: "Envie reader: timeouts + read time, week 2 (25 Dec)", at: NOW + 6 * 24 * HOUR },
+];
+const NOW_ROWS = LIVE ? LIVE_NOW_ROWS : MIXED_NOW_ROWS;
+const NEXT_ROWS = LIVE ? LIVE_NEXT_ROWS : MIXED_NEXT_ROWS;
 
 const EARLIER_UNSORTED: ActivityRow[] = [
   { at: ago(77), kind: "shipped", itemId: "itm_82", number: 82, title: "Google's first result is accepted when it's the restaurant's own", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
@@ -136,6 +173,16 @@ const ITEMS: Record<number, { title: string; pill: WorkItem["header"]["pill"]; s
     { at: ago(77), kind: "shipped" },
     { at: ago(94), kind: "run-ended", agent: "reviewer", agentName: "Reviewer", model: MODEL.opus, status: "done", text: "Review passed" },
     { at: ago(125), kind: "run-ended", agent: "dev", agentName: "Dev", model: MODEL.sonnet, status: "done", text: "Build" },
+  ] },
+  236: { title: "Location checks: judge “same area” by geocoded distance, not town or street names (suburbs, neighbouring streets)", pill: "running", state: "active", priority: "high", startedFrom: true, history: [
+    { at: ago(125), kind: "request", text: "the location check says two places are the same area when they only share a town name" },
+    { at: ago(122), kind: "run-ended", agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, status: "done", text: "Wrote the root-cause spec: compare geocoded distance, keep the town name only as a tiebreak when one place has no coordinates" },
+    { at: ago(117), kind: "run-started", agent: "dev", agentName: "Dev", model: MODEL.sonnet, auto: true, text: "Build and tests" },
+  ] },
+  235: { title: "Menu recognition: fix the root causes behind every open menu miss (one combined task)", pill: "running", state: "active", priority: "normal", history: [
+    { at: ago(90), kind: "run-started", agent: "product-manager", agentName: "Product manager", model: null, text: "Spec" },
+    { at: ago(75), kind: "run-ended", agent: "product-manager", agentName: "Product manager", model: null, status: "done", text: "Spec" },
+    { at: ago(52), kind: "run-started", agent: "dev", agentName: "Dev", model: MODEL.opus, text: "Build" },
   ] },
   53: { title: "Prices after a bullet (“Dish • 18€”) are dropped", pill: "next", state: "open", priority: "urgent", history: [{ at: ago(300), kind: "created" }] },
 };
@@ -234,7 +281,8 @@ const homeState = async (): Promise<void> => {
 const workHome = async (): Promise<WorkHome> => (await homeState(), {
   version,
   box: { needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, facts: {
-    running: PROJECTS.reduce((n, p) => n + p.running, 0), queued: 0, finishedSinceLook: 55, needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, failedOpen: 0, waits: [], nextUp: null } },
+    running: PROJECTS.reduce((n, p) => n + p.running, 0), queued: 0, finishedSinceLook: LIVE ? PROJECTS.reduce((n, p) => n + (p.sentence.finishedSinceLook ?? 0), 0) : 55, needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length,
+    failedOpen: PROJECTS.reduce((n, p) => n + (p.failed ?? 0), 0), waits: [], nextUp: null } },
   projects: PROJECTS.map((p) => ({ slug: p.slug, name: p.name, status: statusBlockOf(p).state as WorkStatusState, facts: factsOf(p), strip: p.strip })),
 });
 
@@ -368,7 +416,7 @@ const settled = new Set<string>();
 export const demoWmNeedsApi: Pick<Api, "agentsNeedsYou" | "agentsQuestionAnswer" | "agentsQuestionDismiss"> = {
   agentsNeedsYou: async () => {
     const all = wmNeeds();
-    const questions = WM_STATE === "empty" || WM_PROJECT_STATE === "empty" ? [] : all.questions.filter((q) => !settled.has(q.id));
+    const questions = LIVE || WM_STATE === "empty" || WM_PROJECT_STATE === "empty" ? [] : all.questions.filter((q) => !settled.has(q.id));
     return { ...all, questions, count: questions.length };
   },
   agentsQuestionAnswer: async ({ id }) => {
