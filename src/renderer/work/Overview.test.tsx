@@ -248,7 +248,7 @@ describe("Overview", () => {
       const before = q('[data-testid="wm-earlier-l1"]')!.textContent;
       await tick(LOOKED_AFTER_MS + 100);
       expect(looked).toHaveBeenCalledTimes(1);
-      earlier = { ...EARLIER, since: ago(1), counts: { shipped: 1 }, names: { kind: "shipped", items: [], more: 0 }, total: 1 }; // what the box says once the look is written
+      earlier = { ...EARLIER, since: ago(1), counts: { shipped: 1, checks: 0, decisions: 0, failed: 0, failedThenPassed: 0 }, names: { kind: "shipped", items: [], more: 0 }, total: 1 }; // what the box says once the look is written
       await hint();
       await tick(2000);
       await h!.flush();
