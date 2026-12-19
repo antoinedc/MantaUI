@@ -3,7 +3,7 @@
 // A DECISION is what the new card can answer in place: a question the work tracker holds (options, the recommended one, a typed answer), and a question a task asked
 // with one choice to make. Everything else the box counts as waiting (a change the Architect proposes, a finished task's decision, a question in an agent's own
 // conversation, a tracker hold the box can't take an answer for, a task question with several parts) stays what it is today and is answered on today's Needs you
-// page: a row says what it is and opens it. Nothing the sidebar counts goes missing from Home.
+// place: a row says what it is and opens where it is answered (`OtherAction`). Nothing the box counts goes missing from Home.
 
 import type { NeedsYou, NeedsYouItemWait, TaskQuestion } from "../../shared/types";
 import { itemWaitAge, itemWaitDismissed, itemWaitNext, itemWaitQuestion, itemWaitSettled, isAnswerableWait } from "../agents/trackerView";
@@ -39,8 +39,19 @@ export type Decision = {
   own: string;
 };
 
-/** Something waiting that the card can't answer; the row opens today's Needs you page. */
-export type OtherNeed = { key: string; project: string | null; title: string; at: number };
+/** Where a row that the card can't answer leads (work/openNeed.ts runs it). */
+export type OtherAction =
+  /** A change the Architect proposes: the Team page lists it under "Waiting for your click". */
+  | { kind: "team" }
+  /** A question asked in an agent's own conversation: that conversation. */
+  | { kind: "agent-chat"; slug: string }
+  /** A tracker hold the card has no answer for: Manta's conversation in the project. */
+  | { kind: "project-chat"; project: string | null }
+  /** A task's question, or a task that ended needing a decision: the task's session. */
+  | { kind: "job"; jobId: string };
+
+/** Something waiting that the card can't answer; the row opens the place where it is answered. */
+export type OtherNeed = { key: string; project: string | null; title: string; at: number; open: OtherAction };
 
 const stripRecommended = (label: string) => label.replace(/\s*\(Recommended\)\s*$/i, "");
 const isRecommended = (label: string) => /\(Recommended\)\s*$/i.test(label);
@@ -91,6 +102,13 @@ function questionDecision(q: TaskQuestion, now: number): Decision | null {
   };
 }
 
+/** A question the card can't answer: the task's session where there is one, else the asking agent's conversation, else Manta's in the project. */
+function questionAction(q: TaskQuestion): OtherAction {
+  if (q.jobId) return { kind: "job", jobId: q.jobId };
+  if (q.agentSlug) return { kind: "agent-chat", slug: q.agentSlug };
+  return { kind: "project-chat", project: q.project };
+}
+
 /**
  * Home's Needs you, longest waiting first. `leadName` is who a tracker hold is asked by ("Manta"). The `others` are counted by the box and not answerable here.
  */
@@ -101,18 +119,18 @@ export function needCards(needs: NeedsYou | null | undefined, now: number, leadN
   for (const w of needs.itemWaits ?? []) {
     const d = waitDecision(w, now, leadName);
     if (d) decisions.push(d);
-    else others.push({ key: `wait:${w.waitId ?? w.itemId ?? w.reason}`, project: w.project, title: w.number != null ? `#${w.number} ${w.title}` : w.title, at: w.since });
+    else others.push({ key: `wait:${w.waitId ?? w.itemId ?? w.reason}`, project: w.project, title: w.number != null ? `#${w.number} ${w.title}` : w.title, at: w.since, open: { kind: "project-chat", project: w.project } });
   }
   for (const q of needs.questions) {
     if (q.state !== "open") continue;
     const d = questionDecision(q, now);
     if (d) decisions.push(d);
-    else others.push({ key: `question:${q.id}`, project: q.project, title: q.questions[0]?.question || "A question for you", at: q.askedAt });
+    else others.push({ key: `question:${q.id}`, project: q.project, title: q.questions[0]?.question || "A question for you", at: q.askedAt, open: questionAction(q) });
   }
-  for (const c of needs.chatQuestions ?? []) others.push({ key: `chat:${c.sessionId}:${c.id}`, project: null, title: c.question, at: c.askedAt });
+  for (const c of needs.chatQuestions ?? []) others.push({ key: `chat:${c.sessionId}:${c.id}`, project: null, title: c.question, at: c.askedAt, open: { kind: "agent-chat", slug: c.slug } });
   // a change the Architect proposes and a finished task's decision: counted by the box like the sidebar counts them (`decisionsOf`), one row each
-  for (const c of needs.changes ?? []) others.push({ key: `change:${c.id}`, project: needs.changeProjects?.[c.id] ?? null, title: changeTodo(c), at: c.createdAt ?? 0 });
-  for (const r of needs.reviews ?? []) if (r.endedBlocked === true) others.push({ key: `review:${r.jobId}`, project: r.project ?? null, title: `${r.name} needs your decision`, at: r.finishedAt ?? 0 });
+  for (const c of needs.changes ?? []) others.push({ key: `change:${c.id}`, project: needs.changeProjects?.[c.id] ?? null, title: changeTodo(c), at: c.createdAt ?? 0, open: { kind: "team" } });
+  for (const r of needs.reviews ?? []) if (r.endedBlocked === true) others.push({ key: `review:${r.jobId}`, project: r.project ?? null, title: `${r.name} needs your decision`, at: r.finishedAt ?? 0, open: { kind: "job", jobId: r.jobId } });
   const byAge = <T extends { at: number }>(list: T[]) => list.sort((a, b) => a.at - b.at);
   return { decisions: byAge(decisions), others: byAge(others) };
 }

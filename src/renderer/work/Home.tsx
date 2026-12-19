@@ -13,20 +13,21 @@ import { usePackageAgents } from "../packageAgents";
 import { WmMenuButton } from "../shell/WmNarrow";
 import { useStore } from "../store";
 import { NeedsSection } from "./NeedsSection";
+import type { OtherNeed } from "./needsCards";
 import { ReadState } from "./ReadState";
 import { ReadySection } from "./ReadySection";
 import { StatusLogo } from "./StatusLogo";
 import { cardSentence, greeting, homeLede, logoForStatus, stripBars } from "./homeView";
 import { useWorkRead } from "./useWorkRead";
 
-export function Home({ needs, onOpenNeedsPage, onOpenProject, onOpenMenu, menuOpen = false }: {
+export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = false }: {
   /** The narrow layout's ≡ (the sidebar is behind it): drawn in the top bar when given. */
   onOpenMenu?: () => void;
   menuOpen?: boolean;
-  /** The box's Needs-you read (App keeps it fresh for the sidebar too). */
+  /** The box's Needs-you read (App keeps it fresh for the rail too). */
   needs: AgentsRead<NeedsYou>;
-  /** Today's Needs you page, for what the decision card can't answer. */
-  onOpenNeedsPage: () => void;
+  /** What a row the decision card can't answer does. */
+  onOpenNeed: (need: OtherNeed) => void;
   /** A project card was pressed: its page opens. */
   onOpenProject: (slug: string) => void;
 }) {
@@ -64,7 +65,7 @@ export function Home({ needs, onOpenNeedsPage, onOpenProject, onOpenMenu, menuOp
         ) : (
           <>
             {lede && <p className="wm-lede">{lede}</p>}
-            <NeedsSection needs={needs} projectName={(slug) => (slug ? (names.get(slug) ?? null) : null)} leadName={lead?.name || "Manta"} onOpenAll={onOpenNeedsPage} />
+            <NeedsSection needs={needs} projectName={(slug) => (slug ? (names.get(slug) ?? null) : null)} leadName={lead?.name || "Manta"} onOpenNeed={onOpenNeed} />
             <ReadySection ready={ready} showProject />
             {data.projects.length > 0 && (
               <section className="wm-sec" aria-labelledby="wm-projects-h">

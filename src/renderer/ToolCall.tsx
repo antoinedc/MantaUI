@@ -7,10 +7,6 @@
 //   - ToolCall: switches on the tool name and dispatches to a *Body renderer,
 //     wrapped in the ToolCard primitive (BET-636).
 //   - ToolOutput / UnifiedDiff / Collapsible*: shared output presenters.
-//   - TaskCard: the subagent card (extracted to ./TaskCard, BET-636), which
-//     renders the child transcript inline using MessageRow (an intentional
-//     module cycle that is safe because both references are used only at
-//     render time).
 
 import { memo, useContext, useState } from "react";
 import { motion } from "framer-motion";
@@ -36,12 +32,8 @@ import {
 import { ToolCard } from "./ToolCard";
 import { MediaBody } from "./MediaBody";
 import { OutputWell } from "./OutputWell";
-import { TaskCard } from "./TaskCard";
-import { BackgroundResultCard } from "./BackgroundCards";
-import { TopicOutcomeCard, isTopicOutcomePart } from "./topics/OutcomeCard";
-import { isBackgroundResultPart, type BackgroundResultPart } from "./backgroundRun";
+import { isBackgroundResultPart } from "./backgroundRun";
 import { ResultStatusLine } from "./work/TaskStatusLine";
-import { useWorkModes } from "./work/workModes";
 import { CardMount } from "./components/CardMount";
 import { HandoffToolCard } from "./HandoffParts";
 import { isHandoffToolPart } from "./handoff";
@@ -49,8 +41,6 @@ import { RoutineToolCard } from "./RoutineRunParts";
 import { routineToolKind } from "./routineToolParts";
 import { AgentChangeCard } from "./AgentChangeCard";
 import { isAgentChangePart } from "./agentChange";
-import { ChatTaskToolPart } from "./ChatTaskCards";
-import { isChatTaskStartPart } from "./chatTask";
 
 // Terse `+38 −4` summary of an Edit/Write/MultiEdit diff, matching the spec's
 // right-hand meta (`.tool-h .r`). `+N` in ok, `−N` in danger, each omitted
@@ -115,11 +105,6 @@ export const AssistantPart = memo(function AssistantPart({
   );
 });
 
-/** A finished background run: today's card, or with the switch on a status line that expands on its own (work/TaskStatusLine.tsx). Only this part asks for the switch, not every part of every reply. */
-function BackgroundResult({ part, at }: { part: BackgroundResultPart; at: number | null }) {
-  return useWorkModes() ? <ResultStatusLine part={part} at={at} /> : <BackgroundResultCard part={part} />;
-}
-
 function renderAssistantPart(
   part: OpencodePart,
   showThinking: boolean,
@@ -170,13 +155,11 @@ function renderAssistantPart(
   // A finished background run (v2-next N4): a command / skill / `task`
   // subagent that ran in its own session and posted its result back here.
   if (isBackgroundResultPart(part)) {
-    return <BackgroundResult part={part} at={at} />;
+    return <ResultStatusLine part={part} at={at} />;
   }
 
-  // A topic's outcome (consolidated work, phase 3): the box posts the part with the topic id only; the card draws from the thread.
-  if (isTopicOutcomePart(part)) {
-    return <TopicOutcomeCard topicId={part.topicId} />;
-  }
+  // The outcome of a topic: topics are gone from the UI (a conversation's work is told by its status lines and the project's Activity); an old message that carries one shows nothing.
+  if (part.type === "topic-outcome") return null;
 
   // Patch (savepoint after one or more file edits): show the files touched.
   //
@@ -266,8 +249,6 @@ export const ToolCall = memo(function ToolCall({
   defaultExpanded?: boolean;
 }) {
   if (isAgentChangePart(part)) return <AgentChangeCard part={part} />;
-  // an agent's `agent_start_task` call: the starting card while it runs, the refusal in plain words, nothing once its task's card exists
-  if (isChatTaskStartPart(part)) return <ChatTaskToolPart part={part} />;
   return <StandardToolCall part={part} verbose={verbose} defaultExpanded={defaultExpanded} />;
 });
 
@@ -407,8 +388,6 @@ function ToolBody({
     case "webfetch":
     case "web_fetch":
       return <WebFetchBody state={state} />;
-    case "task":
-      return <TaskCard state={state} />;
     default: {
       // Unknown tool — show output (if any) as a generic block. Falls back to
       // the live metadata.output stream while running so any long-running tool

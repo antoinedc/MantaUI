@@ -307,8 +307,6 @@ export type PendingAgentTask = {
   request: string;
   createdAt: number;
   jobId?: string;
-  /** The topic selected when the request was sent (null = none): its job stays in focus there before the box has linked it. */
-  topicId?: string | null;
 };
 
 /**

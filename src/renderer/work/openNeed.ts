@@ -1,0 +1,52 @@
+// What a row of Needs you does when the card can't answer it (UI build plan P11; the old Needs-you page is gone). Each kind goes where it is answered:
+// a change the Architect proposes → Team ("Waiting for your click"); a question in an agent's own conversation → that conversation; a task's question or a task that
+// ended needing a decision → the task's session (where its card shows); a tracker hold the card has no answer for → Manta's conversation in the project (what the old page's
+// button did). Both outcomes are shown: a window opens, or a toast says why not.
+
+import { useCallback } from "react";
+import { openChatWindow } from "../agents/useOpenTask";
+import { openJobSession, backgroundApi } from "../backgroundRun";
+import { errText } from "../agents/agentsView";
+import { useStore } from "../store";
+import type { OtherAction, OtherNeed } from "./needsCards";
+
+/** Run the action of one row. Throws a sentence when it can't be done. */
+export async function openNeedAction(action: OtherAction, openTeam: () => void): Promise<void> {
+  switch (action.kind) {
+    case "team":
+      openTeam();
+      return;
+    case "agent-chat": {
+      const r = await window.api.agentsOpenChat({ slug: action.slug });
+      await openChatWindow(r.tmuxSession, r.windowIndex);
+      return;
+    }
+    case "project-chat": {
+      const r = await window.api.agentsOpenProjectChat({ project: action.project });
+      await openChatWindow(r.tmuxSession, r.windowIndex);
+      return;
+    }
+    case "job": {
+      const r = await openJobSession(action.jobId, {
+        open: (input) => backgroundApi().delegateOpenSession(input),
+        select: async (tmuxSession, windowIndex) => {
+          const st = useStore.getState();
+          await st.refresh();
+          await st.activateWindow(tmuxSession, windowIndex);
+        },
+      });
+      if (!r.ok) throw new Error(r.error);
+    }
+  }
+}
+
+/** The handler Home and the Overview give their Needs you: it runs the row's action and reports a failure as a toast. */
+export function useOpenNeed(openTeam: () => void): (need: OtherNeed) => void {
+  const pushAppToast = useStore((s) => s.pushAppToast);
+  return useCallback(
+    (need) => {
+      openNeedAction(need.open, openTeam).catch((e: unknown) => pushAppToast({ tone: "error", message: `Couldn’t open “${need.title}”: ${errText(e)}` }));
+    },
+    [openTeam, pushAppToast],
+  );
+}
