@@ -73,10 +73,10 @@ const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
  * visible and this row commit together). Raising a key again changes nothing. `a:<artifactId>` is an artifact, `q:<needsKey>` a question.
  * @param {{run: Function}} handle  the request store's `trackerHandle()`
  */
-export function raiseContext(handle, { key, itemId = null }, now = Date.now()) {
+export function raiseContext(handle, { key, itemId = null, delayMs = 0 }, now = Date.now()) {
   const kind = Object.entries(KIND_OF_PREFIX).find(([p]) => typeof key === "string" && key.startsWith(p) && key.length > p.length)?.[1];
   if (!kind) throw new Error("a context key is a:<artifactId> or q:<needsKey>");
-  handle.run(STATEMENTS.insert, key, kind, now, itemId);
+  handle.run(STATEMENTS.insert, key, kind, now + delayMs, itemId); // `delayMs`: its first due time (a settled row is never picked, so a question answered sooner costs no call)
 }
 
 /** The question was answered / dismissed, or the artifact seen / dismissed: the row is never written or shown again (a read of it is `pending`). Safe on a key with no row. */

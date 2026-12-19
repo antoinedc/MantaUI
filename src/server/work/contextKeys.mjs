@@ -7,6 +7,13 @@
 import { isOpenDecision } from "../openDecision.mjs";
 import { raiseContext, settleContext } from "./contextText.mjs";
 
+/**
+ * A task's or chat's question is first due this long after it was asked. Measured on this box (Dec 2026): 21 to 44 such questions a day, answered after
+ * about 10 minutes (median), 13 of them settled by Manta; written at once, nearly all would be written before they are answered and eat the 60 calls a day.
+ * A question answered or settled inside the delay is settled before it is due and never costs a call. (Tracker holds wait for the settle check instead.)
+ */
+export const QUESTION_DELAY_MS = 10 * 60_000;
+
 export const artifactKey = (artifactId) => `a:${artifactId}`;
 export const holdKey = (itemId, holdSeq) => `q:item:${itemId}:${holdSeq}`;
 export const taskQuestionKey = (questionId) => `q:task:${questionId}`;
@@ -47,7 +54,7 @@ export function createQuestionContext({ handle, now = Date.now, warn = console.w
   const guard = (what, fn) => { try { fn(); } catch (e) { warn(`[context-text] couldn't ${what}: ${e?.message ?? e}`); } };
   return {
     /** A stored question of a task or a chat (a `taskQuestions` record, just stored open). */
-    raiseQuestion: (q) => guard(`queue the context of ${q?.id}`, () => raiseContext(handle, { key: questionKey(q), itemId: q.rootJobId ? itemOfRun(handle, q.jobId || q.rootJobId) : null }, now())),
+    raiseQuestion: (q) => guard(`queue the context of ${q?.id}`, () => raiseContext(handle, { key: questionKey(q), itemId: q.rootJobId ? itemOfRun(handle, q.jobId || q.rootJobId) : null, delayMs: QUESTION_DELAY_MS }, now())),
     /** The same question left the user's list (answered, dismissed, settled by Manta, lapsed, failed). */
     settleQuestion: (q) => guard(`settle the context of ${q?.id}`, () => settleContext(handle, questionKey(q), now())),
     /** A job just ended: when it ended on a decision the user must make (the rule Needs you reads, before anyone marked it Done), its context is queued. */

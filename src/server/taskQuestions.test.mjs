@@ -1468,6 +1468,7 @@ test("A5.1 a stored task question and a stored chat question each raise exactly 
   t.after(() => r.cleanup());
   const rows = () => fx.handle.all("SELECT key, kind, state, item_id, settled_at FROM context_text ORDER BY key").map((x) => ({ ...x, settled: x.settled_at != null, settled_at: undefined }));
   const task = await r.capture(FORM());
+  assert.equal(fx.handle.get("SELECT next_at FROM context_text").next_at, T0 + 10 * MIN, "first due 10 minutes after it was asked");
   assert.deepEqual(rows(), [{ key: `q:task:${task.id}`, kind: "question", state: "due", item_id: itemId, settled: false, settled_at: undefined }], "a task's question: one row, on the item its run belongs to");
   await r.capture(FORM()); // the same question again while it is open: no second card, no second row
   assert.equal(rows().length, 1);

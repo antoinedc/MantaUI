@@ -1441,6 +1441,8 @@ let agentLearningSink = null; // set once the agents engine exists (Architect v2
 let trackerJobEndedSink = null; // set once the work-item tracker exists: a task its dispatcher started has ended
 let runItemSink = null; // set once the work-item tracker exists: binds every run of a project to its item (src/server/work/runItem.mjs)
 let questionContext = null; // set once the request store exists (work modes W5b, work/contextKeys.mjs): the raise and settle sites of the questions' context text
+const earlyContext = []; // what happened before that (a job that ended, a question stored during start-up): kept in order and applied the moment it exists
+const withQuestionContext = (fn) => { if (questionContext) fn(questionContext); else earlyContext.push(fn); };
 let pullArtifactsSink = null; // set once the artifact record exists (work modes W6): a task that ended may have left a PR to record
 let architectJobPausedSink = null;
 // Agents Phase 3 (src/server/autonomy.mjs): the user's CURRENT autonomy policy, read strictly from `~/.manta/config.json`
@@ -1494,7 +1496,7 @@ const delegateEngine = createDelegateEngine({
   afterJobEnded: async (job) => {
     bus.publish({ kind: "agentFleet", payload: {} });
     try { runItemSink?.runEnded(job); } catch (e) { console.warn("[work] recording the end of a run failed (the sweep settles it):", e?.message ?? e); }
-    questionContext?.raiseReview(job); // a task that ended on a decision for the user: its context text is queued (guarded: never throws)
+    withQuestionContext((c) => c.raiseReview(job)); // a task that ended on a decision for the user: its context text is queued (guarded: never throws)
     await routinesEngine.settleFromJob(job);
     // Architect v2 §5.1: a finished agent task is read for the user's corrections 30 minutes from now (never blocks, never throws)
     if (agentLearningSink) await Promise.resolve(agentLearningSink(job)).catch((e) => console.warn("[agent-learning] noting a finished task failed:", e?.message ?? e));
@@ -1648,7 +1650,7 @@ const taskQuestions = createTaskQuestions({
   // the settle check (spec 2026-12-15 §5.4): wired once the settler exists (a question stored later than that is checked at once)
   afterCapture: (question, form) => settleCapturedRef.current?.(question, form),
   // the context text of a question (work modes W5b): queued when one is stored open, settled when it leaves the user's list
-  context: { raiseQuestion: (q) => questionContext?.raiseQuestion(q), settleQuestion: (q) => questionContext?.settleQuestion(q) },
+  context: { raiseQuestion: (q) => withQuestionContext((c) => c.raiseQuestion(q)), settleQuestion: (q) => withQuestionContext((c) => c.settleQuestion(q)) },
 });
 const settleCapturedRef = { current: null };
 delegateEngine.setTaskQuestions(taskQuestions);
@@ -2926,7 +2928,7 @@ const agentsEngine = createAgentsEngine({
     lookup: async (directory) => (await knowledgeEngine.registry?.lookup?.(directory)) ?? null,
   },
   taskQuestions,
-  onReviewed: (jobIds) => questionContext?.settleReviews(jobIds), // the user marked finished tasks Done: their decisions are answered (work modes W5b)
+  onReviewed: (jobIds) => withQuestionContext((c) => c.settleReviews(jobIds)), // the user marked finished tasks Done: their decisions are answered (work modes W5b)
   routines: routinesEngine, // the monthly refresh routines (agent screens §5.4)
   // Fleet → Projects (§13.2): the enabled routines and scheduled tasks, each with its folder — a scheduled task's is its chat's (the cached session→directory lookup)
   scheduledWork: async () => {
@@ -3155,6 +3157,7 @@ requestsEngine = createRequestsEngine({
 });
 oc.setRequestObserver(requestsEngine);
 questionContext = createQuestionContext({ handle: requestsEngine.store.trackerHandle() }); // the context text's raise and settle sites of tasks', chats' and finished tasks' questions (work modes W5b)
+for (const apply of earlyContext.splice(0)) apply(questionContext);
 requestDeliveryRegistration = registerRequestDelivery({
   core: requestsEngine, oc, delegate: delegateEngine, agents: agentsEngine, configGet: () => local.configGet(),
   repositoryOf: (directory) => knowledgeEngine.registry.lookup(directory), hint: requestHint,

@@ -7,7 +7,7 @@ import { openFixture, input } from "./artifactFixture.mjs";
 import { createContextText } from "./contextText.mjs";
 import { createGatherRegistry } from "./contextWiring.mjs";
 import { registerContextReaders, stamp } from "./contextGatherers.mjs";
-import { artifactKey, createQuestionContext, holdKey, questionKey, reviewKey } from "./contextKeys.mjs";
+import { QUESTION_DELAY_MS, artifactKey, createQuestionContext, holdKey, questionKey, reviewKey } from "./contextKeys.mjs";
 import { buildContextHandlers } from "./contextRpc.mjs";
 import { T0, HOUR, cleanScanner, fakeModel } from "./contextFixture.mjs";
 
@@ -201,5 +201,28 @@ test("A5.7 needs:context is a read of what was written: it never starts a model 
     assert.match(warnings.join(""), /db locked/);
     await r.engine.pass();
     assert.equal((await rpc({ key })).state, "pending", "the item has no hold with this seq: nothing to write");
+  } finally { r.close(); }
+});
+
+test("a task's or chat's question is first due 10 minutes after it was asked: one answered or settled inside that time makes no model call; one still open at 10 minutes is written", async () => {
+  const q = { id: "sq_1", state: "open", rootJobId: "", agentName: "Manta", askedAt: T0, questions: [{ question: "Which plan?", options: [{ label: "Use plan A" }] }] };
+  const reply = { ledHere: [], options: [{ label: "Use plan A", effect: "Ships fast", recommended: true }], ifItWaits: "The chat waits." };
+  const r = rig({ replies: [reply, reply], questions: { sq_1: q, sq_2: { ...q, id: "sq_2" }, sq_3: { ...q, id: "sq_3" } } });
+  try {
+    assert.equal(QUESTION_DELAY_MS, 10 * 60_000);
+    const ctx = createQuestionContext({ handle: r.fx.handle, now: () => r.clock.t, warn: () => {} });
+    const ids = ["sq_1", "sq_2", "sq_3"];
+    for (const id of ids) ctx.raiseQuestion({ id, rootJobId: "" });
+    assert.deepEqual(r.fx.handle.all("SELECT next_at FROM context_text").map((x) => x.next_at), Array(3).fill(T0 + QUESTION_DELAY_MS), "first due 10 minutes out");
+    r.clock.t = T0 + 9 * 60_000;
+    await r.engine.pass();
+    assert.equal(r.model.dispatched, 0, "nothing is due yet");
+    ctx.settleQuestion({ id: "sq_1", rootJobId: "" }); // answered at minute 9
+    ctx.settleQuestion({ id: "sq_2", rootJobId: "" }); // settled by Manta at minute 9
+    r.clock.t = T0 + 11 * 60_000;
+    await r.engine.pass();
+    assert.equal(r.model.dispatched, 1, "only the question still open at 10 minutes is written");
+    assert.deepEqual(r.engine.read(questionKey({ id: "sq_3" })).state, "written");
+    assert.deepEqual(r.engine.read(questionKey({ id: "sq_1" })).state, "pending", "an answered one is never written");
   } finally { r.close(); }
 });
