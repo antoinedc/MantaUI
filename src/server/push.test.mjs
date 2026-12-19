@@ -15,11 +15,13 @@ import {
   fireNotify,
   firePush,
   setDesktopPresence,
+  setPingSources,
+  isViewingProject,
   setDesktopSink,
-  setRequestAttachmentReader,
   cancelDeferredMobileForSession,
   cancelAllDeferredMobile,
   _deferredMobileTags,
+  _pingsHeld,
   _resetPushState,
   addApnsToken,
   isValidApnsToken,
@@ -35,6 +37,9 @@ import {
   LOCK_AWAY_MS,
   PRESENCE_TTL_MS,
 } from "./push.mjs";
+
+// lets the promises a fired timer started (the send) settle
+const flushAsync = () => new Promise((resolve) => setImmediate(resolve));
 
 const NOFOCUS = { focusSessionId: null, focusVisible: false, wasBusy: false };
 
@@ -237,167 +242,12 @@ test("question.asked with multiple questions → no quick actions (open app)", (
   assert.equal(p?.actions, undefined);
 });
 
-test("session.error → error notification carrying the message", () => {
-  const p = classifyPushEvent(
-    { type: "session.error", properties: { sessionID: "ses_3", message: "boom" } },
-    NOFOCUS,
-  );
-  assert.equal(p?.kind, "error");
-  assert.match(p?.body ?? "", /boom/);
-});
-
-test("session.error MessageAbortedError → NO push (intentional abort/drain)", () => {
-  // Mid-flight queued-message drain (and explicit user abort) both surface as
-  // a MessageAbortedError session.error. The renderer swallows the banner
-  // client-side; the server must drop the push so a transparent turn-swap
-  // doesn't buzz the phone with "Error — The turn failed."
-  const p = classifyPushEvent(
-    {
-      type: "session.error",
-      properties: {
-        sessionID: "ses_abort",
-        error: { name: "MessageAbortedError", data: { message: "aborted" } },
-      },
-    },
-    NOFOCUS,
-  );
-  assert.equal(p, null);
-});
-
-test("session.error with non-abort error object → still notifies", () => {
-  const p = classifyPushEvent(
-  {
-    type: "session.error",
-    properties: {
-      sessionID: "ses_err",
-      message: "real failure",
-      error: { name: "ApiError" },
-    },
-  },
-    NOFOCUS,
-  );
-  assert.equal(p?.kind, "error");
-  assert.match(p?.body ?? "", /real failure/);
-});
-
-test("session.idle with no prior busy → no notification (spurious idle)", () => {
-  const p = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_4" } },
-    { focusSessionId: null, focusVisible: false, wasBusy: false },
-  );
-  assert.equal(p, null);
-});
-
-test("session.idle after busy, not viewing → done notification", () => {
-  const p = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_5" } },
-    { focusSessionId: null, focusVisible: false, wasBusy: true },
-  );
-  assert.equal(p?.kind, "done");
-  assert.equal(p?.sessionId, "ses_5");
-});
-
-test("session.idle after busy, viewing that session → suppressed", () => {
-  const p = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_6" } },
-    { focusSessionId: "ses_6", focusVisible: true, wasBusy: true },
-  );
-  assert.equal(p, null);
-});
-
-test("session.idle after busy, viewing a DIFFERENT session → done notification", () => {
-  const p = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_7" } },
-    { focusSessionId: "ses_other", focusVisible: true, wasBusy: true },
-  );
-  assert.equal(p?.kind, "done");
-});
-
-test("session.idle after busy, app backgrounded on that session → done notification", () => {
-  // visible:false means the app isn't foreground, so even the watched session
-  // should notify (the user can't see it).
-  const p = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_8" } },
-    { focusSessionId: "ses_8", focusVisible: false, wasBusy: true },
-  );
-  assert.equal(p?.kind, "done");
-});
-
-test("session.idle while a question/permission is pending → suppressed (not 'done')", () => {
-  const p = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_9" } },
-    {
-      focusSessionId: null,
-      focusVisible: false,
-      wasBusy: true,
-      pendingAttention: true,
-    },
-  );
-  assert.equal(p, null);
-});
-
-test("session.idle 'done' uses the resolved workspace/session label as title", () => {
-  const p = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_lbl" } },
-    {
-      focusSessionId: null,
-      focusVisible: false,
-      wasBusy: true,
-      label: "default / my-chat",
-    },
-  );
-  assert.equal(p?.kind, "done");
-  assert.equal(p?.title, "default / my-chat");
-});
-
-test("session.idle 'done' falls back to generic title when no label", () => {
-  const p = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_lbl2" } },
-    { focusSessionId: null, focusVisible: false, wasBusy: true, label: null },
-  );
-  assert.equal(p?.title, "Claude is done");
-});
-
-test("REGRESSION: a nameless 'done' (subagent/orphan, null label) is suppressed", () => {
-  // A subagent child session finishes: it inherited the parent's directory and
-  // streams session.idle on the same scoped /event stream, but no tmux window
-  // stamps its sessionID, so resolveSessionLabel → null. firePush must drop it
-  // (otherwise the user gets the nameless "Claude is done" that deep-links to a
-  // sessionId the app can't find, dumping them on the session list).
-  const done = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_child" } },
-    { focusSessionId: null, focusVisible: false, wasBusy: true, label: null },
-  );
-  assert.equal(done?.kind, "done");
-  assert.equal(shouldSuppressNotification(done, null, false), true);
-});
-
-test("a named 'done' (resolvable session) is NOT suppressed", () => {
-  const done = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_real" } },
-    { focusSessionId: null, focusVisible: false, wasBusy: true, label: "default / my-chat" },
-  );
-  assert.equal(shouldSuppressNotification(done, "default / my-chat", false), false);
-});
-
-test("unresolved 'error' (null label) is suppressed — fixes BET-107 orphan spam", () => {
-  // An orphan session errors: no tmux window stamps it, so the push would be
-  // a nameless "The turn failed." that deep-links nowhere. Suppress it.
-  const err = classifyPushEvent(
-    { type: "session.error", properties: { sessionID: "ses_orphan" } },
-    { focusSessionId: null, focusVisible: false, wasBusy: false, label: null },
-  );
-  assert.equal(err?.kind, "error");
-  assert.equal(shouldSuppressNotification(err, null, false), true);
-});
-
-test("resolvable 'error' (with label) is NOT suppressed", () => {
-  const err = classifyPushEvent(
-    { type: "session.error", properties: { sessionID: "ses_real", message: "boom" } },
-    { focusSessionId: null, focusVisible: false, wasBusy: false, label: "default / my-chat" },
-  );
-  assert.equal(err?.kind, "error");
-  assert.equal(shouldSuppressNotification(err, "default / my-chat", false), false);
+test("S3: a finished turn and a failed turn produce no ping (\"session done\" is removed, a failure pings only through the failure rule)", () => {
+  for (const evt of [
+    { type: "session.idle", properties: { sessionID: "ses_done" } },
+    { type: "session.error", properties: { sessionID: "ses_err", message: "boom", error: { name: "ApiError" } } },
+    { type: "session.error", properties: { sessionID: "ses_abort", error: { name: "MessageAbortedError" } } },
+  ]) assert.equal(classifyPushEvent(evt, { label: "default / my-chat" }), null, evt.type);
 });
 
 test("unresolved 'permission' (null label) is suppressed", () => {
@@ -449,30 +299,9 @@ test("non-notifying kind with null label → no suppression", () => {
   assert.equal(shouldSuppressNotification({ kind: "notify" }, null, false), false);
 });
 
-test("background job 'done' (even with resolved label) is suppressed", () => {
-  // BET-800: a background job's own child session reports done/error into the
-  // parent's transcript, so even with a resolvable label the push is duplicate
-  // noise. Match on isBackgroundJob regardless of label.
-  const done = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_job" } },
-    { focusSessionId: null, focusVisible: false, wasBusy: true, label: "ws / job" },
-  );
-  assert.equal(done?.kind, "done");
-  assert.equal(shouldSuppressNotification(done, "ws / job", true), true);
-});
-
-test("background job 'error' (even with resolved label) is suppressed", () => {
-  const err = classifyPushEvent(
-    { type: "session.error", properties: { sessionID: "ses_job", message: "boom" } },
-    { focusSessionId: null, focusVisible: false, wasBusy: false, label: "ws / job" },
-  );
-  assert.equal(err?.kind, "error");
-  assert.equal(shouldSuppressNotification(err, "ws / job", true), true);
-});
-
 test("background job blocked 'permission' (resolved label) is NOT suppressed", () => {
   // A job asking permission is BLOCKED and will sit until the user acts — a
-  // blocked job must still page the user. Silence only done/error.
+  // blocked job must still page the user.
   const perm = classifyPushEvent(
     { type: "permission.asked", properties: { sessionID: "ses_job_perm", id: "per_j" } },
     { focusSessionId: null, focusVisible: false, wasBusy: false, label: "ws / job" },
@@ -491,13 +320,11 @@ test("background job blocked 'question' (resolved label) is NOT suppressed", () 
 });
 
 test("ordinary chat (resolved label, not a job) still notifies", () => {
-  // The normal chat case: named session, not a background job — done pushes fire.
-  const done = classifyPushEvent(
-    { type: "session.idle", properties: { sessionID: "ses_real" } },
-    { focusSessionId: null, focusVisible: false, wasBusy: true, label: "ws / name" },
+  const perm = classifyPushEvent(
+    { type: "permission.asked", properties: { sessionID: "ses_real", id: "per_o" } },
+    { label: "ws / name" },
   );
-  assert.equal(done?.kind, "done");
-  assert.equal(shouldSuppressNotification(done, "ws / name", false), false);
+  assert.equal(shouldSuppressNotification(perm, "ws / name", false), false);
 });
 
 const LBL = { ...NOFOCUS, label: "default / my-chat" };
@@ -509,24 +336,6 @@ test("permission.asked uses the session label as title; kind in body", () => {
   );
   assert.equal(p?.title, "default / my-chat");
   assert.match(p?.body ?? "", /^Permission needed/);
-});
-
-test("session.error uses the session label as title; 'Error —' in body", () => {
-  const p = classifyPushEvent(
-    { type: "session.error", properties: { sessionID: "ses_e", message: "boom" } },
-    LBL,
-  );
-  assert.equal(p?.title, "default / my-chat");
-  assert.match(p?.body ?? "", /^Error — boom/);
-});
-
-test("session.error without label keeps generic title + raw message body", () => {
-  const p = classifyPushEvent(
-    { type: "session.error", properties: { sessionID: "ses_e2", message: "boom" } },
-    NOFOCUS,
-  );
-  assert.equal(p?.title, "Claude hit an error");
-  assert.equal(p?.body, "boom");
 });
 
 test("question.asked uses the session label as title; header+question in body", () => {
@@ -733,18 +542,15 @@ const dAway = { lastSeen: T, idleSeconds: 0, lockedSeconds: null, awayAt: T - 1 
 const dGone = { lastSeen: T - PRESENCE_TTL_MS - 1, idleSeconds: 0, lockedSeconds: null, awayAt: Infinity }; // no heartbeat
 const noMobile = { focusSessionId: null, focusVisible: false };
 
-test("notifTier: blocking vs informational", () => {
-  assert.equal(notifTier({ kind: "permission" }), "blocking");
-  assert.equal(notifTier({ kind: "question" }), "blocking");
-  assert.equal(notifTier({ kind: "error" }), "blocking");
+test("notifTier: only an urgent notify is blocking; the three pings (decision, artifact, failure) take the desktop-first ladder", () => {
   assert.equal(notifTier({ kind: "notify", urgent: true }), "blocking");
   assert.equal(notifTier({ kind: "notify" }), "informational");
-  assert.equal(notifTier({ kind: "done" }), "informational");
+  for (const kind of ["decision", "artifact", "failure"]) assert.equal(notifTier({ kind }), "informational", kind);
 });
 
 test("route: informational + desktop present → desktop now, mobile deferred", () => {
   const r = routeNotification(
-    { kind: "done", sessionId: "ses_1" },
+    { kind: "decision", sessionId: "ses_1" },
     { desktop: dPresent, ...noMobile },
     T,
   );
@@ -753,7 +559,7 @@ test("route: informational + desktop present → desktop now, mobile deferred", 
 
 test("route: informational + desktop away → desktop now + mobile now", () => {
   const r = routeNotification(
-    { kind: "done", sessionId: "ses_1" },
+    { kind: "decision", sessionId: "ses_1" },
     { desktop: dAway, ...noMobile },
     T,
   );
@@ -762,7 +568,7 @@ test("route: informational + desktop away → desktop now + mobile now", () => {
 
 test("route: informational + desktop gone → mobile only", () => {
   const r = routeNotification(
-    { kind: "done", sessionId: "ses_1" },
+    { kind: "decision", sessionId: "ses_1" },
     { desktop: dGone, ...noMobile },
     T,
   );
@@ -772,14 +578,14 @@ test("route: informational + desktop gone → mobile only", () => {
 test("route: informational + mobile foreground on this session → no mobile, no defer", () => {
   // present + phone viewing this session → nothing parked for mobile.
   const present = routeNotification(
-    { kind: "done", sessionId: "ses_1" },
+    { kind: "decision", sessionId: "ses_1" },
     { desktop: dPresent, focusSessionId: "ses_1", focusVisible: true },
     T,
   );
   assert.deepEqual(present, { desktop: true, mobileNow: false, deferMobile: false });
   // away + phone viewing this session → desktop only, no mobile.
   const away = routeNotification(
-    { kind: "done", sessionId: "ses_1" },
+    { kind: "decision", sessionId: "ses_1" },
     { desktop: dAway, focusSessionId: "ses_1", focusVisible: true },
     T,
   );
@@ -787,7 +593,7 @@ test("route: informational + mobile foreground on this session → no mobile, no
   assert.equal(away.deferMobile, false);
   // gone + phone viewing this session → no mobile.
   const gone = routeNotification(
-    { kind: "done", sessionId: "ses_1" },
+    { kind: "decision", sessionId: "ses_1" },
     { desktop: dGone, focusSessionId: "ses_1", focusVisible: true },
     T,
   );
@@ -796,7 +602,7 @@ test("route: informational + mobile foreground on this session → no mobile, no
 
 test("route: blocking → both devices now (desktop + mobile), even when gone", () => {
   const r = routeNotification(
-    { kind: "permission", sessionId: "ses_1" },
+    { kind: "notify", urgent: true, sessionId: "ses_1" },
     { desktop: dGone, ...noMobile },
     T,
   );
@@ -805,7 +611,7 @@ test("route: blocking → both devices now (desktop + mobile), even when gone", 
 
 test("route: blocking + mobile viewing this session → desktop yes, mobile suppressed", () => {
   const r = routeNotification(
-    { kind: "question", sessionId: "ses_1" },
+    { kind: "notify", urgent: true, sessionId: "ses_1" },
     { desktop: dGone, focusSessionId: "ses_1", focusVisible: true },
     T,
   );
@@ -1474,29 +1280,13 @@ async function primeDelegateJob(childId) {
   return jobsPath;
 }
 
-test("request attachment suppression reads only informational done, never blocking asks/errors", async () => {
-  const jobsPath = await primeDelegateJob("ses_request_bound");
-  _resetPushState();
-  let attachmentReads = 0;
-  const seen = [];
-  setDesktopSink((payload) => seen.push(payload));
-  setRequestAttachmentReader(() => { attachmentReads++; return true; });
-  try {
-    await firePush({ type: "session.status", properties: { sessionID: "ses_request_bound", status: { type: "busy" } } });
-    await firePush({ type: "session.idle", properties: { sessionID: "ses_request_bound" } });
-    assert.equal(attachmentReads, 1);
-    await firePush({ type: "permission.asked", properties: { sessionID: "ses_request_bound", id: "permission" } });
-    await firePush({ type: "session.error", properties: { sessionID: "ses_request_bound", error: { name: "ApiError", message: "synthetic failure" } } });
-    assert.equal(attachmentReads, 1);
-    // The existing router already suppresses background-job errors; B must
-    // leave that policy alone, while still delivering the blocking permission.
-    assert.deepEqual(seen.map((payload) => payload.kind), ["permission"]);
-  } finally { setRequestAttachmentReader(null); rmSync(jobsPath, { force: true }); _resetPushState(); }
-});
+const WINDOW = 120_000; // DECISION_WINDOW_MS
 
-test("firePush REGRESSION: firing the same event twice → ONE notification (BET-1044)", async () => {
+test("firePush REGRESSION: firing the same event twice → ONE notification (BET-1044)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const jobsPath = await primeDelegateJob("ses_dup1");
   _resetPushState();
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
   const sinkCalls = [];
   setDesktopSink(() => sinkCalls.push(1));
   try {
@@ -1507,6 +1297,8 @@ test("firePush REGRESSION: firing the same event twice → ONE notification (BET
     };
     await firePush(evt);
     await firePush(evt);
+    t.mock.timers.tick(WINDOW);
+    await flushAsync();
     assert.equal(sinkCalls.length, 1, "same event on both streams → one notification");
   } finally {
     rmSync(jobsPath, { force: true });
@@ -1514,35 +1306,222 @@ test("firePush REGRESSION: firing the same event twice → ONE notification (BET
   }
 });
 
-test("firePush: two events with different ids → two notifications", async () => {
+test("firePush: the first ask of a project pings AT ONCE (a blocked job must not wait); the ones that follow inside the window are ONE ping that counts them (S3)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const jobsPath = await primeDelegateJob("ses_dup2");
   _resetPushState();
-  const sinkCalls = [];
-  setDesktopSink(() => sinkCalls.push(1));
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
   try {
-    const a = { id: "evt_a", type: "permission.asked", properties: { sessionID: "ses_dup2", id: "per_a" } };
-    const b = { id: "evt_b", type: "permission.asked", properties: { sessionID: "ses_dup2", id: "per_b" } };
-    await firePush(a);
-    await firePush(b);
-    assert.equal(sinkCalls.length, 2, "two distinct events → two notifications");
+    await firePush({ id: "evt_a", type: "permission.asked", properties: { sessionID: "ses_dup2", id: "per_a" } });
+    assert.equal(seen.length, 1, "the first: at once");
+    assert.equal(seen[0].title, "Manta needs you");
+    await firePush({ id: "evt_b", type: "permission.asked", properties: { sessionID: "ses_dup2", id: "per_b" } });
+    await firePush({ id: "evt_c", type: "permission.asked", properties: { sessionID: "ses_dup2", id: "per_c" } });
+    assert.equal(seen.length, 1, "the follow-ups are held for the window");
+    t.mock.timers.tick(WINDOW);
+    await flushAsync();
+    assert.equal(seen.length, 2, "two follow-ups → one ping");
+    assert.equal(seen[1].kind, "decision");
+    assert.equal(seen[1].title, "Manta · 2 decisions need you");
   } finally {
     rmSync(jobsPath, { force: true });
     _resetPushState();
   }
 });
 
-test("firePush: an event with no id is not dropped", async () => {
+test("firePush: an event with no id is not dropped", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const jobsPath = await primeDelegateJob("ses_noid");
   _resetPushState();
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
   const sinkCalls = [];
   setDesktopSink(() => sinkCalls.push(1));
   try {
     await firePush({ type: "permission.asked", properties: { sessionID: "ses_noid", id: "per_noid" } });
+    t.mock.timers.tick(WINDOW);
+    await flushAsync();
     assert.equal(sinkCalls.length, 1, "an id-less event still notifies (never silently swallowed)");
   } finally {
     rmSync(jobsPath, { force: true });
     _resetPushState();
   }
+});
+
+test("S3: a follow-up ask answered inside the window never pings", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const jobsPath = await primeDelegateJob("ses_ans");
+  _resetPushState();
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  try {
+    await firePush({ id: "ans_e0", type: "permission.asked", properties: { sessionID: "ses_ans", id: "per_first" } });
+    await firePush({ id: "ans_e1", type: "question.asked", properties: { sessionID: "ses_ans", id: "que_ans", questions: [{ question: "Ship it?", options: [] }] } });
+    await firePush({ id: "ans_e2", type: "question.replied", properties: { sessionID: "ses_ans", requestID: "que_ans" } });
+    t.mock.timers.tick(WINDOW);
+    await flushAsync();
+    assert.equal(seen.length, 1, "only the first went out");
+    assert.match(seen[0].body, /wants to run a tool/);
+  } finally {
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
+});
+
+test("S3: a lone ask is named for its project, carries the question as the body, and keeps what answers it from the notification", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const jobsPath = await primeDelegateJob("ses_lone");
+  _resetPushState();
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
+  try {
+    await firePush({ id: "lone_e1", type: "question.asked", properties: { sessionID: "ses_lone", id: "que_lone", questions: [{ header: "Deploy?", question: "Ship it now?", options: [{ label: "Yes" }, { label: "No" }] }] } });
+    t.mock.timers.tick(WINDOW);
+    await flushAsync();
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].title, "Envie needs you");
+    assert.equal(seen[0].body, "Ship it now?");
+    assert.equal(seen[0].project, "envie");
+    assert.equal(seen[0].requestId, "que_lone");
+    assert.deepEqual(seen[0].answers, ["Yes", "No"]);
+  } finally {
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
+});
+
+test("S3: a lone permission ask reaches the phone as kind 'permission' (the gateway's buttons), a counted one as a plain decision", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const jobsPath = await primeDelegateJob("ses_perm");
+  const kinds = [];
+  _resetPushState();
+  _setFanoutFakesForTest({
+    fetchImpl: async (_url, init) => { kinds.push(JSON.parse(init.body).payload.kind); return okJson({ results: [] }); },
+    loadApnsTokens: async () => [{ kind: "apns", token: "f1a1", registeredAt: 1 }],
+    readBoxGatewayIdentity: async () => ({ box_id: FANOUT_BOX_ID, gateway_token: FANOUT_GATEWAY_TOKEN }),
+    gatewayBase: "https://gateway.test.local",
+  });
+  try {
+    await firePush({ id: "perm_e1", type: "permission.asked", properties: { sessionID: "ses_perm", id: "per_1" } }); // (no desktop heartbeat: the phone gets it now)
+    await flushAsync();
+    await firePush({ id: "perm_e2", type: "permission.asked", properties: { sessionID: "ses_perm", id: "per_2" } });
+    await firePush({ id: "perm_e3", type: "permission.asked", properties: { sessionID: "ses_perm", id: "per_3" } });
+    t.mock.timers.tick(WINDOW);
+    await flushAsync();
+    assert.deepEqual(kinds, ["permission", "decision"]);
+  } finally {
+    _resetFanoutFakesForTest();
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
+});
+
+test("S3: a decision carries the chat it was asked in, so a click or tap on it opens that chat", async () => {
+  const jobsPath = await primeDelegateJob("ses_chat");
+  _resetPushState();
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  try {
+    await firePush({ id: "chat_e1", type: "permission.asked", properties: { sessionID: "ses_chat", id: "per_chat" } });
+    assert.equal(seen[0].sessionId, "ses_chat");
+  } finally {
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
+});
+
+/** A box with one chat in Envie and a desktop sink that collects what is pinged (the S3 tests that watch a project on screen). */
+async function envieBox(t, sessionId) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const jobsPath = await primeDelegateJob(sessionId);
+  _resetPushState();
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
+  return { seen, done: () => { rmSync(jobsPath, { force: true }); _resetPushState(); } };
+}
+
+test("S3: while the beacon shows that project and there is input, the ask is HELD; with no recent input it goes out; another project pings at once", async (t) => {
+  const { seen, done } = await envieBox(t, "ses_view");
+  const ask = (id) => ({ id: `e_${id}`, type: "permission.asked", properties: { sessionID: "ses_view", id } });
+  try {
+    setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "envie" });
+    await firePush(ask("per_looking"));
+    t.mock.timers.tick(WINDOW * 2);
+    await flushAsync();
+    assert.equal(seen.length, 0, "held while looked at");
+    assert.equal(_pingsHeld().decisions, 1);
+    // the person leaves the keyboard with Envie still on screen: idle for 8 minutes (not yet away from the desk)
+    setDesktopPresence({ idleSeconds: 8 * 60, lockedSeconds: null, project: "envie" });
+    t.mock.timers.tick(30_000);
+    await flushAsync();
+    assert.equal(seen.length, 1, "no recent input: nobody is looking, it pings");
+    assert.equal(seen[0].title, "Envie needs you");
+    t.mock.timers.tick(WINDOW * 3);
+    await flushAsync();
+    assert.equal(seen.length, 1, "once");
+  } finally {
+    done();
+  }
+});
+
+test("S3: an ask about another project than the one on screen pings at once", async () => {
+  const jobsPath = await primeDelegateJob("ses_view3");
+  _resetPushState();
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
+  try {
+    setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "ronda" });
+    await firePush({ id: "e_other", type: "permission.asked", properties: { sessionID: "ses_view3", id: "per_other" } });
+    assert.equal(seen.length, 1);
+  } finally {
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
+});
+
+test("S3: a decision held while the project was looked at goes out once the desk is away (the heartbeat says so)", async (t) => {
+  const { seen, done } = await envieBox(t, "ses_view2");
+  try {
+    setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "envie" });
+    await firePush({ id: "e_away", type: "permission.asked", properties: { sessionID: "ses_view2", id: "per_away" } });
+    assert.equal(seen.length, 0);
+    setDesktopPresence({ idleSeconds: 11 * 60, lockedSeconds: null, project: "envie" }); // away: past 10 minutes without input
+    t.mock.timers.tick(30_000);
+    await flushAsync();
+    assert.equal(seen.length, 1);
+  } finally {
+    done();
+  }
+});
+
+test("S3: the beacon's project counts only while the desk is present, and a malformed one reads as none", () => {
+  _resetPushState();
+  setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "envie" }, T);
+  assert.equal(isViewingProject("envie", T + 1000), true);
+  setDesktopPresence({ idleSeconds: 100, lockedSeconds: null, project: "envie" }, T);
+  assert.equal(isViewingProject("envie", T + 10_000), true, "110 s without input: still looking");
+  assert.equal(isViewingProject("envie", T + 25_000), false, "the time since the beat counts: 125 s without input");
+  setDesktopPresence({ idleSeconds: 5 * 60, lockedSeconds: null, project: "envie" }, T);
+  assert.equal(isViewingProject("envie", T + 1000), false, "idle 5 minutes with the project on screen: not looking");
+  setDesktopPresence({ idleSeconds: 3, lockedSeconds: 10, project: "envie" }, T);
+  assert.equal(isViewingProject("envie", T + 1000), false, "screen locked: not looking");
+  setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "envie" }, T);
+  assert.equal(isViewingProject("ronda", T + 1000), false);
+  assert.equal(isViewingProject("envie", T + PRESENCE_TTL_MS + 1000), false, "gone: no heartbeat, not looking");
+  setDesktopPresence({ idleSeconds: IDLE_AWAY_MS / 1000 + 60, lockedSeconds: null, project: "envie" }, T);
+  assert.equal(isViewingProject("envie", T + 1000), false, "away from the desk: not looking");
+  assert.equal(isViewingProject(null, T), false);
+  assert.equal(setDesktopPresence({ idleSeconds: 3, project: "../etc" }, T).project, null);
+  assert.equal(setDesktopPresence({ idleSeconds: 3, project: 7 }, T).project, null);
+  assert.equal(setDesktopPresence({ idleSeconds: 3 }, T).project, null);
+  _resetPushState();
 });
 
 test("fireNotify carries routineRunId into the desktop payload; a routine notification has no sessionId and keeps its tag", async () => {

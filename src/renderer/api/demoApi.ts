@@ -38,6 +38,7 @@ import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, Wo
 import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
 import { demoArtifactsList } from "./demoArtifacts.js";
 import { demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
+import { demoOnDesktopNotify } from "./demoPings.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
 import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmModels, demoWmSessionsApi } from "./demoSessions.js";
 import { WM_SCHEDULES, demoWmSchedulesApi } from "./demoSchedules.js";
@@ -780,6 +781,8 @@ export const explicitMethods = {
   ...(IS_ROUTINES ? { scheduleList: routinesStore.scheduleList } : {}),
   ...(IS_BGMSG ? { scheduleList: () => Promise.resolve(bgMessagesSchedules) } : {}),
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
+  // the three pings of the round-9 mockup's notify study, sent when the address says `?pings=…` (work modes P9); nothing otherwise
+  onDesktopNotify: demoOnDesktopNotify,
   // Work modes: the r9 mockup's Envie state. Served in every state; nothing reads it unless the work-modes switch is on.
   ...demoWorkApi,
   // The work-modes conversation: the demo's active window is Envie's conversation, with the three tasks it started, the feed rows that say which tasks they are and the notes a build left.
