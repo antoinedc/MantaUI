@@ -2200,6 +2200,7 @@ const agentPublisher = createAgentPublisher({
   copiesDir: statePath("agent-repos"),
   store: { read: async () => readJsonSync(AGENT_PUBLISH_PATH, null), write: (s) => writeJsonAtomic(AGENT_PUBLISH_PATH, JSON.stringify(s)) },
   sessionDirectory: (sid) => oc.getSessionDirectory(sid),
+  projectDirectory: (sid) => delegateEngine.jobProjectDirectory(sid),
   jobAllowsPr: (sid) => delegateEngine.jobAllowsPr(sid),
   forge: { findOpenPullRequest: forgeFindOpenPullRequest, createPullRequest: forgeCreatePullRequest },
 });

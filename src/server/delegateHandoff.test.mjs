@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { completionOwnerOf, createDelegateEngine, jobAllowsPr, jobStatusOf, listJobs, pauseJob, repointJobSessions, runningJobOwner as ownerOf, saveJobs, settleV2Job, stopJob, sweepDelegateJobs } from "./delegate.mjs";
+import { completionOwnerOf, createDelegateEngine, jobAllowsPr, jobProjectDirectory, jobStatusOf, listJobs, pauseJob, repointJobSessions, runningJobOwner as ownerOf, saveJobs, settleV2Job, stopJob, sweepDelegateJobs } from "./delegate.mjs";
 
 const job = (over) => ({ id: "aaaa1111", status: "running", launchState: "running", completionOwner: "opencode", submittedAt: 1, parentSessionID: "ses_parent", childSessionID: "ses_child", ...over });
 function store(seed) {
@@ -255,4 +255,16 @@ test("jobAllowsPr: a job started without the right to open pull requests may not
   assert.equal(await engine.jobAllowsPr("ses_c"), true, "the newest round's flag counts");
   assert.equal(await engine.jobAllowsPr("ses_lead_chat"), true, "no job on the session: a lead chat");
   assert.equal(await jobAllowsPr("ses_b", { load: async () => { throw new Error("EIO"); } }), false);
+});
+
+test("#73 review F3: jobProjectDirectory is the folder the job was launched from, null for a session that is no job, and an unreadable store is an error (never a fall-back to the job's own folder)", async () => {
+  const s = store([
+    job({ id: "a", childSessionID: "ses_a", parentDirectory: "/home/o/proj", worktree: "/home/o/proj-wt" }),
+    job({ id: "b", childSessionID: "ses_b" }),
+  ]);
+  const engine = createDelegateEngine({ load: s.load, save: s.save, readProgress: async () => null });
+  assert.equal(await engine.jobProjectDirectory("ses_a"), "/home/o/proj");
+  assert.equal(await engine.jobProjectDirectory("ses_lead_chat"), null);
+  assert.equal(await engine.jobProjectDirectory("ses_b"), null, "a record with no parent folder names no project");
+  await assert.rejects(jobProjectDirectory("ses_a", { load: async () => { throw new Error("EIO"); } }), /EIO/);
 });

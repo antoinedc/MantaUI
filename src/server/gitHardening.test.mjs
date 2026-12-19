@@ -107,3 +107,13 @@ test("hardenGitArgs adds --no-ext-diff --no-textconv right after diff, log and s
   // a value that merely looks like a subcommand is not one: `-C diff status`
   assert.deepEqual(hardenGitArgs(["-C", "diff", "status"]).slice(HARDENED_GIT_CONFIG.length), ["-C", "diff", "status"]);
 });
+
+test("#73 review F5: `--git-dir X`, `--work-tree X` and `--namespace X` don't hide the subcommand: log, diff and show still lose their diff programs", () => {
+  for (const opt of ["--git-dir", "--work-tree", "--namespace"]) {
+    const out = hardenGitArgs([opt, "/some/dir", "log", "-1"]).slice(HARDENED_GIT_CONFIG.length);
+    assert.deepEqual(out, [opt, "/some/dir", "log", "--no-ext-diff", "--no-textconv", "-1"], opt);
+  }
+  // the `=` form is one word and was always fine; a value that looks like a subcommand is still a value
+  assert.deepEqual(hardenGitArgs(["--git-dir=/x", "show"]).slice(HARDENED_GIT_CONFIG.length), ["--git-dir=/x", "show", "--no-ext-diff", "--no-textconv"]);
+  assert.deepEqual(hardenGitArgs(["--git-dir", "diff", "status"]).slice(HARDENED_GIT_CONFIG.length), ["--git-dir", "diff", "status"]);
+});

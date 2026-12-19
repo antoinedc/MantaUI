@@ -15,11 +15,14 @@ export const HARDENED_GIT_CONFIG = Object.freeze(["-c", "core.fsmonitor=false", 
 // subcommands whose output goes through diff.external / textconv
 const DIFFING = new Set(["diff", "log", "show"]);
 
-/** Index of the subcommand in a git argv: the first word that is not an option, skipping the value of `-C` and `-c`. */
+// options that take their value as the NEXT word (`--git-dir=X` is one word and needs no skipping)
+const VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
+
+/** Index of the subcommand in a git argv: the first word that is not an option, skipping the value of the options that take one. */
 function subcommandIndex(args) {
   for (let i = 0; i < args.length; i++) {
     const a = String(args[i]);
-    if (a === "-C" || a === "-c") {
+    if (VALUE_OPTIONS.has(a)) {
       i++;
       continue;
     }

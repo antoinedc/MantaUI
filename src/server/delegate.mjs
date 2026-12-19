@@ -642,8 +642,19 @@ export function buildReadOnlyAgentRuleset({ agentDir, home = homedir() } = {}) {
  * added here: they are not a file or shell permission.
  */
 export function withResearchToolAllows(rules) {
+  return withToolAllows(rules, SPECIALIST_TASK_TOOLS);
+}
+
+/** The tools a job that works in its own worktree uses to publish and fetch through Manta (agent-isolation spec FR-015 / FR-016); the job prompt tells it to use them. */
+export const GIT_PUBLISH_TOOLS = Object.freeze(["git_publish", "git_fetch"]);
+/** `rules` with `git_publish` and `git_fetch` allowed, once, under the leading catch-all deny. Idempotent. Only for a job with a worktree: a read-only job gets nothing. */
+export function withGitToolAllows(rules) {
+  return withToolAllows(rules, GIT_PUBLISH_TOOLS);
+}
+
+function withToolAllows(rules, tools) {
   const list = Array.isArray(rules) ? rules : [];
-  const missing = SPECIALIST_TASK_TOOLS.filter((t) => !list.some((r) => r?.permission === t && r.pattern === "*" && r.action === "allow"));
+  const missing = tools.filter((t) => !list.some((r) => r?.permission === t && r.pattern === "*" && r.action === "allow"));
   if (missing.length === 0) return list;
   const adds = missing.map((t) => ({ permission: t, pattern: "*", action: "allow" }));
   const first = list[0];
@@ -694,7 +705,7 @@ export const WORKTREE_AGENT_GRANTS = Object.freeze([
 ]);
 
 export function buildWorktreeAgentRuleset({ home = homedir() } = {}) {
-  return withResearchToolAllows(buildPermissionRuleset(WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), { home }));
+  return withGitToolAllows(withResearchToolAllows(buildPermissionRuleset(WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), { home })));
 }
 
 // Find the tmux session that owns a given opencode sessionID. Mirrors the
@@ -3478,6 +3489,17 @@ export async function jobAllowsPr(sessionId, deps = {}) {
   return !job || job.allowPr !== false;
 }
 
+/**
+ * The folder the job whose own session is `sessionId` was launched from (the project Manta knows it belongs to), or null for a session
+ * that is no job. Publishing keys its remote pin on this folder, never on the git directory the job's worktree names (the job writes that).
+ * A store that can't be read throws: the caller refuses rather than falling back to the job's own folder.
+ */
+export async function jobProjectDirectory(sessionId, deps = {}) {
+  const jobs = (await (deps.load ?? loadJobs)()) ?? [];
+  const dir = newestRecordFor(jobs, sessionId)?.parentDirectory;
+  return typeof dir === "string" && dir ? dir : null;
+}
+
 /** V2 session ids are `ses…`, message ids `msg…`; both are minted here so a lost response stays reconcilable by id. */
 export function mintSessionId() {
   return `ses_${randomUUID().replaceAll("-", "")}`;
@@ -6255,7 +6277,9 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
           ? buildWorktreeAgentRuleset()
           : null);
     // every specialist's task may research (also under a grant list edited on the approval card)
-    const basePermission = specialist && !architect && baseChosen ? withResearchToolAllows(baseChosen) : baseChosen;
+    const withResearch = specialist && !architect && baseChosen ? withResearchToolAllows(baseChosen) : baseChosen;
+    // a job in its own worktree publishes and fetches through Manta (also under a grant list edited on the approval card)
+    const basePermission = !architect && !readOnly && input?.isolation === "worktree" && withResearch ? withGitToolAllows(withResearch) : withResearch;
     // A specialist's autonomy denies are appended ONCE, last, after the base selection (caller ruleset → approval-resolved
     // grants → read-only / worktree default); the base itself is kept so a resume can recompute the final ruleset.
     const agentDir = typeof input?.agentDir === "string" && input.agentDir ? input.agentDir : null;
@@ -7807,6 +7831,8 @@ export function createDelegateEngine(baseDeps) {
     jobStatusOf: (sessionId) => jobStatusOf(sessionId, deps),
     /** May the job on `sessionId` open pull requests (a session that is no job may)? */
     jobAllowsPr: (sessionId) => jobAllowsPr(sessionId, deps),
+    /** The folder the job on `sessionId` was launched from, or null when the session is no job. */
+    jobProjectDirectory: (sessionId) => jobProjectDirectory(sessionId, deps),
     isRunningJobSession: async (sessionId) => (await runningJobOwner(sessionId, deps)) !== null,
     getJob: (id) => getJob(id, deps),
     // ---- liveness + progress (spec 2026-11-14) ----

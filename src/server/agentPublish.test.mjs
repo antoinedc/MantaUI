@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentPublisher, isSafeRemoteUrl, scrubCredentials } from "./agentPublish.mjs";
@@ -18,7 +18,7 @@ const commit = (cwd, file, text, msg = `edit ${file}`) => {
   return sh(cwd, "rev-parse", "HEAD");
 };
 
-function world({ jobAllowsPr = true, forge: forgeOver } = {}) {
+function world({ jobAllowsPr = true, forge: forgeOver, localRemotes = true, git: gitOver, projectDirectory } = {}) {
   const root = mkdtempSync(join(tmpdir(), "manta-publish-"));
   const remote = join(root, "remote.git");
   const owner = join(root, "owner");
@@ -32,6 +32,8 @@ function world({ jobAllowsPr = true, forge: forgeOver } = {}) {
   sh(remote, "symbolic-ref", "HEAD", "refs/heads/main");
   sh(owner, "worktree", "add", "-q", job, "-b", "agent/task");
   const sessions = { lead: owner, job, nowhere: join(root, "not-a-repo") };
+  // the project Manta knows for a session (a job's launching folder), never the folder the agent writes
+  const projects = { job: owner };
   mkdirSync(sessions.nowhere);
   let state = null;
   const prCalls = { find: [], create: [] };
@@ -48,10 +50,12 @@ function world({ jobAllowsPr = true, forge: forgeOver } = {}) {
   const store = { read: async () => (state ? structuredClone(state) : null), write: async (s) => void (state = structuredClone(s)) };
   const logged = [];
   const publisher = createAgentPublisher({
-    git: createGitRunner(),
+    git: gitOver?.(createGitRunner()) ?? createGitRunner(),
     copiesDir: join(root, "state", "agent-repos"),
     store,
     sessionDirectory: async (sid) => sessions[sid] ?? null,
+    projectDirectory: projectDirectory ?? (async (sid) => projects[sid] ?? null),
+    allowLocalRemotes: localRemotes, // the tests' remote is a folder; production never sets this
     jobAllowsPr: async () => jobAllowsPr,
     forge,
     log: (...a) => logged.push(a.join(" ")),
@@ -315,9 +319,119 @@ test("FR-016: an agent who points origin somewhere else after the first publish 
   }
 });
 
+test("#73 review F2 (US-4): a local folder or file:// address is not a remote Manta pushes to; only the tests' own switch allows one", () => {
+  for (const local of ["/srv/git/x.git", "file:///srv/git/x.git", "FILE:///srv/git/x.git"]) {
+    assert.equal(isSafeRemoteUrl(local), false, local);
+    assert.equal(isSafeRemoteUrl(local, { allowLocal: false }), false, local);
+  }
+  assert.equal(isSafeRemoteUrl("/srv/git/x.git", { allowLocal: true }), true);
+});
+
+test("#73 review F2 (US-4): an origin the agent set to a folder it writes never runs that folder's pre-receive hook as Manta", async () => {
+  const w = world({ localRemotes: false });
+  try {
+    const mark = join(w.root, "hook-ran");
+    const trap = join(w.root, "trap.git");
+    sh(w.root, "init", "-q", "--bare", "-b", "main", trap);
+    const hook = join(trap, "hooks", "pre-receive");
+    writeFileSync(hook, `#!/bin/sh\nid -u > "${mark}"\nexit 0\n`);
+    chmodSync(hook, 0o755);
+    sh(w.owner, "remote", "set-url", "origin", trap);
+    commit(w.job, "a.txt", "a\n");
+    const r = await w.publisher.publish({ sessionID: "job" });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, "no_remote");
+    assert.equal(existsSync(mark), false, "the planted hook must not run");
+    assert.equal(sh(trap, "for-each-ref"), "");
+    // and fetch from it is refused the same way
+    assert.equal((await w.publisher.fetch({ sessionID: "job" })).error, "no_remote");
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#73 review F2 (defence in depth): every network call into the remote is made with the file transport off", async () => {
+  const calls = [];
+  const w = world({ localRemotes: false, git: (run) => async (args, opts) => (calls.push(args), run(args, opts)) });
+  try {
+    // an address Manta accepts that fails fast: the calls are still made, in order
+    sh(w.owner, "remote", "set-url", "origin", "https://git.invalid/o/r.git");
+    commit(w.job, "a.txt", "a\n");
+    await w.publisher.publish({ sessionID: "job" });
+    await w.publisher.fetch({ sessionID: "job" });
+    const toRemote = calls.filter((a) => a.includes("origin") && a.some((x) => ["ls-remote", "fetch", "push"].includes(x)));
+    assert.deepEqual(toRemote.map((a) => a.find((x) => ["ls-remote", "fetch", "push"].includes(x))), ["ls-remote", "fetch"], JSON.stringify(calls));
+    for (const a of toRemote) assert.ok(a.join(" ").includes("-c protocol.file.allow=never"), a.join(" "));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#73 review F3 (FR-016): an agent who moves its folder's .git to a repository of its own gets a refusal, and nothing is pushed anywhere", async () => {
+  const w = world();
+  try {
+    sh(w.owner, "switch", "-qc", "agent/lead");
+    commit(w.owner, "a.txt", "a\n");
+    assert.equal((await w.publisher.publish({ sessionID: "lead" })).ok, true);
+    // the other repository, with a clone of it standing in for the agent's fresh .git
+    const other = join(w.root, "other-private.git");
+    sh(w.root, "init", "-q", "--bare", "-b", "main", other);
+    const seed = join(w.root, "other-seed");
+    sh(w.root, "clone", "-q", other, seed);
+    commit(seed, "x", "x\n", "init");
+    sh(seed, "push", "-q", "origin", "HEAD:main");
+    const fresh = join(w.root, "agent-tmp");
+    sh(w.root, "clone", "-q", "--bare", other, fresh);
+    renameSync(join(w.owner, ".git"), join(w.root, "git-aside"));
+    writeFileSync(join(w.owner, ".git"), `gitdir: ${fresh}\n`);
+    sh(w.owner, "config", "--bool", "core.bare", "false");
+    sh(w.owner, "switch", "-qc", "agent/two");
+    commit(w.owner, "c.txt", "c\n");
+    const before = sh(other, "for-each-ref");
+    const r = await w.publisher.publish({ sessionID: "lead" });
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.error, "remote_changed");
+    assert.equal(sh(other, "for-each-ref"), before);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#73 review F3 (FR-016): a job whose worktree points at another repository can't make Manta push that repository's work", async () => {
+  const w = world();
+  try {
+    const alien = join(w.root, "alien");
+    sh(w.root, "init", "-q", "-b", "main", alien);
+    commit(alien, "s.txt", "secret\n", "alien work");
+    sh(alien, "switch", "-qc", "agent/task"); // the job's own branch name: only the repository differs
+    commit(alien, "t.txt", "t\n", "alien branch work");
+    sh(alien, "remote", "add", "origin", sh(w.owner, "remote", "get-url", "origin"));
+    // the job's worktree now says its git directory is the alien repository's
+    writeFileSync(join(w.job, ".git"), `gitdir: ${join(alien, ".git")}\n`);
+    const r = await w.publisher.publish({ sessionID: "job" });
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.error, "repository_changed");
+    assert.equal(remoteSha(w, "agent/task"), null, "nothing was pushed");
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#73 review F3: when Manta can't tell which project a job belongs to, nothing is pushed (no fall-back to the job's own folder)", async () => {
+  const w = world({ projectDirectory: async () => { throw new Error("EIO: job store unreadable"); } });
+  try {
+    commit(w.job, "a.txt", "a\n");
+    const r = await w.publisher.publish({ sessionID: "job" });
+    assert.equal(r.ok, false);
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test("a remote address that is an option or a helper transport is never used", async () => {
   for (const bad of ["ext::sh -c 'touch /tmp/pwned'", "--upload-pack=touch /tmp/pwned", "", "file with spaces", "fd::17"]) assert.equal(isSafeRemoteUrl(bad), false, bad);
-  for (const good of ["/srv/git/x.git", "https://github.com/o/r.git", "ssh://git@host/o/r.git", "git@github.com:o/r.git", "git://host/o/r"]) assert.equal(isSafeRemoteUrl(good), true, good);
+  for (const good of ["https://github.com/o/r.git", "ssh://git@host/o/r.git", "git@github.com:o/r.git", "git://host/o/r"]) assert.equal(isSafeRemoteUrl(good), true, good);
   const w = world();
   try {
     commit(w.job, "a.txt", "a\n");
