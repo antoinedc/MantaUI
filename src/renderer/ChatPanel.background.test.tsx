@@ -13,8 +13,6 @@ import { useStore } from "./store";
 import { writePlanSaved } from "./chatShared";
 import { refreshAgentCatalog } from "./agentCatalog";
 import { installMockApi, resetStore, mount, emitStreamAndFlush, type MockApi, type MockEventBus, type Harness } from "./testHarness";
-import { cap, mockup, report } from "./requests/fixtures.test-support";
-import { backgroundJob } from "./backgroundJob.test-support";
 
 // Count how many times the finished card renders its body (memo-chain check).
 const mdRenders = vi.hoisted(() => ({ count: 0 }));
@@ -44,25 +42,6 @@ const COMMANDS = [
   { name: "deploy", description: "ships it", background: true },
 ];
 
-const job = (over: Record<string, unknown> = {}) =>
-  backgroundJob(SID, { id: "job1", name: "/review HEAD~1", ...over });
-
-const resultMessage = (part: Record<string, unknown> = {}) => ({
-  info: { id: "msg_bg1", sessionID: SID, role: "assistant" as const, time: { created: 5 }, background: true },
-  parts: [
-    {
-      id: "msg_bg1:bg",
-      messageID: "msg_bg1",
-      type: "background-result",
-      childSessionId: "ses_c1",
-      jobId: "job1",
-      state: "completed",
-      name: "/review HEAD~1",
-      text: "RESULT_MARK: backoff has no upper bound",
-      ...part,
-    },
-  ],
-});
 
 describe("ChatPanel background slash commands (Stage B)", () => {
   let api: MockApi;

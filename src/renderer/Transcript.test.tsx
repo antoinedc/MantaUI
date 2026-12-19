@@ -47,22 +47,6 @@ function msg(id: string, role: "user" | "assistant", text: string): OpencodeMess
   } as unknown as OpencodeMessage;
 }
 
-// An assistant message whose only part is a completed tool call — the unit that
-// actually slides in (a text part is exempt; a tool card is not).
-function toolMsg(id: string, tool: string): OpencodeMessage {
-  return {
-    info: { id, sessionID: "s1", role: "assistant", time: { created: 1_700_000_000_000 } },
-    parts: [
-      {
-        id: `${id}-p0`,
-        messageID: id,
-        type: "tool",
-        tool,
-        state: { status: "completed", output: "done" },
-      },
-    ],
-  } as unknown as OpencodeMessage;
-}
 
 function props(messages: OpencodeMessage[], running = false): TranscriptProps {
   return {
