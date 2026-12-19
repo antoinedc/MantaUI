@@ -59,6 +59,8 @@ const measure = (page) =>
       h1: root.querySelector(".wm-set-h1")?.textContent ?? null,
       panelBg: getComputedStyle(root).backgroundColor,
       tabSelectedBg: getComputedStyle(root.querySelector('[role="tab"][aria-selected="true"]')).backgroundColor,
+      // the Background work link scrolls to this: it has to be a box (display: contents has none)
+      anchorDisplay: root.querySelector("#background-work") ? getComputedStyle(root.querySelector("#background-work")).display : null,
       pageOverflowX: document.documentElement.scrollWidth > window.innerWidth,
       inPanelOverflow: panel ? panel.scrollWidth > panel.clientWidth + 1 : false,
     };
@@ -168,6 +170,7 @@ async function shootApp(browser, baseURL, { scheme, section, on }) {
       check(`${tag}: the window is the work-modes Settings and names the section`, m.wmSet && m.h1 !== null);
       check(`${tag}: every row has its control to the right of its label`, m.sideways.length === 0, m.sideways.join(", "));
       check(`${tag}: a card has the 12px hairline frame`, m.cards === 0 || m.cardRadius === "12px", `${m.cards} cards, radius ${m.cardRadius}`);
+      if (section === "background") check(`${tag}: the Background work anchor is a real box`, m.anchorDisplay !== null && m.anchorDisplay !== "contents", String(m.anchorDisplay));
       check(`${tag}: nothing overflows its card or the panel sideways`, m.overflowing === 0 && !m.inPanelOverflow, `${m.overflowing} cards`);
     } else {
       check(`${tag}: switch off, no work-modes hook is on the window`, !m.wmSet && m.rows === 0 && m.cards === 0);

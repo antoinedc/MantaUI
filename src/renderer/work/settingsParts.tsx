@@ -33,19 +33,20 @@ export function Meter({
   note,
 }: {
   label: string;
-  pct: number;
+  /** 0–100, or null when the reading belongs to a window that has already ended (shown as "—", like the composer dial). */
+  pct: number | null;
   tone?: string | null;
   /** The reset line (and pace), already worded by the caller. */
   note?: string | null;
 }) {
-  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  const clamped = pct == null ? null : Math.max(0, Math.min(100, Math.round(pct)));
   return (
     <div className="wm-meter">
       <span className="wm-meter-l">{label}</span>
-      <span className="wm-meter-bar" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={clamped}>
-        <i data-tone={tone ?? undefined} style={{ width: `${clamped}%` }} />
+      <span className="wm-meter-bar" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={clamped ?? undefined} aria-valuetext={clamped == null ? "resetting" : undefined}>
+        <i data-tone={tone ?? undefined} style={{ width: `${clamped ?? 0}%` }} />
       </span>
-      <span className="wm-meter-v">{clamped}%</span>
+      <span className="wm-meter-v">{clamped == null ? "—" : `${clamped}%`}</span>
       <span className="wm-meter-r">{note ?? ""}</span>
     </div>
   );

@@ -54,6 +54,8 @@ const errText = (e: unknown): string => String((e as Error)?.message ?? e ?? "")
 export function BackgroundWorkCard() {
   // Work modes (P10): the same controls drawn as rows of the settings pattern inside the section's card, with today's spend as a meter. Off: today's card.
   const wm = useWorkModes();
+  const wmRef = useRef(wm);
+  wmRef.current = wm;
   const { state, refresh, adopt } = useBackgroundStatus(true);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [saving, setSaving] = useState(false);
@@ -81,7 +83,8 @@ export function BackgroundWorkCard() {
 
   // "Change" links elsewhere open Settings here: scroll the card into view and move focus to its heading.
   const reveal = useCallback(() => {
-    root.current?.scrollIntoView?.({ block: "start" });
+    // With the switch on the card's wrapper is `display: contents` (no box to scroll to), so the heading is the anchor.
+    (wmRef.current ? heading : root).current?.scrollIntoView?.({ block: "start" });
     heading.current?.focus();
   }, []);
   useEffect(() => {
@@ -95,13 +98,13 @@ export function BackgroundWorkCard() {
   }, [reveal]);
 
   const header = (
-    <span ref={heading} tabIndex={-1} className={`${wm ? "sr-only " : ""}text-micro uppercase text-text-faint focus:outline-none focus-visible:outline-2 focus-visible:outline-accent`}>
+    <span ref={heading} id={wm ? BACKGROUND_WORK_ANCHOR_ID : undefined} tabIndex={-1} className={`${wm ? "sr-only " : ""}text-micro uppercase text-text-faint focus:outline-none focus-visible:outline-2 focus-visible:outline-accent`}>
       Background work
     </span>
   );
   const wrap = (children: React.ReactNode) =>
     wm ? (
-      <div id={BACKGROUND_WORK_ANCHOR_ID} ref={root} data-testid="background-work-card" className="wm-flat">
+      <div ref={root} data-testid="background-work-card" className="wm-flat">
         {header}
         {children}
       </div>
@@ -326,11 +329,14 @@ export function BackgroundWorkCard() {
           </SettingsRow>
         )}
         {capErrorEl}
-        {showCap && cap > 0 && status.payg.providers.length > 0 && (
+        {showCap && (cap > 0 && status.payg.providers.length > 0 ? (
           <div>
             <Meter label="Budget today" pct={(status.payg.usdToday / cap) * 100} note={paygUsageText(status)} />
           </div>
-        )}
+        ) : (
+          // no meter to draw (a $0 cap has no share to fill): the same spend line the card shows today
+          paygUsageEl && <div>{paygUsageEl}</div>
+        ))}
         {statusRowsEl}
         {limitsEl}
       </>,

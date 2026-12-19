@@ -860,6 +860,8 @@ export function AccountsCard() {
               row.className === "Custom"
                 ? data?.providers.find((p) => p.id === row.id)
                 : undefined;
+            // The control the row shows (the box's, else the older-box fallback): an out-of-credit row offers Try again and no Refresh, in the fold too.
+            const rowControl = rowStates?.[row.id]?.control ?? fallbackControl(row, data?.health?.providers?.[row.id]?.state);
             const seatView = row.kind === "subscription" ? selectProviderView(seatViews, snapshots, row.id) : null;
             // Work modes: the provider's windows as meters, from the usage slice the composer dial already reads (no new read).
             const meterWindows = wm && row.kind === "subscription"
@@ -893,7 +895,7 @@ export function AccountsCard() {
                   <Meter
                     key={w.kind}
                     label={w.label}
-                    pct={w.stale ? 0 : w.pct}
+                    pct={w.stale ? null : w.pct}
                     tone={w.tone}
                     note={formatWindowReset(w.resetsAt, nowMs)}
                   />
@@ -945,7 +947,7 @@ export function AccountsCard() {
                       <details className="wm-fold">
                         <summary>Models and prices</summary>
                         <div className="wm-fold-body">
-                          {removeConfirmId !== row.id && <RefreshButton busy={busy === row.id} onClick={() => void discover(ep)} />}
+                          {removeConfirmId !== row.id && rowControl !== "retry" && <RefreshButton busy={busy === row.id} onClick={() => void discover(ep)} />}
                           {modelChecklist(ep, row.id)}
                         </div>
                       </details>

@@ -13,6 +13,8 @@ import { Settings } from "./Settings";
 import { WORK_READS_CAPABILITY, setWorkModesConfig } from "./work/workModes";
 import { invalidateCachedResource } from "./useCachedResource";
 import { SETTING_SECTIONS, type SettingSectionId } from "../shared/settingsSchema";
+import { effectiveOf } from "./settings/AutonomyCard";
+import { BACKGROUND_WORK_ANCHOR_ID, clearBackgroundWorkFocus, openBackgroundWorkSettings } from "./useBackgroundStatus";
 
 const caps = (ids: string[]) => useStore.getState().setBoxCapabilities({ state: "loaded", ids, loadedOnce: true });
 
@@ -275,5 +277,79 @@ describe("A10.1 Background work as drawn", () => {
     await open("background", false);
     expect(root().querySelector(".wm-meter, .wm-srow")).toBeNull();
     expect(root().querySelector("[data-testid='background-work-card'] > div.rounded-lg")).toBeTruthy();
+  });
+});
+
+describe("review fixes", () => {
+  const rowStates = (control: string, text: string) => ({ accountsRowStates: () => Promise.resolve({ rows: { voska: { text, tone: "danger", control, registerLine: null } } }) });
+
+  it("an out-of-credit endpoint offers Try again and no Refresh, in the fold too", async () => {
+    await open("accounts", true, rowStates("retry", "Out of credit"));
+    expect(button("Try again")).toBeTruthy();
+    expect(button("Refresh")).toBeUndefined();
+    h!.unmount();
+    h = null;
+    await open("accounts", true, rowStates("none", "Auto needs prices"));
+    expect(button("Refresh")!.closest("details.wm-fold")).toBeTruthy();
+  });
+
+  it("the older-box fallback reads the raw health the same way: out of credit hides Refresh", async () => {
+    await open("accounts", true, { accountsRowStates: () => Promise.reject(new Error("unknown rpc channel")), accountHealth: () => Promise.resolve({ providers: { voska: { state: "out-of-credit" } }, endpoints: {} }) });
+    expect(button("Refresh")).toBeUndefined();
+  });
+
+  it("a section card that draws nothing leaves no empty frame; once it has something it sits in a card", async () => {
+    await open("sessions", true); // the box has no autonomy channels: the card renders nothing
+    const empty = Array.from(root().querySelectorAll(".wm-card")).filter((c) => c.childElementCount === 0);
+    expect(empty).toHaveLength(0);
+    expect(root().querySelector("[data-testid='autonomy-card']")).toBeNull();
+    h!.unmount();
+    h = null;
+    await open("sessions", true, { agentsAutonomyGet: () => Promise.resolve({ mode: "balanced", overrides: {}, effective: effectiveOf({ mode: "balanced", overrides: {} }) }) });
+    expect(root().querySelector(".wm-card [data-testid='autonomy-card']")).toBeTruthy();
+  });
+
+  it("with no budget meter to draw (a $0 cap) the month-spend line still shows", async () => {
+    const status = (cap: number) => () =>
+      Promise.resolve({ level: "normal", dailyCapUsd: cap, runWhenBusy: false, payg: { providers: ["VoskaAI"], usdToday: 0, usdMonth: 112.5 }, plans: [{ adapter: "claude", planLabel: "Max 20x", fallback: false, windows: [], paused: null }], waitingBatch: [], byWork: [] });
+    await open("background", true, { backgroundStatus: status(0) });
+    expect(root().querySelector(".wm-meter")).toBeNull();
+    expect(root().querySelector("[data-testid='background-work-payg-usage']")?.textContent).toMatch(/\$112\.50 this month/);
+    h!.unmount();
+    h = null;
+    await open("background", true, { backgroundStatus: status(20) });
+    expect(root().querySelector(".wm-meter")).toBeTruthy();
+  });
+
+  it("a usage window that has already ended reads — and not 0%", async () => {
+    await open("accounts", true);
+    act(() =>
+      useStore.getState().setUsage([{ provider: "claude", providerIDs: ["anthropic"], windows: [{ kind: "session", label: "5-hour window", pct: 88, tone: "warn", resetsAt: Date.now() - 1000, stale: true }], fetchedAt: Date.now() }] as never),
+    );
+    await h!.flush();
+    expect(root().querySelector(".wm-meter-v")?.textContent).toBe("—");
+    expect(root().querySelector(".wm-meter [role='meter']")?.hasAttribute("aria-valuenow")).toBe(false);
+  });
+
+  it("the Background work link scrolls to and focuses its heading, a real box, not the display: contents wrapper", async () => {
+    const scrolled: Element[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      clearBackgroundWorkFocus();
+      openBackgroundWorkSettings();
+      await open("background", true);
+      const anchor = document.getElementById(BACKGROUND_WORK_ANCHOR_ID)!;
+      expect(anchor, "the anchor exists").toBeTruthy();
+      expect(anchor.classList.contains("wm-flat")).toBe(false);
+      expect(anchor.tagName).toBe("SPAN");
+      expect(scrolled).toContain(anchor);
+      expect(document.activeElement).toBe(anchor);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+      clearBackgroundWorkFocus();
+    }
   });
 });

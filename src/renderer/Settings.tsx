@@ -1359,8 +1359,8 @@ export function Settings({
         </GroupCard>
       );
     }
-    // These two bring their own layout. With the switch on each sits in a group's card, like every other section.
-    if (section === "sessions") return wm ? <GroupCard><AutonomyCard /></GroupCard> : <AutonomyCard />;
+    // Brings its own layout; with the switch on it frames itself in a group's card, and only when it has something to show.
+    if (section === "sessions") return <AutonomyCard />;
     if (section === "extensions") {
       const openPluginsFolder = (
         <button onClick={() => { const preload = getMantaPreload(); if (preload?.revealInFolder) void preload.revealInFolder("~/.manta/plugins"); }} className="text-body px-4 py-2 rounded-xs border border-border text-text-muted hover:text-text">Open plugins folder</button>
@@ -1548,6 +1548,7 @@ export function Settings({
         </GroupCard>
       );
     }
+    // Secrets brings its own layout too; with the switch on it sits in a group's card like every other section.
     if (section === "secrets") {
       const secrets = <SecretsSettings onNavigated={onClose} addKey={secretsAddKey ?? undefined} onAddKeyUsed={() => setSecretsAddKey(null)} />;
       return wm ? <GroupCard>{secrets}</GroupCard> : secrets;
