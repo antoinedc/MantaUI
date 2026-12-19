@@ -85,7 +85,7 @@ describe("Overview", () => {
   const rowTitles = (phase: string) => rows(phase).map((r) => r.querySelector(".wm-t")!.textContent);
   const panel = () => q('dialog[data-testid="wm-task-panel"]') as HTMLDialogElement;
   const hint = () => act(async () => workHeard.forEach((cb) => cb({ projects: ["envie"], version: 2 })));
-  const fakeTime = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  const fakeTime = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
   const tick = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
 
   describe("A2.1 the words are the shared ones", () => {

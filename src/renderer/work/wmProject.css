@@ -197,6 +197,8 @@ button.wm-b:hover .wm-t { color: var(--accent); }
 .wm-ack-err { color: var(--danger); }
 
 /* ---- the task side panel's body ------------------------------------------------------------------------------------------------------------------------- */
+/* the panel reads at the page's own size, as in the mockup (a <dialog> starts from the browser's) */
+dialog.wm-sheet { font: 14px/1.5 var(--font-sans); font-variant-numeric: tabular-nums; }
 .wm-kv { display: grid; gap: 8px; margin: 0; padding: 16px 24px; border-bottom: 1px solid var(--border-subtle); font-size: 13px; }
 .wm-kv-row { display: grid; grid-template-columns: 100px 1fr; gap: 12px; }
 .wm-kv dt { color: var(--tx3); }

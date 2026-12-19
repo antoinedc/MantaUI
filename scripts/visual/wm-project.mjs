@@ -27,6 +27,7 @@ import { writeComposite } from "./composite.mjs";
 const OUT_DIR = join(ROOT, ".visual-out");
 const MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
 const WIDE = { width: 1300, height: 1500 };
+const TALL = { width: 1300, height: 2400 };
 const NARROW = { width: 390, height: 844 };
 const log = (m) => process.stdout.write(`[visual:wm-project] ${m}\n`);
 const failures = [];
@@ -43,6 +44,7 @@ const mockupScheme = (page) =>
 
 /** Press the Envie card on Home (or its narrow equivalent) and wait for the page. */
 const openEnvie = async (page, wait = '[data-testid="wm-activity"]') => {
+  await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible", timeout: 30_000 });
   await page.locator('[data-testid="wm-project-card"][data-slug="envie"]').click();
   await page.waitForSelector('[data-screen="wm-project"]', { state: "visible" });
   await page.waitForSelector(wait, { state: "visible" });
@@ -56,14 +58,14 @@ const APP_REGION = { union: ['[data-testid="wm-project-bar"]', '[data-screen="wm
 const SPECS = [
   {
     id: "overview",
-    viewport: WIDE,
+    viewport: TALL,
     app: { actions: (p) => openEnvie(p), region: APP_REGION },
     mock: { hash: "#project", ready: "main#project:not([hidden]) #act .row", region: "#project" },
   },
   {
     id: "overview-earlier",
-    viewport: WIDE,
-    app: { actions: async (p) => { await openEnvie(p); await p.locator('[data-testid="wm-earlier"] button').click(); await p.waitForSelector('[data-testid="wm-activity-row"][data-phase="earlier"]', { state: "visible" }); }, region: APP_REGION },
+    viewport: TALL,
+    app: { actions: async (p) => { await openEnvie(p); await p.locator('[data-testid="wm-earlier"] .wm-btn').click(); await p.waitForSelector('[data-testid="wm-activity-row"][data-phase="earlier"]', { state: "visible" }); }, region: APP_REGION },
     mock: { hash: "#project", ready: "main#project:not([hidden]) #act .row", region: "#project", actions: (p) => p.click("#morebtn") },
   },
   {
@@ -127,13 +129,13 @@ async function browserChecks(browser, baseURL, scheme) {
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
-  await preparePage(page, { url: appUrl(baseURL), readySelector: '[data-testid="wm-project-card"]', actions: (p) => openEnvie(p) });
+  await preparePage(page, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: (p) => openEnvie(p) });
   log(`browser checks (${scheme})`);
 
   // the pill's rule is a native popover: opens on the pill, closes with Esc, and with a click outside
   await page.locator(".wm-pillbtn").click();
   check("the pill opens a native popover", await page.locator("[data-testid='wm-rule']").evaluate((e) => e.matches(":popover-open")));
-  check("…whose matched row is marked", (await page.locator("[data-testid='wm-rule'] tr[data-matched]").count()) === 1);
+  check("…whose matching rows are marked (the box's own flags: each state whose condition holds)", (await page.locator("[data-testid='wm-rule'] tr[data-matched]").count()) >= 1);
   await page.keyboard.press("Escape");
   check("Esc closes it", !(await page.locator("[data-testid='wm-rule']").evaluate((e) => e.matches(":popover-open"))));
   check("…and focus is back on the pill", await page.locator(".wm-pillbtn").evaluate((e) => e === document.activeElement));
@@ -157,7 +159,7 @@ async function browserChecks(browser, baseURL, scheme) {
   }
 
   // Earlier's rail is one line: the rail segments of consecutive rows touch
-  await page.locator('[data-testid="wm-earlier"] button').click();
+  await page.locator('[data-testid="wm-earlier"] .wm-btn').click();
   await page.waitForSelector('[data-testid="wm-activity-row"][data-phase="earlier"]');
   const gaps = await page.evaluate(() => {
     const segs = [...document.querySelectorAll(".wm-act > .wm-row")].map((li) => {
@@ -181,7 +183,7 @@ async function browserChecks(browser, baseURL, scheme) {
   // narrow: nothing overflows sideways, the label column is gone, the rail stays
   const nctx = await browser.newContext({ viewport: NARROW, colorScheme: scheme, reducedMotion: "reduce" });
   const np = await nctx.newPage();
-  await preparePage(np, { url: appUrl(baseURL), readySelector: '[data-testid="wm-project-card"]', actions: (p) => openEnvie(p) });
+  await preparePage(np, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: (p) => openEnvie(p) });
   const narrow = await np.evaluate(() => ({
     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     label: getComputedStyle(document.querySelector(".wm-ph")).visibility,
@@ -234,7 +236,7 @@ async function main() {
             await context.close();
           }
         };
-        const app = await shoot(appUrl(baseURL, spec.extra ?? ""), spec.app, false, '[data-testid="wm-project-card"]');
+        const app = await shoot(appUrl(baseURL, spec.extra ?? ""), spec.app, false, '[data-screen="session"]');
         const mock = await shoot(`${baseURL}/${MOCKUP}`, spec.mock, true, "main.screen:not([hidden])");
         const stem = `wm-project-${spec.id}-${scheme}`;
         await writeFile(join(OUT_DIR, `${stem}.app.png`), app.png);

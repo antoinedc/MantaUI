@@ -26,7 +26,8 @@ export function useWmProject({ wm, wmView, setWmView, blocked, activeChatSession
   activeChatSessionId: string | null;
 }) {
   const pushAppToast = useStore((s) => s.pushAppToast);
-  const home = useWorkRead(wm ? () => window.api.workHome() : null, 0);
+  // keyed on `wm`: the switch comes on after the first render (the box's capabilities arrive), and the read is asked for then
+  const home = useWorkRead(wm ? () => window.api.workHome() : null, wm);
   const [busy, setBusy] = useState<ProjectTab | null>(null);
   const view = wm && !blocked && wmView?.page === "project" ? wmView : null;
   const slug = view?.slug ?? null;

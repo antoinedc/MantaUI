@@ -5,7 +5,7 @@ import { defaultClockFormat } from "../../shared/workWords.mjs";
 import type { ActivityRow, NextRow } from "../../shared/workTypes";
 import { NOW } from "./homeFixtures";
 import { activity, ago, nowRow, status } from "./projectFixtures";
-import { catalogueOf, earlierRowView, elapsedText, hasActivity, mergePages, needsOfProject, nextRowViews, nowRowView, pillOf, rangeOptions, rangeStart, ruleRows, timeText, waitTitle } from "./projectView";
+import { catalogueOf, earlierRowView, elapsedText, mergePages, needsOfProject, nextRowViews, nowRowView, pillOf, rangeOptions, rangeStart, ruleRows, timeText, waitTitle } from "./projectView";
 import { needsData, question, wait } from "./homeFixtures";
 
 const MODELS = catalogueOf([{ providerID: "anthropic", id: "claude-sonnet-5-5", name: "Sonnet 5.5" }]);
@@ -111,11 +111,6 @@ describe("range", () => {
 });
 
 describe("what the page draws", () => {
-  it("a project with nothing to say has no Activity", () => {
-    expect(hasActivity({ earlier: null, now: [], next: [] })).toBe(false);
-    expect(hasActivity({ earlier: null, now: [nowRow()], next: [] })).toBe(true);
-  });
-
   it("Needs you inside a project is that project's: its holds, questions, changes and reviews; never a question of another project or of an agent's own conversation", () => {
     const n = needsData({
       itemWaits: [wait({ project: "envie" }), wait({ project: "ronda", waitId: "itm_9", itemId: "itm_9" })],

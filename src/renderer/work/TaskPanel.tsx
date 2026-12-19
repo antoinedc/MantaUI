@@ -97,6 +97,7 @@ export function WorkTaskPanel({ onShowWhere }: {
             <ol className="wm-act wm-act-panel">
               {historyViews(data, now, catalogue).map((h, i, all) => (
                 <li key={h.key} className={`wm-row${i === 0 ? " first" : ""}${i === all.length - 1 ? " last" : ""}`}>
+                  <span />
                   <span className="wm-rl">
                     <span className="wm-dotbg">
                       <StatusLogo state={h.logo} />

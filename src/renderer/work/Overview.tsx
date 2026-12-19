@@ -18,7 +18,7 @@ import { ReadState } from "./ReadState";
 import { ReadySection } from "./ReadySection";
 import { StatusPill } from "./StatusPill";
 import { TaskRefs } from "./TaskRefs";
-import { hasActivity, needsOfProject, statusSentence } from "./projectView";
+import { needsOfProject, statusSentence } from "./projectView";
 import { useWorkRead } from "./useWorkRead";
 
 /** The box (and the transport) can take a message for the project's conversation: otherwise the instruct box is not drawn. */
@@ -82,7 +82,7 @@ export function Overview({ slug, name, needs, onOpenNeedsPage }: {
             </p>
             <NeedsSection needs={mineRead} projectName={() => null} leadName={lead?.name || "Manta"} onOpenAll={onOpenNeedsPage} />
             <ReadySection ready={ready} showProject={false} />
-            {hasActivity({ earlier, now: data.now, next: data.next }) && <Activity project={slug} data={data} earlier={earlier} />}
+            <Activity project={slug} data={data} earlier={earlier} />
           </>
         )}
       </div>

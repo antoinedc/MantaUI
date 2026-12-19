@@ -235,11 +235,6 @@ export function rangeOptions(project: Pick<WorkProject, "lastLookedAt" | "earlie
   ];
 }
 
-// ---- the page's emptiness ---------------------------------------------------------------------------------------------------------------------------------
-
-/** Does the Activity have anything to draw? A project with nothing in it has no Activity section (round 9 §4: no "nothing here" lines). */
-export const hasActivity = (p: Pick<WorkProject, "earlier" | "now" | "next">): boolean => p.earlier != null || p.now.length > 0 || p.next.length > 0;
-
 // ---- Needs you inside a project ---------------------------------------------------------------------------------------------------------------------
 
 /** The box's Needs-you read cut down to one project's: its tracker holds, its tasks' questions, its changes and finished tasks. A question in an agent's own conversation belongs to no project. */
