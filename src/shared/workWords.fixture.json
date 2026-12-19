@@ -655,6 +655,27 @@
       "line": "Waiting for the Codex plan · 1 running"
     },
     {
+      "name": "with the running count after it, a plan wait drops its reset time (it must fit the card)",
+      "facts": {
+        "running": 2,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "plan",
+            "provider": "Codex",
+            "count": 4,
+            "until": 1000
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "Waiting for the Codex plan · 2 running"
+    },
+    {
       "name": "blocked on the background budget",
       "facts": {
         "running": 0,

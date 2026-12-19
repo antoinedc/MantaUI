@@ -137,7 +137,8 @@ export function cardLine(facts, { fmt = (ms) => defaultTimeFormat(ms), lastActiv
   const fault = waits.find((w) => w.kind === "other");
   if (fault) return `${tasks(fault.count)} couldn’t start${alongside}`;
   const plan = waits.find((w) => w.kind === "plan");
-  if (plan) return `Waiting for the ${plan.provider || "provider"} plan${plan.until != null ? ` until ${fmt(plan.until)}` : ""}${alongside}`;
+  // the reset time only when nothing runs: with the running count after it the line would not fit a card, and the project page's sentence has the time
+  if (plan) return `Waiting for the ${plan.provider || "provider"} plan${plan.until != null && running === 0 ? ` until ${fmt(plan.until)}` : ""}${alongside}`;
   if (waits.some((w) => w.kind === "budget")) return `Waiting for the background budget${alongside}`;
   if (running > 0) return `${running} running`;
   const slots = queued + waits.filter((w) => w.kind === "slots").reduce((n, w) => n + w.count, 0);
