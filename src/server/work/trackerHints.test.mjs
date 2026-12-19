@@ -100,3 +100,20 @@ test("the touch log answers 'unknown' when the connection's temp objects are gon
   assert.deepEqual(log.take().projects, ["pb"]);
   assert.deepEqual([...TOUCH_TABLES].sort(), ["dispatch", "item", "item_event", "item_label", "item_link", "item_run", "request", "tracker_limit", "tracker_wait"]);
 });
+
+test("a run starting, ending or changing model, and a request made, name their project; a run saved with the same values names none (the feed's reads show runs and requests)", (t) => {
+  const w = statusWorld(t);
+  const h = w.store.trackerHandle();
+  const log = createTouchLog(h);
+  h.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at) VALUES ('j1',NULL,'pa','task','filed','t','running',1)");
+  assert.deepEqual(log.take().projects, ["pa"], "a run starts");
+  h.run("UPDATE item_run SET title='t2', branch='b' WHERE job_id='j1'"); // not shown by any read
+  assert.deepEqual(log.take().projects, [], "nothing a read shows changed");
+  h.run("UPDATE item_run SET model='m/x' WHERE job_id='j1'");
+  assert.deepEqual(log.take().projects, ["pa"], "its model");
+  h.run("UPDATE item_run SET status='done', ended_at=5 WHERE job_id='j1'");
+  assert.deepEqual(log.take().projects, ["pa"], "its end");
+  h.run("INSERT INTO enrollment(id,root_session,project_slug,enabled,since_at) VALUES ('enr',?,?,1,1)", "ses_l", "pb");
+  h.run("INSERT INTO request VALUES ('req','enr','pb',1,1,'t','o','{}','ses_l',1,1)");
+  assert.deepEqual(log.take().projects, ["pb"], "a request");
+});

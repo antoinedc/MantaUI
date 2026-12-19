@@ -444,6 +444,12 @@ test("work:item: an unknown task is a 404 with a sentence; a number needs its pr
   assert.equal((await feed.item({ item: it.id })).item.number, 3);
 }));
 
+test("a project slug may carry dots, as the registry's do (W3's rule)", withFixture(async (w) => {
+  const it = w.item({ number: 1, title: "Dotted", project: "my.app-1" });
+  assert.equal((await w.feed().project({ project: "my.app-1" })).project, "my.app-1");
+  assert.equal((await w.feed().item({ item: "#1", project: "my.app-1" })).item.id, it.id);
+}));
+
 test("bad input is a 400 with a sentence", withFixture(async (w) => {
   const feed = w.feed();
   for (const bad of [{}, { project: "Not A Slug" }, { project: 4 }]) await assert.rejects(feed.project(bad), (e) => e.rpcStatus === 400);
