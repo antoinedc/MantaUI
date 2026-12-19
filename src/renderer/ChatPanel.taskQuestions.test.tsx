@@ -182,6 +182,25 @@ describe("ChatPanel — task questions", () => {
     expect(byText("Submit")).toBeTruthy();
   });
 
+  it("a list read that was already on its way when the box confirmed the answer (and still lists the question) never brings the card back", async () => {
+    let held: Promise<TaskQuestion[]> | null = null;
+    let release!: (v: TaskQuestion[]) => void;
+    let ack!: (v: TaskQuestion) => void;
+    await open({ agentsQuestionAnswer: () => new Promise<TaskQuestion>((r) => (ack = r)), agentsQuestions: () => held ?? Promise.resolve(list) });
+    await click(byText("Submit"));
+    // a hint starts a read before the box has confirmed; it will list the question as the box saw it then
+    held = new Promise<TaskQuestion[]>((r) => (release = r));
+    await act(async () => hint!({ id: "tq_1", parentSessionID: SID, rootJobId: "job1", state: "open" }));
+    held = Promise.resolve([]); // the refetch after the confirmation
+    await act(async () => ack(tq("tq_1", { delivering: { messageID: "msg_1", at: 1 } })));
+    await h!.flush();
+    expect(h!.text()).not.toContain("Which pages first?");
+    await act(async () => release([tq("tq_1")])); // the stale read lands last
+    await h!.flush();
+    expect(h!.text()).not.toContain("Which pages first?");
+    expect(byText("Submit")).toBeUndefined();
+  });
+
   it("A1 a refused answer leaves the card pressable again (Submit, not Sending…) with the reason on the send-error line", async () => {
     let refuse!: (e: Error) => void;
     await open({ agentsQuestionAnswer: () => new Promise<TaskQuestion>((_, rej) => (refuse = rej)) });

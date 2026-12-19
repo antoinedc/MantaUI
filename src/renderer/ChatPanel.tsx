@@ -2407,7 +2407,7 @@ export function ChatPanel({
   // Questions from the agent tasks this chat started (agent screens spec §4.4). The task keeps working while one waits:
   // the card is the unchanged QuestionCard, merged with the session's own questions, and its buttons are routed by the
   // id prefix to the agents channels. Both calls are awaited; a refusal goes on the same send-error line as every other
-  // chat failure, and the card stays until the box's hint refetch no longer lists it.
+  // chat failure. The card reads Sending… until the box confirms the answer, then it is gone (a delivery that later fails brings it back through the box's hint).
   const { questions: taskQuestions, refresh: refreshTaskQuestions, drop: dropTaskQuestion } = useTaskQuestions(sessionId);
   const taskQuestionRequests = useMemo(() => taskQuestions.map(taskQuestionRequest), [taskQuestions]);
   const openQuestionsByJob = useMemo(() => openQuestionCounts(taskQuestions), [taskQuestions]);
@@ -2422,7 +2422,7 @@ export function ChatPanel({
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
       }
-      // awaited: the card keeps reading "Sending…" until the list no longer holds the question (the box lists it no more once it has the answer)
+      // awaited: the list is re-read after either outcome (a confirmed answer's card is already off it)
       await refreshTaskQuestions();
     },
     [replyQuestion, setSendError, refreshTaskQuestions, dropTaskQuestion],
