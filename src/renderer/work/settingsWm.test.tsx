@@ -15,7 +15,8 @@ import { Onboarding } from "../Onboarding";
 
 const CSS = readFileSync(join(process.cwd(), "src/renderer/work/settingsWm.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const PREFIX = ':root[data-ui="wm"]';
-const rules = [...CSS.matchAll(/(?:^|\})\s*([^{}@]+?)\s*\{/g)].map((m) => m[1].trim());
+// a rule follows the start, a closing brace, or the opening brace of an at-rule block (@media): all three, so no rule is skipped
+const rules = [...CSS.matchAll(/(?:^|[{}])\s*([^{}@]+?)\s*\{/g)].map((m) => m[1].trim());
 /** A rule's selector list split at its top-level commas (a comma inside :is( … ) belongs to that pseudo-class). */
 const splitList = (list: string): string[] => {
   const out: string[] = [];
