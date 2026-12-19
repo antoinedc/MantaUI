@@ -35,7 +35,7 @@
 
 import type { Api } from "../../shared/api.js";
 import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, WorktreeInfo, DirListing } from "../../shared/types.js";
-import { DEMO_T0, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
+import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
 import { demoArtifactsList } from "./demoArtifacts.js";
 import { demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
@@ -786,6 +786,12 @@ export const explicitMethods = {
         workActivity: (input: { project: string }) => Promise.resolve({ rows: input.project === "envie" ? workChatActivity() : [], nextCursor: null }),
         artifactsAll: (input?: { projects?: string[] }) => Promise.resolve({ rows: !input?.projects || input.projects.includes("envie") ? workChatArtifacts() : [], nextCursor: null, counts: { byProject: { envie: 1 }, byKind: { text: 1 } } }),
         artifactsGet: () => Promise.resolve({ row: workChatArtifacts()[0], body: "What changed: …", context: null, availability: "available" as const }),
+        // "Show where it started" lands in this conversation: #210 began with the user's message about PostHog
+        workItem: async (input: { item: string | number; project?: string }) => {
+          const r = await demoWorkApi.workItem(input);
+          const from = r.header.startedFrom;
+          return from ? { ...r, header: { ...r.header, startedFrom: { ...from, sessionId: demoActiveSessionId, messageId: "wc_u3" } } } : r;
+        },
       }
     : {}),
   // the work-modes Home (`?ui=wm`) shows the mockup's two Envie decisions instead of the fleet demo's
