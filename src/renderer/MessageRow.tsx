@@ -529,10 +529,11 @@ export const MessageRow = memo(function MessageRow({
             // user. A loaded transcript passes `entering=false`, so history is
             // still.
             entering={entering}
+            at={msg.info.time?.created ?? null}
           />
         ),
       )}
-      {steps && <StepsLine steps={steps} />}
+      {steps && <StepsLine steps={steps} showThinking={showThinking} />}
       {/* Turn-level duration footer — only on the FINAL assistant message */}
       {/* of a turn. Vertical spacing is owned by the turn wrapper's */}
       {/* `gap: var(--block-gap)` (BET-411) — no per-child mt/mb. The old */}

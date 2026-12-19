@@ -11,7 +11,10 @@ import { NO_STEPS, computeSteps, stabilizeSteps, withoutToolBlocks } from "./ste
 
 /** The summaries for a transcript, laid out the way Transcript lays it out. */
 function stepsOf(messages: OpencodeMessage[], running = false) {
-  const shown = viewed(messages, { running });
+  return stepsOfShown(viewed(messages, { running }), running);
+}
+/** The same, over messages the box has already annotated (a re-render of the same transcript hands the same message and part objects to the layout). */
+function stepsOfShown(shown: OpencodeMessage[], running = false) {
   const layout = layoutTranscript(shown, { running, showThinking: false });
   return { shown, layout, steps: computeSteps(shown, layout.blocksByMessage, { running }) };
 }
@@ -35,7 +38,11 @@ describe("the N steps line", () => {
     expect(rows[0].detail).toBe("Read a.ts · Read b.ts · Read c.ts · ls");
     expect(rows[0].at).toBe(T + 1000); // the first call's own start time
     expect(rows[0].kind).toBe("read");
-    expect(rows[1].detail).toBe("Started a task: Fix quotes · Started a task: Review");
+    // a run of nothing but task starts says what it did, and each task is its own entry (named in the list), not a label in the detail
+    expect(rows[1].title).toBe("Started 2 tasks");
+    expect(rows[1].detail).toBe("");
+    expect(rows[1].kind).toBe("delegate");
+    expect(rows[1].tasks.map((t) => t.title)).toEqual(["Fix quotes", "Review"]);
   });
 
   it("says '1 step' for one call and draws nothing for a reply that did nothing", () => {
@@ -84,23 +91,88 @@ describe("the N steps line", () => {
   });
 });
 
+describe("the tasks Manta started, in the list and in the line", () => {
+  const FOUR_KINDS = (): OpencodeMessage[] => [
+    user("u1", "go"),
+    asst("a1", [
+      tool("a1", "read", { filePath: "/p/a.ts" }),
+      tool("a1", "edit", { filePath: "/p/b.ts", oldString: "a", newString: "b" }),
+      tool("a1", "bash", { command: "npm test" }),
+      tool("a1", "agent_handoff", { agent: "dev", title: "Fix quotes", brief: "…", model: "anthropic/claude-sonnet-5-5", project: "envie-0a1b2c3d4e" }, "completed", "Handed to Dev (job 1a2b3c4d). Its result will arrive as a later message."),
+      text("a1", "Started it."),
+    ]),
+  ];
+
+  it("keeps 'tasks started' on the line when reads, edits and commands are there too (it used to be the phrase that dropped)", () => {
+    const line = stepsOf(FOUR_KINDS()).steps.get("a1")!.line;
+    expect(line).toBe("4 steps · read 1 source · made 1 edit · 1 task started");
+    expect(line.split(" · ")).toHaveLength(4); // the count, and at most three phrases
+  });
+
+  it("says the agent and the model the call chose, and the job id its answer states", () => {
+    const [row] = stepsOf(FOUR_KINDS()).steps.get("a1")!.rows.filter((r) => r.tasks.length);
+    expect(row.tasks).toEqual([expect.objectContaining({ title: "Fix quotes", agent: "dev", model: "anthropic/claude-sonnet-5-5", jobId: "1a2b3c4d" })]);
+  });
+
+  it("names no agent or model for a task an agent started itself: the call carries neither (the job store and the feed say)", () => {
+    const s = stepsOf([user("u1", "go"), asst("a1", [tool("a1", "agent_start_task", { title: "Review", project: "p" }, "completed", 'Started "Review" in Envie (task 9f8e7d6c, branch wm/review). Its result will arrive as a later message.'), text("a1", "ok")])]).steps.get("a1")!;
+    expect(s.rows[0].tasks).toEqual([expect.objectContaining({ title: "Review", agent: null, model: null, jobId: "9f8e7d6c" })]);
+  });
+
+  const QUEUED = "Queued: all background slots are busy. It is number 2 in line and starts by itself when a slot frees; its result comes back to this chat like any task. Do not schedule a retry and do not hand it off again. To cancel it, stop it like a running task. (job job_0a1b2c3d-1111-4222-8333-444455556666)";
+
+  it("reads the real job_<uuid> id from the box's answers: queued, handed to, started", () => {
+    const row = (name: string, input: Record<string, unknown>, out: string) => stepsOf([user("u1", "go"), asst("a1", [tool("a1", name, input, "completed", out), text("a1", "ok")])]).steps.get("a1")!.rows[0].tasks[0];
+    expect(row("agent_handoff", { agent: "dev", title: "Q", brief: "b" }, QUEUED)).toMatchObject({ jobId: "job_0a1b2c3d-1111-4222-8333-444455556666", queued: true });
+    expect(row("agent_handoff", { agent: "dev", title: "H", brief: "b" }, "Handed to Dev (job job_0a1b2c3d-1111-4222-8333-777788889999). Its result will arrive as a later message.")).toMatchObject({ jobId: "job_0a1b2c3d-1111-4222-8333-777788889999", queued: false });
+    expect(row("agent_start_task", { title: "S", project: "p" }, 'Started "S" in Envie (task job_0a1b2c3d-1111-4222-8333-aaaabbbbcccc, branch agent/dev/s). Its result will arrive as a later message.')).toMatchObject({ jobId: "job_0a1b2c3d-1111-4222-8333-aaaabbbbcccc", queued: false });
+  });
+
+  it("counts a queued task as started (the call worked) but marks it queued, so nothing started in the window is taken for it", () => {
+    const s = stepsOf([user("u1", "go"), asst("a1", [tool("a1", "agent_handoff", { agent: "dev", title: "Q", brief: "b" }, "completed", QUEUED), text("a1", "ok")])]).steps.get("a1")!;
+    expect(s.line).toBe("1 step · 1 task started");
+    expect(s.rows[0].tasks[0].queued).toBe(true);
+  });
+
+  it("does not count a refused handoff as a task started (the tool answers a refusal as a sentence)", () => {
+    const s = stepsOf([user("u1", "go"), asst("a1", [tool("a1", "agent_handoff", { agent: "dev", title: "X", brief: "b" }, "completed", "Not handed off: No agent named @dev"), text("a1", "ok")])]).steps.get("a1")!;
+    expect(s.line).toBe("1 step");
+    expect(s.rows[0].tasks).toEqual([]);
+  });
+
+  it("labels a refused task start as not started, not as started", () => {
+    const s = stepsOf([user("u1", "go"), asst("a1", [tool("a1", "agent_start_task", { title: "A", project: "p" }, "completed", "Not started: The user declined the task"), tool("a1", "read", { filePath: "/p/a.ts" }), text("a1", "x")])]).steps.get("a1")!;
+    expect(s.rows[0].detail).toContain("Task not started: A");
+    expect(s.rows[0].tasks).toEqual([]);
+  });
+});
+
 describe("stabilizeSteps", () => {
   it("hands back the same objects while their content is the same, and the same map when nothing moved", () => {
-    const first = stabilizeSteps(null, stepsOf(BASE).steps);
-    const second = stabilizeSteps(first, stepsOf(BASE).steps);
+    const shown = viewed(BASE);
+    const first = stabilizeSteps(null, stepsOfShown(shown).steps);
+    const second = stabilizeSteps(first, stepsOfShown(shown).steps);
     expect(second).toBe(first);
     expect(second.get("a2")).toBe(first.get("a2"));
   });
-  it("replaces only the summary that changed", () => {
+  it("replaces only the summary that changed (a message that changed is a new object; the others keep theirs)", () => {
     const q = tool("b1", "read", { filePath: "/p/q.ts" });
-    const two = [...BASE, user("u2", "more"), asst("b1", [q, text("b1", "ok")])];
-    const first = stabilizeSteps(null, stepsOf(two).steps);
-    const more = [...BASE, user("u2", "more"), asst("b1", [q, tool("b1", "read", { filePath: "/p/r.ts" }), text("b1", "ok")])];
-    const next = stabilizeSteps(first, stepsOf(more).steps);
+    const shownTwo = viewed([...BASE, user("u2", "more"), asst("b1", [q, text("b1", "ok")])]);
+    const first = stabilizeSteps(null, stepsOfShown(shownTwo).steps);
+    const [, b1More] = viewed([user("u2", "more"), asst("b1", [q, tool("b1", "read", { filePath: "/p/r.ts" }), text("b1", "ok")])]);
+    const next = stabilizeSteps(first, stepsOfShown([...shownTwo.slice(0, 4), b1More]).steps);
     expect(next).not.toBe(first);
     expect(next.get("a2")).toBe(first.get("a2"));
     expect(next.get("b1")).not.toBe(first.get("b1"));
     expect(next.get("b1")!.steps).toBe(2);
+  });
+  it("a call whose output arrived is a change: the row opens the output, so it must not keep the old part", () => {
+    const pending = asst("a1", [tool("a1", "read", { filePath: "/p/a.ts" }, "running", ""), text("a1", "ok")]);
+    const shownA = viewed([user("u1", "go"), pending]);
+    const first = stabilizeSteps(null, stepsOfShown(shownA).steps);
+    const done = { ...shownA[1], parts: shownA[1].parts.map((p) => (p.type === "tool" ? ({ ...p, state: { ...(p as unknown as { state: object }).state, status: "completed", output: "OUT" } } as typeof p) : p)) };
+    const next = stabilizeSteps(first, stepsOfShown([shownA[0], done]).steps);
+    expect(next.get("a1")).not.toBe(first.get("a1"));
   });
   it("NO_STEPS is empty", () => expect(NO_STEPS.size).toBe(0));
 });

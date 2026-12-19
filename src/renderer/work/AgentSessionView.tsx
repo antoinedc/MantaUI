@@ -162,7 +162,7 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
                 {(steps.length > 0 || head.now) && (
                   <ol className="wm-step-list wm-step-list-session" aria-label="Steps">
                     {steps.map((r) => (
-                      <StepItem key={r.key} row={r} />
+                      <StepItem key={r.key} row={r} showThinking={false} />
                     ))}
                     {head.now && (
                       <li className="wm-step wm-step-now">
