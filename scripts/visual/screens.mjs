@@ -1613,10 +1613,8 @@ const WM_MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
 const WM_NARROW = { width: 390, height: 844 };
 const wmMockup = (route) => async (page) => {
   await page.evaluate((r) => { location.hash = r; }, route);
-  if (await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)) {
-    const dark = page.locator("#dk");
-    if ((await dark.getAttribute("aria-pressed")) !== "true") await dark.click();
-  }
+  // what the mockup's own Dark button does (that button is not shown under 760 px)
+  await page.evaluate(() => { if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.style.colorScheme = "dark"; });
   await page.mouse.move(0, 0);
 };
 
