@@ -3,8 +3,8 @@
 // done row; a failure keeps the choice and offers "Send again"; a decision that was settled elsewhere says so and goes.
 //
 // The card knows nothing about the box: `onAnswer` / `onDismiss` do the call and return the row that is left, or throw the sentence that says why not (a refusal
-// the box words, a box that can't be reached). The decision's Context link is not drawn: its panel is a later part of this build (P4), and a control with
-// nothing behind it is not rendered (UI build plan §0 rule 2).
+// the box words, a box that can't be reached). The question is the link to its Context panel (P4, `DecisionContextPanel`): it is a button only where `onContext` is given (the box
+// named a context for it and can read it), and plain text otherwise, because a control with nothing behind it is not rendered (UI build plan §0 rule 2).
 
 import { useId, useRef, useState } from "react";
 import { Button } from "../Button";
@@ -18,8 +18,10 @@ const OWN = "own";
 
 const sentence = (e: unknown) => errText(e).replace(/[.\s]+$/, "");
 
-export function DecisionCard({ decision, projectName, onAnswer, onDismiss, onDone }: {
+export function DecisionCard({ decision, projectName, onAnswer, onDismiss, onDone, onContext }: {
   decision: Decision;
+  /** Open this decision's Context panel. Not given where there is none to open: the question is then plain text. */
+  onContext?: (d: Decision) => void;
   /** Shown before the meta line where the list mixes projects (Home); left out inside a project. */
   projectName?: string | null;
   onAnswer: (d: Decision, a: Answer) => Promise<Settled>;
@@ -94,7 +96,15 @@ export function DecisionCard({ decision, projectName, onAnswer, onDismiss, onDon
           {decision.asked}
         </span>
       </div>
-      <h3 className="wm-ask-q">{decision.title}</h3>
+      <h3 className="wm-ask-q">
+        {onContext ? (
+          <button type="button" className="wm-ask-link" title="Why this decision is needed" onClick={() => onContext(decision)}>
+            {decision.title}
+          </button>
+        ) : (
+          decision.title
+        )}
+      </h3>
       {decision.about && (
         <p className="wm-ask-about">
           <TaskRefs text={decision.about} project={decision.project} disabled={busy != null} />

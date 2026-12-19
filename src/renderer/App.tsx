@@ -72,6 +72,10 @@ import type { WmView } from "./shell/wmView";
 import { keepWmView, useWmProject } from "./shell/useWmProject";
 import { Overview } from "./work/Overview";
 import { ArtifactPanels } from "./work/ArtifactPanels";
+import { DecisionContextPanel } from "./work/DecisionContextPanel";
+import { AgentSessionView } from "./work/AgentSessionView";
+import { SessionsTab } from "./work/SessionsTab";
+import { TerminalBar } from "./work/TerminalBar";
 import { ArtifactsScreen } from "./work/ArtifactsScreen";
 import { ProjectTopBar } from "./work/ProjectTopBar";
 import { WorkTaskPanel } from "./work/TaskPanel";
@@ -495,7 +499,10 @@ function Shell() {
   const wmProject = useWmProject({ wm, wmView, setWmView, blocked: routinesView != null || agentsView != null, activeChatSessionId });
   const wmProjectOverview = wmProject.view?.tab === "overview";
   const wmProjectArtifacts = wmProject.view?.tab === "artifacts";
-  const paneAside = routinesView != null || agentsView != null || wmHome || wmTeamView != null || wmArtifactsPage || wmSchedulesView != null || wmProjectOverview || wmProjectArtifacts;
+  // Sessions (P5): the tab and an agent's view are pages of the new shell; a terminal opened from it is today's terminal window, so it is not an aside
+  const wmSession = wmProject.view?.tab === "sessions" ? (wmProject.view.session ?? null) : null;
+  const wmProjectSessions = wmProject.view?.tab === "sessions" && wmSession?.kind !== "terminal";
+  const paneAside = routinesView != null || agentsView != null || wmHome || wmTeamView != null || wmArtifactsPage || wmSchedulesView != null || wmProjectOverview || wmProjectArtifacts || wmProjectSessions;
   const railPage: RailPage = settingsOpen ? "settings" : routinesView || wmSchedulesView ? "schedules" : agentsView || wmTeamView ? "team" : wmArtifactsPage ? "artifacts" : wmHome ? "home" : wmProject.view ? "project" : null;
 
   // BET-730: record the active chat in an effect, not during render (render-
@@ -2380,12 +2387,24 @@ function Shell() {
         {/* Narrow new shell (plan row 27): the ≡ above any page that has no top bar of its own (Home has its own). It is the shell's, not the chat header's. */}
         {narrowWm && !wmHome && wmTeamView == null && !wmArtifactsPage && wmSchedulesView == null && !wmProject.view && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
         {/* A project's page (P2): its own top bar (breadcrumb and tabs) over whichever tab is showing. */}
-        {wmProject.view && (
+        {wmProject.view && wmSession == null && (
           <ProjectTopBar
             name={wmProject.name}
             tab={wmProject.view.tab}
             busy={wmProject.busy}
             onTab={(t) => void wmProject.selectTab(t)}
+            onOpenMenu={narrowWm ? () => setWmDrawerOpen(true) : undefined}
+            menuOpen={wmDrawerOpen}
+          />
+        )}
+        {/* A terminal opened from the Sessions tab (P5): today's terminal, full height, under a bar of its own. */}
+        {wmProject.view && wmSession?.kind === "terminal" && (
+          <TerminalBar
+            project={wmProject.name}
+            tmuxSession={wmSession.tmuxSession}
+            windowIndex={wmSession.windowIndex}
+            onChat={() => void wmProject.selectTab("conversation")}
+            onClose={() => wmProject.sessions?.back()}
             onOpenMenu={narrowWm ? () => setWmDrawerOpen(true) : undefined}
             menuOpen={wmDrawerOpen}
           />
@@ -2517,9 +2536,23 @@ function Shell() {
                 {wmHome && <Home needs={needs} onOpenNeedsPage={() => setAgentsView({ page: "needs" })} onOpenProject={wmProject.open} onOpenMenu={narrowWm ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
               </PanelShell>
               {/* A project's Overview (P2): the same slot. Its Conversation and File explorer tabs are the chat panel above. */}
-              <PanelShell key="wm-project" active={wmProjectOverview || wmProjectArtifacts}>
+              <PanelShell key="wm-project" active={wmProjectOverview || wmProjectArtifacts || wmProjectSessions}>
                 {wmProjectOverview && wmProject.view && <Overview key={wmProject.view.slug} slug={wmProject.view.slug} name={wmProject.name} needs={needs} onOpenNeedsPage={() => setAgentsView({ page: "needs" })} />}
                 {wmProjectArtifacts && wmProject.view && <ArtifactsScreen key={wmProject.view.slug} project={{ slug: wmProject.view.slug, name: wmProject.name }} />}
+                {wmProjectSessions && wmProject.view && wmProject.sessions && wmSession == null && <SessionsTab key={wmProject.view.slug} slug={wmProject.view.slug} name={wmProject.name} tasks={fleetTasks} actions={wmProject.sessions} />}
+                {wmProjectSessions && wmProject.view && wmProject.sessions && wmSession?.kind === "agent" && (
+                  <AgentSessionView
+                    key={`${wmProject.view.slug}:${wmSession.key}`}
+                    slug={wmProject.view.slug}
+                    name={wmProject.name}
+                    sessionKey={wmSession.key}
+                    tasks={fleetTasks}
+                    onBack={wmProject.sessions.back}
+                    onOpenTerminal={wmProject.sessions.openTerminal}
+                    onOpenMenu={narrowWm ? () => setWmDrawerOpen(true) : undefined}
+                    menuOpen={wmDrawerOpen}
+                  />
+                )}
               </PanelShell>
               {/* The global Artifacts screen (P3): the same slot. */}
               <PanelShell key="wm-artifacts" active={wmArtifactsPage}>
@@ -2553,6 +2586,7 @@ function Shell() {
       {/* The task side panel of the new shell (P2): one for the whole app; anything that names a task opens it (work/taskPanelStore). */}
       {wm && <WorkTaskPanel onShowWhere={wmProject.showWhere} />}
       {wm && <ArtifactPanels onShowWhere={wmProject.showWhere} />}
+      {wm && <DecisionContextPanel />}
       {/* BET-659: the Artifacts panel — a fixed-width sibling of <main>, so a
           chat pane is required for it to show (there's no panel to open in a
           terminal). The outer shell is already `flex` and <main> is

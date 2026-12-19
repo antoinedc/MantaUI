@@ -12,7 +12,7 @@ import { nowMs } from "../clock";
 import { leadAgent } from "../agentDispatch";
 import { usePackageAgents } from "../packageAgents";
 import { Activity } from "./Activity";
-import { InstructBox } from "./InstructBox";
+import { InstructBox, canTell } from "./InstructBox";
 import { NeedsSection } from "./NeedsSection";
 import { ReadState } from "./ReadState";
 import { ReadySection } from "./ReadySection";
@@ -21,9 +21,6 @@ import { visitOf } from "./projectVisit";
 import { TaskRefs } from "./TaskRefs";
 import { needsOfProject, statusSentence } from "./projectView";
 import { useWorkRead } from "./useWorkRead";
-
-/** The box (and the transport) can take a message for the project's conversation: otherwise the instruct box is not drawn. */
-const canTell = (): boolean => typeof window.api.agentsOpenProjectChat === "function" && typeof window.api.opencodePrompt === "function";
 
 /** How long the page is on screen before the project counts as looked at. */
 export const LOOKED_AFTER_MS = 2000;

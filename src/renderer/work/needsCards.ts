@@ -33,6 +33,10 @@ export type Decision = {
   /** Is "Something else" offered (the box refuses a typed answer for a choice of who sorts, which projects, …). */
   allowOwn: boolean;
   source: { kind: "wait"; wait: NeedsYouItemWait } | { kind: "question"; question: TaskQuestion };
+  /** What `needs:context` is asked with, when the box named one (W5b); null: the decision has no Context panel. */
+  contextKey: string | null;
+  /** The words the box already has for it, shown as "The agent's own words" while its context isn't written: the hold's text, else the question. */
+  own: string;
 };
 
 /** Something waiting that the card can't answer; the row opens today's Needs you page. */
@@ -63,6 +67,8 @@ function waitDecision(w: NeedsYouItemWait, now: number, leadName: string): Decis
     options: labels.map((label, i) => ({ label, value: values[i] ?? label, recommended: label === w.recommended })),
     allowOwn: !w.choiceOnly,
     source: { kind: "wait", wait: w },
+    contextKey: w.contextKey ?? null,
+    own: w.text.trim() || title,
   };
 }
 
@@ -80,6 +86,8 @@ function questionDecision(q: TaskQuestion, now: number): Decision | null {
     options: one.options.map((o) => ({ label: stripRecommended(o.label), value: o.label, description: o.description || undefined, recommended: isRecommended(o.label) })),
     allowOwn: true,
     source: { kind: "question", question: q },
+    contextKey: q.contextKey ?? null,
+    own: one.question || "A question for you",
   };
 }
 

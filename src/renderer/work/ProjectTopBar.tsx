@@ -1,7 +1,8 @@
-// The project page's top bar (UI build plan row 3, P2; mockup `#project .top`): "Projects / Envie" and the tabs Overview · Conversation · Artifacts · File explorer. Conversation is today's chat
-// panel and File explorer today's Explorer (App shows them; this bar only says which one). Artifacts (P3) is drawn where the box can list artifacts; Sessions is the tab of P5: not drawn until it exists.
+// The project page's top bar (UI build plan row 3, P2; mockup `#project .top`): "Projects / Envie" and the tabs Overview · Conversation · Artifacts · Sessions · File explorer. Conversation is today's chat
+// panel and File explorer today's Explorer (App shows them; this bar only says which one). Artifacts (P3) is drawn where the box can list artifacts, Sessions (P5) where it can list the box's
+// sessions and name the project's conversation.
 //
-// The three are a navigation, not a tablist: each one shows a different screen (the new Overview, today's chat panel, today's Explorer), and the `tabs` guide says "DO NOT use this or the
+// The tabs are a navigation, not a tablist: each one shows a different screen (the new Overview, today's chat panel, today's Explorer), and the `tabs` guide says "DO NOT use this or the
 // WAI-ARIA tabs pattern for page navigation, even if it is intended to be presented as a tabbed interface". So they are buttons in a labelled `<nav>`, the one being shown marked with
 // `aria-current="page"` (and, besides the colour, by its raised pill; in forced colours by an underline). That also needs no tab panel around the chat and the Explorer, which are not this
 // file's. Under 760 px the breadcrumb collapses to the project and the buttons scroll sideways.
@@ -15,11 +16,16 @@ const TABS: Array<{ id: ProjectTab; label: string }> = [
   { id: "overview", label: "Overview" },
   { id: "conversation", label: "Conversation" },
   { id: "artifacts", label: "Artifacts" },
+  { id: "sessions", label: "Sessions" },
   { id: "files", label: "File explorer" },
 ];
 
 /** A tab is drawn only where its screen can read what it shows: Artifacts needs the box's artifact list (an older transport has none, and a tab to nothing is not drawn). */
-const drawn = (id: ProjectTab): boolean => id !== "artifacts" || typeof window.api.artifactsAll === "function";
+const drawn = (id: ProjectTab): boolean => {
+  if (id === "artifacts") return typeof window.api.artifactsAll === "function";
+  if (id === "sessions") return typeof window.api.agentsTasks === "function" && typeof window.api.agentsOpenProjectChat === "function";
+  return true;
+};
 
 export function ProjectTopBar({ name, tab, busy = null, onTab, onOpenMenu, menuOpen = false }: {
   name: string;
