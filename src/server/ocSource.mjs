@@ -29,13 +29,13 @@ const store = new AsyncLocalStorage();
 /** @type {Map<string, { label: string, cap: number|null, inFlight: number, peak: number, waiting: { grant: () => void }[] }>} */
 const sources = new Map();
 
+// A source keeps the cap it was created with. Two kinds of caller must never share a name with different caps (a person's read and a
+// background flood under one label made one of them queue behind the other, or lifted the cap): give each its own label.
 function sourceFor(label, cap) {
   let s = sources.get(label);
   if (!s) {
     s = { label, cap, inFlight: 0, peak: 0, waiting: [] };
     sources.set(label, s);
-  } else {
-    s.cap = cap;
   }
   return s;
 }
@@ -44,7 +44,8 @@ const NONE = sourceFor("(none)", null);
 
 /**
  * Run `fn` with every opencode request it makes (however deep) attributed to `label`. `cap`: the most that may be in flight at once
- * (null: counted, not limited). Returns what `fn` returns.
+ * (null: counted, not limited); only the call that creates a label sets it, later calls under the same label keep that cap. Returns what
+ * `fn` returns.
  */
 export function runAsOcSource(label, fn, { cap = null } = {}) {
   return store.run(sourceFor(String(label), Number.isInteger(cap) && cap > 0 ? cap : null), fn);

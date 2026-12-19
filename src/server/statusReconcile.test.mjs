@@ -196,3 +196,28 @@ test("start() runs the pass on an unref'd interval and stop() ends it", async ()
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(h.w.reads.length, n, "stopped");
 });
+
+test("a permission waiting for its second look is forgotten once its session is read and no longer lists it (a partial periodic pass must not keep it for ever)", async () => {
+  const active = Array.from({ length: 100 }, (_, i) => `ses_${i}`); // more than one periodic pass reads (40)
+  const h = harness({ world: { active, perms: { ses_0: [perm("ses_0")] } }, autoAllow: true });
+  const readsOf0 = () => h.w.reads.filter((r) => r === "perm:ses_0").length;
+  await h.reconciler.run({ reason: "periodic" });
+  assert.equal(readsOf0(), 1, "the first pass read ses_0 and saw the permission");
+  assert.equal(h.interp.getState("ses_0").permissions.length, 0, "first sight under trust mode: not shown yet");
+  h.w.perms = {}; // answered elsewhere
+  for (let i = 0; i < 6 && readsOf0() < 2; i++) await h.reconciler.run({ reason: "periodic" });
+  assert.equal(readsOf0(), 2, "ses_0 was read again, and no longer lists it");
+  // the same id shows up again later: it is new, so it gets its first look, not an instant adoption on a stale memory
+  h.w.perms = { ses_0: [perm("ses_0")] };
+  await h.reconciler.run({ reason: "reconnect" });
+  assert.equal(h.interp.getState("ses_0").permissions.length, 0, "treated as newly seen");
+});
+
+test("a permission waiting for its second look in a session a partial periodic pass did not read is still waiting at the next pass", async () => {
+  const active = Array.from({ length: 100 }, (_, i) => `ses_${i}`);
+  const h = harness({ world: { active, perms: { ses_0: [perm("ses_0")] } }, autoAllow: true });
+  await h.reconciler.run({ reason: "reconnect" }); // reads all 100: per_1 seen once
+  assert.equal(h.interp.getState("ses_0").permissions.length, 0);
+  await h.reconciler.run({ reason: "periodic" }); // reads 40 (including ses_0): still there, so shown
+  assert.equal(h.interp.getState("ses_0").permissions.length, 1);
+});

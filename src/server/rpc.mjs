@@ -478,10 +478,12 @@ export async function dispatch(handlers, channel, args) {
   if (!fn) throw new Error(`unknown rpc channel: ${channel}`);
   // A person's send, answer, Stop or pending-ask read takes the interactive lane to opencode, never the main pool's queue (ocLane.mjs).
   if (isInteractiveCall(channel, args)) return runAsOcSource(`rpc:${channel}`, () => runInteractive(() => fn(...args)));
-  // Every other rpc is counted under its channel (`[latency] oc-req`); the app's start-up fan-out over every chat session
-  // (`{ background: true }`) may have only a few reads in flight, so it can never fill the main pool for the reads a person is waiting on.
+  // Every other rpc is counted under its channel (`[latency] oc-req`). The app's start-up fan-out over every chat session
+  // (`{ background: true }`) is its OWN source, capped at a few reads in flight, so it can never fill the main pool for the reads a person is
+  // waiting on, and a person's read of the same channel is never held behind it (ocSource.mjs).
   const background = (channel === "opencode:permissions" || channel === "opencode:questions") && args?.[1]?.background === true;
-  return runAsOcSource(`rpc:${channel}`, () => fn(...args), { cap: background ? BACKGROUND_RPC_CAP : null });
+  if (background) return runAsOcSource(`rpc:${channel}:background`, () => fn(...args), { cap: BACKGROUND_RPC_CAP });
+  return runAsOcSource(`rpc:${channel}`, () => fn(...args));
 }
 
 // Build the full handler map. Accepts { tmux, oc, pty, bus, local, authPair, push, serverVersion, runServerSelfUpdate } where:

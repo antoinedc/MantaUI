@@ -9324,15 +9324,16 @@ export function createAgentsEngine({
   /**
    * Every chat window of every workspace with its session read, most recently active first (the order both "led chat" questions are answered in).
    * One opencode read per window, and a box has hundreds of windows: the reads run a few at a time (never all at once in the main pool's
-   * queue: box saturation 2026-12-19), callers that arrive while a pass runs share it, and a background caller that can live with a
-   * minute-old picture (`maxAgeMs`: the supervisor, the sidebar's nesting) is answered from the last pass.
+   * queue: box saturation 2026-12-19). A caller that can live with a minute-old picture (`maxAgeMs`: the supervisor, the sidebar's nesting) is
+   * answered from the last pass, or joins the one under way. A caller that wants a FRESH list (maxAgeMs 0) never gets a pass that began before
+   * its call: it waits for the one under way, then shares ONE new pass with every other fresh caller that arrived meanwhile.
    */
   const CHAT_WINDOW_READS = 4;
-  let chatWindowsRead = null;
+  let chatWindowsRead = null; // the pass under way
+  let chatWindowsNext = null; // the pass that starts when it ends, for the fresh callers that arrived meanwhile
   let chatWindowsKept = null; // { at, list }
-  async function chatWindowsByActivity({ maxAgeMs = 0 } = {}) {
-    if (maxAgeMs > 0 && chatWindowsKept && now() - chatWindowsKept.at < maxAgeMs) return chatWindowsKept.list;
-    chatWindowsRead ??= (async () => {
+  function startChatWindowsPass() {
+    const pass = (async () => {
       const projects = (await tmux.listProjects()) ?? [];
       const windows = projects.flatMap((p) => (p.windows ?? []).filter((w) => typeof w?.opencodeSessionId === "string" && w.opencodeSessionId).map((w) => ({ tmuxSession: p.tmuxSession, windowIndex: w.index ?? 0, sessionId: w.opencodeSessionId })));
       const read = await mapWithLimit(windows, CHAT_WINDOW_READS, async (w) => {
@@ -9346,8 +9347,21 @@ export function createAgentsEngine({
       const list = read.filter(Boolean).sort((a, b) => b.at - a.at || b.windowIndex - a.windowIndex);
       chatWindowsKept = { at: now(), list };
       return list;
-    })().finally(() => { chatWindowsRead = null; });
-    return chatWindowsRead;
+    })().finally(() => { if (chatWindowsRead === pass) chatWindowsRead = null; });
+    chatWindowsRead = pass;
+    return pass;
+  }
+  function chatWindowsByActivity({ maxAgeMs = 0 } = {}) {
+    if (maxAgeMs > 0) {
+      if (chatWindowsKept && now() - chatWindowsKept.at < maxAgeMs) return Promise.resolve(chatWindowsKept.list);
+      return chatWindowsRead ?? chatWindowsNext ?? startChatWindowsPass();
+    }
+    if (!chatWindowsRead) return startChatWindowsPass();
+    chatWindowsNext ??= chatWindowsRead.catch(() => {}).then(() => {
+      chatWindowsNext = null;
+      return startChatWindowsPass();
+    });
+    return chatWindowsNext;
   }
   /** The chat Manta leads in this project that a question can be asked in: the most recently active one. null when none is open. */
   async function trackerLedChat(project) {

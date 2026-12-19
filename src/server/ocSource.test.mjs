@@ -229,3 +229,50 @@ test("status reconcile: a periodic pass over 100 active sessions reads the asks 
   await rec.run({ reason: "reconnect" });
   assert.equal(asked.length, 100, "a reconnect pass seeds the box from everything");
 });
+
+test("a source keeps the cap it was created with: a later call under the same label neither lifts nor lowers it", async () => {
+  const seen = countingTransport();
+  try {
+    await runAsOcSource("keeps-its-cap", () => oc.listActiveSessionIds(), { cap: 2 });
+    await runAsOcSource("keeps-its-cap", () => Promise.all(Array.from({ length: 30 }, () => oc.listActiveSessionIds())), { cap: null });
+    assert.equal(seen.peak, 2, "the second call did not lift the cap");
+    assert.equal(ocSourceStats().find((s) => s.label === "keeps-its-cap").cap, 2);
+  } finally {
+    oc._setOcTransport(null);
+  }
+});
+
+test("a person's ask read is let through at once during a capped start-up flood of 300, and the flood stays at 4 in flight", async () => {
+  const held = [];
+  let now = 0;
+  let peak = 0;
+  oc._setOcTransport(() => new Promise((resolve) => {
+    now += 1;
+    peak = Math.max(peak, now);
+    held.push(() => { now -= 1; resolve(json()); });
+  }));
+  try {
+    const handlers = {
+      "opencode:permissions": async (_sid, opts) => Promise.all(Array.from({ length: opts?.background ? 300 : 1 }, () => oc.listActiveSessionIds())),
+    };
+    const flood = dispatch(handlers, "opencode:permissions", ["ses_1", { background: true }]);
+    await sleep(30);
+    assert.equal(held.length, 4, "the flood has exactly 4 in flight");
+    assert.equal(ocSourceWaiting(), 296);
+    const person = dispatch(handlers, "opencode:permissions", ["ses_1"]);
+    await sleep(30);
+    assert.equal(held.length, 5, "the person's read reached opencode at once, beside the flood's 4");
+    held.shift()(); // anyone's request answering must not change who is capped
+    assert.equal(ocSourceStats().find((s) => s.label === "rpc:opencode:permissions:background").cap, 4);
+    assert.equal(ocSourceStats().find((s) => s.label === "rpc:opencode:permissions").cap, null);
+    for (let i = 0; i < 2000 && (held.length > 0 || ocSourceWaiting() > 0); i++) {
+      held.splice(0).forEach((release) => release());
+      await sleep(1);
+    }
+    await Promise.all([flood, person]);
+    assert.ok(peak <= 5, `never more than the flood's 4 plus the person's 1 (saw ${peak})`);
+  } finally {
+    held.splice(0).forEach((release) => release());
+    oc._setOcTransport(null);
+  }
+});
