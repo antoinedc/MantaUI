@@ -4,7 +4,7 @@
 //
 // A project card opens the project's page (P2).
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { NeedsYou } from "../../shared/types";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { nowMs } from "../clock";
@@ -17,7 +17,7 @@ import type { OtherNeed } from "./needsCards";
 import { ReadState } from "./ReadState";
 import { ReadySection } from "./ReadySection";
 import { StatusLogo } from "./StatusLogo";
-import { cardSentence, greeting, homeLede, logoForStatus, stripBars } from "./homeView";
+import { applyProjectOrder, cardSentence, greeting, homeLede, logoForStatus, orderProjects, stripBars } from "./homeView";
 import { useWorkRead } from "./useWorkRead";
 
 export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = false }: {
@@ -40,6 +40,10 @@ export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = 
 
   const data = home.data;
   const names = useMemo(() => new Map((data?.projects ?? []).map((p) => [p.slug, p.name])), [data]);
+  // The cards' order is taken once, from the first answer of this visit (Home mounts again each time the person comes back to it): a live update changes what a card says, never where it is.
+  const order = useRef<string[] | null>(null);
+  if (order.current == null && data != null) order.current = orderProjects(data.projects);
+  const projects = useMemo(() => (data && order.current ? applyProjectOrder(data.projects, order.current) : []), [data]);
   const noProjects = data != null && data.projects.length === 0;
   // no projects at all: today's "new project" screen (the draft layer over this page), not an empty Home
   useEffect(() => {
@@ -77,7 +81,7 @@ export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = 
               <section className="wm-sec" aria-labelledby="wm-projects-h">
                 <h2 id="wm-projects-h">Projects</h2>
                 <div className="wm-grid">
-                  {data.projects.map((p) => {
+                  {projects.map((p) => {
                     const line = cardSentence(p, nowMs());
                     return (
                       <button key={p.slug} type="button" className="wm-card wm-pc" data-testid="wm-project-card" data-slug={p.slug} onClick={() => onOpenProject(p.slug)}>

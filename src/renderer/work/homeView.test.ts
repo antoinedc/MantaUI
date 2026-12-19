@@ -1,9 +1,10 @@
 // Home and sidebar words and numbers (UI build plan A1.1, A1.2): the logo is the status, a quiet box says nothing, the strip is the mockup's, the rail's badges are `work:counts`.
 
 import { describe, expect, it } from "vitest";
-import { cardSentence, greeting, homeLede, lastActiveFromStrip, logoForStatus, railProjects, stripBars } from "./homeView";
+import { applyProjectOrder, cardSentence, greeting, homeLede, lastActiveFromStrip, logoForStatus, orderProjects, railProjects, stripBars } from "./homeView";
 import { timeText } from "./projectView";
 import { countsData, facts, homeData, STRIP } from "./homeFixtures";
+import type { WorkHome } from "../../shared/workTypes";
 
 describe("greeting", () => {
   it("follows the hour of the device", () => {
@@ -104,5 +105,78 @@ describe("railProjects (A1.1: badges equal work:counts)", () => {
     expect(rows.map((r) => r.slug)).toEqual(["envie", "leasebot", "cantina"]);
     expect(rows[0]).toMatchObject({ logo: "you", needs: 0, ready: 0 });
     expect(railProjects(null, countsData())).toEqual([]);
+  });
+});
+
+describe("orderProjects (Home's cards, most important first)", () => {
+  const ZERO = STRIP.map(() => 0);
+  const at = (hoursAgo: number) => ZERO.map((_, i) => (i === ZERO.length - 1 - hoursAgo ? 1 : 0)); // one finished run, that many hours ago
+  const proj = (name: string, f: Partial<WorkHome["box"]["facts"]> = {}, strip = ZERO, status: WorkHome["projects"][number]["status"] = "quiet"): WorkHome["projects"][number] => ({
+    slug: name.toLowerCase(),
+    name,
+    status,
+    facts: facts(f),
+    strip,
+  });
+  const order = (...ps: WorkHome["projects"]) => orderProjects(ps);
+
+  it("needs you first (a chat waiting for a permission is already in `needs`), then failed, blocked, running, recently active, quiet", () => {
+    const got = order(
+      proj("Quiet"),
+      proj("Recent", {}, at(3)),
+      proj("Running", { running: 1 }),
+      proj("Blocked", { waits: [{ kind: "plan", provider: "Codex", count: 1 }] }),
+      proj("Failed", { failedOpen: 1 }),
+      proj("Needs", { needs: 1 }),
+    );
+    expect(got).toEqual(["needs", "failed", "blocked", "running", "recent", "quiet"]);
+  });
+
+  it("a project that needs you beats one that failed, even when it also runs a lot and failed too", () => {
+    expect(order(proj("Alpha", { failedOpen: 3, running: 9 }), proj("Zed", { needs: 1 }))).toEqual(["zed", "alpha"]);
+  });
+
+  it("blocked is a plan, budget or couldn't-start wait or the blocked status; waiting for a free slot is the box being busy, not blocked", () => {
+    expect(order(proj("Slots", { waits: [{ kind: "slots", count: 2 }] }), proj("Budget", { waits: [{ kind: "budget", count: 1 }] }), proj("Other", { waits: [{ kind: "other", count: 1 }] }), proj("Status", {}, ZERO, "blocked"))).toEqual(["budget", "other", "status", "slots"]);
+  });
+
+  it("a blocked project that also runs is blocked, above a project that only runs", () => {
+    expect(order(proj("Alpha", { running: 5 }), proj("Zed", { running: 1, waits: [{ kind: "budget", count: 1 }] }))).toEqual(["zed", "alpha"]);
+  });
+
+  it("more running first", () => {
+    expect(order(proj("Alpha", { running: 1 }), proj("Zed", { running: 4 }), proj("Mid", { running: 2 }))).toEqual(["zed", "mid", "alpha"]);
+  });
+
+  it("recently active: the latest hour with a finished run first, whatever the earlier hours hold", () => {
+    expect(order(proj("Old", {}, at(20)), proj("Now", {}, at(0)), proj("Busy-long-ago", {}, ZERO.map((_, i) => (i < 3 ? 9 : 0))), proj("Two", {}, at(2)))).toEqual(["now", "two", "old", "busy-long-ago"]);
+  });
+
+  it("quiet projects (nothing in the strip) come last, alphabetically, after the active ones", () => {
+    expect(order(proj("Zulu"), proj("Alpha"), proj("Mike", {}, at(23)))).toEqual(["mike", "alpha", "zulu"]);
+  });
+
+  it("ties break by name, ignoring case, then slug", () => {
+    expect(order(proj("beta", { needs: 1 }), proj("Alpha", { needs: 1 }), proj("Gamma", { needs: 3 }))).toEqual(["alpha", "beta", "gamma"]);
+    expect(order(proj("b", { running: 2 }), proj("A", { running: 2 }))).toEqual(["a", "b"]);
+    expect(order(proj("B", {}, at(1)), proj("A", {}, at(1)))).toEqual(["a", "b"]);
+    const same = [{ ...proj("Same"), slug: "s2" }, { ...proj("Same"), slug: "s1" }];
+    expect(orderProjects(same)).toEqual(["s1", "s2"]);
+  });
+
+  it("does not change the list it is given", () => {
+    const ps = [proj("B"), proj("A", { needs: 1 })];
+    orderProjects(ps);
+    expect(ps.map((p) => p.slug)).toEqual(["b", "a"]);
+  });
+});
+
+describe("applyProjectOrder (the snapshot Home keeps)", () => {
+  const p = (slug: string) => ({ slug });
+  it("lists the projects as the snapshot has them", () => {
+    expect(applyProjectOrder([p("a"), p("b"), p("c")], ["c", "a", "b"]).map((x) => x.slug)).toEqual(["c", "a", "b"]);
+  });
+  it("puts a project the snapshot doesn't know at the end, in the order the box sent it, and drops one that is gone", () => {
+    expect(applyProjectOrder([p("new2"), p("a"), p("new1"), p("b")], ["gone", "b", "a"]).map((x) => x.slug)).toEqual(["b", "a", "new2", "new1"]);
   });
 });
