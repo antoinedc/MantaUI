@@ -1388,6 +1388,26 @@ test("the timer is armed for the earliest wake and re-armed after a write", asyn
   assert.equal(w.timers.at(-1), Math.min(SORT_DEBOUNCE_MS, UNSORTED_MS), "the sort pause comes before the 48 hour deadline");
 });
 
+test("the next wake is the earliest chase time: a deadline, or one window after the last chase when that is later", async (t) => {
+  const w = world(t);
+  const h = w.store.trackerHandle();
+  const [a, b, c, d] = [await idOf(w, "A"), await idOf(w, "B"), await idOf(w, "C"), await idOf(w, "D")];
+  h.run("UPDATE item SET sort_due_at=NULL"); // (only the chase wakes are left)
+  const set = (id, deadline) => h.run("UPDATE item SET deadline_at=? WHERE id=?", deadline, id);
+  const chased = (id, at) => h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,?,?,?)", id, "chased", JSON.stringify({ kind: "chaser", id: "x" }), "{}", at);
+  set(a, w.now - 2 * HOUR); chased(a, w.now - HOUR); // expired, chased an hour ago: due again one window (48 h, it is unsorted) after that
+  set(b, w.now + 30 * HOUR); // never chased: due at its deadline
+  set(c, w.now + 40 * HOUR); chased(c, w.now - 100 * HOUR); // chased long ago: due at its deadline
+  set(d, w.now + 10 * HOUR); chased(d, w.now - 60 * 60 * HOUR); // chased very long ago, in the past: due at its deadline
+  assert.equal(w.engine.nextWake(), w.now + 10 * HOUR);
+  h.run("UPDATE item SET priority='low' WHERE id=?", d); // a low-priority item's deadline wakes nothing
+  assert.equal(w.engine.nextWake(), w.now + 30 * HOUR);
+  h.run("UPDATE item SET priority='low' WHERE id=?", b);
+  assert.equal(w.engine.nextWake(), w.now + 40 * HOUR);
+  h.run("UPDATE item SET priority='low' WHERE id=?", c);
+  assert.equal(w.engine.nextWake(), w.now - HOUR + UNSORTED_MS, "the chase an hour ago pushes A's next time past its own deadline");
+});
+
 test("a sweep or recovery pass that runs while a launch is still in flight never launches it a second time", async (t) => {
   const w = world(t);
   const id = await idOf(w);
