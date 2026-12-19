@@ -1,25 +1,29 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseResetDurationMs, quotaRefusalOf, MAX_QUOTA_RESET_MS } from "./quotaRefusal.mjs";
+import { errorFromV2 } from "../shared/opencodeV2.mjs";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const MIN = 60_000;
 
-// The body OpenCode Go's gateway answers with (opencode zen handler: HTTP 429,
-// `error.type` GoUsageLimitError, `metadata.limitName`, the reset in the text).
+// What OpenCode Go's gateway really answers with (copied from a failed turn in
+// this box's opencode history, 18 Dec 2026, workspace id shortened): HTTP 429,
+// `error.type` GoUsageLimitError, `metadata.limitName`, the reset in the text.
+const wording = (window, reset) =>
+  `OpenCode Go usage limit reached (${window}, resets in ${reset}). To keep going now, turn on Use balance at https://opencode.ai/console/org_X/go?use_balance=1 (it switches back to your Go allowance when the limit resets).`;
 const goBody = (message, limitName) =>
-  JSON.stringify({ type: "error", error: { type: "GoUsageLimitError", message }, metadata: { workspace: "wrk_1", limitName } });
+  JSON.stringify({
+    type: "error",
+    error: { type: "GoUsageLimitError", message },
+    metadata: { workspace: "org_X", limitName, product: "go-plus", action: { kind: "extra_usage", url: "https://opencode.ai/console/org_X/go?use_balance=1" } },
+  });
+const WEEKLY = wording("weekly", "2d 22h");
 
+// The V1 shape the box folds every error to; `over` replaces fields of `data`.
 const goError = (over = {}) => ({
   name: "ApiError",
-  data: {
-    message: "Weekly usage limit reached. Resets in 2 days. To continue using this model now, enable usage from your available balance: https://opencode.ai/workspace/wrk_1/go",
-    statusCode: 429,
-    isRetryable: true,
-    responseBody: goBody("Weekly usage limit reached. Resets in 2 days. To continue using this model now, enable usage from your available balance: https://opencode.ai/workspace/wrk_1/go", "weekly"),
-    ...over,
-  },
+  data: { message: WEEKLY, statusCode: 429, isRetryable: true, responseBody: goBody(WEEKLY, "weekly"), ...over },
 });
 
 test("parseResetDurationMs reads every spelling the provider's gateway and its clients use", () => {
@@ -34,33 +38,40 @@ test("parseResetDurationMs reads every spelling the provider's gateway and its c
 });
 
 test("a Go weekly refusal: the whole account is out until the reset the text states", () => {
-  assert.deepEqual(quotaRefusalOf(goError()), { resetInMs: 2 * DAY, window: "weekly" });
+  assert.deepEqual(quotaRefusalOf(goError()), { resetInMs: 2 * DAY + 22 * HOUR, window: "weekly" });
 });
 
-test("the 5-hour and monthly refusals name their window; the window comes from the body's limitName", () => {
-  const five = "5-hour usage limit reached. Resets in 3hr 10min. To continue using this model now, enable usage";
+test("a real V2 turn error (type provider.quota, status, body; no headers) is recognised after the box's V1 fold", () => {
+  const v2 = { type: "provider.quota", message: WEEKLY, status: 429, response: { body: goBody(WEEKLY, "weekly") } };
+  assert.deepEqual(quotaRefusalOf(errorFromV2(v2)), { resetInMs: 2 * DAY + 22 * HOUR, window: "weekly" });
+});
+
+test("the wording alone is enough when no body reaches us: the real text names the window and the reset", () => {
+  const byText = (message) => quotaRefusalOf({ name: "ApiError", data: { message, statusCode: 429 } });
+  assert.deepEqual(byText(WEEKLY), { resetInMs: 2 * DAY + 22 * HOUR, window: "weekly" });
+  assert.deepEqual(byText(wording("5-hour", "3h 23m")), { resetInMs: 3 * HOUR + 23 * MIN, window: "5 hour" });
+  assert.deepEqual(byText(wording("monthly", "20d 4h")), { resetInMs: 20 * DAY + 4 * HOUR, window: "monthly" });
+});
+
+test("the older wording (\"Weekly usage limit reached. Resets in 2d 14h.\") is still read", () => {
+  const msg = "Weekly usage limit reached. Resets in 2d 14h.";
+  assert.deepEqual(
+    quotaRefusalOf({ name: "ApiError", data: { message: msg, statusCode: 429 } }),
+    { resetInMs: 2 * DAY + 14 * HOUR, window: "weekly" },
+  );
+});
+
+test("the window comes from the body's limitName when there is one", () => {
+  const five = wording("5-hour", "55m");
   assert.deepEqual(
     quotaRefusalOf(goError({ message: five, responseBody: goBody(five, "5 hour") })),
-    { resetInMs: 3 * HOUR + 10 * MIN, window: "5 hour" },
-  );
-  const month = "Monthly usage limit reached. Resets in 20 days. To continue";
-  assert.deepEqual(
-    quotaRefusalOf(goError({ message: month, responseBody: goBody(month, "monthly") })),
-    { resetInMs: 20 * DAY, window: "monthly" },
+    { resetInMs: 55 * MIN, window: "5 hour" },
   );
 });
 
 test("the Retry-After header, when the error carries it, is the exact reset and beats the rounded text", () => {
   const r = quotaRefusalOf(goError({ responseHeaders: { "retry-after": "222591" } }));
   assert.deepEqual(r, { resetInMs: 222_591_000, window: "weekly" });
-});
-
-test("V2 errors keep no headers and no body type guarantee: the wording alone is enough", () => {
-  const msg = "Weekly usage limit reached. Resets in 2d 14h.";
-  assert.deepEqual(
-    quotaRefusalOf({ name: "ApiError", data: { message: msg, statusCode: 429, type: "provider.quota" } }),
-    { resetInMs: 2 * DAY + 14 * HOUR, window: "weekly" },
-  );
 });
 
 test("not a quota-with-a-reset: a plain 429, a free-tier refusal with no reset, another status, no error", () => {
@@ -73,16 +84,16 @@ test("not a quota-with-a-reset: a plain 429, a free-tier refusal with no reset, 
   assert.equal(quotaRefusalOf(goError({ statusCode: undefined })), null);
   assert.equal(quotaRefusalOf(undefined), null);
   // A Go refusal whose text has no readable reset and no header: nothing to hold the account for.
-  const bare = "Weekly usage limit reached.";
+  const bare = "OpenCode Go usage limit reached (weekly).";
   assert.equal(quotaRefusalOf(goError({ message: bare, responseBody: goBody(bare, "weekly") })), null);
 });
 
 test("a stated reset beyond the cap is held for the cap, never longer (a mis-parse cannot park an account for years)", () => {
-  const msg = "Monthly usage limit reached. Resets in 900 days.";
+  const msg = wording("monthly", "900d");
   assert.equal(quotaRefusalOf(goError({ message: msg, responseBody: goBody(msg, "monthly") })).resetInMs, MAX_QUOTA_RESET_MS);
 });
 
 test("an unparseable body is ignored, the message still decides", () => {
   const r = quotaRefusalOf(goError({ responseBody: "<html>502</html>" }));
-  assert.equal(r.resetInMs, 2 * DAY);
+  assert.deepEqual(r, { resetInMs: 2 * DAY + 22 * HOUR, window: "weekly" });
 });

@@ -422,7 +422,7 @@ test("attemptFromAssistantError: only account-level refusals on assistant rows c
 // #98: a plan's quota refusal says WHEN it comes back; the attempt carries that
 // instant so the health register can hold the whole account until then.
 test("attemptFromAssistantError: a Go weekly refusal carries the instant the plan resets", () => {
-  const message = "Weekly usage limit reached. Resets in 2 days. To continue using this model now, enable usage from your available balance";
+  const message = "OpenCode Go usage limit reached (weekly, resets in 2d). To keep going now, turn on Use balance at https://opencode.ai/console/org_X/go?use_balance=1";
   const info = {
     id: "msg_go1", role: "assistant", providerID: "opencode-go", modelID: "kimi-k3.1-pro",
     error: { name: "ApiError", data: { message, statusCode: 429, isRetryable: true,

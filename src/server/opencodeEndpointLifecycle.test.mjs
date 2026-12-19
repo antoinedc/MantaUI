@@ -313,7 +313,7 @@ test("classifyModelErrorCode buckets statuses; unclassifiable stays bare model-e
 
 test("#98: a Go quota refusal on a background run records the instant the plan resets on its attempt", async () => {
   const { rec, store } = makeRecorder();
-  const message = "Weekly usage limit reached. Resets in 2 days. To continue using this model now, enable usage";
+  const message = "OpenCode Go usage limit reached (weekly, resets in 2d). To keep going now, turn on Use balance at https://opencode.ai/console/org_X/go?use_balance=1";
   const t = happyTransport({ messages: [{ info: { role: "assistant", time: { created: 1 }, providerID: "opencode-go", modelID: "kimi-k3.1-pro",
     error: { name: "ApiError", data: { message, statusCode: 429, isRetryable: true,
       responseBody: JSON.stringify({ type: "error", error: { type: "GoUsageLimitError", message }, metadata: { limitName: "weekly" } }) } } } }] });

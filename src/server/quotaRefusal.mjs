@@ -10,8 +10,8 @@
 //
 // Only refusals whose wording we KNOW carry a reset are recognised. Today that
 // is OpenCode Go (HTTP 429, body `error.type` GoUsageLimitError, text
-// "<Weekly|Monthly|5-hour> usage limit reached. Resets in <time>"; the gateway
-// also sends Retry-After in seconds). A provider whose refusal is not listed
+// "OpenCode Go usage limit reached (<weekly|monthly|5-hour>, resets in <time>)";
+// a Retry-After in seconds is read when the error carries headers). A provider whose refusal is not listed
 // here keeps the old behaviour (a short per-model rate limit) — in particular
 // Claude seats, which are separate accounts behind one provider id and must
 // never be parked as one. Add a provider by adding its recogniser below.
@@ -44,7 +44,14 @@ export function parseResetDurationMs(text) {
   return found ? Math.round(total) : null;
 }
 
-const GO_WORDING = /^\s*(5[- ]hour|\d+[- ]hours?|weekly|monthly)\s+usage limit reached\b/i;
+// The text the gateway sends today: "OpenCode Go usage limit reached (weekly,
+// resets in 2d 22h). To keep going now, …" — and the older "Weekly usage limit
+// reached. Resets in 2 days." Group 1 or 2 is the window.
+const GO_WINDOW = "(5[- ]hour|\\d+[- ]hours?|weekly|monthly)";
+const GO_WORDING = new RegExp(
+  `^\\s*(?:OpenCode Go\\s+usage limit reached\\s*\\(\\s*${GO_WINDOW}\\b|${GO_WINDOW}\\s+usage limit reached\\b)`,
+  "i",
+);
 
 function normalizeWindow(w) {
   return String(w).toLowerCase().replace(/-/g, " ").replace(/\s+/g, " ").trim();
@@ -86,7 +93,8 @@ export function quotaRefusalOf(error) {
   if (resetInMs == null || resetInMs <= 0) return null;
 
   const limitName = body?.metadata?.limitName;
-  const wording = GO_WORDING.exec(message)?.[1];
+  const wordingMatch = GO_WORDING.exec(message);
+  const wording = wordingMatch?.[1] ?? wordingMatch?.[2];
   const window = typeof limitName === "string" && limitName ? normalizeWindow(limitName) : wording ? normalizeWindow(wording) : null;
   return { resetInMs: Math.min(resetInMs, MAX_QUOTA_RESET_MS), window };
 }
