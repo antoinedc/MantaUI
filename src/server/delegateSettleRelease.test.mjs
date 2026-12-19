@@ -3,7 +3,7 @@
 //  - an inconclusive event-path settle is looked at again alone (15 s / 45 s / 2 min / 5 min after the event);
 //  - the settle pass runs on its own 30 s poller, apart from delivery retries, cleanup and retention.
 // Every opencode / tmux / git call is a fake; the only file is a throwaway job store.
-import { test, beforeEach } from "node:test";
+import { test, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -402,16 +402,27 @@ function hangingTransport() {
 
 test("the transcript read the delegate engine makes through the production reader is cancelled at the limit", async () => {
   const seen = hangingTransport();
+  // The limit's clock is the test's: on a loaded box the real reader's own setup (the password read, the client) can outlast a short real
+  // limit, which then fires before the request is made. So the limit is only let pass once the request has gone out.
+  mock.timers.enable({ apis: ["setTimeout"] });
   try {
     // the reader exactly as index.mjs wires it into the delegate engine
     const w = world(1, { deps: { readLimitMs: 25, listMessages: (sid, opts) => oc.listMessages(sid, opts) } });
-    const res = await settleV2Job(w.job(), w.deps);
+    const settling = settleV2Job(w.job(), w.deps);
+    const end = Date.now() + 10_000;
+    while (!seen.some((c) => /message/.test(c.path))) {
+      if (Date.now() > end) throw new Error("the transcript request never went out");
+      await new Promise((r) => setImmediate(r));
+    }
+    mock.timers.tick(25);
+    const res = await settling;
     assert.deepEqual(res, { settled: false, reason: "result-unread" });
     const read = seen.find((c) => /message/.test(c.path));
     assert.ok(read, "the transcript request went out");
     assert.equal(read.signal?.aborted, true, "and was aborted when the limit passed, not left holding its socket");
     assert.ok(read.abortedAt != null);
   } finally {
+    mock.timers.reset();
     _setOcTransport(null);
   }
 });
