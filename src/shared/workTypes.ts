@@ -89,6 +89,8 @@ export type ActivityRow = {
   status?: "done" | "failed" | "stopped";
   artifactId?: string;
   requestId?: string;
+  /** The run the row is about (`run-started`, `run-ended`): a conversation matches its tasks on it. Absent on an older box. */
+  jobId?: string;
   /** ≤ 140 characters: a report line, an answer label, the request title. */
   text?: string;
 };
@@ -106,6 +108,9 @@ export type ArtifactRow = {
   projectName: string;
   itemId?: string;
   number?: number;
+  /** The run that made it and the session it was made in (the task's own, or Manta's when Manta made it): a conversation shows an artifact under its reply only when one of these is its own. Absent on an older box. */
+  jobId?: string;
+  sessionId?: string;
   kind: ArtifactKind;
   source: string;
   title: string;

@@ -32,6 +32,7 @@ import type {
 import { useStore } from "./store";
 import { useModelsPicker } from "./modelsPicker";
 import { flashMessageRow } from "./messageFlash";
+import { useShowWhereScroll } from "./work/useShowWhereScroll";
 import {
   allTodosTerminal,
   OPTIMISTIC_COMMAND_PREFIX,
@@ -1451,6 +1452,15 @@ export function ChatPanel({
     },
     [jumpToMessage],
   );
+
+  // Work modes: the task panel's "Show where it started" (A6.3): scroll to the message the task began from and ring it for 2.4 s. A message older than what is loaded is said, not skipped.
+  useShowWhereScroll({
+    sessionId,
+    loaded: messages != null,
+    active: isActive,
+    jump: (messageId) => jumpToMessage(messageId, "smooth", true),
+    onMissing: () => pushAppToast({ tone: "error", message: "Couldn’t find where that task started: that message is older than what is loaded here. Use “Load earlier messages” at the top, then try again." }),
+  });
 
   // Artifacts panel → jump-to-message bridge (BET-660). Scrolls the transcript
   // to the row that owns an artifact's messageId and flashes it for ~1.2s.

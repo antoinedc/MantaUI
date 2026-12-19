@@ -243,8 +243,8 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     asked: (r) => compact({ kind: "asked", itemId: r.item_id, number: r.number, title: r.title, text: parse(r.data).text ? oneLine(parse(r.data).text, TEXT_MAX) : null }),
     created: (r) => ({ kind: "created", itemId: r.item_id, number: r.number, title: r.title }),
     closed: (r) => { const d = parse(r.data); return compact({ kind: "closed", itemId: r.item_id, number: r.number, title: r.title, status: d.state === "done" ? "done" : "stopped", text: d.reason ? oneLine(d.reason, TEXT_MAX) : null }); },
-    runStarted: (r) => compact({ kind: "run-started", runKind: r.run_kind, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model }),
-    runEnded: (r) => compact({ kind: "run-ended", runKind: r.run_kind, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model, status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null }),
+    runStarted: (r) => compact({ kind: "run-started", runKind: r.run_kind, jobId: r.job_id, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model }),
+    runEnded: (r) => compact({ kind: "run-ended", runKind: r.run_kind, jobId: r.job_id, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model, status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null }),
     artifact: (r) => compact({ kind: "artifact", itemId: r.item_id, number: r.number, title: r.art_title, artifactId: r.key, agent: r.agent, agentName: r.agent_name, model: r.model }),
     request: (r) => ({ kind: "request", requestId: r.request_id, title: r.title }),
   };

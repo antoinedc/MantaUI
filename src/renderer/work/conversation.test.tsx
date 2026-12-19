@@ -26,7 +26,10 @@ import { StepsLine } from "./StepsLine";
 import { asst, text, tool, turn, user } from "./stepsFixtures";
 import { clearSwitch, installWithSwitch, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
 import { viewed } from "../testRunViews";
-import type { StepsSummary } from "./stepSummary";
+import type { StepRow, StepsSummary } from "./stepSummary";
+
+/** A run with no calls: the rows of the StepsLine tests below say their own words, and this is only the run they would open. */
+const noRun = (id: string) => ({ id, items: [], view: { label: "", calls: 0, failed: 0 } }) as unknown as StepRow["group"];
 
 /** Props for a transcript over `messages` as the box annotates them. */
 const transcriptProps = (messages: Parameters<typeof viewed>[0], running = false) => bareProps(viewed(messages, { running }), running);
@@ -68,7 +71,9 @@ describe("A6.1 the N steps line (switch on)", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("Read 3 files, ran a command");
     expect(rows[0].textContent).toContain("Read a.ts · Read b.ts · Read c.ts · ls");
-    expect(rows[1].textContent).toContain("Started a task: Fix quotes");
+    expect(rows[1].textContent).toContain("Started 2 tasks"); // a run of nothing but task starts says what it did, and names each task (P6 part 2)
+    expect(rows[1].textContent).toContain("Fix quotes");
+    expect(rows[1].textContent).toContain("Review");
     expect(line.closest("[data-message-id]")?.contains(q(".wm-step-list"))).toBe(true);
 
     press(line);
@@ -89,7 +94,7 @@ describe("A6.1 the N steps line (switch on)", () => {
     expect(q('[data-message-id="a1"]')).not.toBeNull();
   });
 
-  it("leaves #n as plain text: there is no task panel to open yet", async () => {
+  it("leaves #n as plain text in a conversation that is no project's (there is no project whose task it could be; A6.2 covers a project's)", async () => {
     await installWithSwitch(true);
     h = mount(<Transcript {...transcriptProps([user("u1", "go"), asst("a1", [tool("a1", "read", { filePath: "/p/a.ts" }), text("a1", "I created #210 and started #211.")])])} />);
     expect(h.text()).toContain("I created #210 and started #211.");
@@ -123,7 +128,7 @@ describe("StepsLine", () => {
     steps: 4,
     failed: 0,
     line: "4 steps · read 2 sources",
-    rows: [{ key: "r1", title: "Read 2 files", detail: "Read a.ts · Read b.ts", at: new Date(2026, 11, 19, 9, 26).getTime(), failed: 0, kind: "read" }],
+    rows: [{ key: "r1", title: "Read 2 files", detail: "Read a.ts · Read b.ts", at: new Date(2026, 11, 19, 9, 26).getTime(), failed: 0, kind: "read", tasks: [], group: noRun("r1") }],
     ...over,
   });
 
@@ -138,7 +143,7 @@ describe("StepsLine", () => {
   });
 
   it("says failures in words, not only by colour", () => {
-    h = mount(<StepsLine steps={summary({ failed: 2, rows: [{ key: "r1", title: "Ran 3 commands", detail: "", at: null, failed: 2, kind: "bash" }] })} />);
+    h = mount(<StepsLine steps={summary({ failed: 2, rows: [{ key: "r1", title: "Ran 3 commands", detail: "", at: null, failed: 2, kind: "bash", tasks: [], group: noRun("r1") }] })} />);
     expect(stepsLine()!.textContent).toContain("· 2 failed");
     press(stepsLine());
     expect(q(".wm-step-list")!.textContent).toContain("· 2 failed");
