@@ -93,7 +93,7 @@ const NEXT_ROWS: NextRow[] = [
   { kind: "scheduled", title: "Weekly duplicate-merge review", agent: "dev", model: MODEL.sonnet, at: NOW + 7 * 24 * HOUR },
 ];
 
-const EARLIER_ROWS: ActivityRow[] = [
+const EARLIER_UNSORTED: ActivityRow[] = [
   { at: ago(77), kind: "shipped", itemId: "itm_82", number: 82, title: "Google's first result is accepted when it's the restaurant's own", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
   { at: ago(72), kind: "shipped", itemId: "itm_84", number: 84, title: "Place details parser tested against a real response", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
   { at: ago(69), kind: "shipped", itemId: "itm_148", number: 148, title: "Slow menu reads show “waiting”, not “failed”", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
@@ -103,7 +103,8 @@ const EARLIER_ROWS: ActivityRow[] = [
   { at: ago(600), kind: "check", title: "Live check on #126 and #203", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
   { at: ago(520), kind: "check", title: "Live check L7", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
   { at: ago(660), kind: "run-ended", title: "iOS build didn't run", status: "failed", text: "The Mac was offline; it ran at 09:54 and passed" },
-].sort((a, b) => b.at - a.at);
+];
+const EARLIER_ROWS = EARLIER_UNSORTED.sort((a, b) => b.at - a.at);
 
 const ITEMS: Record<number, { title: string; pill: WorkItem["header"]["pill"]; state: string; priority: string; result?: WorkItem["result"]; history: WorkItem["history"]; startedFrom?: boolean }> = {
   210: { title: "Send duplicate-merge numbers to PostHog", pill: "running", state: "active", priority: "normal", startedFrom: true, history: [
@@ -154,7 +155,7 @@ const subscribe = <T,>(set: Hear<T>) => (cb: (p: T) => void) => {
 
 // ---- the reads -------------------------------------------------------------------------------------------------------------------------------------------------
 
-const statusBlockOf = (p: ProjectSeed) => statusOf({ needs: p.needs, failed: p.failed ?? 0, running: p.running, queued: 0, waiting: p.sentence.waits?.length ?? 0, limits: p.sentence.waits?.some((w) => w.kind === "plan") ? 1 : 0, launchable: p.sentence.nextUp ? 1 : 0 }) as StatusBlock;
+const statusBlockOf = (p: ProjectSeed): StatusBlock => statusOf({ needs: p.needs, failed: p.failed ?? 0, running: p.running, queued: 0, waiting: p.sentence.waits?.length ?? 0, limits: p.sentence.waits?.some((w) => w.kind === "plan") ? 1 : 0, launchable: p.sentence.nextUp ? 1 : 0 });
 
 const readyOf = (slug: string) => ARTIFACT_SEEDS.filter((a) => a.project === slug && isReady(a)).length;
 const factsOf = (p: ProjectSeed): SentenceFacts => ({ running: p.running, queued: 0, launchable: p.sentence.nextUp ? 1 : 0, finishedSinceLook: 0, needs: p.needs, ready: readyOf(p.slug), failedOpen: p.failed ?? 0, waits: [], nextUp: null, ...p.sentence });

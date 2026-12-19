@@ -5,11 +5,12 @@
 // the stylesheet here, and run in a real Chromium by scripts/visual/wm-foundations.mjs (`getAnimations()` under both preferences).
 
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { mount, type Harness } from "../testHarness";
 import { LOGO_WORDS, StatusLogo, type LogoState } from "./StatusLogo";
 
-const CSS = readFileSync(new URL("./workPrimitives.css", import.meta.url), "utf8");
+const CSS = readFileSync(resolve(process.cwd(), "src/renderer/work/workPrimitives.css"), "utf8");
 
 describe("StatusLogo", () => {
   let h: Harness | null = null;

@@ -63,7 +63,7 @@ describe("the work-modes hints", () => {
   beforeEach(() => {
     vi.stubGlobal("document", { addEventListener: vi.fn(), removeEventListener: vi.fn(), visibilityState: "visible" });
     vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    vi.stubGlobal("WebSocket", vi.fn().mockImplementation(() => ({ readyState: 0, onopen: null, onclose: null, onerror: null, onmessage: null, close: vi.fn() })));
+    vi.stubGlobal("WebSocket", class { readyState = 0; onopen = null; onclose = null; onerror = null; onmessage = null; close = vi.fn(); });
     vi.stubGlobal("location", { protocol: "https:", hostname: "example.com", origin: "https://example.com" });
   });
   const hints: Array<["onWorkChanged" | "onArtifactsChanged" | "onNeedsContext", string, unknown]> = [
