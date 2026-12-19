@@ -2251,6 +2251,22 @@ test("accounts:health says when an unauthorized state came from the usage read, 
   assert.deepEqual(out.providers.anthropic, { state: "unauthorized", retryInMs: undefined }, "a turn-driven state is reported as before");
 });
 
+test("#108: accounts:health passes a plan hold's window next to the state, and only for a held provider", async () => {
+  const { deps } = makeDeps([]);
+  deps.providerHealth = {
+    all: () => ({ "opencode-go": "rate-limited", openai: "rate-limited" }),
+    retryIn: (id) => (id === "opencode-go" ? 62 * 3_600_000 : 5 * 60_000),
+    holdOf: (id) => (id === "opencode-go" ? { window: "weekly", resetInMs: 62 * 3_600_000 } : null),
+    engine: { endpointDetail: () => ({}) },
+  };
+  deps.getProviderEndpoints = async () => [];
+  const out = await buildHandlers(deps)["accounts:health"]();
+  assert.deepEqual(out.providers, {
+    "opencode-go": { state: "rate-limited", retryInMs: 62 * 3_600_000, hold: { window: "weekly" } },
+    openai: { state: "rate-limited", retryInMs: 5 * 60_000 },
+  });
+});
+
 test("accounts:row-states builds every row on the box and never throws when a source fails (WS11 D4 / K2)", async () => {
   const { deps } = makeDeps([]);
   deps.oc.readAuthedProviderIds = async () => ["anthropic"];

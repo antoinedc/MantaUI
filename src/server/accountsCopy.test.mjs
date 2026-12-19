@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  accountsErrorMessage, withErrorMessage, seatSignInFailureMessage, resignFailureMessage, formatRetryMinutes, formatAgeAt, formatEndpointStateLine,
+  accountsErrorMessage, withErrorMessage, seatSignInFailureMessage, resignFailureMessage, formatAgeAt, quotaWindowLabel, planHoldText, providerAttentionMessage, formatEndpointStateLine,
   worstEndpoint, providerLinesFor, formatNoHealthyEndpointCopy, moveNoticeText, moveLine, resentText, moveCopy, moveReasonText,
 } from "./accountsCopy.mjs";
 
@@ -29,8 +29,8 @@ test("K3: state line parts, in order, with the age worded at response time", () 
   assert.equal(line, "Rate limited · retry in 2m · HTTP 429 · last success 5m ago · 4 attempts · 75% success in window");
   assert.equal(formatEndpointStateLine({ state: "degraded", reason: { errorName: "Timeout" }, attempts: 1, successes: 0 }, now), "Degraded · Timeout · 1 attempt · 0% success in window");
   assert.equal(formatEndpointStateLine({ state: "weird" }, now), "weird");
-  assert.equal(formatRetryMinutes(1), 1);
-  assert.equal(formatRetryMinutes(0), null);
+  assert.equal(formatEndpointStateLine({ state: "rate-limited", retryInMs: 1440 * 60_000, reason: { httpStatus: 429 } }, now), "Rate limited · retry in 1d · HTTP 429", "#108: never '1440m'");
+  assert.equal(formatEndpointStateLine({ state: "rate-limited", retryInMs: 95 * 60_000 }, now), "Rate limited · retry in 1h35m");
   assert.equal(formatAgeAt(0, 5), null);
   assert.equal(formatAgeAt(1, 1 + 3 * 3_600_000), "3h ago");
   assert.equal(formatAgeAt(1, 1 + 6 * 86_400_000), "6d ago");
@@ -103,4 +103,39 @@ test("sign-in failure sentences (the status replies' message): every code, timed
   assert.equal(resignFailureMessage({ error: "login-failed", ...r }), "Sign-in didn't complete. Seat 2 was not changed — try again.");
   assert.equal(resignFailureMessage({ error: "login-failed", timedOut: true, ...r }), "The sign-in wasn't finished within 15 minutes, so the box stopped waiting. Seat 2 was not changed — try again.");
   assert.equal(resignFailureMessage({ error: "unknown-flow", ...r }), accountsErrorMessage("unknown-flow"));
+});
+
+test("#108: the window label of a plan hold", () => {
+  assert.equal(quotaWindowLabel("weekly"), "Weekly");
+  assert.equal(quotaWindowLabel("monthly"), "Monthly");
+  assert.equal(quotaWindowLabel("5 hour"), "5-hour");
+  assert.equal(quotaWindowLabel("5-hour"), "5-hour");
+  assert.equal(quotaWindowLabel("12 hours"), "12-hour");
+  assert.equal(quotaWindowLabel(null), "Plan");
+  assert.equal(quotaWindowLabel(undefined), "Plan");
+  assert.equal(quotaWindowLabel("fortnightly"), "Plan");
+  assert.equal(quotaWindowLabel(""), "Plan");
+});
+
+test("#108: a plan hold reads '<Window> limit used up · resets in <ladder>'", () => {
+  const H = 3_600_000;
+  assert.equal(planHoldText("weekly", 62 * H - 20_000), "Weekly limit used up · resets in 2d14h", "61h59m40s left rounds up to 62h");
+  assert.equal(planHoldText("5 hour", 3 * H + 23 * 60_000), "5-hour limit used up · resets in 3h23m");
+  assert.equal(planHoldText("monthly", (23 * 24 + 4) * H), "Monthly limit used up · resets in 23d4h");
+  assert.equal(planHoldText(null, 48 * H), "Plan limit used up · resets in 2d");
+  assert.equal(planHoldText("weekly", 10_000), "Weekly limit used up · resets in 1m");
+});
+
+test("#108: the needs-attention notification reads the row's words", () => {
+  const H = 3_600_000;
+  assert.equal(
+    providerAttentionMessage({ providerID: "opencode-go", state: "rate-limited", hold: { window: "weekly", resetInMs: 62 * H } }),
+    "opencode-go: Weekly limit used up · resets in 2d14h",
+  );
+  assert.equal(providerAttentionMessage({ providerID: "openai", state: "rate-limited" }), "openai: Rate limited");
+  assert.equal(providerAttentionMessage({ providerID: "openai", state: "out-of-credit" }), "openai: Out of credit");
+  // a hold only changes the words of the rate-limited state
+  assert.equal(providerAttentionMessage({ providerID: "openai", state: "out-of-credit", hold: { window: "weekly", resetInMs: H } }), "openai: Out of credit");
+  assert.equal(providerAttentionMessage({ providerID: "openai", state: "ok" }), null);
+  assert.equal(providerAttentionMessage({ state: "rate-limited" }), null);
 });

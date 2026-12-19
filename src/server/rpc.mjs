@@ -2186,10 +2186,15 @@ export function buildHandlers({
             : undefined;
         // A state the usage read set (a Go key refused with 401 / 403) says so, with the provider's own sentence when it sent one.
         const fromUsage = state === "unauthorized" ? providerHealth.engine?.register?.accounts?.[providerID] : null;
+        // #108: a plan held until its stated reset names the limit, so the row can
+        // say "Weekly limit used up" instead of a bare rate limit. Only when held.
+        const hold = state === "rate-limited" && typeof providerHealth.holdOf === "function" ? providerHealth.holdOf(providerID) : null;
         out[providerID] =
           fromUsage?.source === "usage"
             ? { state, retryInMs, source: "usage", ...(fromUsage.reason?.message ? { message: fromUsage.reason.message } : {}) }
-            : { state, retryInMs };
+            : hold
+              ? { state, retryInMs, hold: { window: hold.window } }
+              : { state, retryInMs };
       }
       let endpoints = {};
       try {

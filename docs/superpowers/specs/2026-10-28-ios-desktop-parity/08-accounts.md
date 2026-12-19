@@ -851,7 +851,7 @@ baseURL, enabledModels}]}` (no `apiKey` → key kept). Per-model badges from `ac
 - Turning off the last enabled model is allowed (desktop parity) but the toggle row footer then
   reads "No models from this endpoint are in the picker."
 - Badge: when a model has a register entry, its state line (port of `formatEndpointStateLine`:
-  label · "retry in Nm" · "HTTP 429"/errorName · "last success 5m ago" · "N attempts · P% success
+  label · "retry in 2m" / "1h35m" / "1d" · "HTTP 429"/errorName · "last success 5m ago" · "N attempts · P% success
   in window") as a caption under the model id.
 
 ### Tests (`ProviderEndpointTests.swift`)
@@ -860,7 +860,7 @@ baseURL, enabledModels}]}` (no `apiKey` → key kept). Per-model badges from `ac
   duplicates removed.
 - `EndpointHealth.stateLine` — every label from `ENDPOINT_STATE_LABEL`
   (`src/shared/providerHealthLabel.mjs`: Unproven, Dead, Degraded, Not found, Blocked, Rate
-  limited), unknown state passes through, retry minutes rounding (`formatRetryMinutes`, min 1),
+  limited), unknown state passes through, the wait rounded up to a whole minute (min 1m) on the popover's ladder (`formatWait`, #108),
   `formatAgeAt` buckets, attempts/percent, empty for nil.
 - `EndpointHealth.statesFor(providerID:endpoints:)` — prefix match on `"<id>/"` only.
 - Upsert payload builder omits `apiKey`.
@@ -879,7 +879,7 @@ baseURL, enabledModels}]}` (no `apiKey` → key kept). Per-model badges from `ac
 ### Desktop today (`AccountsCard.tsx`)
 
 - **State text** (`describeAccountState`, lines 105–139): out-of-credit → "Out of credit" (danger);
-  rate-limited → "Rate limited · retry in Nm" (warn); failing → "Not responding" (warn);
+  rate-limited → "Rate limited · retry in 2m" / "1h35m" / "2d14h" (warn; #108 — never minutes past an hour); a plan held until its stated reset → "<Weekly|Monthly|5-hour|Plan> limit used up · resets in 2d14h" (warn; #98 / #108); failing → "Not responding" (warn);
   connected + managedExternally → "connected · signed in with <managedBy>" (ok); usage reading →
   "<label> <pct>% · <pace>" (≥90 danger, ≥70 warn); balance → "$x.xx remaining" (<$5 danger);
   not connected → "Not connected" (quiet); else "No usage data".
