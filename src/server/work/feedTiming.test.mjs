@@ -66,6 +66,7 @@ for (const inWindow of [5_000, 20_000]) {
       "activity since the last look": (feed, i) => feed.activity({ project: projectOfIndex(i), after: NOW - 6 * 3_600_000, limit: 100 }),
       "item": (feed, i) => feed.item({ item: `itm_${(i * SCALE_PROJECTS + 3) % ITEMS + 1}` }),
     };
+    const over = [];
     for (const [name, read] of Object.entries(reads)) {
       const coldFeed = feedOver(fx, { cold: true });
       await read(coldFeed, 0); // (the first read opens statements and warms the page cache: not counted)
@@ -84,8 +85,9 @@ for (const inWindow of [5_000, 20_000]) {
         warm.push(Number(process.hrtime.bigint() - t0) / 1e6);
       }
       console.log(`[A9.2 feed] ${inWindow} in window · ${name}: cold p95 ${p95(cold).toFixed(2)} ms (median ${[...cold].sort((a, b) => a - b)[RUNS >> 1].toFixed(2)}, max ${Math.max(...cold).toFixed(2)}) · cached p95 ${p95(warm).toFixed(3)} ms`);
-      assert.ok(p95(cold) <= COLD_MS, `${name} cold p95 ${p95(cold).toFixed(2)} ms > ${COLD_MS} ms`);
-      assert.ok(p95(warm) <= WARM_MS, `${name} cached p95 ${p95(warm).toFixed(3)} ms > ${WARM_MS} ms`);
+      if (p95(cold) > COLD_MS) over.push(`${name} cold p95 ${p95(cold).toFixed(2)} ms > ${COLD_MS} ms`);
+      if (p95(warm) > WARM_MS) over.push(`${name} cached p95 ${p95(warm).toFixed(3)} ms > ${WARM_MS} ms`);
     }
+    assert.deepEqual(over, []); // (every read is measured and printed first, so one slow read doesn't hide the others)
   });
 }
