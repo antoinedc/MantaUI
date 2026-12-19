@@ -15,12 +15,12 @@
   color: inherit;
   overflow: visible;
 }
-.wm-toast-stack:popover-open,
-.wm-toast-stack.wm-toast-fixed:not(:empty) {
+.wm-toast-stack:popover-open {
   display: grid;
   gap: 8px;
 }
-.wm-toast-stack.wm-toast-fixed { z-index: 70; }
+/* where the browser has no popover: the same box, fixed (two rules, so a browser without `:popover-open` still reads this one) */
+.wm-toast-stack.wm-toast-fixed { z-index: 70; display: grid; gap: 8px; }
 .wm-toast-stack.wm-toast-fixed:empty { display: none; }
 
 .wm-toast {
