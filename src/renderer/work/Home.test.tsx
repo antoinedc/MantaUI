@@ -13,7 +13,8 @@ import { installMockApi, mount, resetStore, type Harness, type MockApi } from ".
 
 import { Home } from "./Home";
 import { LOADER_DELAY_MS } from "./DelayedLoader";
-import { art, facts, homeData, needsData, question } from "./homeFixtures";
+import { FLEET_REFETCH_DEBOUNCE_MS } from "../agents/agentsView";
+import { art, facts, homeData, needsData, question, STRIP } from "./homeFixtures";
 
 const needsRead = (data: NeedsYou | null): AgentsRead<NeedsYou> => ({ data, error: null, refreshError: null, updatedAt: 1, unsupported: false, loading: false, reload: vi.fn(() => Promise.resolve()) });
 
@@ -62,6 +63,52 @@ describe("Home", () => {
     expect(qa('[data-testid="wm-decision"]')).toHaveLength(1);
     expect(qa('[data-testid="wm-artifact"]')).toHaveLength(1);
     expect(qa('[data-testid="wm-project-card"]').map((c) => c.getAttribute("data-slug"))).toEqual(["envie", "leasebot", "cantina"]);
+  });
+
+  describe("the order of the cards (most important first, taken once per visit)", () => {
+    const P = (slug: string, name: string, f: Parameters<typeof facts>[0] = {}) => ({ slug, name, status: "quiet" as const, facts: facts(f), strip: STRIP.map(() => 0) });
+    const slugs = () => qa('[data-testid="wm-project-card"]').map((c) => c.getAttribute("data-slug"));
+    const heard = new Set<(p: { projects: string[]; version: number }) => void>();
+    const onWorkChanged = (cb: (p: { projects: string[]; version: number }) => void) => {
+      heard.add(cb);
+      return () => void heard.delete(cb);
+    };
+    // a hint to the open Home: it asks the box again (the test's `data` already holds the new answer)
+    const live = async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+      await act(async () => heard.forEach((cb) => cb({ projects: [], version: 2 })));
+      await act(async () => void vi.advanceTimersByTime(FLEET_REFETCH_DEBOUNCE_MS + 50));
+      await h!.flush();
+      vi.useRealTimers();
+    };
+    const box = { needs: 0, ready: 0, facts: facts() };
+    beforeEach(() => heard.clear());
+
+    it("lists the projects by importance: needs you, then running, then quiet (the fixture's own order is Envie, Leasebot, Cantina)", async () => {
+      await open({ onWorkChanged, workHome: () => Promise.resolve(homeData({ box, projects: [P("cantina", "Cantina"), P("leasebot", "Leasebot", { running: 1 }), P("envie", "Envie", { needs: 1 })] })) });
+      expect(slugs()).toEqual(["envie", "leasebot", "cantina"]);
+    });
+
+    it("a live update changes a card's words but never moves it, and a project that appears goes at the end", async () => {
+      let data = homeData({ box, projects: [P("a", "Alpha"), P("b", "Beta", { running: 1 }), P("c", "Gamma", { needs: 1 })] });
+      await open({ onWorkChanged, workHome: () => Promise.resolve(data) });
+      expect(slugs()).toEqual(["c", "b", "a"]);
+      data = homeData({ box, projects: [P("a", "Alpha", { needs: 2 }), P("b", "Beta"), P("c", "Gamma"), P("d", "Delta", { needs: 5 })] });
+      await live();
+      expect(card("a").querySelector(".wm-sent")!.textContent).toBe("2 decisions need you"); // the content is live
+      expect(slugs()).toEqual(["c", "b", "a", "d"]); // the order is not
+    });
+
+    it("sorts again when Home is mounted again (the person came back to the page)", async () => {
+      let data = homeData({ box, projects: [P("a", "Alpha"), P("b", "Beta", { running: 1 }), P("c", "Gamma", { needs: 1 })] });
+      await open({ onWorkChanged, workHome: () => Promise.resolve(data) });
+      data = homeData({ box, projects: [P("a", "Alpha", { needs: 2 }), P("b", "Beta"), P("c", "Gamma"), P("d", "Delta", { needs: 5 })] });
+      await live();
+      h!.unmount();
+      h = mount(<Home needs={needsRead(needsData())} onOpenNeed={() => {}} onOpenProject={() => {}} />);
+      await h.flush();
+      expect(slugs()).toEqual(["a", "d", "b", "c"]); // Alpha and Delta both need you (by name), then the quiet two
+    });
   });
 
   describe("the narrow layout's ≡", () => {
