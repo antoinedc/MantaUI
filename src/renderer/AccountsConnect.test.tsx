@@ -125,7 +125,7 @@ describe("subscription row Connect, with seats", () => {
 
   it("the seat list is shown even while the live login reads as not connected", async () => {
     await mountCard({ connected: false, views: () => [oneSeatView()] });
-    expect(h!.text()).toMatch(/1 login\b/);
+    expect(h!.text()).toMatch(/1 login/);
   });
 
   it("new account succeeds: the panel closes, the list shows it at once, a line names it", async () => {

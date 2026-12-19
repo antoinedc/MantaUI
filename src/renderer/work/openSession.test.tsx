@@ -33,12 +33,13 @@ describe("useOpenSession", () => {
     await act(async () => {
       await hook.open();
     });
-    return api;
+    // wrapped: the mock api answers every property with a function, so awaiting it directly would wait for a `then` that never settles
+    return { api };
   };
   const error = () => h!.container.querySelector('[data-testid="error"]')!.textContent;
 
   it("success re-lists the tree and selects the returned window", async () => {
-    const api = await setup(() => Promise.resolve({ ok: true, tmuxSession: "proj", windowIndex: 4 }));
+    const { api } = await setup(() => Promise.resolve({ ok: true, tmuxSession: "proj", windowIndex: 4 }));
     expect(api.calls.delegateOpenSession).toEqual([[{ jobId: "job1" }]]);
     expect(refresh).toHaveBeenCalled();
     expect(activateWindow).toHaveBeenCalledWith("proj", 4);
@@ -61,7 +62,7 @@ describe("useOpenSession", () => {
   });
 
   it("with no job there is nothing to open", async () => {
-    const api = await setup(() => Promise.resolve({ ok: true, tmuxSession: "p", windowIndex: 1 }), null);
+    const { api } = await setup(() => Promise.resolve({ ok: true, tmuxSession: "p", windowIndex: 1 }), null);
     expect(api.calls.delegateOpenSession).toBeUndefined();
   });
 });
