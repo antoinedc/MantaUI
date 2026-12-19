@@ -43,29 +43,29 @@ describe("the restyle of existing surfaces still finds its markup", () => {
     h = null;
   });
   const own = (p: string) => p.slice(PREFIX.length).trim();
-  const matching = (needle: RegExp) => parts.filter((p) => needle.test(p)).map(own);
   const found = (sel: string) => document.body.querySelector(sel);
 
-  it("the modal panel, its overlay and its heading", async () => {
+  it("the modal panel, its overlay, the headings, and the full-screen gates all find their markup", async () => {
+    const matched = new Set<string>();
+    const collect = () => {
+      for (const sel of parts.map(own)) if (found(sel)) matched.add(sel);
+    };
     installMockApi();
     h = mount(<ConfirmModal open title="Remove this server?" body="x" confirmLabel="Remove" onConfirm={() => {}} onCancel={() => {}} />);
     await h.flush();
-    const sels = matching(/bg-bg-elev|bg-black|\[role="dialog"\]\[aria-modal="true"\] h[23]/);
-    expect(sels.length).toBeGreaterThanOrEqual(3);
-    for (const s of sels) expect(found(s), s).toBeTruthy();
-  });
-
-  it("the full-screen gates: the upgrade screen and onboarding share one frame", async () => {
-    installMockApi();
+    collect();
+    h.unmount();
     const view = { kind: "upgrade-box", updating: false, restarting: false, progress: null, error: null } as never;
     h = mount(<UpgradeGate view={view} onUpgradeBox={() => {}} onRetry={() => {}} onRollback={() => {}} />);
     await h.flush();
-    const sels = matching(/\.fixed\.inset-0\.z-50/);
-    expect(sels.length).toBeGreaterThanOrEqual(3);
-    for (const s of sels) expect(found(s), `upgrade: ${s}`).toBeTruthy();
+    collect();
     h.unmount();
     h = mount(<Onboarding onDone={() => {}} />);
     await h.flush();
-    for (const s of sels.filter((x) => !/tracking-tight/.test(x))) expect(found(s), `onboarding: ${s}`).toBeTruthy();
+    collect();
+    // every selector that is not about Settings' own markup (`.wm-*`) has to match something one of those surfaces renders
+    const existing = parts.map(own).filter((p) => !/\.wm-/.test(p));
+    expect(existing.length).toBeGreaterThanOrEqual(6);
+    for (const sel of existing) expect(matched.has(sel), sel).toBe(true);
   });
 });

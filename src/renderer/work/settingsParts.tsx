@@ -40,7 +40,7 @@ export function Meter({
 }) {
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
   return (
-    <div className="wm-meter" role="group" aria-label={label}>
+    <div className="wm-meter">
       <span className="wm-meter-l">{label}</span>
       <span className="wm-meter-bar" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={clamped}>
         <i data-tone={tone ?? undefined} style={{ width: `${clamped}%` }} />

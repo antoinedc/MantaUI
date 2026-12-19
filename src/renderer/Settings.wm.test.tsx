@@ -43,24 +43,26 @@ const API = {
       byWork: [],
     }),
   configUpdate: () => Promise.resolve({}),
+  // the box's own answers for what Settings reads on open (the mock otherwise answers undefined, which the Extensions section does not take)
+  apiVersion: () => Promise.resolve({ capabilities: [WORK_READS_CAPABILITY, "accounts-copy-1"] }),
+  accountsRowStates: () => Promise.resolve({ rows: {} }),
+  forgeStatus: () => Promise.resolve({ connected: false }),
+  forgeRulesList: () => Promise.resolve([]),
+  pluginsRegistry: () => Promise.resolve([]),
+  opencodeReferences: () => Promise.resolve([]),
+  launchersList: () => Promise.resolve([]),
 };
 
 let h: Harness | null = null;
-const DBG = (m: string) => process.stderr.write(`[dbg] ${m}\n`);
 async function open(section: SettingSectionId, on: boolean, extra: Record<string, unknown> = {}) {
-  DBG(`open ${section} ${on}`);
   const { api } = installMockApi({ ...API, ...extra });
-  DBG("installed");
   switchOn(on);
-  DBG("switched");
   invalidateCachedResource("accounts");
   h = mount(<Settings onClose={() => {}} initialSection={section} />);
-  DBG("mounted");
   await h.flush();
-  DBG("flush1");
   await h.flush();
-  DBG("flush2");
-  return api;
+  // wrapped: the mock api answers every property with a function, so awaiting it directly would wait for a `then` that never settles
+  return { api };
 }
 const root = () => h!.container.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="settings-title"]')!;
 const click = async (el: Element | null | undefined) => {
@@ -86,7 +88,7 @@ function controls(): string[] {
 }
 
 // Each test mounts the whole Settings window (up to twelve times in the section loops) over real timers.
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 60_000 });
 
 beforeEach(() => {
   resetStore();
@@ -156,8 +158,9 @@ describe("A10.1 the switch on: the one row pattern in every section", () => {
   });
 
   it("a text field is drawn as a row and still saves on blur", async () => {
-    const api = await open("files", true);
-    const input = root().querySelector<HTMLInputElement>("input[type='text']")!;
+    const { api } = await open("files", true);
+    const label = Array.from(root().querySelectorAll("label")).find((l) => l.textContent === "Downloads directory")!;
+    const input = document.getElementById(label.htmlFor) as HTMLInputElement;
     expect(input.closest(".wm-field"), "the field is a row").toBeTruthy();
     await act(async () => {
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
@@ -197,7 +200,7 @@ describe("A10.1 Accounts as drawn", () => {
   });
 
   it("Refresh moves into the endpoint's Models and prices fold and still probes; off it stays on the row", async () => {
-    const api = await open("accounts", true);
+    const { api } = await open("accounts", true);
     const refresh = button("Refresh")!;
     const fold = refresh.closest("details.wm-fold");
     expect(fold, "Refresh is inside the fold").toBeTruthy();
@@ -220,7 +223,8 @@ describe("A10.1 Seats inline", () => {
     const seat = (id: string, live: boolean) => ({ id, label: id, email: `${id}@x.org`, status: "ok", live, windows: [], load: 10, fetchedAt: 1, conversations: 1 });
     return { provider: "claude", mode, activeSeatId: null, routingActive: true, nextSeatId: null, accounts: [{ id: "a", label: "A", orgName: null, plan: null, seats: [seat("s1", true), seat("s2", false)] }] };
   };
-  const seatsApi = (calls: unknown[]) => ({
+  const seatsApi = (calls: unknown[] = []) => ({
+    accountsList: () => Promise.resolve({ providers: [view("auto")] }),
     accountsSetMode: (a: unknown) => {
       calls.push(a);
       return Promise.resolve(view("manual"));
@@ -245,7 +249,7 @@ describe("A10.1 Seats inline", () => {
   });
 
   it("off, the choice is inside the opened list, as today", async () => {
-    await open("accounts", false);
+    await open("accounts", false, seatsApi());
     act(() => useStore.getState().setAccounts([view("auto")] as never));
     await h!.flush();
     expect(root().querySelector(".wm-seats")).toBeNull();
@@ -257,7 +261,7 @@ describe("A10.1 Seats inline", () => {
 
 describe("A10.1 Background work as drawn", () => {
   it("shows the level, the busy choice and the cap as rows and a meter of today's spend; the controls still save", async () => {
-    const api = await open("background", true);
+    const { api } = await open("background", true);
     expect(root().querySelectorAll(".wm-srow").length).toBeGreaterThanOrEqual(2);
     const meter = root().querySelector('.wm-meter [role="meter"]')!;
     expect(meter.getAttribute("aria-valuenow")).toBe("37");

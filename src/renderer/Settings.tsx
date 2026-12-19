@@ -1359,7 +1359,8 @@ export function Settings({
         </GroupCard>
       );
     }
-    if (section === "sessions") return <AutonomyCard />;
+    // These two bring their own layout. With the switch on each sits in a group's card, like every other section.
+    if (section === "sessions") return wm ? <GroupCard><AutonomyCard /></GroupCard> : <AutonomyCard />;
     if (section === "extensions") {
       return (
         <>
@@ -1544,7 +1545,10 @@ export function Settings({
         </GroupCard>
       );
     }
-    if (section === "secrets") return <SecretsSettings onNavigated={onClose} addKey={secretsAddKey ?? undefined} onAddKeyUsed={() => setSecretsAddKey(null)} />;
+    if (section === "secrets") {
+      const secrets = <SecretsSettings onNavigated={onClose} addKey={secretsAddKey ?? undefined} onAddKeyUsed={() => setSecretsAddKey(null)} />;
+      return wm ? <GroupCard>{secrets}</GroupCard> : secrets;
+    }
     return null;
   };
 
