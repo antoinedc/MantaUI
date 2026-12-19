@@ -1137,9 +1137,8 @@ ensure_cli_version_text() {
 }
 
 # ensure_no_new_privs_text — echo unit text with `NoNewPrivileges=yes` in
-# [Service]. Agents run their shell commands as children of opencode-serve and
-# public-path boxes have passwordless sudo; NoNewPrivileges makes setuid
-# binaries (sudo) unable to gain root from inside the unit.
+# [Service]. With it, the opencode service blocks direct `sudo` by agents. Agents
+# may still gain root through other services.
 # $1 = full unit file text. Behaviour, exhaustively:
 #   * text already containing any line matching `^NoNewPrivileges=` -> echo
 #     unchanged, byte for byte (an operator's explicit choice wins)

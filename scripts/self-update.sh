@@ -517,7 +517,8 @@ restart_opencode() {
   if declare -F ensure_opencode_cli_version >/dev/null 2>&1; then
     ensure_opencode_cli_version
   fi
-  # #84: agents must not be able to become root through passwordless sudo.
+  # #84: with NoNewPrivileges=yes, the opencode service blocks direct `sudo` by
+  # agents. Agents may still gain root through other services.
   # Same ordering and same guard as above (patch + daemon-reload before restart).
   # The FIRST update to a release runs the OLD copy of this script, which never
   # gets here: there, `upgradeV2Prepare.mjs prepare` (new payload) patched the

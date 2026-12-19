@@ -41,8 +41,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Agents run their commands as children of this unit. Public-path boxes have
-# passwordless sudo, so without this any agent command could become root.
+# With NoNewPrivileges=yes, the opencode service blocks direct `sudo` by agents.
+# Agents may still gain root through other services.
 # Installed boxes get the same line from `upgradeV2Prepare.mjs prepare` (the
 # NEW payload's code, so it lands on the first update — the box's old
 # self-update.sh knows nothing about it) and, on later updates, from

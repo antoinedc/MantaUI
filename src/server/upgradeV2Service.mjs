@@ -185,10 +185,10 @@ export function patchUnitText(text, { bin, env = {} } = {}) {
 }
 
 /**
- * Make sure the unit says `NoNewPrivileges=yes` in [Service] (#84): agents run their commands as
- * children of opencode-serve and public-path boxes have passwordless sudo, so without it any agent
- * command can become root. A line the operator already wrote (`NoNewPrivileges=` with any value)
- * is theirs and stays byte for byte; text without a [Service] section is returned unchanged.
+ * Make sure the unit says `NoNewPrivileges=yes` in [Service] (#84). With it, the opencode service
+ * blocks direct `sudo` by agents. Agents may still gain root through other services. A line the
+ * operator already wrote (`NoNewPrivileges=` with any value) is theirs and stays byte for byte; text
+ * without a [Service] section is returned unchanged.
  * Mirrors ensure_no_new_privs_text in scripts/lib/release.sh.
  */
 export function ensureNoNewPrivileges(text) {

@@ -1051,9 +1051,9 @@ test("ensure_opencode_cli_version: an already-current unit is not rewritten and 
 
 // --- NoNewPrivileges on the opencode unit (#84) --------------------------------
 //
-// Agents run shell commands as children of opencode-serve. Public-path boxes
-// have passwordless sudo, so any agent command could become root. A user unit
-// with NoNewPrivileges=yes makes sudo (setuid) fail. Fresh installs get it from
+// Agents run shell commands as children of opencode-serve. A user unit with
+// NoNewPrivileges=yes makes direct `sudo` (setuid) fail; agents may still gain
+// root through other services. Fresh installs get it from
 // the template; installed boxes get it from ensure_opencode_no_new_privileges
 // before the update's opencode restart. An operator's explicit line wins.
 
