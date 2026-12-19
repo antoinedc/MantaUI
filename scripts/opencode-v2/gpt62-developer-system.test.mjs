@@ -539,11 +539,20 @@ describe("the request hook", () => {
       assert.equal(apiReq.bodyUsed, false, "not even read while paused");
     });
 
-    test("neighbours: GPT-6.1 Codex 400 (not rewritten) and an Anthropic 400 are not resent", async () => {
+    test("neighbours: GPT-6.1 Codex 400 (not rewritten; live login and seat) is not resent", async () => {
+      for (const answer of [null, seatAnswer()]) {
+        const r = rig(answer, ON);
+        const old = codexRequest({ ...clone(CODEX_BODY), model: "gpt-6.1-sol" });
+        const a = await exchangeOnce(r.ex, old, refusal(400), { model: { id: "gpt-6.1-sol" } });
+        assert.equal(a.event.response.status, 400, answer ? "seat" : "live");
+        assert.equal(r.sends.length, 0, answer ? "seat" : "live");
+        assert.deepEqual(r.lines("system_as_developer_fallback"), []);
+        assert.deepEqual(r.lines("system_as_developer_paused"), []);
+      }
+    });
+
+    test("neighbours: an Anthropic 400 is not resent", async () => {
       const r = rig(null, ON);
-      const old = codexRequest({ ...clone(CODEX_BODY), model: "gpt-6.1-sol" });
-      const a = await exchangeOnce(r.ex, old, refusal(400), { model: { id: "gpt-6.1-sol" } });
-      assert.equal(a.event.response.status, 400);
       const claude = new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: JSON.stringify({ model: "claude-haiku-5-5", system: [{ type: "text", text: "s" }], messages: [{ role: "user", content: "hi" }] }) });
       const b = await exchangeOnce(r.ex, claude, new Response(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "bad" } }), { status: 400 }), { model: { id: "claude-haiku-5-5" } });
       assert.equal(b.event.response.status, 400);
