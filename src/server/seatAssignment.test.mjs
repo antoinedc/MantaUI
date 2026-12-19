@@ -226,6 +226,7 @@ function assigner(accounts, over = {}) {
     now: () => t,
     notePluginSeen: over.notePluginSeen ?? (() => {}),
     onMoved: over.onMoved ?? null,
+    onChange: over.onChange ?? null,
     log: quiet,
   });
   // Saves are write-behind and the seat table is built in the background. For these tests
@@ -324,6 +325,17 @@ test("assignments persist and survive a restart; a lastUsedAt-only touch is save
   // "Restart": a new assigner over the saved file keeps the seat even though loads now say otherwise.
   const again = assigner(fakeAccounts(two()), { snaps: [snap(1, 1), snap(2, 85)], load: a.saved });
   assert.equal((await again.svc.resolve("claude", "c")).seatId, "seat-2");
+});
+
+test("the seat table's own change (a seat turning unusable) reaches onChange(provider) — Settings refetches (#76)", async () => {
+  const accounts = fakeAccounts(two());
+  const told = [];
+  const a = assigner(accounts, { onChange: (p) => told.push(p) });
+  await a.rebuild();
+  assert.deepEqual(told, [], "the first build is not a change");
+  accounts.state.claude = two({ seats: [seat(1, { live: true, dir: null, credential: null }), seat(2, { usable: false })] });
+  await a.rebuild();
+  assert.deepEqual(told, ["claude"]);
 });
 
 test("a failing save never fails the request", async () => {

@@ -2,7 +2,7 @@
 // Injected readers, timers and watcher — no disk, no real time.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSeatTable, SEAT_TABLE_REFRESH_MS, SEAT_TABLE_WATCH_DEBOUNCE_MS } from "./seatTable.mjs";
+import { createSeatTable, readSeatStatesFrom, SEAT_TABLE_REFRESH_MS, SEAT_TABLE_WATCH_DEBOUNCE_MS } from "./seatTable.mjs";
 
 const quiet = { warn() {}, log() {} };
 
@@ -206,4 +206,114 @@ test("fs watch: events are debounced into one rebuild; temp files are ignored; a
   assert.match(warnings[0], /periodic rebuild still runs/);
   assert.equal(t2.has("claude"), true, "the table works without a watcher");
   t2.stop();
+});
+
+// ---- onChanged: the table announces a change in who is usable (#76) ----
+
+const seat = (seatId, over = {}) => ({ seatId, live: false, usable: true, credential: { expiresAt: 1000 }, ...over });
+
+test("onChanged(provider) fires once when a rebuild changes a seat's usable; not on the first build", async () => {
+  let claude = { seats: [seat("s1")] };
+  const changed = [];
+  const t = createSeatTable({
+    readStates: async (p) => (p === "claude" ? claude : null),
+    onChanged: (p) => changed.push(p),
+    timers: manualTimers(),
+    log: quiet,
+  });
+  await t.rebuild();
+  assert.deepEqual(changed, [], "the first build has nothing to differ from");
+  claude = { seats: [seat("s1", { usable: false })] };
+  await t.rebuild();
+  assert.deepEqual(changed, ["claude"]);
+});
+
+test("onChanged fires when a seat appears, disappears or turns live", async () => {
+  let claude = { seats: [seat("s1")] };
+  const changed = [];
+  const t = createSeatTable({ readStates: async (p) => (p === "claude" ? claude : null), onChanged: (p) => changed.push(p), timers: manualTimers(), log: quiet });
+  await t.rebuild();
+  claude = { seats: [seat("s1"), seat("s2")] };
+  await t.rebuild();
+  claude = { seats: [seat("s1", { live: true }), seat("s2")] };
+  await t.rebuild();
+  claude = { seats: [seat("s1", { live: true })] };
+  await t.rebuild();
+  assert.deepEqual(changed, ["claude", "claude", "claude"]);
+});
+
+test("onChanged does not fire when only credential.expiresAt changes (every token refresh)", async () => {
+  let claude = { seats: [seat("s1")] };
+  const changed = [];
+  const t = createSeatTable({ readStates: async (p) => (p === "claude" ? claude : null), onChanged: (p) => changed.push(p), timers: manualTimers(), log: quiet });
+  await t.rebuild();
+  claude = { seats: [seat("s1", { credential: { expiresAt: 99999 } })] };
+  await t.rebuild();
+  assert.deepEqual(changed, []);
+});
+
+test("onChanged does not fire for a failed rebuild, and a throwing hook never breaks the table", async () => {
+  let fail = false;
+  let claude = { seats: [seat("s1")] };
+  const changed = [];
+  const t = createSeatTable({
+    readStates: async (p) => {
+      if (fail) throw new Error("disk");
+      return p === "claude" ? claude : null;
+    },
+    onChanged: (p) => {
+      changed.push(p);
+      throw new Error("bus down");
+    },
+    timers: manualTimers(),
+    log: quiet,
+  });
+  await t.rebuild();
+  fail = true;
+  await t.rebuild();
+  assert.deepEqual(changed, []);
+  assert.equal(t.get("claude").seats[0].seatId, "s1", "the previous table is kept");
+  fail = false;
+  claude = { seats: [seat("s1", { usable: false })] };
+  await t.rebuild();
+  assert.deepEqual(changed, ["claude"], "the hook ran (and threw) without failing the rebuild");
+  assert.equal(t.get("claude").seats[0].usable, false);
+});
+
+// ---- readSeatStatesFrom: what Settings reads (#76) ----
+
+test("readSeatStatesFrom: a built table answers from memory — the direct read is not called, a provider with no seats is a null answer", async () => {
+  const t = createSeatTable({ readStates: async (p) => (p === "claude" ? { seats: [seat("s1")] } : null), timers: manualTimers(), log: quiet });
+  await t.rebuild();
+  let direct = 0;
+  const read = readSeatStatesFrom(t, async () => (direct++, { seats: [] }));
+  assert.equal((await read("claude")).seats[0].seatId, "s1");
+  assert.equal(await read("codex"), null);
+  assert.equal(direct, 0);
+});
+
+test("readSeatStatesFrom: before the first build it waits for that build (never longer than the wait), then falls back to the direct read", async () => {
+  const timers = manualTimers();
+  const gate = deferred();
+  const t = createSeatTable({ readStates: () => gate.promise, timers, log: quiet });
+  let direct = 0;
+  const read = readSeatStatesFrom(t, async (p) => (direct++, { seats: [seat(`direct-${p}`)] }), 3000);
+  const pending = read("claude");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(direct, 0, "still inside the first-build wait");
+  timers.fireWhere((x) => x.ms === 3000); // the wait runs out; the build is still stuck
+  assert.equal((await pending).seats[0].seatId, "direct-claude");
+  assert.equal(direct, 1);
+  gate.resolve({ seats: [seat("late")] });
+});
+
+test("readSeatStatesFrom: a first build that lands inside the wait is what answers", async () => {
+  const gate = deferred();
+  const t = createSeatTable({ readStates: (p) => (p === "claude" ? gate.promise : Promise.resolve(null)), timers: manualTimers(), log: quiet });
+  let direct = 0;
+  const read = readSeatStatesFrom(t, async () => (direct++, null));
+  const pending = read("claude");
+  gate.resolve({ seats: [seat("s1")] });
+  assert.equal((await pending).seats[0].seatId, "s1");
+  assert.equal(direct, 0);
 });

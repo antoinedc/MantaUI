@@ -40,6 +40,15 @@ export const realTimers = {
 };
 
 /**
+ * What a Settings list shows from a table: which seats exist and whether each is live / usable.
+ * `credential.expiresAt` is left out on purpose: it changes on every token refresh.
+ */
+function seatSignature(states) {
+  if (!states) return "";
+  return JSON.stringify(states.seats.map((s) => [s.seatId, s.live === true, s.usable === true]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
+}
+
+/**
  * @param {object} deps
  * @param {(provider: string) => Promise<object|null>} deps.readStates  `accounts.seatStates`
  * @param {string[]} [deps.providers]
@@ -49,6 +58,7 @@ export const realTimers = {
  * @param {number} [deps.refreshMs]
  * @param {number} [deps.watchDebounceMs]
  * @param {{warn?: Function}} [deps.log]
+ * @param {(provider: string) => void} [deps.onChanged]  after a rebuild that changed which seats exist, are live or are usable
  */
 export function createSeatTable({
   readStates,
@@ -59,6 +69,7 @@ export function createSeatTable({
   refreshMs = SEAT_TABLE_REFRESH_MS,
   watchDebounceMs = SEAT_TABLE_WATCH_DEBOUNCE_MS,
   log = console,
+  onChanged = null,
 } = /** @type {any} */ ({})) {
   /** @type {Map<string, {states: object|null}>} */
   const entries = new Map();
@@ -78,7 +89,11 @@ export function createSeatTable({
     await Promise.all(
       providers.map(async (provider) => {
         try {
-          entries.set(provider, { states: (await readStates(provider)) ?? null });
+          const states = (await readStates(provider)) ?? null;
+          const before = entries.get(provider);
+          entries.set(provider, { states });
+          // The first build has no earlier table to differ from; clients load their own list on connect.
+          if (before && seatSignature(before.states) !== seatSignature(states)) announce(provider);
         } catch (e) {
           allOk = false;
           if (!failing) log.warn?.(`[seat-table] rebuild for ${provider} failed (keeping the previous table):`, e?.message ?? e);
@@ -87,6 +102,14 @@ export function createSeatTable({
     );
     failing = !allOk;
     settleWaiters();
+  }
+
+  function announce(provider) {
+    try {
+      onChanged?.(provider);
+    } catch (e) {
+      log.warn?.(`[seat-table] announcing a change for ${provider} failed:`, e?.message ?? e);
+    }
   }
 
   function settleWaiters() {
@@ -212,5 +235,21 @@ export function createSeatTable({
       }
       watcher = null;
     },
+  };
+}
+
+/**
+ * The seat-state reader for the Settings views (accounts:list and friends): the table's
+ * answer from memory. Only before a provider's FIRST build has finished does it wait
+ * (at most `waitMs`, the same cap the placement path uses) and, if the table still has
+ * nothing, read directly — a cold start only, so a view never hangs on a stuck build.
+ * @param {ReturnType<typeof createSeatTable>} table
+ * @param {(provider: string) => Promise<object|null>} readDirect  `accounts.seatStates`
+ * @param {number} [waitMs]
+ */
+export function readSeatStatesFrom(table, readDirect, waitMs = SEAT_TABLE_FIRST_BUILD_WAIT_MS) {
+  return async (provider) => {
+    if (table.has(provider) || (await table.ready(provider, waitMs))) return table.get(provider);
+    return readDirect(provider);
   };
 }

@@ -160,6 +160,7 @@ import { createAccountsEvents } from "./accountsEvents.mjs";
 import { createAccountsManager } from "./accountsManager.mjs";
 import { createLimitSignalHandler } from "./seatLimitSignal.mjs";
 import { createSeatAssigner, seatMoveActivityEntry } from "./seatAssignment.mjs";
+import { readSeatStatesFrom } from "./seatTable.mjs";
 import { installShutdownFlush } from "./shutdownFlush.mjs";
 import { createUsageCalibration } from "./usageCalibration.mjs";
 import { createSeatAttribution } from "./seatAttribution.mjs";
@@ -978,6 +979,9 @@ const accountsManager = createAccountsManager({
   accounts: accountsService,
   seatAssigner,
   listSeatSnapshots,
+  // The Settings views read the seat table (memory), not disk + opencode on every click (#76).
+  readSeatStates: readSeatStatesFrom(seatAssigner.seatTable, (provider) => accountsService.seatStates(provider)),
+  refreshSeatStates: () => seatAssigner.refreshSeatTable(),
   kFor: (provider) => usageCalibration.readerFor(provider),
   claudeLogin: {
     start: (configDir, seatId) => startClaudeLogin("anthropic", { configDir, seatId }),
