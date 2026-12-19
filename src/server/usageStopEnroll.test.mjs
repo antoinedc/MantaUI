@@ -197,3 +197,11 @@ test("limit signal: a throwing callback never breaks enrolment", async () => {
   await engine.observeEvent(errorEvent("s1"));
   assert.equal(upserts.length, 1);
 });
+
+test("modelOfSession: the provider and model a session's steps showed (the chat supervisor asks whether the chat's own plan is at its limit); unseen is null", () => {
+  const { engine } = harness();
+  assert.equal(engine.modelOfSession("s1"), null);
+  engine.observeEvent(stepEvent("s1", "openai", "gpt-6.2-sol"));
+  const m = engine.modelOfSession("s1");
+  assert.deepEqual([m.adapterId, m.model], ["codex", "gpt-6.2-sol"]);
+});

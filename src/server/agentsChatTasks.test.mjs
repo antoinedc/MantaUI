@@ -10,7 +10,8 @@ import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentsEngine, buildAgentChatBrief, CHAT_PROJECTS_PAGE, OWN_CHAT_ONLY, HANDOFF_BUSY } from "./agents.mjs";
-import { CAP_ERROR } from "./delegate.mjs";
+import { CAP_ERROR, rootJobOf } from "./delegate.mjs";
+import { createTaskQuestions } from "./taskQuestions.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { renderLearned } from "./agentLearning.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS, agentMarkdown as AGENT } from "./fixtures/agentProjectFixture.mjs";
@@ -1028,6 +1029,20 @@ test("AC-3 needsYou lists a form still pending in a chat Manta leads (one the bo
   }
 });
 
+test("D1 needsYou: a form whose placeholder reply is still being retried is already a stored question — its pending form is not listed a second time", async () => {
+  const f = await fixture({ taskQuestions: { listOpen: async () => [], pendingReplyFormIds: async () => ["form_retrying"] } });
+  try {
+    f.world.questions.ses_led_chat = [
+      { id: "form_retrying", sessionID: "ses_led_chat", questions: [{ question: "Which database?" }] },
+      { id: "form_other", sessionID: "ses_led_chat", questions: [{ question: "Which cache?" }] },
+    ];
+    const n = await f.engine.needsYou();
+    assert.deepEqual(n.chatQuestions.map((q) => q.id), ["form_other"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("SEAT added_by 'chat' reads back as 'chat' (the Seats tab shows it like 'mention')", async () => {
   const f = await fixture();
   try {
@@ -1100,6 +1115,32 @@ test("a task Dev starts from its own conversation is told to the repeated-work c
       { jobId: r.jobId, title: "Fix Ronda", brief: "Make it pass.", project: RONDA, chat: SES, agent: "dev" },
     );
   } finally {
+    await f.cleanup();
+  }
+});
+
+// work modes S2: a routine run's question reaches Needs you through the question store every other task's question goes through
+// (the job's own side, `handleQuestion` capturing it, is `delegateV2Jobs.test.mjs` "AC-7 question (routine run)")
+test("S2 a routine run's captured question is in agents:needs-you with its project, the routine's name, its context key and the count", async () => {
+  const qroot = await mkdtemp(join(tmpdir(), "routine-question-"));
+  const routineJob = { id: "job_run1", name: "routine Digest", title: "Digest", routine: { routineId: "rtn1", runId: "run1" }, parentSessionID: "ses_project", childSessionID: "ses_run1", parentDirectory: "/proj", status: "running" };
+  const tq = createTaskQuestions({
+    root: qroot, publish: () => {}, projectOf: async () => RONDA,
+    delegate: { rootJobOf, loadRecords: async () => [routineJob], deliverToTask: async () => ({ delivery: "steer" }), addJobMilestone: async () => {} },
+    oc: { replyQuestion: async () => {}, readMessageStrict: async () => ({ state: "missing" }), listQuestions: async () => [] },
+  });
+  const f = await fixture({ taskQuestions: tq });
+  try {
+    assert.deepEqual((await f.engine.needsYou()).questions, [], "nothing before");
+    const form = { id: "frm_r1", sessionID: "ses_run1", metadata: { kind: "question" }, fields: [{ key: "a", title: "Q", description: "Two campaigns look broken. Pause both?", type: "select", options: [{ label: "Pause both" }, { label: "Leave them" }] }] };
+    assert.equal((await tq.capture(form, routineJob)).captured, true);
+    const n = await f.engine.needsYou();
+    assert.equal(n.questions.length, 1);
+    const [q] = n.questions;
+    assert.deepEqual([q.project, q.taskName, q.jobId, q.owner.kind, q.questions[0].question, q.contextKey], [RONDA, "Digest", "job_run1", "job", "Two campaigns look broken. Pause both?", `q:task:${q.id}`]);
+    assert.equal(n.count, 1);
+  } finally {
+    await rm(qroot, { recursive: true, force: true });
     await f.cleanup();
   }
 });

@@ -448,7 +448,10 @@ type Kind =
   | "topics.updated"
   | "agentChange"
   | "taskQuestion"
-  | "agentFleet";
+  | "agentFleet"
+  | "work.changed"
+  | "artifacts.changed"
+  | "needs.context";
 
 // Stream-kind listeners receive the DERIVED envelope `{sub, sessionId, payload}`
 // (see dispatchFrame), not just `payload` — the bus event carries the extra
@@ -485,6 +488,9 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   agentChange: new Set(),
   taskQuestion: new Set(),
   agentFleet: new Set(),
+  "work.changed": new Set(),
+  "artifacts.changed": new Set(),
+  "needs.context": new Set(),
 };
 
 // The live event stream is a WebSocket (not SSE/EventSource): iOS standalone
@@ -1430,6 +1436,22 @@ export const httpApi: Api = {
   researchSourcesTest: (input) => rpc("research:sources-test", input),
   onTaskQuestion: (cb) => on<TaskQuestionEvent>("taskQuestion", cb),
   onAgentFleet: (cb) => on<unknown>("agentFleet", () => cb()),
+  // Work modes (backend spec §6): every read is one existing /rpc channel; the box publishes `work.changed`, `artifacts.changed` and `needs.context` as hints.
+  workCounts: () => rpc("work:counts"),
+  workHome: () => rpc("work:home"),
+  workProject: (input) => rpc("work:project", input),
+  workActivity: (input) => rpc("work:activity", input),
+  workItem: (input) => rpc("work:item", input),
+  workLooked: (input) => rpc("work:looked", input),
+  needsContext: (input) => rpc("needs:context", input),
+  artifactsReady: (input) => rpc("artifacts:ready", input ?? {}),
+  artifactsAll: (input) => rpc("artifacts:all", input ?? {}),
+  artifactsGet: (input) => rpc("artifacts:get", input),
+  artifactsSeen: (input) => rpc("artifacts:seen", input),
+  artifactsDismiss: (input) => rpc("artifacts:dismiss", input),
+  onWorkChanged: (cb) => on("work.changed", cb),
+  onArtifactsChanged: (cb) => on("artifacts.changed", cb),
+  onNeedsContext: (cb) => on("needs.context", cb),
   // BET-418 §A: pre-flight approval poll + approve/decline. The renderer polls
   // pending-approvals for the viewed parent session and shows ONE card.
   delegatePendingApprovals: (sessionId) =>

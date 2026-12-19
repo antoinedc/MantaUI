@@ -2,8 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BOX_CAPABILITIES, CAPABILITY_ID_PATTERN } from "./boxCapabilities.mjs";
 import { isUpgradeExemptPath } from "./upgradeV2.mjs";
+import { buildHandlers } from "./rpc.mjs";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+
+// The work-modes ids, named once for both lists below (UI build plan §1.1 S1).
+const WORK_MODES_IDS = ["work-reads-1", "needs-context-1"];
 
 // The master "Capability id registry" (00-master.md, D25) — a set literal copied
 // from it. An id nobody registered there must not ship.
@@ -15,6 +19,7 @@ const MASTER_REGISTRY = new Set([
   "forge-status-secondary-1", "update-targets-view-1", "upgrade-view-1", "launchers-flags-1",
   "accounts-copy-1", "sessions-naming-1", "forge-clone-view-1", "sessions-close-1",
   "sessions-window-status-1", "transcript-view-1", "questions-plan-1", "transcript-runs-1",
+  ...WORK_MODES_IDS,
 ]);
 
 // What the box advertises after each WS11 sub-step. Each step APPENDS its own ids
@@ -35,6 +40,7 @@ const EXPECTED_AFTER_STEP = [
   "transcript-view-1", // D8–D9
   "questions-plan-1", // D10
   "transcript-runs-1", // D11
+  ...WORK_MODES_IDS, // work modes S1
 ];
 
 test("the capability list is frozen and carries chat-cards-1", () => {
@@ -99,4 +105,23 @@ test("every advertised id is in the master registry", () => {
 test("GET /api/version is upgrade-exempt and the server:version RPC is not (why clients read REST)", () => {
   assert.equal(isUpgradeExemptPath("/api/version"), true);
   assert.equal(isUpgradeExemptPath("/rpc/server:version"), false);
+});
+
+// `work-reads-1` is a promise that every read the work-modes screens call is a registered channel: an id advertised for a read nobody
+// registered would turn the new shell on against a box that answers "unknown channel".
+const WORK_READS = [
+  "work:counts", "work:home", "work:project", "work:activity", "work:item", "work:looked",
+  "artifacts:ready", "artifacts:all", "artifacts:get", "artifacts:seen", "artifacts:dismiss",
+];
+
+test("work-reads-1 is advertised, and every channel it stands for is registered", () => {
+  assert.ok(BOX_CAPABILITIES.includes("work-reads-1"));
+  const handlers = buildHandlers({ tmux: {}, oc: {}, pty: {}, bus: { publish() {} }, local: {}, push: {} });
+  for (const channel of WORK_READS) assert.equal(typeof handlers[channel], "function", channel);
+});
+
+test("needs-context-1 is advertised, and `needs:context` is a registered channel", () => {
+  assert.ok(BOX_CAPABILITIES.includes("needs-context-1"));
+  const handlers = buildHandlers({ tmux: {}, oc: {}, pty: {}, bus: { publish() {} }, local: {}, push: {} });
+  assert.equal(typeof handlers["needs:context"], "function");
 });

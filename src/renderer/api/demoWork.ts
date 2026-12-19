@@ -1,0 +1,383 @@
+// demoWork.ts — the work-modes reads of the demo transport (UI build plan §5 P0, backend spec §6).
+//
+// The content is the approved round-9 mockup's Envie state (docs/superpowers/specs/work-modes/r9/app.html, "data (Envie, 18 Dec 10:15)"): the same tasks, the same
+// two decisions, the same artifacts, so `?demo&ui=wm` and the mockup show the same words. Times are written as an offset from DEMO_T0, the anchor the demo clock is
+// pinned to, so a label never ages. Every read answers the box's wire shape (src/shared/workTypes.ts); the writes (`artifactsSeen`, `artifactsDismiss`, `workLooked`)
+// change this module's own state and publish the same hints the box does, so a screen refetches in the demo exactly as it does against a box.
+//
+// It serves the reads in EVERY demo state: nothing calls them unless the work-modes switch is on, so no other baseline moves.
+
+import { DEMO_T0 } from "./demoFixture.js";
+import { nowMs } from "../clock.js";
+import { statusOf } from "../../server/work/statusRule.mjs";
+import type { Api } from "../../shared/api.js";
+import type {
+  ActivityRow, ArtifactGet, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
+  WorkCounts, WorkHome, WorkItem, WorkProject, WorkStatusState, ArtifactContextText, ContextBlock, ContextSource, NeedsContext,
+} from "../../shared/workTypes.js";
+import type { NeedsYou, TaskQuestion } from "../../shared/types.js";
+
+const MIN = 60_000;
+const HOUR = 3_600_000;
+/** 10:15 on the mockup's Friday: the demo's "now". */
+const NOW = DEMO_T0;
+const ago = (minutes: number) => NOW - minutes * MIN;
+
+/**
+ * `?wmstate=` shows Home's states of the round-9 mockup (its State select): `load` and `err` leave the reads Home asks for after the sidebar's first (a pending read, a read that fails), `empty`
+ * has nothing waiting and nothing ready. Anything else is the live Envie state.
+ */
+export const WM_STATE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmstate")) || "";
+
+/**
+ * `?wmpstate=` shows the project page's states of the round-9 mockup (its State select), apart from Home's: `load` leaves `work:project` pending, `err` makes it fail, `empty` is a project with nothing
+ * running, waiting or finished (Quiet). Anything else is the live Envie state.
+ */
+export const WM_PROJECT_STATE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmpstate")) || "";
+
+const MODEL = { sonnet: "anthropic/claude-sonnet-5-5", opus: "anthropic/claude-opus-5-5", astra: "openai/gpt-6.2-astra", sol: "openai/gpt-6.2-sol" } as const;
+
+// ---- projects --------------------------------------------------------------------------------------------------------------------------------------------
+
+type ProjectSeed = { slug: string; name: string; running: number; needs: number; sentence: Partial<SentenceFacts>; strip: number[]; failed?: number };
+
+const PLAN_RESET = NOW + 3 * 24 * HOUR;
+const PROJECTS: ProjectSeed[] = [
+  { slug: "envie", name: "Envie", running: 5, needs: 2, strip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 4, 3, 1, 0, 0, 1, 0, 0, 1, 2, 1],
+    sentence: { finishedSinceLook: 4, waits: [{ kind: "plan", provider: "Codex", count: 16, until: PLAN_RESET }], nextUp: { itemId: "itm_53", number: 53, title: "Prices after a bullet (“Dish • 18€”) are dropped" } } },
+  { slug: "leasebot", name: "Leasebot", running: 1, needs: 0, strip: [0, 1, 0, 0, 2, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], sentence: { finishedSinceLook: 1 } },
+  { slug: "ronda", name: "Ronda", running: 1, needs: 0, strip: [1, 2, 3, 2, 1, 2, 3, 1, 0, 2, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { finishedSinceLook: 21 } },
+  { slug: "mantaui", name: "MantaUI", running: 1, needs: 0, strip: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], sentence: { nextUp: { itemId: "itm_301", number: 301, title: "Free space on the dev box disk" } } },
+  { slug: "cantina", name: "Cantina", running: 0, needs: 0, strip: [1, 1, 2, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { nextUp: { itemId: "itm_88", number: 88, title: "The pilot database volume is 99% full" } } },
+  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 2, 1, 0, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { nextUp: { itemId: "itm_410", number: 410, title: "The “click the padlock” wording for newer Chrome" } } },
+];
+
+// ---- artifacts ---------------------------------------------------------------------------------------------------------------------------------------------
+
+type ArtifactSeed = Omit<ArtifactRow, "projectName" | "ready" | "seenAt" | "dismissedAt" | "action"> & { seen: boolean; body?: string; availability?: "available" | "expired" | "missing" };
+const ACTION = { text: "copy", link: "open", file: "download", report: "read" } as const;
+const ART = (a: Omit<ArtifactSeed, "source">): ArtifactSeed => ({ source: "demo", ...a });
+
+const ARTIFACT_SEEDS: ArtifactSeed[] = [
+  ART({ id: "art_a1", project: "envie", kind: "text", title: "TestFlight “What to test” notes, build 0.9.14", preview: "What changed: Places now show “Closed” after Google's closing time…", itemId: "itm_212", number: 212, agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(17), seen: false,
+    body: "What changed:\n• Places now show “Closed” after Google's closing time, even if the website says later.\n• Menus keep words split across lines in PDFs.\n• Slow menu reads say “waiting” instead of “failed”." }),
+  ART({ id: "art_a2", project: "envie", kind: "file", title: "Instagram review templates", preview: "6 PNG · 2.4 MB", size: 2_400_000, agent: "product-designer", agentName: "Product designer", model: MODEL.astra, createdAt: ago(23 * 60 + 39), seen: false }),
+  ART({ id: "art_a4", project: "envie", kind: "report", title: "Reader timeouts: round 2 findings", itemId: "itm_211", number: 211, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, createdAt: ago(15), seen: true,
+    body: "The Instagram timeouts were not caused by the early-exit change. About 1 in 10 profile reads stall in the reader before the page body arrives. Round 3: cancel the old body before the browser fallback." }),
+  ART({ id: "art_a3", project: "envie", kind: "link", title: "Map top bar: three layout options", url: "https://example.invalid/pages/map-top-bar", expiresAt: ago(-6 * 60), agent: "product-designer", agentName: "Product designer", model: MODEL.astra, createdAt: ago(33 * 60 + 9), seen: true }),
+  ART({ id: "art_r1", project: "ronda", kind: "text", title: "Release note for the in-chat actions update", agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(9), seen: false,
+    body: "In-chat actions now confirm before they run.\nUndo is available for 10 seconds after each action.\nNothing changes for existing projects." }),
+  ART({ id: "art_m2", project: "mantaui", kind: "link", title: "Work modes mockups, round 7", url: "https://example.invalid/pages/work-modes-r7", agent: "product-designer", agentName: "Product designer", model: MODEL.opus, createdAt: ago(63), seen: true }),
+  ART({ id: "art_r2", project: "ronda", kind: "link", title: "PR: align the sitemap runbook with the disabled Action", url: "https://example.invalid/pull/1", agent: "reviewer", agentName: "Reviewer", model: MODEL.opus, createdAt: ago(16 * 60 + 55), seen: true }),
+  ART({ id: "art_m1", project: "mantaui", kind: "report", title: "Needs you holds only what you must answer: root-cause spec", agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, createdAt: ago(21 * 60 + 35), seen: true,
+    body: "All 75 Needs-you entries were tracker holds; 62 were bookkeeping or task-failure notices that Manta can settle itself. Only 13 were real questions." }),
+  ART({ id: "art_m3", project: "mantaui", kind: "file", title: "needs-you-snapshot-20261217.json", size: 48_000, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, createdAt: ago(22 * 60 + 1), seen: true }),
+  ART({ id: "art_a5", project: "envie", kind: "link", title: "Reel processing status and all-reels section", url: "https://example.invalid/pages/reels", agent: "product-designer", agentName: "Product designer", model: MODEL.astra, createdAt: ago(34 * 60 + 20), seen: true, availability: "expired" }),
+];
+
+const nameOf = (slug: string) => PROJECTS.find((p) => p.slug === slug)?.name ?? slug;
+const readyState = new Map<string, { seenAt?: number; dismissedAt?: number }>();
+const isReady = (a: ArtifactSeed) => WM_STATE !== "empty" && WM_PROJECT_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
+
+function rowOf(a: ArtifactSeed): ArtifactRow {
+  const { seen: _seen, body: _body, availability: _availability, ...rest } = a;
+  const st = readyState.get(a.id) ?? {};
+  const seenAt = st.seenAt ?? (a.seen ? a.createdAt + MIN : undefined);
+  return { ...rest, projectName: nameOf(a.project), action: ACTION[a.kind], ready: isReady(a), ...(seenAt ? { seenAt } : {}), ...(st.dismissedAt ? { dismissedAt: st.dismissedAt } : {}) };
+}
+const bySeed = new Map(ARTIFACT_SEEDS.map((a) => [a.id, a]));
+const newest = (rows: ArtifactSeed[]) => [...rows].sort((x, y) => y.createdAt - x.createdAt || (x.id < y.id ? 1 : -1));
+const count = (rows: ArtifactSeed[], key: (a: ArtifactSeed) => string) => rows.reduce<Record<string, number>>((m, a) => ({ ...m, [key(a)]: (m[key(a)] ?? 0) + 1 }), {});
+
+// ---- the project's tasks -----------------------------------------------------------------------------------------------------------------------------------
+
+const NOW_ROWS: NowRow[] = [
+  { itemId: "itm_210", number: 210, title: "Send duplicate-merge numbers to PostHog", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, startedAt: ago(28), line: "Dev is running the tests", step: "Review", jobId: "job_210", sessionId: "ses_demo_210" },
+  { itemId: "itm_202", number: 202, title: "Menu reader stops early on long one-page menus", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, startedAt: ago(34), line: "Dev is merging with main", step: "Tech lead sign-off", jobId: "job_202", sessionId: "ses_demo_202" },
+  { itemId: "itm_211", number: 211, title: "Reader timeouts", runs: 1, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, startedAt: ago(15), line: "Tech lead asked for one more short round", step: "Dev fixes it", jobId: "job_211", sessionId: "ses_demo_211" },
+  { itemId: "itm_212", number: 212, title: "Google's earlier closing time wins", runs: 1, agent: "reviewer", agentName: "Reviewer", model: MODEL.opus, startedAt: ago(12), line: "Reviewer is checking the build", step: "Merge", jobId: "job_212", sessionId: "ses_demo_212" },
+  { itemId: "itm_99", number: 99, title: "Menu PDF prices printed apart from the dish", runs: 1, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, startedAt: ago(2), line: "Tech lead is reviewing the fix", step: "Merge and live check", jobId: "job_99", sessionId: "ses_demo_99" },
+];
+
+const NEXT_ROWS: NextRow[] = [
+  { kind: "open", itemId: "itm_53", number: 53, title: "Prices after a bullet (“Dish • 18€”) are dropped", agent: "dev", model: MODEL.sonnet },
+  { kind: "open", itemId: "itm_208", number: 208, title: "Test pool crash on main", agent: "dev", model: MODEL.sonnet },
+  { kind: "scheduled", title: "Weekly check: short-name menus survive refresh", agent: "dev", model: MODEL.sonnet, at: NOW + 3 * 24 * HOUR - HOUR },
+  { kind: "wait", title: "16 tasks resume when the Codex plan resets", agent: "dev", model: MODEL.sol, at: PLAN_RESET, waitKind: "plan", provider: "Codex", count: 16 },
+  { kind: "scheduled", title: "Weekly duplicate-merge review", agent: "dev", model: MODEL.sonnet, at: NOW + 7 * 24 * HOUR },
+];
+
+const EARLIER_UNSORTED: ActivityRow[] = [
+  { at: ago(77), kind: "shipped", itemId: "itm_82", number: 82, title: "Google's first result is accepted when it's the restaurant's own", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
+  { at: ago(72), kind: "shipped", itemId: "itm_84", number: 84, title: "Place details parser tested against a real response", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
+  { at: ago(69), kind: "shipped", itemId: "itm_148", number: 148, title: "Slow menu reads show “waiting”, not “failed”", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
+  { at: ago(67), kind: "shipped", itemId: "itm_205", number: 205, title: "Words split across lines in menu PDFs stay whole", agent: "dev", agentName: "Dev", model: MODEL.sol },
+  { at: ago(20), kind: "answered", itemId: "itm_212", number: 212, title: "You decided: Google's earlier closing time wins", text: "Google wins: Closed" },
+  { at: ago(34), kind: "request", itemId: "itm_210", number: 210, title: "You asked to send duplicate-merge numbers to PostHog" },
+  { at: ago(600), kind: "check", title: "Live check on #126 and #203", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
+  { at: ago(520), kind: "check", title: "Live check L7", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
+  { at: ago(660), kind: "run-ended", title: "iOS build didn't run", status: "failed", text: "The Mac was offline; it ran at 09:54 and passed" },
+];
+const EARLIER_ROWS = EARLIER_UNSORTED.sort((a, b) => b.at - a.at);
+
+const ITEMS: Record<number, { title: string; pill: WorkItem["header"]["pill"]; state: string; priority: string; result?: WorkItem["result"]; history: WorkItem["history"]; startedFrom?: boolean }> = {
+  210: { title: "Send duplicate-merge numbers to PostHog", pill: "running", state: "active", priority: "normal", startedFrom: true, history: [
+    { at: ago(34), kind: "request", text: "can we also log those measurement in posthog" },
+    { at: ago(28), kind: "run-started", agent: "dev", agentName: "Dev", model: MODEL.sonnet, text: "Build and tests" },
+    { at: ago(32), kind: "run-ended", agent: "product-designer", agentName: "Product designer", model: MODEL.astra, status: "done", text: "Design" },
+  ] },
+  212: { title: "Google's earlier closing time wins", pill: "running", state: "active", priority: "high", startedFrom: true, history: [
+    { at: ago(12), kind: "run-started", agent: "reviewer", agentName: "Reviewer", model: MODEL.opus, text: "Review" },
+    { at: ago(41), kind: "run-ended", agent: "dev", agentName: "Dev", model: MODEL.sonnet, status: "done", text: "Build" },
+    { at: ago(49), kind: "run-ended", agent: "product-designer", agentName: "Product designer", model: MODEL.astra, status: "done", text: "Design" },
+    { at: ago(51), kind: "answered", text: "Google wins: Closed" },
+  ] },
+  82: { title: "Google's first result is accepted when it's the restaurant's own", pill: "done", state: "done", priority: "normal", result: { status: "done", at: ago(77), text: "Shipped" }, history: [
+    { at: ago(77), kind: "shipped" },
+    { at: ago(94), kind: "run-ended", agent: "reviewer", agentName: "Reviewer", model: MODEL.opus, status: "done", text: "Review passed" },
+    { at: ago(125), kind: "run-ended", agent: "dev", agentName: "Dev", model: MODEL.sonnet, status: "done", text: "Build" },
+  ] },
+  53: { title: "Prices after a bullet (“Dish • 18€”) are dropped", pill: "next", state: "open", priority: "urgent", history: [{ at: ago(300), kind: "created" }] },
+};
+
+const itemNumber = (ref: string | number): number => Number(String(ref).replace(/^itm_/, "").replace("#", ""));
+
+// ---- decisions' context ------------------------------------------------------------------------------------------------------------------------------------
+
+const sources = (...items: Array<[string, string, number | null]>): ContextSource[] => items.map(([kind, ref, at]) => ({ kind, ref, at }));
+
+const CONTEXTS: Record<string, NeedsContext> = {
+  "q:item:itm_13:1": {
+    state: "written", stale: false, writtenAt: ago(4),
+    text: {
+      ledHere: [
+        { at: "15–17 Dec", text: "Reels posted by other Instagram accounts started showing on place pages (reel takedown work, #13)." },
+        { at: "17 Dec", text: "Sharing step 2 shipped (#168), so outside testers can be invited to shared lists next." },
+        { at: "17 Dec 21:46", text: "The tech lead flagged that place pages show content posted by other people, and asked you to choose." },
+      ],
+      rule: "Apple's App Review guideline 1.2 asks apps with content posted by others to offer a way to report it.",
+      options: [
+        { label: "Report button now", effect: "Adds a report button before the public launch.", recommended: true },
+        { label: "Hide them for now", effect: "Hides other accounts' reels until a report button exists.", recommended: false },
+      ],
+      ifItWaits: "Nothing breaks, but outside testers can't be invited until you choose.",
+    },
+    sources: sources(["item", "itm_13", ago(1200)], ["report", "tech-lead", ago(1100)]),
+  },
+  "q:item:itm_74:1": {
+    state: "written", stale: false, writtenAt: ago(4),
+    text: {
+      ledHere: [
+        { at: "00:29", text: "The audio-vs-naming measurement was built and reviewed." },
+      ],
+      options: [
+        { label: "Turn it on", cost: "A week of real numbers", effect: "It stops itself if more than 1 in 10 disagree.", recommended: true },
+        { label: "Not yet", effect: "No numbers until the naming queue ships.", recommended: false },
+      ],
+      ifItWaits: "Nothing breaks; you just don't get the numbers.",
+    },
+    sources: sources(["item", "itm_74", ago(600)], ["report", "product-manager", ago(500)]),
+  },
+};
+
+const ARTIFACT_CONTEXTS: Record<string, ContextBlock<ArtifactContextText>> = {
+  art_a1: {
+    state: "written", stale: false, writtenAt: ago(10), sources: sources(["request", "req_212", ago(60)]),
+    text: { what: "The “What to test” notes for TestFlight build 0.9.14.", why: "You asked for notes to paste into TestFlight after #212 shipped.", request: { quote: "write the testflight notes", messageRef: "msg_demo_1" }, whatToDo: "Copy it into TestFlight's “What to test” field." },
+  },
+  art_a5: {
+    state: "fallback", stale: false, writtenAt: null, sources: [], text: { agentOwn: "Reel processing status and all-reels section. The hosted page has expired." },
+  },
+};
+
+// ---- the hints -----------------------------------------------------------------------------------------------------------------------------------------------
+
+type Hear<T> = Set<(p: T) => void>;
+const workHeard: Hear<{ projects: string[]; version: number }> = new Set();
+const artifactsHeard: Hear<{ project: string }> = new Set();
+const contextHeard: Hear<{ key: string }> = new Set();
+let version = 1;
+const subscribe = <T,>(set: Hear<T>) => (cb: (p: T) => void) => {
+  set.add(cb);
+  return () => void set.delete(cb);
+};
+
+// ---- the reads -------------------------------------------------------------------------------------------------------------------------------------------------
+
+const statusBlockOf = (p: ProjectSeed): StatusBlock => statusOf({ needs: p.needs, failed: p.failed ?? 0, running: p.running, queued: 0, waiting: p.sentence.waits?.length ?? 0, limits: p.sentence.waits?.some((w) => w.kind === "plan") ? 1 : 0, launchable: p.sentence.nextUp ? 1 : 0 });
+
+const readyOf = (slug: string) => ARTIFACT_SEEDS.filter((a) => a.project === slug && isReady(a)).length;
+const factsOf = (p: ProjectSeed): SentenceFacts => ({ running: p.running, queued: 0, launchable: p.sentence.nextUp ? 1 : 0, finishedSinceLook: 0, needs: p.needs, ready: readyOf(p.slug), failedOpen: p.failed ?? 0, waits: [], nextUp: null, ...p.sentence });
+const seedOf = (slug: string): ProjectSeed => {
+  const p = PROJECTS.find((x) => x.slug === slug);
+  if (!p) throw new Error("Project not found");
+  return p;
+};
+
+const workCounts = async (): Promise<WorkCounts> => ({
+  version,
+  box: { needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length },
+  projects: Object.fromEntries(PROJECTS.map((p) => [p.slug, { status: statusBlockOf(p).state as WorkStatusState, needs: p.needs, ready: readyOf(p.slug), running: p.running }])),
+});
+
+if (WM_STATE === "empty") for (const p of PROJECTS) p.needs = 0;
+
+// the sidebar reads Home's projects first (its effect runs before Home's); the Loading and Error states are about the reads after it
+let homeReads = 0;
+const homeState = async (): Promise<void> => {
+  if (WM_STATE !== "load" && WM_STATE !== "err") return;
+  if (++homeReads <= 1) return;
+  if (WM_STATE === "load") await new Promise<never>(() => {});
+  throw new Error("Couldn't load your projects. Try again");
+};
+
+const workHome = async (): Promise<WorkHome> => (await homeState(), {
+  version,
+  box: { needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, facts: {
+    running: PROJECTS.reduce((n, p) => n + p.running, 0), queued: 0, finishedSinceLook: 55, needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, failedOpen: 0, waits: [], nextUp: null } },
+  projects: PROJECTS.map((p) => ({ slug: p.slug, name: p.name, status: statusBlockOf(p).state as WorkStatusState, facts: factsOf(p), strip: p.strip })),
+});
+
+const workProject = async ({ project }: { project: string }): Promise<WorkProject> => {
+  if (WM_PROJECT_STATE === "load") await new Promise<never>(() => {});
+  if (WM_PROJECT_STATE === "err") throw new Error("Couldn't load this project. Try again");
+  const p = seedOf(project);
+  const envie = p.slug === "envie" && WM_PROJECT_STATE !== "empty";
+  if (WM_PROJECT_STATE === "empty") return { project: p.slug, version, status: statusOf({ needs: 0, failed: 0, running: 0, queued: 0, waiting: 0, limits: 0, launchable: 0 }), facts: { running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [], nextUp: null }, lastLookedAt: null, earlier: null, now: [], next: [] };
+  const shipped = EARLIER_ROWS.filter((r) => r.kind === "shipped");
+  return {
+    project: p.slug, version, status: statusBlockOf(p), facts: factsOf(p), lastLookedAt: envie ? ago(755) : null,
+    earlier: envie ? { since: ago(755), counts: { shipped: 4, checks: 2, decisions: 2, failed: 1, failedThenPassed: 1 },
+      names: { kind: "shipped", items: shipped.map((r) => ({ itemId: r.itemId!, number: r.number!, title: r.title })), more: 0 }, total: EARLIER_ROWS.length } : null,
+    now: envie ? NOW_ROWS : [], next: envie ? NEXT_ROWS : [],
+  };
+};
+
+const workActivity = async (input: WorkActivityInput): Promise<WorkActivity> => {
+  seedOf(input.project);
+  if (input.project !== "envie") return { rows: [], nextCursor: null };
+  const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
+  const edge = input.cursor ? Number(input.cursor.split(":")[0]) : Infinity;
+  const rows = EARLIER_ROWS.filter((r) => r.at < edge && (input.after == null || r.at >= input.after) && (input.before == null || r.at < input.before));
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return { rows: page, nextCursor: rows.length > limit && last ? `${last.at}:${page.length}` : null };
+};
+
+const workItem = async ({ item, project }: { item: string | number; project?: string }): Promise<WorkItem> => {
+  const n = itemNumber(item);
+  const known = ITEMS[n];
+  const nowRow = NOW_ROWS.find((r) => r.number === n) ?? null;
+  const title = known?.title ?? nowRow?.title ?? NEXT_ROWS.find((r) => r.number === n)?.title ?? EARLIER_ROWS.find((r) => r.number === n)?.title;
+  if (!title || (project && project !== "envie")) throw new Error("Task not found");
+  return {
+    item: { id: `itm_${n}`, number: n, title, state: known?.state ?? "active", priority: known?.priority ?? "normal" },
+    header: { pill: known?.pill ?? "running", ...(known?.startedFrom ? { startedFrom: { requestId: `req_${n}`, sessionId: "ses_demo_envie", messageId: "msg_demo_1" } } : {}) },
+    now: nowRow, result: known?.result ?? null, history: known?.history ?? [], artifacts: n === 212 ? [rowOf(bySeed.get("art_a1")!)] : [],
+    runs: nowRow ? [{ jobId: nowRow.jobId!, sessionId: nowRow.sessionId, status: "running", live: true }] : [],
+  };
+};
+
+const workLooked = async ({ project, at }: { project: string; at: number }) => {
+  seedOf(project);
+  version += 1;
+  for (const cb of workHeard) cb({ projects: [project], version });
+  return { lastLookedAt: at };
+};
+
+const needsContext = async ({ key }: { key: string }): Promise<NeedsContext> => {
+  const c = CONTEXTS[key];
+  // a key the box has no row for reads as "not written yet": the caller shows the agent's own words at once
+  return c ?? { state: "pending", text: null, sources: [], writtenAt: null, stale: false };
+};
+
+const artifactsReady = async (input?: { project?: string }): Promise<ArtifactsReady> => {
+  const all = ARTIFACT_SEEDS.filter(isReady);
+  const rows = newest(all.filter((a) => !input?.project || a.project === input.project)).map(rowOf);
+  return { rows, counts: { byProject: count(all, (a) => a.project), total: all.length } };
+};
+
+const artifactsAll = async (input?: ArtifactsAllInput): Promise<ArtifactsAll> => {
+  const projects = input?.projects?.length ? new Set(input.projects) : null;
+  const kinds = input?.kinds?.length ? new Set<string>(input.kinds) : null;
+  const limit = Math.min(Math.max(input?.limit ?? 50, 1), 100);
+  const sorted = newest(ARTIFACT_SEEDS);
+  const edge = input?.before ? Number(input.before.split(":")[0]) : Infinity;
+  const rows = sorted.filter((a) => (!projects || projects.has(a.project)) && (!kinds || kinds.has(a.kind)) && a.createdAt < edge);
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    rows: page.map(rowOf), nextCursor: rows.length > limit && last ? `${last.createdAt}:${last.id}` : null,
+    counts: { byProject: count(sorted.filter((a) => !kinds || kinds.has(a.kind)), (a) => a.project), byKind: count(sorted.filter((a) => !projects || projects.has(a.project)), (a) => a.kind) },
+  };
+};
+
+const artifactsGet = async ({ id, markSeen }: { id: string; markSeen?: boolean }): Promise<ArtifactGet> => {
+  const a = bySeed.get(id);
+  if (!a) throw new Error("Artifact not found");
+  if (markSeen) readyState.set(id, { seenAt: nowMs(), ...readyState.get(id) });
+  return {
+    row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available", context: ARTIFACT_CONTEXTS[id] ?? null,
+    ...(a.kind === "file" ? (() => { const name = a.title.replace(/[^\w.-]+/g, "-").toLowerCase() + ".zip"; return { file: { sessionId: "ses_demo_envie", name, mime: "application/zip", path: `/home/demo/.manta-outbox/ses_demo_envie/${name}` } }; })() : {}),
+  };
+};
+
+const write = (id: string, patch: { seenAt?: number; dismissedAt?: number }) => {
+  const a = bySeed.get(id);
+  if (!a) throw new Error("Artifact not found");
+  const had = readyState.get(id) ?? {};
+  // idempotent, like the box: the first time wins
+  readyState.set(id, { ...patch, ...had });
+  for (const cb of artifactsHeard) cb({ project: a.project });
+  return { ok: true, row: rowOf(a) };
+};
+
+export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | "workActivity" | "workItem" | "workLooked" | "needsContext" | "artifactsReady" | "artifactsAll" | "artifactsGet" | "artifactsSeen" | "artifactsDismiss" | "onWorkChanged" | "onArtifactsChanged" | "onNeedsContext"> = {
+  workCounts, workHome, workProject, workActivity, workItem, workLooked, needsContext, artifactsReady, artifactsAll, artifactsGet,
+  artifactsSeen: async ({ id }) => write(id, { seenAt: nowMs() }),
+  artifactsDismiss: async ({ id }) => write(id, { dismissedAt: nowMs() }),
+  onWorkChanged: subscribe(workHeard), onArtifactsChanged: subscribe(artifactsHeard), onNeedsContext: subscribe(contextHeard),
+};
+
+
+// ---- Needs you, in the mockup's Envie state (`?demo&ui=wm`): the two decisions of r9 `#needs`, asked by the tech lead and the product manager. ----------------------------------
+
+const question = (id: string, agentSlug: string, agentName: string, text: string, options: Array<[string, string]>, askedMinutesAgo: number): TaskQuestion => ({
+  id, rootJobId: "", jobId: "", parentSessionID: "ses_demo_envie", agentSlug, agentName, project: "envie", taskName: "",
+  questions: [{ question: text, options: options.map(([label, description]) => ({ label, description })), multiple: false }],
+  state: "open", askedAt: ago(askedMinutesAgo), answeredAt: null, answer: null, delivery: null, delivering: null, error: null,
+});
+
+const wmNeeds = (): NeedsYou => ({
+  questions: [
+    question("sq_demo000000000013", "tech-lead", "tech lead", "Reels from other accounts show on a place page. What should happen before outside testers join?", [
+      ["Add a “Report reel” button (Recommended)", "Dev builds it next, about a day. Outside testers can join once it ships."],
+      ["Hide other accounts' reels", "About an hour. Place pages show only Envie's own reels until a report button exists."],
+    ], 2 * 24 * 60),
+    question("sq_demo000000000074", "product-manager", "product manager", "Turn on the audio-vs-naming measurement in production?", [
+      ["Turn it on (Recommended)", "Goes live with the next deploy. Switches itself off after 30 minutes if more than 1 in 10 reels disagree."],
+      ["Not yet", "Stays built but off. Manta asks again after the naming queue ships."],
+    ], 9 * 60 + 46),
+  ],
+  changes: [], reviews: [], count: 2,
+});
+
+/** The Needs-you read and its two writes for the work-modes Home in the demo: answering or dismissing resolves, as the box does, and the next read no longer lists the question. */
+const settled = new Set<string>();
+export const demoWmNeedsApi: Pick<Api, "agentsNeedsYou" | "agentsQuestionAnswer" | "agentsQuestionDismiss"> = {
+  agentsNeedsYou: async () => {
+    const all = wmNeeds();
+    const questions = WM_STATE === "empty" || WM_PROJECT_STATE === "empty" ? [] : all.questions.filter((q) => !settled.has(q.id));
+    return { ...all, questions, count: questions.length };
+  },
+  agentsQuestionAnswer: async ({ id }) => {
+    settled.add(id);
+    version += 1;
+    return { ...wmNeeds().questions.find((q) => q.id === id)!, state: "answered" };
+  },
+  agentsQuestionDismiss: async ({ id }) => {
+    settled.add(id);
+    version += 1;
+    return { ...wmNeeds().questions.find((q) => q.id === id)!, state: "dismissed" };
+  },
+};

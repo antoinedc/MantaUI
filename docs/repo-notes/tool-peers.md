@@ -57,8 +57,8 @@ schedule/serve-page (`docs/manta-tools-scheduler.md`). Key facts:
   session "<name>" in workspace "<ws>"]` prefix — the cross-session origin is
   explicit and the receiver is told to reply via `peers_message`. The receiving
   side needs no code: the wrapped text arrives as an ordinary user turn through
-  the normal SSE path. Guidance in `docs/opencode-tools/GUIDANCE.md` tells every
-  session it may receive such messages.
+  the normal SSE path. The `peers_*` tool descriptions (no longer a
+  `GUIDANCE.md` section) tell every session it may receive such messages.
 - **No UI card, no durable store, no bus event** — purely a live AI-facing
   read + message tool (v1). No `peers:*` window.api channels; the desktop
   renderer doesn't consume it.

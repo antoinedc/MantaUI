@@ -74,3 +74,30 @@ test("K2: an enabled endpoint with an empty register reads Unproven; no data at 
   assert.equal(out.rows.x.registerLine, "Unproven");
   assert.deepEqual(buildAccountRowStates({ nowMs: 0 }), { rows: {} });
 });
+
+// ---- a key the provider refuses on the usage read (OpenCode Go) ----
+
+const goRow = (health, over = {}) =>
+  buildAccountRowStates({
+    nowMs: 1_000_000,
+    statuses: [{ id: "opencode-go", connected: true, ...over }],
+    snapshots: [{ providerIDs: ["opencode-go"], windows: [{ label: "5h", pct: 30 }] }],
+    health: { providers: health ? { "opencode-go": health } : {}, endpoints: {} },
+  }).rows["opencode-go"];
+
+test("a Go key the usage read got a 401 for shows the reconnect state, not the stale reading; Disconnect stays the control", () => {
+  assert.deepEqual(goRow({ state: "unauthorized", source: "usage" }), { text: "Sign-in expired", tone: "danger", control: "disconnect", registerLine: null });
+});
+
+test("a Go key whose workspace has no Go (403) shows the provider's own message", () => {
+  assert.equal(goRow({ state: "unauthorized", source: "usage", message: "OpenCode Go subscription required." }).text, "OpenCode Go subscription required.");
+});
+
+test("once the state is cleared (a good reading) the row reads the usage again; a disconnected row never says sign-in expired", () => {
+  assert.equal(goRow(null).text, "5h 30%");
+  assert.equal(goRow({ state: "unauthorized", source: "usage" }, { connected: false }).text, goRow(null, { connected: false }).text);
+});
+
+test("an unauthorized state a turn set (no usage source) leaves every row as it was", () => {
+  assert.equal(goRow({ state: "unauthorized" }).text, "5h 30%");
+});

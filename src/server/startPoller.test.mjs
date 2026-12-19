@@ -32,3 +32,42 @@ test("startPoller: a normal interval still ticks on its cadence", async (t) => {
   assert.equal(runs, 2);
   p.stop();
 });
+
+test("startPoller: every tick's duration is recorded under its label, a failing tick too, and a skipped re-entrant tick is not", async () => {
+  const { createLatencyRecorder } = await import("./latencyStats.mjs");
+  const recorder = createLatencyRecorder();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let calls = 0;
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const p = startPoller(
+      async () => {
+        calls++;
+        if (calls === 1) {
+          await new Promise((r) => setTimeout(r, 40));
+          return;
+        }
+        await gate;
+        throw new Error("sweep failed");
+      },
+      { intervalMs: 3_600_000, label: "unit-sweep", recorder },
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    let rows = recorder.drain().poller;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].name, "unit-sweep");
+    assert.equal(rows[0].n, 1);
+    assert.ok(rows[0].max >= 35, `recorded ${rows[0].max}ms for a 40ms tick`);
+    p.stop();
+    const failing = startPoller(async () => { throw new Error("always"); }, { intervalMs: 3_600_000, label: "unit-failing", recorder });
+    await new Promise((r) => setTimeout(r, 20));
+    rows = recorder.drain().poller;
+    assert.deepEqual(rows.map((x) => [x.name, x.n]), [["unit-failing", 1]]);
+    failing.stop();
+    release();
+  } finally {
+    console.warn = warn;
+  }
+});

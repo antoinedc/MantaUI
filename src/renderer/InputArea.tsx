@@ -55,6 +55,7 @@ import { backgroundBoxVisible, backgroundRequested, type SlashToken } from "./ba
 import { BackgroundRunBox, SlashHighlight } from "./SlashComposerParts";
 import { VOICE_MAX_DURATION_MS } from "../shared/waveform.mjs";
 import { HandoffModeToggle } from "./HandoffParts";
+import { useWorkModes } from "./work/workModes";
 // Re-exported so existing `import { TypeaheadPopup } from "./InputArea"` call
 // sites (Composer) keep working after the leaf component moved to ./ComposerParts.
 export { TypeaheadPopup } from "./ComposerParts";
@@ -133,6 +134,11 @@ export function caretRowInfo(el: HTMLTextAreaElement | null): CaretRow | null {
 export function isComposerControlTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return !!target.closest("button, a, [role='button']");
+}
+
+/** Work modes: one box around the message row and the controls row. With the switch off there is no wrapper at all. */
+function WorkModesBox({ on, children }: { on: boolean; children: React.ReactNode }) {
+  return on ? <div className="wm-composer-box">{children}</div> : <>{children}</>;
 }
 
 export function InputArea({
@@ -336,6 +342,7 @@ export function InputArea({
     onBackgroundChange: (v: boolean) => void;
   };
 }) {
+  const workModes = useWorkModes();
   const resources = composerResources({ agentChat, scheduleCount, webhookCount });
   const { voiceEnabled, voiceRecording, voiceProcessing, voiceAnnouncement } =
     voice;
@@ -431,6 +438,8 @@ export function InputArea({
         onAccept={onAcceptScreenshots}
         onDiscard={onDiscardScreenshot}
       />
+      {/* Work modes: the message row and the controls row share ONE box (mockup r9 `.box`); a wrapper only, nothing moves between components. Off, no wrapper. */}
+      <WorkModesBox on={workModes}>
       {/* Real input shell (BET-415): a bordered card with focus-within state
           replaces the old hairline-dividers-around-a-naked-textarea. Voice
           recording is now signalled by THIS border — a fourth treatment
@@ -797,6 +806,7 @@ export function InputArea({
         </span>
         )}
       </div>
+      </WorkModesBox>
       {/* Trust toggle — labelled control with a Shield icon (BET-415).
           Shared TrustRow (also used by the new-session composer). In plan
           mode nothing is bypassed — the edit tools are gone — so the row

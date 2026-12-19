@@ -56,7 +56,7 @@ export function routineIcon(name: string | null | undefined): LucideIcon {
 // ---------------------------------------------------------------------------
 
 const DOW_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
-const DOW_PLURAL = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"] as const;
+export const DOW_PLURAL = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"] as const;
 const MON_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
@@ -585,7 +585,7 @@ export function scheduleError(s: Schedule): string | null {
   }
 }
 
-function ordinal(n: number): string {
+export function ordinal(n: number): string {
   const v = n % 100;
   const suffix = ["th", "st", "nd", "rd"];
   return suffix[(v - 20) % 10] ?? suffix[v] ?? suffix[0];

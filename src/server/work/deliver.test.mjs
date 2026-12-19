@@ -1,0 +1,322 @@
+// W6: the `deliver` tool's box side (spec §2.4, acceptance A2.7), through the real route, the real recorder and the real artifact book on a real request store.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync, readdirSync, readFileSync, symlinkSync, rmSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { openFixture } from "./artifactFixture.mjs";
+import { createRunLookup } from "./runLookup.mjs";
+import { createArtifactRecorder } from "./artifactRecorder.mjs";
+import { createDeliver, parseDeliverArgs, normaliseTitle, TEXT_MAX_BYTES, REPORT_MAX_BYTES } from "./deliver.mjs";
+import { createArtifactToolRoutes } from "../requests/artifactToolRoutes.mjs";
+import { normalizeToolInput } from "../../shared/opencodeV2.mjs";
+
+const T0 = 1_800_000_000_000;
+const IDS = { sessionID: "ses_a", messageID: "msg_a", callID: "call_a" };
+
+/**
+ * A world: a request store with one enrolled chat (`ses_a` in project "envie"), a transcript holding the running `deliver` call with whatever input
+ * the test gives it, a folder for files and a folder for bodies.
+ */
+function rig({ project = "envie", turn = { byPerson: false, agent: "manta", model: "anthropic/claude-sonnet-5-5" }, over = {} } = {}) {
+  const fx = openFixture({ now: () => T0 });
+  const bodies = join(fx.dir, "bodies"); mkdirSync(bodies);
+  const work = join(fx.dir, "work"); mkdirSync(work);
+  if (project) fx.enroll({ session: IDS.sessionID, project });
+  const state = { messages: null, status: "running", unreadable: false, folder: work, pushed: [], placed: project };
+  const transcriptFor = (input, held, status = state.status) => [{ info: { id: held.messageID, role: "assistant", sessionID: held.sessionID }, parts: [{ type: "tool", tool: "deliver", callID: held.callID, state: { status, input } }] }];
+  const recorder = createArtifactRecorder({
+    book: fx.book, runs: createRunLookup({ handle: fx.handle }), now: () => T0, warn: () => {},
+    turnOf: async () => turn, projectOfSession: async () => { if (state.placeFails) throw new Error("opencode didn't answer"); return state.placed; },
+  });
+  const bodyFile = (id) => join(bodies, `${id}.md`);
+  const deliver = createDeliver({
+    book: over.book ?? fx.book, recorder,
+    listMessages: async () => { if (state.unreadable) throw new Error("opencode is down"); return state.messages ?? []; },
+    sessionFolder: async () => state.folder,
+    pushFile: async (path, sessionID, opts) => { state.pushed.push({ path, sessionID, opts }); return { ok: true, row: { name: path.split("/").pop(), path: `/outbox/${sessionID}/${path.split("/").pop()}`, size: 5, expiresAt: T0 + 7 * 86400_000 } }; },
+    writeBody: async (id, text) => writeFileSync(bodyFile(id), text),
+    removeBody: async (id) => rmSync(bodyFile(id), { force: true }),
+    now: () => T0,
+  });
+  /** the model calls `deliver(args)`: the transcript holds that call (`held`: the ids it really has), and the tool posts the same arguments with the call's ids */
+  const call = (args, { ids = IDS, transcript = args, held = ids } = {}) => { state.messages = transcriptFor(transcript, held); return deliver({ ...args, ...ids }); };
+  return { fx, state, deliver, call, bodies, work, bodyFiles: () => readdirSync(bodies), rows: () => fx.book.all({ includeOlder: true }).rows, close: () => fx.close() };
+}
+const text = (over = {}) => ({ kind: "text", title: "Release notes", body: "Fixed the upload bug.", ...over });
+
+test("a text delivery records a text artifact for the producing session's project, with the body in a file and not in the row", async () => {
+  const r = rig();
+  try {
+    const body = `${"p".repeat(300)}\n\nTAILMARK`;
+    const out = await r.call(text({ body }));
+    assert.equal(out.status, 200);
+    assert.deepEqual(Object.keys(out.body).sort(), ["id", "ok", "title"]);
+    assert.equal(out.body.ok, true); assert.equal(out.body.title, "Release notes");
+    const [row] = r.rows();
+    assert.equal(row.id, out.body.id);
+    assert.deepEqual([row.kind, row.source, row.project, row.title, row.action, row.ready], ["text", "deliver", "envie", "Release notes", "copy", true]);
+    assert.equal(row.agent, "manta"); assert.equal(row.model, "anthropic/claude-sonnet-5-5");
+    assert.equal(row.preview.length, 240);
+    // the row (as stored) carries no body: only a pointer
+    const stored = r.fx.handle.get("SELECT * FROM artifact WHERE id=?", out.body.id);
+    assert.ok(!JSON.stringify(stored).includes("TAILMARK"), "the body isn't in the row, only its first 240 characters as the preview");
+    assert.deepEqual(JSON.parse(stored.payload), { bodyFile: `${out.body.id}.md`, chars: body.length });
+    assert.equal(readFileSync(join(r.bodies, `${out.body.id}.md`), "utf8"), body);
+  } finally { r.close(); }
+});
+
+test("a report is a read artifact; a link keeps its url; both are for the user by default", async () => {
+  const r = rig();
+  try {
+    await r.call({ kind: "report", title: "Audit", body: "# Findings\n\n- one" });
+    await r.call({ kind: "link", title: "The dashboard", url: "https://example.com/d?x=1" }, { ids: { ...IDS, callID: "call_b" }, transcript: { kind: "link", title: "The dashboard", url: "https://example.com/d?x=1" } });
+    const rows = r.rows();
+    const report = rows.find((x) => x.kind === "report"), link = rows.find((x) => x.kind === "link");
+    assert.equal(report.action, "read"); assert.equal(report.ready, true);
+    assert.equal(link.action, "open"); assert.equal(link.url, "https://example.com/d?x=1"); assert.equal(link.ready, true);
+  } finally { r.close(); }
+});
+
+test("the body is read back through artifacts:get from its file", async () => {
+  const r = rig();
+  try {
+    const out = await r.call(text({ body: "paste me" }));
+    // `openFixture` has no body path: read it with a book that has one
+    const { createArtifactBook } = await import("./artifactBook.mjs");
+    const book = createArtifactBook({ handle: r.fx.handle, now: () => T0, bodyPath: (id) => join(r.bodies, `${id}.md`), warn: () => {} });
+    const got = await book.get({ id: out.body.id });
+    assert.equal(got.body, "paste me"); assert.equal(got.availability, "available");
+  } finally { r.close(); }
+});
+
+// ---- the call is verified ---------------------------------------------------------------------------------------------------------------------
+test("A2.7 the invocation is verified: the running deliver call of that session with exactly these arguments, or nothing is delivered", async () => {
+  const r = rig();
+  try {
+    const refusals = [];
+    // the arguments differ from the call's own input
+    refusals.push(await r.call(text(), { transcript: text({ title: "Something else" }) }));
+    // the call has already finished (a bearer token alone, replayed later)
+    r.state.status = "completed";
+    refusals.push(await r.call(text()));
+    r.state.status = "running";
+    // a message id that holds no such call
+    refusals.push(await r.call(text(), { ids: { ...IDS, messageID: "msg_forged" }, held: IDS }));
+    // a call id that isn't the message's
+    refusals.push(await r.call(text(), { ids: { ...IDS, callID: "call_forged" }, held: IDS }));
+    for (const o of refusals) { assert.equal(o.status, 403); assert.match(o.body.error, /Couldn't verify this deliver call/); }
+    assert.equal(r.rows().length, 0, "nothing was recorded");
+    assert.deepEqual(r.bodyFiles(), [], "and no body was written");
+    // a different tool's call under the same ids is not a deliver call
+    r.state.messages = [{ info: { id: IDS.messageID, role: "assistant" }, parts: [{ type: "tool", tool: "send_file", callID: IDS.callID, state: { status: "running", input: text() } }] }];
+    assert.equal((await r.deliver({ ...text(), ...IDS })).status, 403);
+  } finally { r.close(); }
+});
+
+/** The box logs what it couldn't read (`console.warn`); a test that expects that keeps the output clean and gives the world back. */
+async function quietly(r, fn) {
+  const warn = console.warn; console.warn = () => {};
+  try { return await fn(); } finally { console.warn = warn; r.close(); }
+}
+/** The box couldn't tell something: a 503 that says nothing was delivered, and no row. */
+async function assertUnanswerable(r, out) {
+  assert.equal(out.status, 503);
+  assert.match(out.body.error, /nothing was delivered/);
+  assert.equal(r.rows().length, 0);
+}
+
+test("a transcript the box can't read is a 503 that says nothing was delivered, never a guess", async () => {
+  const r = rig();
+  await quietly(r, async () => { r.state.unreadable = true; await assertUnanswerable(r, await r.call(text())); });
+});
+
+test("a file argument named `path` is verified although V2 hands the input back with the V1 `filePath` alias next to it", async () => {
+  const r = rig();
+  try {
+    writeFileSync(join(r.work, "notes.txt"), "hello");
+    const args = { kind: "file", title: "Notes", path: "notes.txt" };
+    const out = await r.call(args, { transcript: normalizeToolInput("deliver", args) });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+  } finally { r.close(); }
+});
+
+// ---- kinds and limits ---------------------------------------------------------------------------------------------------------------------------
+test("A2.7 limits: text up to 64 KB and a report up to 256 KB (bytes, not characters); one byte more is refused and writes nothing", async () => {
+  const r = rig();
+  try {
+    assert.equal((await r.call(text({ body: "a".repeat(TEXT_MAX_BYTES) }))).status, 200);
+    const over = await r.call(text({ title: "Too long", body: "a".repeat(TEXT_MAX_BYTES + 1) }));
+    assert.equal(over.status, 400); assert.match(over.body.error, /too long.*64 KB/);
+    // 32,769 two-byte characters are 65,538 bytes: fewer than 64 K characters, more than 64 KB
+    const wide = await r.call(text({ title: "Wide", body: "é".repeat(TEXT_MAX_BYTES / 2 + 1) }));
+    assert.equal(wide.status, 400);
+    assert.equal((await r.call({ kind: "report", title: "Big", body: "b".repeat(REPORT_MAX_BYTES) }, { ids: { ...IDS, callID: "call_2" } })).status, 200);
+    const big = await r.call({ kind: "report", title: "Bigger", body: "b".repeat(REPORT_MAX_BYTES + 1) }, { ids: { ...IDS, callID: "call_3" } });
+    assert.equal(big.status, 400); assert.match(big.body.error, /256 KB/);
+    assert.equal(r.rows().length, 2); assert.equal(r.bodyFiles().length, 2);
+  } finally { r.close(); }
+});
+
+test("A2.7 kinds and arguments: an unknown kind, a missing body or url or path, a title out of range, an https-less url and a stray argument are each refused with the reason", () => {
+  const refused = (args, re) => assert.throws(() => parseDeliverArgs(args), (e) => e.status === 400 && re.test(e.message), JSON.stringify(args).slice(0, 80));
+  refused({ kind: "poem", title: "x", body: "y" }, /kind must be one of text, report, link, file/);
+  refused({ kind: "text", title: "x" }, /body is required/);
+  refused({ kind: "text", title: "x", body: "   " }, /body is required/);
+  refused({ kind: "link", title: "x" }, /url is required/);
+  refused({ kind: "link", title: "x", url: "http://example.com" }, /https/);
+  refused({ kind: "link", title: "x", url: "not a url" }, /valid address/);
+  refused({ kind: "file", title: "x" }, /path is required/);
+  refused({ kind: "text", title: "", body: "y" }, /title is required/);
+  refused({ kind: "text", title: "t".repeat(121), body: "y" }, /at most 120/);
+  refused({ kind: "text", title: "x", body: "y", for_user: "yes" }, /for_user must be true or false/);
+  refused({ kind: "text", title: "x", body: "y", url: "https://example.com" }, /url is not used by kind "text"/);
+  refused({ kind: "text", title: "x", body: "y", colour: "red" }, /Unknown argument "colour"/);
+  assert.equal(parseDeliverArgs({ kind: "text", title: "t".repeat(120), body: "y" }).title.length, 120);
+  assert.equal(parseDeliverArgs({ kind: "link", title: "x", url: "https://example.com/a b" }).url, "https://example.com/a%20b");
+});
+
+// ---- files ---------------------------------------------------------------------------------------------------------------------------------------
+test("a file inside the conversation's folder is copied to the outbox and recorded as a file artifact; the outbox copy is silent", async () => {
+  const r = rig();
+  try {
+    mkdirSync(join(r.work, "out")); writeFileSync(join(r.work, "out", "report.csv"), "a,b");
+    const out = await r.call({ kind: "file", title: "The CSV", path: "out/report.csv" });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(r.state.pushed.length, 1);
+    assert.equal(r.state.pushed[0].path, realpathSync(join(r.work, "out", "report.csv")));
+    assert.deepEqual(r.state.pushed[0].opts, { messageID: IDS.messageID, callID: IDS.callID, announce: false, name: "report.csv" });
+    const [row] = r.rows();
+    assert.deepEqual([row.kind, row.action, row.title, row.preview, row.expiresAt], ["file", "download", "The CSV", "report.csv", T0 + 7 * 86400_000]);
+    // an absolute path inside the folder works too
+    writeFileSync(join(r.work, "b.txt"), "x");
+    assert.equal((await r.call({ kind: "file", title: "B", path: join(r.work, "b.txt") }, { ids: { ...IDS, callID: "call_2" } })).status, 200);
+  } finally { r.close(); }
+});
+
+test("a symlink inside the folder is copied from where it resolves, under the name the model gave it", async () => {
+  const r = rig();
+  try {
+    mkdirSync(join(r.work, "real")); writeFileSync(join(r.work, "real", "target.txt"), "data");
+    symlinkSync(join(r.work, "real", "target.txt"), join(r.work, "alias.txt"));
+    const out = await r.call({ kind: "file", title: "Alias", path: "alias.txt" });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(r.state.pushed[0].path, realpathSync(join(r.work, "real", "target.txt")), "the checked path is the copied path");
+    assert.equal(r.state.pushed[0].opts.name, "alias.txt");
+  } finally { r.close(); }
+});
+
+test("a file outside the folder is refused: a parent path, an absolute path elsewhere, a symlink out, and a file that isn't there", async () => {
+  const r = rig();
+  try {
+    writeFileSync(join(r.fx.dir, "secret.txt"), "s");
+    symlinkSync(join(r.fx.dir, "secret.txt"), join(r.work, "link.txt"));
+    for (const path of ["../secret.txt", join(r.fx.dir, "secret.txt"), "link.txt", "/etc/hostname"]) {
+      const out = await r.call({ kind: "file", title: "x", path });
+      assert.equal(out.status, 400, path); assert.match(out.body.error, /inside this conversation's folder/, path);
+    }
+    const gone = await r.call({ kind: "file", title: "x", path: "nope.txt" });
+    assert.equal(gone.status, 400); assert.match(gone.body.error, /No file at "nope.txt"/);
+    assert.deepEqual(r.state.pushed, [], "nothing was copied");
+    assert.equal(r.rows().length, 0);
+  } finally { r.close(); }
+});
+
+// ---- who it belongs to, and for_user ----------------------------------------------------------------------------------------------------------------------
+test("for_user defaults to true and false is never Ready (rule d)", async () => {
+  const r = rig();
+  try {
+    await r.call(text());
+    await r.call(text({ title: "Logs", for_user: false }), { ids: { ...IDS, callID: "call_2" } });
+    const rows = r.rows();
+    assert.equal(rows.find((x) => x.title === "Release notes").ready, true);
+    assert.equal(rows.find((x) => x.title === "Logs").ready, false);
+    assert.equal(r.fx.book.ready({}).rows.length, 1);
+  } finally { r.close(); }
+});
+
+test("a run's delivery is bound to its item and its request: the run's session gives the item, the item's request makes it for the user without for_user", async () => {
+  const r = rig({ project: null });
+  try {
+    const item = r.fx.addItem({ project: "envie" });
+    r.fx.linkJob(item, "job_1");
+    r.fx.dispatch({ itemId: item, session: IDS.sessionID, jobId: "job_1" });
+    r.fx.linkRequest(item, "req_1");
+    const out = await r.call(text({ for_user: false }));
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const row = r.fx.handle.get("SELECT * FROM artifact WHERE id=?", out.body.id);
+    assert.deepEqual([row.project_slug, row.item_id, row.job_id, row.request_id], ["envie", item, "job_1", "req_1"]);
+    assert.equal(row.for_user, 0, "for_user:false always wins");
+  } finally { r.close(); }
+});
+
+test("a conversation in no project has nowhere to deliver: 409 with a sentence the model can act on, and nothing is written", async () => {
+  const r = rig({ project: null });
+  try {
+    const out = await r.call(text());
+    assert.equal(out.status, 409);
+    assert.match(out.body.error, /isn't in a project.*Put it in your reply/);
+    assert.deepEqual(r.bodyFiles(), []); assert.equal(r.rows().length, 0);
+  } finally { r.close(); }
+});
+
+test("a session the box can't place is a 503 (nothing delivered), not 'no project'", async () => {
+  const r = rig({ project: null });
+  await quietly(r, async () => { r.state.placeFails = true; await assertUnanswerable(r, await r.call(text())); });
+});
+
+// ---- idempotency, versions, failure ---------------------------------------------------------------------------------------------------------------------
+test("a retried call (same session, message and call) is answered with the artifact the first made and leaves one row and one body file", async () => {
+  const r = rig();
+  try {
+    const first = await r.call(text());
+    const again = await r.call(text());
+    assert.deepEqual(again, first);
+    assert.equal(r.rows().length, 1);
+    assert.equal(r.bodyFiles().length, 1, "the body the retry wrote was removed");
+    assert.deepEqual(r.bodyFiles(), [`${first.body.id}.md`]);
+  } finally { r.close(); }
+});
+
+test("delivering the same title again supersedes the earlier version, and only the newest counts as Ready (case and punctuation aside)", async () => {
+  const r = rig();
+  try {
+    await r.call(text({ title: "Release notes", body: "v1" }));
+    await r.call(text({ title: "release  NOTES!", body: "v2" }), { ids: { ...IDS, callID: "call_2" } });
+    assert.equal(normaliseTitle("release  NOTES!"), normaliseTitle("Release notes"));
+    const all = r.rows();
+    assert.equal(all.length, 2);
+    assert.equal(r.fx.book.ready({}).rows.length, 1);
+    assert.equal(r.fx.book.ready({}).rows[0].title, "release  NOTES!");
+  } finally { r.close(); }
+});
+
+test("when the row can't be recorded the body file is removed and the failure reaches the caller", async () => {
+  const r = rig({ over: { book: { record: () => { throw new Error("database is locked"); } } } });
+  try {
+    await assert.rejects(() => r.call(text()), /database is locked/);
+    assert.deepEqual(r.bodyFiles(), []);
+  } finally { r.close(); }
+});
+
+// ---- the route -------------------------------------------------------------------------------------------------------------------------------------------
+test("POST /api/artifacts/deliver answers {ok, id, title}; any other method is 405; a box without the writer answers 503; a malformed body is 400", async () => {
+  const r = rig();
+  try {
+    const sent = [];
+    const mk = (deliver, readJsonBody) => createArtifactToolRoutes({ deliveryCapture: null, readJsonBody, getBaseUrl: () => "https://box.test", publish: () => {}, respondJson: (_res, status, body) => sent.push([status, body]), deliver });
+    r.state.messages = [{ info: { id: IDS.messageID, role: "assistant" }, parts: [{ type: "tool", tool: "deliver", callID: IDS.callID, state: { status: "running", input: text() } }] }];
+    const handler = mk(r.deliver, async (req) => req.body);
+    assert.equal(await handler({ method: "POST", body: { ...text(), ...IDS } }, {}, new URL("/api/artifacts/deliver", "https://x.test")), true);
+    assert.equal(sent[0][0], 200); assert.equal(sent[0][1].ok, true); assert.match(sent[0][1].id, /^art_/);
+    await handler({ method: "GET" }, {}, new URL("/api/artifacts/deliver", "https://x.test"));
+    assert.equal(sent[1][0], 405);
+    await mk(null, async () => ({}))({ method: "POST" }, {}, new URL("/api/artifacts/deliver", "https://x.test"));
+    assert.equal(sent[2][0], 503);
+    await handler({ method: "POST", body: "nope" }, {}, new URL("/api/artifacts/deliver", "https://x.test"));
+    assert.equal(sent[3][0], 400, "a body that isn't an object is a refusal, not a crash");
+    const throwing = mk(async () => { throw new Error("disk full"); }, async (req) => req.body);
+    await throwing({ method: "POST", body: {} }, {}, new URL("/api/artifacts/deliver", "https://x.test"));
+    assert.deepEqual(sent[4], [500, { error: "disk full" }], "an unexpected failure is the tool's failure (class 2), never a success");
+    assert.equal(r.rows().length, 1);
+  } finally { r.close(); }
+});

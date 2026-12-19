@@ -302,7 +302,7 @@ test("a seat that goes signed-out releases its conversations to a usable seat; n
   assert.equal((await a.svc.resolve("claude", "c")).seatId, "seat-2");
   acc.state.claude = two({ seats: [seat(1, { live: true, dir: null, credential: null }), seat(2, { usable: false, credential: null })] });
   await a.rebuild(); // the background rebuild that follows an accounts change
-  assert.deepEqual(await a.svc.resolve("claude", "c"), { seatId: "seat-1", live: true });
+  assert.deepEqual(await a.svc.resolve("claude", "c"), { seatId: "seat-1", live: true, moveReason: "unusable" });
   acc.state.claude = two({ seats: [seat(1, { usable: false, live: false, credential: null }), seat(2, { usable: false, credential: null })] });
   await a.rebuild();
   assert.deepEqual(await a.svc.resolve("claude", "other"), { seatId: null, live: true, reason: "no-usable-seat" });
@@ -705,6 +705,23 @@ test("describeSeatMove / seatMoveActivityEntry: a short human line, counts and l
 });
 
 // ---- the service: records, events, cap ---------------------------------------
+
+test("the answer that moves a conversation says why (moveReason, for the plugin's request log); a kept answer says nothing", async () => {
+  const snaps = [snap(1, 20), snap(2, 50)];
+  const a = assigner(fakeAccounts(two({ seats: [seat(1, { label: "Seat 1" }), seat(2, { label: "Seat 2" })] })), { snaps });
+  const first = await a.svc.resolve("claude", "c");
+  assert.equal(first.seatId, "seat-1");
+  assert.equal("moveReason" in first, false, "a first placement is not a move");
+  snaps.splice(0, 2, snap(1, 96), snap(2, 50));
+  const moved = await a.svc.resolve("claude", "c");
+  assert.deepEqual([moved.seatId, moved.moveReason], ["seat-2", "load"]);
+  const kept = await a.svc.resolve("claude", "c");
+  assert.deepEqual([kept.seatId, "moveReason" in kept], ["seat-2", false]);
+  a.tick(HOUR);
+  snaps.splice(0, 2, snap(1, 10), full(2));
+  const forced = await a.svc.resolve("claude", "c");
+  assert.deepEqual([forced.seatId, forced.moveReason], ["seat-1", "exhausted"]);
+});
 
 test("the service records an automatic move with its trigger, publishes the event, and does not bounce back", async () => {
   const snaps = [snap(1, 20), snap(2, 50)];

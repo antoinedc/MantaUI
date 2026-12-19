@@ -149,6 +149,39 @@ snapshot just before it dies of that. No setting, no manual step; `--max-old-spa
   `.heapsnapshot` appears in `--diagnostic-dir`; with no room, or without the boot call, none; the room rule with injected statfs and heap limit,
   sweep and boot cases), and the heap cases in `scripts/lib/release.test.mjs`.
 
+### Seeing the main thread (2026-12-17) — freeze profile and latency lines, automatic
+
+Spec `docs/superpowers/specs/2026-12-17-send-responsiveness.md` (step 2). manta-server's one thread freezes for seconds and the `[mem]` gauge only says that it did.
+
+- **`[latency]` lines, once a minute** (`src/server/latencyStats.mjs`): `[latency] rpc|http|poller 60s | <name> n= p50= p95= max= sum= | ...`, busiest name first, at most 20
+  names per line (the rest folded into `(rest)`). `rpc` = **handler time**: from the handler being called to the response being written, per channel (only channels the server has a
+  handler for; any other is `(unknown)`). It does not include reading the body or waiting in the event loop before the handler ran, so a request that queued behind a frozen thread
+  looks fast here; the freeze shows in the `[cpu-profile]` line and the `[mem]` gauge's `loopMax`, not in this number. `http` = request → response finished per
+  `METHOD /first/three/segments` with ids masked and the query dropped (`/events`, `/pty`, `/rpc/*` excluded); `poller` = one tick of every `startPoller` label plus `sync-state`,
+  `chat-supervisor`, `foreign-resume`, `stopped-reconcile` (hand-rolled timers; the others are not timed yet). **A tick or handler that blocks in a native call** (a big `JSON.parse`,
+  a sync sqlite read) is timed correctly as long as it, not the queue, is slow, but its duration lands on whoever was running, and every other request's wait is invisible here.
+  A name is never a body, header, token or query value; names per kind are capped (80, the rest `(other)`).
+- **Automatic CPU profile of a freeze** (`src/server/blockProfiler.mjs`; decisions in `blockWatchdog.mjs`, the worker thread in `blockWatchdog.worker.mjs`, files in `cpuProfile.mjs`): the main
+  thread stamps a heartbeat every 200 ms into shared memory; a worker thread (`connectToMainThread`) starts the V8 profiler on the frozen main thread once the stamp is **1.5 s** stale
+  (2 ms sampling) and stops it when the stamp moves. A freeze of 2 s or more is logged as ONE `[cpu-profile] main thread frozen 5.2s …; top self time: fn file:line 41% | … ; file=<path>` line
+  (top 10 by self time) and written as `cpu-<UTC>-<ms>ms.cpuprofile` (Chrome DevTools → Performance → Load profile). A freeze under 2 s, or a profile that is mostly idle (the machine
+  slept), is discarded. Healthy process: one shared-memory read per 200 ms, no profiler, no disk.
+- **What starting the profiler costs, and why it is rationed.** Starting it is main-thread work: **about 0.5 s at a 470 MB heap** (Profiler.start ack 488–565 ms, Node 22, Freestyle; it grows
+  with the heap and code size). It runs inside a freeze that is already over 1.5 s, so it is at most one start per **5 minutes**, counted for every start, kept or thrown away. The cost is
+  measured (ack time minus V8's `profile.startTime`, i.e. the main thread's own time, not the wait for the interrupt) and **taken out of the freeze length** the line and the 2 s threshold use;
+  the line says `(starting the profiler cost 490ms, not counted)`. Inside a native-heavy freeze (JSON.parse, sync sqlite) V8 can also take up to ~0.9 s to serve the first command, so the
+  profile starts late into such a freeze. One limit of the data: a hot function V8 has already optimised and inlined is attributed to its caller.
+- **Where it writes, and the bounds** (`cpuProfile.mjs` `DEFAULT_LIMITS`): `MANTA_PROFILE_DIR`; else `cpu-profiles` inside `trialDir` of `~/.manta/config.json` (the existing big-disk
+  setting, a folder for agent-trial copies; the prod box has it on the data volume); else `~/.manta/cpu-profiles`, which on the prod box is the 95%-full root disk. To pin it, set
+  `Environment=MANTA_PROFILE_DIR=/mnt/HC_Volume_105783934/manta-cpu-profiles` in a service drop-in. **With under 5 GiB free there (or a directory that cannot be used) only the file is skipped**:
+  the profiler still samples and the `[cpu-profile]` line is logged, ending `file=not written (no room: free …)`. At most one kept profile per 30 min (a logged one counts) and 12 per 24 h
+  (counted from the files, so a restart loop cannot reset it); each file at most 8 MiB (over it: not written, the line still is); newest 12 kept. Typical file ≈ 0.5–2 MB; worst case 96 MB.
+  Directory 0700, files 0600. A profile holds function names, script paths and timings, no memory contents.
+- `MANTA_BLOCK_PROFILER=off` in the service environment starts neither the worker nor the heartbeat (an operator switch; there is no UI control).
+- Tests: `latencyStats.test.mjs`, `rpc.latency.test.mjs`, `startPoller.test.mjs`, `cpuProfile.test.mjs`, `blockWatchdog.test.mjs` (the decisions under a fake clock: start after 1.5 s,
+  5-minute gap, freeze length without the start cost, no room), `blockProfiler.test.mjs` (a real child freezes its own thread; the profile must name the function that did it),
+  `observability.wiring.test.mjs`.
+
 ### Verifying a deploy actually landed
 
 Never trust "the workflow was green" alone for the FIRST run of a new pipeline —

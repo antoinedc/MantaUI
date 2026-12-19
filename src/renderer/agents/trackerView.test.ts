@@ -121,6 +121,13 @@ describe("how long a queued task has waited, and why", () => {
     expect(waitingPhrase(oldest(5, "other"), NOW)).toBe("5 h — couldn’t start");
     expect(waitingPhrase(oldest(60, "budget"), NOW)).toBe("2 days — background budget");
   });
+  it("says a plan-limit wait with its end and whose plan, however short the wait so far", () => {
+    const until = new Date(2026, 11, 21, 23, 2).getTime(); // Mon 21 Dec 23:02, the viewer's own time
+    const phrase = waitingPhrase(work({ waiting: 1, oldestWait: { since: NOW - 60_000, kind: "limit", until, label: "Codex" } }), NOW);
+    expect(phrase).toBe("until Mon 21 Dec 23:02 — Codex plan limit");
+    expect(phrase).not.toMatch(BANNED);
+    expect(waitingPhrase(work({ waiting: 1, oldestWait: { since: NOW - 5 * H, kind: "limit" } }), NOW)).toBe("5 h — couldn’t start");
+  });
   it("says nothing before an hour, when the box doesn't say, or for a bad time", () => {
     expect(waitingPhrase(oldest(0.9, "budget"), NOW)).toBeNull();
     expect(waitingPhrase(work({ waiting: 1 }), NOW)).toBeNull();

@@ -56,7 +56,7 @@
  */
 /**
  * @typedef {Object} UsageSnapshot
- * @property {string} provider      Adapter id: "claude" | "codex" | "kimi".
+ * @property {string} provider      Adapter id: "claude" | "codex" | "kimi" | "opencode-go".
  * @property {string[]} providerIDs opencode providerIDs this snapshot covers
  *                                  (copied verbatim from the adapter's own
  *                                  `providerIDs` — see UsageAdapter below).
@@ -101,6 +101,7 @@ import { startPoller } from "./startPoller.mjs";
 import { claudeAdapter } from "./usageAdapters/claude.mjs";
 import { codexAdapter } from "./usageAdapters/codex.mjs";
 import { kimiAdapter } from "./usageAdapters/kimi.mjs";
+import { opencodeGoAdapter } from "./usageAdapters/opencodeGo.mjs";
 import { isUsageAtLimit } from "./usageStopper.mjs";
 import { loadAccountReaders } from "./accountReaders.mjs";
 import { loadAuthFile, DEFAULT_AUTH_PATH } from "./gatewayRegister.mjs";
@@ -124,11 +125,12 @@ export const ADAPTERS = [
   claudeAdapter,
   codexAdapter,
   kimiAdapter,
+  opencodeGoAdapter,
   ...loadAccountReaders(),
 ];
 
 // Map an opencode providerID ("anthropic" | "openai" | "kimi-for-coding") to
-// its usage adapter id ("claude" | "codex" | "kimi"). The two namespaces differ
+// its usage adapter id ("claude" | "codex" | "kimi" | "opencode-go"). The two namespaces differ
 // on purpose (see the UsageSnapshot.providerIDs note); the usage-stopped
 // classifier keys on the ADAPTER id, so a session's providerID must be mapped
 // before it reaches the classifier / the at-limit re-check. Returns null for an
@@ -138,7 +140,7 @@ export function adapterForProviderID(providerID) {
   return ADAPTERS.find((a) => Array.isArray(a.providerIDs) && a.providerIDs.includes(providerID))?.id ?? null;
 }
 
-// The reverse mapping: usage adapter id ("claude" | "codex" | "kimi") -> the
+// The reverse mapping: usage adapter id ("claude" | "codex" | "kimi" | "opencode-go") -> the
 // opencode providerID it covers. The resume engine needs this to send a "Keep
 // going" continuation on the pinned model: the stopped record stores the model
 // by its usage ADAPTER id, but opencode's prompt injector keys the model
@@ -360,6 +362,11 @@ export function createUsagePoller({
   // no bookkeeping (tests, harness).
   onSeatSignedOut = null,
   onSeatOk = null,
+  // Account health from the usage read of an adapter that opts in (`reportsHealth`):
+  // `{adapterId, ok:true}` after a good reading, `{adapterId, ok:false, status, message}`
+  // after a failed one (`message`: the provider's own sentence, when it sent one).
+  // Best-effort — a throw never fails a poll. Null = no bookkeeping (tests, harness).
+  onReading = null,
   staleRetryMs = STALE_RETRY_MS,
   // Retry scheduling is injectable (BET-1485): tests queue armed retries and
   // fire them manually, so the re-poll count doesn't depend on 5ms real
@@ -405,6 +412,13 @@ export function createUsagePoller({
     } catch (e) {
       console.warn("[usage] recording a signed-out seat failed:", e?.message ?? e);
     }
+  }
+
+  function reportReading(adapter, reading) {
+    if (adapter.reportsHealth !== true || typeof onReading !== "function") return;
+    Promise.resolve()
+      .then(() => onReading({ adapterId: adapter.id, ...reading }))
+      .catch((e) => console.warn("[usage] recording a reading's health failed:", e?.message ?? e));
   }
 
   async function fetchWithRefresh(adapter, deps, seatId) {
@@ -576,7 +590,9 @@ export function createUsagePoller({
           entries.push({ snap: buildSnapshot(adapter, await fetchWithRefresh(adapter, { fetchImpl, now }, null), nowMs) });
           backoffUntil.delete(adapter.id);
           failing.delete(adapter.id);
+          reportReading(adapter, { ok: true });
         } catch (e) {
+          reportReading(adapter, { ok: false, status: e?.status ?? null, message: e?.providerMessage ?? null });
           // A throw, a non-2xx, or zero usable windows: carry the previous
           // reading forward so a transient failure doesn't blank the dial
           // (visually indistinguishable from "this plan has no limits"). The
@@ -729,7 +745,7 @@ let activeAlerts = null;
  */
 export function startUsagePoller(
   bus,
-  { intervalMs = POLL_MS, pacing = null, seats = null, onUnauthorized = null, onSeatSignedOut = null, onSeatOk = null, calibration = null } = {},
+  { intervalMs = POLL_MS, pacing = null, seats = null, onUnauthorized = null, onSeatSignedOut = null, onSeatOk = null, onReading = null, calibration = null } = {},
 ) {
   // WS09 SF-M16: the 90% / limit alerts live on the box. They are fed from the
   // SAME observe tap (no second poller) and published as raw `usage.alert`
@@ -741,6 +757,7 @@ export function startUsagePoller(
     onUnauthorized,
     onSeatSignedOut,
     onSeatOk,
+    onReading,
     // K calibration: one paired observation per fresh seat reading, every tick.
     onPolled: calibration ? (fresh) => calibration.onPolled(fresh) : null,
     observe: (results, seatResults) => {

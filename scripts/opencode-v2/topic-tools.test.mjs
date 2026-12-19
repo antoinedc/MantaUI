@@ -1,5 +1,5 @@
 // Consolidated work, phase 3c — the plugin half of Manta's topic tools:
-//   - tools/topics.ts: the four tools' request shape, the optional promotion argument, a refusal / a failed call relayed as text, never thrown;
+//   - tools/topics.ts: the four tools' request shape, a refusal / a failed call relayed as text, never thrown; `topic_start` is retired (it answers one sentence and calls no route);
 //   - lib/lead.ts: the per-reply topic line — asked at the first request of a reply and put on the message being answered (never in the system
 //     prompt: the system prompt is identical across replies, which keeps the chat's prompt cache), byte-identical for the rest of the reply, a
 //     failed ask reuses the last text, an empty answer adds nothing, a chat with no brief is never asked.
@@ -29,9 +29,7 @@ describe("the four topic tools", () => {
       assert.equal(t.input.additionalProperties, false, name);
     }
     assert.deepEqual(Object.keys(tool("topic_start").input.properties), ["title", "earlierMessages"]);
-    assert.deepEqual(tool("topic_start").input.required, ["title"], "the promotion argument is optional and last");
-    assert.equal(tool("topic_start").input.properties.earlierMessages.minimum, 1);
-    assert.equal(tool("topic_start").input.properties.earlierMessages.maximum, 8);
+    assert.equal(tool("topic_start").input.required, undefined, "retired: every argument is optional and ignored, so a call can never fail validation");
     assert.deepEqual(Object.keys(tool("topic_done").input.properties), ["topicId", "conclusion", "kind"]);
     assert.deepEqual(tool("topic_done").input.properties.kind.enum, ["done", "stopped"]);
     assert.deepEqual(Object.keys(tool("topic_suggest").input.properties), ["topicId"]);
@@ -40,25 +38,19 @@ describe("the four topic tools", () => {
 
   test("the descriptions carry the rules and none of what the founder removed", () => {
     const all = ["topic_start", "topic_suggest", "topic_done", "topic_title"].map((n) => tool(n).description + JSON.stringify(tool(n).input)).join("\n");
-    assert.match(tool("topic_start").description, /When in doubt, start one/);
-    assert.match(tool("topic_start").description, /earlierMessages: 2/);
-    assert.match(tool("topic_suggest").description, /Don't start a new topic/);
+    assert.match(tool("topic_start").description, /^Retired: topics are no longer created/);
+    for (const gone of [/When in doubt, start one/i, /earlierMessages: 2/, /Promotion/i, /Use it when you hand work/i]) assert.ok(!gone.test(all), `no instruction to start a topic: ${gone}`);
     assert.match(tool("topic_done").description, /Never ask the founder to confirm first/);
     assert.match(tool("topic_done").description, /600/);
     for (const banned of [/keep as chat/i, /make this a topic/i, /handled quietly/i, /personal thread/i]) assert.ok(!banned.test(all), String(banned));
   });
 
-  test("topic_start posts the call identity and the title; earlierMessages only when given; says the id and the promotion", async () => {
-    const calls = serveJson(200, { ok: true, topicId: "t_9", promotion: " 2 earlier messages moved into it." });
-    const out = await tool("topic_start").execute({ title: "Fix cut-off addresses" }, CTX);
-    assert.equal(calls[0].method, "POST");
-    assert.equal(calls[0].path, "/api/topics/lead/start");
-    assert.deepEqual(calls[0].body, { sessionID: "ses_t1", messageID: "msg_a1", callID: "call_3", title: "Fix cut-off addresses" });
-    assert.equal(calls[0].headers.authorization, `Bearer ${TOKEN}`);
-    assert.match(out, /^Topic started \(id t_9\)\. 2 earlier messages moved into it\./);
-    const promoted = serveJson(200, { ok: true, topicId: "t_9" });
-    await tool("topic_start").execute({ title: "Switch iOS maps to Mapbox?", earlierMessages: 2 }, CTX);
-    assert.equal(promoted[0].body.earlierMessages, 2);
+  test("topic_start is retired: with any arguments, or none, it answers the one sentence and makes no call to the box", async () => {
+    const calls = serveJson(200, { ok: true, topicId: "t_9" }); // a box that would start one, if it were asked
+    for (const args of [{ title: "Fix cut-off addresses" }, { title: "Switch iOS maps to Mapbox?", earlierMessages: 2 }, {}]) {
+      assert.equal(await tool("topic_start").execute(args, CTX), "Topics are retired; nothing was started.");
+    }
+    assert.deepEqual(calls, [], "the box was never asked");
   });
 
   test("suggest, done and title post to their own route with only their own arguments", async () => {
@@ -76,8 +68,6 @@ describe("the four topic tools", () => {
   test("a refusal comes back as the box's sentence, not as an error", async () => {
     serveJson(200, { ok: false, error: "Dev's task is still running" });
     assert.equal(await tool("topic_done").execute({ topicId: "t_1", conclusion: "x", kind: "done" }, CTX), "Not closed: Dev's task is still running");
-    serveJson(200, { ok: false, error: 'This message is already in "Fix addresses"' });
-    assert.equal(await tool("topic_start").execute({ title: "Again" }, CTX), 'No topic started: This message is already in "Fix addresses"');
     serveJson(200, { ok: false, error: "Topics exist only in a project's chat with Manta." });
     assert.equal(await tool("topic_suggest").execute({ topicId: "t_1" }, CTX), "Not suggested: Topics exist only in a project's chat with Manta.");
     serveJson(200, { ok: false });
@@ -86,7 +76,7 @@ describe("the four topic tools", () => {
 
   test("a failed call (box down, HTTP error) is also a sentence, never a throw", async () => {
     serveJson("throw", {});
-    assert.match(await tool("topic_start").execute({ title: "x" }, CTX), /^No topic started: /);
+    assert.match(await tool("topic_suggest").execute({ topicId: "t" }, CTX), /^Not suggested: /);
     serveJson(500, { error: "boom" });
     assert.equal(await tool("topic_done").execute({ topicId: "t", conclusion: "c", kind: "done" }, CTX), "Not closed: boom");
   });

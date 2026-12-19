@@ -29,6 +29,9 @@ export type SessionLink = {
 
 export type AppConfig = {
   projects: ProjectMeta[];
+  // The work-modes layout switch (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md §3). Read from the DESKTOP's local config.json at boot; there is no
+  // Settings control for it. It takes effect only when the box also advertises `work-reads-1`. Absent / false: today's layout.
+  ui?: { workModes?: boolean };
   // ----- HTTP/relay transport (M6 onboarding, BET-49) -----
   // Base URL of the manta-server the desktop pairs with, e.g.
   // "http://box.example:8787" (or a relay URL later). Set during onboarding
@@ -2535,7 +2538,7 @@ export type UsageWindow = {
   tone?: "under" | "warn" | "danger" | "over";
 };
 export type UsageSnapshot = {
-  provider: string; // adapter id: "claude" | "codex" | "kimi"
+  provider: string; // adapter id: "claude" | "codex" | "kimi" | "opencode-go"
   // opencode providerIDs this snapshot covers (e.g. ["anthropic"]) — match the
   // active model's providerID against THIS, never `provider`. The adapter id
   // and opencode's providerID are different namespaces on purpose.
@@ -2570,7 +2573,7 @@ export type UsageSnapshot = {
 export type StoppedRecord = {
   workspace: string; // the project/workspace the conversation lives in
   conversation: string; // the opencode session id (row identity + grouping)
-  provider: "claude" | "codex" | "kimi"; // the meter that gates the resume
+  provider: "claude" | "codex" | "kimi" | "opencode-go"; // the meter that gates the resume
   model?: string; // the model that was in flight (pinned on the continuation)
   window: UsageWindowKind | null; // "session" | "weekly" | "monthly", when named
   stoppedAt: number; // epoch ms — ordering + "new since you last looked"
@@ -4759,7 +4762,7 @@ export interface FleetProjectWork {
   /** The labels the waiting items wait on, most first (at most 3). */
   waitingMarks: Array<{ label: string; count: number }>;
   /** The queued task that has been refused longest: since when (epoch ms) and why it hasn't started. Absent when none of them was refused (a box before this, or all just queued). */
-  oldestWait?: { since: number; kind: "budget" | "slots" | "disk" | "other" };
+  oldestWait?: { since: number; kind: "budget" | "slots" | "disk" | "limit" | "other"; until?: number; label?: string };
   /** Items in a step only Manta does, by the project's own marker. */
   manta: Array<{ label: string; count: number }>;
   /** Started, nothing open after the last step. */

@@ -1,12 +1,15 @@
 // Consolidated work, phase 3c (docs/specs/consolidated-work/spec.md §4): Manta's four topic tools. Thin registrars over
 // POST /api/topics/lead/<op> (src/server/topics/leadRoutes.mjs). The box proves each call is the lead's own live call in a project's
 // chat, checks every id against that chat, and answers a refusal as a sentence the model can act on — never as an error.
+// Topics are retired: `topic_start` starts nothing and says so (it calls no route); the other three still work on existing topics.
 // V2 only: there is no V1 twin (listed in V2_ONLY in scripts/opencode-v2/plugin-pack.test.mjs).
 
 import { call } from "../lib/server.ts";
 import { input, oneOf, str } from "../lib/schema.ts";
 import type { ToolContext, ToolDef } from "../lib/types.ts";
 
+/** What the retired `topic_start` answers: the same sentence as the box's own refusal (`TOPICS_RETIRED_START` in src/server/topics/lead.mjs). */
+const RETIRED = "Topics are retired; nothing was started.";
 const TITLE = "A short title in plain words, at most 80 characters: no quotation marks, no full stop at the end.";
 
 async function post(op: string, context: ToolContext, args: Record<string, unknown>): Promise<any> {
@@ -19,30 +22,19 @@ const refusal = (res: any): string | null => (res?.ok === true ? null : String(r
 export const tools: ToolDef[] = [
   {
     name: "topic_start",
-    description: [
-      "Start a topic for the message you are answering, in a project's chat. Use it when you hand work to an agent, start a background task or a check-in; when something is to be made or changed (even by you); or for open-ended thinking the founder will come back to. When in doubt, start one. Don't use it for a one-reply answer (a fact, a status, a how-to, a yes or no).",
-      "Promotion: when a plain-chat exchange reaches its third round on one subject, start the topic with `earlierMessages: 2` and the box moves the founder's two most recent earlier plain-chat messages into it.",
-      "Refused when the message already belongs to a topic, or outside a project's chat.",
-      "Returns the topic's id, which you can use with the other topic tools; never tell the founder an id.",
-    ].join(" "),
-    input: input({ title: str(TITLE), earlierMessages: { type: "integer", minimum: 1, maximum: 8, description: "Promotion only: how many of the founder's earlier plain-chat messages on this subject move into the topic (1 to 8). The box picks them." } }, ["earlierMessages"]),
-    async execute(args, context) {
-      let res: any;
-      try {
-        res = await post("start", context, { title: args.title, ...(args.earlierMessages !== undefined ? { earlierMessages: args.earlierMessages } : {}) });
-      } catch (e: any) {
-        return `No topic started: ${e?.message ?? e}`;
-      }
-      const no = refusal(res);
-      if (no) return `No topic started: ${no}`;
-      const id = typeof res.topicId === "string" && res.topicId ? ` (id ${res.topicId})` : "";
-      return `Topic started${id}.${res.promotion ?? ""} Carry on with your answer.`;
+    // Retired: topics are no longer created. The tool stays registered so an old habit (or an old brief in a long chat's history) gets this answer, not an unknown-tool error.
+    description: "Retired: topics are no longer created, so this starts nothing and its answer says so. Don't call it; answer in plain chat.",
+    // every field optional and ignored: a call with any arguments (or none) gets the answer, never a schema error
+    input: input({ title: str("Ignored."), earlierMessages: { type: "integer", description: "Ignored." } }, ["title", "earlierMessages"]),
+    // makes no call to the box: nothing can start a topic, and the sentence is the same on every box (the box's own `start` route says the same to an older copy of this tool)
+    async execute() {
+      return RETIRED;
     },
   },
   {
     name: "topic_suggest",
     description:
-      "The message you are answering is about a topic that already exists: answer it in plain chat and call this with that topic's id. The founder sees 'Looks related to … · Move it there' under your reply and can move the message. Nothing moves by itself. Don't start a new topic for it.",
+      "The message you are answering is about a topic that already exists: answer it in plain chat and call this with that topic's id. The founder sees 'Looks related to … · Move it there' under your reply and can move the message. Nothing moves by itself.",
     input: input({ topicId: str("The id of the existing topic, from the topic note in your instructions.") }),
     async execute(args, context) {
       let res: any;

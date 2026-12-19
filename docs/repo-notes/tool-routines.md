@@ -77,6 +77,18 @@ to/from routines. Key facts:
   card's entry is `via:"auto"` (`afterRoutineCard` records delivered / abandoned). `refreshSent` reads what followed the message (`answerSpanOf` over the
   chat's newest timeline page and the tasks `jobsOf` the chat) on `runGet` and, debounced, when a task starts or ends in that chat (`onJobEvent`).
   Keep-in-sidebar and Follow up are gone (the engine function, the rpc channel and the UI); the `keptInSidebar` field only protects old runs.
+- **Schedules delivery (work modes S2, round 9 §2)**: `work/routineReports.mjs`, `work/routineFailures.mjs`. A run that ended `done` with a report it FILED (`reportCount > 0`) whose outcome is `findings` becomes a `report` artifact of its project, "for you"
+  (Ready, opens as the summary and body; the body is a file). **One Ready item per routine**: the version key is `routine:<routineId>`, so the newest run's report supersedes the older ones, read or not (the Artifacts tab shows the newest; every run's report stays on the Schedules page);
+  the source key is `routine-run:<run>:<report revision>`, so asking twice changes nothing, and the row is dated when its run ended (a late report of an older run never supersedes a newer run's).
+  It SITS ALONGSIDE the findings card: the card (decided by `decideCard`, unchanged) is what wakes Manta, the artifact is the document to read. Not made for: `nothing`, a
+  report the box synthesized from the run's last message, a failed / stopped run, a report whose problems the chat was already told (`isAlreadyOpen`: `delivery.post === false` with `stillOpen > 0` and nothing sent by the person, the very test of the run's "Already sent · still open" line; a late
+  findings report after an "all clear" decision is news), a routine in no project, the team's refresh / check-up routines.
+  `afterFinal` asks (`deliverReportOf`, never throws, never holds the end). The project is the one the run recorded when it started (`projectSlug`, server-only; the registry answers "none" when it can't tell); only a run with none recorded is asked, and a lookup that throws leaves
+  `artifactRetry` for the 60 s sweep. A late report (grace window) asks again as revision 2. `artifactRev` marks what was handed over, so an older run is never turned into an artifact when the box upgrades. A question of a run reaches Needs you through the existing paths (a job's question is captured by
+  `taskQuestions` like any task's; a headless run's by the chat capture; both listed by `agents:needs-you`): nothing new.
+  `RoutinesSummary.failedUnpicked` / `failedUnpickedBy` (routine id → count): failed or timed-out runs of the last 24 h of an ACTIVE routine (a paused one has nothing that could pick it up) with no newer run of the routine (a `skipped` slot is not a run), never put in a chat, and that the request store doesn't say were picked up
+  (`item_run` → its item closed / held / a newer run / a launch waiting: four point statements by key, `routineFailures.mjs`). Opening a failed run (marking it read) does not count as picking it up. Counts every active routine the page lists, the team's too.
+  Replay over the last 7 days of the real store (read-only copies): `scripts/work-modes/routine-delivery-replay.mjs`.
 - **Moved into a chat** (`routines:move-to-chat`): the routine becomes a `schedule.mjs`
   job carrying optional `routineId` + a one-shot `preamble` (its memory); moving back
   deletes the job. An orphaned moved routine (follow-up gone/disabled) is disabled by
@@ -85,4 +97,4 @@ to/from routines. Key facts:
   `docs/opencode-plugins-v2/manta/tools/routines.ts` (V2-only; no V1 twin — listed in
   `V2_ONLY` in `scripts/opencode-v2/plugin-pack.test.mjs`).
 - Tests: `src/server/routines.test.mjs` (injected fakes; never live opencode/tmux).
-
+- **Opening a report reads its run (work modes P8, S2 review 5)**: the artifact book calls `onSeen({ id, source, project, payload })` once, when a row first becomes seen (`seen`, which `get {markSeen}` also goes through). `index.mjs` wires it to `readRunOnSeen(markRead)` (`work/routineReports.mjs`): only `source: "routine"` rows, by `payload.runId`. A failure is warned about, never thrown: the person's action has succeeded.

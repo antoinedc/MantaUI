@@ -41,6 +41,12 @@ export function budgetLine(budget: FleetBudgetPause | null | undefined, now: num
   return { lead: off ? "Background work is off." : "Background work is paused.", text: [known ? reason : "", holds].filter(Boolean).join(" ") };
 }
 
+/** "Mon 21 Dec 23:02", in the viewer's own time zone. */
+function limitTime(ms: number): string {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return `${p.weekday} ${p.day} ${p.month} ${p.hour}:${p.minute}`;
+}
+
 const WAIT_WORDS: Record<string, string> = { budget: "background budget", slots: "all task slots busy", disk: "the box’s disk is full" };
 /**
  * How long the longest-waiting queued task of a project has waited and why, in one phrase: "14 h — background budget". null until it has
@@ -49,6 +55,8 @@ const WAIT_WORDS: Record<string, string> = { budget: "background budget", slots:
 export function waitingPhrase(work: FleetProjectWork | null | undefined, now: number): string | null {
   const w = work?.oldestWait;
   if (!w || !Number.isFinite(w.since)) return null;
+  // a plan at its limit has a known end: say it, however short the wait so far ("until Mon 21 Dec 23:02 — Codex plan limit")
+  if (w.kind === "limit" && Number.isFinite(w.until) && w.label) return `until ${limitTime(w.until as number)} — ${w.label} plan limit`;
   const hours = Math.floor((now - w.since) / 3_600_000);
   if (hours < 1) return null;
   const waited = hours >= 48 ? `${Math.floor(hours / 24)} days` : `${hours} h`;

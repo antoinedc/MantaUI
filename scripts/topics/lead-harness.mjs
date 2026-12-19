@@ -1,5 +1,5 @@
-// A stand-in box for the topic tools' probes (consolidated work, phase 3c): scripts/opencode-v2/topic-tools.e2e.mjs and
-// scripts/topics/lead-rules-eval.mjs. Not a test file, never a live Manta server.
+// A stand-in box for the topic tools' probes (consolidated work, phase 3c): scripts/opencode-v2/topic-tools.e2e.mjs.
+// Not a test file, never a live Manta server.
 //
 // It serves what the `manta` plugin asks of a box — the lead brief, the topic line and the four topic routes — with the REAL code behind them:
 // the agents engine (`leadBrief`, `bindTopicCall`, reading the sandbox's own transcript through src/server/opencode.mjs) and the real topic routes

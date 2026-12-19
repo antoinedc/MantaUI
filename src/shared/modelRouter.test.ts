@@ -23,6 +23,8 @@ import { buildRoutingServices, accountsFromSnapshots } from "../server/routingSe
 import { claudeAdapter } from "../server/usageAdapters/claude.mjs";
 // @ts-expect-error — server .mjs has no bundled declarations.
 import { codexAdapter } from "../server/usageAdapters/codex.mjs";
+// @ts-expect-error — server .mjs has no bundled declarations.
+import { opencodeGoAdapter } from "../server/usageAdapters/opencodeGo.mjs";
 
 // A catalogue entry field that forces a precise, known quality score so tests
 // control the tier band deterministically. qualityScore's benchmark path wins
@@ -861,6 +863,39 @@ describe("chooseModel — the cost stage (BET-1269): measured mix, catalogue ref
     expect(res.model?.providerID).toBe("x");
     expect(res.changed).toBe(false);
     expect(res.reason.toLowerCase()).toContain("no general model passes constraints");
+  });
+
+  // --- Test 6b: OpenCode Go with a window at its cap is never chosen (AC8) --
+  it("6b. an OpenCode Go meter reporting rate-limited makes every Go model unselectable; a Go meter with room keeps them selectable", async () => {
+    const usage = (weekly: Record<string, unknown>) => ({
+      usage: {
+        rolling: { status: "ok", percent: 10, resetsAt: "2026-12-17T06:27:59.656Z" },
+        weekly: { resetsAt: "2026-12-21T00:00:00.000Z", ...weekly },
+        monthly: { status: "ok", percent: 5, resetsAt: "2027-01-10T22:34:18.000Z" },
+      },
+    });
+    const goSnapshot = (body: unknown) =>
+      opencodeGoAdapter.fetch({ readKey: async () => "k", fetchImpl: async () => fakeRes(200, body) });
+    const go = endpoint("glm-5.3", { providerID: "opencode-go" });
+    const incumbent = endpoint("inc", { providerID: "x" });
+
+    const blocked: any = await goSnapshot(usage({ status: "rate-limited", percent: 40 }));
+    const blockedRes = route({
+      catalog: [go],
+      policy: { preset: "balanced" },
+      intent: { incumbent },
+      services: { accounts: { "opencode-go": (accountFor(opencodeGoAdapter, blocked) as any)["opencode-go"] } },
+    });
+    expect(blockedRes.model?.providerID).toBe("x");
+    expect(blockedRes.reason.toLowerCase()).toContain("no general model passes constraints");
+
+    const roomy: any = await goSnapshot(usage({ status: "ok", percent: 40 }));
+    const roomyRes = route({
+      catalog: [go],
+      policy: { preset: "balanced" },
+      services: { accounts: { "opencode-go": (accountFor(opencodeGoAdapter, roomy) as any)["opencode-go"] } },
+    });
+    expect(roomyRes.model?.providerID).toBe("opencode-go");
   });
 
   // --- Test 7: stale never excludes -----------------------------------------
