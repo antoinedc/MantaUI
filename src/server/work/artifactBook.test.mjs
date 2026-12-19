@@ -261,6 +261,27 @@ test("get returns the row, a text body and availability; markSeen marks it", asy
   } finally { fx.close(); }
 });
 
+test("get with markSeen marks the row seen only after the report is found: a report whose body is missing, and an expired link, stay Ready", async () => {
+  const c = clock(); let dir;
+  const fx = openFixture({ now: c.now, bodyPath: (id) => join(dir, `${id}.md`) });
+  dir = fx.dir;
+  try {
+    const gone = fx.book.record(input({ kind: "report", forUser: true, title: "Findings", payload: { bodyFile: true } })).row; // no body file written
+    const g = await fx.book.get({ id: gone.id, markSeen: true });
+    assert.equal(g.availability, "missing");
+    assert.equal(g.row.seenAt, undefined, "nothing was shown, so nothing is seen");
+    assert.equal(g.row.ready, true);
+    assert.equal(fx.book.ready().rows.some((r) => r.id === gone.id), true, "still in Ready for you");
+    const expired = fx.book.record(input({ kind: "link", forUser: true, payload: { url: "https://x.test/p" }, expiresAt: c.t - 1 })).row;
+    assert.equal((await fx.book.get({ id: expired.id, markSeen: true })).row.seenAt, undefined);
+    // once the body is there the same call marks it
+    writeFileSync(join(dir, `${gone.id}.md`), "Findings");
+    const found = await fx.book.get({ id: gone.id, markSeen: true });
+    assert.equal(found.availability, "available");
+    assert.ok(found.row.seenAt != null && found.row.ready === false);
+  } finally { fx.close(); }
+});
+
 test("the row names its item number and the action its kind implies", () => {
   const fx = openFixture();
   try {

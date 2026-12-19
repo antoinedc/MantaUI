@@ -34,6 +34,7 @@
     "visual:wm-settings": "npm run build && node scripts/visual/wm-settings.mjs",
     "visual:wm-chat": "npm run build && node scripts/visual/wm-conversation.mjs",
     "visual:wm-project": "npm run build && node scripts/visual/wm-project.mjs",
+    "visual:wm-artifacts": "npm run build && node scripts/visual/wm-artifacts.mjs",
     "routing:deck": "node scripts/routing/deck-a.mjs",
     "lint": "eslint ."
   },

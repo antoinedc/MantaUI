@@ -13,8 +13,9 @@ import { installDialogShim } from "./work/dialogShim";
 import { closeWorkItem } from "./work/taskPanelStore";
 import { resetInstructDrafts } from "./work/instructDraft";
 import { endVisit } from "./work/projectVisit";
-import { countsData, homeData } from "./work/homeFixtures";
+import { art, countsData, homeData } from "./work/homeFixtures";
 import { itemData, projectData } from "./work/projectFixtures";
+import { closeArtifactContext } from "./work/artifactPanelStore";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (globalThis as any).__MANTA_CHANNEL__ = "prod";
@@ -61,7 +62,7 @@ describe("a project's page in App", () => {
     return Promise.resolve();
   });
 
-  async function mountApp(on = true, overrides: Record<string, unknown> = {}) {
+  async function mountApp(on = true, overrides: Record<string, unknown> = {}, absent: string[] = []) {
     ({ api } = await installWithSwitch(on, {
       workCounts: () => Promise.resolve(countsData()),
       workHome: () => Promise.resolve(homeData()),
@@ -72,7 +73,7 @@ describe("a project's page in App", () => {
       agentsList: () => Promise.resolve([]),
       agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie", windowIndex: 0 }),
       ...overrides,
-    }));
+    }, absent));
     resetPackageAgentsForTest();
     act(() => {
       useStore.setState({
@@ -110,6 +111,7 @@ describe("a project's page in App", () => {
     h?.unmount();
     h = null;
     closeWorkItem();
+    closeArtifactContext();
     endVisit("envie");
     resetInstructDrafts();
     clearSwitch();
@@ -124,7 +126,7 @@ describe("a project's page in App", () => {
     expect(q('[data-screen="wm-project"]')).not.toBeNull();
     expect(q('[data-testid="wm-project-bar"] b')!.textContent).toBe("Envie");
     expect(selectedTab()).toBe("Overview");
-    expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "File explorer"]);
+    expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Artifacts", "File explorer"]);
     expect(panelOf("chat-ses_envie").style.display).toBe("none");
     expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0); // the Overview opens no window
     expect(api.calls.workProject[0][0]).toEqual({ project: "envie" });
@@ -260,5 +262,97 @@ describe("a project's page in App", () => {
     expect(document.querySelector('dialog[data-testid="wm-task-panel"]')).toBeNull();
     for (const k of ["workHome", "workCounts", "workProject", "workActivity", "workItem", "workLooked"]) expect(api.calls[k] ?? [], k).toHaveLength(0);
     expect(panelOf("chat-ses_envie").style.display).toBe("block");
+  });
+
+  describe("Artifacts (P3)", () => {
+    const T = Date.now();
+    const ENVIE = [art({ id: "a1", title: "TestFlight notes", createdAt: T - 1000 }), art({ id: "a2", kind: "file", action: "download", title: "Templates", ready: false, createdAt: T - 2000 })];
+    const BOX = [...ENVIE, art({ id: "r1", project: "ronda", projectName: "Ronda", title: "Release note", createdAt: T - 3000 })];
+    const serve = (rows: typeof BOX) => (i?: { projects?: string[] }) => {
+      const r = rows.filter((x) => !i?.projects?.length || i.projects.includes(x.project));
+      return Promise.resolve({ rows: r, nextCursor: null, counts: { byProject: { envie: 2, ronda: 1 }, byKind: { text: r.filter((x) => x.kind === "text").length, link: 0, file: r.filter((x) => x.kind === "file").length, report: 0 } } });
+    };
+    const rail = (label: RegExp) => [...h!.container.querySelectorAll<HTMLElement>("nav.wm-side button")].find((b) => label.test(b.textContent ?? ""));
+
+    it("a project's Artifacts tab is a page of the new shell like Overview: no window is opened for it, and it lists that project's artifacts", async () => {
+      await mountApp(true, { artifactsAll: serve(BOX) });
+      await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
+      await h!.flush();
+      await press(tab("Artifacts"));
+      await h!.flush();
+      await h!.flush();
+      expect(selectedTab()).toBe("Artifacts");
+      expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0);
+      expect(q('[data-screen="wm-artifacts-project"]')).not.toBeNull();
+      expect(q('[data-screen="wm-project"]')).toBeNull();
+      expect(panelOf("chat-ses_envie").style.display).toBe("none");
+      expect(api.calls.artifactsAll.at(-1)![0]).toEqual({ projects: ["envie"] });
+      expect([...h!.container.querySelectorAll('[data-testid="wm-artifact"] .wm-atitle')].map((t) => t.textContent)).toEqual(["TestFlight notes", "Templates"]);
+    });
+
+    it("Conversation from the Artifacts tab opens the project's window first, and the page goes back to Overview", async () => {
+      await mountApp(true, { artifactsAll: serve(BOX) });
+      await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
+      await press(tab("Artifacts"));
+      await h!.flush();
+      await press(tab("Conversation"));
+      await h!.flush();
+      expect(api.calls.agentsOpenProjectChat.at(-1)![0]).toEqual({ project: "envie" });
+      expect(selectedTab()).toBe("Conversation");
+      expect(panelOf("chat-ses_envie").style.display).toBe("block");
+      await press(tab("Artifacts"));
+      await h!.flush();
+      expect(q('[data-screen="wm-artifacts-project"]')).not.toBeNull();
+      await press(tab("Overview"));
+      await h!.flush();
+      expect(q('[data-screen="wm-project"]')).not.toBeNull();
+    });
+
+    it("the Artifacts row under Workspace opens the global screen across projects; Home takes the page back", async () => {
+      await mountApp(true, { artifactsAll: serve(BOX), workHome: () => Promise.resolve(homeData()) });
+      expect(rail(/^Artifacts/)).toBeDefined();
+      await press(rail(/^Artifacts/)!);
+      await h!.flush();
+      await h!.flush();
+      expect(q('[data-screen="wm-artifacts-all"]')).not.toBeNull();
+      expect(q('[data-screen="wm-home"]')).toBeNull();
+      expect(rail(/^Artifacts/)!.getAttribute("aria-current")).toBe("page");
+      expect([...h!.container.querySelectorAll('[data-testid="wm-artifact"] .wm-aproj')].map((p) => p.textContent)).toEqual(["Envie", "Envie", "Ronda"]);
+      // the rail lists Team, Artifacts, Schedules in that order
+      const rows = [...h!.container.querySelectorAll<HTMLElement>("nav.wm-side button")].map((b) => b.textContent ?? "");
+      expect(rows.findIndex((t) => /^Team/.test(t))).toBeLessThan(rows.findIndex((t) => /^Artifacts/.test(t)));
+      expect(rows.findIndex((t) => /^Artifacts/.test(t))).toBeLessThan(rows.findIndex((t) => /^Schedules/.test(t)));
+      await press(rail(/^Home/)!);
+      await h!.flush();
+      expect(q('[data-screen="wm-artifacts-all"]')).toBeNull();
+      expect(q('[data-screen="wm-home"]')).not.toBeNull();
+    });
+
+    it("the artifact panels are mounted once for the whole app: a title opens its Context", async () => {
+      await mountApp(true, { artifactsAll: serve(BOX), artifactsGet: () => Promise.resolve({ row: BOX[0], body: "b", context: null, availability: "available" }) });
+      await press(rail(/^Artifacts/)!);
+      await h!.flush();
+      await press(q('[data-testid="wm-artifact"] .wm-atitle'));
+      await h!.flush();
+      await h!.flush();
+      expect(document.querySelectorAll('dialog[data-testid="wm-artifact-context"]')).toHaveLength(1);
+      expect(document.querySelector('dialog[data-testid="wm-artifact-context"]')!.hasAttribute("open")).toBe(true);
+    });
+
+    it("a box that can't list artifacts has no Artifacts row and no tab: nothing leads to nothing", async () => {
+      await mountApp(true, {}, ["artifactsAll"]);
+      expect(rail(/^Artifacts/)).toBeUndefined();
+      await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
+      await h!.flush();
+      expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "File explorer"]);
+    });
+
+    it("with the switch off there is no Artifacts row, no screen and no panel, and nothing is read", async () => {
+      await mountApp(false);
+      expect(rail(/^Artifacts/)).toBeUndefined();
+      expect(document.querySelector('dialog[data-testid="wm-artifact-context"]')).toBeNull();
+      expect(document.querySelector('dialog[data-testid="wm-artifact-read"]')).toBeNull();
+      expect(api.calls.artifactsAll ?? []).toHaveLength(0);
+    });
   });
 });

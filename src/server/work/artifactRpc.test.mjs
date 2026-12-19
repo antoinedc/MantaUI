@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { openFixture, input } from "./artifactFixture.mjs";
 import { buildArtifactHandlers } from "./artifactRpc.mjs";
 import { ArtifactError } from "./artifactBook.mjs";
@@ -10,7 +12,10 @@ test("the five channels read and write the book; each answers what the spec name
   try {
     const h = buildArtifactHandlers(fx.book);
     assert.deepEqual(Object.keys(h).sort(), ["artifacts:all", "artifacts:dismiss", "artifacts:get", "artifacts:ready", "artifacts:seen"]);
-    const row = fx.book.record(input({ forUser: true, project: "envie" })).row;
+    // a file that is there: markSeen marks only what was found (a missing one stays Ready: artifactBook.test.mjs)
+    const path = join(fx.dir, "f.txt");
+    writeFileSync(path, "x");
+    const row = fx.book.record(input({ forUser: true, project: "envie", payload: { path, name: "f.txt" } })).row;
     const ready = await dispatch(h, "artifacts:ready", [{ project: "envie" }]);
     assert.deepEqual(ready.rows.map((r) => r.id), [row.id]);
     assert.deepEqual(ready.counts, { byProject: { envie: 1 }, total: 1 });
