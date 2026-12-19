@@ -4,7 +4,7 @@ import { act, createRef } from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
 import type { OpencodeMessage } from "../../shared/types";
 import { refreshBoxCapabilities } from "../hooks/useBoxCapabilities";
-import { installMockApi, resetStore } from "../testHarness";
+import { installMockApi, resetStore, type Harness } from "../testHarness";
 import type { EntryMotionState } from "../chatUtils";
 import type { TranscriptProps } from "../Transcript";
 import { openProject } from "../shell/openProject";
@@ -87,4 +87,13 @@ export async function openAsProject(slug: string, sessionId = "s1"): Promise<voi
   await act(async () => {
     await openProject(slug);
   });
+}
+
+/** `querySelector`, `querySelectorAll` and a click inside `act`, over the harness the test currently holds (it changes with each mount). */
+export function domOf(current: () => Harness | null) {
+  return {
+    q: (sel: string) => current()!.container.querySelector(sel) as HTMLElement | null,
+    qa: (sel: string) => [...current()!.container.querySelectorAll(sel)] as HTMLElement[],
+    press: (el: Element | null) => act(() => (el as HTMLElement).click()),
+  };
 }

@@ -16,7 +16,7 @@ import { resetPackageAgentsForTest } from "../packageAgents";
 import { resetGroupExpansion } from "../toolGroupExpansion";
 import { viewed } from "../testRunViews";
 import { asst, text, tool, user } from "./stepsFixtures";
-import { clearSwitch, installWithSwitch, openAsProject, projectApi, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
+import { clearSwitch, domOf, installWithSwitch, openAsProject, projectApi, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
 import { resetTaskRefsForTest } from "./chatRefs";
 import { closeWorkItem, useWorkItemRef } from "./taskPanelStore";
 
@@ -90,8 +90,7 @@ afterEach(() => {
   clearSwitch();
 });
 
-const q = (sel: string) => h!.container.querySelector(sel) as HTMLElement | null;
-const qa = (sel: string) => [...h!.container.querySelectorAll(sel)] as HTMLElement[];
+const { q, qa, press } = domOf(() => h);
 const settle = async () => {
   await act(async () => {
     refreshModelCatalog();
@@ -100,7 +99,6 @@ const settle = async () => {
   });
   await h!.flush();
 };
-const press = (el: Element | null) => act(() => (el as HTMLElement).click());
 
 const convo = (extra: OpencodeMessage[] = []) => [user("u1", "have dev fix the table"), asst("a1", [text("a1", "Handed it to Dev.")]), ...extra];
 

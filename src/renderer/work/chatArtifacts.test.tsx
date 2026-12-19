@@ -11,7 +11,7 @@ import { Transcript } from "../Transcript";
 import { mount, resetStore, type Harness } from "../testHarness";
 import { resetGroupExpansion } from "../toolGroupExpansion";
 import { viewed } from "../testRunViews";
-import { clearSwitch, installWithSwitch, openAsProject, projectApi, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
+import { clearSwitch, domOf, installWithSwitch, openAsProject, projectApi, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
 import { resetTaskRefsForTest } from "./chatRefs";
 
 const T = 1_800_000_000_000;
@@ -33,7 +33,7 @@ afterEach(() => {
   clearSwitch();
 });
 
-const q = (sel: string) => h!.container.querySelector(sel) as HTMLElement | null;
+const { q } = domOf(() => h);
 const settle = async () => {
   await act(async () => {
     await Promise.resolve();
