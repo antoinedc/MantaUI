@@ -3,7 +3,7 @@
 import type { NeedsYou, NeedsYouItemWait, TaskQuestion } from "../../shared/types";
 import type { ArtifactRow, WorkCounts, WorkHome } from "../../shared/workTypes";
 
-export const NOW = 1_800_000_000_000;
+export const NOW = Date.now();
 export const HOUR = 3_600_000;
 
 export const facts = (over: Partial<WorkHome["box"]["facts"]> = {}): WorkHome["box"]["facts"] => ({ running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [], nextUp: null, ...over });

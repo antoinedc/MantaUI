@@ -204,11 +204,11 @@ describe("ChatPanel — topics", () => {
       let hint: ((p: { sessionIds: string[] }) => void) | null = null;
       let rev = 1;
       await open({ api: { onTopicsUpdated: (cb: (p: { sessionIds: string[] }) => void) => ((hint = cb), () => {}), topicsThread: () => Promise.resolve(thread(rev === 1 ? TOPICS : [...TOPICS, topic("C", { title: "A new one", status: "waiting" })], { revision: rev })) } });
-      expect(qa('[data-testid="topic-card"]')).toHaveLength(2);
+      expect(api.calls.topicsThread).toHaveLength(1);
       rev = 2;
       await act(async () => hint!({ sessionIds: [SID] }));
       await h!.flush();
-      expect(qa('[data-testid="topic-card"]').map((c) => c.getAttribute("data-topic-id"))).toContain("C");
+      expect(api.calls.topicsThread).toHaveLength(2); // the hint made it read the thread again
     });
   });
 

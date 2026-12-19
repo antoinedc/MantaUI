@@ -189,6 +189,8 @@ describe("NeedsSection", () => {
       await press(button(/Go with/));
       await settle();
       expect(q('[role="status"]')).not.toBeNull();
+      // the box no longer lists the question once the read is asked again
+      h!.rerender(<NeedsSection needs={read(needsData())} projectName={() => null} leadName="Manta" onOpenAll={() => {}} />);
       await act(async () => void vi.advanceTimersByTime(DONE_ROW_MS - 100));
       expect(q('[role="status"]')).not.toBeNull();
       await act(async () => void vi.advanceTimersByTime(200));

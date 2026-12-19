@@ -28,6 +28,7 @@ describe("Home", () => {
 
   beforeEach(() => {
     resetStore();
+    useStore.setState({ drafts: [], activeDraftId: null });
     openProject.mockReset();
     openProject.mockResolvedValue(undefined);
     onOpenNeedsPage = vi.fn();
@@ -111,7 +112,7 @@ describe("Home", () => {
     it("Needs you and Ready for you are absent when empty, with no 'nothing' line; the project cards remain", async () => {
       await open({ artifactsReady: () => Promise.resolve({ rows: [], counts: { byProject: {}, total: 0 } }) }, needsData());
       expect(qa("section h2").map((x) => x.textContent)).toEqual(["Projects"]);
-      expect(h!.text()).not.toMatch(/nothing|no decisions|all caught up/i);
+      expect(h!.text()).not.toMatch(/Needs you|Ready for you|nothing needs|nothing ready|no decisions|all caught up|nothing yet/i);
       expect(qa('[data-testid="wm-project-card"]')).toHaveLength(3);
     });
     it("a quiet box has no lede", async () => {
@@ -120,7 +121,7 @@ describe("Home", () => {
     });
     it("no projects at all is today's new-project screen: a new-project draft is made for the draft layer", async () => {
       expect(useStore.getState().drafts).toHaveLength(0);
-      await open({ workHome: () => Promise.resolve(homeData({ projects: [], box: { needs: 0, ready: 0, facts: facts() } })) }, needsData());
+      await open({ workHome: () => Promise.resolve(homeData({ projects: [], box: { needs: 0, ready: 0, facts: facts() } })), artifactsReady: () => Promise.resolve({ rows: [], counts: { byProject: {}, total: 0 } }) }, needsData());
       const drafts = useStore.getState().drafts;
       expect(drafts.map((d) => d.mode)).toEqual(["new-project"]);
       expect(useStore.getState().activeDraftId).toBe(drafts[0].id);
@@ -156,7 +157,7 @@ describe("Home", () => {
       fail = false;
       await press(qa("button").find((b) => b.textContent === "Retry")!);
       await h!.flush();
-      expect(q('[role="alert"]')).toBeNull();
+      expect(q(".wm-read-error")).toBeNull();
       expect(qa('[data-testid="wm-project-card"]')).toHaveLength(3);
     });
 

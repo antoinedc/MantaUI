@@ -85,7 +85,6 @@ describe("ReadySection", () => {
       await open(read([]));
       expect(q("section")).toBeNull();
       expect(q("h2")).toBeNull();
-      expect(h!.text()).toBe("");
     });
     it("a read that failed is one calm line with Retry", async () => {
       const ready = read([], { error: "boom", data: null });

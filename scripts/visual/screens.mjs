@@ -168,7 +168,7 @@ async function bgOpenDetails(page, jobId) {
 }
 
 /** @type {Screen[]} */
-export const SCREENS = [
+const BASE_SCREENS = [
   {
     id: "welcome",
     title: "Welcome / new session composer (zero projects)",
@@ -1603,6 +1603,70 @@ export const SCREENS = [
     surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
   })),
 ];
+
+// ---- Work modes (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md): the new shell, against the round-9 mockup ----
+// Every row boots the demo box with the layout switched on (`ui=wm`; the demo box offers `work-reads-1`). The mockup is one file with hash routes, so `mockupActions` goes to the route and,
+// when the capture is dark, presses the mockup's own Dark button (it sets `color-scheme` itself). Layer 3 only (judgement): these rows have no recorded baseline until P11 (UI build plan §7).
+const WM_URL = "/app/index.html?demo&desktop&ui=wm";
+const WM_MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+const wmMockup = (route) => async (page) => {
+  await page.evaluate((r) => { location.hash = r; }, route);
+  if (await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)) {
+    const dark = page.locator("#dk");
+    if ((await dark.getAttribute("aria-pressed")) !== "true") await dark.click();
+  }
+  await page.mouse.move(0, 0);
+};
+
+/** The new shell's rows (P1: Home and the sidebar; the P0 primitives). */
+const WM_SCREENS = [
+  {
+    id: "wm-home",
+    title: "Work modes — Home: greeting and sentence, Needs you (decision cards), Ready for you, project cards with the 24-hour strip",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-project-card"]',
+    actions: async (page) => {
+      await page.waitForSelector('[data-testid="wm-decision"]', { state: "visible" });
+      await page.waitForSelector('[data-testid="wm-artifact"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    mockupRegion: "#home",
+    region: '[data-screen="wm-home"]',
+    viewport: { width: DESKTOP_VIEWPORT.width, height: 1500 },
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-sidebar",
+    title: "Work modes — the sidebar: Home and Manta, projects with status logo, needs (blue) and ready (green), Team, Schedules, Settings",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-rail-project"]',
+    region: '[data-testid="sidebar"]',
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    mockupRegion: ".side",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-primitives",
+    title: "Work modes — the P0 primitives page: StatusLogo in every state, the delayed loader, the read-error line, the side panel",
+    url: "/app/index.html?demo&desktop&gallery=wm-primitives&ui=wm",
+    ready: '[data-testid="wm-gallery"]',
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  },
+];
+
+export const SCREENS = [...BASE_SCREENS, ...WM_SCREENS];
 
 /** Look up one screen by id, or throw with the list of valid ids. */
 export function getScreen(id) {
