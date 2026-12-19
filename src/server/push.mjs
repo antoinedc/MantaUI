@@ -306,10 +306,10 @@ const PLAN_READY_BODY =
  * Decide whether an opencode event should produce a notification and, if so,
  * what it says. Pure — all state comes in via `ctx`.
  *
- * @param {{type?: string, properties?: any}} evt
  * Only an ask that waits for the person produces one (S3): a permission or a question. A turn that ended, a session that errored and
  * every other event produce nothing.
  *
+ * @param {{type?: string, properties?: any}} evt
  * @param {{ label?: string|null }} ctx
  * @returns {{ kind: string, title: string, body: string, sessionId: string|null, tag: string }|null}
  */
