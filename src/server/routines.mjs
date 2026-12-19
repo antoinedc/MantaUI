@@ -2353,8 +2353,8 @@ export function createRoutinesEngine(deps) {
       const res = await removeWorktreeIfClean(run.worktree);
       if (res !== "kept") await patchRun(run.id, { worktree: null }, { onlyLive: false });
     }
-    await deliverReportOf(run, routine);
-    await notifyRun(run, routine, { terminal: true });
+    const viaArtifact = await deliverReportOf(run, routine);
+    await notifyRun(run, routine, { terminal: true, viaArtifact });
     track(dispatch());
   }
 
@@ -2362,23 +2362,25 @@ export function createRoutinesEngine(deps) {
   const reportsInFlight = new Set();
   /**
    * A finished run's filed report becomes a `report` artifact of its project, "for you" (work/routineReports.mjs; it sits ALONGSIDE the findings card the
-   * project chat gets, which is still decided by `decideCard`: the card is what wakes Manta, the artifact is the document to read). Never throws: a run's end,
+   * project chat gets, which is still decided by `decideCard`: the card is what wakes Manta, the artifact is the document to read). It is also the run's ONE ping (S3):
+   * the artifact pings through the Ready rule, so `notifyRun` sends no notification of its own for it. Answers whether the artifact takes over the ping. Never throws: a run's end,
    * its notification and the next launch don't wait on it. A failure is logged and remembered on the run (`artifactRetry`), so the sweep asks again; a run whose
    * folder belongs to no project has nowhere to put it and is marked done (a headless run keeps its report on the Schedules page only).
    */
   async function deliverReportOf(run, routine) {
-    if (!deliverReport || !routine || isInternalKind(routine.kind) || !artifactVerdict(run).ok) return;
+    if (!deliverReport || !routine || isInternalKind(routine.kind) || !artifactVerdict(run).ok) return false;
     const rev = run.reportRev ?? 1;
-    if ((run.artifactRev ?? 0) >= rev) return;
+    if ((run.artifactRev ?? 0) >= rev) return true;
     const key = `${run.id}:${rev}`;
-    if (reportsInFlight.has(key)) return;
+    if (reportsInFlight.has(key)) return true;
     reportsInFlight.add(key);
     try {
       // the project the run started in (recorded at start: the registry may be unreadable now, and the lookup answers "none" when it can't tell);
       // a run with none recorded (a headless one, an older record) is asked, and a lookup that throws reaches the sweep's retry below
       let slug = typeof run.projectSlug === "string" && run.projectSlug ? run.projectSlug : null;
       if (!slug && chats) slug = (await chats.projectOf(routine.directory))?.slug ?? null;
-      if (slug) await deliverReport({ run, routine, project: slug });
+      // `ping`: the routine's notify setting for a run like this (`never` and `failures` make no Ready ping)
+      if (slug) await deliverReport({ run, routine, project: slug, ping: notifyDecision(routine.notify, run).send });
       await txn(async (store, touch) => {
         const r = store.runs.find((x) => x.id === run.id);
         if (!r) return;
@@ -2386,9 +2388,11 @@ export function createRoutinesEngine(deps) {
         delete r.artifactRetry;
         touch({ quiet: true }); // (saved, not announced: nothing on a page changes)
       });
+      return slug != null;
     } catch (e) {
       log(`[routines] couldn't record the report of run ${run.id} as an artifact (the sweep tries again):`, e?.message ?? e);
       await patchRun(run.id, { artifactRetry: rev }, { onlyLive: false }).catch(() => {});
+      return true; // (the sweep records it, and it pings then)
     } finally {
       reportsInFlight.delete(key);
     }
@@ -2398,7 +2402,7 @@ export function createRoutinesEngine(deps) {
    * The needs_input ping decides from the record it was handed. The terminal one re-reads the run
    * (a late report may have changed what it is) and goes out at most once (`terminalNotified`).
    */
-  async function notifyRun(run, routine, { terminal = false } = {}) {
+  async function notifyRun(run, routine, { terminal = false, viaArtifact = false } = {}) {
     if (terminal) {
       const store = await readStore();
       run = store.runs.find((r) => r.id === run.id);
@@ -2408,6 +2412,9 @@ export function createRoutinesEngine(deps) {
     if (!routine) return;
     const d = notifyDecision(routine.notify, run);
     if (!d.send) return;
+    // a findings report that became an artifact pings as that artifact ("Ready: <routine>", S3): the routine sends no second one. A run whose report can't be one (no project, already sent,
+    // not filed) keeps its own notification.
+    if (viaArtifact && run.status === "done" && run.report?.outcome === "findings") return;
     const body = run.status === "needs_input" ? (run.question ?? "") : run.status === "failed" || run.status === "timed_out" ? (run.error ?? "") : (run.report?.title ?? "");
     try {
       await push.fireNotify({ title: notifyTitle(routine.name, d.kind), message: body, urgent: d.urgent, tag: `routine-${routine.id}`, routineRunId: run.id });

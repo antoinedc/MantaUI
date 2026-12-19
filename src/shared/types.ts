@@ -1095,7 +1095,7 @@ export type WindowStatus = {
 // The renderer does the final "am I viewing this session right now?"
 // suppression and shows it via the Notification API. See docs/manta-tools-notify.md.
 export type DesktopNotifyPayload = {
-  kind: string; // "permission" | "question" | "error" | "done" | "notify"
+  kind: string; // "decision" | "artifact" | "failure" (work modes S3: the only three pings of the router's own) | "notify"
   title: string;
   body: string;
   sessionId: string | null;
@@ -1103,7 +1103,17 @@ export type DesktopNotifyPayload = {
   urgent?: boolean;
   /** Set on a routine notification (spec §5.4): the click opens the Routines pane at this run. */
   routineRunId?: string;
+  /** A decision / artifact / failure ping (S3): the project's slug (null: a decision of no project) and name, and where the ping leads. */
+  project?: string | null;
+  projectName?: string | null;
+  target?: PingTarget;
 };
+
+/** Where a ping opens: a decision's Home card (`key`: the card's key, null when the ping counts several or the entry isn't a card), an artifact, or the task of a failure. */
+export type PingTarget =
+  | { kind: "decision"; key: string | null }
+  | { kind: "artifact"; id: string }
+  | { kind: "failure"; itemId: string | null; number: number | null; runId: string };
 
 // Payload for the server-update-available push (BET-225 stage 3). Published by
 // the server-update poller (src/server/serverUpdate.mjs) on the manta-server bus
@@ -1583,6 +1593,8 @@ export const IPC = {
   // DesktopNotifyPayload. The renderer suppresses it if it's already viewing
   // that session, else shows it via the Notification API + deep-links on click.
   desktopNotify: "desktop:notify",
+  // The project the window shows right now (a slug, or null), sent by the renderer to main so the presence beacon carries it (work modes S3/P9): the box sends no ping about a project on screen.
+  presenceProject: "presence:project",
 
   // ---- opencode chat-mode ----
   // Fetch a session's transcript (one-shot HTTP call on the remote).

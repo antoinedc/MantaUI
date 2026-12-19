@@ -32,6 +32,8 @@ import {
 } from "./explorer/types";
 import { saveToDownloads } from "./downloadFeedback";
 import { GlobalToasts } from "./GlobalToasts";
+import { WmToasts } from "./work/WmToasts"; // WM-P9
+import { useWmPings } from "./work/useWmPings"; // WM-P9
 import { Settings } from "./Settings";
 import { RoutinesRoot, type RoutinesView } from "./RoutinesRoot";
 import { AgentsRoot } from "./agents/AgentsRoot";
@@ -507,6 +509,16 @@ function Shell() {
   const wmSession = wmProject.view?.tab === "sessions" ? (wmProject.view.session ?? null) : null;
   const wmProjectSessions = wmProject.view?.tab === "sessions" && wmSession?.kind !== "terminal";
   const paneAside = routinesView != null || agentsView != null || wmHome || wmTeamView != null || wmArtifactsPage || wmSchedulesView != null || wmProjectOverview || wmProjectArtifacts || wmProjectSessions;
+  // WM-P9 (notifications and toasts): the three pings as toasts, and the project on screen for the presence beacon (work/useWmPings.ts). A link from a ping first closes the page over its target.
+  const wmLeavePages = () => { setRoutinesViewRaw(null); setAgentsViewRaw(null); setSettingsOpen(false); useStore.setState({ activeDraftId: null }); };
+  const wmPings = useWmPings({
+    wm,
+    pageSlug: wmProject.view?.slug ?? null,
+    conversationOnScreen: !paneAside && !settingsOpen,
+    links: { goHome: () => { wmLeavePages(); setWmView({ page: "home" }); }, openProject: (slug) => { wmLeavePages(); wmProject.open(slug); } },
+  });
+  const wmPingsRef = useRef(wmPings);
+  wmPingsRef.current = wmPings;
   const railPage: RailPage = settingsOpen ? "settings" : routinesView || wmSchedulesView ? "schedules" : agentsView || wmTeamView ? "team" : wmArtifactsPage ? "artifacts" : wmHome ? "home" : wmProject.view ? "project" : null;
 
   // BET-730: record the active chat in an effect, not during render (render-
@@ -1474,6 +1486,9 @@ function Shell() {
         "perm=",
         Notification.permission,
       );
+      // WM-P9: a ping is the new shell's to place: a toast when the window is in front, nothing while that project is on screen, else the OS banner below
+      const wmRoute = wmPingsRef.current.route(payload);
+      if (wmRoute === "suppress" || wmRoute === "toast") return;
       const sid = payload.sessionId;
       if (document.hasFocus() && sid && activeChatRef.current === sid) return;
       if (typeof Notification === "undefined") return;
@@ -1490,6 +1505,7 @@ function Shell() {
             } catch {
               /* no-op */
             }
+            if (wmPingsRef.current.follow(payload)) return; // WM-P9: a ping leads to its Home card, artifact or task
             // A routine notification carries only the run id: the pane resolves its routine and
             // opens the routine page with that run selected (spec §5.4).
             if (payload.routineRunId) {
@@ -2587,7 +2603,8 @@ function Shell() {
       )}
       {/* BET-723 §D4: ONE global toast host, rendered over every pane type
           (terminal / TUI / draft / chat) as a sibling of <main>. */}
-      {!showOnboarding && <GlobalToasts />}
+      {/* WM-P9: the new shell draws its own toast region (work/WmToasts), top right, with the pings */}
+      {!showOnboarding && (wm ? <WmToasts onOpen={wmPings.open} /> : <GlobalToasts />)}
       {/* The task side panel of the new shell (P2): one for the whole app; anything that names a task opens it (work/taskPanelStore). */}
       {wm && <WorkTaskPanel onShowWhere={wmProject.showWhere} />}
       {wm && <ArtifactPanels onShowWhere={wmProject.showWhere} />}

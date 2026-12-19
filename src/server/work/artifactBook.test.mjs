@@ -44,6 +44,59 @@ test("A2.1 recording is idempotent on the source key", () => {
   } finally { fx.close(); }
 });
 
+// ---- S3: what the pings read from the book ------------------------------------------------------------------------------------------------
+test("S3 the book tells the pings of each newly recorded artifact once, with its request, session and whether it is for the person and not yet seen", () => {
+  const told = [];
+  const fx = openFixture({ onRecorded: (r) => told.push(r) });
+  try {
+    const rec = fx.book.record(input({ sourceKey: "file:s:m:c", requestId: "req_1", sessionId: "ses_1", forUser: true }));
+    fx.book.record(input({ sourceKey: "file:s:m:c", requestId: "req_1", forUser: true })); // (a retried write)
+    fx.book.record(input({ sourceKey: "file:s:m:d", forUser: false, seen: true }));
+    assert.equal(told.length, 2, "the repeat is not told again");
+    assert.deepEqual([told[0].row.id, told[0].requestId, told[0].sessionId, told[0].forUser, told[0].seen], [rec.row.id, "req_1", "ses_1", true, false]);
+    assert.deepEqual([told[1].forUser, told[1].seen], [false, true]);
+  } finally { fx.close(); }
+});
+
+test("S3 the book hands the pings how the writer wants to be announced (`ping`), and keeps it out of the row", () => {
+  const told = [];
+  const fx = openFixture({ onRecorded: (r) => told.push(r) });
+  try {
+    fx.book.record(input({ sourceKey: "routine-run:r1:1", ping: { title: "Daily pulse", requestKey: "routine:rtn1" } }));
+    fx.book.record(input({ sourceKey: "routine-run:r2:1", ping: false }));
+    fx.book.record(input({ sourceKey: "file:s:m:z" }));
+    assert.deepEqual(told.map((t) => t.ping), [{ title: "Daily pulse", requestKey: "routine:rtn1" }, false, undefined]);
+    assert.equal("ping" in told[0].row, false);
+  } finally { fx.close(); }
+});
+
+test("S3 a failing record hook never fails the record", () => {
+  const fx = openFixture({ onRecorded: () => { throw new Error("hook down"); } });
+  try {
+    assert.equal(fx.book.record(input({ sourceKey: "file:s:m:c", forUser: true })).created, true);
+  } finally { fx.close(); }
+});
+
+test("S3 isReady: true only for an unopened, undismissed, current artifact made for the person", () => {
+  const c = clock(); const fx = openFixture({ now: c.now });
+  try {
+    const mine = fx.book.record(input({ sourceKey: "file:s:m:1", versionKey: "v1", forUser: true, createdAt: c.t })).row.id;
+    const notMine = fx.book.record(input({ sourceKey: "file:s:m:2", versionKey: "v2", forUser: false, createdAt: c.t })).row.id;
+    assert.equal(fx.book.isReady(mine), true);
+    assert.equal(fx.book.isReady(notMine), false);
+    assert.equal(fx.book.isReady("art_missing"), false);
+    fx.book.seen(mine);
+    assert.equal(fx.book.isReady(mine), false, "opened");
+    const dismissed = fx.book.record(input({ sourceKey: "file:s:m:3", versionKey: "v3", forUser: true, createdAt: c.t })).row.id;
+    fx.book.dismiss(dismissed);
+    assert.equal(fx.book.isReady(dismissed), false, "dismissed");
+    const old = fx.book.record(input({ sourceKey: "file:s:m:4", versionKey: "v4", forUser: true, createdAt: c.t })).row.id;
+    c.tick(1000);
+    fx.book.record(input({ sourceKey: "file:s:m:5", versionKey: "v4", forUser: true, createdAt: c.t }));
+    assert.equal(fx.book.isReady(old), false, "replaced by a newer version");
+  } finally { fx.close(); }
+});
+
 // ---- A2.5: seen and dismiss are idempotent, leave Ready, and the counts match a brute-force count -----------------------------------------
 test("A2.5 seen and dismiss are idempotent and drop the row from Ready", () => {
   const c = clock(); const fx = openFixture({ now: c.now });
