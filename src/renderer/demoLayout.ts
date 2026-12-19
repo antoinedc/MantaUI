@@ -46,8 +46,8 @@
 //                  (BET-661) has an image to render without touching the
 //                  shared fixture or any other baseline.
 // "routines"      — the Routines feature's fixture (docs/screens/routines/mockup.html):
-//                  eight routines, a run history, the queue, follow-ups, and the
-//                  mockup's own workspace list in the sidebar. The clock is pinned
+//                  eight routines, a run history, the queue and follow-ups,
+//                  which the Schedules page reads. The clock is pinned
 //                  to Thu 30 Oct 2025 10:01 so the mockup's weekday labels hold.
 // "routines-chat" — the same box with the "Analytics review" chat active and a
 //                  completed routine_create tool call in its transcript (R5).
@@ -59,17 +59,14 @@
 //                  (spec 2026-11-14): steps, no steps, needs a decision, quiet, rich
 //                  details, plan grew.
 // "agents"        — the agent pages (docs/screens/agents): the default shell plus the
-//                  agents on the box, what needs the user, the fleet grid and one
+//                  agents on the box, what needs the user, the fleet's tasks and one
 //                  agent's profile and history, all answered by demoAgents.ts.
 //                  `&variant=` picks the moment: new, two, back (default), focus, move, panel, outcome, unsupported.
 // "research"      — Settings → Research sources (docs/screens/research/sources.html): Settings opens on the page, answered by
 //                  demoResearch.ts. `&variant=` picks the mockup's state: migrated (default), renamed, fresh, loading, error,
 //                  unsupported, missing, weboff, limit, savefail.
-// "workspaces"    — the sidebar's Projects list (live feedback, phase 3; docs/screens/consolidated-work/mockup-r4.html `renderSb`): this box's real
-//                  workspaces, one row each, answered by demoWorkspaces.ts. `&variant=` picks the moment: running (default), waiting,
-//                  terminal, transient, manta, oldbox, mixed.
 // "work-chat"     — the work-modes conversation (UI build plan P6, docs/superpowers/specs/work-modes/r9/app.html `#chat`): the default session answered with
-//                  the mockup's Envie transcript (tool calls included, for the "N steps" line), answered by demoWorkChat.ts. Use with ``.
+//                  the mockup's Envie transcript (tool calls included, for the "N steps" line), answered by demoWorkChat.ts.
 export const DEMO_STATES = [
   "full",
   "empty",
@@ -87,7 +84,6 @@ export const DEMO_STATES = [
   "background",
   "agents",
   "research",
-  "workspaces",
   "background-messages",
   "work-chat",
 ] as const;

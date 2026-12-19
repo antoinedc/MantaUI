@@ -117,6 +117,25 @@ async function browserChecks(browser, baseURL, scheme) {
   const states = await sp.evaluate(() => [...document.querySelectorAll('[data-testid="wm-session-row"]')].map((r) => [r.closest("details") ? "finished" : "live", r.querySelector(".wm-logo")?.getAttribute("data-state") ?? "term"]));
   check("running sessions come first in the list, before the fold", states.findIndex((s) => s[1] === "run") < states.findIndex((s) => s[0] === "finished" || s[1] === "ok"), JSON.stringify(states.slice(0, 5)));
 
+  // the row's context menu is a native popover: right-click and the menu key open it in the top layer, Esc closes it and focus returns to the row
+  const chatRow = sp.locator('[data-testid="wm-session-row"]', { hasText: "Reader debugging" }).first();
+  await chatRow.click({ button: "right" });
+  const menuOpen = () => sp.evaluate(() => document.querySelector('[data-testid="wm-context-menu"]')?.matches(":popover-open") === true);
+  check("right-click opens the row's menu in the top layer", await menuOpen());
+  const placed = await sp.evaluate(() => {
+    const r = document.querySelector('[data-testid="wm-context-menu"]').getBoundingClientRect();
+    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+  });
+  check("…inside the window", placed);
+  check("…with its first item focused", await sp.evaluate(() => document.activeElement?.getAttribute("role") === "menuitem"));
+  await sp.keyboard.press("Escape");
+  await sp.waitForFunction(() => !document.querySelector('[data-testid="wm-context-menu"]'));
+  check("Esc closes it and focus returns to the row", await chatRow.evaluate((e) => e === document.activeElement));
+  await sp.keyboard.press("Shift+F10");
+  check("Shift+F10 on the focused row opens it", await menuOpen());
+  await sp.keyboard.press("Escape");
+  await sp.waitForFunction(() => !document.querySelector('[data-testid="wm-context-menu"]'));
+
   await row(sp, "Send duplicate-merge numbers").click();
   await sp.waitForSelector('[data-screen="wm-agent-session"] .wm-bub');
   const pinned = await sp.evaluate(() => {

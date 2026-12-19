@@ -111,17 +111,18 @@ describe("range", () => {
 });
 
 describe("what the page draws", () => {
-  it("Needs you inside a project is that project's: its holds, questions, changes and reviews; never a question of another project or of an agent's own conversation", () => {
+  it("Needs you inside a project is that project's: its holds, questions, chats waiting for a permission, changes and reviews; never a question of another project or of an agent's own conversation", () => {
     const n = needsData({
       itemWaits: [wait({ project: "envie" }), wait({ project: "ronda", waitId: "itm_9", itemId: "itm_9" })],
       questions: [question({ project: "envie" }), question({ project: "ronda", id: "sq_2" })],
       chatQuestions: [{ sessionId: "s", id: "c", question: "?", askedAt: 1 } as never],
+      chatPermissions: [{ id: "p1", sessionId: "s1", project: "envie" } as never, { id: "p2", sessionId: "s2", project: "ronda" } as never],
       changes: [{ id: "c1" } as never, { id: "c2" } as never],
       changeProjects: { c1: "envie", c2: "ronda" },
       reviews: [{ jobId: "j1", project: "envie", name: "n", endedBlocked: true } as never, { jobId: "j2", project: "ronda" } as never],
     });
     const mine = needsOfProject(n, "envie")!;
-    expect([mine.itemWaits!.length, mine.questions.length, mine.chatQuestions!.length, mine.changes.length, mine.reviews.length, mine.count]).toEqual([1, 1, 0, 1, 1, 4]);
+    expect([mine.itemWaits!.length, mine.questions.length, mine.chatQuestions!.length, mine.chatPermissions!.length, mine.changes.length, mine.reviews.length, mine.count]).toEqual([1, 1, 0, 1, 1, 1, 5]);
     expect(needsOfProject(null, "envie")).toBeNull();
   });
 });

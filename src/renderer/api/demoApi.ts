@@ -66,7 +66,6 @@ import { demoBackgroundJobs } from "./demoBackground.js";
 import { bgMessagesQuestion, bgMessagesSchedules, bgMessagesTranscript, pickBackgroundMessagesVariant } from "./demoBackgroundMessages.js";
 import { demoAgentsApi } from "./demoAgents.js";
 import { workChatActivity, workChatArtifacts, workChatJobs, workChatTranscript } from "./demoWorkChat.js";
-import { createDemoWorkspacesApi, pickWorkspacesVariant, workspacesProjects, workspacesStatus } from "./demoWorkspaces.js";
 import { createDemoResearchApi } from "./demoResearch.js";
 import {
   ROUTINES_ACTIVE_SESSION,
@@ -117,10 +116,6 @@ const IS_BGMSG = DEMO_STATE === "background-messages";
 // The work-modes conversation (UI build plan P6): the default conversation's session answered with the round-9 mockup's Envie transcript, no open permission or question.
 const IS_WORKCHAT = DEMO_STATE === "work-chat";
 const BGMSG_VARIANT = pickBackgroundMessagesVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
-
-// The sidebar's Projects list (docs/screens/consolidated-work, live feedback phase 3): this box's workspaces, one row each; `&variant=` picks the moment.
-const IS_WORKSPACES = DEMO_STATE === "workspaces";
-const WORKSPACES_VARIANT = pickWorkspacesVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
 
 // "reconnecting" — the real transport (httpApi) reports the events-WebSocket
 // connection state into the store via `setConnectionState`; demo mode has no
@@ -402,7 +397,7 @@ const syncSnapshot = (): Promise<{
     gen: "demo",
     seq: 1,
     changed: {
-      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : IS_WORKSPACES ? workspacesProjects(WORKSPACES_VARIANT) : WM_SESSIONS ? [...demoState.projects, demoEnvieWorkspace] : demoState.projects,
+      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : WM_SESSIONS ? [...demoState.projects, demoEnvieWorkspace] : demoState.projects,
       config: demoState.config,
       stale: false,
     },
@@ -415,7 +410,7 @@ const syncSnapshot = (): Promise<{
 const onStatusEvent = (
   cb: (batch: unknown[]) => void,
 ): (() => void) => {
-  const batch = Object.entries(IS_ROUTINES ? routinesStatus : IS_EXPLORER ? explorerStatus : IS_WORKSPACES ? workspacesStatus(WORKSPACES_VARIANT) : demoState.status).flatMap(([session, byWindow]) =>
+  const batch = Object.entries(IS_ROUTINES ? routinesStatus : IS_EXPLORER ? explorerStatus : demoState.status).flatMap(([session, byWindow]) =>
     Object.entries(byWindow).map(([windowIndex, s]) => ({
       session,
       windowIndex: Number(windowIndex),
@@ -804,7 +799,6 @@ export const explicitMethods = {
   // the work-modes Schedules (`&wmschedules`): the mockup's thirteen schedules, three of them failed
   ...(WM_SCHEDULES ? demoWmSchedulesApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
-  ...(IS_WORKSPACES ? createDemoWorkspacesApi() : {}),
   ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),
 } as const;
 

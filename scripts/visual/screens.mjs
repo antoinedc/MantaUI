@@ -704,24 +704,6 @@ const BASE_SCREENS = [
     surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
   },
   {
-    id: "explorer-links",
-    title: "Path links in the transcript — every link state",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: '[data-message-id="msg_ex_links"] .manta-file-link',
-    region: '[data-message-id="msg_ex_links"]',
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await page.waitForSelector('[data-message-id="msg_ex_links"] .manta-file-link', { state: "visible" });
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-links .amsg",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
     id: "explorer-states",
     title: "File explorer — empty (nothing open yet)",
     url: EXPLORER_URL,
@@ -738,45 +720,6 @@ const BASE_SCREENS = [
     mockupRegion: ".mk-states .refuse:nth-child(1)",
     viewport: DESKTOP_VIEWPORT,
     surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-states-error",
-    title: "File explorer — couldn't load (the box didn't answer)",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: ".manta-explorer-state",
-    region: ".manta-explorer-state",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/notes/flaky.md", '[data-message-id="msg_ex_cant"]');
-      await page.waitForSelector(".manta-explorer-state", { state: "visible" });
-      await page.getByText("Couldn’t load this file").waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-states .refuse:nth-child(3)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-states-loading",
-    title: "File explorer — loading skeleton (slow box)",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: '.manta-explorer-state[aria-label="Loading"]',
-    region: ".manta-explorer-state",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/notes/slow.md", '[data-message-id="msg_ex_cant"]');
-      await page.waitForSelector('.manta-explorer-state[aria-label="Loading"]', { state: "visible" });
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-states .refuse:nth-child(2)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
   },
   {
     id: "explorer-narrow",
@@ -843,82 +786,6 @@ const BASE_SCREENS = [
     mockupRegion: ".mk-source .vw",
     viewport: DESKTOP_VIEWPORT,
     surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-refusal",
-    title: "File explorer can't preview — Too large to preview",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: ".manta-explorer-refusal",
-    region: ".manta-explorer-refusal",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/downloads/video.mov", '[data-message-id="msg_ex_cant"]');
-      await page.locator(".manta-explorer-refusal", { hasText: "Too large to preview" }).waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-refusals .refuse:nth-child(1)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-refusal-binary",
-    title: "File explorer can't preview — Binary file",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: ".manta-explorer-refusal",
-    region: ".manta-explorer-refusal",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/downloads/app.sqlite", '[data-message-id="msg_ex_cant"]');
-      await page.locator(".manta-explorer-refusal", { hasText: "Binary file" }).waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-refusals .refuse:nth-child(2)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-refusal-missing",
-    title: "File explorer can't preview — No longer exists",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: ".manta-explorer-refusal",
-    region: ".manta-explorer-refusal",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/notes/old-plan.md", '[data-message-id="msg_ex_cant"]');
-      await page.locator(".manta-explorer-refusal", { hasText: "No longer exists" }).waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-refusals .refuse:nth-child(3)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
-  },
-  {
-    id: "explorer-refusal-permission",
-    title: "File explorer can't preview — Can’t read this file",
-    url: EXPLORER_URL,
-    ready: '[data-screen="session"]',
-    final: ".manta-explorer-refusal",
-    region: ".manta-explorer-refusal",
-    actions: async (page) => {
-      await page.getByText("routines-ui", { exact: true }).first().click();
-      await exOpen(page, "~/notes/private.txt", '[data-message-id="msg_ex_cant"]');
-      await page.locator(".manta-explorer-refusal", { hasText: "Can’t read this file" }).waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: "docs/screens/explorer/mockup.html",
-    mockupActions: exMockupTheme,
-    mockupRegion: ".mk-refusals .refuse:nth-child(4)",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn","manta-effort-picker-btn","manta-model-picker-btn","manta-model-picker-btn","manta-session-menu-trigger","manta-session-menu-trigger"],
   },
   {
     id: "explorer-quickopen",

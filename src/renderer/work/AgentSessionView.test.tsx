@@ -235,6 +235,38 @@ describe("an agent session view", () => {
     });
   });
 
+  describe("Resume: a paused task goes on, beside Stop", () => {
+    const paused = () => readOf(fleet([runTask({ status: "paused-by-you", pausedAt: 1 })]));
+
+    it("a paused task's bar has Resume beside Stop; a running one has no Resume", async () => {
+      await open(paused(), { delegateResume: () => Promise.resolve({ ok: true }) });
+      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Terminal", "Resume", "Stop"]);
+      h!.unmount();
+      await open(readOf(fleet([runTask()])), { delegateResume: () => Promise.resolve({ ok: true }) });
+      expect(barButtons()).not.toContain("Resume");
+    });
+
+    it("pressing it resumes that task through the box and reads the tasks again", async () => {
+      const tasks = paused();
+      await open(tasks, { delegateResume: () => Promise.resolve({ ok: true }) });
+      await press(barButton("Resume"));
+      expect(api.calls.delegateResume).toEqual([["job_210"]]);
+      expect(tasks.reload).toHaveBeenCalled();
+    });
+
+    it("a refusal is said, in words, under the header", async () => {
+      await open(paused(), { delegateResume: () => Promise.resolve({ ok: false, error: "Too many tasks are running." }) });
+      await press(barButton("Resume"));
+      await h!.flush();
+      expect(q(".wm-err")!.textContent).toBe("Couldn’t resume it: Too many tasks are running.");
+    });
+
+    it("a transport with no resume call has no Resume", async () => {
+      await open(paused(), {}, ["delegateResume"]);
+      expect(barButtons()).not.toContain("Resume");
+    });
+  });
+
   describe("the workspace comes from the Sessions tab", () => {
     it("the view asks the box which workspace is the project's for nothing: the terminal button comes from what the tab resolved", async () => {
       await open();

@@ -5,7 +5,8 @@
 // Team opens the new Team page (P7), Artifacts the global Artifacts screen (P3, only where the box can list artifacts) and Schedules the new Schedules page (P8); Settings opens today's panel until it is rebuilt (P10): no row leads
 // nowhere. Schedules carries one count, red: the failed runs nobody has picked up (S2's `failedUnpicked`). Today's needs-you and unread counts of Routines are not drawn here: they live on Needs you and Ready for you.
 // A number with nothing behind it is not drawn (UI build plan §0 rule 2).
-// A project's row opens the project's page (P2): its Overview.
+// A project's row opens the project's page (P2): its Overview. Right-click it (or Shift+F10, or the menu key, with it focused) for Rename and Close project: the actions of the old sidebar, on the
+// project's workspace (the tmux session that holds its conversation; a project whose conversation lives in Manta's own space has no workspace of its own to close or rename).
 
 import { useState } from "react";
 import { useStore } from "../store";
@@ -13,9 +14,13 @@ import { AGENTS_TMUX_SESSION, leadAgent } from "../agentDispatch";
 import { usePackageAgents } from "../packageAgents";
 import { MOD_KEY } from "../platform";
 import mantaMark from "../assets/manta-mark-128.png";
+import { useContextMenu } from "../work/ContextMenu";
 import { StatusLogo } from "../work/StatusLogo";
+import { loadWorkspace } from "../work/sessionsWorkspace";
+import { useSessionManage } from "../work/useSessionManage";
 import { railProjects } from "../work/homeView";
 import { useWorkRead } from "../work/useWorkRead";
+import { errText } from "../agents/agentsView";
 import { openFailure, openManta, useOpenedProject } from "./openProject";
 
 /** Which full-pane page is open (Home, Team, Artifacts, Schedules and a project's page are the new shell's own; Settings is today's panel); null when a conversation is on screen. */
@@ -55,6 +60,19 @@ export function WmRail({ page, projectSlug = null, failedSchedules = 0, onHome, 
   const activeWindow = useStore((s) => (s.activeProjectName ? s.activeWindowByProject[s.activeProjectName] : undefined));
   const opened = useOpenedProject();
   const [opening, setOpening] = useState<string | null>(null);
+  const manage = useSessionManage();
+  const ctx = useContextMenu();
+
+  // the workspace of a project, asked of the box the way its Conversation tab asks; a sentence says when there is none to act on
+  const withWorkspace = (slug: string, name: string, act: (tmuxSession: string) => void) => {
+    loadWorkspace(slug).then(
+      (ws) => {
+        if (ws.tmuxSession === AGENTS_TMUX_SESSION) pushAppToast({ tone: "info", message: `${name}’s conversation lives in Manta’s own space: it has no workspace of its own to close or rename.` });
+        else act(ws.tmuxSession);
+      },
+      (e: unknown) => pushAppToast({ tone: "error", message: `Couldn’t find ${name}’s workspace: ${errText(e).replace(/[.\s]+$/, "")}.` }),
+    );
+  };
 
   const projects = railProjects(home.data, counts.data);
   const needs = counts.data?.box.needs ?? 0;
@@ -83,6 +101,7 @@ export function WmRail({ page, projectSlug = null, failedSchedules = 0, onHome, 
   };
 
   return (
+    <>
     <nav className="wm-side" aria-label="Main">
       <div className="wm-brand">
         <img src={mantaMark} alt="" width={26} height={17} />
@@ -122,6 +141,10 @@ export function WmRail({ page, projectSlug = null, failedSchedules = 0, onHome, 
           aria-current={current(projectSlug === p.slug || (openedShowing && opened?.slug === p.slug))}
           disabled={opening != null}
           onClick={then(() => onOpenProject(p.slug))}
+          {...ctx.bind(`${p.name} actions`, [
+            { key: "rename", label: "Rename", onSelect: () => withWorkspace(p.slug, p.name, manage.renameProject) },
+            { key: "close", label: "Close project", danger: true, onSelect: () => withWorkspace(p.slug, p.name, manage.closeProject) },
+          ])}
         >
           <span className="wm-lg">
             <StatusLogo state={p.logo} />
@@ -167,5 +190,8 @@ export function WmRail({ page, projectSlug = null, failedSchedules = 0, onHome, 
         </button>
       </div>
     </nav>
+    {ctx.menu}
+    {manage.dialogs}
+    </>
   );
 }

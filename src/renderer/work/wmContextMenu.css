@@ -1,0 +1,30 @@
+/* The context menu of a row (ContextMenu.tsx): the browser's popover box is reset (centred, bordered, sized to its content) and put where the pointer was; without popover it is the same fixed box. */
+.wm-ctxmenu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 80;
+  min-width: 180px;
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--tx1);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.22);
+}
+.wm-ctxmenu:popover-open { display: grid; }
+.wm-ctxitem {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: 500 13px var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+.wm-ctxitem:hover, .wm-ctxitem:focus-visible { background: var(--hover); outline: none; }
+.wm-ctxitem:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.wm-ctxitem-danger { color: var(--danger); }

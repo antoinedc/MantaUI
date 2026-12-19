@@ -36,6 +36,8 @@ export type SessionHead = {
   jobId: string;
   /** Not ended: it runs, or is paused (Stop applies to both). */
   running: boolean;
+  /** Paused by the user: Resume applies beside Stop. */
+  paused: boolean;
   /** A task of its own (a job): Stop and its job apply. A chat that is working has none. */
   isTask: boolean;
 };
@@ -55,7 +57,7 @@ export function sessionHead(row: { kind: "running"; task: FleetTask } | { kind: 
   const base = { agent, number: t.item?.number ?? null, title: t.item?.title ?? t.title, jobId: t.jobId, isTask: t.kind !== "chat" && !!t.jobId };
   if (row.kind === "ended") {
     const end = ENDED[row.task.outcome];
-    return { ...base, ...end, line: [`${agent} with ${model}`, `ended at ${timeText(row.task.endedAt, now)}`, row.task.branch ? `branch ${row.task.branch}` : null].filter(Boolean).join(" · "), now: null, running: false };
+    return { ...base, ...end, line: [`${agent} with ${model}`, `ended at ${timeText(row.task.endedAt, now)}`, row.task.branch ? `branch ${row.task.branch}` : null].filter(Boolean).join(" · "), now: null, running: false, paused: false };
   }
   const paused = row.task.status === "paused-by-you";
   const for_ = row.task.startedAt != null ? elapsedText(now - row.task.startedAt) : null;
@@ -66,6 +68,7 @@ export function sessionHead(row: { kind: "running"; task: FleetTask } | { kind: 
     line: [`${agent} with ${model}`, paused ? null : for_, row.task.branch ? `branch ${row.task.branch}` : null].filter(Boolean).join(" · "),
     now: paused ? null : row.task.oneLiner?.trim() || null,
     running: true,
+    paused,
   };
 }
 
