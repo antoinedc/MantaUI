@@ -16,7 +16,23 @@ import { Onboarding } from "../Onboarding";
 const CSS = readFileSync(join(process.cwd(), "src/renderer/work/settingsWm.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const PREFIX = ':root[data-ui="wm"]';
 const rules = [...CSS.matchAll(/(?:^|\})\s*([^{}@]+?)\s*\{/g)].map((m) => m[1].trim());
-const parts = rules.flatMap((r) => r.split(",").map((p) => p.trim()));
+/** A rule's selector list split at its top-level commas (a comma inside :is( … ) belongs to that pseudo-class). */
+const splitList = (list: string): string[] => {
+  const out: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] === "(") depth++;
+    else if (list[i] === ")") depth--;
+    else if (list[i] === "," && depth === 0) {
+      out.push(list.slice(from, i).trim());
+      from = i + 1;
+    }
+  }
+  out.push(list.slice(from).trim());
+  return out;
+};
+const parts = rules.flatMap(splitList);
 
 describe("settingsWm.css with the switch off", () => {
   it("has rules, and every selector of every rule starts with <html data-ui=\"wm\">, so none can match without the switch", () => {
