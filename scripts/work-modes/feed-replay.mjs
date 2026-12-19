@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createRequestStore } from "../../src/server/requests/store.mjs";
 import { createRunBinder } from "../../src/server/work/runItem.mjs";
+import { backfillEventProjects } from "../../src/server/work/schema.mjs";
 import { createWorkFeed } from "../../src/server/work/feed.mjs";
 
 const argv = process.argv.slice(2);
@@ -36,6 +37,7 @@ if (!Number(handle.get("SELECT COUNT(*) AS n FROM item_run").n)) {
   backfilled = createRunBinder({ seam: { ...handle, tx: handle.tx }, now: () => now }).backfill(records);
 }
 
+backfilled = { ...backfilled, eventsGivenTheirProject: backfillEventProjects(handle, { now }) }; // (what the box does at boot)
 const agentsDir = flag("agents") ?? join(homedir(), ".manta", "agents");
 const models = {};
 if (existsSync(agentsDir)) {
