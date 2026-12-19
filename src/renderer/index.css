@@ -6,6 +6,7 @@
 @import "./tokens-wm.css";
 @import "./work/workPrimitives.css";
 @import "./work/wmShell.css";
+@import "./work/workConversation.css";
 
 @tailwind base;
 @tailwind components;

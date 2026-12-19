@@ -45,6 +45,7 @@ import { Pill } from "./Pill";
 import { ResetTimer } from "./ResetTimer";
 import { openAccountsSettings, refreshAccounts, refreshSessionSeat } from "./accountsData";
 import { CROSS_ORG_CONFIRM_COPY, useSeatSwitch } from "./hooks/useSeatSwitch";
+import { useWorkModes } from "./work/workModes";
 
 // The re-sign modal pulls in the Claude terminal (xterm) — load it only when a
 // "Logged out" badge is actually pressed, not with every composer.
@@ -109,6 +110,8 @@ export const UsageDial = memo(function UsageDial({ providerID, sessionId = null 
   const alwaysShow = useStore((s) => s.alwaysShowUsage);
   const accounts = useStore((s) => s.accounts);
   const sessionSeat = useStore((s) => (sessionId ? s.sessionSeats[sessionId] ?? null : null));
+  // Work modes: the dial is drawn as a small bar and a percentage (UI build plan §1 row 16); the button, its popover and its states are the same.
+  const workModes = useWorkModes();
   const [open, setOpen] = useState(false);
   // The re-sign modal is mounted HERE, outside the popover: the popover closes on
   // any outside click, which would otherwise tear the sign-in down mid-flow.
@@ -231,6 +234,15 @@ export const UsageDial = memo(function UsageDial({ providerID, sessionId = null 
             strokeWidth=2 in a 24 viewBox, and the stroke straddles the path,
             so the drawn outer is (2·10 + 2)/24 of the box and the ring is
             2/24 of the box, both scaled by the 16px icon size. */}
+        {workModes ? (
+          <span aria-hidden="true" className={"wm-usage" + (state.awaitingReset ? " animate-pulse" : "")} data-testid="wm-usage">
+            <span className="wm-usage-bar">
+              <i style={{ width: `${pctClamped}%`, background: ringColor }} />
+            </span>
+            {pctClamped}%
+            {moveComing && <span data-move-coming="true">↷</span>}
+          </span>
+        ) : (
         <span
           aria-hidden="true"
           className={
@@ -284,6 +296,7 @@ export const UsageDial = memo(function UsageDial({ providerID, sessionId = null 
             )}
           </span>
         </span>
+        )}
       </button>
 
       <Popover
