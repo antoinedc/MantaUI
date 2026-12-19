@@ -472,6 +472,25 @@ test("a commit found not landed is asked about once per default-branch TIP: the 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, { extra: { trackerLandedRecheckMs: 60_000 } }));
 
+test("an answer git didn't give (too slow) is never kept: it is neither 'landed' nor 'not landed', so the next ask reads git again (#60)", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-slow-"));
+  const bin = join(dir, "bin"), repo = join(dir, "repo");
+  const oldPath = process.env.PATH;
+  try {
+    mkdirSync(bin); mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    const base = commit(repo, "a.txt", "one\n", "base"); // already on the only main: landed
+    const landed = () => f.host.landed(RONDA, [{ directory: repo, branch: null, commitSha: base }]);
+    // a git that hangs on `merge-base` (the ancestor test): that call times out and gives no answer
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = merge-base ] && exec sleep 30; done\nexec ${realGit} "$@"\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${oldPath}`;
+    assert.equal(await landed(), false, "no answer from git: not shipped");
+    process.env.PATH = oldPath;
+    assert.equal(await landed(), true, "git answers now: the missing answer was not kept as a 'no'");
+  } finally { process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); }
+}, { extra: { trackerLandedRecheckMs: 60_000 } }));
+
 test("the branch tips string comes from one git call and changes with each of the four tips a branch verdict depends on", async () => {
   const dir = mkdtempSync(join(tmpdir(), "branch-tips-"));
   try {

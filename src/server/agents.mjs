@@ -407,8 +407,11 @@ export async function defaultBranchState({ directory, branch } = {}) {
   }
   for (const tip of tips.reverse()) {
     for (const target of ["HEAD", "refs/remotes/origin/HEAD"]) {
-      if (Date.now() > deadline) return "unmerged";
-      if (await squashLanded(directory, tip, target)) return "landed";
+      // no answer (out of time, or a git call too slow) is "unknown", never "unmerged": an "unmerged" answer is kept until a tip moves
+      if (Date.now() > deadline) return "unknown";
+      const squashed = await squashProbe(directory, tip, target);
+      if (squashed === null) return "unknown";
+      if (squashed) return "landed";
     }
   }
   return "unmerged";

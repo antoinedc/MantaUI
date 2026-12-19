@@ -1340,6 +1340,38 @@ test("opening a task's session counts as looking at it: every round of the task 
   }
 });
 
+test("branch state: a squash check git didn't answer (too slow) is unknown, never unmerged (#60)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { chmod } = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "branch-slow-"));
+  const bin = await mkdtemp(join(tmpdir(), "branch-slow-bin-"));
+  const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe" });
+  const realGit = execFileSync("which", ["git"]).toString().trim();
+  const oldPath = process.env.PATH;
+  try {
+    git("init", "-q", "-b", "main");
+    await writeFile(join(dir, "a.txt"), "1");
+    git("add", ".");
+    git("commit", "-qm", "one");
+    git("checkout", "-qb", "feat/work");
+    await writeFile(join(dir, "b.txt"), "2");
+    git("add", ".");
+    git("commit", "-qm", "two");
+    git("checkout", "-q", "main");
+    const { defaultBranchState } = await import("./agents.mjs");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/work" }), "unmerged", "git answers: not landed");
+    // a git that hangs on `cherry` (the last step of the squash check): the call times out and gives no answer
+    await writeFile(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = cherry ] && exec sleep 30; done\nexec ${realGit} "$@"\n`);
+    await chmod(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${oldPath}`;
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/work" }), "unknown", "no answer from git is not a \"no\"");
+  } finally {
+    process.env.PATH = oldPath;
+    await rm(dir, { recursive: true, force: true });
+    await rm(bin, { recursive: true, force: true });
+  }
+});
+
 test("branch state: the real check says landed (merged into HEAD, or gone), unmerged, or unknown", async () => {
   const { execFileSync } = await import("node:child_process");
   const dir = await mkdtemp(join(tmpdir(), "branch-state-"));
