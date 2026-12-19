@@ -15,7 +15,6 @@ import {
   chartAxisTicks,
   formatBytes,
   describeSavedFile,
-  expiryLabel,
   formatDuration,
   formatClockTime,
   ctxStageColor,
@@ -73,14 +72,11 @@ import {
   terminalShortcut,
   terminalMountKey,
   registerMountedTerminal,
-  isJobRow,
   isBackgroundJobCompletionTurn,
   visibleAssistantParts,
   isRenderableMessage,
   windowPinId,
   parsePinId,
-  resolvePin,
-  projectForNavKey,
   fuzzySessionScore,
   shortModelName,
   isFastModelId,
@@ -153,8 +149,6 @@ import {
 } from "./chatUtils";
 
 import type { OpencodeModel, OpencodeAgent, UsageSnapshot, UsageWindow, OpencodeMessage, VoiceNoteRecord } from "../shared/types";
-
-
 
 // ===== formatTokens =====
 
@@ -364,35 +358,6 @@ describe("describeSavedFile", () => {
 
   it("treats a bare filename as having no folder", () => {
     expect(describeSavedFile("dog.png")).toEqual({ dir: "", name: "dog.png" });
-  });
-});
-
-// ===== expiryLabel =====
-
-describe("expiryLabel", () => {
-  const NOW = 1_700_000_000_000;
-  const HOUR = 3_600_000;
-
-  it("returns empty for null / non-finite / NaN expiry", () => {
-    expect(expiryLabel(null, NOW)).toBe("");
-    expect(expiryLabel(undefined, NOW)).toBe("");
-    expect(expiryLabel(NaN, NOW)).toBe("");
-  });
-
-  it("returns empty when already expired", () => {
-    expect(expiryLabel(NOW, NOW)).toBe("");
-    expect(expiryLabel(NOW - 1000, NOW)).toBe("");
-  });
-
-  it("floors to whole hours, never below 1h", () => {
-    expect(expiryLabel(NOW + 23 * HOUR, NOW)).toBe("23h");
-    expect(expiryLabel(NOW + 2 * HOUR, NOW)).toBe("2h");
-    expect(expiryLabel(NOW + 30 * 60 * 1000, NOW)).toBe("1h");
-    expect(expiryLabel(NOW + 100 * 1000, NOW)).toBe("1h");
-  });
-
-  it("floors a fractional remaining hour to the whole hour", () => {
-    expect(expiryLabel(NOW + (23 * HOUR + 30 * 60 * 1000), NOW)).toBe("23h");
   });
 });
 
@@ -623,18 +588,13 @@ describe("moveMenuHighlight", () => {
 
 // ===== computeContextBreakdown =====
 
-
 // ===== mergeBufferedDeltas =====
-
 
 // ===== selectCacheTtlMs =====
 
-
 // ===== selectLastAssistantCompletion =====
 
-
 // ===== computeStaleCache =====
-
 
 // ===== formatAge =====
 
@@ -718,12 +678,9 @@ describe("buildQuoteBlock", () => {
 
 // ===== classifyCacheAge =====
 
-
 // ===== classifyFinish =====
 
-
 // ===== describeTruncation =====
-
 
 // ===== filterCommands =====
 
@@ -796,13 +753,9 @@ describe("dedupeAgainstBuiltins", () => {
 
 // ===== isTerminalTodo / allTodosTerminal =====
 
-
-
 // ===== selectActiveTodos =====
 
-
 // ===== selectVisibleTodos / formatHiddenTodosSummary =====
-
 
 describe("formatHiddenTodosSummary", () => {
   it("returns null when nothing is hidden", () => {
@@ -902,10 +855,7 @@ describe("summarizeTodoProgress", () => {
 
 // ===== isSelfFilteringLifecycleEvent =====
 
-
 // ===== applyQuestionEvent =====
-
-
 
 // ===== BET-112 regression: live path replaces stale GET /question re-poll =====
 //
@@ -918,7 +868,6 @@ describe("summarizeTodoProgress", () => {
 // submit can actually POST the reply (the "stuck on loading" root cause).
 
 // ===== hydrateQuestion =====
-
 
 // ===== buildQuestionAnswers / canSubmitQuestion =====
 
@@ -1009,12 +958,7 @@ describe("canSubmitQuestion", () => {
 // "done" from the authoritative transcript (assistant `time.completed`)
 // on refetch and clear the stuck spinner.
 
-
 // ===== Subagent helpers =====
-
-
-
-
 
 // ===== Per-session event filter (subagent allowlist) =====
 //
@@ -1024,8 +968,6 @@ describe("canSubmitQuestion", () => {
 // isn't in the allowlist yet — this very event is what would register
 // it).
 
-
-
 // ===== isAssistantTurnInProgress =====
 //
 // Regression: a session whose last assistant turn wedged (stuck mid-tool-
@@ -1034,7 +976,6 @@ describe("canSubmitQuestion", () => {
 // spinner there was no abort affordance; new prompts queued silently
 // behind the dead turn. This helper drives `running` true at mount so the
 // abort button appears.
-
 
 describe("isUnknownChannelError", () => {
   it("matches the exact message manta-server's rpc dispatcher throws", () => {
@@ -1053,10 +994,6 @@ describe("isUnknownChannelError", () => {
     expect(isUnknownChannelError("")).toBe(false);
   });
 });
-
-
-
-
 
 describe("describeCron", () => {
   it("every-N-minutes", () => {
@@ -2016,34 +1953,6 @@ describe("terminalShortcut", () => {
     });
   });
 });
-describe("isJobRow", () => {
-  const jobs = {
-    ses_a: { name: "fix-login", status: "running", activity: "editing auth.ts" },
-    ses_b: { name: "add-tests", status: "done", activity: "" },
-  };
-
-  it("returns true when the window's opencodeSessionId is in the jobs map", () => {
-    expect(isJobRow(jobs, "ses_a")).toBe(true);
-    expect(isJobRow(jobs, "ses_b")).toBe(true);
-  });
-
-  it("returns false for an unrelated session id", () => {
-    expect(isJobRow(jobs, "ses_other")).toBe(false);
-  });
-
-  it("returns false when opencodeSessionId is null (a claude-TUI window)", () => {
-    expect(isJobRow(jobs, null)).toBe(false);
-  });
-
-  it("returns false when opencodeSessionId is undefined", () => {
-    expect(isJobRow(jobs, undefined)).toBe(false);
-  });
-
-  it("returns false for an empty jobs map", () => {
-    expect(isJobRow({}, "ses_a")).toBe(false);
-  });
-});
-
 
 // ===== isBackgroundJobCompletionTurn (BET-418 §C) =====
 
@@ -2200,25 +2109,6 @@ describe("isRenderableMessage", () => {
 
 // ===== BET-414 sidebar helpers =====
 
-import type { Project } from "../shared/types";
-
-function mkProject(
-  tmuxSession: string,
-  windows: Array<{ index: number; name: string; opencodeSessionId?: string | null }>,
-): Project {
-  return {
-    tmuxSession,
-    defaultCwd: "~",
-    windows: windows.map((w) => ({
-      index: w.index,
-      name: w.name,
-      active: false,
-      paneCurrentPath: "",
-      opencodeSessionId: w.opencodeSessionId ?? null,
-    })),
-  } as Project;
-}
-
 describe("windowPinId / parsePinId / resolvePin", () => {
   it("round-trips a tmuxSession/windowIndex pair", () => {
     const id = windowPinId("better-ui", 3);
@@ -2235,45 +2125,6 @@ describe("windowPinId / parsePinId / resolvePin", () => {
     expect(parsePinId("a/b/c")).toBeNull();
     expect(parsePinId("proj/notanumber")).toBeNull();
     expect(parsePinId("proj/-1")).toBeNull();
-  });
-
-  it("resolves a live window and prunes stale ones", () => {
-    const projects = [mkProject("p", [{ index: 2, name: "w2" }])];
-    expect(resolvePin(projects, "p/2")?.window.index).toBe(2);
-    expect(resolvePin(projects, "p/9")).toBeNull();
-    expect(resolvePin(projects, "missing/2")).toBeNull();
-  });
-});
-
-describe("projectForNavKey", () => {
-  it("resolves a group key to its session", () => {
-    expect(projectForNavKey("group:better-ui")).toBe("better-ui");
-  });
-
-  it("resolves window and job keys to their session", () => {
-    expect(projectForNavKey("win:better-ui:3")).toBe("better-ui");
-    expect(projectForNavKey("job:better-ui:4")).toBe("better-ui");
-  });
-
-  it("resolves a workspace's row in the Projects list to its session", () => {
-    expect(projectForNavKey("conv:better-ui")).toBe("better-ui");
-  });
-
-  it("returns null for pin keys (the caller resolves pins)", () => {
-    expect(projectForNavKey("pin:anything")).toBeNull();
-  });
-
-  it("returns null for null and garbage", () => {
-    expect(projectForNavKey(null)).toBeNull();
-    expect(projectForNavKey("garbage")).toBeNull();
-    expect(projectForNavKey("")).toBeNull();
-    expect(projectForNavKey("win:")).toBeNull();
-  });
-
-  it("resolves a session name containing a colon", () => {
-    expect(projectForNavKey("group:a:b")).toBe("a:b");
-    expect(projectForNavKey("win:a:b:3")).toBe("a:b");
-    expect(projectForNavKey("job:a:b:7")).toBe("a:b");
   });
 });
 
@@ -2356,9 +2207,6 @@ describe("fast-mode model helpers", () => {
     expect(fastModelId("gpt-5.6")).toBe("gpt-5.6-fast");
     expect(fastModelId("gpt-5.6-fast")).toBe("gpt-5.6-fast");
   });
-
-
-
 
   it("resolveFastToggle: base model with a fast twin is available and off", () => {
     const models = [M("openai", "gpt-5.6", ["low", "high"]), M("openai", "gpt-5.6-fast", ["low", "high"])];
@@ -2519,7 +2367,6 @@ describe("resolvePlanToggle — agent preference", () => {
     expect(r.agent).toBe("plan");
   });
 });
-
 
 // ===== Transcript entry motion =====
 //
@@ -3280,7 +3127,6 @@ describe("formatUpdatedAgo / usageStale", () => {
   });
 });
 
-
 describe("pruneVisitedSessions", () => {
   it("returns dead sessions for removal", () => {
     const visited = new Set(["a", "b", "c"]);
@@ -3539,8 +3385,6 @@ describe("arrangeCards", () => {
   });
 });
 
-
-
 // ===== BET-787: repo-probe zero state =====
 
 function repoRow(over: Partial<RepoRow>): RepoRow {
@@ -3694,7 +3538,6 @@ describe("shouldOfferForgeConnect", () => {
     });
   }
 });
-
 
 describe("workingIndicatorLabel (BET-791)", () => {
   const base = {
@@ -4468,10 +4311,7 @@ describe("chartAxisTicks", () => {
   });
 });
 
-
-
 // ===== Endpoint health formatting (BET-1537 S5 review Blocks 1+3) =====
-
 
 describe("providersFromExcludedKeys / ENDPOINT_STATE_LABEL coverage", () => {
   it("derives the distinct providers behind the excluded keys", () => {

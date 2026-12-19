@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RoutineRun, RoutinesSummary } from "../shared/routines";
-import { resolveSessionOwner, useStore } from "./store";
+import { useStore } from "./store";
 
 export const ROUTINES_REFETCH_DEBOUNCE_MS = 250;
 

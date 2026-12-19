@@ -2,8 +2,6 @@
 // header recipe), the breadcrumb trail (the `breadcrumbs` guide), a section title with its count, and the page column.
 
 import type { ReactNode } from "react";
-import { SidebarRevealButton } from "../SidebarToggle";
-import { CrumbLink } from "../RoutinesParts";
 import { Pill } from "../Pill";
 
 /** A section title (`.h2`): label, and the count in a warn pill when there is one. */

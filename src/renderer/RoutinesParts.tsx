@@ -10,13 +10,6 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "rea
 import { CalendarClock, Check, ChevronDown, X } from "lucide-react";
 import { IconButton } from "./IconButton";
 import { INPUT_BASE, LABEL_CLS } from "./Field";
-import { Eyebrow } from "./Eyebrow";
-import { SidebarRevealButton } from "./SidebarToggle";
-import { Pill } from "./Pill";
-import { StatusDot } from "./StatusDot";
-import { nowMs, useClockTick } from "./clock";
-import { routineIcon, type OutcomeView } from "./routinesView";
-import type { RoutineIcon } from "../shared/routines";
 
 /** A crumb segment that goes back (`Routines` in `Routines / name`). */
 export function CrumbLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {

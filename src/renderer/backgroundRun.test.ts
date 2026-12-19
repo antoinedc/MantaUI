@@ -14,10 +14,7 @@ import {
   openJobSession,
   overlaySegments,
   parseSlashToken,
-  resultStateLabel,
   resultTitle,
-  resultTitleFor,
-  resultTone,
   sameBackgroundCards,
   splitSlashText,
   type BackgroundJob,
@@ -159,12 +156,6 @@ describe("agent task cards (Agents Phase 1)", () => {
     const [card] = deriveBackgroundCards([job()], "ses_p", none);
     expect(Object.keys(card)).not.toContain("agentName");
     expect(Object.keys(card)).not.toContain("request");
-  });
-
-  it("titles the result card with the agent name when the part's agent is a package agent", () => {
-    expect(resultTitleFor({ name: "fix-login", agent: "agent-dev" }, "Dev")).toBe("Dev · fix-login");
-    expect(resultTitleFor({ agent: "agent-dev" }, "Dev")).toBe("Dev");
-    expect(resultTitleFor({ name: "/review x", agent: "build" }, null)).toBe(resultTitle({ name: "/review x", agent: "build" }));
   });
 });
 
@@ -315,20 +306,6 @@ describe("collectFinishedKeys / sameBackgroundCards", () => {
 });
 
 describe("finished-card copy", () => {
-  it("maps a state to a tone and a label", () => {
-    expect(resultTone("completed")).toBe("ok");
-    expect(resultTone("failed")).toBe("danger");
-    expect(resultTone("cancelled")).toBe("neutral");
-    expect(resultStateLabel("completed")).toBe("done");
-    expect(resultStateLabel("failed")).toBe("failed");
-    expect(resultStateLabel("")).toBe("finished");
-  });
-  it("endedBlocked reads 'Needs a decision' in the warn tone, whatever the execution state", () => {
-    expect(resultTone("completed", true)).toBe("warn");
-    expect(resultStateLabel("completed", true)).toBe("Needs a decision");
-    expect(resultTone("completed", false)).toBe("ok");
-    expect(resultStateLabel("completed", false)).toBe("done");
-  });
   it("names the card after the command, else the agent, else plainly", () => {
     expect(resultTitle({ name: "/review HEAD~1", agent: "general" })).toBe("/review HEAD~1");
     expect(resultTitle({ agent: "general" })).toBe("general subagent");

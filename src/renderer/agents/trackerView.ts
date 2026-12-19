@@ -3,25 +3,8 @@
 // Pure: every sentence the four tracker pieces draw is made here, so the wording is in one place and testable. The screens never show the
 // words label, duty, workflow, category or config: the box's markers appear as "items marked “X”", and what an agent does as plain sentences.
 
-import type { AgentTrackerLine, FleetBudgetPause, FleetProjectWork, FleetTask, NeedsYouItemWait, TrackerItemEvent, TrackerItemView } from "../../shared/types";
-import { formatResumes, pausedCopy } from "../backgroundWorkFormat";
+import type { AgentTrackerLine, NeedsYouItemWait } from "../../shared/types";
 import { updatedLabel } from "./fleetView";
-
-const count = (n: unknown): number => Math.max(0, Math.floor(Number(n) || 0));
-
-/** When the pause ends, in the user's own words: "it resumes at 14:00" ("" when the box doesn't know). */
-const resumesText = (b: FleetBudgetPause, now: number): string => {
-  const at = formatResumes(b.paused.resumesAt, now);
-  return at ? `it resumes ${at}` : "";
-};
-
-/** "Mon 21 Dec 23:02", in the viewer's own time zone. */
-function limitTime(ms: number): string {
-  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
-  return `${p.weekday} ${p.day} ${p.month} ${p.hour}:${p.minute}`;
-}
-
-const WAIT_WORDS: Record<string, string> = { budget: "background budget", slots: "all task slots busy" };
 
 /** "Ronda" / "Ronda and MantaUI" / "Ronda, MantaUI and Capo" / "MantaUI, Capo and 2 more" (the whole list is `full`, for a tooltip). */
 export function projectList(names: ReadonlyArray<string>): { text: string; full: string | null } {
@@ -66,49 +49,11 @@ export function sinceWhen(at: number, now: number): string {
   return days >= 0 && days <= 6 ? WEEKDAYS[d.getDay()] : `${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 
-const join = (...sentences: Array<string | null | undefined>) => sentences.map((s) => (s ?? "").trim()).filter(Boolean).join(" ");
-
 /** Does the box send what the card needs to answer inline? A box that predates it sends none of it, and the card only opens the chat. */
 export const isAnswerableWait = (w: NeedsYouItemWait): boolean => w.waitId != null && w.holdSeq != null && w.next != null;
 
 /** Said first when a question the box keeps for itself came back to the user because Manta didn't settle it. */
 export const AFTER_MANTA = "Manta couldn’t settle this on its own.";
-
-function reasonWords(w: NeedsYouItemWait, now: number): { who: string; lead: string } {
-  const inline = isAnswerableWait(w);
-  // the model's own sentence is the question on an inline card: not said twice
-  const text = inline && (w.question ?? "").trim() === (w.text ?? "").trim() ? "" : (w.text ?? "").trim();
-  const tell = (sentence: string) => (inline ? "" : sentence);
-  switch (w.reason) {
-    case "user-visible":
-      return { who: "needs your OK", lead: join("This changes what people see, so Manta wants your OK before it goes ahead.", text) };
-    case "scope":
-      return { who: "needs your OK", lead: join("Manta wants your OK on what this should cover.", text) };
-    case "priority":
-      return { who: "needs your OK", lead: join("Manta wants your OK on how urgent this is.", text) };
-    case "no-handler":
-      return { who: "can’t find anyone for the next step", lead: join(w.subject ? `Nobody in this project takes items marked “${w.subject}”, so this can’t move on.` : "Nobody in this project can take the next step, so this can’t move on.", text, tell("Tell Manta who should, or to skip that step.")) };
-    case "label-repeat":
-      return { who: "stopped it after three rounds", lead: join(`This has gone back to ${w.subject ? `“${w.subject}”` : "the same step"} three times, so Manta stopped it here instead of going round again.`, text, tell("Tell Manta whether to try once more, change the plan or drop it.")) };
-    case "no-next-label":
-      return { who: "doesn’t know the next step", lead: join(`${w.subject || "The agent"} finished its part without saying what comes next.`, text, tell("Tell Manta the next step, or that this is done.")) };
-    case "stuck":
-      return { who: "found it stuck", lead: join(`Nothing has moved since ${sinceWhen(w.progressAt ?? w.since, now)}, and two reminders didn’t change that.`, text, tell("Tell Manta whether to hand it to someone else, change it or drop it.")) };
-    case "no-project":
-      return { who: "doesn’t know which project this is for", lead: join("Manta couldn’t tell which project this belongs to.", text, tell("Tell Manta where it goes.")) };
-    case "duty-conflict": {
-      const chase = w.duty === "chase";
-      const names = w.agentNames ?? [];
-      const both = names.length === 2 ? `${names[0]} and ${names[1]}` : names.join(", ");
-      return {
-        who: chase ? "needs you to choose who chases" : "needs you to choose who sorts",
-        lead: join(`${both || "Two agents"} can both ${chase ? "chase this project’s stuck items" : "sort this project’s new items"}.`, `Manta ${chase ? "chases" : "sorts"} them until you choose.`),
-      };
-    }
-    default:
-      return { who: "needs your OK", lead: text };
-  }
-}
 
 // ---- the card's own words (design note 2026-12-14-needs-you-answer-inline-design §2) ----
 
@@ -162,7 +107,3 @@ export const itemWaitDismissed = (w: NeedsYouItemWait): string => `Dismissed. ${
 
 /** "Already settled: it was answered on your phone." — the box's reason, with one closing full stop. The box words it as a sentence ("It was answered on your phone"); after the colon it reads on, so its first letter drops (Manta's name keeps its capital). */
 export const itemWaitSettled = (reason: string): string => `Already settled: ${reason.trim().replace(/\.+$/, "").replace(/^(?!Manta\b)([A-Z])/, (c) => c.toLowerCase())}.`;
-
-// ---- View item ----
-
-const STATE_WORDS: Record<TrackerItemView["state"], string> = { open: "Open", active: "In progress", done: "Done", dropped: "Dropped" };

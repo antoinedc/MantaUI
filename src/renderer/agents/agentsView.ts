@@ -3,9 +3,8 @@
 // Everything the Fleet page and the agent profile decide that has no DOM in it: which page is showing, how a fleet cell
 // reads, what a history row says, whether Restore is offered, how a tab key moves. The components stay thin.
 
-import type { AgentChange, AgentProfile, AgentResearchEntry, FleetCell, NeedsYouReview } from "../../shared/types";
-import type { BackgroundResultPart } from "../backgroundRun";
-import { PACKAGE_AGENT_PREFIX, resolvePickerProject } from "../agentDispatch";
+import type { AgentChange, AgentProfile, AgentResearchEntry, FleetCell } from "../../shared/types";
+import { resolvePickerProject } from "../agentDispatch";
 import { agentChangeTitle } from "../agentChange";
 import { isUnknownChannelError } from "../chatUtils";
 

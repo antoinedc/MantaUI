@@ -5,27 +5,10 @@
 // card family; what they say lives here, so the words match Fleet's and the components stay thin.
 
 import type { DelegateJob, OpencodePart } from "../shared/types";
-import { outcomeOfJob } from "../shared/fleetOutcome.mjs";
 import { isEndFactLine } from "../shared/jobEndFacts.mjs";
-import { endedBadge, type BadgeTone } from "./agents/fleetView";
-import { NEEDS_DECISION_LABEL } from "./backgroundRun";
 
 /** Is this job a task an agent started from its own conversation (spec §6.8 `startedFrom`)? */
 export const isChatTask = (job: Pick<DelegateJob, "startedFrom"> | null | undefined): boolean => job?.startedFrom === "agent-chat";
-
-/** The dot / word tone: `run` is the spinner's, `` the quiet grey. */
-export type ChatTaskTone = "run" | "ok" | "bad" | "warn" | "";
-
-const BADGE_TONE: Record<BadgeTone, ChatTaskTone> = { ok: "ok", bad: "bad", cut: "warn", neutral: "" };
-
-type StatusInput =
-  | { kind: "starting" }
-  | { kind: "running"; paused: boolean }
-  | { kind: "uncertain" }
-  | { kind: "failed" }
-  | { kind: "settling" }
-  /** A finished task: the job record when the store has it, else the result part's own state. */
-  | { kind: "ended"; job?: Pick<DelegateJob, "status" | "error"> & { endReason?: unknown; endedBlocked?: unknown }; state?: string; endedBlocked?: boolean };
 
 /**
  * The result text without the header lines the server writes (`[background job …]`, `Project: …`) and the end facts after them (the agent's
@@ -64,21 +47,3 @@ export function startInputOf(part: OpencodePart): { title: string; project: stri
   const input = stateOf(part).input ?? {};
   return { title: typeof input.title === "string" ? input.title.trim() : "", project: typeof input.project === "string" ? input.project.trim() : "" };
 }
-
-/** "billing-service-0a1b2c3d4e" → "billing service" (a project id's name part); anything else as the agent wrote it. */
-export function projectWords(project: string): string {
-  const m = /^(.+)-[0-9a-f]{10}$/.exec(project);
-  return (m ? m[1] : project).replace(/-/g, " ").trim();
-}
-
-const PLAIN: Array<[RegExp, (m: RegExpExecArray, ctx: { project: string }) => string]> = [
-  [/^No project with that id;/, (_m, { project }) => (projectWords(project) ? `No project called “${projectWords(project)}” on this box` : "No project like that on this box")],
-  [/^The user declined the task$/, () => "You declined the task"],
-  [/^(.+) can't run tasks; pick another model in this conversation or use Auto$/, (m) => `${m[1]} can’t run tasks. Pick another model in this conversation, or choose Auto.`],
-  [/^All background slots on this box are busy right now/, () => "All background slots on this box are busy right now. It can start when one finishes."],
-  [/^Only an agent's own conversation can start tasks this way$/, () => "Tasks can only be started from an agent’s own conversation."],
-  [/^Couldn't verify this call; try again$/, () => "Couldn’t confirm the request. The agent can try again."],
-  [/^Write a brief and a title$/, () => "The agent sent no title or brief."],
-  [/^That task can't be continued from here$/, () => "That earlier task can’t be continued from here."],
-  [/^That task is in (.+); continue it there or start a new task$/, (m) => `That earlier task is in ${m[1]}, not in the project the agent chose.`],
-];

@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   conversationWindowIndex,
   flattenDescendants,
-  projectTreeRoots,
   virtualRowStatus,
   windowRowStatus,
   windowsInRailOrder,
@@ -148,9 +147,5 @@ describe("workspace conversation (live feedback, phase 3)", () => {
     expect(conversationWindowIndex(ws(), conv({ windowIndex: 9 }))).toBeNull();
     expect(conversationWindowIndex(ws(), conv({ windowIndex: null }))).toBeNull();
   });
-
-
-
-
 
 });

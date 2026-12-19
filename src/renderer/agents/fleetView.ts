@@ -3,13 +3,10 @@
 // Everything the Fleet page and the Needs you page decide that has no DOM in it: how tasks group, what a status says, which
 // number the sidebar shows, what a banner says, what a card's recommendation line reads. The components stay thin.
 
-import type { AgentChange, FleetAskedBy, FleetOutcome, FleetSub, FleetTask, NeedsYou, NeedsYouReview, TaskQuestion } from "../../shared/types";
-import { formatClockTime, formatTimerDuration } from "../chatUtils";
-import { relativeAgo } from "../jobProgress";
-import { buildProjectsOverview as buildOverview, changeTodo as sharedChangeTodo, decisionsOf, itemWaitTitle, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
+import type { AgentChange, FleetAskedBy, NeedsYou, NeedsYouReview } from "../../shared/types";
+import { formatClockTime } from "../chatUtils";
+import { buildProjectsOverview as buildOverview, changeTodo as sharedChangeTodo, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
 export const FLEET_VIEW_KEY = "manta:fleet:view";
-
-const isPaused = (t: Pick<FleetTask, "status">): boolean => t.status === "paused-by-you";
 
 /** A row's identity: its own key (a chat row's session, a task row's job), else its job id (an older box sends job rows only). */
 export const rowKey = (t: { key?: string; jobId: string }): string => t.key || t.jobId;
@@ -22,18 +19,6 @@ export const fallbackAgentName = (slug: string): string => (slug === "manta" ? "
 export type StatusView = { label: string; tone: "ok" | "idle"; sub: string | null };
 
 export type BadgeTone = "ok" | "bad" | "cut" | "neutral";
-export function endedBadge(outcome: FleetOutcome): { label: string; tone: BadgeTone } {
-  switch (outcome) {
-    case "done":
-      return { label: "Ended", tone: "ok" };
-    case "didnt-finish":
-      return { label: "Didn’t finish", tone: "bad" };
-    case "interrupted":
-      return { label: "Interrupted", tone: "cut" };
-    case "stopped":
-      return { label: "Stopped by you", tone: "neutral" };
-  }
-}
 
 /** "asked by you" / "asked by Manta in <chat>" / "a routine" — Details only, never on a row. */
 export function askedByText(by: FleetAskedBy, chatName: string | null, agentName?: string): string {

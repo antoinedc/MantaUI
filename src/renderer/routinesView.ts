@@ -25,7 +25,6 @@ import type {
   RoutineInput,
   RoutineNotify,
   RoutineRun,
-  RunRef,
   RunStatus,
   RunTrigger,
 } from "../shared/routines";
@@ -64,10 +63,6 @@ const pad2 = (n: number) => String(n).padStart(2, "0");
 export function clockHM(ms: number): string {
   const d = new Date(ms);
   return `${d.getHours()}:${pad2(d.getMinutes())}`;
-}
-
-function sameDay(a: Date, b: Date): boolean {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
 function startOfDay(ms: number): number {
@@ -141,13 +136,6 @@ export function tildePath(path: string): string {
 
 export type PillTone = "neutral" | "accent" | "warn" | "ok" | "danger";
 export type DotTone = "ok" | "running" | "error" | "warn" | "idle" | "accent";
-
-export interface OutcomeView {
-  tone: PillTone;
-  border: boolean;
-  dot: DotTone | null;
-  label: string;
-}
 
 export function isTerminal(status: RunStatus): boolean {
   return status === "done" || status === "failed" || status === "timed_out" || status === "cancelled" || status === "skipped";
@@ -331,14 +319,6 @@ export function cadenceText(cron: string, style: "dot" | "at" = "dot"): string {
     default:
       return describeCron(cron);
   }
-}
-
-function nextLabelLong(ms: number, now: number): string {
-  const d = new Date(ms);
-  const days = calendarDaysFrom(now, ms);
-  if (days <= 0) return `today ${clockHM(ms)}`;
-  if (days === 1) return `tomorrow ${clockHM(ms)}`;
-  return `${DOW_SHORT[d.getDay()]} ${d.getDate()} ${MON_SHORT[d.getMonth()]}`;
 }
 
 // ---------------------------------------------------------------------------
