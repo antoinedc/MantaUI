@@ -64,6 +64,7 @@ import { refreshBoxCapabilities, resetBoxCapabilities, useBoxCapability } from "
 import { useWorkModesAttribute } from "./work/workModes";
 import { Home } from "./work/Home";
 import { WmRail, type RailPage } from "./shell/WmSidebar";
+import { TeamRoot } from "./work/TeamRoot";
 import { WmDrawer, WmNarrowBar, useNarrow } from "./shell/WmNarrow";
 import type { WmView } from "./shell/wmView";
 import { UpgradeGate } from "./UpgradeGate";
@@ -315,7 +316,9 @@ function Shell() {
   const needsBadge = useMemo(() => sidebarNeeds(needs.data), [needs.data]);
   // Home is on screen (the new shell, no other full-pane page over it). Like the Routines and Agents panes it takes the main area: the chat and terminal panels stay mounted but step aside.
   const wmHome = wm && wmView?.page === "home" && !routinesView && !agentsView;
-  const paneAside = routinesView != null || agentsView != null || wmHome;
+  // Team and an agent's page (P7): the same slot, until an older page (Needs you, Routines) is opened over them
+  const wmTeamView = wm && (wmView?.page === "team" || wmView?.page === "agent") && !routinesView && !agentsView ? wmView : null;
+  const paneAside = routinesView != null || agentsView != null || wmHome || wmTeamView != null;
   // Under 760 px the sidebar is behind a ≡ (UI build plan row 27): the rail is hidden beside the page and shown in a drawer.
   const narrow = useNarrow();
   const narrowWm = wm && narrow;
@@ -334,13 +337,18 @@ function Shell() {
           useStore.setState({ activeDraftId: null });
           setWmView({ page: "home" });
         }}
-        onTeam={() => setAgentsView({ page: "fleet" })}
+        onTeam={() => {
+          setRoutinesViewRaw(null);
+          setAgentsViewRaw(null);
+          useStore.setState({ activeDraftId: null });
+          setWmView({ page: "team" });
+        }}
         onSchedules={() => setRoutinesView({ page: "list" })}
         onSettings={() => setSettingsOpen(true)}
         onNewProject={openNewProject}
       />
     ) : undefined;
-  const railPage: RailPage = settingsOpen ? "settings" : routinesView ? "schedules" : agentsView ? "team" : wmHome ? "home" : null;
+  const railPage: RailPage = settingsOpen ? "settings" : routinesView ? "schedules" : agentsView || wmTeamView ? "team" : wmHome ? "home" : null;
   const fleetCount = useMemo(() => inProgressCount(fleetTasks.data?.running), [fleetTasks.data]);
   // One summary subscription for the sidebar badge and the pane (it also polls every 60 s).
   const { summary: routinesSummary, error: routinesError, reload: reloadRoutines } = useRoutinesSummary(60_000, apiGeneration);
@@ -1616,11 +1624,17 @@ function Shell() {
   useEffect(() => {
     const handler = (ev: Event) => {
       const slug = (ev as CustomEvent<{ slug?: string }>).detail?.slug;
-      if (slug) setAgentsView({ page: "profile", slug });
+      if (!slug) return;
+      if (wm) {
+        // the new shell's agent page
+        setRoutinesViewRaw(null);
+        setAgentsViewRaw(null);
+        setWmView({ page: "agent", slug });
+      } else setAgentsView({ page: "profile", slug });
     };
     window.addEventListener("manta-open-agent-profile", handler);
     return () => window.removeEventListener("manta-open-agent-profile", handler);
-  }, [setAgentsView]);
+  }, [setAgentsView, wm]);
 
   // BET-869: the "Review changes" button in the branch popover opens the
   // artifacts panel (ArtifactsPanel separately switches itself to its Review
@@ -2306,7 +2320,7 @@ function Shell() {
         </div>
       )}
         {/* Narrow new shell (plan row 27): the ≡ above any page that has no top bar of its own (Home has its own). It is the shell's, not the chat header's. */}
-        {narrowWm && !wmHome && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
+        {narrowWm && !wmHome && wmTeamView == null && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
         <div className="flex-1 relative">
           {projects.length === 0 && !loaded ? (
             // Config hasn't arrived yet. `loaded` is false on the FIRST paint
@@ -2432,6 +2446,10 @@ function Shell() {
               {/* The new shell's Home (UI build plan P1): the same slot as the Routines and Agents panes. */}
               <PanelShell key="wm-home" active={wmHome}>
                 {wmHome && <Home needs={needs} onOpenNeedsPage={() => setAgentsView({ page: "needs" })} onOpenMenu={narrowWm ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
+              </PanelShell>
+              {/* The new shell's Team list and agent pages (P7): the same slot. */}
+              <PanelShell key="wm-team" active={wmTeamView != null}>
+                {wmTeamView && <TeamRoot view={wmTeamView} setView={setWmView} needs={needs} tasks={fleetTasks} onOpenMenu={narrowWm ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
               </PanelShell>
               {activeDraft && !routinesView && !agentsView && (
                 <div className="absolute inset-0 z-30 bg-bg">

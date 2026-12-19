@@ -30,11 +30,12 @@ export async function openProject(slug: string): Promise<void> {
   for (const l of listeners) l();
 }
 
-/** Manta's own conversation: its newest, or a first one (the lead's row of today's Agents section does the same). */
-export async function openManta(leadSlug: string): Promise<void> {
-  await openConversation(leadSlug, null);
+/** Manta's own conversation: its newest, or a first one (the lead's row of today's Agents section does the same). Answers the window it opened. */
+export async function openManta(leadSlug: string): Promise<{ tmuxSession: string; windowIndex: number }> {
+  const w = await openConversation(leadSlug, null);
   opened = null;
   for (const l of listeners) l();
+  return w;
 }
 
 /** The sentence for a failed open, after "Couldn’t open X:". */

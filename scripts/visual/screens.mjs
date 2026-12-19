@@ -1618,6 +1618,17 @@ const wmMockup = (route) => async (page) => {
   await page.mouse.move(0, 0);
 };
 
+/** Home is where the new shell starts: press the rail's Team row (at 390 px, behind ≡ first). */
+const wmOpenTeam = async (page) => {
+  const menu = page.locator('.wm-top [aria-label="Menu"]');
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.locator('dialog.wm-drawer[open] nav.wm-side button', { hasText: /^Team/ }).click();
+  } else {
+    await page.locator("nav.wm-side button", { hasText: /^Team/ }).click();
+  }
+};
+
 /** The new shell's rows (P1: Home and the sidebar; the P0 primitives). */
 const WM_SCREENS = [
   {
@@ -1702,6 +1713,93 @@ const WM_SCREENS = [
     viewport: DESKTOP_VIEWPORT,
     surfacesClosed: [],
   })),
+  // Team and the agent page (P7): the demo's `wmteam` team, reached the way a person does, through the rail
+  {
+    id: "wm-team",
+    title: "Work modes — Team: Waiting for your click (the Architect's proposal and its trial), one row per agent with Update, no subheader",
+    url: `${WM_URL}&wmteam`,
+    ready: '[data-screen="session"]',
+    final: '[data-screen="wm-team"] [data-testid="wm-team-row"]',
+    actions: async (page) => {
+      await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible" });
+      await wmOpenTeam(page);
+      await page.waitForSelector('[data-testid="wm-team-row"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#team"),
+    mockupRegion: "#team",
+    region: '[data-screen="wm-team"]',
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-agent",
+    title: "Work modes — the agent page: Update Dev…, Past conversations, today's tabs, no Chat",
+    url: `${WM_URL}&wmteam`,
+    ready: '[data-screen="session"]',
+    final: '[data-screen="wm-agent"] [data-testid="profile-header"]',
+    actions: async (page) => {
+      await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible" });
+      await wmOpenTeam(page);
+      await page.waitForSelector('[data-testid="wm-team-row"]', { state: "visible" });
+      await page.locator('[data-testid="wm-team-row"][data-slug="dev"] .wm-link').click();
+      await page.waitForSelector('[data-screen="wm-agent"] [data-testid="profile-header"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#agent"),
+    mockupRegion: "#agent",
+    region: '[data-screen="wm-agent"]',
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-agent-past",
+    title: "Work modes — the agent page, Past conversations tab (read-only rows)",
+    url: `${WM_URL}&wmteam`,
+    ready: '[data-screen="session"]',
+    final: '[data-screen="wm-agent"] [data-testid="conversation-row"]',
+    actions: async (page) => {
+      await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible" });
+      await wmOpenTeam(page);
+      await page.waitForSelector('[data-testid="wm-team-row"]', { state: "visible" });
+      await page.locator('[data-testid="wm-team-row"][data-slug="dev"] .wm-link').click();
+      await page.getByRole("tab", { name: /^Past conversations/ }).click();
+      await page.waitForSelector('[data-testid="conversation-row"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: async (page) => {
+      await wmMockup("#agent")(page);
+      await page.click('#agent .tabs button[data-t="cv"]');
+    },
+    mockupRegion: "#agent",
+    region: '[data-screen="wm-agent"]',
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-team-narrow",
+    title: "Work modes — Team at 390 px: ≡ in the top bar, the agents as labelled cards",
+    url: `${WM_URL}&wmteam`,
+    ready: '[data-screen="session"]',
+    final: '[data-screen="wm-team"] [data-testid="wm-team-row"]',
+    actions: async (page) => {
+      await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible" });
+      await wmOpenTeam(page);
+      await page.waitForSelector('[data-testid="wm-team-row"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#team"),
+    viewport: WM_NARROW,
+    surfacesClosed: [],
+  },
   {
     id: "wm-sidebar",
     title: "Work modes — the sidebar: Home and Manta, projects with status logo, needs (blue) and ready (green), Team, Schedules, Settings",

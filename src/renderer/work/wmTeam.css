@@ -1,0 +1,63 @@
+/* The work-modes Team list and agent page (UI build plan P7, rows 19–20). Mockup: docs/superpowers/specs/work-modes/r9/app.html `#team` and `#agent`. Only `wm-` classes of work/TeamPage.tsx and the
+   `wm` variant of agents/AgentProfile.tsx, so nothing here matches until the new shell renders. Shares the page, card, button and top-bar recipes of wmShell.css. */
+
+.wm-top-end { margin-left: auto; display: flex; gap: 8px; }
+.wm-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+.wm-btn.wm-btn-ghost { border-color: transparent; background: none; box-shadow: none; color: var(--tx2); }
+.wm-btn.wm-btn-ghost:hover { background: var(--hover); }
+.wm-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--tx1);
+  font: 550 13.5px var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+.wm-link:hover { text-decoration: underline; }
+.wm-link:disabled { cursor: default; opacity: 0.6; text-decoration: none; }
+.wm-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+/* ---- Waiting for your click -------------------------------------------------------------------------------------------------------------------------- */
+.wm-srow { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 18px; border-top: 1px solid var(--border-subtle); font-size: 13.5px; }
+.wm-srow:first-child { border-top: 0; }
+.wm-srow small { display: block; color: var(--tx3); font-size: 12.5px; }
+.wm-srow .wm-btns { margin-top: 0; flex: none; }
+
+/* ---- the agents table --------------------------------------------------------------------------------------------------------------------------------- */
+.wm-tblwrap { container-type: inline-size; overflow: hidden; }
+.wm-tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.wm-tbl th { padding: 10px 14px; border-bottom: 1px solid var(--border-subtle); color: var(--tx3); font: 550 12px var(--font-sans); text-align: left; }
+.wm-tbl td { padding: 12px 14px; border-top: 1px solid var(--border-subtle); vertical-align: middle; }
+.wm-tbl tbody tr:first-child td { border-top: 0; }
+.wm-tbl .wm-upd { width: 1%; text-align: right; white-space: nowrap; }
+.wm-agent { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.wm-agent-t { display: flex; flex-direction: column; min-width: 0; }
+.wm-agent-t small { max-width: 34ch; overflow: hidden; color: var(--tx3); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.wm-runct { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); font-weight: 500; }
+.wm-runct .wm-logo { width: 14px; height: 14px; }
+
+/* narrow: the table becomes cards, each cell labelled (guide `responsive-table`; the container, not the window, decides) */
+@container (width < 620px) {
+  .wm-tbl, .wm-tbl tbody, .wm-tbl tr, .wm-tbl td { display: block; }
+  .wm-tbl thead { display: none; }
+  .wm-tbl tr { padding: 10px 14px; border-top: 1px solid var(--border-subtle); }
+  .wm-tbl tbody tr:first-child { border-top: 0; }
+  .wm-tbl td { padding: 2px 0; border-top: 0; }
+  .wm-tbl td[data-label]:not(:empty)::before { content: attr(data-label) ": "; color: var(--tx3); }
+  .wm-tbl .wm-upd { width: auto; text-align: left; }
+}
+
+/* ---- the agent page ---------------------------------------------------------------------------------------------------------------------------------- */
+.wm-crumbs { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.wm-crumb { color: var(--tx3); font: inherit; }
+.wm-agent-h1 { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.wm-facts { display: flex; flex-wrap: wrap; margin-top: 6px; color: var(--tx3); font-size: 12.5px; }
+.wm-facts > span + span::before { content: "·"; margin: 0 8px; }
+.wm-agent .wm-lede { margin-top: 10px; }
+.wm-agent [role="tablist"] { border-color: var(--border-subtle); }
+
+@media (max-width: 760px) {
+  .wm-top-end .wm-btn { min-height: 32px; }
+  .wm-srow { flex-direction: column; align-items: flex-start; }
+}

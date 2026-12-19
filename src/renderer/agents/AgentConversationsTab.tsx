@@ -1,5 +1,6 @@
 // The profile's Conversations tab: every existing conversation with this agent, newest first, in an aligned table (a dot column).
 // This is where they are read now: the sidebar no longer lists them and there is no way to start another from here.
+// `readOnly` (the new shell's Past conversations): the rows only list them. Opening one would put it in a window with a composer, which is continuing it; new work reaches the agent through Manta.
 
 import { useState } from "react";
 import { nowMs, useAgeTick } from "../clock";
@@ -11,7 +12,7 @@ import { openConversation } from "./conversationActions";
 import { useAgentConversations } from "./useAgentConversations";
 import { useConversationStatus } from "./useConversationStatus";
 
-export function AgentConversationsTab({ agent }: { agent: ConversationAgent }) {
+export function AgentConversationsTab({ agent, readOnly = false }: { agent: ConversationAgent; readOnly?: boolean }) {
   const read = useAgentConversations({ lines: true });
   const statusOf = useConversationStatus();
   useAgeTick();
@@ -58,7 +59,7 @@ export function AgentConversationsTab({ agent }: { agent: ConversationAgent }) {
       {list.length === 0 ? (
         <p className="m-0 py-4 text-center text-body text-text-faint">No conversations.</p>
       ) : (
-        <ConversationTable rows={list} agent={agent} statusOf={statusOf} now={nowMs()} caption={`Conversations with ${agent.name}`} onOpen={(c) => void open(c.id)} />
+        <ConversationTable rows={list} agent={agent} statusOf={statusOf} now={nowMs()} caption={`Conversations with ${agent.name}`} onOpen={readOnly ? undefined : (c) => void open(c.id)} />
       )}
     </div>
   );
