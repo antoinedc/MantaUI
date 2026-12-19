@@ -11,6 +11,10 @@
 //   store change / a seat refresh outcome / forgetSeat (callers `invalidate()`)
 //   · after a best-effort recursive fs.watch event on the seats root (debounced).
 //
+// The Settings seat list (accounts:list and the other read-only seat channels) reads this
+// table too (`readSeatStatesFrom`), and the table announces a change in who exists / is live /
+// is usable through `onChanged` so every client refetches (#76).
+//
 // Rebuilds are single-flight: a request for a rebuild while one is running queues
 // ONE more (it must see state that changed after the running one started), never
 // a pile. A rebuild that fails keeps the previous table and warns once per streak.
