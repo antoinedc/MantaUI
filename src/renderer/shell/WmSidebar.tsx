@@ -2,8 +2,9 @@
 // ready in green) with "+" for a new one, then Team, Artifacts, Schedules and Settings. It is the rail of today's Sidebar shell (Sidebar.tsx keeps the search palette, the confirms and the keys); this
 // file only draws it, so nothing of the old rail is changed.
 //
-// Team opens the new Team page (P7) and Artifacts the global Artifacts screen (P3, only where the box can list artifacts); Schedules opens today's Routines pane and Settings today's panel until they are rebuilt (P8, P10): no row leads nowhere. Schedules
-// has no count until the box counts failed runs nobody picked up (S2, P8): a control or a number with nothing behind it is not drawn (UI build plan §0 rule 2).
+// Team opens the new Team page (P7), Artifacts the global Artifacts screen (P3, only where the box can list artifacts) and Schedules the new Schedules page (P8); Settings opens today's panel until it is rebuilt (P10): no row leads
+// nowhere. Schedules carries one count, red: the failed runs nobody has picked up (S2's `failedUnpicked`). Today's needs-you and unread counts of Routines are not drawn here: they live on Needs you and Ready for you.
+// A number with nothing behind it is not drawn (UI build plan §0 rule 2).
 // A project's row opens the project's page (P2): its Overview.
 
 import { useState } from "react";
@@ -17,7 +18,7 @@ import { railProjects } from "../work/homeView";
 import { useWorkRead } from "../work/useWorkRead";
 import { openFailure, openManta, useOpenedProject } from "./openProject";
 
-/** Which full-pane page is open (Home, Team, Artifacts and a project's page are the new shell's own; Schedules is today's page; Settings today's panel); null when a conversation is on screen. */
+/** Which full-pane page is open (Home, Team, Artifacts, Schedules and a project's page are the new shell's own; Settings is today's panel); null when a conversation is on screen. */
 export type RailPage = "home" | "project" | "team" | "artifacts" | "schedules" | "settings" | null;
 
 const Icon = ({ d, extra }: { d: string; extra?: string }) => (
@@ -27,10 +28,12 @@ const Icon = ({ d, extra }: { d: string; extra?: string }) => (
   </svg>
 );
 
-export function WmRail({ page, projectSlug = null, onHome, onOpenProject, onTeam, onArtifacts, onSchedules, onSettings, onNewProject, onNavigate }: {
+export function WmRail({ page, projectSlug = null, failedSchedules = 0, onHome, onOpenProject, onTeam, onArtifacts, onSchedules, onSettings, onNewProject, onNavigate }: {
   page: RailPage;
   /** The project whose page is open (`page` is "project"). */
   projectSlug?: string | null;
+  /** Failed runs nobody has picked up (the routines summary's `failedUnpicked`): Schedules' one count, red. Not drawn at 0 or where the box doesn't count them. */
+  failedSchedules?: number;
   /** Called when a row is pressed, whatever it does: the narrow layout's drawer closes on it. */
   onNavigate?: () => void;
   onHome: () => void;
@@ -150,6 +153,11 @@ export function WmRail({ page, projectSlug = null, onHome, onOpenProject, onTeam
       <button type="button" className="wm-nav" aria-current={current(page === "schedules")} onClick={then(onSchedules)}>
         <Icon d="M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5v3l2 1.5" />
         Schedules
+        {failedSchedules > 0 && (
+          <span className="wm-cnt wm-cnt-bad" aria-label={`${failedSchedules} failed ${failedSchedules === 1 ? "run" : "runs"} nobody has picked up`} title="Failed runs nobody has picked up">
+            {failedSchedules}
+          </span>
+        )}
       </button>
       <div className="wm-bottom">
         <button type="button" className="wm-nav" aria-current={current(page === "settings")} onClick={then(onSettings)}>

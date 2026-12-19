@@ -1,0 +1,262 @@
+// What the new Schedules screens say (UI build plan row 21, round 9 §2, mockup `#routines` and `#schedule`): pure functions from the routines summary and a routine's detail to the words and
+// states the rows draw. No React here (the `chatUtils` rule), so every sentence is tested on its own.
+//
+//   list      one card per project; a row = the last run's state as the status logo, the name, the cadence in words with the next run, and the last outcome in one phrase
+//   filters   Project (any one) and Last run (Report ready · Failed · Nothing to report); a routine that never ran, or is running, is only in "All"
+//   detail    the runs newest first, each with its outcome and what it found, then the next run
+//
+// Times are the system's clock and locale, like the Artifacts rows (round 7b): a weekday and a month come from `Intl`, the clock is the app's own `H:MM`.
+
+import type { Routine, RoutineNotify, RoutineRun, RoutinesSummary } from "../../shared/routines";
+import { DOW_PLURAL, NO_PROJECT_LABEL, cadenceText, calendarDaysFrom, clockHM, cronToSchedule, isPausedRoutine, ordinal, projectLabel } from "../routinesView";
+import type { LogoState } from "./StatusLogo";
+
+/** The state of a routine's last run, in the mockup's words: `rep` a report is ready, `ok` nothing to report, `fail` it didn't finish. */
+export type LastRunKind = "rep" | "ok" | "fail" | "run" | "queued" | "you" | "stopped" | "none";
+
+export function lastRunKind(run: Pick<RoutineRun, "status" | "report"> | null | undefined): LastRunKind {
+  if (!run) return "none";
+  switch (run.status) {
+    case "done":
+      return run.report?.outcome === "findings" ? "rep" : "ok";
+    case "failed":
+    case "timed_out":
+      return "fail";
+    case "running":
+      return "run";
+    case "queued":
+      return "queued";
+    case "needs_input":
+      return "you";
+    default:
+      return "stopped";
+  }
+}
+
+/** The status logo of a kind (mockup `.logo`): ok green, a report blue ("you"), failed red, never run or waiting the quiet one. */
+export function logoOf(kind: LastRunKind): LogoState {
+  switch (kind) {
+    case "rep":
+    case "you":
+      return "you";
+    case "ok":
+      return "ok";
+    case "fail":
+      return "bad";
+    case "run":
+      return "run";
+    case "stopped":
+      return "idle";
+    default:
+      return "queued";
+  }
+}
+
+// ---- words for time -------------------------------------------------------------------------------------------------------------------------------------------
+
+/** "Today", "Yesterday", "Tomorrow", else the date: "Dec 14" (`short`) or "Fri 25 Dec" (`long`), in the system's locale. */
+export function dayLabel(ms: number, now: number, style: "short" | "long" = "short", locale?: string): string {
+  const days = calendarDaysFrom(now, ms);
+  if (days === 0) return "Today";
+  if (days === -1) return "Yesterday";
+  if (days === 1) return "Tomorrow";
+  const opts: Intl.DateTimeFormatOptions = style === "long" ? { weekday: "short", day: "numeric", month: "short" } : { day: "numeric", month: "short" };
+  return new Intl.DateTimeFormat(locale, opts).format(new Date(ms));
+}
+
+/** "Mon 21 Dec 9:00", "Tomorrow 9:00". */
+export const nextText = (ms: number, now: number, locale?: string): string => `${dayLabel(ms, now, "long", locale)} ${clockHM(ms)}`;
+
+const WEEKDAYS = DOW_PLURAL.map((d) => d.slice(0, -1));
+
+function listOf(names: string[]): string {
+  return names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** The cadence in words: "Every Monday at 9:00", "Every day at 9:00", "Monthly on the 7th at 9:00". A cron the schedule model can't word keeps the Routines page's own wording. */
+export function cadenceWords(cron: string): string {
+  const s = cronToSchedule(cron);
+  const t = `${s.hour}:${String(s.minute).padStart(2, "0")}`;
+  switch (s.kind) {
+    case "hourly":
+      return s.minute === 0 ? "Every hour" : `Every hour at :${String(s.minute).padStart(2, "0")}`;
+    case "daily":
+      return `Every day at ${t}`;
+    case "weekdays":
+      return `Every weekday at ${t}`;
+    case "weekly":
+      return `Every ${listOf([...s.days].sort((a, b) => (a || 7) - (b || 7)).map((d) => WEEKDAYS[d]))} at ${t}`;
+    case "monthly":
+      return `Monthly on the ${s.dom}${ordinal(s.dom)} at ${t}`;
+    default:
+      return cadenceText(cron);
+  }
+}
+
+/** The box's sentence for what a schedule tells you (the Notify setting). */
+export function tellsYou(n: RoutineNotify): string {
+  switch (n) {
+    case "always":
+      return "tells you after every run";
+    case "failures":
+      return "tells you only when a run fails";
+    case "never":
+      return "never tells you";
+    default:
+      return "tells you only when something changed";
+  }
+}
+
+// ---- the list ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+const at = (run: RoutineRun) => run.endedAt ?? run.startedAt ?? run.queuedAt;
+
+/** The last outcome in one phrase: "Today: 1 signup, 32 edits", "Dec 14: nothing to report", "Today: didn’t finish", "Not run yet". */
+export function outcomePhrase(run: RoutineRun | null | undefined, now: number, locale?: string): string {
+  if (!run) return "Not run yet";
+  const day = dayLabel(at(run), now, "short", locale);
+  switch (run.status) {
+    case "running":
+      return "Running now";
+    case "queued":
+      return "Waiting in line";
+    case "needs_input":
+      return "Waiting for your answer";
+    case "failed":
+    case "timed_out":
+      return `${day}: didn’t finish`;
+    case "cancelled":
+      return `${day}: stopped`;
+    case "skipped":
+      return `${day}: skipped`;
+    default: {
+      const said = run.report?.summary.trim() || run.report?.title.trim();
+      return `${day}: ${said || "nothing to report"}`;
+    }
+  }
+}
+
+export type ScheduleRow = {
+  id: string;
+  name: string;
+  project: string;
+  kind: LastRunKind;
+  logo: LogoState;
+  /** "Every Monday at 9:00 · next Mon 21 Dec 9:00" */
+  when: string;
+  outcome: string;
+  paused: boolean;
+  inChat: boolean;
+};
+
+export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undefined, now: number, locale?: string): ScheduleRow {
+  const inChat = routine.destination.type === "session";
+  const paused = isPausedRoutine(routine);
+  const kind = lastRunKind(lastRun);
+  const cadence = cadenceWords(routine.cron);
+  const when = inChat ? "Runs inside a chat" : paused ? `${cadence} · paused` : routine.nextRunAt != null ? `${cadence} · next ${nextText(routine.nextRunAt, now, locale)}` : cadence;
+  return {
+    id: routine.id,
+    name: routine.name,
+    project: projectLabel(routine) || NO_PROJECT_LABEL,
+    kind,
+    // a paused routine is quiet whatever its last run said: it is not counted in the sidebar either
+    logo: paused || inChat ? "idle" : logoOf(kind),
+    when,
+    outcome: outcomePhrase(lastRun, now, locale),
+    paused,
+    inChat,
+  };
+}
+
+export function scheduleRows(summary: RoutinesSummary, now: number, locale?: string): ScheduleRow[] {
+  return summary.routines.map((r) => scheduleRow(r, summary.lastRuns[r.id], now, locale));
+}
+
+export type LastRunFilter = "rep" | "fail" | "ok";
+export const LAST_RUN_CHIPS: ReadonlyArray<{ value: LastRunFilter; label: string }> = [
+  { value: "rep", label: "Report ready" },
+  { value: "fail", label: "Failed" },
+  { value: "ok", label: "Nothing to report" },
+];
+
+export type ScheduleFilter = { project: string | null; last: LastRunFilter | null };
+
+/** The projects that have a schedule, alphabetical, "No project" last: the Project row's chips. */
+export function projectChips(rows: readonly ScheduleRow[]): string[] {
+  return [...new Set(rows.map((r) => r.project))].sort((a, b) => (a === NO_PROJECT_LABEL ? 1 : b === NO_PROJECT_LABEL ? -1 : a.localeCompare(b, undefined, { sensitivity: "base" })));
+}
+
+/** A chosen project that no schedule has any more (the last one was deleted) applies nothing rather than leave an empty list with nothing selected. */
+export function effectiveFilter(rows: readonly ScheduleRow[], f: ScheduleFilter): ScheduleFilter {
+  return { ...f, project: f.project != null && rows.some((r) => r.project === f.project) ? f.project : null };
+}
+
+export function filterRows(rows: readonly ScheduleRow[], f: ScheduleFilter): ScheduleRow[] {
+  return rows.filter((r) => (f.project == null || r.project === f.project) && (f.last == null || r.kind === f.last));
+}
+
+/** One card per project, in the Project row's order. */
+export function groupByProject(rows: readonly ScheduleRow[]): Array<{ project: string; rows: ScheduleRow[] }> {
+  return projectChips(rows).map((project) => ({ project, rows: rows.filter((r) => r.project === project) }));
+}
+
+// ---- the detail ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+export function runLabel(run: Pick<RoutineRun, "status" | "report">): string {
+  switch (run.status) {
+    case "done":
+      return run.report?.outcome === "findings" ? "Report ready" : "Nothing to report";
+    case "failed":
+      return "Failed";
+    case "timed_out":
+      return "Timed out";
+    case "running":
+      return "Running";
+    case "queued":
+      return "Waiting in line";
+    case "needs_input":
+      return "Needs you";
+    case "cancelled":
+      return "Stopped";
+    default:
+      return "Skipped";
+  }
+}
+
+/** What the run found, or why it didn't finish: the line under its outcome. Empty when there is nothing to add. */
+export function runDetail(run: RoutineRun): string {
+  switch (run.status) {
+    case "done":
+      return run.report?.summary.trim() || run.report?.title.trim() || "";
+    case "failed":
+    case "timed_out":
+      return run.error ?? "The run didn’t finish.";
+    case "needs_input":
+      return run.question ?? "";
+    case "skipped":
+      return run.notes[0] ?? "";
+    default:
+      return "";
+  }
+}
+
+export type RunRow = { id: string; kind: LastRunKind; logo: LogoState; when: string; label: string; detail: string; manual: boolean };
+
+/** The runs of a schedule, newest first (the box lists them that way; a page that was joined to an older one is put in order too). */
+export function runRows(runs: readonly RoutineRun[], now: number, locale?: string): RunRow[] {
+  return [...runs].sort((a, b) => at(b) - at(a)).map((run) => {
+    const kind = lastRunKind(run);
+    const ms = at(run);
+    return { id: run.id, kind, logo: logoOf(kind), when: `${dayLabel(ms, now, "long", locale)} at ${clockHM(ms)}`, label: runLabel(run), detail: runDetail(run), manual: run.trigger === "manual" };
+  });
+}
+
+/** The line under the runs: when the next one is (not for a paused schedule or one that runs inside a chat). */
+export function nextRunRow(routine: Routine, now: number, locale?: string): { when: string } | null {
+  if (!routine.enabled || routine.destination.type === "session" || routine.nextRunAt == null) return null;
+  return { when: `${dayLabel(routine.nextRunAt, now, "long", locale)} at ${clockHM(routine.nextRunAt)}` };
+}
+
+export const changePrompt = (name: string): string => `Change the schedule “${name}” to `;
+export const NEW_SCHEDULE_PROMPT = "Every Monday at 9, ";
