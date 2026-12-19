@@ -11,29 +11,19 @@
  * (app left, mockup right).
  */
 
-import { chromium } from "playwright";
-import { existsSync, mkdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { MOCKUP_R9, OUT_DIR, main, preparePage, resultReporter, withBrowser, writeHalves } from "./wmPairs.mjs";
 import { join } from "node:path";
-import { LAUNCH_OPTIONS, RENDERER_DIR, ROOT, preparePage, startStaticServer } from "./harness.mjs";
-import { writeComposite } from "./composite.mjs";
 
-const OUT_DIR = join(ROOT, ".visual-out");
-const MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+const MOCKUP = MOCKUP_R9;
 const VIEWPORT = { width: 1300, height: 1250 };
 const SETTINGS = '[role="dialog"][aria-labelledby="settings-title"]';
 
 /** The mockup's section ids are the app's section ids (general, box, accounts, models, background, sessions, knowledge, research, files, extensions, secrets, voice). */
 const SECTIONS = ["general", "box", "accounts", "models", "background", "sessions", "knowledge", "research", "files", "extensions", "secrets", "voice"];
 
-const log = (m) => process.stdout.write(`[visual:wm-settings] ${m}\n`);
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok });
-  log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
-};
+const { log, check, finish } = resultReporter("wm-settings");
 
-/** What only a real cascade can say about the panel on screen: the one row pattern's geometry, the cards, . */
+/** What only a real cascade can say about the panel on screen: the one row pattern's geometry and the cards. */
 const measure = (page) =>
   page.evaluate(() => {
     const root = document.querySelector('[role="dialog"][aria-labelledby="settings-title"]');
@@ -263,39 +253,20 @@ async function gateCheck(browser, baseURL, scheme) {
   }
 }
 
-async function main() {
-  if (!existsSync(join(RENDERER_DIR, "index.html"))) throw new Error(`no built renderer at ${RENDERER_DIR}: run \`npm run build\` first`);
-  mkdirSync(OUT_DIR, { recursive: true });
-  const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
-  const browser = await chromium.launch(LAUNCH_OPTIONS);
-  try {
+main("wm-settings", async () => {
+  await withBrowser(MOCKUP, async (browser, baseURL) => {
     for (const scheme of ["light", "dark"]) {
       for (const section of SECTIONS) {
         if (only && !only.includes(section)) continue;
         const stem = `wm-settings-${section}-${scheme}`;
         const app = await shootApp(browser, baseURL, { scheme, section });
         const mock = await shootMockup(browser, baseURL, { scheme, section });
-        await writeFile(join(OUT_DIR, `${stem}.app.png`), app);
-        await writeFile(join(OUT_DIR, `${stem}.mockup.png`), mock);
-        await writeComposite(app, mock, join(OUT_DIR, `${stem}.compare.png`));
+        await writeHalves(stem, app, mock);
         log(`${stem} → .visual-out/${stem}.compare.png`);
       }
     }
     await modalCheck(browser, baseURL);
     for (const scheme of ["light", "dark"]) await gateCheck(browser, baseURL, scheme);
-  } finally {
-    await browser.close();
-    server.close();
-  }
-  const failed = results.filter((r) => !r.ok);
-  log(`${results.length - failed.length}/${results.length} checks passed`);
-  if (failed.length) {
-    for (const f of failed) log(`FAILED: ${f.name}`);
-    process.exit(1);
-  }
-}
-
-main().catch((e) => {
-  process.stderr.write(`[visual:wm-settings] FAILED: ${e?.stack ?? e}\n`);
-  process.exit(1);
+  });
+  finish();
 });

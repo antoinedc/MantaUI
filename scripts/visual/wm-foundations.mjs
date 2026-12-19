@@ -19,25 +19,11 @@
  * is a different DOM, so the pair is the same specimen drawn by each: the mockup's own classes on its own tokens against the component on the app's.
  */
 
-import { chromium } from "playwright";
-import { existsSync, mkdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { LAUNCH_OPTIONS, RENDERER_DIR, ROOT, preparePage, startStaticServer } from "./harness.mjs";
-import { writeComposite } from "./composite.mjs";
+import { MOCKUP_R9, MOCKUP_READY, main, preparePage, resultReporter, withBrowser, writeHalves } from "./wmPairs.mjs";
 
-const OUT_DIR = join(ROOT, ".visual-out");
-const MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+const MOCKUP = MOCKUP_R9;
 const VIEWPORT = { width: 1300, height: 900 };
-/** The mockup hides every screen but the open one. */
-const MOCKUP_READY = "main.screen:not([hidden])";
-
-const log = (m) => process.stdout.write(`[visual:wm] ${m}\n`);
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok });
-  log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
-};
+const { log, check, finish } = resultReporter("wm");
 
 const galleryUrl = (base, query = "") => `${base}/app/index.html?demo&desktop&gallery=wm-primitives${query}`;
 const READY = '[data-testid="wm-gallery"]';
@@ -251,8 +237,6 @@ const SPECS = [
 ];
 
 async function partB(browser, baseURL) {
-  mkdirSync(OUT_DIR, { recursive: true });
-  if (!existsSync(join(ROOT, MOCKUP))) throw new Error(`missing mockup ${MOCKUP}`);
   for (const scheme of ["light", "dark"]) {
     for (const spec of SPECS) {
       const shoot = async (url, o) => {
@@ -270,39 +254,21 @@ async function partB(browser, baseURL) {
       const app = await shoot(galleryUrl(baseURL, `${spec.query ?? ""}`), { ready: spec.ready, final: spec.final, region: spec.region });
       const mock = await shoot(`${baseURL}/${MOCKUP}`, { ready: MOCKUP_READY, final: MOCKUP_READY, region: spec.mockupRegion, actions: spec.mockupActions });
       const stem = `wm-${spec.id}-${scheme}`;
-      await writeFile(join(OUT_DIR, `${stem}.app.png`), app.png);
-      await writeFile(join(OUT_DIR, `${stem}.mockup.png`), mock.png);
-      await writeComposite(app.png, mock.png, join(OUT_DIR, `${stem}.compare.png`));
+      await writeHalves(stem, app.png, mock.png);
       const d = (a, b) => `${b - a > 0 ? "+" : ""}${Math.round(b - a)}`;
       log(`${stem}: app ${Math.round(app.box.width)}×${Math.round(app.box.height)} · mockup ${Math.round(mock.box.width)}×${Math.round(mock.box.height)} (width ${d(app.box.width, mock.box.width)}, height ${d(app.box.height, mock.box.height)})  → .visual-out/${stem}.compare.png`);
     }
   }
 }
 
-async function main() {
-  if (!existsSync(join(RENDERER_DIR, "index.html"))) throw new Error(`no built renderer at ${RENDERER_DIR}: run \`npm run build\` first`);
-  const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
-  const browser = await chromium.launch(LAUNCH_OPTIONS);
-  try {
+main("wm", async () => {
+  await withBrowser(MOCKUP, async (browser, baseURL) => {
     if (process.argv.includes("--only-b")) await partB(browser, baseURL);
     else if (process.argv.includes("--only-a")) await partA(browser, baseURL);
     else {
       await partA(browser, baseURL);
       await partB(browser, baseURL);
     }
-  } finally {
-    await browser.close();
-    server.close();
-  }
-  const failed = results.filter((r) => !r.ok);
-  log(`${results.length - failed.length}/${results.length} checks passed`);
-  if (failed.length) {
-    for (const f of failed) log(`FAILED: ${f.name}`);
-    process.exit(1);
-  }
-}
-
-main().catch((e) => {
-  process.stderr.write(`[visual:wm] FAILED: ${e?.stack ?? e}\n`);
-  process.exit(1);
+  });
+  finish();
 });

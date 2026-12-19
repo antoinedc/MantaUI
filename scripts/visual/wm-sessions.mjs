@@ -20,30 +20,13 @@
  * and terminal bars still reads "Envie · Sessions" in full.
  */
 
-import { chromium } from "playwright";
-import { existsSync, mkdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { LAUNCH_OPTIONS, RENDERER_DIR, ROOT, preparePage, startStaticServer } from "./harness.mjs";
-import { writeComposite } from "./composite.mjs";
+import { MOCKUP_R9, NARROW, checksPage, main, narrowChecks, reporter, runSpecPairs } from "./wmPairs.mjs";
 
-const OUT_DIR = join(ROOT, ".visual-out");
-const MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+const MOCKUP = MOCKUP_R9;
 const WIDE = { width: 1300, height: 1500 };
 const SHORT = { width: 1300, height: 900 };
-const NARROW = { width: 390, height: 844 };
-const log = (m) => process.stdout.write(`[visual:wm-sessions] ${m}\n`);
-const failures = [];
-const check = (name, ok, detail = "") => {
-  log(`  ${ok ? "ok  " : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
-  if (!ok) failures.push(name);
-};
-
-const appUrl = (base) => `${base}/app/index.html?demo&desktop&wmsessions`;
-const mockupScheme = (page) =>
-  page.evaluate(() => {
-    document.documentElement.style.colorScheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  });
+const report = reporter("wm-sessions");
+const { log, check } = report;
 
 const home = (page) => page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible", timeout: 30_000 });
 /** Envie's Sessions tab. */
@@ -97,25 +80,9 @@ const SPECS = [
   { id: "session-narrow", viewport: NARROW, app: { actions: openAgent, region: "body" }, mock: { hash: "#session", ready: "main#session:not([hidden]) .sesshead", region: "body" } },
 ];
 
-async function regionShot(page, region) {
-  if (typeof region === "string") {
-    const loc = page.locator(region);
-    return { png: await loc.screenshot(), box: await loc.boundingBox() };
-  }
-  const boxes = await Promise.all(region.union.map((s) => page.locator(s).first().boundingBox()));
-  const x = Math.min(...boxes.map((b) => b.x));
-  const y = Math.min(...boxes.map((b) => b.y));
-  const clip = { x, y, width: Math.max(...boxes.map((b) => b.x + b.width)) - x, height: Math.max(...boxes.map((b) => b.y + b.height)) - y };
-  return { png: await page.screenshot({ clip }), box: clip };
-}
-
 /** What a jsdom test cannot say: the native dialogs' Esc and light dismiss, focus return, the fold with the keyboard, pinned and full-height layout, overflow. */
 async function browserChecks(browser, baseURL, scheme) {
-  const ctx = await browser.newContext({ viewport: SHORT, colorScheme: scheme, reducedMotion: "reduce" });
-  const page = await ctx.newPage();
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(String(e)));
-  await preparePage(page, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: (p) => openContext(p) });
+  const { ctx, page, errors } = await checksPage(browser, baseURL, { viewport: SHORT, scheme, open: (p) => openContext(p) });
   log(`browser checks (${scheme})`);
 
   const question = page.locator('[data-testid="wm-decision"] .wm-ask-link').first();
@@ -136,11 +103,7 @@ async function browserChecks(browser, baseURL, scheme) {
   await ctx.close();
 
   // the Sessions tab and the session view
-  const sctx = await browser.newContext({ viewport: SHORT, colorScheme: scheme, reducedMotion: "reduce" });
-  const sp = await sctx.newPage();
-  const serrors = [];
-  sp.on("pageerror", (e) => serrors.push(String(e)));
-  await preparePage(sp, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: openSessions });
+  const { ctx: sctx, page: sp, errors: serrors } = await checksPage(browser, baseURL, { viewport: SHORT, scheme, open: openSessions });
   const fold = sp.locator("details.wm-fold");
   check("the finished sessions are folded to begin with", (await fold.evaluate((d) => d.open)) === false);
   await fold.locator("summary").focus();
@@ -171,9 +134,7 @@ async function browserChecks(browser, baseURL, scheme) {
   await sctx.close();
 
   // the terminal fills the page under its bar
-  const tctx = await browser.newContext({ viewport: SHORT, colorScheme: scheme, reducedMotion: "reduce" });
-  const tp = await tctx.newPage();
-  await preparePage(tp, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: openTerm });
+  const { ctx: tctx, page: tp } = await checksPage(browser, baseURL, { viewport: SHORT, scheme, open: openTerm });
   const fit = await tp.evaluate(() => {
     const bar = document.querySelector('[data-testid="wm-session-bar"]').getBoundingClientRect();
     const term = document.querySelector(".xterm").getBoundingClientRect();
@@ -182,78 +143,14 @@ async function browserChecks(browser, baseURL, scheme) {
   check("the terminal starts under its bar and runs to the bottom of the window", Math.abs(fit.gap) <= 12 && fit.bottom <= 12, JSON.stringify(fit));
   await tctx.close();
 
-  for (const [name, open] of [["sessions", openSessions], ["session", openAgent], ["term", openTerm]]) {
-    const nctx = await browser.newContext({ viewport: NARROW, colorScheme: scheme, reducedMotion: "reduce" });
-    const np = await nctx.newPage();
-    await preparePage(np, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: open });
-    const overflow = await np.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    check(`390 px (${name}): no sideways overflow`, overflow <= 0, `${overflow}px`);
-    if (name !== "sessions") {
-      // the way back keeps its whole name: not shrunk to a letter, not cut
-      const back = await np.locator(".wm-crumb-btn").evaluate((b) => ({ text: b.textContent, w: Math.round(b.getBoundingClientRect().width), cut: b.scrollWidth > b.clientWidth }));
-      check(`390 px (${name}): the back link reads in full ("Envie · Sessions")`, back.text === "Envie · Sessions" && back.w >= 90 && !back.cut, JSON.stringify(back));
-      const inside = await np.evaluate(() => [...document.querySelectorAll('[data-testid="wm-session-bar"] *')].every((e) => e.getBoundingClientRect().right <= innerWidth + 1));
-      check(`390 px (${name}): the whole bar, buttons included, is inside the window`, inside);
-    }
-    await nctx.close();
-  }
+  await narrowChecks(browser, baseURL, scheme, check, [["sessions", openSessions], ["session", openAgent], ["term", openTerm]], async (np, name) => {
+    if (name === "sessions") return;
+    // the way back keeps its whole name: not shrunk to a letter, not cut
+    const back = await np.locator(".wm-crumb-btn").evaluate((b) => ({ text: b.textContent, w: Math.round(b.getBoundingClientRect().width), cut: b.scrollWidth > b.clientWidth }));
+    check(`390 px (${name}): the back link reads in full ("Envie · Sessions")`, back.text === "Envie · Sessions" && back.w >= 90 && !back.cut, JSON.stringify(back));
+    const inside = await np.evaluate(() => [...document.querySelectorAll('[data-testid="wm-session-bar"] *')].every((e) => e.getBoundingClientRect().right <= innerWidth + 1));
+    check(`390 px (${name}): the whole bar, buttons included, is inside the window`, inside);
+  });
 }
 
-async function main() {
-  if (!existsSync(join(RENDERER_DIR, "index.html"))) throw new Error(`no built renderer at ${RENDERER_DIR}: run \`npm run build\` first`);
-  if (!existsSync(join(ROOT, MOCKUP))) throw new Error(`missing mockup ${MOCKUP}`);
-  mkdirSync(OUT_DIR, { recursive: true });
-  const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
-  const browser = await chromium.launch(LAUNCH_OPTIONS);
-  try {
-    for (const scheme of ["light", "dark"]) {
-      for (const spec of SPECS) {
-        const shoot = async (url, o, isMock, ready) => {
-          const context = await browser.newContext({ viewport: spec.viewport, deviceScaleFactor: 1, reducedMotion: "reduce", colorScheme: scheme });
-          const page = await context.newPage();
-          const errors = [];
-          page.on("pageerror", (e) => errors.push(String(e)));
-          page.on("console", (m) => m.type() === "error" && errors.push(`console: ${m.text()}`));
-          try {
-            await preparePage(page, {
-              url,
-              readySelector: ready,
-              actions: async (p) => {
-                if (isMock) {
-                  await p.evaluate((hash) => { location.hash = hash; }, o.hash);
-                  await p.waitForSelector(o.ready, { state: "attached" });
-                  await mockupScheme(p);
-                }
-                if (o.actions) await o.actions(p);
-                await p.waitForTimeout(250);
-              },
-              finalSelector: isMock ? o.ready : undefined,
-            });
-            return await regionShot(page, o.region);
-          } catch (e) {
-            throw new Error(`${spec.id} ${isMock ? "mockup" : "app"}: ${e?.message ?? e}\n  page errors: ${errors.join(" | ") || "none"}`);
-          } finally {
-            await context.close();
-          }
-        };
-        const app = await shoot(appUrl(baseURL), spec.app, false, '[data-screen="session"]');
-        const mock = await shoot(`${baseURL}/${MOCKUP}`, spec.mock, true, "main.screen:not([hidden])");
-        const stem = `wm-sessions-${spec.id}-${scheme}`;
-        await writeFile(join(OUT_DIR, `${stem}.app.png`), app.png);
-        await writeFile(join(OUT_DIR, `${stem}.mockup.png`), mock.png);
-        await writeComposite(app.png, mock.png, join(OUT_DIR, `${stem}.compare.png`));
-        log(`${stem}: app ${Math.round(app.box.width)}×${Math.round(app.box.height)} · mockup ${Math.round(mock.box.width)}×${Math.round(mock.box.height)}  → .visual-out/${stem}.compare.png`);
-      }
-      await browserChecks(browser, baseURL, scheme);
-    }
-  } finally {
-    await browser.close();
-    server.close();
-  }
-  if (failures.length) throw new Error(`${failures.length} browser check(s) failed: ${failures.join("; ")}`);
-}
-
-main().catch((e) => {
-  process.stderr.write(`[visual:wm-sessions] FAILED: ${e?.stack ?? e}\n`);
-  process.exit(1);
-});
+main("wm-sessions", () => runSpecPairs({ prefix: "wm-sessions", mockup: MOCKUP, specs: SPECS, report, browserChecks, stemPrefix: "wm-sessions" }));

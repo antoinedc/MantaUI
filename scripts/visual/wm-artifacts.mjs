@@ -16,29 +16,12 @@
  * the title, selected chips are filled with the accent, and nothing overflows sideways at 390 px.
  */
 
-import { chromium } from "playwright";
-import { existsSync, mkdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { LAUNCH_OPTIONS, RENDERER_DIR, ROOT, preparePage, startStaticServer } from "./harness.mjs";
-import { writeComposite } from "./composite.mjs";
+import { NARROW, checksPage, main, narrowChecks, reporter, runSpecPairs } from "./wmPairs.mjs";
 
-const OUT_DIR = join(ROOT, ".visual-out");
 const MOCKUP = "docs/superpowers/specs/work-modes/r7/app.html";
 const WIDE = { width: 1300, height: 1500 };
-const NARROW = { width: 390, height: 844 };
-const log = (m) => process.stdout.write(`[visual:wm-artifacts] ${m}\n`);
-const failures = [];
-const check = (name, ok, detail = "") => {
-  log(`  ${ok ? "ok  " : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
-  if (!ok) failures.push(name);
-};
-
-const appUrl = (base, extra = "") => `${base}/app/index.html?demo&desktop${extra}`;
-const mockupScheme = (page) =>
-  page.evaluate(() => {
-    document.documentElement.style.colorScheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  });
+const report = reporter("wm-artifacts");
+const { log, check } = report;
 
 const home = (page) => page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible", timeout: 30_000 });
 /** Envie's Artifacts tab. */
@@ -89,25 +72,9 @@ const SPECS = [
   { id: "all-narrow", viewport: NARROW, app: { actions: (p) => openAll(p, true), region: "body" }, mock: { hash: "#artifacts-all", ready: "main#artifacts-all:not([hidden]) .arow", region: "body" } },
 ];
 
-async function regionShot(page, region) {
-  if (typeof region === "string") {
-    const loc = page.locator(region);
-    return { png: await loc.screenshot(), box: await loc.boundingBox() };
-  }
-  const boxes = await Promise.all(region.union.map((s) => page.locator(s).first().boundingBox()));
-  const x = Math.min(...boxes.map((b) => b.x));
-  const y = Math.min(...boxes.map((b) => b.y));
-  const clip = { x, y, width: Math.max(...boxes.map((b) => b.x + b.width)) - x, height: Math.max(...boxes.map((b) => b.y + b.height)) - y };
-  return { png: await page.screenshot({ clip }), box: clip };
-}
-
 /** What a jsdom test cannot say: widths and alignment, the native dialog's Esc and light dismiss, focus return, overflow. */
 async function browserChecks(browser, baseURL, scheme) {
-  const ctx = await browser.newContext({ viewport: { width: 1300, height: 900 }, colorScheme: scheme, reducedMotion: "reduce" });
-  const page = await ctx.newPage();
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(String(e)));
-  await preparePage(page, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: (p) => openAll(p) });
+  const { ctx, page, errors } = await checksPage(browser, baseURL, { viewport: { width: 1300, height: 900 }, scheme, open: (p) => openAll(p) });
   log(`browser checks (${scheme})`);
 
   const prim = await page.evaluate(() => [...document.querySelectorAll(".wm-abtn")].filter((e) => e.tagName === "BUTTON").map((b) => { const r = b.getBoundingClientRect(); return { w: Math.round(r.width), right: Math.round(r.right) }; }));
@@ -139,71 +106,7 @@ async function browserChecks(browser, baseURL, scheme) {
   check("no page errors", errors.length === 0, errors.join(" | "));
   await ctx.close();
 
-  for (const [name, open] of [["tab", openTab], ["all", (p) => openAll(p, true)]]) {
-    const nctx = await browser.newContext({ viewport: NARROW, colorScheme: scheme, reducedMotion: "reduce" });
-    const np = await nctx.newPage();
-    await preparePage(np, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: open });
-    const overflow = await np.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    check(`390 px (${name}): no sideways overflow`, overflow <= 0, `${overflow}px`);
-    await nctx.close();
-  }
+  await narrowChecks(browser, baseURL, scheme, check, [["tab", openTab], ["all", (p) => openAll(p, true)]]);
 }
 
-async function main() {
-  if (!existsSync(join(RENDERER_DIR, "index.html"))) throw new Error(`no built renderer at ${RENDERER_DIR}: run \`npm run build\` first`);
-  if (!existsSync(join(ROOT, MOCKUP))) throw new Error(`missing mockup ${MOCKUP}`);
-  mkdirSync(OUT_DIR, { recursive: true });
-  const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
-  const browser = await chromium.launch(LAUNCH_OPTIONS);
-  try {
-    for (const scheme of ["light", "dark"]) {
-      for (const spec of SPECS) {
-        const shoot = async (url, o, isMock, ready) => {
-          const context = await browser.newContext({ viewport: spec.viewport, deviceScaleFactor: 1, reducedMotion: "reduce", colorScheme: scheme });
-          const page = await context.newPage();
-          const errors = [];
-          page.on("pageerror", (e) => errors.push(String(e)));
-          page.on("console", (m) => m.type() === "error" && errors.push(`console: ${m.text()}`));
-          try {
-            await preparePage(page, {
-              url,
-              readySelector: ready,
-              actions: async (p) => {
-                if (isMock) {
-                  await p.evaluate((hash) => { location.hash = hash; }, o.hash);
-                  await p.waitForSelector(o.ready, { state: "attached" });
-                  await mockupScheme(p);
-                }
-                if (o.actions) await o.actions(p);
-                await p.waitForTimeout(250);
-              },
-              finalSelector: isMock ? o.ready : undefined,
-            });
-            return await regionShot(page, o.region);
-          } catch (e) {
-            throw new Error(`${spec.id} ${isMock ? "mockup" : "app"}: ${e?.message ?? e}\n  page errors: ${errors.join(" | ") || "none"}`);
-          } finally {
-            await context.close();
-          }
-        };
-        const app = await shoot(appUrl(baseURL), spec.app, false, '[data-screen="session"]');
-        const mock = await shoot(`${baseURL}/${MOCKUP}`, spec.mock, true, "main.screen:not([hidden])");
-        const stem = `wm-artifacts-${spec.id}-${scheme}`;
-        await writeFile(join(OUT_DIR, `${stem}.app.png`), app.png);
-        await writeFile(join(OUT_DIR, `${stem}.mockup.png`), mock.png);
-        await writeComposite(app.png, mock.png, join(OUT_DIR, `${stem}.compare.png`));
-        log(`${stem}: app ${Math.round(app.box.width)}×${Math.round(app.box.height)} · mockup ${Math.round(mock.box.width)}×${Math.round(mock.box.height)}  → .visual-out/${stem}.compare.png`);
-      }
-      await browserChecks(browser, baseURL, scheme);
-    }
-  } finally {
-    await browser.close();
-    server.close();
-  }
-  if (failures.length) throw new Error(`${failures.length} browser check(s) failed: ${failures.join("; ")}`);
-}
-
-main().catch((e) => {
-  process.stderr.write(`[visual:wm-artifacts] FAILED: ${e?.stack ?? e}\n`);
-  process.exit(1);
-});
+main("wm-artifacts", () => runSpecPairs({ prefix: "wm-artifacts", mockup: MOCKUP, specs: SPECS, report, browserChecks, stemPrefix: "wm-artifacts" }));
