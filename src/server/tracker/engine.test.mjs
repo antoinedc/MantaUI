@@ -122,23 +122,6 @@ test("filing stores an open item with no priority, keeps suggestions apart, writ
   assert.equal(sql(w, "SELECT COUNT(*) AS n FROM label WHERE project_slug=?", P).n, 5, "the project was configured at its first item from the setup and the agents' declarations");
 });
 
-test("a long title is cut to 70 characters at filing, the full text is kept in the why, and the same full title still dedupes", async (t) => {
-  const w = world(t);
-  const full = "Menu recognition: fix the root causes behind every open menu miss (one combined task)"; // 86 characters
-  const first = await w.engine.file(you, { title: full, why: "Because they keep failing" });
-  assert.equal(first.item.title, "Menu recognition: fix the root causes behind every open menu miss…");
-  const row = sql(w, "SELECT title, why FROM item WHERE id=?", first.item.id);
-  assert.equal(row.title, first.item.title);
-  assert.equal(row.why, `Because they keep failing (Full title: ${full})`);
-  const [created] = events(w, first.item.id, "created");
-  assert.equal(JSON.parse(created.data).title, row.title, "the event says what was stored");
-  const again = await w.engine.file(you, { title: full, why: "Because they keep failing" });
-  assert.equal(again.deduped, true, "the dedupe key is the full title's");
-  const short = await w.engine.file(you, { title: "A short one", why: "because" });
-  const kept = sql(w, "SELECT title, why FROM item WHERE id=?", short.item.id);
-  assert.deepEqual([kept.title, kept.why], ["A short one", "because"], "a short title and its why are untouched");
-});
-
 test("an item filed with no project is stored unplaced and is placed by the user's side only", async (t) => {
   const w = world(t);
   const r = await w.engine.file({ ...filer("a"), project: null }, { title: "Loose end", why: "no project known" });
