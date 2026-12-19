@@ -39,7 +39,7 @@ import { OutputWell } from "./OutputWell";
 import { TaskCard } from "./TaskCard";
 import { BackgroundResultCard } from "./BackgroundCards";
 import { TopicOutcomeCard, isTopicOutcomePart } from "./topics/OutcomeCard";
-import { isBackgroundResultPart } from "./backgroundRun";
+import { isBackgroundResultPart, type BackgroundResultPart } from "./backgroundRun";
 import { ResultStatusLine } from "./work/TaskStatusLine";
 import { useWorkModes } from "./work/workModes";
 import { CardMount } from "./components/CardMount";
@@ -93,8 +93,7 @@ export const AssistantPart = memo(function AssistantPart({
   // still (`initial={false}` → nothing moves).
   entering?: boolean;
 }) {
-  const workModes = useWorkModes();
-  const body = renderAssistantPart(part, showThinking, defaultExpanded, workModes, at);
+  const body = renderAssistantPart(part, showThinking, defaultExpanded, at);
   if (body == null) return null;
   // The motion goes on an ALWAYS-PRESENT wrapper rather than the part's own
   // root because the roots are shared primitives (ToolCard, OutputWell) that
@@ -116,11 +115,15 @@ export const AssistantPart = memo(function AssistantPart({
   );
 });
 
+/** A finished background run: today's card, or with the switch on a status line that expands on its own (work/TaskStatusLine.tsx). Only this part asks for the switch, not every part of every reply. */
+function BackgroundResult({ part, at }: { part: BackgroundResultPart; at: number | null }) {
+  return useWorkModes() ? <ResultStatusLine part={part} at={at} /> : <BackgroundResultCard part={part} />;
+}
+
 function renderAssistantPart(
   part: OpencodePart,
   showThinking: boolean,
   defaultExpanded = false,
-  workModes = false,
   at: number | null = null,
 ): React.ReactElement | null {
   if (part.type === "text") {
@@ -167,8 +170,7 @@ function renderAssistantPart(
   // A finished background run (v2-next N4): a command / skill / `task`
   // subagent that ran in its own session and posted its result back here.
   if (isBackgroundResultPart(part)) {
-    // Work modes: a status line, which expands on its own (work/TaskStatusLine.tsx), instead of the card.
-    return workModes ? <ResultStatusLine part={part} at={at} /> : <BackgroundResultCard part={part} />;
+    return <BackgroundResult part={part} at={at} />;
   }
 
   // A topic's outcome (consolidated work, phase 3): the box posts the part with the topic id only; the card draws from the thread.

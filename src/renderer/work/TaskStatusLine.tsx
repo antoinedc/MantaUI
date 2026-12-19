@@ -13,7 +13,7 @@ import { ClampedMarkdown } from "../ClampedMarkdown";
 import { ArchitectChanges } from "../ArchitectChanges";
 import { OpenQuestionsByJobContext, useOpenSession } from "../BackgroundCards";
 import { usePackageAgents } from "../packageAgents";
-import { ARCHITECT_AGENT_KEY, packageAgentDisplayName, rootJobOf } from "../agentDispatch";
+import { ARCHITECT_AGENT_KEY, PACKAGE_AGENT_PREFIX, rootJobOf } from "../agentDispatch";
 import { findJobById } from "../jobProgress";
 import { useStore } from "../store";
 import { useTaskModelLabel } from "../taskModel";
@@ -33,6 +33,10 @@ import { openWorkItem } from "./taskPanelStore";
 import { agentSlug, type TaskFacts, type TaskQuery } from "./taskIndex";
 import { lineSentence, lineWords, whoRanIt, type LineState } from "./taskLines";
 import { useTaskFacts } from "./WorkChatProvider";
+
+/** The agent list's name for an opencode agent key (`agent-dev`); null while the list isn't read or doesn't have it, so a fuller name (the box's feed) can still be used before the bare slug. */
+const listedName = (agents: ReadonlyArray<{ slug: string; name: string }> | null, key: string | null | undefined): string | null =>
+  key?.startsWith(PACKAGE_AGENT_PREFIX) ? (agents?.find((a) => a.slug === key.slice(PACKAGE_AGENT_PREFIX.length))?.name ?? null) : null;
 
 /** What the pill and its body are drawn from. */
 type LineModel = {
@@ -78,7 +82,7 @@ function TaskLine({ m }: { m: LineModel }) {
   const modelLabel = useTaskModelLabel(m.model ?? facts?.model);
   const { open, busy, error } = useOpenSession(m.canOpen ? m.jobId : null);
   const words = lineWords(m.state);
-  const who = whoRanIt(m.agentName ?? facts?.agentName, modelLabel);
+  const who = whoRanIt(m.agentName ?? facts?.agentName ?? m.agent, modelLabel);
   return (
     <Pill slot={`task:${m.key}`} tone={words.tone} sentence={lineSentence(m.title, words)} at={m.at}>
       <p className="wm-st-who">
@@ -120,7 +124,7 @@ const RunLine = memo(function RunLine({ card }: { card: BackgroundCard }) {
   const { agents } = usePackageAgents();
   const questions = job ? (questionsByJob?.get(rootJobOf(job)) ?? 0) : 0;
   const title = job?.title?.trim() || card.request || card.name;
-  const agentName = card.agentName ?? packageAgentDisplayName(job?.agent ?? undefined, agents);
+  const agentName = card.agentName ?? listedName(agents, job?.agent);
   const phase: LineState["phase"] =
     card.kind === "running" ? (card.paused ? "paused" : "running") : card.kind === "failed" ? "not-started" : card.kind;
   return (
@@ -160,8 +164,8 @@ export const ResultStatusLine = memo(function ResultStatusLine({ part, at }: { p
   const jobId = useStore((s) => part.jobId || s.jobs[part.childSessionId]?.id || null);
   const job = useStore((s) => (jobId ? findJobById(s.jobs, jobId) : undefined));
   const { agents } = usePackageAgents();
-  const agentName = packageAgentDisplayName(part.agent, agents);
-  const title = job?.title?.trim() || part.name || agentName || "Background task";
+  const agentName = listedName(agents, part.agent);
+  const title = job?.title?.trim() || part.name || agentName || agentSlug(part.agent) || "Background task";
   const text = cleanResultText(part.text).trim();
   const lines = [describeExceededActions(part.exceededActions), describeToldActions(part.toldActions), describeBlockedActions(part.blockedActions)].filter((l): l is string => !!l);
   const body = (

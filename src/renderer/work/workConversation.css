@@ -315,6 +315,15 @@
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand-2, var(--accent)) 60%, transparent);
   animation: wm-message-hl 2.4s ease-out;
 }
+/* a message of yours is the bubble, not the full-width row it sits in */
+.wm-message-hl:has([data-user-bubble]) {
+  box-shadow: none;
+  animation: none;
+}
+.wm-message-hl [data-user-bubble] {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand-2, var(--accent)) 60%, transparent);
+  animation: wm-message-hl 2.4s ease-out;
+}
 @keyframes wm-message-hl {
   0%,
   80% {
@@ -325,7 +334,8 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .wm-message-hl {
+  .wm-message-hl,
+  .wm-message-hl [data-user-bubble] {
     animation: none;
   }
 }
