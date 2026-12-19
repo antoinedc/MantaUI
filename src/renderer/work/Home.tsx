@@ -2,15 +2,14 @@
 // and a card per project with its 24-hour strip. A section with nothing in it is not drawn, and nothing announces that it is empty. Loading is the delayed loader; a read that fails is
 // one calm line with Retry. No projects at all is today's "new project" screen.
 //
-// A project card opens the project's Conversation until the project page exists (P2).
+// A project card opens the project's page (P2).
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import type { NeedsYou } from "../../shared/types";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { nowMs } from "../clock";
 import { leadAgent } from "../agentDispatch";
 import { usePackageAgents } from "../packageAgents";
-import { openFailure, openProject } from "../shell/openProject";
 import { WmMenuButton } from "../shell/WmNarrow";
 import { useStore } from "../store";
 import { NeedsSection } from "./NeedsSection";
@@ -20,7 +19,7 @@ import { StatusLogo } from "./StatusLogo";
 import { cardSentence, greeting, homeLede, logoForStatus, stripBars } from "./homeView";
 import { useWorkRead } from "./useWorkRead";
 
-export function Home({ needs, onOpenNeedsPage, onOpenMenu, menuOpen = false }: {
+export function Home({ needs, onOpenNeedsPage, onOpenProject, onOpenMenu, menuOpen = false }: {
   /** The narrow layout's ≡ (the sidebar is behind it): drawn in the top bar when given. */
   onOpenMenu?: () => void;
   menuOpen?: boolean;
@@ -28,15 +27,15 @@ export function Home({ needs, onOpenNeedsPage, onOpenMenu, menuOpen = false }: {
   needs: AgentsRead<NeedsYou>;
   /** Today's Needs you page, for what the decision card can't answer. */
   onOpenNeedsPage: () => void;
+  /** A project card was pressed: its page opens. */
+  onOpenProject: (slug: string) => void;
 }) {
   const home = useWorkRead(() => window.api.workHome(), 0);
   const ready = useWorkRead(() => window.api.artifactsReady(), 0, { artifacts: true });
   const { agents } = usePackageAgents();
   const lead = leadAgent(agents);
-  const pushAppToast = useStore((s) => s.pushAppToast);
   const createDraft = useStore((s) => s.createDraft);
   const hasProjectDraft = useStore((s) => s.drafts.some((d) => d.mode === "new-project"));
-  const [opening, setOpening] = useState<string | null>(null);
 
   const data = home.data;
   const names = useMemo(() => new Map((data?.projects ?? []).map((p) => [p.slug, p.name])), [data]);
@@ -45,18 +44,6 @@ export function Home({ needs, onOpenNeedsPage, onOpenMenu, menuOpen = false }: {
   useEffect(() => {
     if (noProjects && !hasProjectDraft) createDraft("new-project");
   }, [noProjects, hasProjectDraft, createDraft]);
-
-  const open = async (slug: string, name: string) => {
-    if (opening) return;
-    setOpening(slug);
-    try {
-      await openProject(slug);
-    } catch (e) {
-      pushAppToast({ tone: "error", message: openFailure(name, e) });
-    } finally {
-      setOpening(null);
-    }
-  };
 
   const lede = data ? homeLede(data) : null;
 
@@ -86,7 +73,7 @@ export function Home({ needs, onOpenNeedsPage, onOpenMenu, menuOpen = false }: {
                   {data.projects.map((p) => {
                     const sentence = cardSentence(p.facts);
                     return (
-                      <button key={p.slug} type="button" className="wm-card wm-pc" data-testid="wm-project-card" data-slug={p.slug} aria-busy={opening === p.slug || undefined} disabled={opening != null && opening !== p.slug} onClick={() => void open(p.slug, p.name)}>
+                      <button key={p.slug} type="button" className="wm-card wm-pc" data-testid="wm-project-card" data-slug={p.slug} onClick={() => onOpenProject(p.slug)}>
                         <span className="wm-pc-h">
                           <StatusLogo state={logoForStatus(p.status)} still />
                           {p.name}

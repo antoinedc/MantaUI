@@ -4,7 +4,7 @@
 //
 // Team opens the new Team page (P7); Schedules opens today's Routines pane and Settings today's panel until they are rebuilt (P8, P10): no row leads nowhere. Artifacts has no row until its screen exists (P3), and Schedules
 // has no count until the box counts failed runs nobody picked up (S2, P8): a control or a number with nothing behind it is not drawn (UI build plan §0 rule 2).
-// A project's row opens the project's Conversation until the project page exists (P2).
+// A project's row opens the project's page (P2): its Overview.
 
 import { useState } from "react";
 import { useStore } from "../store";
@@ -15,10 +15,10 @@ import mantaMark from "../assets/manta-mark-128.png";
 import { StatusLogo } from "../work/StatusLogo";
 import { railProjects } from "../work/homeView";
 import { useWorkRead } from "../work/useWorkRead";
-import { openFailure, openManta, openProject, useOpenedProject } from "./openProject";
+import { openFailure, openManta, useOpenedProject } from "./openProject";
 
-/** Which full-pane page is open (Home and Team are the new shell's own; Schedules is today's page; Settings today's panel); null when a conversation is on screen. */
-export type RailPage = "home" | "team" | "schedules" | "settings" | null;
+/** Which full-pane page is open (Home, Team and a project's page are the new shell's own; Schedules is today's page; Settings today's panel); null when a conversation is on screen. */
+export type RailPage = "home" | "project" | "team" | "schedules" | "settings" | null;
 
 const Icon = ({ d, extra }: { d: string; extra?: string }) => (
   <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -27,11 +27,14 @@ const Icon = ({ d, extra }: { d: string; extra?: string }) => (
   </svg>
 );
 
-export function WmRail({ page, onHome, onTeam, onSchedules, onSettings, onNewProject, onNavigate }: {
+export function WmRail({ page, projectSlug = null, onHome, onOpenProject, onTeam, onSchedules, onSettings, onNewProject, onNavigate }: {
   page: RailPage;
+  /** The project whose page is open (`page` is "project"). */
+  projectSlug?: string | null;
   /** Called when a row is pressed, whatever it does: the narrow layout's drawer closes on it. */
   onNavigate?: () => void;
   onHome: () => void;
+  onOpenProject: (slug: string) => void;
   onTeam: () => void;
   onSchedules: () => void;
   onSettings: () => void;
@@ -111,10 +114,9 @@ export function WmRail({ page, onHome, onTeam, onSchedules, onSettings, onNewPro
           className="wm-nav"
           data-testid="wm-rail-project"
           data-slug={p.slug}
-          aria-current={current(openedShowing && opened?.slug === p.slug)}
-          aria-busy={opening === p.slug || undefined}
-          disabled={opening != null && opening !== p.slug}
-          onClick={() => void run(p.slug, p.name, () => openProject(p.slug))}
+          aria-current={current(projectSlug === p.slug || (openedShowing && opened?.slug === p.slug))}
+          disabled={opening != null}
+          onClick={then(() => onOpenProject(p.slug))}
         >
           <span className="wm-lg">
             <StatusLogo state={p.logo} />

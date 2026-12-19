@@ -91,6 +91,7 @@ dialog.wm-sheet::backdrop {
   line-height: 1.3;
 }
 .wm-sheet-title:focus { outline: none; }
+.wm-sheet-sub { color: var(--tx3); font-size: 12.5px; }
 
 /* Slide in from the right and fade; out the same way (guide `animate-to-from-top-layer`: the discrete display and overlay transitions keep the panel in the top
    layer while it leaves). Only where motion is allowed: under reduced motion it simply appears and disappears. */

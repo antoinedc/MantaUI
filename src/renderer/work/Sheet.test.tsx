@@ -49,6 +49,15 @@ describe("Sheet", () => {
     expect(dlg().querySelector('[aria-label="Close"]')).not.toBeNull();
   });
 
+  it("has a slot for one muted line under the title (the task panel's 'Started from …'), and none when there is nothing to say", async () => {
+    h = mount(sheet({ subtitle: "Started from “can we also log it” · 09:41" }));
+    await h.flush();
+    expect(heading().nextElementSibling!.className).toBe("wm-sheet-sub");
+    expect(heading().nextElementSibling!.textContent).toBe("Started from “can we also log it” · 09:41");
+    h.rerender(sheet());
+    expect(dlg().querySelector(".wm-sheet-sub")).toBeNull();
+  });
+
   it("asks for light dismiss declaratively and adds no role/aria-modal of its own", () => {
     h = mount(sheet());
     expect(dlg().getAttribute("closedby")).toBe("any");

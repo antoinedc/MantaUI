@@ -29,6 +29,12 @@ const ago = (minutes: number) => NOW - minutes * MIN;
  */
 export const WM_STATE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmstate")) || "";
 
+/**
+ * `?wmpstate=` shows the project page's states of the round-9 mockup (its State select), apart from Home's: `load` leaves `work:project` pending, `err` makes it fail, `empty` is a project with nothing
+ * running, waiting or finished (Quiet). Anything else is the live Envie state.
+ */
+export const WM_PROJECT_STATE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmpstate")) || "";
+
 const MODEL = { sonnet: "anthropic/claude-sonnet-5-5", opus: "anthropic/claude-opus-5-5", astra: "openai/gpt-6.2-astra", sol: "openai/gpt-6.2-sol" } as const;
 
 // ---- projects --------------------------------------------------------------------------------------------------------------------------------------------
@@ -71,7 +77,7 @@ const ARTIFACT_SEEDS: ArtifactSeed[] = [
 
 const nameOf = (slug: string) => PROJECTS.find((p) => p.slug === slug)?.name ?? slug;
 const readyState = new Map<string, { seenAt?: number; dismissedAt?: number }>();
-const isReady = (a: ArtifactSeed) => WM_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
+const isReady = (a: ArtifactSeed) => WM_STATE !== "empty" && WM_PROJECT_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
 
 function rowOf(a: ArtifactSeed): ArtifactRow {
   const { seen: _seen, body: _body, availability: _availability, ...rest } = a;
@@ -233,8 +239,11 @@ const workHome = async (): Promise<WorkHome> => (await homeState(), {
 });
 
 const workProject = async ({ project }: { project: string }): Promise<WorkProject> => {
+  if (WM_PROJECT_STATE === "load") await new Promise<never>(() => {});
+  if (WM_PROJECT_STATE === "err") throw new Error("Couldn't load this project. Try again");
   const p = seedOf(project);
-  const envie = p.slug === "envie";
+  const envie = p.slug === "envie" && WM_PROJECT_STATE !== "empty";
+  if (WM_PROJECT_STATE === "empty") return { project: p.slug, version, status: statusOf({ needs: 0, failed: 0, running: 0, queued: 0, waiting: 0, limits: 0, launchable: 0 }), facts: { running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [], nextUp: null }, lastLookedAt: null, earlier: null, now: [], next: [] };
   const shipped = EARLIER_ROWS.filter((r) => r.kind === "shipped");
   return {
     project: p.slug, version, status: statusBlockOf(p), facts: factsOf(p), lastLookedAt: envie ? ago(755) : null,
@@ -358,7 +367,7 @@ const settled = new Set<string>();
 export const demoWmNeedsApi: Pick<Api, "agentsNeedsYou" | "agentsQuestionAnswer" | "agentsQuestionDismiss"> = {
   agentsNeedsYou: async () => {
     const all = wmNeeds();
-    const questions = WM_STATE === "empty" ? [] : all.questions.filter((q) => !settled.has(q.id));
+    const questions = WM_STATE === "empty" || WM_PROJECT_STATE === "empty" ? [] : all.questions.filter((q) => !settled.has(q.id));
     return { ...all, questions, count: questions.length };
   },
   agentsQuestionAnswer: async ({ id }) => {
