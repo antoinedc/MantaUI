@@ -65,7 +65,8 @@ function StartedTask({ task }: { task: StepTask }) {
   );
 }
 
-function Row({ row, showThinking }: { row: StepRow; showThinking: boolean }) {
+/** One step of the list (also the agent session view's, `AgentSessionView.tsx`). */
+export function StepItem({ row, showThinking }: { row: StepRow; showThinking: boolean }) {
   const Icon = ICONS[row.kind] ?? Wrench;
   const at = formatClockTime(row.at);
   const [open, toggle] = useGroupExpanded(row.group.id);
@@ -110,7 +111,7 @@ export const StepsLine = memo(function StepsLine({ steps, showThinking = false }
       <CardMount show={open} k={slot}>
         <ol className="wm-step-list" aria-label="Steps of this reply">
           {steps.rows.map((r) => (
-            <Row key={r.key} row={r} showThinking={showThinking} />
+            <StepItem key={r.key} row={r} showThinking={showThinking} />
           ))}
         </ol>
       </CardMount>

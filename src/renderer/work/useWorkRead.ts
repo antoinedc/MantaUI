@@ -4,7 +4,7 @@
 //
 //   work.changed {projects}   → refetch when it names this screen's project (an empty list means everything), or the screen is box-wide
 //   artifacts.changed {project} → the same, only for a screen that shows artifacts
-//   needs.context {key}       → only for the decision context this screen shows
+//   needs.context {key}       → only for the decision context this screen shows (`workChanged: false` leaves `work.changed` out for it)
 
 import { useMemo } from "react";
 import { useAgentsRead, type AgentsRead } from "../agents/useAgentsRead";
@@ -16,6 +16,8 @@ export type WorkHints = {
   artifacts?: boolean;
   /** The screen shows this decision's context: `needs.context` for that key concerns it. */
   needsContext?: string;
+  /** `false`: `work.changed` does not concern this screen (a decision's context is rewritten by `needs.context`, not by the work moving). Default: it does. */
+  workChanged?: boolean;
 };
 
 /** Subscribes to the hints that concern a screen; `fire` is called for each. Returns the unsubscribe functions. */
@@ -25,11 +27,13 @@ export function workHintSubscriptions(h: WorkHints, fire: () => void): Array<() 
   const keep = (off: unknown) => {
     if (typeof off === "function") offs.push(off as () => void);
   };
-  keep(
-    api?.onWorkChanged?.((p) => {
-      if (h.project == null || !p?.projects?.length || p.projects.includes(h.project)) fire();
-    }),
-  );
+  if (h.workChanged !== false) {
+    keep(
+      api?.onWorkChanged?.((p) => {
+        if (h.project == null || !p?.projects?.length || p.projects.includes(h.project)) fire();
+      }),
+    );
+  }
   if (h.artifacts) {
     keep(
       api?.onArtifactsChanged?.((p) => {
@@ -53,7 +57,7 @@ export function workHintSubscriptions(h: WorkHints, fire: () => void): Array<() 
  * old project.
  */
 export function useWorkRead<T>(read: (() => Promise<T | null | undefined>) | null, key: unknown, hints: WorkHints = {}): AgentsRead<T> {
-  const filter = JSON.stringify([hints.project ?? null, hints.artifacts === true, hints.needsContext ?? null]);
+  const filter = JSON.stringify([hints.project ?? null, hints.artifacts === true, hints.needsContext ?? null, hints.workChanged !== false]);
   const restart = useMemo(() => [key, filter], [key, filter]);
   return useAgentsRead(read, restart, { hints: (fire) => workHintSubscriptions(hints, fire) });
 }

@@ -119,6 +119,19 @@ describe("useWorkRead", () => {
     expect(reads).toBe(2);
   });
 
+  it("workChanged: false leaves work.changed out: nothing is subscribed, and only its own needs.context key reads again", async () => {
+    h = mount(<Probe read={read} hints={{ needsContext: "q:item:itm_13:1", workChanged: false }} />);
+    await h.flush();
+    expect(work.size).toBe(0);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    emitWork([]);
+    await settle(1100);
+    expect(reads).toBe(1);
+    act(() => context.forEach((cb) => cb({ key: "q:item:itm_13:1" })));
+    await settle(1100);
+    expect(reads).toBe(2);
+  });
+
   it("a stream resync refetches, and the agent screens' own hints are not listened to", async () => {
     h = mount(<Probe read={read} hints={{ project: "envie" }} />);
     await h.flush();

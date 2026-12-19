@@ -7,9 +7,12 @@ import type { NeedsYou } from "../../shared/types";
 import { nowMs } from "../clock";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { Button } from "../Button";
+import { useBoxCapability } from "../hooks/useBoxCapabilities";
 import { DecisionCard, DoneRow, type Answer } from "./DecisionCard";
+import { contextRefOf, openDecisionContext } from "./decisionContextStore";
 import { answeredRow, dismissedRow, needCards, settledRow, type Decision, type OtherNeed, type Settled } from "./needsCards";
 import { ReadState } from "./ReadState";
+import { NEEDS_CONTEXT_CAPABILITY } from "./workModes";
 
 export const DONE_ROW_MS = 3500;
 
@@ -36,6 +39,13 @@ export function NeedsSection({ needs, projectName, leadName, onOpenAll }: {
   useEffect(() => {
     const live = timers.current;
     return () => live.forEach(clearTimeout);
+  }, []);
+
+  // a decision's question opens its Context where the box can read one: it advertises `needs-context-1`, this transport has the call, and the box named a key for it
+  const contextCap = useBoxCapability(NEEDS_CONTEXT_CAPABILITY) === true && typeof window.api.needsContext === "function";
+  const showContext = useCallback((d: Decision) => {
+    const ref = contextRefOf(d);
+    if (ref) openDecisionContext(ref);
   }, []);
 
   const { decisions, others } = useMemo(() => needCards(needs.data, nowMs(), leadName), [needs.data, leadName]);
@@ -90,7 +100,7 @@ export function NeedsSection({ needs, projectName, leadName, onOpenAll }: {
   const items: Array<{ key: string; at: number; node: JSX.Element }> = [];
   for (const d of decisions) {
     const row = dealt.get(d.key);
-    items.push({ key: d.key, at: d.at, node: row ? <DoneRow key={d.key} settled={row.settled} /> : <DecisionCard key={d.key} decision={d} projectName={projectName(d.project)} onAnswer={answer} onDismiss={dismiss} onDone={done} /> });
+    items.push({ key: d.key, at: d.at, node: row ? <DoneRow key={d.key} settled={row.settled} /> : <DecisionCard key={d.key} decision={d} projectName={projectName(d.project)} onAnswer={answer} onDismiss={dismiss} onDone={done} onContext={contextCap && d.contextKey ? showContext : undefined} /> });
   }
   for (const [key, row] of dealt) if (!decisions.some((d) => d.key === key)) items.push({ key, at: row.at, node: <DoneRow key={key} settled={row.settled} /> });
   items.sort((a, b) => a.at - b.at);
