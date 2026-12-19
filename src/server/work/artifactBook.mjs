@@ -44,6 +44,8 @@ export const STATEMENTS = Object.freeze({
   markSeen: "UPDATE artifact SET seen_at=? WHERE id=? AND seen_at IS NULL",
   markDismissed: "UPDATE artifact SET dismissed_at=? WHERE id=? AND dismissed_at IS NULL",
   readyCounts: `SELECT project_slug, COUNT(*) AS n FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} GROUP BY project_slug`,
+  readyKeys: `SELECT project_slug, id FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
+  rowsByIds: "SELECT * FROM artifact WHERE id IN (SELECT value FROM json_each(?))",
   ofItem: "SELECT * FROM artifact WHERE item_id=? AND superseded_by IS NULL ORDER BY created_at DESC, id DESC LIMIT ?",
   readyOfProject: `SELECT * FROM artifact INDEXED BY artifact_ready WHERE project_slug=? AND ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
   projectSlugs: "WITH RECURSIVE p(slug) AS (SELECT MIN(project_slug) FROM artifact UNION ALL SELECT (SELECT MIN(project_slug) FROM artifact WHERE project_slug>p.slug) FROM p WHERE slug IS NOT NULL) SELECT slug FROM p WHERE slug IS NOT NULL",
@@ -57,7 +59,7 @@ export const STATEMENTS = Object.freeze({
 });
 
 /** Statements allowed to scan: one named index whose size is bounded by design (it holds only the rows Ready counts). */
-export const BOUNDED_SCANS = Object.freeze({ readyCounts: "artifact_ready" });
+export const BOUNDED_SCANS = Object.freeze({ readyCounts: "artifact_ready", readyKeys: "artifact_ready" });
 
 /**
  * The list page, built from the filters in play (project, 0–4 kinds, cursor, superseded); the plan test runs every shape this can produce.
@@ -184,14 +186,38 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
       return { byProject, total };
     });
   }
+  /**
+   * The ids of the newest Ready rows of the whole box, at most `READY_PER_PROJECT` of any one project and `READY_PER_BOX` in all: ONE covering read of
+   * `artifact_ready` (its keys only, newest first), then the per-project cap in memory. Reads further only when the cap dropped rows (one project
+   * dominating the newest ones), doubling its window each time, so the common answer is a single read of ~50 keys, not one query per project.
+   */
+  function readyIdsOfBox() {
+    for (let limit = READY_PER_BOX; ; limit *= 2) {
+      const keys = handle.all(STATEMENTS.readyKeys, limit);
+      const perProject = new Map();
+      const ids = [];
+      for (const k of keys) {
+        const n = perProject.get(k.project_slug) ?? 0;
+        if (n >= READY_PER_PROJECT) continue;
+        perProject.set(k.project_slug, n + 1);
+        ids.push(k.id);
+        if (ids.length >= READY_PER_BOX) return ids;
+      }
+      if (keys.length < limit) return ids; // (every Ready row was looked at)
+    }
+  }
   /** Ready rows, newest first: ≤ 20 per project and ≤ 50 for the box, with the counts. */
   function ready({ project } = {}) {
     if (project != null && !(typeof project === "string" && SLUG_RE.test(project))) throw bad("Invalid project");
     return memo(`ready:${project ?? ""}`, () => {
       const counts = readyCounts();
-      const slugs = project ? (counts.byProject[project] ? [project] : []) : Object.keys(counts.byProject);
-      const rows = slugs.flatMap((slug) => handle.all(STATEMENTS.readyOfProject, slug, READY_PER_PROJECT))
-        .sort(newestFirst).slice(0, project ? READY_PER_PROJECT : READY_PER_BOX);
+      let rows;
+      if (project) rows = counts.byProject[project] ? handle.all(STATEMENTS.readyOfProject, project, READY_PER_PROJECT) : [];
+      else {
+        const ids = counts.total ? readyIdsOfBox() : [];
+        const byId = new Map(ids.length ? handle.all(STATEMENTS.rowsByIds, JSON.stringify(ids)).map((r) => [r.id, r]) : []);
+        rows = ids.map((id) => byId.get(id)).filter(Boolean); // (a row marked seen between the two reads is simply left out)
+      }
       return { rows: wireAll(rows), counts };
     });
   }

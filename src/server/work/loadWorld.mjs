@@ -46,7 +46,7 @@ export function buildLoadWorld({ now, runsInWindow }) {
   h.run(`UPDATE artifact SET id='art_'||printf('%08x', rowid)||'-0000-4000-8000-000000000000',
     kind=CASE rowid%4 WHEN 0 THEN 'text' WHEN 1 THEN 'link' WHEN 2 THEN 'file' ELSE 'report' END,
     item_id='itm_'||CASE WHEN rowid<=${SCALE_ITEMS} THEN rowid ELSE rowid-1110 END, -- (the same project as the artifact: 1110 = 30 × 37 projects)
-    payload=CASE rowid%4 WHEN 1 THEN '{"url":"https://box.example/pages/p","subdomain":"p"}' WHEN 2 THEN '{"path":${JSON.stringify(sentFile).slice(1, -1)},"name":"sent.txt","mime":"text/plain"}' ELSE '{}' END`);
+    payload=CASE rowid%4 WHEN 1 THEN '{"url":"https://box.example/pages/p","subdomain":"p"}' WHEN 2 THEN '{"path":${JSON.stringify(sentFile)},"name":"sent.txt","mime":"text/plain"}' ELSE '{}' END`);
   h.run("UPDATE artifact SET seen_at=NULL WHERE rowid%10=0"); // (a tenth of them are Ready: more than the box has today, so the writers have rows to mark)
   for (let n = 4; n <= 400; n += 4) writeFileSync(join(bodyDir, `${artifactId(n)}.md`), `# Note ${n}\n${"A paragraph an agent wrote for a person to read. ".repeat(40)}\n`); // (text: rowid%4 = 0)
   for (let n = 3; n <= 399; n += 4) writeFileSync(join(bodyDir, `${artifactId(n)}.md`), `Report ${n}\n${"Findings and what they mean. ".repeat(200)}\n`); // (report: rowid%4 = 3)
@@ -54,6 +54,9 @@ export function buildLoadWorld({ now, runsInWindow }) {
     SELECT 'a:'||id, 'artifact', CASE WHEN rowid%10=0 THEN 'written' ELSE 'fallback' END,
       CASE WHEN rowid%10=0 THEN '{"what":"A report","why":"You asked for it","request":{"quote":"Please look at it","messageRef":"m"},"whatToDo":"Read it"}' ELSE '{"agentOwn":"Here it is."}' END,
       '[{"kind":"artifact","ref":"x","at":1}]', 1, 0, ${now}, CASE WHEN rowid%10=0 THEN ${now} END, item_id FROM artifact WHERE rowid%${CONTEXT_EVERY}=0`);
+
+  // every item the tracker watches has a chase deadline (an active item, an open one nobody has sorted yet): the fixture has none, and the tracker re-reads those rows after each write
+  h.run(`UPDATE item SET deadline_at=${now} + 86400000 WHERE state_category='active' OR (state_category='open' AND priority IS NULL)`);
 
   // the box's pieces, composed as index.mjs does
   const hints = [];

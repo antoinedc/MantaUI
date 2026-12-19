@@ -17,6 +17,7 @@ const COLD_MS = 10;
 const WARM_MS = 1;
 const COLD_RUNS = 100;
 const WARM_RUNS = 300;
+const WARMUP_RUNS = 20; // cold calls made before the counted ones: the box is a long-lived process, and the first requests after a boot are not its p95
 const WRITE_RUNS = 200;
 const CLIENTS = 8;
 const ITEMS = 9_000;
@@ -70,6 +71,7 @@ function readsOf(w) {
 async function loopDelay(fn) {
   const probe = monitorEventLoopDelay({ resolution: 1 });
   probe.enable();
+  await sleep(20); // (the probe needs a first tick of its own, or a block right at the start is not seen)
   const t0 = performance.now();
   await fn();
   const wallMs = performance.now() - t0;
@@ -144,7 +146,7 @@ test(`A9.2 + A9.4 the load gate: every work-modes read and write at ten times to
     // ---- reads: p95 cold (each call after what a write would have moved) and cached (the same call again) ----
     lines.push(`${"read".padEnd(40)} ${"cold p95".padStart(9)} ${"median".padStart(8)} ${"max".padStart(8)} ${"cached p95".padStart(11)}`);
     for (const r of readsOf(w)) {
-      await r.call(0); // (the first call opens statements and warms the page cache: not counted)
+      for (let i = -WARMUP_RUNS; i < 0; i++) { r.prep?.(i + WARMUP_RUNS + 1000); await r.call(i + WARMUP_RUNS + 1000); } // (opens statements, warms the page cache and the JIT: not counted)
       const cold = [];
       for (let i = 1; i <= COLD_RUNS; i++) {
         r.prep?.(i);
