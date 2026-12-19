@@ -10,7 +10,8 @@
  *         (system, light, dark), not only the OS
  *   A0.5  StatusLogo `run` has a running animation, and under `prefers-reduced-motion: reduce` none and full opacity
  *   Sheet focus goes to the heading; Esc, ×, and an outside click (native `closedby` AND the fallback, forced by removing the property) close it;
- *         focus returns to what opened it; a click inside does not close it
+ *         focus returns to what opened it; a click inside does not close it. The "fallback" run makes this Chromium behave like Chromium 126: no
+ *         `closedBy` property and the attribute never set, so only the component's own outside-click handler can close it
  *
  * `--only-a` / `--only-b` run one part.
  *
@@ -140,7 +141,17 @@ async function partA(browser, baseURL) {
     if (!forceFallback && !native.closedBy) continue;
     const { context, page } = await open(browser, galleryUrl(baseURL, on), {
       context: { reducedMotion: "reduce" },
-      init: forceFallback ? () => { delete HTMLDialogElement.prototype.closedBy; } : undefined,
+      // a Chromium that has no `closedby`: no property, and the attribute does nothing (here: it is never set), so only the component's own fallback can close it
+      init: forceFallback
+        ? () => {
+            delete HTMLDialogElement.prototype.closedBy;
+            const set = Element.prototype.setAttribute;
+            Element.prototype.setAttribute = function (name, value) {
+              if (String(name).toLowerCase() === "closedby") return;
+              return set.call(this, name, value);
+            };
+          }
+        : undefined,
     });
     await page.waitForSelector('html[data-ui="wm"]', { state: "attached" });
     const invoker = page.getByTestId("wm-open-sheet");

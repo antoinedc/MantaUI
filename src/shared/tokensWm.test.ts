@@ -64,3 +64,20 @@ describe("tokens-wm.css", () => {
     for (const theme of themes) expect(checkContrast(theme, effective(theme)), theme).toEqual([]);
   });
 });
+
+describe("A0.1 with the switch off nothing existing changes", () => {
+  // The primitives' stylesheet is imported for every window. It may only describe the primitives' own classes, so no existing element is restyled.
+  it("workPrimitives.css only selects the primitives' own classes", () => {
+    const css = readFileSync(new URL("../renderer/work/workPrimitives.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const selectors = [...css.matchAll(/(?:^|[};])\s*([^{}@;]+?)\s*\{/g)].map((m) => m[1].trim()).filter((s) => !/^(\d+%|from|to)(,|$)/.test(s) && !/^\d+%, \d+%$/.test(s));
+    expect(selectors.length).toBeGreaterThan(10);
+    for (const sel of selectors) for (const part of sel.split(",")) expect(part.trim(), sel).toMatch(/(\.wm-|dialog\.wm-sheet)/);
+  });
+
+  it("index.css imports the work-modes files after tokens.css and nothing else of them is global", () => {
+    const index = readFileSync(new URL("../renderer/index.css", import.meta.url), "utf8");
+    const order = ['@import "./tokens.css";', '@import "./tokens-wm.css";', '@import "./work/workPrimitives.css";'].map((l) => index.indexOf(l));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+});
