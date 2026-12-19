@@ -17,11 +17,11 @@ describe("workConversation.css", () => {
   });
 
   it("restyles the composer box, the session header and the conversation surface", () => {
-    for (const sel of [".manta-composer .manta-composer-input-row", ".manta-session-header", ".manta-chat-panel"]) expect(css).toContain(`:root[data-ui="wm"] ${sel}`);
+    for (const sel of [".wm-composer-box > .manta-composer-input-row", ".manta-session-header", ".manta-chat-panel"]) expect(css).toContain(`:root[data-ui="wm"] ${sel}`);
   });
 
-  it("leaves the recording and refreshing borders alone (the box's own states)", () => {
-    expect(css).toMatch(/:not\(\.manta-recording, \.manta-recording-paused, \.border-accent\)/);
+  it("keeps the recording, paused and refreshing signals, on the box that now holds the row", () => {
+    for (const state of ["manta-recording", "manta-recording-paused", "border-accent"]) expect(css).toContain(`.wm-composer-box:has(> .${state})`);
   });
 
   it("is imported after the palette and the primitives", () => {

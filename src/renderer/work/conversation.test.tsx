@@ -103,12 +103,12 @@ describe("A6.1 the N steps line (switch on)", () => {
     expect(before.get("a2")).toBeGreaterThan(0);
 
     // typing in the composer re-renders the panel: same messages, a fresh `questions` array
-    act(() => h!.rerender(<Transcript {...p} questions={[]} />));
+    h!.rerender(<Transcript {...p} questions={[]} />);
     for (const id of ["a2", "b1"]) expect(rowRenders.get(id)).toBe(before.get(id));
 
     // a new message streams in below: the rows above keep their props (the line's summary keeps its identity)
     const streaming = { ...p, messages: [...p.messages, ...transcriptProps([user("u3", "and now"), asst("c1", [text("c1", "work")])], true).messages], running: true };
-    act(() => h!.rerender(<Transcript {...streaming} />));
+    h!.rerender(<Transcript {...streaming} />);
     for (const id of ["a2", "b1"]) expect(rowRenders.get(id)).toBe(before.get(id));
   });
 });

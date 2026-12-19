@@ -67,6 +67,27 @@ describe("A6.5 the composer keeps every control with the switch on", () => {
   }
 });
 
+describe("the composer box", () => {
+  const boxOf = async (on: boolean) => {
+    await installWithSwitch(on);
+    resetStore();
+    h = mount(<ChatPanel {...PROPS} />);
+    await h.flush();
+    return h.container.querySelector(".manta-composer .wm-composer-box");
+  };
+
+  it("on: the message row and the controls row sit in one box", async () => {
+    const box = await boxOf(true);
+    expect(box).not.toBeNull();
+    expect(box!.querySelector("textarea")).not.toBeNull();
+    expect(box!.querySelector(".manta-model-picker-btn")).not.toBeNull();
+  });
+
+  it("off: no wrapper, today's markup", async () => {
+    expect(await boxOf(false)).toBeNull();
+  });
+});
+
 describe("the usage dial as a bar", () => {
   const open = async (on: boolean) => {
     await installWithSwitch(on, { accountsList: () => Promise.resolve({ providers: [] }), accountsSessionSeat: () => Promise.resolve(null) });

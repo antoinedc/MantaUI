@@ -34,24 +34,46 @@
   --r-md: 7px;
   --r-sm: 7px;
 }
-/* The border colour is left alone while a take is recorded or the box refreshes: those are the box's own states (index.css, Tailwind `border-accent`). */
-:root[data-ui="wm"] .manta-composer .manta-composer-input-row {
-  border-radius: 14px;
+/* One box (InputArea's WorkModesBox) holds the message row and the controls row, as the mockup draws it. The row inside gives its own border, fill and padding up. */
+.wm-composer-box {
+  margin-bottom: 8px;
   padding: 10px 12px 8px;
-  gap: 6px;
+  border: 1px solid var(--line2);
+  border-radius: 14px;
   background: var(--card);
   box-shadow: 0 10px 30px -16px rgb(16 60 140 / 0.28);
 }
-:root[data-ui="wm"] .manta-composer .manta-composer-input-row:not(.manta-recording, .manta-recording-paused, .border-accent) {
-  border-color: var(--line2);
-}
-:root[data-ui="wm"] .manta-composer .manta-composer-input-row:focus-within:not(.manta-recording, .manta-recording-paused) {
+.wm-composer-box:focus-within {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-bg);
 }
-:root[data-ui="wm"] .manta-composer .manta-composer-input-row textarea {
+:root[data-ui="wm"] .wm-composer-box > .manta-composer-input-row {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+:root[data-ui="wm"] .wm-composer-box > .manta-composer-input-row textarea {
   font-size: 14px;
   line-height: 1.5;
+}
+/* The row's own states (a take being recorded, paused, a background refresh) keep their signal, now on the box that holds it. */
+.wm-composer-box:has(> .manta-recording) {
+  border-color: var(--danger);
+  animation: manta-recording-pulse 2s ease-in-out infinite;
+}
+.wm-composer-box:has(> .manta-recording-paused) {
+  border-color: var(--warn);
+}
+.wm-composer-box:has(> .border-accent) {
+  border-color: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .wm-composer-box:has(> .manta-recording) {
+    animation: none;
+  }
 }
 /* The optimizer's saving, quiet text rather than a pill. */
 :root[data-ui="wm"] .manta-composer .composer-saving-pill {
