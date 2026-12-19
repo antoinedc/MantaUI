@@ -18,7 +18,7 @@ describe("InstructBox", () => {
     resetStore();
     resetInstructDrafts();
     localStorage.clear();
-    useStore.setState({ refresh: (() => Promise.resolve()) as never, projects: [{ tmuxSession: "envie", defaultCwd: "~", windows: [{ index: 3, name: "Manta", opencodeSessionId: "ses_envie" }], attached: false } as never] });
+    useStore.setState({ liveRunning: {}, appToasts: [], refresh: (() => Promise.resolve()) as never, projects: [{ tmuxSession: "envie", defaultCwd: "~", windows: [{ index: 3, name: "Manta", opencodeSessionId: "ses_envie" }], attached: false } as never] });
   });
   afterEach(() => {
     h?.unmount();
