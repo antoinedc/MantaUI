@@ -224,6 +224,8 @@ async function modalCheck(browser, baseURL, on) {
     await page.getByRole("button", { name: "Reset all settings…" }).click();
     const panel = page.locator('[role="dialog"][aria-label="Reset all settings?"]');
     await panel.waitFor({ state: "visible" });
+    // the panel fades in (the modal's own tween): measure and shoot it settled
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('[role="dialog"][aria-label="Reset all settings?"]')).opacity === "1");
     const r = await page.evaluate(() => {
       const p = document.querySelector('[role="dialog"][aria-label="Reset all settings?"]');
       const cs = getComputedStyle(p);

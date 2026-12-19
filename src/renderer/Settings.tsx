@@ -1362,6 +1362,9 @@ export function Settings({
     // These two bring their own layout. With the switch on each sits in a group's card, like every other section.
     if (section === "sessions") return wm ? <GroupCard><AutonomyCard /></GroupCard> : <AutonomyCard />;
     if (section === "extensions") {
+      const openPluginsFolder = (
+        <button onClick={() => { const preload = getMantaPreload(); if (preload?.revealInFolder) void preload.revealInFolder("~/.manta/plugins"); }} className="text-body px-4 py-2 rounded-xs border border-border text-text-muted hover:text-text">Open plugins folder</button>
+      );
       return (
         <>
           <GroupCard>
@@ -1388,7 +1391,7 @@ export function Settings({
                 ))}
               </div>
             )}
-            <button onClick={() => { const preload = getMantaPreload(); if (preload?.revealInFolder) void preload.revealInFolder("~/.manta/plugins"); }} className="text-body px-4 py-2 rounded-xs border border-border text-text-muted hover:text-text">Open plugins folder</button>
+            {wm ? <div>{openPluginsFolder}</div> : openPluginsFolder}
           </GroupCard>
           <GroupCard title="Forge">
             {/* Connected account row: presence dot · GitHub · where the token

@@ -30,7 +30,7 @@ describe("settingsWm.css with the switch off", () => {
     expect(index.indexOf('@import "./work/settingsWm.css";')).toBeGreaterThan(index.indexOf('@import "./tokens-wm.css";'));
   });
 
-  it("sets no colour literal: every colour is a token, so the approved palette decides", () => {
+  it("sets no hex colour: every colour is a token, so the approved palette decides", () => {
     const body = CSS.replace(/rgb\(\s*(?:16 40 80|13 20 35)\s*\/[^)]*\)/g, ""); // the two shadow / scrim tints, which the mockup also writes as literals
     expect(body).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
