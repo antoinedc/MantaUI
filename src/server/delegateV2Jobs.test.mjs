@@ -37,6 +37,7 @@ import {
   buildReadOnlyAgentRuleset,
   buildArchitectRuleset,
   withResearchToolAllows,
+  withGitToolAllows,
   listJobs,
   MAX_RUNNING_JOBS,
   CAP_ERROR,
@@ -2626,11 +2627,12 @@ test("autonomy: a caller-supplied (approval-resolved) base is kept and the denie
   const w = specialistWorld();
   const caller = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }];
   const id = await start(w, autonomyInput(w, { permission: caller }));
-  // research and the library ride along, right under the leading deny (they are not a file or shell permission)
-  const withResearch = withResearchToolAllows(caller);
+  // research, the library and (a worktree job) git_publish / git_fetch ride along, right under the leading deny (they are not a file or shell permission)
+  const withResearch = withGitToolAllows(withResearchToolAllows(caller));
   assert.deepEqual(withResearch.slice(0, 1), caller.slice(0, 1));
   assert.deepEqual(withResearch.slice(-1), caller.slice(-1));
-  assert.equal(withResearch.length, caller.length + 6);
+  assert.equal(withResearch.length, caller.length + 6 + 2);
+  for (const t of ["git_publish", "git_fetch"]) assert.ok(ruleAt(w.job(id).permission, t, "*", "allow") > 0, `${t} under an approval-edited grant list`);
   assert.deepEqual(w.job(id).basePermission, withResearch);
   assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_SPECIALIST_ALLOWS]);
   const plain = world();
