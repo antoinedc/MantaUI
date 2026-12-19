@@ -113,6 +113,8 @@ async function browserChecks(browser, baseURL, scheme) {
   const prim = await page.evaluate(() => [...document.querySelectorAll(".wm-abtn")].filter((e) => e.tagName === "BUTTON").map((b) => { const r = b.getBoundingClientRect(); return { w: Math.round(r.width), right: Math.round(r.right) }; }));
   check("every primary is 116 px wide", prim.length > 0 && prim.every((p) => p.w === 116), prim.map((p) => p.w).join(","));
   check("the primaries line up on one right edge", new Set(prim.map((p) => p.right)).size === 1, [...new Set(prim.map((p) => p.right))].join(","));
+  const weights = await page.evaluate(() => ({ unread: [...document.querySelectorAll(".wm-atitle.unread")].map((e) => +getComputedStyle(e).fontWeight), opened: [...document.querySelectorAll(".wm-atitle:not(.unread)")].map((e) => +getComputedStyle(e).fontWeight) }));
+  check("an unopened title is bolder than an opened one (bold title is the only mark)", weights.unread.length > 0 && weights.opened.length > 0 && Math.min(...weights.unread) > Math.max(...weights.opened), JSON.stringify(weights));
   check("one card per day, each with its heading", (await page.locator('[data-testid="wm-artifact-day"] .wm-dayh').count()) >= 2);
   const filled = await page.locator(".wm-frow").first().locator('.wm-fchips button[aria-pressed="true"]').evaluate((b) => getComputedStyle(b).backgroundColor);
   const accent = await page.evaluate(() => { const s = document.createElement("i"); s.style.color = "var(--accent)"; document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c; });
