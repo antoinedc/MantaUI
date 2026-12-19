@@ -265,8 +265,9 @@ describe("a project's page in App", () => {
   });
 
   describe("Artifacts (P3)", () => {
-    const ENVIE = [art({ id: "a1", title: "TestFlight notes" }), art({ id: "a2", kind: "file", action: "download", title: "Templates", ready: false })];
-    const BOX = [...ENVIE, art({ id: "r1", project: "ronda", projectName: "Ronda", title: "Release note" })];
+    const T = Date.now();
+    const ENVIE = [art({ id: "a1", title: "TestFlight notes", createdAt: T - 1000 }), art({ id: "a2", kind: "file", action: "download", title: "Templates", ready: false, createdAt: T - 2000 })];
+    const BOX = [...ENVIE, art({ id: "r1", project: "ronda", projectName: "Ronda", title: "Release note", createdAt: T - 3000 })];
     const serve = (rows: typeof BOX) => (i?: { projects?: string[] }) => {
       const r = rows.filter((x) => !i?.projects?.length || i.projects.includes(x.project));
       return Promise.resolve({ rows: r, nextCursor: null, counts: { byProject: { envie: 2, ronda: 1 }, byKind: { text: r.filter((x) => x.kind === "text").length, link: 0, file: r.filter((x) => x.kind === "file").length, report: 0 } } });

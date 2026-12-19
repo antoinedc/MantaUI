@@ -210,7 +210,7 @@ describe("ReadySection", () => {
       await settle();
       expect(api.calls.artifactsGet.at(-1)![0]).toEqual({ id: "art_report", markSeen: true });
       expect(seenCalls()).toHaveLength(0);
-      const panel = document.querySelector("dialog.wm-sheet")!;
+      const panel = document.querySelector("dialog[data-testid='wm-artifact-read']")!;
       expect(panel.textContent).toContain("Timeouts: round 2");
       expect(panel.textContent).toContain("About 1 in 10 profile reads stall.");
       expect(row("art_report").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(false);

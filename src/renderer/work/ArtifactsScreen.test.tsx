@@ -173,6 +173,7 @@ describe("the Artifacts screens", () => {
       expect(lastAsk()).toEqual({ projects: ["envie"], kinds: ["link", "file"] });
       expect(titles()).toEqual(["Instagram templates", "Map mockup"]);
       expect(clearBtn()).toBeUndefined();
+      await press(chip("Type", "All"));
       await press(chip("Type", "Reports"));
       expect(q('[data-testid="wm-artifact-list"]')!.textContent).toBe("Nothing of this kind yet.");
     });
