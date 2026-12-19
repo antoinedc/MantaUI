@@ -144,9 +144,9 @@ Evidence after #1988/#1989: `oc-main-queue` peaked at 172–266 a minute while `
 | `foreign-resume` | one read per running or recently-running session, up to 100, sequential but every 30 s | 25 a sweep, the rest first in line next sweep |
 | `status-reconcile` (periodic) | 2 ask reads per active/ask-holding session, 4 at a time but unbounded count | 40 sessions a pass, the rest first in line (a connect/reconnect pass still reads all) |
 | `delegate-activity` | one `listMessages` per running task, all at once, every 10 s | covered by the poller cap (4) |
-| `tracker-sweep` | settle, session-working and last-report reads per handler, plus `readSession` | poller cap (4) + back-off above a queue of 4 |
-| `requests-reconcile` | up to 20 sessions × (page read + per-message reads) every 60 s | poller cap (4) + back-off |
+| `tracker-sweep` | a few reads per handler end (active list, shells, last report) plus the sorter/settle model asks; **not measured**: its 465 s is mostly waiting for those model asks | poller cap (4) + back-off above a queue of 4 |
+| `requests-reconcile` | up to 20 sessions a pass, each a page read plus a read per unfinished message; **not measured** | poller cap (4) + back-off |
 | `research-sweep`, `research-used-sweep`, `outbox` | no opencode requests (disk only). The 149 s / 126 s are file walks; they were wired to the back-off as asked and cost nothing | back-off wired |
 | (re)connect | resync, hydrate, reconcile, supervisor adopt, delegate and routines re-reads started at once | one source, cap 4 |
 
-Not done: the slow `tracker-sweep` (465 s) and sweep durations of `research-*` are not opencode time (see above); they are disk and database work on the main thread and need their own look.
+Not done: the 465 s of `tracker-sweep` is model-ask time, not fan-out; the 149 s / 126 s of the `research-*` sweeps are file walks. Neither adds to the pool queue; they need their own look. The `[latency] oc-req` line settles the real per-source counts after release.
