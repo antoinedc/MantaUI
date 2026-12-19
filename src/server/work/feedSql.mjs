@@ -29,17 +29,15 @@ export const HISTORY_EVENT_KINDS = Object.freeze(["created", "handler-report", "
 const EV = "item_event e INDEXED BY item_event_feed";
 const EV_FROM = `${EV} JOIN item i ON i.id=e.item_id`;
 const evWhere = (kind, extra) => `e.project_slug=? AND e.kind='${kind}' AND e.at>=? AND e.at<=?${extra ? ` AND ${extra}` : ""}`;
-const RUN_COLS = "r.job_id AS job_id, r.item_id AS item_id, r.kind AS run_kind, r.agent AS agent, r.agent_name AS agent_name, r.model AS model, r.title AS run_title, r.status AS status, r.end_reason AS end_reason, i.number AS number, i.title AS item_title";
+const RUN_COLS = "r.job_id AS job_id, r.item_id AS item_id, r.kind AS run_kind, r.agent AS agent, r.agent_name AS agent_name, r.model AS model, r.auto_routed AS auto_routed, r.title AS run_title, r.status AS status, r.end_reason AS end_reason, i.number AS number, i.title AS item_title";
 
 export const SQL = Object.freeze({
   // Now and Next
-  liveRuns: `SELECT r.job_id AS job_id, r.item_id AS item_id, r.kind AS run_kind, r.agent AS agent, r.agent_name AS agent_name, r.model AS model, r.title AS run_title, r.session_id AS session_id, r.status AS status, r.created_at AS created_at, r.started_at AS started_at, i.number AS number, i.title AS item_title
+  liveRuns: `SELECT r.job_id AS job_id, r.item_id AS item_id, r.kind AS run_kind, r.agent AS agent, r.agent_name AS agent_name, r.model AS model, r.auto_routed AS auto_routed, r.title AS run_title, r.session_id AS session_id, r.status AS status, r.created_at AS created_at, r.started_at AS started_at, i.number AS number, i.title AS item_title
     FROM item_run r LEFT JOIN item i ON i.id=r.item_id WHERE r.project_slug=? AND r.status IN ('queued','running') ORDER BY r.created_at LIMIT ?`,
   waitingDispatches: `SELECT d.id AS id, d.item_id AS item_id, d.handler AS handler, i.number AS number, i.title AS title, w.kind AS wait_kind, tl.provider AS provider, tl.provider_label AS provider_label, tl.resets_at AS resets_at
     FROM dispatch d INDEXED BY dispatch_state JOIN item i ON i.id=d.item_id LEFT JOIN tracker_wait w ON w.dispatch_id=d.id LEFT JOIN tracker_limit tl ON tl.dispatch_id=d.id
     WHERE d.state='waiting' AND i.project_slug=? AND i.state_category IN ('open','active') ORDER BY d.next_at LIMIT ?`,
-  openItems: `SELECT id, number, title FROM item WHERE project_slug=? AND state_category='open' AND (not_before IS NULL OR not_before<=?)
-    ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, number LIMIT ?`,
   openLabelOf: "SELECT l.name AS name FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.item_id=? AND il.removed_at IS NULL ORDER BY il.added_at DESC LIMIT 1",
 
   // Earlier: counts by kind since the boundary (each starts from a kind-and-time or project-and-time index), and the items to name
@@ -62,7 +60,7 @@ export const SQL = Object.freeze({
   // the task panel
   itemById: "SELECT * FROM item WHERE id=?",
   itemByNumber: "SELECT * FROM item WHERE project_slug=? AND number=?",
-  itemRuns: "SELECT job_id, session_id, kind AS run_kind, agent, agent_name, model, title, status, created_at, started_at, ended_at, end_reason FROM item_run WHERE item_id=? ORDER BY created_at DESC LIMIT ?",
+  itemRuns: "SELECT job_id, session_id, kind AS run_kind, agent, agent_name, model, auto_routed, title, status, created_at, started_at, ended_at, end_reason FROM item_run WHERE item_id=? ORDER BY created_at DESC LIMIT ?",
   itemEvents: `SELECT seq, kind, actor, data, at FROM item_event INDEXED BY item_event_item WHERE item_id=? AND kind IN (${list(HISTORY_EVENT_KINDS)}) ORDER BY seq DESC LIMIT ?`,
   itemWaiting: "SELECT d.id AS id, w.kind AS wait_kind FROM dispatch d LEFT JOIN tracker_wait w ON w.dispatch_id=d.id WHERE d.item_id=? AND d.state='waiting' LIMIT 5",
   itemRequest: "SELECT q.id AS id, q.source_session AS session, q.source_span AS span FROM item_link l JOIN request q ON q.id=l.ref WHERE l.item_id=? AND l.kind='request' ORDER BY q.created_at LIMIT 1",

@@ -35,7 +35,10 @@ export type NowRow = {
   runs: number;
   agent: string | null;
   agentName: string | null;
+  /** The model the run is on, once the box knows it (what Auto picked included); null until then. */
   model: string | null;
+  /** Present (true) when Auto routed the run: the client may write "Sonnet 5.5 (auto)". Absent for a model the caller named. */
+  auto?: boolean;
   startedAt: number;
   line: string | null;
   step: string | null;
@@ -44,7 +47,10 @@ export type NowRow = {
 };
 
 export type NextRow = {
+  /** `open` is no longer sent: an item with no step label is not in Next (it stays readable through `work:activity` and `work:item`). */
   kind: "queued" | "open" | "scheduled" | "wait";
+  /** `queued` rows: what the task waits for: a free `slot` of the box (its run is made), or the tracker's own `start` of its step. */
+  queuedFor?: "slot" | "start";
   itemId?: string;
   number?: number;
   title: string;
@@ -52,6 +58,9 @@ export type NextRow = {
   model?: string | null;
   at?: number;
   waitKind?: "plan" | "budget" | "slots";
+  /** `wait` rows: `count` is THIS project's tasks (`project`), never the box's. */
+  scope?: "project";
+  project?: string;
   provider?: string;
   count?: number;
 };
@@ -86,6 +95,8 @@ export type ActivityRow = {
   agent?: string;
   agentName?: string;
   model?: string | null;
+  /** `run-started` / `run-ended`: true when Auto routed the run (`model` is then the model that actually ran, when known). */
+  auto?: boolean;
   status?: "done" | "failed" | "stopped";
   artifactId?: string;
   requestId?: string;
@@ -184,6 +195,7 @@ export type ItemHistoryRow = {
   agent?: string;
   agentName?: string;
   model?: string | null;
+  auto?: boolean;
   text?: string;
   status?: "done" | "failed" | "stopped";
 };

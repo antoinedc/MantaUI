@@ -50,8 +50,8 @@ describe("cardSentence", () => {
   it("is the project's status sentence, and nothing for a quiet project (its strip says the rest)", () => {
     expect(cardSentence(facts({ running: 2 }))).toBe(statusSentence(facts({ running: 2 })));
     expect(cardSentence(facts())).toBeNull();
-    // a quiet project that has a next task says so, as the mockup's Cantina does
-    expect(cardSentence(facts({ nextUp: { itemId: "i", number: 88, title: "The pilot database volume is 99% full" } }))).toContain("Next up: #88");
+    // a quiet project with tasks ready to start says so, as the mockup's Cantina does
+    expect(cardSentence(facts({ launchable: 1 }))).toContain("1 task is ready to start");
   });
 });
 

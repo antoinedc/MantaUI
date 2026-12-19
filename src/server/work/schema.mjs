@@ -15,7 +15,8 @@ export const WORK_SCHEMA_SQL = `
     branch TEXT, from_branch TEXT, directory TEXT, -- directory: the folder the run was started in (the repository the PR artifacts ask the forge about)
     session_id TEXT, parent_session_id TEXT, routine_id TEXT, run_id TEXT,
     status TEXT NOT NULL,
-    created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, end_reason TEXT, code_version TEXT);
+    created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, end_reason TEXT, code_version TEXT,
+    auto_routed INTEGER); -- 1: the launch named no model, so Auto chose it; 0: the caller named it; null: not recorded (older rows)
   CREATE INDEX IF NOT EXISTS item_run_item    ON item_run(item_id, created_at);
   CREATE INDEX IF NOT EXISTS item_run_live    ON item_run(project_slug, status) WHERE status IN ('queued','running');
   CREATE INDEX IF NOT EXISTS item_run_ended   ON item_run(project_slug, ended_at);
@@ -38,6 +39,7 @@ export const WORK_SCHEMA_SQL = `
 export function ensureWorkSchema(db) {
   db.exec(WORK_SCHEMA_SQL);
   if (!db.prepare("PRAGMA table_info(item_event)").all().some((c) => c.name === "project_slug")) db.exec("ALTER TABLE item_event ADD COLUMN project_slug TEXT");
+  if (!db.prepare("PRAGMA table_info(item_run)").all().some((c) => c.name === "auto_routed")) db.exec("ALTER TABLE item_run ADD COLUMN auto_routed INTEGER");
   db.exec("CREATE INDEX IF NOT EXISTS item_event_feed ON item_event(project_slug, kind, at)");
 }
 
