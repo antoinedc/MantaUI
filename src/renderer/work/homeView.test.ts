@@ -1,8 +1,8 @@
 // Home and sidebar words and numbers (UI build plan A1.1, A1.2): the logo is the status, a quiet box says nothing, the strip is the mockup's, the rail's badges are `work:counts`.
 
 import { describe, expect, it } from "vitest";
-import { statusSentence } from "../../shared/workWords.mjs";
-import { cardSentence, greeting, homeLede, isQuiet, logoForStatus, needsClause, railProjects, stripBars } from "./homeView";
+import { cardSentence, greeting, homeLede, lastActiveFromStrip, logoForStatus, railProjects, stripBars } from "./homeView";
+import { timeText } from "./projectView";
 import { countsData, facts, homeData, STRIP } from "./homeFixtures";
 
 describe("greeting", () => {
@@ -25,33 +25,50 @@ describe("logoForStatus (A1.1: the project logo state equals its status)", () =>
 });
 
 describe("the lede", () => {
-  it("is the box's status sentence, then who needs you (one project is named)", () => {
-    const home = homeData();
-    const sentence = statusSentence(home.box.facts);
-    expect(homeLede(home)).toBe(`${sentence} 2 decisions on Envie need you.`);
+  it("is a short list: what needs you, what failed, what runs, what finished since you last looked", () => {
+    const home = homeData({ box: { needs: 1, ready: 0, facts: facts({ needs: 1, failedOpen: 2, running: 9, finishedSinceLook: 25 }) } });
+    expect(homeLede(home)).toEqual(["1 decision needs you", "2 tasks failed", "9 running", "25 finished since you last looked"]);
   });
-  it("names no project when the decisions are spread over several, and says 'needs' for one", () => {
-    expect(needsClause([{ name: "Envie", facts: facts({ needs: 1 }) }, { name: "Ronda", facts: facts({ needs: 1 }) }], 2)).toBe("2 decisions need you.");
-    expect(needsClause([{ name: "Envie", facts: facts({ needs: 1 }) }], 1)).toBe("1 decision on Envie needs you.");
-    expect(needsClause([], 0)).toBe("");
+  it("leaves out a line whose count is zero, and says 'failure' and 'decisions' as the count asks", () => {
+    expect(homeLede(homeData({ box: { needs: 0, ready: 0, facts: facts({ failedOpen: 1, running: 8 }) } }))).toEqual(["1 task failed", "8 running"]);
+    expect(homeLede(homeData({ box: { needs: 3, ready: 0, facts: facts({ needs: 3 }) } }))).toEqual(["3 decisions need you"]);
   });
-  it("A1.2 is absent for a quiet box: nothing announces itself", () => {
-    const quiet = homeData({ box: { needs: 0, ready: 0, facts: facts() }, projects: [] });
-    expect(isQuiet(quiet.box.facts)).toBe(true);
-    expect(homeLede(quiet)).toBeNull();
-  });
-  it("is only the needs clause when the rest is quiet", () => {
-    const home = homeData({ box: { needs: 1, ready: 0, facts: facts({ needs: 1 }) }, projects: [{ slug: "envie", name: "Envie", status: "needs-you", facts: facts({ needs: 1 }), strip: STRIP }] });
-    expect(homeLede(home)).toBe("1 decision on Envie needs you.");
+  it("A1.2 is empty for a quiet box: nothing announces itself", () => {
+    expect(homeLede(homeData({ box: { needs: 0, ready: 0, facts: facts() }, projects: [] }))).toEqual([]);
   });
 });
 
-describe("cardSentence", () => {
-  it("is the project's status sentence, and nothing for a quiet project (its strip says the rest)", () => {
-    expect(cardSentence(facts({ running: 2 }))).toBe(statusSentence(facts({ running: 2 })));
-    expect(cardSentence(facts())).toBeNull();
-    // a quiet project that has a next task says so, as the mockup's Cantina does
-    expect(cardSentence(facts({ nextUp: { itemId: "i", number: 88, title: "The pilot database volume is 99% full" } }))).toContain("Next up: #88");
+describe("cardSentence (a project card's one line)", () => {
+  const strip = (at: number) => STRIP.map((_, i) => (i === at ? 1 : 0));
+  const NOW_AT = Date.parse("2026-12-19T15:30:00");
+  const HOUR = 3_600_000;
+  it("is the most relevant fact, in workWords' words: failed, needs you, blocked, running, quiet", () => {
+    expect(cardSentence({ facts: facts({ running: 2, failedOpen: 2, needs: 1 }), strip: STRIP }, NOW_AT)).toBe("2 tasks failed");
+    expect(cardSentence({ facts: facts({ running: 3 }), strip: STRIP }, NOW_AT)).toBe("3 running");
+    expect(cardSentence({ facts: facts({ running: 1, waits: [{ kind: "plan", provider: "Codex", count: 1 }] }), strip: STRIP }, NOW_AT)).toBe("Waiting for the Codex plan · 1 running");
+    expect(cardSentence({ facts: facts({ waits: [{ kind: "slots", count: 8 }] }), strip: STRIP }, NOW_AT)).toBe("8 tasks waiting for a free slot (the box is busy)");
+  });
+  it("a quiet project says since when it last finished something, from its 24-hour strip", () => {
+    // the strip's last bucket is the hour `now` is in: bucket 20 of 24 is three hours before it
+    const line = cardSentence({ facts: facts(), strip: strip(20) }, NOW_AT);
+    expect(line).toMatch(/^Quiet since .+/);
+    expect(line).toContain(timeText(Math.floor(NOW_AT / HOUR) * HOUR - 2 * HOUR, NOW_AT)); // the end of that hour
+    expect(cardSentence({ facts: facts(), strip: STRIP.map(() => 0) }, NOW_AT)).toBe("Quiet");
+  });
+  it("a quiet project with something launchable says it is ready to start, inside the one line", () => {
+    expect(cardSentence({ facts: facts({ launchable: 1 }), strip: STRIP.map(() => 0) }, NOW_AT)).toBe("1 ready to start");
+  });
+});
+
+describe("lastActiveFromStrip", () => {
+  it("is the end of the last hour with a finished run, never later than now; nothing for an empty strip", () => {
+    const H = 3_600_000;
+    const now = Date.parse("2026-12-19T15:30:00");
+    const hourStart = Math.floor(now / H) * H;
+    expect(lastActiveFromStrip([0, 0, 3, ...Array(20).fill(0), 1], now)).toBe(now); // this hour is not over: capped at now
+    expect(lastActiveFromStrip([0, 0, 3, ...Array(19).fill(0), 1, 0], now)).toBe(hourStart);
+    expect(lastActiveFromStrip([1, ...Array(23).fill(0)], now)).toBe(hourStart - 22 * H);
+    expect(lastActiveFromStrip(Array(24).fill(0), now)).toBeNull();
   });
 });
 

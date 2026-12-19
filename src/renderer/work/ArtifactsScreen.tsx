@@ -10,7 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ArtifactKind, ArtifactRow as Row, ArtifactsAll } from "../../shared/workTypes";
-import { WmMenuButton } from "../shell/WmNarrow";
+import { WmNavButton } from "../shell/WmNarrow";
 import { nowMs } from "../clock";
 import { ArtifactRow } from "./ArtifactRow";
 import { dayCards, isFiltered, kindChips, loadArtifacts, projectChips, toggled, type Filter } from "./artifactsView";
@@ -123,7 +123,7 @@ export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
     <div className="wm-screen wm-artifacts" data-screen={project ? "wm-artifacts-project" : "wm-artifacts-all"}>
       {!project && (
         <div className="wm-top">
-          {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+          <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
           <b>Artifacts</b>
         </div>
       )}

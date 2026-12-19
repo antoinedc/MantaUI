@@ -32,7 +32,7 @@ export function projectData(over: Partial<WorkProject> = {}): WorkProject {
     earlier: EARLIER,
     now: [nowRow(), nowRow({ itemId: "itm_212", number: 212, title: "Google's earlier closing time wins", agent: "reviewer", agentName: "Reviewer", model: "anthropic/claude-opus-5-5", startedAt: ago(12), line: "Reviewer is checking the build", step: "Merge", jobId: "job_212", sessionId: "ses_212" })],
     next: [
-      { kind: "open", itemId: "itm_53", number: 53, title: "Prices after a bullet are dropped", agent: "dev", model: "anthropic/claude-sonnet-5-5" },
+      { kind: "queued", queuedFor: "start", itemId: "itm_53", number: 53, title: "Prices after a bullet are dropped", agent: "dev", model: "anthropic/claude-sonnet-5-5" },
       { kind: "scheduled", title: "Weekly check: short-name menus survive refresh", agent: "dev", model: "anthropic/claude-sonnet-5-5", at: NOW + 3 * 24 * 60 * MIN },
     ] as NextRow[],
     ...over,

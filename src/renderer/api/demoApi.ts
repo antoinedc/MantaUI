@@ -37,8 +37,10 @@ import type { Api } from "../../shared/api.js";
 import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, WorktreeInfo, DirListing } from "../../shared/types.js";
 import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
 import { demoArtifactsList } from "./demoArtifacts.js";
-import { demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
+import { WM_STATE, demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
+import { demoOnDesktopNotify } from "./demoPings.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
+import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmModels, demoWmSessionsApi } from "./demoSessions.js";
 import { WM_SCHEDULES, demoWmSchedulesApi } from "./demoSchedules.js";
 import { annotateView } from "../../server/transcriptView.mjs";
 import { pickDemoState, type DemoState } from "../demoLayout.js";
@@ -62,10 +64,8 @@ import {
 } from "./demoExplorer.js";
 import { demoBackgroundJobs } from "./demoBackground.js";
 import { bgMessagesQuestion, bgMessagesSchedules, bgMessagesTranscript, pickBackgroundMessagesVariant } from "./demoBackgroundMessages.js";
-import { createDemoTopicsApi, pickTopicsVariant, topicsProjects, topicsSessionList, topicsStatus, topicsTranscript } from "./demoTopics.js";
 import { demoAgentsApi } from "./demoAgents.js";
 import { workChatActivity, workChatArtifacts, workChatJobs, workChatTranscript } from "./demoWorkChat.js";
-import { createDemoWorkspacesApi, pickWorkspacesVariant, workspacesProjects, workspacesStatus } from "./demoWorkspaces.js";
 import { createDemoResearchApi } from "./demoResearch.js";
 import {
   ROUTINES_ACTIVE_SESSION,
@@ -108,9 +108,6 @@ const IS_AGENTS = DEMO_STATE === "agents";
 // Settings → Research sources (docs/screens/research): its own in-memory box, `&variant=` picks the page's state.
 const IS_RESEARCH = DEMO_STATE === "research";
 
-// The project chat with topics (docs/screens/consolidated-work): the Envie workspace and an in-memory topics box, `&variant=` picks the moment.
-const IS_TOPICS = DEMO_STATE === "topics";
-const TOPICS_VARIANT = pickTopicsVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
 
 // Background messages in a chat (docs/screens/background-messages): the default conversation's session answered with a transcript whose user messages carry
 // `info.origin`; `&variant=` picks which. Only this state serves it, so no other baseline moves.
@@ -119,10 +116,6 @@ const IS_BGMSG = DEMO_STATE === "background-messages";
 // The work-modes conversation (UI build plan P6): the default conversation's session answered with the round-9 mockup's Envie transcript, no open permission or question.
 const IS_WORKCHAT = DEMO_STATE === "work-chat";
 const BGMSG_VARIANT = pickBackgroundMessagesVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
-
-// The sidebar's Projects list (docs/screens/consolidated-work, live feedback phase 3): this box's workspaces, one row each; `&variant=` picks the moment.
-const IS_WORKSPACES = DEMO_STATE === "workspaces";
-const WORKSPACES_VARIANT = pickWorkspacesVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
 
 // "reconnecting" — the real transport (httpApi) reports the events-WebSocket
 // connection state into the store via `setConnectionState`; demo mode has no
@@ -404,7 +397,7 @@ const syncSnapshot = (): Promise<{
     gen: "demo",
     seq: 1,
     changed: {
-      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : IS_TOPICS ? topicsProjects : IS_WORKSPACES ? workspacesProjects(WORKSPACES_VARIANT) : demoState.projects,
+      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : WM_SESSIONS ? [...demoState.projects, demoEnvieWorkspace] : demoState.projects,
       config: demoState.config,
       stale: false,
     },
@@ -417,7 +410,7 @@ const syncSnapshot = (): Promise<{
 const onStatusEvent = (
   cb: (batch: unknown[]) => void,
 ): (() => void) => {
-  const batch = Object.entries(IS_ROUTINES ? routinesStatus : IS_EXPLORER ? explorerStatus : IS_TOPICS ? topicsStatus : IS_WORKSPACES ? workspacesStatus(WORKSPACES_VARIANT) : demoState.status).flatMap(([session, byWindow]) =>
+  const batch = Object.entries(IS_ROUTINES ? routinesStatus : IS_EXPLORER ? explorerStatus : demoState.status).flatMap(([session, byWindow]) =>
     Object.entries(byWindow).map(([windowIndex, s]) => ({
       session,
       windowIndex: Number(windowIndex),
@@ -482,12 +475,12 @@ const routinesTranscript = (sessionId: string): OpencodeMessage[] => {
 };
 
 const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boolean }) =>
-  IS_WORKCHAT
+  WM_SESSIONS && demoSessionMessages(sessionId)
+    ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(demoSessionMessages(sessionId)!))
+    : IS_WORKCHAT
     ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(workChatTranscript()))
     : IS_BGMSG
     ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(bgMessagesTranscript(BGMSG_VARIANT)))
-    : IS_TOPICS
-    ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []))
     : IS_ROUTINES
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(routinesTranscript(sessionId)))
     : IS_EXPLORER
@@ -509,7 +502,7 @@ const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boo
 // grow one phase at a time. Served marks the phase as applied so the harness
 // knows not to screenshot while the splice debounce is still pending.
 const opencodeMessage = (sessionId: string, messageId: string, opts?: { view?: boolean }) => {
-  const list = IS_WORKCHAT ? workChatTranscript() : IS_BGMSG ? bgMessagesTranscript(BGMSG_VARIANT) : IS_TOPICS ? (sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []) : IS_ROUTINES ? routinesTranscript(sessionId) : IS_EXPLORER ? explorerTranscript(sessionId) : isStream ? revealedTranscript(streamStep) : demoState.messages;
+  const list = IS_WORKCHAT ? workChatTranscript() : IS_BGMSG ? bgMessagesTranscript(BGMSG_VARIANT) : IS_ROUTINES ? routinesTranscript(sessionId) : IS_EXPLORER ? explorerTranscript(sessionId) : isStream ? revealedTranscript(streamStep) : demoState.messages;
   const hit = list.find((m) => m.info.id === messageId) ?? null;
   if (isStream && hit && !hit.info.time?.completed) {
     streamServed = true;
@@ -532,10 +525,10 @@ const opencodeVcsBranch = (_directory?: string): Promise<string | null> =>
 // carries `time.updated` for each session; the renderer stamps that onto
 // the sidebar's age label so even idle windows show a sensible elapsed.
 const opencodeListSessions = (_directory?: string): Promise<typeof demoState.sessions> =>
-  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : IS_TOPICS ? topicsSessionList : demoState.sessions);
+  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : WM_SESSIONS ? [...demoState.sessions, ...demoEnvieSessionList] : demoState.sessions);
 
 const opencodeModels = (): Promise<typeof demoState.models> =>
-  Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : demoState.models);
+  Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : WM_SESSIONS || WM_STATE === "live" ? [...demoState.models, ...demoWmModels] : demoState.models);
 
 const opencodeDefaultModel = (): Promise<{ providerID: string; modelID: string } | null> =>
   Promise.resolve(demoState.config.defaultModel ?? null);
@@ -623,14 +616,14 @@ const projectCreateScratch = (input: { root: string; name: string }): Promise<{ 
 //                       card. minClient stays 0.0.0 so it isn't ALSO a skew.
 // Every other state keeps the aligned default (same major, match, no skew).
 // The wire major is 1 (DEFAULT_COMPATIBILITY_MATRIX), so the 0.0.13 pair reads "incompatible" and
-// raises the blocking banner over the screen under review. The explorer and topics rows are captured without it.
+// raises the blocking banner over the screen under review. The explorer rows are captured without it.
 const EXPLORER_DEMO_VERSION = "1.0.0";
 const getClientVersion = (): Promise<{ version: string }> =>
-  Promise.resolve({ version: IS_EXPLORER || IS_TOPICS ? EXPLORER_DEMO_VERSION : "0.0.13" });
+  Promise.resolve({ version: IS_EXPLORER ? EXPLORER_DEMO_VERSION : "0.0.13" });
 
 const getServerVersion = (): Promise<{ version: string; minClient: string; opencodeVersion: string; capabilities?: string[] }> =>
   Promise.resolve({
-    version: IS_EXPLORER || IS_TOPICS ? EXPLORER_DEMO_VERSION : DEMO_STATE === "incompatible" ? "1.0.0" : DEMO_STATE === "server-update" ? "0.0.10" : "0.0.13",
+    version: IS_EXPLORER ? EXPLORER_DEMO_VERSION : DEMO_STATE === "incompatible" ? "1.0.0" : DEMO_STATE === "server-update" ? "0.0.10" : "0.0.13",
     minClient: DEMO_STATE === "version-skew" ? "0.1.0" : "0.0.0",
     opencodeVersion: "0.0.0",
     // The demo box groups tool calls into runs (viewed() above).
@@ -777,6 +770,8 @@ export const explicitMethods = {
   ...(IS_ROUTINES ? { scheduleList: routinesStore.scheduleList } : {}),
   ...(IS_BGMSG ? { scheduleList: () => Promise.resolve(bgMessagesSchedules) } : {}),
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
+  // the three pings of the round-9 mockup's notify study, sent when the address says `?pings=…` (work modes P9); nothing otherwise
+  onDesktopNotify: demoOnDesktopNotify,
   // Work modes: the r9 mockup's Envie state. Served in every state; nothing reads it unless the work-modes switch is on.
   ...demoWorkApi,
   // The work-modes conversation: the demo's active window is Envie's conversation, with the three tasks it started, the feed rows that say which tasks they are and the notes a build left.
@@ -795,15 +790,15 @@ export const explicitMethods = {
         },
       }
     : {}),
-  // the work-modes Home (`?ui=wm`) shows the mockup's two Envie decisions instead of the fleet demo's
-  ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).get("ui") === "wm" ? demoWmNeedsApi : {}),
+  // the work-modes Home (`?demo`) shows the mockup's two Envie decisions instead of the fleet demo's
+  ...demoWmNeedsApi,
   // the work-modes Team and agent pages (`&wmteam`): the mockup's team, its running counts and the Architect's proposal
   ...(WM_TEAM ? demoWmTeamApi : {}),
+  // the work-modes Sessions tab (`&wmsessions`): the mockup's Envie sessions, the agent session's steps and a terminal
+  ...(WM_SESSIONS ? demoWmSessionsApi : {}),
   // the work-modes Schedules (`&wmschedules`): the mockup's thirteen schedules, three of them failed
   ...(WM_SCHEDULES ? demoWmSchedulesApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
-  ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),
-  ...(IS_WORKSPACES ? createDemoWorkspacesApi() : {}),
   ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),
 } as const;
 

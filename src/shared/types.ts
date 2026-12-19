@@ -29,9 +29,6 @@ export type SessionLink = {
 
 export type AppConfig = {
   projects: ProjectMeta[];
-  // The work-modes layout switch (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md §3). Read from the DESKTOP's local config.json at boot; there is no
-  // Settings control for it. It takes effect only when the box also advertises `work-reads-1`. Absent / false: today's layout.
-  ui?: { workModes?: boolean };
   // ----- HTTP/relay transport (M6 onboarding, BET-49) -----
   // Base URL of the manta-server the desktop pairs with, e.g.
   // "http://box.example:8787" (or a relay URL later). Set during onboarding
@@ -1095,7 +1092,7 @@ export type WindowStatus = {
 // The renderer does the final "am I viewing this session right now?"
 // suppression and shows it via the Notification API. See docs/manta-tools-notify.md.
 export type DesktopNotifyPayload = {
-  kind: string; // "permission" | "question" | "error" | "done" | "notify"
+  kind: string; // "decision" | "artifact" | "failure" (work modes S3: the only three pings of the router's own) | "notify"
   title: string;
   body: string;
   sessionId: string | null;
@@ -1103,7 +1100,17 @@ export type DesktopNotifyPayload = {
   urgent?: boolean;
   /** Set on a routine notification (spec §5.4): the click opens the Routines pane at this run. */
   routineRunId?: string;
+  /** A decision / artifact / failure ping (S3): the project's slug (null: a decision of no project) and name, and where the ping leads. */
+  project?: string | null;
+  projectName?: string | null;
+  target?: PingTarget;
 };
+
+/** Where a ping opens: a decision's Home card (`key`: the card's key, null when the ping counts several or the entry isn't a card), an artifact, or the task of a failure. */
+export type PingTarget =
+  | { kind: "decision"; key: string | null }
+  | { kind: "artifact"; id: string }
+  | { kind: "failure"; itemId: string | null; number: number | null; runId: string };
 
 // Payload for the server-update-available push (BET-225 stage 3). Published by
 // the server-update poller (src/server/serverUpdate.mjs) on the manta-server bus
@@ -1583,6 +1590,8 @@ export const IPC = {
   // DesktopNotifyPayload. The renderer suppresses it if it's already viewing
   // that session, else shows it via the Notification API + deep-links on click.
   desktopNotify: "desktop:notify",
+  // The project the window shows right now (a slug, or null), sent by the renderer to main so the presence beacon carries it (work modes S3/P9): the box sends no ping about a project on screen.
+  presenceProject: "presence:project",
 
   // ---- opencode chat-mode ----
   // Fetch a session's transcript (one-shot HTTP call on the remote).
@@ -4509,6 +4518,8 @@ export interface TaskQuestion {
   settled?: { by: "manta"; choice: string | null; kind: string; level: "auto" | "tell" | "tracker"; why: string; at: number }; // when state is "settled"
   delivering: { messageID: string; at: number } | null; // claim of an answer in flight
   error: string | null; // the last refusal, shown under the card
+  /** The key `needs:context` reads this question's context text with (W5b; added to the Needs-you read). Absent on an older box. */
+  contextKey?: string;
 }
 export interface TaskQuestionEvent {
   id: string;
@@ -4833,6 +4844,19 @@ export interface ChatQuestion {
   options: string[];
   askedAt: number;
 }
+/** A chat waiting for a permission (a tool the user must allow). Counted with the questions; opens that chat. Absent on an older box. */
+export interface ChatPermission {
+  id: string;
+  sessionId: string;
+  /** Registry slug of the project owning the chat's folder; null: none. */
+  project: string | null;
+  chatTitle: string;
+  /** What is asked: opencode's permission name ("bash", "edit", …) and the first thing it names (a command, a file). */
+  permission: string;
+  target: string;
+  /** When the box first saw it pending (opencode doesn't say when it was asked). */
+  askedAt: number;
+}
 /**
  * A tracked item the tracker can't move without the user (or, for `duty-conflict`, a choice that isn't about one item). `reason` is one of
  * user-visible, scope, priority, no-handler, label-repeat, no-next-label, stuck, no-project, duty-conflict; a newer box may send another.
@@ -4880,6 +4904,8 @@ export interface NeedsYouItemWait {
   surfacedAt?: number;
   /** How often the box re-checked the question and kept it (0..2). */
   refreshes?: number;
+  /** The key `needs:context` reads this question's context text with (W5b). Absent on an older box, and where nothing was raised for it. */
+  contextKey?: string;
 }
 /** Where an inline answer or dismissal goes (the box picks; the card words it). */
 export type ItemWaitRoute = "resume" | "manta-step" | "apply" | "sorter";
@@ -4921,6 +4947,8 @@ export interface NeedsYou {
   questions: TaskQuestion[];
   /** Open questions asked in an agent's own conversation (absent on an older box). */
   chatQuestions?: ChatQuestion[];
+  /** Chats waiting for a permission (absent on an older box). */
+  chatPermissions?: ChatPermission[];
   /** Pending, box-wide. `changeProjects` (absent on an older box) names the registry project of the task that proposed each. */
   changes: AgentChange[];
   changeProjects?: Record<string, string | null>;

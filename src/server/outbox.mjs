@@ -343,11 +343,12 @@ export function createOutboxScanner(bus, root) {
  * @param {object} [opts]
  * @param {number} [opts.intervalMs=3000]
  * @param {string} [opts.root]  - outbox dir override (tests)
+ * @param {() => boolean} [opts.skip]  - asked before each tick; true skips it (opencode's main pool has a queue: ocBackoff.mjs)
  * @returns {{ stop: () => void }}
  */
-export function startOutboxPoller(bus, { intervalMs = POLL_MS, root } = {}) {
+export function startOutboxPoller(bus, { intervalMs = POLL_MS, root, skip = null } = {}) {
   const outboxRoot = root ?? defaultOutboxRoot();
   const { tick } = createOutboxScanner(bus, outboxRoot);
 
-  return startPoller(tick, { intervalMs, label: "outbox" });
+  return startPoller(tick, { intervalMs, label: "outbox", skip });
 }

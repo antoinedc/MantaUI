@@ -11,6 +11,7 @@ import type { AgentsRead } from "../agents/useAgentsRead";
 import { installMockApi, mount, type Harness, type MockApi } from "../testHarness";
 import { DONE_ROW_MS, NeedsSection } from "./NeedsSection";
 import { needsData, question, wait } from "./homeFixtures";
+import type { OtherNeed } from "./needsCards";
 
 const read = (data: NeedsYou | null, over: Partial<AgentsRead<NeedsYou>> = {}): AgentsRead<NeedsYou> => ({
   data, error: null, refreshError: null, updatedAt: 1, unsupported: false, loading: false, reload: vi.fn(() => Promise.resolve()), ...over,
@@ -19,9 +20,9 @@ const read = (data: NeedsYou | null, over: Partial<AgentsRead<NeedsYou>> = {}): 
 describe("NeedsSection", () => {
   let h: Harness | null = null;
   let api: MockApi;
-  let onOpenAll: ReturnType<typeof vi.fn>;
+  let onOpenNeed: ReturnType<typeof vi.fn<(need: OtherNeed) => void>>;
   beforeEach(() => {
-    onOpenAll = vi.fn();
+    onOpenNeed = vi.fn();
   });
   afterEach(() => {
     h?.unmount();
@@ -31,7 +32,7 @@ describe("NeedsSection", () => {
 
   const open = async (needs: AgentsRead<NeedsYou>, overrides: Record<string, unknown> = {}) => {
     ({ api } = installMockApi({ agentsItemWaitAnswer: () => Promise.resolve({ ok: true, route: "resume" }), agentsItemWaitDismiss: () => Promise.resolve({ ok: true, route: "resume" }), agentsQuestionAnswer: () => Promise.resolve({}), agentsQuestionDismiss: () => Promise.resolve({}), ...overrides }));
-    h = mount(<NeedsSection needs={needs} projectName={(s) => (s === "envie" ? "Envie" : null)} leadName="Manta" onOpenAll={onOpenAll as () => void} />);
+    h = mount(<NeedsSection needs={needs} projectName={(s) => (s === "envie" ? "Envie" : null)} leadName="Manta" onOpenNeed={onOpenNeed} />);
     await h.flush();
   };
   const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
@@ -190,7 +191,7 @@ describe("NeedsSection", () => {
       await settle();
       expect(q('[role="status"]')).not.toBeNull();
       // the box no longer lists the question once the read is asked again
-      h!.rerender(<NeedsSection needs={read(needsData())} projectName={() => null} leadName="Manta" onOpenAll={() => {}} />);
+      h!.rerender(<NeedsSection needs={read(needsData())} projectName={() => null} leadName="Manta" onOpenNeed={() => {}} />);
       await act(async () => void vi.advanceTimersByTime(DONE_ROW_MS - 100));
       expect(q('[role="status"]')).not.toBeNull();
       await act(async () => void vi.advanceTimersByTime(200));
@@ -232,13 +233,14 @@ describe("NeedsSection", () => {
   });
 
   describe("what the card can't answer", () => {
-    it("is one row that opens today's Needs you page; nothing the box counts goes missing", async () => {
+    it("is one row that opens where it is answered (a tracker hold with no inline answer: Manta's conversation in its project); nothing the box counts goes missing", async () => {
       const unanswerable = wait({ waitId: undefined, holdSeq: undefined, next: undefined });
       await open(read(needsData({ itemWaits: [unanswerable] })));
       expect(qa('[data-testid="wm-other-need"]')).toHaveLength(1);
       expect(q('[data-testid="wm-other-need"] h3')!.textContent).toBe("#13 Reel takedown work");
       await press(button(/^Open$/));
-      expect(onOpenAll).toHaveBeenCalledTimes(1);
+      expect(onOpenNeed).toHaveBeenCalledTimes(1);
+      expect(onOpenNeed.mock.calls[0][0]).toMatchObject({ title: "#13 Reel takedown work", open: { kind: "project-chat" } });
     });
   });
 });

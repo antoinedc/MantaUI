@@ -11,7 +11,7 @@ import { Transcript } from "../Transcript";
 import { mount, resetStore, type Harness } from "../testHarness";
 import { resetGroupExpansion } from "../toolGroupExpansion";
 import { viewed } from "../testRunViews";
-import { clearSwitch, domOf, installWithSwitch, openAsProject, projectApi, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
+import { domOf, installWork, openAsProject, projectApi, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
 import { resetTaskRefsForTest } from "./chatRefs";
 
 const T = 1_800_000_000_000;
@@ -30,7 +30,6 @@ beforeEach(() => {
 afterEach(() => {
   h?.unmount();
   h = null;
-  clearSwitch();
 });
 
 const { q } = domOf(() => h);
@@ -41,8 +40,8 @@ const settle = async () => {
   });
   await h!.flush();
 };
-async function show(on: boolean, api: Record<string, unknown>, messages = CONVO) {
-  await installWithSwitch(on, { ...projectApi("envie"), ...api });
+async function show(api: Record<string, unknown>, messages = CONVO) {
+  await installWork({ ...projectApi("envie"), ...api });
   await openAsProject("envie");
   h = mount(<Transcript {...bareProps(viewed(messages), false)} />);
   await settle();
@@ -50,7 +49,7 @@ async function show(on: boolean, api: Record<string, unknown>, messages = CONVO)
 
 describe("the artifact card under the reply that delivers it", () => {
   it("is drawn under that reply, with its one primary action, no project pill and no way to dismiss it", async () => {
-    await show(true, { artifactsAll: () => Promise.resolve({ rows: [NOTES], nextCursor: null, counts: { byProject: {}, byKind: {} } }) });
+    await show({ artifactsAll: () => Promise.resolve({ rows: [NOTES], nextCursor: null, counts: { byProject: {}, byKind: {} } }) });
     const card = q(".wm-chatart")!;
     expect(card).not.toBeNull();
     // in the same transcript row as the reply it follows
@@ -67,7 +66,7 @@ describe("the artifact card under the reply that delivers it", () => {
     const writeText = vi.fn(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     const artifactsSeen = vi.fn(() => Promise.resolve({ ok: true, row: NOTES }));
-    await show(true, {
+    await show({
       artifactsAll: () => Promise.resolve({ rows: [NOTES], nextCursor: null, counts: { byProject: {}, byKind: {} } }),
       artifactsGet: () => Promise.resolve({ row: NOTES, body: "Build 0.9.14: sign in, open a reel.", context: null, availability: "available" }),
       artifactsSeen,
@@ -78,15 +77,12 @@ describe("the artifact card under the reply that delivers it", () => {
     expect(q(".wm-chatart .wm-anote")!.textContent).toBe("Copied to the clipboard.");
   });
 
-  it("draws nothing for an artifact no reply is near, nor with the switch off, nor in a conversation that is not the project's", async () => {
-    await show(true, { artifactsAll: () => Promise.resolve({ rows: [{ ...NOTES, createdAt: T + 3 * 3_600_000 }], nextCursor: null, counts: { byProject: {}, byKind: {} } }) });
+  it("draws nothing for an artifact no reply is near, nor in a conversation that is not the project's", async () => {
+    await show({ artifactsAll: () => Promise.resolve({ rows: [{ ...NOTES, createdAt: T + 3 * 3_600_000 }], nextCursor: null, counts: { byProject: {}, byKind: {} } }) });
     expect(q(".wm-chatart")).toBeNull();
     h!.unmount();
     const withIt = { artifactsAll: () => Promise.resolve({ rows: [NOTES], nextCursor: null, counts: { byProject: {}, byKind: {} } }) };
-    await show(false, withIt);
-    expect(q(".wm-chatart")).toBeNull();
-    h!.unmount();
-    await installWithSwitch(true, { ...projectApi("envie"), ...withIt });
+    await installWork({ ...projectApi("envie"), ...withIt });
     await openAsProject("envie", "another-session"); // the project's own conversation is another one
     h = mount(<Transcript {...bareProps(viewed(CONVO), false)} />);
     await settle();
@@ -98,17 +94,13 @@ describe("the artifact card under the reply that delivers it", () => {
       { ...NOTES, id: "art_routine", title: "Weekly check report", source: "routine", jobId: "job_check", sessionId: "ses_run" },
       { ...NOTES, id: "art_other", title: "Someone else's notes", sessionId: "ses_other" },
     ];
-    await show(true, { artifactsAll: () => Promise.resolve({ rows, nextCursor: null, counts: { byProject: {}, byKind: {} } }) });
+    await show({ artifactsAll: () => Promise.resolve({ rows, nextCursor: null, counts: { byProject: {}, byKind: {} } }) });
     expect(q(".wm-chatart")).toBeNull();
   });
 
-  it("asks the box only for this project's artifacts, and not at all with the switch off", async () => {
+  it("asks the box only for this project's artifacts", async () => {
     const artifactsAll = vi.fn(() => Promise.resolve({ rows: [], nextCursor: null, counts: { byProject: {}, byKind: {} } }));
-    await show(true, { artifactsAll });
+    await show({ artifactsAll });
     expect(artifactsAll).toHaveBeenCalledWith(expect.objectContaining({ projects: ["envie"] }));
-    h!.unmount();
-    artifactsAll.mockClear();
-    await show(false, { artifactsAll });
-    expect(artifactsAll).not.toHaveBeenCalled();
   });
 });

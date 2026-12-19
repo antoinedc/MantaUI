@@ -16,14 +16,16 @@ export const SQL = Object.freeze({
   codeVersionRunItem: "SELECT r.item_id AS item_id FROM evidence ev JOIN attempt a ON a.id=ev.attempt_id JOIN operation o ON o.id=a.operation_id JOIN item_run r ON r.job_id=o.job_id WHERE ev.id=? AND ev.kind='code-version' AND r.item_id IS NOT NULL LIMIT 1",
   runItemOfBranch: "SELECT item_id FROM item_run WHERE project_slug=? AND branch=? AND item_id IS NOT NULL ORDER BY rowid DESC LIMIT 1",
   itemByDedupe: "SELECT * FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'') AND dedupe_key=? AND state_category IN ('open','active')",
-  insertRun: "INSERT OR IGNORE INTO item_run(job_id,item_id,project_slug,kind,how,continues,agent,agent_name,model,title,branch,from_branch,directory,session_id,parent_session_id,routine_id,run_id,status,created_at,started_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  insertRun: "INSERT OR IGNORE INTO item_run(job_id,item_id,project_slug,kind,how,continues,agent,agent_name,model,title,branch,from_branch,directory,session_id,parent_session_id,routine_id,run_id,status,created_at,started_at,auto_routed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
   linkJob: "INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)",
   linkRequest: "INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'request',?)",
   activate: "UPDATE item SET state_category='active' WHERE id=? AND state_category='open'",
   seenAgain: "UPDATE item SET seen_again=seen_again+1 WHERE id=?",
   refreshRun: "UPDATE item_run SET status=?, started_at=COALESCE(started_at,?), model=COALESCE(?,model), session_id=COALESCE(?,session_id), branch=COALESCE(?,branch) WHERE job_id=? AND status IN ('queued','running')",
+  // the model a live run first turns out to run on (the activity poller stamps it on the record once the child has answered): only a row that has none yet
+  learnModel: "UPDATE item_run SET model=? WHERE job_id=? AND model IS NULL AND status IN ('queued','running')",
   endRun: "UPDATE item_run SET status=?, ended_at=?, end_reason=?, model=COALESCE(?,model), code_version=? WHERE job_id=? AND status IN ('queued','running')",
-  liveRuns: "SELECT job_id, status, project_slug FROM item_run WHERE status IN ('queued','running')",
+  liveRuns: "SELECT job_id, status, project_slug, model FROM item_run WHERE status IN ('queued','running')",
   liveRunOnItem: "SELECT 1 AS x FROM item_run WHERE item_id=? AND status IN ('queued','running') LIMIT 1",
   openLabelOnItem: "SELECT 1 AS x FROM item_label WHERE item_id=? AND removed_at IS NULL LIMIT 1",
   waitingDispatchOnItem: "SELECT 1 AS x FROM dispatch WHERE item_id=? AND state IN ('waiting','claimed') LIMIT 1",
@@ -53,6 +55,12 @@ const oneLine = (text, max) => String(text ?? "").replace(/\s+/g, " ").trim().sl
 
 /** What a record's status is as a run's: queued stays queued; running and paused (a parked run is not over) are running; the rest end. */
 const liveStatusOf = (job) => (job?.status === "queued" ? "queued" : "running");
+
+/**
+ * Did Auto choose this run's model? `1`: the launch named none (a hint is only a suggestion), so the box's routing or its default decided; `0`: the caller named it;
+ * `null`: a record that isn't a delegate launch says nothing. (A named model is `requestedModel`, set only by a caller that named one.)
+ */
+const autoRoutedOf = (job) => (job?.origin !== "delegate" ? null : typeof job.requestedModel === "string" && job.requestedModel.includes("/") ? 0 : 1);
 
 /** Is this the record of a delegate job the box owns (the only kind that is a run)? Adopted sessions and observed ones are not. */
 const isDelegateRun = (job) => job?.origin === "delegate" && (job.completionOwner ?? "manta") === "manta" && !job.architect;
@@ -134,7 +142,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     const status = liveStatusOf(job);
     return [job.id, itemId, p.project, p.kind, p.how, job.continues ?? null, job.agent ?? null, job.agentName ?? null, jobModelOf(job), oneLine(job.title || job.name, 200) || "Untitled task",
       job.branch ?? null, p.fromBranch ?? null, job.parentDirectory ?? null, job.childSessionID ?? null, job.parentSessionID ?? null, job.routine?.routineId ?? null, job.routine?.runId ?? null,
-      status, Number(job.createdAt) || now(), status === "running" ? Number(job.startedAt) || now() : null];
+      status, Number(job.createdAt) || now(), status === "running" ? Number(job.startedAt) || now() : null, autoRoutedOf(job)];
   }
 
   /** The commit (one transaction): file or reuse the item, the run's row and link, the request link, open → active, `work-started`. */
@@ -151,7 +159,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
         } else {
           const filed = seam.insertItem({ project: p.project, title: p.file.title, why: p.file.why, filerKind: "box", filerId: "launch", key: p.file.key, suggested: { labels: [], priority: null } });
           itemId = filed.id;
-          seam.event(itemId, "created", LAUNCH_ACTOR, { title: p.file.title, why: p.file.why, suggested: { labels: [], priority: null }, parent: null, notBefore: null });
+          seam.event(itemId, "created", LAUNCH_ACTOR, { title: filed.title, why: filed.why, suggested: { labels: [], priority: null }, parent: null, notBefore: null });
         }
       }
       const inserted = run(SQL.insertRun, ...runValues(job, p, itemId));
@@ -233,6 +241,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
       if (!job) { settleGone(live.job_id); continue; }
       if (ENDED.has(job.status)) { runEnded(job); continue; }
       if (liveStatusOf(job) !== live.status) seam.tx(() => run(SQL.refreshRun, liveStatusOf(job), Number(job.startedAt) || now(), jobModelOf(job), job.childSessionID ?? null, job.branch ?? null, job.id), { projects: [live.project_slug] });
+      else if (live.model == null && jobModelOf(job)) seam.tx(() => run(SQL.learnModel, jobModelOf(job), job.id), { projects: [live.project_slug] }); // Auto's run turned out to run on this
     }
     let bound = 0;
     for (const job of records) {

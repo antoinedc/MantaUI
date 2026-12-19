@@ -38,6 +38,7 @@ type Stubs = {
 
 let bus!: SseBus;
 let stubs!: Stubs;
+const panelActive = { current: true };
 
 function Probe() {
   bus = useSseBus({
@@ -53,7 +54,7 @@ function Probe() {
     childMessagesRef: { current: new Map() },
     expandedTasksRef: stubs.expandedTasksRef as never,
     childRefetchTimers: { current: new Map() },
-    isActiveRef: { current: true },
+    isActiveRef: panelActive,
     refetchOwedWhileInactive: { current: false },
     applyStreamFlush: stubs.applyStreamFlush as never,
     setPlanOn: stubs.setPlanOn as never,
@@ -86,6 +87,7 @@ describe("useSseBus — interpreted frames (slice A2)", () => {
 
   beforeEach(() => {
     resetRetiredInboxEpochs();
+    panelActive.current = true;
     stubs = {
       setMessages: vi.fn(),
       setRefreshing: vi.fn(),
@@ -634,6 +636,44 @@ describe("useSseBus — interpreted frames (slice A2)", () => {
     expect(api.calls.opencodePermissions?.at(-1)).toEqual([SID]);
     expect(api.calls.opencodeQuestions?.at(-1)).toEqual([SID]);
     expect(bus.permissions.map((p) => p.id)).toEqual(["perm_9"]);
+  });
+
+  it("a hidden panel owes its permissions and questions to the moment it is shown again: a resync reads neither (F2)", async () => {
+    await mountProbe();
+    api.calls.opencodePermissions = [];
+    api.calls.opencodeQuestions = [];
+    panelActive.current = false;
+    await emit(frame("resync", {}, ""));
+    expect(api.calls.opencodePermissions ?? []).toHaveLength(0);
+    expect(api.calls.opencodeQuestions ?? []).toHaveLength(0);
+  });
+
+  it("a burst of refreshes while a permissions/questions read is in flight gives that read plus one trailing read (F2)", async () => {
+    const perms: Array<(v: unknown[]) => void> = [];
+    const qs: Array<(v: unknown[]) => void> = [];
+    await mountProbe({
+      opencodePermissions: () => new Promise((r) => perms.push(r)),
+      opencodeQuestions: () => new Promise((r) => qs.push(r)),
+    });
+    for (let i = 0; i < 10; i++) {
+      await emit(frame("resync", {}, ""));
+      void bus.refreshPermissions();
+      void bus.refreshQuestions();
+    }
+    expect(perms).toHaveLength(1);
+    expect(qs).toHaveLength(1);
+    await act(async () => {
+      perms[0]([]);
+      qs[0]([]);
+    });
+    expect(perms).toHaveLength(2);
+    expect(qs).toHaveLength(2);
+    await act(async () => {
+      perms[1]([]);
+      qs[1]([]);
+    });
+    expect(perms).toHaveLength(2);
+    expect(qs).toHaveLength(2);
   });
 
   it("raw server.connected becomes a resync frame (as httpApi synthesises it)", async () => {

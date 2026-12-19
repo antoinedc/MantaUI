@@ -373,9 +373,8 @@ describe("package agents via ChatPanel", () => {
     await typeText("@dev fix the login bug");
     await press("Enter");
     expect(ta().value).toBe("");
-    const card = h!.container.querySelector('[data-testid="background-card"][data-kind="starting"]');
-    expect(card?.textContent).toContain("Dev");
-    expect(card?.textContent).toContain("@dev fix the login bug");
+    const line = h!.container.querySelector(".wm-st-text");
+    expect(line?.textContent).toContain("starting");
     await act(async () => resolve({ jobId: "job1" }));
   });
 

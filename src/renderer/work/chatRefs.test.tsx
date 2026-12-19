@@ -9,7 +9,7 @@ import { Transcript } from "../Transcript";
 import { mount, resetStore, type Harness } from "../testHarness";
 import { resetGroupExpansion } from "../toolGroupExpansion";
 import { asst, text, user } from "./stepsFixtures";
-import { clearSwitch, installWithSwitch, openAsProject, projectApi, resetTranscriptMotion, transcriptProps } from "./conversationTestSupport";
+import { installWork, openAsProject, projectApi, resetTranscriptMotion, transcriptProps } from "./conversationTestSupport";
 import { resetTaskRefsForTest } from "./chatRefs";
 import { closeWorkItem, useWorkItemRef } from "./taskPanelStore";
 
@@ -37,7 +37,6 @@ beforeEach(() => {
 afterEach(() => {
   h?.unmount();
   h = null;
-  clearSwitch();
 });
 
 const reply = (body: string) => [user("u1", "what happened?"), asst("a1", [text("a1", body)])];
@@ -52,7 +51,7 @@ const settle = async () => {
 
 describe("A6.2 #n in a reply", () => {
   it("is a button only for a number that is a task of this project, and the others stay the text they were", async () => {
-    await installWithSwitch(true, { ...projectApi("envie"), workItem });
+    await installWork({ ...projectApi("envie"), workItem });
     await openAsProject("envie");
     h = mount(
       <>
@@ -71,7 +70,7 @@ describe("A6.2 #n in a reply", () => {
   });
 
   it("leaves a number in code, and one with no digits after it, alone", async () => {
-    await installWithSwitch(true, { ...projectApi("envie"), workItem });
+    await installWork({ ...projectApi("envie"), workItem });
     await openAsProject("envie");
     h = mount(<Transcript {...transcriptProps(reply("Run `git show #210` then see C# and a#210 and &#210; ok."))} />);
     await settle();
@@ -80,7 +79,7 @@ describe("A6.2 #n in a reply", () => {
   });
 
   it("leaves a number after “PR” or “issue” as text (a forge's numbers, not tasks), and still links the others", async () => {
-    await installWithSwitch(true, { ...projectApi("envie"), workItem });
+    await installWork({ ...projectApi("envie"), workItem });
     await openAsProject("envie");
     h = mount(<Transcript {...transcriptProps(reply("See PR #210, issue #211, pull request #210 and PRs #211. Task #210 is the real one."))} />);
     await settle();
@@ -89,7 +88,7 @@ describe("A6.2 #n in a reply", () => {
   });
 
   it("makes no link, and asks the box nothing, in a conversation that is not a project's", async () => {
-    await installWithSwitch(true, { ...projectApi("envie"), workItem });
+    await installWork({ ...projectApi("envie"), workItem });
     await openAsProject("envie", "someone-else"); // the project's own conversation is another session
     h = mount(<Transcript {...transcriptProps(reply("Shipped #210."))} />);
     await settle();
@@ -98,18 +97,10 @@ describe("A6.2 #n in a reply", () => {
     expect(workItem).not.toHaveBeenCalled();
   });
 
-  it("is plain text with the switch off, whatever the box would say", async () => {
-    await installWithSwitch(false, { ...projectApi("envie"), workItem });
-    await openAsProject("envie");
-    h = mount(<Transcript {...transcriptProps(reply("Shipped #210."))} />);
-    await settle();
-    expect(refs()).toHaveLength(0);
-    expect(workItem).not.toHaveBeenCalled();
-  });
 
   it("stays text, and says why in the console, when the read itself fails", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await installWithSwitch(true, { ...projectApi("envie"), workItem: () => Promise.reject(new Error("box unreachable")) });
+    await installWork({ ...projectApi("envie"), workItem: () => Promise.reject(new Error("box unreachable")) });
     await openAsProject("envie");
     h = mount(<Transcript {...transcriptProps(reply("Shipped #210."))} />);
     await settle();
@@ -122,7 +113,7 @@ describe("A6.2 #n in a reply", () => {
   it("a number that was no task becomes a link when the box says this project's work changed", async () => {
     let known = false;
     const hints: Array<(p: { projects: string[]; version: number }) => void> = [];
-    await installWithSwitch(true, {
+    await installWork({
       ...projectApi("envie"),
       workItem: async (input: { item: number }) => {
         if (input.item === 300 && known) return ITEM(300);

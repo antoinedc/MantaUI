@@ -6,35 +6,24 @@
  *   npm run visual:wm-settings            (builds the renderer first; run it on a Freestyle VM, not on the dev box)
  *   node scripts/visual/wm-settings.mjs --only accounts,models   (a subset, no build)
  *
- * The app side is the demo (`?demo&desktop&ui=wm`: the switch is on, the demo box answers `work-reads-1`), Settings opened by the same
+ * The app side is the demo (`?demo&desktop`; the demo box answers `work-reads-1`), Settings opened by the same
  * `manta-open-settings` event the app's own "Manage models…" links use. Composites go to .visual-out/wm-settings-<section>-<scheme>.compare.png
- * (app left, mockup right). A second pass captures the app with the switch OFF (no `ui=wm`) to .visual-out/wm-settings-<section>-<scheme>.off.png, so the
- * "off = today" claim can be diffed against a build of main.
+ * (app left, mockup right).
  */
 
-import { chromium } from "playwright";
-import { existsSync, mkdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { MOCKUP_R9, OUT_DIR, main, preparePage, resultReporter, withBrowser, writeHalves } from "./wmPairs.mjs";
 import { join } from "node:path";
-import { LAUNCH_OPTIONS, RENDERER_DIR, ROOT, preparePage, startStaticServer } from "./harness.mjs";
-import { writeComposite } from "./composite.mjs";
 
-const OUT_DIR = join(ROOT, ".visual-out");
-const MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+const MOCKUP = MOCKUP_R9;
 const VIEWPORT = { width: 1300, height: 1250 };
 const SETTINGS = '[role="dialog"][aria-labelledby="settings-title"]';
 
 /** The mockup's section ids are the app's section ids (general, box, accounts, models, background, sessions, knowledge, research, files, extensions, secrets, voice). */
 const SECTIONS = ["general", "box", "accounts", "models", "background", "sessions", "knowledge", "research", "files", "extensions", "secrets", "voice"];
 
-const log = (m) => process.stdout.write(`[visual:wm-settings] ${m}\n`);
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok });
-  log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
-};
+const { log, check, finish } = resultReporter("wm-settings");
 
-/** What only a real cascade can say about the panel on screen: the one row pattern's geometry, the cards, and that the switch off is untouched. */
+/** What only a real cascade can say about the panel on screen: the one row pattern's geometry and the cards. */
 const measure = (page) =>
   page.evaluate(() => {
     const root = document.querySelector('[role="dialog"][aria-labelledby="settings-title"]');
@@ -139,7 +128,7 @@ function installAccountsFixture(now) {
   };
 }
 
-async function shootApp(browser, baseURL, { scheme, section, on }) {
+async function shootApp(browser, baseURL, { scheme, section }) {
   const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1, reducedMotion: "reduce", colorScheme: scheme });
   await context.addInitScript(installAccountsFixture, Date.now());
   const page = await context.newPage();
@@ -148,38 +137,34 @@ async function shootApp(browser, baseURL, { scheme, section, on }) {
   page.on("console", (m) => m.type() === "error" && errors.push(`console: ${m.text().slice(0, 300)}`));
   try {
     await preparePage(page, {
-      url: `${baseURL}/app/index.html?demo&desktop${on ? "&ui=wm" : ""}`,
+      url: `${baseURL}/app/index.html?demo&desktop`,
       readySelector: "#root *",
       finalSelector: SETTINGS,
       actions: async (p) => {
-        // the demo box has answered its capability list (so the switch is on) before Settings is asked for
+        // the demo box has answered its capability list before Settings is asked for
         await p.evaluate(async (s) => {
           await window.api.apiVersion?.();
           await new Promise((r) => setTimeout(r, 400));
-          
           window.dispatchEvent(new CustomEvent("manta-open-settings", { detail: { section: s } }));
         }, section);
       },
     });
     await page.waitForSelector(`#tab-${section}[aria-selected="true"]`, { timeout: 10_000 });
     await page.waitForFunction(() => !document.querySelector('[aria-label^="Loading"]'), null, { timeout: 15_000 }).catch(() => {});
-    if (on) await page.waitForSelector('html[data-ui="wm"]', { state: "attached" });
     const m = await measure(page);
-    const tag = `${section}/${scheme}/${on ? "on" : "off"}`;
-    if (on) {
+    const tag = `${section}/${scheme}`;
+    {
       check(`${tag}: the window is the work-modes Settings and names the section`, m.wmSet && m.h1 !== null);
       check(`${tag}: every row has its control to the right of its label`, m.sideways.length === 0, m.sideways.join(", "));
       check(`${tag}: a card has the 12px hairline frame`, m.cards === 0 || m.cardRadius === "12px", `${m.cards} cards, radius ${m.cardRadius}`);
       if (section === "background") check(`${tag}: the Background work anchor is a real box`, m.anchorDisplay !== null && m.anchorDisplay !== "contents", String(m.anchorDisplay));
       check(`${tag}: nothing overflows its card or the panel sideways`, m.overflowing === 0 && !m.inPanelOverflow, `${m.overflowing} cards`);
-    } else {
-      check(`${tag}: switch off, no work-modes hook is on the window`, !m.wmSet && m.rows === 0 && m.cards === 0);
     }
     const png = await page.locator(SETTINGS).screenshot();
     if (errors.length) log(`page errors on ${section}/${scheme}: ${errors.join(" | ")}`);
     return png;
   } catch (e) {
-    log(`${section}/${scheme}/${on ? "on" : "off"} failed; page errors: ${errors.join(" | ") || "none"}`);
+    log(`${section}/${scheme} failed; page errors: ${errors.join(" | ") || "none"}`);
     throw e;
   } finally {
     await context.close();
@@ -207,13 +192,13 @@ async function shootMockup(browser, baseURL, { scheme, section }) {
   }
 }
 
-/** A modal opened from Settings ("Reset all settings…"): with the switch on its panel is the card surface with the 12px hairline frame; off it is today's. */
-async function modalCheck(browser, baseURL, on) {
+/** A modal opened from Settings ("Reset all settings…"): its panel is the card surface with the 12px hairline frame. */
+async function modalCheck(browser, baseURL) {
   const context = await browser.newContext({ viewport: VIEWPORT, reducedMotion: "reduce", colorScheme: "light" });
   const page = await context.newPage();
   try {
     await preparePage(page, {
-      url: `${baseURL}/app/index.html?demo&desktop${on ? "&ui=wm" : ""}`,
+      url: `${baseURL}/app/index.html?demo&desktop`,
       readySelector: "#root *",
       finalSelector: SETTINGS,
       actions: async (p) => {
@@ -239,74 +224,49 @@ async function modalCheck(browser, baseURL, on) {
       probe.remove();
       return { bg: cs.backgroundColor, card, radius: cs.borderRadius, shadow: cs.boxShadow !== "none" };
     });
-    if (on) check("modal (switch on): the panel is the card surface with a 12px frame and a shadow", r.bg === r.card && r.radius === "12px" && r.shadow, JSON.stringify(r));
-    else check("modal (switch off): the panel is today's (not the card surface)", r.bg !== r.card, JSON.stringify(r));
-    await page.screenshot({ path: join(OUT_DIR, `wm-settings-modal-${on ? "on" : "off"}.png`) });
+    check("modal: the panel is the card surface with a 12px frame and a shadow", r.bg === r.card && r.radius === "12px" && r.shadow, JSON.stringify(r));
+    await page.screenshot({ path: join(OUT_DIR, "wm-settings-modal.png") });
   } finally {
     await context.close();
   }
 }
 
-/** The upgrade screen (a full-screen gate; the demo's `upgrade-failed` state): with the switch on its heading is the approved 22px, off it is today's. */
-async function gateCheck(browser, baseURL, on, scheme) {
+/** The upgrade screen (a full-screen gate; the demo's `upgrade-failed` state): its heading is the approved 22px. */
+async function gateCheck(browser, baseURL, scheme) {
   const context = await browser.newContext({ viewport: { width: 1300, height: 900 }, reducedMotion: "reduce", colorScheme: scheme });
   const page = await context.newPage();
   try {
     await preparePage(page, {
-      url: `${baseURL}/app/index.html?demo&desktop&state=upgrade-failed${on ? "&ui=wm" : ""}`,
+      url: `${baseURL}/app/index.html?demo&desktop&state=upgrade-failed`,
       readySelector: '[data-testid="upgrade-gate"]',
       finalSelector: '[data-testid="upgrade-gate"] h2',
     });
-    if (on) await page.waitForSelector('html[data-ui="wm"]', { state: "attached", timeout: 10_000 });
     const r = await page.evaluate(() => {
       const h2 = document.querySelector('[data-testid="upgrade-gate"] h2');
       const cs = getComputedStyle(h2);
       return { size: cs.fontSize, weight: cs.fontWeight, bg: getComputedStyle(document.querySelector('[data-testid="upgrade-gate"]')).backgroundColor };
     });
-    if (on) check(`upgrade screen (${scheme}, switch on): the heading is 22px at the approved weight`, r.size === "22px" && r.weight === "620", JSON.stringify(r));
-    else check(`upgrade screen (${scheme}, switch off): the heading is today's`, r.size !== "22px", JSON.stringify(r));
-    await page.screenshot({ path: join(OUT_DIR, `wm-settings-upgrade-${scheme}-${on ? "on" : "off"}.png`) });
+    check(`upgrade screen (${scheme}): the heading is 22px at the approved weight`, r.size === "22px" && r.weight === "620", JSON.stringify(r));
+    await page.screenshot({ path: join(OUT_DIR, `wm-settings-upgrade-${scheme}.png`) });
   } finally {
     await context.close();
   }
 }
 
-async function main() {
-  if (!existsSync(join(RENDERER_DIR, "index.html"))) throw new Error(`no built renderer at ${RENDERER_DIR}: run \`npm run build\` first`);
-  mkdirSync(OUT_DIR, { recursive: true });
-  const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
-  const browser = await chromium.launch(LAUNCH_OPTIONS);
-  try {
+main("wm-settings", async () => {
+  await withBrowser(MOCKUP, async (browser, baseURL) => {
     for (const scheme of ["light", "dark"]) {
       for (const section of SECTIONS) {
         if (only && !only.includes(section)) continue;
         const stem = `wm-settings-${section}-${scheme}`;
-        const app = await shootApp(browser, baseURL, { scheme, section, on: true });
+        const app = await shootApp(browser, baseURL, { scheme, section });
         const mock = await shootMockup(browser, baseURL, { scheme, section });
-        await writeFile(join(OUT_DIR, `${stem}.app.png`), app);
-        await writeFile(join(OUT_DIR, `${stem}.mockup.png`), mock);
-        await writeComposite(app, mock, join(OUT_DIR, `${stem}.compare.png`));
-        const off = await shootApp(browser, baseURL, { scheme, section, on: false });
-        await writeFile(join(OUT_DIR, `${stem}.off.png`), off);
+        await writeHalves(stem, app, mock);
         log(`${stem} → .visual-out/${stem}.compare.png`);
       }
     }
-    await modalCheck(browser, baseURL, true);
-    await modalCheck(browser, baseURL, false);
-    for (const scheme of ["light", "dark"]) for (const on of [true, false]) await gateCheck(browser, baseURL, on, scheme);
-  } finally {
-    await browser.close();
-    server.close();
-  }
-  const failed = results.filter((r) => !r.ok);
-  log(`${results.length - failed.length}/${results.length} checks passed`);
-  if (failed.length) {
-    for (const f of failed) log(`FAILED: ${f.name}`);
-    process.exit(1);
-  }
-}
-
-main().catch((e) => {
-  process.stderr.write(`[visual:wm-settings] FAILED: ${e?.stack ?? e}\n`);
-  process.exit(1);
+    await modalCheck(browser, baseURL);
+    for (const scheme of ["light", "dark"]) await gateCheck(browser, baseURL, scheme);
+  });
+  finish();
 });

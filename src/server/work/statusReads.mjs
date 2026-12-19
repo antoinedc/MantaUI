@@ -19,7 +19,10 @@ const FAILED_ROWS_MAX = 500;
 
 export const SQL = Object.freeze({
   // the runs in flight: the partial index holds only these (at most the box's job cap, plus the queued ones)
-  live: "SELECT project_slug, status, COUNT(*) AS n FROM item_run WHERE status IN ('queued','running') GROUP BY project_slug, status",
+  // (a queued run of an item that has another run going is not "queued": that item is running, and Next lists it under Now alone)
+  live: `SELECT r.project_slug AS project_slug, r.status AS status, COUNT(*) AS n FROM item_run r WHERE r.status IN ('queued','running')
+    AND NOT (r.status='queued' AND r.item_id IS NOT NULL AND EXISTS (SELECT 1 FROM item_run x INDEXED BY item_run_live WHERE x.project_slug=r.project_slug AND x.status IN ('queued','running') AND x.status='running' AND x.item_id=r.item_id))
+    GROUP BY r.project_slug, r.status`,
   // failed in the last 24 h and nothing picked it up: no newer run on the item, no hold on it, no row of it waiting or claimed; a run of an item that is
   // closed (done or dropped) is not a failure anyone has to look at
   failed: `SELECT r.project_slug AS project_slug, r.ended_at AS ended_at FROM item_run r INDEXED BY item_run_strip
@@ -38,19 +41,16 @@ export const SQL = Object.freeze({
   // waits on a plan limit: one row per provider, from `tracker_limit` (one row per waiting task: bounded by the tasks that wait)
   limits: `SELECT tl.project_slug AS project_slug, tl.provider AS provider, tl.provider_label AS label, MIN(tl.resets_at) AS until, COUNT(*) AS n
     FROM tracker_limit tl JOIN dispatch d ON d.id=tl.dispatch_id JOIN item i ON i.id=d.item_id
-    WHERE d.state='waiting' AND i.state_category IN ('open','active') GROUP BY tl.project_slug, tl.provider, tl.provider_label`,
+    WHERE d.state='waiting' AND i.state_category IN ('open','active') AND NOT EXISTS (SELECT 1 FROM item_run r INDEXED BY item_run_live WHERE r.project_slug=i.project_slug AND r.status IN ('queued','running') AND r.item_id=d.item_id) GROUP BY tl.project_slug, tl.provider, tl.provider_label`,
   // waits on the box's own gates (the background budget, a free slot, other): `tracker_wait` has one row per waiting task
   waits: `SELECT i.project_slug AS project_slug, w.kind AS kind, COUNT(*) AS n, MIN(w.reason) AS reason FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id JOIN item i ON i.id=d.item_id
-    WHERE d.state='waiting' AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND w.kind<>'limit' GROUP BY i.project_slug, w.kind`,
+    WHERE d.state='waiting' AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND w.kind<>'limit' AND NOT EXISTS (SELECT 1 FROM item_run r INDEXED BY item_run_live WHERE r.project_slug=i.project_slug AND r.status IN ('queued','running') AND r.item_id=d.item_id) GROUP BY i.project_slug, w.kind`,
   // tracker rows waiting to launch that nothing holds back: the dispatcher will start them (`dispatch_state` is the waiting rows only)
   launchable: `SELECT i.project_slug AS project_slug, COUNT(*) AS n FROM dispatch d JOIN item i ON i.id=d.item_id
     WHERE d.state='waiting' AND d.handler<>'manta' AND i.project_slug IS NOT NULL AND i.state_category IN ('open','active') AND i.held IS NULL AND (i.not_before IS NULL OR i.not_before<=?)
       AND NOT EXISTS (SELECT 1 FROM tracker_wait w WHERE w.dispatch_id=d.id) AND NOT EXISTS (SELECT 1 FROM tracker_limit tl WHERE tl.dispatch_id=d.id)
+      AND NOT EXISTS (SELECT 1 FROM item_run r INDEXED BY item_run_live WHERE r.project_slug=i.project_slug AND r.status IN ('queued','running') AND r.item_id=d.item_id)
     GROUP BY i.project_slug`,
-  // the best open item of a project that nothing is already waiting to start: `item_project` is the project's items by state
-  nextUp: `SELECT id, number, title FROM item WHERE project_slug=? AND state_category='open' AND held IS NULL AND (not_before IS NULL OR not_before<=?)
-      AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=item.id AND d.state IN ('waiting','claimed','launched'))
-    ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 4 ELSE 3 END, number LIMIT 1`,
 });
 
 const PROVIDER_WAIT = "plan";
@@ -63,39 +63,29 @@ const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots", disk: "other
  * @param {{ box: () => number, of?: (project: string) => number }} deps.versions
  * @param {{ get: () => Promise<{ stamp: number, counts: { byProject: Record<string, number>, total: number } }> }} deps.needs
  * @param {() => { byProject: Record<string, number>, total: number }} deps.readyCounts
- * @param {() => Promise<Array<{ slug: string, name: string }>>} deps.projects the registry's projects, in its order
+ * @param {() => Promise<Array<{ slug: string, name: string, real?: boolean }>>} deps.projects the registry's projects, in its order; `real: false` leaves one out (unless it needs you, has an unread Ready artifact or an open failure)
  * @param {() => number} [deps.now]
  */
 export function createStatusReads({ handle, versions, needs, readyCounts, projects, now = Date.now }) {
   let kept = null; // { key, expiresAt, snapshot }
-  // "next up" is the one statement that runs once per project (it reads that project's open items), so it is kept per project, against that project's own version:
-  // a write in one project reads one project's items again, not all of them
-  const nextKept = new Map(); // slug → { version, until, value }
-  function nextUpOf(slug, t) {
-    const version = versions.of?.(slug);
-    const had = nextKept.get(slug);
-    if (version != null && had && had.version === version && t < had.until) return had.value;
-    const row = handle.get(SQL.nextUp, slug, t);
-    const value = row ? { itemId: row.id, number: row.number, title: row.title } : null;
-    if (version != null) nextKept.set(slug, { version, until: t + MAX_AGE_MS, value });
-    return value;
-  }
   let inflight = null;
 
   const by = (rows) => { const m = new Map(); for (const r of rows) { const k = r.project_slug; if (!m.has(k)) m.set(k, []); m.get(k).push(r); } return m; };
 
   async function build(needsNow, version) {
     const t = now();
-    const list = await projects();
     const hourEnd = Math.floor(t / HOUR_MS) * HOUR_MS + HOUR_MS;
     const stripStart = hourEnd - 24 * HOUR_MS;
     const live = by(handle.all(SQL.live));
     const failed = by(handle.all(SQL.failed, t - FAILED_WINDOW_MS));
+    const ready = readyCounts();
+    // a project the registry marks not real (`real: false`, realProjects.mjs) is left out of the rail and Home, unless something waits on the person in it:
+    // a decision (needs), an unread Ready artifact, or a failure nobody picked up
+    const list = (await projects()).filter((p) => p.real !== false || (needsNow.counts.byProject[p.slug] ?? 0) > 0 || (ready.byProject[p.slug] ?? 0) > 0 || (failed.get(p.slug)?.length ?? 0) > 0);
     const doneSince = new Map(handle.all(SQL.doneSince, t - SINCE_LOOK_CAP_MS, t - DAY_MS, JSON.stringify(list.map((p) => p.slug))).map((r) => [r.project_slug, r.n]));
     const limits = by(handle.all(SQL.limits));
     const gates = by(handle.all(SQL.waits));
     const launchable = new Map(handle.all(SQL.launchable, t).map((r) => [r.project_slug, r.n]));
-    const ready = readyCounts();
     const count = (rows, status) => rows?.find((r) => r.status === status)?.n ?? 0;
 
     let oldestFailed = Infinity;
@@ -106,8 +96,8 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       const failedRuns = failed.get(slug) ?? [];
       for (const f of failedRuns) oldestFailed = Math.min(oldestFailed, f.ended_at);
       const finishedSinceLook = doneSince.get(slug) ?? 0;
-      const planWaits = (limits.get(slug) ?? []).map((l) => ({ kind: PROVIDER_WAIT, provider: l.label || l.provider, count: l.n, until: l.until }));
-      const gateWaits = (gates.get(slug) ?? []).filter((g) => GATE_WAIT[g.kind]).map((g) => ({ kind: GATE_WAIT[g.kind], count: g.n, ...(GATE_WAIT[g.kind] === "other" && g.reason ? { reason: String(g.reason).slice(0, 120) } : {}) }));
+      const planWaits = (limits.get(slug) ?? []).map((l) => ({ kind: PROVIDER_WAIT, scope: "project", provider: l.label || l.provider, count: l.n, until: l.until }));
+      const gateWaits = (gates.get(slug) ?? []).filter((g) => GATE_WAIT[g.kind]).map((g) => ({ kind: GATE_WAIT[g.kind], scope: "project", count: g.n, ...(GATE_WAIT[g.kind] === "other" && g.reason ? { reason: String(g.reason).slice(0, 120) } : {}) }));
       const limitRows = planWaits.reduce((n, w) => n + w.count, 0);
       const waitRows = (gates.get(slug) ?? []).reduce((n, g) => n + g.n, 0);
       const needsHere = needsNow.counts.byProject[slug] ?? 0;
@@ -116,7 +106,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
         slug, name, status, running, needs: needsHere, ready: ready.byProject[slug] ?? 0,
         facts: {
           running, queued, launchable: launchable.get(slug) ?? 0, finishedSinceLook, needs: needsHere, ready: ready.byProject[slug] ?? 0, failedOpen: failedRuns.length,
-          waits: [...planWaits, ...gateWaits], nextUp: nextUpOf(slug, t),
+          waits: [...planWaits, ...gateWaits],
         },
       });
     }
@@ -125,11 +115,11 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     for (const w of out.flatMap((p) => p.facts.waits)) {
       const key = `${w.kind}\u0000${w.provider ?? ""}`;
       const had = waits.get(key);
-      waits.set(key, had ? { ...had, count: had.count + w.count, ...(w.until != null ? { until: Math.min(had.until ?? Infinity, w.until) } : {}) } : { ...w });
+      waits.set(key, had ? { ...had, count: had.count + w.count, ...(w.until != null ? { until: Math.min(had.until ?? Infinity, w.until) } : {}) } : { ...w, scope: "box" }); // the box's row adds the projects' up: it says so
     }
     const box = {
       needs: needsNow.counts.total, ready: ready.total,
-      facts: { running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()], nextUp: null },
+      facts: { running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()] },
     };
     return {
       version, stripStart,

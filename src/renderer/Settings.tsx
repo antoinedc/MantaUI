@@ -39,13 +39,10 @@ import { SecretsSettings } from "./SecretsSettings";
 import { getMantaPreload } from "./preloadAccess";
 import { applyTheme, type ThemePref } from "./theme";
 import { ChipGroup } from "./Chip";
-import { Card } from "./Card";
 import { Field } from "./Field";
 import { Button } from "./Button";
-import { Eyebrow } from "./Eyebrow";
 import { useApplySetting } from "./settingsApply";
 import { ActionRow, SettingsRow } from "./SettingsRow";
-import { useWorkModes } from "./work/workModes";
 import { BANNER_BTN } from "./Toast";
 import { errorDisclosure } from "./settingsError";
 import { isUnknownChannelError } from "./chatUtils";
@@ -195,8 +192,6 @@ function SettingField({ entry, value, onCommit, credential }: {
   // (so an external change — a rollback, a reset — is picked up,
   // but an in-progress edit is never stomped).
   useEffect(() => { if (!focused.current) setDraft(value); }, [value]);
-  // Work modes (P10): the field is drawn as a row (label and help on the left, the input on the right); the field itself is the same.
-  const wm = useWorkModes();
   const field = (
     <Field
       id={id}
@@ -236,7 +231,8 @@ function SettingField({ entry, value, onCommit, credential }: {
       }
     />
   );
-  return wm ? <div className="wm-field">{field}</div> : field;
+  // drawn as a row: label and help on the left, the input on the right
+  return <div className="wm-field">{field}</div>;
 }
 
 // 15px stroked icon per section, inheriting currentColor (BET-461 §1).
@@ -259,7 +255,7 @@ const SECTION_ICONS: Record<SettingSectionId, typeof SettingsIcon> = {
 // (--card bg, --border edge, --r-lg radius, 12px v / 16px h padding) lives on
 // the Card primitive; GroupCard keeps only its group title + the space-y gap
 // between its entries (BET-531).
-// The active section's name: with the switch on it is the page's heading, so a group of the same name does not repeat it.
+// The active section's name: it is the page's heading, so a group of the same name does not repeat it.
 const SectionLabelContext = createContext<string | undefined>(undefined);
 
 function GroupCard({ title, danger = false, children }: {
@@ -267,24 +263,13 @@ function GroupCard({ title, danger = false, children }: {
   danger?: boolean;
   children: ReactNode;
 }) {
-  // Work modes (P10): a small heading over a hairline card whose children are rows. Off, the card above is untouched.
-  const wm = useWorkModes();
+  // A small heading over a hairline card whose children are rows.
   const sectionLabel = useContext(SectionLabelContext);
-  if (wm) {
-    return (
-      <section className="wm-group">
-        {title && title !== sectionLabel && <h2 className="wm-group-h">{title}</h2>}
-        <div className={`wm-card${danger ? " wm-card-danger" : ""}`}>{children}</div>
-      </section>
-    );
-  }
   return (
-    <div>
-      {title && <Eyebrow>{title}</Eyebrow>}
-      <Card danger={danger}>
-        <div className="space-y-4">{children}</div>
-      </Card>
-    </div>
+    <section className="wm-group">
+      {title && title !== sectionLabel && <h2 className="wm-group-h">{title}</h2>}
+      <div className={`wm-card${danger ? " wm-card-danger" : ""}`}>{children}</div>
+    </section>
   );
 }
 
@@ -531,8 +516,6 @@ export function Settings({
   const push = useStore((s) => s.pushAppToast);
   const applySetting = useApplySetting(push);
   const dialogRef = useDialog(onClose);
-  // Work modes (P10): the switch restyles Settings (settingsWm.css, keyed on `.wm-set`); every section, setting and handler is the same.
-  const wm = useWorkModes();
 
   // Active tab + search — declared early so the plugins effect below can read
   // activeTab without a TDZ violation.
@@ -1178,55 +1161,26 @@ export function Settings({
             <ReclaimRow />
           </GroupCard>
           <GroupCard title="Backup">
-            {wm ? (
-              // One row of the pattern: the same sentences, the same button and handler, the status lines folded under the label's line.
+            {/* One row of the pattern: the sentences, the button and handler, the status lines folded under the label's line. */}
               <SettingsRow
-                name={backupAvailable ? "Restore windows" : "Window layout"}
-                help={
-                  <>
-                    Manta saves your chat window layout — names, order and grouping — so it can be rebuilt if the box's terminal server restarts. Your conversations are stored separately and are never affected.
-                    {backupAvailable && backupCapturedAt != null && (
-                      <span className="block">Last backup {new Date(backupCapturedAt).toLocaleString()} · {backupWindows} windows across {backupProjects} projects</span>
-                    )}
-                    {backupAvailable && (
-                      <span className="block">{backupRestorable > 0 ? `${backupRestorable} window(s) can be restored.` : "Every saved window is already open."}</span>
-                    )}
-                    {backupPreview?.available === false && (
-                      <span className="block">No backup yet. Manta saves your window layout automatically as you work.</span>
-                    )}
-                  </>
-                }
-              >
-                {backupAvailable ? restoreButton : null}
-              </SettingsRow>
-            ) : (
-            <div className="space-y-3">
-              {/* This recovers a tmux SERVER death (parent scope table) — never
-                  promise undo-close: a deliberately closed window is gone, the
-                  next listing overwrote the snapshot. */}
-              <div className="text-body text-text-faint">Manta saves your chat window layout — names, order and grouping — so it can be rebuilt if the box's terminal server restarts. Your conversations are stored separately and are never affected.</div>
-              {backupAvailable && (
-                <div className="flex items-center gap-3">
-                  {restoreButton}
-                  {backupCapturedAt != null && (
-                    <span className="text-meta text-text-faint">
-                      Last backup {new Date(backupCapturedAt).toLocaleString()} · {backupWindows} windows across {backupProjects} projects
-                    </span>
+              name={backupAvailable ? "Restore windows" : "Window layout"}
+              help={
+                <>
+                  Manta saves your chat window layout — names, order and grouping — so it can be rebuilt if the box's terminal server restarts. Your conversations are stored separately and are never affected.
+                  {backupAvailable && backupCapturedAt != null && (
+                    <span className="block">Last backup {new Date(backupCapturedAt).toLocaleString()} · {backupWindows} windows across {backupProjects} projects</span>
                   )}
-                </div>
-              )}
-              {backupAvailable && (
-                <div className="text-body text-text-faint">
-                  {backupRestorable > 0
-                    ? `${backupRestorable} window(s) can be restored.`
-                    : "Every saved window is already open."}
-                </div>
-              )}
-              {backupPreview?.available === false && (
-                <div className="text-body text-text-faint">No backup yet. Manta saves your window layout automatically as you work.</div>
-              )}
-            </div>
-            )}
+                  {backupAvailable && (
+                    <span className="block">{backupRestorable > 0 ? `${backupRestorable} window(s) can be restored.` : "Every saved window is already open."}</span>
+                  )}
+                  {backupPreview?.available === false && (
+                    <span className="block">No backup yet. Manta saves your window layout automatically as you work.</span>
+                  )}
+                </>
+              }
+            >
+              {backupAvailable ? restoreButton : null}
+            </SettingsRow>
           </GroupCard>
           <GroupCard title="Danger zone" danger>
             <ActionRow name="Reset all settings" help="Restore every setting below to its default. This does not remove your server pairing or projects.">
@@ -1243,44 +1197,21 @@ export function Settings({
           {/* Read-only status card — the URL lives here; changing it means
               re-pairing, so there is no editable Connection block (BET-420). */}
           <GroupCard>
-            {wm ? (
-              <>
-                <SettingsRow
-                  name={
-                    <span className="inline-flex items-center gap-2">
-                      <span aria-hidden className={`inline-block w-2 h-2 rounded-full ${connected ? "bg-ok" : "bg-text-faint"}`} />
-                      {connected ? "Connected" : "Not paired"}
-                    </span>
-                  }
-                  help={<>Server URL <span className="font-mono break-all">{serverUrl || "—"}</span></>}
-                >
-                  {null}
-                </SettingsRow>
-                {serverVersion && (
-                  <SettingsRow name="Server" help={<span className="font-mono">v{serverVersion}</span>}>
-                    {null}
-                  </SettingsRow>
-                )}
-              </>
-            ) : (
-              <>
-            <div className="flex items-center gap-2">
-              <span aria-hidden className={`inline-block w-2 h-2 rounded-full ${connected ? "bg-ok" : "bg-text-faint"}`} />
-              <span className="text-body font-medium text-text">{connected ? "Connected" : "Not paired"}</span>
-            </div>
-            <dl className="space-y-1 text-meta">
-              <div className="flex gap-2">
-                <dt className="text-text-faint shrink-0">Server URL</dt>
-                <dd className="text-text-muted font-mono break-all">{serverUrl || "—"}</dd>
-              </div>
-              {serverVersion && (
-                <div className="flex gap-2">
-                  <dt className="text-text-faint shrink-0">Server</dt>
-                  <dd className="text-text-muted font-mono">v{serverVersion}</dd>
-                </div>
-              )}
-            </dl>
-              </>
+            <SettingsRow
+              name={
+                <span className="inline-flex items-center gap-2">
+                  <span aria-hidden className={`inline-block w-2 h-2 rounded-full ${connected ? "bg-ok" : "bg-text-faint"}`} />
+                  {connected ? "Connected" : "Not paired"}
+                </span>
+              }
+              help={<>Server URL <span className="font-mono break-all">{serverUrl || "—"}</span></>}
+            >
+              {null}
+            </SettingsRow>
+            {serverVersion && (
+              <SettingsRow name="Server" help={<span className="font-mono">v{serverVersion}</span>}>
+                {null}
+              </SettingsRow>
             )}
           </GroupCard>
 
@@ -1391,7 +1322,7 @@ export function Settings({
                 ))}
               </div>
             )}
-            {wm ? <div>{openPluginsFolder}</div> : openPluginsFolder}
+            <div>{openPluginsFolder}</div>
           </GroupCard>
           <GroupCard title="Forge">
             {/* Connected account row: presence dot · GitHub · where the token
@@ -1548,10 +1479,10 @@ export function Settings({
         </GroupCard>
       );
     }
-    // Secrets brings its own layout too; with the switch on it sits in a group's card like every other section.
+    // Secrets brings its own layout too; it sits in a group's card like every other section.
     if (section === "secrets") {
       const secrets = <SecretsSettings onNavigated={onClose} addKey={secretsAddKey ?? undefined} onAddKeyUsed={() => setSecretsAddKey(null)} />;
-      return wm ? <GroupCard>{secrets}</GroupCard> : secrets;
+      return <GroupCard>{secrets}</GroupCard>;
     }
     return null;
   };
@@ -1573,7 +1504,7 @@ export function Settings({
         {grouped.map((g) => (
           <GroupCard key={g.title} title={g.title}>
             {g.entries.map((entry) => (
-              <div key={entry.id} className={wm ? "wm-flat" : undefined}>{renderField(entry)}</div>
+              <div key={entry.id} className="wm-flat">{renderField(entry)}</div>
             ))}
           </GroupCard>
         ))}
@@ -1583,7 +1514,7 @@ export function Settings({
   };
 
   return (
-    <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" className={`${wm ? "wm-set " : ""}fixed inset-0 bg-bg z-50 flex`}>
+    <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" className="wm-set fixed inset-0 bg-bg z-50 flex">
       {/* Left sidebar navigation (tablist) */}
       <div className="w-48 bg-bg-soft border-r border-border flex flex-col shrink-0">
         <div className="titlebar-drag h-10 shrink-0" />
@@ -1667,8 +1598,8 @@ export function Settings({
             </div>
           ) : (
             <div role="tabpanel" id={`panel-${activeTab}`} aria-labelledby={`tab-${activeTab}`} className={`${wideSection ? "max-w-[1100px]" : "max-w-2xl"} space-y-6`}>
-              {wm && <h1 className="wm-set-h1">{activeLabel}</h1>}
-              <SectionLabelContext.Provider value={wm ? activeLabel : undefined}>{renderSection(activeTab)}</SectionLabelContext.Provider>
+              <h1 className="wm-set-h1">{activeLabel}</h1>
+              <SectionLabelContext.Provider value={activeLabel}>{renderSection(activeTab)}</SectionLabelContext.Provider>
             </div>
           )}
         </div>

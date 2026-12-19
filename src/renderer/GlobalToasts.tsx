@@ -20,7 +20,8 @@ import { useStore } from "./store";
 import { ToastStack, type ToastItem } from "./Toast";
 import { describeSavedFile, formatBytes } from "./chatUtils";
 
-export function GlobalToasts() {
+/** The app's own toasts (agent file, notices, errors), ordered newest first, with how to dismiss one. `GlobalToasts` draws them in the old shell; the new shell's region (work/WmToasts) draws them beside its pings. */
+export function useGlobalToasts(): { toasts: ToastItem[]; dismissToast: (id: string) => void } {
   const agentFileToast = useStore((s) => s.agentFileToast);
   const systemNotice = useStore((s) => s.systemNotice);
   const appToasts = useStore((s) => s.appToasts);
@@ -155,6 +156,11 @@ export function GlobalToasts() {
     saveAgentFile,
   ]);
 
+  return { toasts, dismissToast };
+}
+
+export function GlobalToasts() {
+  const { toasts, dismissToast } = useGlobalToasts();
   return (
     // Fixed bottom-right overlay (BET-723 §D4 — above the status bar, renders
     // over every pane). pointer-events-none so the backdrop never swallows

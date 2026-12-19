@@ -1,17 +1,14 @@
 // @vitest-environment jsdom
 //
-// The new shell's agent page (UI build plan row 20, A7.1, A7.2, mockup `#agent`): today's tabs, with Conversations called Past conversations (read-only: nothing starts or continues one), no "Chat", and
-// **Update <name>…**, which types "Update <slug> to " into Manta's conversation. Off (no `wm`), the page is today's, and the existing AgentProfile tests say so.
+// The new shell's agent page (UI build plan row 20, A7.1, A7.2, mockup `#agent`): tabs with Conversations called Past conversations (read-only: nothing starts or continues one), no "Chat", and
+// **Update <name>…**, which types "Update <slug> to " into Manta's conversation.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
 import type { AgentInfo, AgentProfile as Profile } from "../../shared/types";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { useStore } from "../store";
-import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
-import { AgentProfile } from "./AgentProfile";
-import { profileTabs } from "./agentsView";
-import { buttonIn, clickEl } from "./agentsTestFixtures";
+import { installMockApi, resetStore, type Harness, type MockApi } from "../testHarness";
+import { buttonIn, mountProfile, profileDom } from "./agentsTestFixtures";
 
 const typeIn = vi.hoisted(() => vi.fn<(lead: string, text: string) => Promise<void>>());
 vi.mock("../work/updateAgent", async (importOriginal) => ({ ...(await importOriginal<typeof import("../work/updateAgent")>()), openMantaWith: typeIn }));
@@ -40,7 +37,7 @@ describe("AgentProfile in the new shell", () => {
     h = null;
   });
 
-  async function open(overrides: Record<string, unknown> = {}, { slug = "dev", absent = [] as string[], wm = true } = {}) {
+  async function open(overrides: Record<string, unknown> = {}, { slug = "dev", absent = [] as string[] } = {}) {
     ({ api } = installMockApi(
       {
         agentsProfile: () => Promise.resolve(profile()),
@@ -55,14 +52,10 @@ describe("AgentProfile in the new shell", () => {
       },
       { absent },
     ));
-    h = mount(<AgentProfile slug={slug} wm={wm} onBack={onBack} />);
-    await h.flush();
-    await h.flush();
+    h = await mountProfile(slug, onBack);
   }
-  const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
-  const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
+  const { q, qa, click } = profileDom(() => h);
   const btn = (text: string) => buttonIn(h!.container, text);
-  const click = (el: Element | null | undefined) => clickEl(h!, el);
   const tab = (name: string) => qa('[role="tab"]').find((t) => (t.textContent ?? "").startsWith(name))!;
 
   it("the top bar says Team / Dev, and Team goes back to the Team page", async () => {
@@ -75,7 +68,6 @@ describe("AgentProfile in the new shell", () => {
   it("keeps today's tabs, with Conversations called Past conversations", async () => {
     await open();
     expect(qa('[role="tab"]').map((t) => t.textContent)).toEqual(["Overview", "Past conversations 1", "Skills", "Seats 0", "History", "Research", "Settings"]);
-    expect(profileTabs({ info: { role: "specialist" } }, { wm: false }).map((t) => t.label)).toContain("Conversations"); // today's page keeps its name
   });
 
   it("has no Chat button and no New conversation, whether or not the agent has a conversation", async () => {
@@ -134,13 +126,5 @@ describe("AgentProfile in the new shell", () => {
       expect(api.calls.agentsClearChat ?? []).toEqual([]);
       expect(useStore.getState().drafts).toHaveLength(0);
     });
-  });
-
-  it("without `wm` the page is today's: Chat, New conversation for Manta, and 'Conversations'", async () => {
-    await open({}, { wm: false });
-    expect(btn("Chat")).toBeTruthy();
-    expect(tab("Conversations")).toBeTruthy();
-    expect(btn("Update")).toBeUndefined();
-    await act(async () => {});
   });
 });

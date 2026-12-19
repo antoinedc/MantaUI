@@ -10,23 +10,24 @@ import type { AgentsRead } from "../agents/useAgentsRead";
 import { nowMs } from "../clock";
 import { leadAgent } from "../agentDispatch";
 import { usePackageAgents } from "../packageAgents";
-import { WmMenuButton } from "../shell/WmNarrow";
+import { WmNavButton } from "../shell/WmNarrow";
 import { useStore } from "../store";
 import { NeedsSection } from "./NeedsSection";
+import type { OtherNeed } from "./needsCards";
 import { ReadState } from "./ReadState";
 import { ReadySection } from "./ReadySection";
 import { StatusLogo } from "./StatusLogo";
 import { cardSentence, greeting, homeLede, logoForStatus, stripBars } from "./homeView";
 import { useWorkRead } from "./useWorkRead";
 
-export function Home({ needs, onOpenNeedsPage, onOpenProject, onOpenMenu, menuOpen = false }: {
+export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = false }: {
   /** The narrow layout's ≡ (the sidebar is behind it): drawn in the top bar when given. */
   onOpenMenu?: () => void;
   menuOpen?: boolean;
-  /** The box's Needs-you read (App keeps it fresh for the sidebar too). */
+  /** The box's Needs-you read (App keeps it fresh for the rail too). */
   needs: AgentsRead<NeedsYou>;
-  /** Today's Needs you page, for what the decision card can't answer. */
-  onOpenNeedsPage: () => void;
+  /** What a row the decision card can't answer does. */
+  onOpenNeed: (need: OtherNeed) => void;
   /** A project card was pressed: its page opens. */
   onOpenProject: (slug: string) => void;
 }) {
@@ -45,12 +46,12 @@ export function Home({ needs, onOpenNeedsPage, onOpenProject, onOpenMenu, menuOp
     if (noProjects && !hasProjectDraft) createDraft("new-project");
   }, [noProjects, hasProjectDraft, createDraft]);
 
-  const lede = data ? homeLede(data) : null;
+  const lede = data ? homeLede(data) : [];
 
   return (
     <div className="wm-screen" data-screen="wm-home">
       <div className="wm-top">
-        {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+        <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
         <b>Home</b>
       </div>
       <div className="wm-page">
@@ -63,15 +64,21 @@ export function Home({ needs, onOpenNeedsPage, onOpenProject, onOpenMenu, menuOp
           <ReadState loading={home.loading} error={null} subject="your projects" onRetry={() => void home.reload()} />
         ) : (
           <>
-            {lede && <p className="wm-lede">{lede}</p>}
-            <NeedsSection needs={needs} projectName={(slug) => (slug ? (names.get(slug) ?? null) : null)} leadName={lead?.name || "Manta"} onOpenAll={onOpenNeedsPage} />
+            {lede.length > 0 && (
+              <ul className="wm-lede wm-lede-list" data-testid="wm-lede">
+                {lede.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            )}
+            <NeedsSection needs={needs} projectName={(slug) => (slug ? (names.get(slug) ?? null) : null)} leadName={lead?.name || "Manta"} onOpenNeed={onOpenNeed} />
             <ReadySection ready={ready} showProject />
             {data.projects.length > 0 && (
               <section className="wm-sec" aria-labelledby="wm-projects-h">
                 <h2 id="wm-projects-h">Projects</h2>
                 <div className="wm-grid">
                   {data.projects.map((p) => {
-                    const sentence = cardSentence(p.facts);
+                    const line = cardSentence(p, nowMs());
                     return (
                       <button key={p.slug} type="button" className="wm-card wm-pc" data-testid="wm-project-card" data-slug={p.slug} onClick={() => onOpenProject(p.slug)}>
                         <span className="wm-pc-h">
@@ -84,7 +91,9 @@ export function Home({ needs, onOpenNeedsPage, onOpenProject, onOpenMenu, menuOp
                             </span>
                           )}
                         </span>
-                        {sentence && <span className="wm-sent">{sentence}</span>}
+                        <span className="wm-sent" title={line}>
+                          {line}
+                        </span>
                         <span className="wm-strip" aria-hidden="true">
                           {stripBars(p.strip).map((b, i) => (
                             <i key={i} className={b.zero ? "zero" : b.now ? "now" : undefined} style={{ height: `${b.height}%` }} />

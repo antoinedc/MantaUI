@@ -1,7 +1,7 @@
 // demoWork.ts — the work-modes reads of the demo transport (UI build plan §5 P0, backend spec §6).
 //
 // The content is the approved round-9 mockup's Envie state (docs/superpowers/specs/work-modes/r9/app.html, "data (Envie, 18 Dec 10:15)"): the same tasks, the same
-// two decisions, the same artifacts, so `?demo&ui=wm` and the mockup show the same words. Times are written as an offset from DEMO_T0, the anchor the demo clock is
+// two decisions, the same artifacts, so `?demo` and the mockup show the same words. Times are written as an offset from DEMO_T0, the anchor the demo clock is
 // pinned to, so a label never ages. Every read answers the box's wire shape (src/shared/workTypes.ts); the writes (`artifactsSeen`, `artifactsDismiss`, `workLooked`)
 // change this module's own state and publish the same hints the box does, so a screen refetches in the demo exactly as it does against a box.
 //
@@ -42,15 +42,36 @@ const MODEL = { sonnet: "anthropic/claude-sonnet-5-5", opus: "anthropic/claude-o
 type ProjectSeed = { slug: string; name: string; running: number; needs: number; sentence: Partial<SentenceFacts>; strip: number[]; failed?: number };
 
 const PLAN_RESET = NOW + 3 * 24 * HOUR;
-const PROJECTS: ProjectSeed[] = [
+const MIXED_PROJECTS: ProjectSeed[] = [
   { slug: "envie", name: "Envie", running: 5, needs: 2, strip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 4, 3, 1, 0, 0, 1, 0, 0, 1, 2, 1],
-    sentence: { finishedSinceLook: 4, waits: [{ kind: "plan", provider: "Codex", count: 16, until: PLAN_RESET }], nextUp: { itemId: "itm_53", number: 53, title: "Prices after a bullet (“Dish • 18€”) are dropped" } } },
+    sentence: { finishedSinceLook: 4, waits: [{ kind: "plan", provider: "Codex", count: 16, until: PLAN_RESET }], launchable: 1 } },
   { slug: "leasebot", name: "Leasebot", running: 1, needs: 0, strip: [0, 1, 0, 0, 2, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], sentence: { finishedSinceLook: 1 } },
   { slug: "ronda", name: "Ronda", running: 1, needs: 0, strip: [1, 2, 3, 2, 1, 2, 3, 1, 0, 2, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { finishedSinceLook: 21 } },
-  { slug: "mantaui", name: "MantaUI", running: 1, needs: 0, strip: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], sentence: { nextUp: { itemId: "itm_301", number: 301, title: "Free space on the dev box disk" } } },
-  { slug: "cantina", name: "Cantina", running: 0, needs: 0, strip: [1, 1, 2, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { nextUp: { itemId: "itm_88", number: 88, title: "The pilot database volume is 99% full" } } },
-  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 2, 1, 0, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { nextUp: { itemId: "itm_410", number: 410, title: "The “click the padlock” wording for newer Chrome" } } },
+  { slug: "mantaui", name: "MantaUI", running: 1, needs: 0, strip: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], sentence: { launchable: 1 } },
+  { slug: "cantina", name: "Cantina", running: 0, needs: 0, strip: [1, 1, 2, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { launchable: 1 } },
+  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 2, 1, 0, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { launchable: 1 } },
 ];
+
+
+/** `?wmstate=live`: a box shaped like the live one (many projects, long titles, a full box with waiting tasks, failures); the Home and Envie screenshots of the polish round are taken on it. */
+const LIVE = WM_STATE === "live";
+const LIVE_PROJECTS: ProjectSeed[] = [
+  { slug: "cantina", name: "Cantina", running: 2, needs: 0, failed: 2, strip: [3, 0, 1, 1, 4, 0, 2, 2, 6, 4, 1, 7, 4, 9, 8, 5, 3, 1, 2, 5, 5, 4, 3, 0],
+    sentence: { launchable: 1, waits: [{ kind: "slots", count: 10 }] } },
+  { slug: "leasebot", name: "Leasebot", running: 2, needs: 0, strip: [0, 0, 0, 1, 0, 2, 0, 1, 1, 4, 3, 4, 4, 1, 2, 6, 1, 1, 2, 7, 6, 6, 7, 0],
+    sentence: { finishedSinceLook: 26, launchable: 0, waits: [{ kind: "slots", count: 11 }] } },
+  { slug: "mantaui", name: "MantaUI", running: 1, needs: 0, strip: [0, 1, 1, 2, 5, 7, 0, 3, 3, 10, 11, 8, 15, 13, 8, 6, 1, 4, 4, 9, 5, 6, 3, 0],
+    sentence: { waits: [{ kind: "plan", provider: "Codex", count: 1, until: NOW + 2 * 24 * HOUR }, { kind: "slots", count: 18 }] } },
+  { slug: "envie", name: "Envie", running: 3, needs: 0, strip: [0, 0, 0, 0, 2, 0, 0, 2, 0, 5, 2, 2, 2, 4, 5, 3, 3, 3, 1, 5, 4, 3, 6, 0],
+    sentence: { finishedSinceLook: 1, waits: [{ kind: "slots", count: 10 }] } },
+  { slug: "ronda", name: "Ronda", running: 0, needs: 0, strip: [0, 0, 0, 2, 2, 2, 0, 0, 2, 1, 2, 1, 2, 5, 0, 1, 0, 1, 4, 4, 3, 2, 2, 0],
+    sentence: { finishedSinceLook: 1, launchable: 0, waits: [{ kind: "slots", count: 8 }] } },
+  { slug: "box", name: "Box", running: 0, needs: 0, strip: Array(24).fill(0), sentence: { waits: [{ kind: "other", count: 1, reason: "couldn't prepare the launch: Box has no folder on this box" }] } },
+  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], sentence: { finishedSinceLook: 2, launchable: 0 } },
+  { slug: "airtranscript", name: "Airtranscript", running: 0, needs: 0, strip: Array(24).fill(0), sentence: {} },
+  { slug: "parcel-otc", name: "Parcel OTC", running: 0, needs: 0, strip: Array(24).fill(0), sentence: {} },
+];
+const PROJECTS: ProjectSeed[] = LIVE ? LIVE_PROJECTS : MIXED_PROJECTS;
 
 // ---- artifacts ---------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -77,7 +98,7 @@ const ARTIFACT_SEEDS: ArtifactSeed[] = [
 
 const nameOf = (slug: string) => PROJECTS.find((p) => p.slug === slug)?.name ?? slug;
 const readyState = new Map<string, { seenAt?: number; dismissedAt?: number }>();
-const isReady = (a: ArtifactSeed) => WM_STATE !== "empty" && WM_PROJECT_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
+const isReady = (a: ArtifactSeed) => !LIVE && WM_STATE !== "empty" && WM_PROJECT_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
 
 function rowOf(a: ArtifactSeed): ArtifactRow {
   const { seen: _seen, body: _body, availability: _availability, ...rest } = a;
@@ -91,7 +112,7 @@ const count = (rows: ArtifactSeed[], key: (a: ArtifactSeed) => string) => rows.r
 
 // ---- the project's tasks -----------------------------------------------------------------------------------------------------------------------------------
 
-const NOW_ROWS: NowRow[] = [
+const MIXED_NOW_ROWS: NowRow[] = [
   { itemId: "itm_210", number: 210, title: "Send duplicate-merge numbers to PostHog", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, startedAt: ago(28), line: "Dev is running the tests", step: "Review", jobId: "job_210", sessionId: "ses_demo_210" },
   { itemId: "itm_202", number: 202, title: "Menu reader stops early on long one-page menus", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, startedAt: ago(34), line: "Dev is merging with main", step: "Tech lead sign-off", jobId: "job_202", sessionId: "ses_demo_202" },
   { itemId: "itm_211", number: 211, title: "Reader timeouts", runs: 1, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, startedAt: ago(15), line: "Tech lead asked for one more short round", step: "Dev fixes it", jobId: "job_211", sessionId: "ses_demo_211" },
@@ -99,13 +120,29 @@ const NOW_ROWS: NowRow[] = [
   { itemId: "itm_99", number: 99, title: "Menu PDF prices printed apart from the dish", runs: 1, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, startedAt: ago(2), line: "Tech lead is reviewing the fix", step: "Merge and live check", jobId: "job_99", sessionId: "ses_demo_99" },
 ];
 
-const NEXT_ROWS: NextRow[] = [
-  { kind: "open", itemId: "itm_53", number: 53, title: "Prices after a bullet (“Dish • 18€”) are dropped", agent: "dev", model: MODEL.sonnet },
-  { kind: "open", itemId: "itm_208", number: 208, title: "Test pool crash on main", agent: "dev", model: MODEL.sonnet },
+const MIXED_NEXT_ROWS: NextRow[] = [
+  { kind: "queued", queuedFor: "start", itemId: "itm_53", number: 53, title: "Prices after a bullet (“Dish • 18€”) are dropped", agent: "dev", model: MODEL.sonnet },
+  { kind: "queued", queuedFor: "start", itemId: "itm_208", number: 208, title: "Test pool crash on main", agent: "dev", model: MODEL.sonnet },
   { kind: "scheduled", title: "Weekly check: short-name menus survive refresh", agent: "dev", model: MODEL.sonnet, at: NOW + 3 * 24 * HOUR - HOUR },
   { kind: "wait", title: "16 tasks resume when the Codex plan resets", agent: "dev", model: MODEL.sol, at: PLAN_RESET, waitKind: "plan", provider: "Codex", count: 16 },
   { kind: "scheduled", title: "Weekly duplicate-merge review", agent: "dev", model: MODEL.sonnet, at: NOW + 7 * 24 * HOUR },
 ];
+
+/** The live Envie page: three long titles and lines, one run on a model Auto chose, a free-slot wait, the schedules (never an open item: the box stopped sending them). */
+const LIVE_NOW_ROWS: NowRow[] = [
+  { itemId: "itm_236", number: 236, title: "Location checks: judge “same area” by geocoded distance, not town or street names (suburbs, neighbouring streets)", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, auto: true, startedAt: ago(117), line: "Now I have enough context. Let me look at how the location check compares names today and where the geocoder is called", step: null, jobId: "job_236", sessionId: "ses_demo_236" },
+  { itemId: "itm_241", number: 241, title: "Build D-76: share opens the restaurant page, filling in…", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.sonnet, startedAt: ago(104), line: "Now the implementation.", step: null, jobId: "job_241", sessionId: "ses_demo_241" },
+  { itemId: "itm_235", number: 235, title: "Menu recognition: fix the root causes behind every open menu miss (one combined task)", runs: 1, agent: "dev", agentName: "Dev", model: MODEL.opus, startedAt: ago(52), line: "todo: Pull in #221 option-2 area, then the parser tests, then run the live check on the failing menus", step: "Review", jobId: "job_235", sessionId: "ses_demo_235" },
+];
+const LIVE_NEXT_ROWS: NextRow[] = [
+  { kind: "queued", queuedFor: "start", itemId: "itm_234", number: 234, title: "Triage 3 stale “ready to ship” menu items (#53, #48, #72)…", agent: "dev", model: MODEL.sonnet },
+  { kind: "wait", waitKind: "slots", scope: "project", project: "envie", title: "", count: 10 },
+  { kind: "scheduled", title: "Envie: short-name menu survives 60-day refresh (#31)", at: NOW + 2 * 24 * HOUR },
+  { kind: "scheduled", title: "Envie: weekly duplicate-merge and announced-count review", at: NOW + 6 * 24 * HOUR },
+  { kind: "scheduled", title: "Envie reader: timeouts + read time, week 2 (25 Dec)", at: NOW + 6 * 24 * HOUR },
+];
+const NOW_ROWS = LIVE ? LIVE_NOW_ROWS : MIXED_NOW_ROWS;
+const NEXT_ROWS = LIVE ? LIVE_NEXT_ROWS : MIXED_NEXT_ROWS;
 
 const EARLIER_UNSORTED: ActivityRow[] = [
   { at: ago(77), kind: "shipped", itemId: "itm_82", number: 82, title: "Google's first result is accepted when it's the restaurant's own", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
@@ -137,6 +174,16 @@ const ITEMS: Record<number, { title: string; pill: WorkItem["header"]["pill"]; s
     { at: ago(94), kind: "run-ended", agent: "reviewer", agentName: "Reviewer", model: MODEL.opus, status: "done", text: "Review passed" },
     { at: ago(125), kind: "run-ended", agent: "dev", agentName: "Dev", model: MODEL.sonnet, status: "done", text: "Build" },
   ] },
+  236: { title: "Location checks: judge “same area” by geocoded distance, not town or street names (suburbs, neighbouring streets)", pill: "running", state: "active", priority: "high", startedFrom: true, history: [
+    { at: ago(117), kind: "run-started", agent: "dev", agentName: "Dev", model: MODEL.sonnet, auto: true, text: "Build and tests" },
+    { at: ago(122), kind: "run-ended", agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, status: "done", text: "Wrote the root-cause spec: compare geocoded distance, keep the town name only as a tiebreak when one place has no coordinates" },
+    { at: ago(125), kind: "request", text: "the location check says two places are the same area when they only share a town name" },
+  ] },
+  235: { title: "Menu recognition: fix the root causes behind every open menu miss (one combined task)", pill: "running", state: "active", priority: "normal", history: [
+    { at: ago(52), kind: "run-started", agent: "dev", agentName: "Dev", model: MODEL.opus, text: "Build" },
+    { at: ago(75), kind: "run-ended", agent: "product-manager", agentName: "Product manager", model: null, status: "done", text: "Spec" },
+    { at: ago(90), kind: "run-started", agent: "product-manager", agentName: "Product manager", model: null, text: "Spec" },
+  ] },
   53: { title: "Prices after a bullet (“Dish • 18€”) are dropped", pill: "next", state: "open", priority: "urgent", history: [{ at: ago(300), kind: "created" }] },
 };
 
@@ -162,7 +209,7 @@ const CONTEXTS: Record<string, NeedsContext> = {
       ],
       ifItWaits: "Nothing breaks, but outside testers can't be invited until you choose.",
     },
-    sources: sources(["item", "itm_13", ago(1200)], ["report", "tech-lead", ago(1100)]),
+    sources: sources(["question", "itm_13", ago(1200)], ["item-events", "itm_13", ago(1100)]),
   },
   "q:item:itm_74:1": {
     state: "written", stale: false, writtenAt: ago(4),
@@ -176,7 +223,7 @@ const CONTEXTS: Record<string, NeedsContext> = {
       ],
       ifItWaits: "Nothing breaks; you just don't get the numbers.",
     },
-    sources: sources(["item", "itm_74", ago(600)], ["report", "product-manager", ago(500)]),
+    sources: sources(["question", "itm_74", ago(600)], ["run-report", "product-manager", ago(500)]),
   },
 };
 
@@ -204,10 +251,10 @@ const subscribe = <T,>(set: Hear<T>) => (cb: (p: T) => void) => {
 
 // ---- the reads -------------------------------------------------------------------------------------------------------------------------------------------------
 
-const statusBlockOf = (p: ProjectSeed): StatusBlock => statusOf({ needs: p.needs, failed: p.failed ?? 0, running: p.running, queued: 0, waiting: p.sentence.waits?.length ?? 0, limits: p.sentence.waits?.some((w) => w.kind === "plan") ? 1 : 0, launchable: p.sentence.nextUp ? 1 : 0 });
+const statusBlockOf = (p: ProjectSeed): StatusBlock => statusOf({ needs: p.needs, failed: p.failed ?? 0, running: p.running, queued: 0, waiting: p.sentence.waits?.length ?? 0, limits: p.sentence.waits?.some((w) => w.kind === "plan") ? 1 : 0, launchable: p.sentence.launchable ?? 0 });
 
 const readyOf = (slug: string) => ARTIFACT_SEEDS.filter((a) => a.project === slug && isReady(a)).length;
-const factsOf = (p: ProjectSeed): SentenceFacts => ({ running: p.running, queued: 0, launchable: p.sentence.nextUp ? 1 : 0, finishedSinceLook: 0, needs: p.needs, ready: readyOf(p.slug), failedOpen: p.failed ?? 0, waits: [], nextUp: null, ...p.sentence });
+const factsOf = (p: ProjectSeed): SentenceFacts => ({ running: p.running, queued: 0, launchable: p.sentence.launchable ?? 0, finishedSinceLook: 0, needs: p.needs, ready: readyOf(p.slug), failedOpen: p.failed ?? 0, waits: [], ...p.sentence });
 const seedOf = (slug: string): ProjectSeed => {
   const p = PROJECTS.find((x) => x.slug === slug);
   if (!p) throw new Error("Project not found");
@@ -234,7 +281,8 @@ const homeState = async (): Promise<void> => {
 const workHome = async (): Promise<WorkHome> => (await homeState(), {
   version,
   box: { needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, facts: {
-    running: PROJECTS.reduce((n, p) => n + p.running, 0), queued: 0, finishedSinceLook: 55, needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, failedOpen: 0, waits: [], nextUp: null } },
+    running: PROJECTS.reduce((n, p) => n + p.running, 0), queued: 0, finishedSinceLook: LIVE ? PROJECTS.reduce((n, p) => n + (p.sentence.finishedSinceLook ?? 0), 0) : 55, needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length,
+    failedOpen: PROJECTS.reduce((n, p) => n + (p.failed ?? 0), 0), waits: [] } },
   projects: PROJECTS.map((p) => ({ slug: p.slug, name: p.name, status: statusBlockOf(p).state as WorkStatusState, facts: factsOf(p), strip: p.strip })),
 });
 
@@ -243,7 +291,7 @@ const workProject = async ({ project }: { project: string }): Promise<WorkProjec
   if (WM_PROJECT_STATE === "err") throw new Error("Couldn't load this project. Try again");
   const p = seedOf(project);
   const envie = p.slug === "envie" && WM_PROJECT_STATE !== "empty";
-  if (WM_PROJECT_STATE === "empty") return { project: p.slug, version, status: statusOf({ needs: 0, failed: 0, running: 0, queued: 0, waiting: 0, limits: 0, launchable: 0 }), facts: { running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [], nextUp: null }, lastLookedAt: null, earlier: null, now: [], next: [] };
+  if (WM_PROJECT_STATE === "empty") return { project: p.slug, version, status: statusOf({ needs: 0, failed: 0, running: 0, queued: 0, waiting: 0, limits: 0, launchable: 0 }), facts: { running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [] }, lastLookedAt: null, earlier: null, now: [], next: [] };
   const shipped = EARLIER_ROWS.filter((r) => r.kind === "shipped");
   return {
     project: p.slug, version, status: statusBlockOf(p), facts: factsOf(p), lastLookedAt: envie ? ago(755) : null,
@@ -340,10 +388,11 @@ export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | 
 };
 
 
-// ---- Needs you, in the mockup's Envie state (`?demo&ui=wm`): the two decisions of r9 `#needs`, asked by the tech lead and the product manager. ----------------------------------
+// ---- Needs you, in the mockup's Envie state (`?demo`): the two decisions of r9 `#needs`, asked by the tech lead and the product manager. ----------------------------------
 
-const question = (id: string, agentSlug: string, agentName: string, text: string, options: Array<[string, string]>, askedMinutesAgo: number): TaskQuestion => ({
-  id, rootJobId: "", jobId: "", parentSessionID: "ses_demo_envie", agentSlug, agentName, project: "envie", taskName: "",
+/** `contextKey`: the key the demo's `needs:context` answers (`CONTEXTS`), so the question opens the mockup's Context panel. */
+const question = (id: string, agentSlug: string, agentName: string, text: string, options: Array<[string, string]>, askedMinutesAgo: number, contextKey: string): TaskQuestion => ({
+  contextKey, id, rootJobId: "", jobId: "", parentSessionID: "ses_demo_envie", agentSlug, agentName, project: "envie", taskName: "",
   questions: [{ question: text, options: options.map(([label, description]) => ({ label, description })), multiple: false }],
   state: "open", askedAt: ago(askedMinutesAgo), answeredAt: null, answer: null, delivery: null, delivering: null, error: null,
 });
@@ -353,11 +402,11 @@ const wmNeeds = (): NeedsYou => ({
     question("sq_demo000000000013", "tech-lead", "tech lead", "Reels from other accounts show on a place page. What should happen before outside testers join?", [
       ["Add a “Report reel” button (Recommended)", "Dev builds it next, about a day. Outside testers can join once it ships."],
       ["Hide other accounts' reels", "About an hour. Place pages show only Envie's own reels until a report button exists."],
-    ], 2 * 24 * 60),
+    ], 2 * 24 * 60, "q:item:itm_13:1"),
     question("sq_demo000000000074", "product-manager", "product manager", "Turn on the audio-vs-naming measurement in production?", [
       ["Turn it on (Recommended)", "Goes live with the next deploy. Switches itself off after 30 minutes if more than 1 in 10 reels disagree."],
       ["Not yet", "Stays built but off. Manta asks again after the naming queue ships."],
-    ], 9 * 60 + 46),
+    ], 9 * 60 + 46, "q:item:itm_74:1"),
   ],
   changes: [], reviews: [], count: 2,
 });
@@ -367,7 +416,7 @@ const settled = new Set<string>();
 export const demoWmNeedsApi: Pick<Api, "agentsNeedsYou" | "agentsQuestionAnswer" | "agentsQuestionDismiss"> = {
   agentsNeedsYou: async () => {
     const all = wmNeeds();
-    const questions = WM_STATE === "empty" || WM_PROJECT_STATE === "empty" ? [] : all.questions.filter((q) => !settled.has(q.id));
+    const questions = LIVE || WM_STATE === "empty" || WM_PROJECT_STATE === "empty" ? [] : all.questions.filter((q) => !settled.has(q.id));
     return { ...all, questions, count: questions.length };
   },
   agentsQuestionAnswer: async ({ id }) => {

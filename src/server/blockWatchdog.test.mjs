@@ -138,13 +138,26 @@ test("with no room to write, the profiler still samples and the summary line is 
   assert.match(h.lines()[0], /top self time: readWholeStore server\/store\.mjs:10 100%; file=not written \(no room: free 3072MB at \/profiles, needs 5120MB\)$/);
 });
 
-test("inside the cooldown or past the daily cap the profiler is not even started", async () => {
-  for (const reason of ["cooldown", "daily-cap"]) {
-    const h = harness({ verdict: { ok: false, reason, detail: "x" } });
-    h.beatAt(0);
-    await h.stuckUntil(1600);
-    await h.resumeAt(4000);
-    assert.equal(h.starts(), 0, reason);
-    assert.deepEqual(h.lines(), [], reason);
-  }
+test("inside the cooldown the profiler is not even started, and nothing is logged", async () => {
+  const h = harness({ verdict: { ok: false, reason: "cooldown", detail: "x" } });
+  h.beatAt(0);
+  await h.stuckUntil(1600);
+  await h.resumeAt(4000);
+  assert.equal(h.starts(), 0);
+  assert.deepEqual(h.lines(), []);
+});
+
+test("past the daily cap the profiler is not started, and the refusal is logged ONCE (it used to be silent: no profile, no line saying why)", async () => {
+  const h = harness({ verdict: { ok: false, reason: "daily-cap", detail: "12 profiles in the last 24h" } });
+  h.beatAt(0);
+  await h.stuckUntil(1600);
+  await h.resumeAt(4000);
+  assert.equal(h.starts(), 0);
+  assert.equal(h.lines().length, 1);
+  assert.match(h.lines()[0], /^\[cpu-profile\] a freeze was not profiled: the daily cap is reached \(12 profiles in the last 24h\)/);
+  h.beatAt(301_000); // a second refused freeze, past the 5-minute gap: said once already
+  await h.stuckUntil(302_800);
+  await h.resumeAt(305_000);
+  assert.equal(h.starts(), 0);
+  assert.equal(h.lines().length, 1);
 });

@@ -11,7 +11,7 @@ import { ChatPanel } from "../ChatPanel";
 import { UsageDial } from "../UsageDial";
 import { claudeSnapshot } from "../seatFixtures";
 import { emitStreamAndFlush, mount, resetStore, type Harness } from "../testHarness";
-import { clearSwitch, installWithSwitch } from "./conversationTestSupport";
+import { installWork } from "./conversationTestSupport";
 
 const SID = "ses_test";
 const PROPS = { sessionId: SID, tmuxSession: "proj", windowIndex: 1, cwd: "/x", isActive: true };
@@ -20,7 +20,6 @@ let h: Harness | null = null;
 afterEach(() => {
   h?.unmount();
   h = null;
-  clearSwitch();
 });
 
 /** Every control of the composer, by what a person (or the visual gate) can tell them apart by. */
@@ -31,8 +30,8 @@ const controls = (root: Element): string[] =>
 
 type Scenario = "idle" | "running" | "screenshot";
 
-async function composerControls(on: boolean, scenario: Scenario): Promise<string[]> {
-  const { bus } = await installWithSwitch(on);
+async function composerControls(scenario: Scenario): Promise<string[]> {
+  const { bus } = await installWork();
   resetStore(scenario === "screenshot" ? ({ pendingScreenshots: [{ id: "a", filename: "a.png", bytes: new ArrayBuffer(4), previewUrl: "blob:a" }] } as never) : {});
   h = mount(<ChatPanel {...PROPS} />);
   await h.flush();
@@ -52,53 +51,47 @@ async function composerControls(on: boolean, scenario: Scenario): Promise<string
   return found;
 }
 
-describe("A6.5 the composer keeps every control with the switch on", () => {
+describe("A6.5 the composer keeps every control", () => {
   for (const scenario of ["idle", "running", "screenshot"] as const) {
-    it(`${scenario}: the same controls, switch on and off`, async () => {
-      const off = await composerControls(false, scenario);
-      const on = await composerControls(true, scenario);
-      expect(on).toEqual(off);
-      // not vacuous: what the state is about is really there
-      expect(off.some((c) => c.startsWith("TEXTAREA"))).toBe(true);
-      expect(off.some((c) => c.includes("manta-model-picker-btn"))).toBe(true);
-      if (scenario === "running") expect(off.some((c) => c.includes("Stop the running turn"))).toBe(true);
-      if (scenario === "screenshot") expect(off.some((c) => c.includes("Add a.png to the message"))).toBe(true);
+    it(`${scenario}: every control of today's composer is there`, async () => {
+      const found = await composerControls(scenario);
+      expect(found.some((c) => c.startsWith("TEXTAREA"))).toBe(true);
+      expect(found.some((c) => c.includes("manta-model-picker-btn"))).toBe(true);
+      if (scenario === "running") expect(found.some((c) => c.includes("Stop the running turn"))).toBe(true);
+      if (scenario === "screenshot") expect(found.some((c) => c.includes("Add a.png to the message"))).toBe(true);
     });
   }
 });
 
 describe("the composer box", () => {
-  const boxOf = async (on: boolean) => {
-    await installWithSwitch(on);
+  const boxOf = async () => {
+    await installWork();
     resetStore();
     h = mount(<ChatPanel {...PROPS} />);
     await h.flush();
     return h.container.querySelector(".manta-composer .wm-composer-box");
   };
 
-  it("on: the message row and the controls row sit in one box", async () => {
-    const box = await boxOf(true);
+  it("the message row and the controls row sit in one box", async () => {
+    const box = await boxOf();
     expect(box).not.toBeNull();
     expect(box!.querySelector("textarea")).not.toBeNull();
     expect(box!.querySelector(".manta-model-picker-btn")).not.toBeNull();
   });
 
-  it("off: no wrapper, today's markup", async () => {
-    expect(await boxOf(false)).toBeNull();
-  });
 });
 
 describe("the usage dial as a bar", () => {
-  const open = async (on: boolean) => {
-    await installWithSwitch(on, { accountsList: () => Promise.resolve({ providers: [] }), accountsSessionSeat: () => Promise.resolve(null) });
+  const open = async () => {
+    await installWork({ accountsList: () => Promise.resolve({ providers: [] }), accountsSessionSeat: () => Promise.resolve(null) });
     resetStore({ usage: [{ ...claudeSnapshot, windows: [{ kind: "session", label: "5h", pct: 42, tone: "under" }] }], alwaysShowUsage: true, appToasts: [], accounts: [], sessionSeats: {} } as never);
     h = mount(<UsageDial providerID="anthropic" sessionId="s" />);
     await h.flush();
     return h.container.querySelector("button.manta-usage-dial") as HTMLButtonElement;
   };
 
-  it("on: a small bar filled to the percentage and the number, in the same button that opens the same popover", async () => {
-    const button = await open(true);
+  it("a small bar filled to the percentage and the number, in the same button that opens the same popover", async () => {
+    const button = await open();
     const bar = h!.container.querySelector('[data-testid="wm-usage"]')!;
     expect(bar.textContent).toBe("42%");
     expect((bar.querySelector(".wm-usage-bar > i") as HTMLElement).style.width).toBe("42%");
@@ -109,9 +102,4 @@ describe("the usage dial as a bar", () => {
     expect(h!.docQuery(".manta-usage-popover")).not.toBeNull();
   });
 
-  it("off: today's ring, no bar", async () => {
-    const button = await open(false);
-    expect(h!.container.querySelector('[data-testid="wm-usage"]')).toBeNull();
-    expect(button.querySelector(".rounded-full")).not.toBeNull();
-  });
 });

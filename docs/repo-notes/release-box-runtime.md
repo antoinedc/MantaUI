@@ -161,6 +161,10 @@ Spec `docs/superpowers/specs/2026-12-17-send-responsiveness.md` (step 2). manta-
   `chat-supervisor`, `foreign-resume`, `stopped-reconcile` (hand-rolled timers; the others are not timed yet). **A tick or handler that blocks in a native call** (a big `JSON.parse`,
   a sync sqlite read) is timed correctly as long as it, not the queue, is slow, but its duration lands on whoever was running, and every other request's wait is invisible here.
   A name is never a body, header, token or query value; names per kind are capped (80, the rest `(other)`).
+- **`[latency] gauge 60s` (2026-12-19, box saturation F5)**: once a minute, only when something was non-zero: the peak and latest of `oc-main-queue` / `oc-interactive-queue` (requests waiting for
+  a socket to opencode, sampled each second) and `oc-main-busy` / `oc-interactive-busy` (sockets in use; caps 16 and 8). A main queue above 0 is the saturation signal: sweeps skip their
+  tick while it is (`[backoff] <sweep>: skipped this tick, N opencode requests queued in the main pool`, `src/server/ocBackoff.mjs`). The interactive lane (`ocLane.mjs`) carries a person's
+  send, answer, Stop and the pending permission/question reads; the rpc dispatcher puts those channels on it, everything else uses the main pool.
 - **Automatic CPU profile of a freeze** (`src/server/blockProfiler.mjs`; decisions in `blockWatchdog.mjs`, the worker thread in `blockWatchdog.worker.mjs`, files in `cpuProfile.mjs`): the main
   thread stamps a heartbeat every 200 ms into shared memory; a worker thread (`connectToMainThread`) starts the V8 profiler on the frozen main thread once the stamp is **1.5 s** stale
   (2 ms sampling) and stops it when the stamp moves. A freeze of 2 s or more is logged as ONE `[cpu-profile] main thread frozen 5.2s …; top self time: fn file:line 41% | … ; file=<path>` line
@@ -175,7 +179,7 @@ Spec `docs/superpowers/specs/2026-12-17-send-responsiveness.md` (step 2). manta-
   setting, a folder for agent-trial copies; the prod box has it on the data volume); else `~/.manta/cpu-profiles`, which on the prod box is the 95%-full root disk. To pin it, set
   `Environment=MANTA_PROFILE_DIR=/mnt/HC_Volume_105783934/manta-cpu-profiles` in a service drop-in. **With under 5 GiB free there (or a directory that cannot be used) only the file is skipped**:
   the profiler still samples and the `[cpu-profile]` line is logged, ending `file=not written (no room: free …)`. At most one kept profile per 30 min (a logged one counts) and 12 per 24 h
-  (counted from the files, so a restart loop cannot reset it); each file at most 8 MiB (over it: not written, the line still is); newest 12 kept. Typical file ≈ 0.5–2 MB; worst case 96 MB.
+  (counted from the files, so a restart loop cannot reset it; when the cap refuses a freeze ONE `[cpu-profile] a freeze was not profiled: the daily cap is reached` line says so); each file at most 8 MiB (over it: not written, the line still is); newest 12 kept. Typical file ≈ 0.5–2 MB; worst case 96 MB.
   Directory 0700, files 0600. A profile holds function names, script paths and timings, no memory contents.
 - `MANTA_BLOCK_PROFILER=off` in the service environment starts neither the worker nor the heartbeat (an operator switch; there is no UI control).
 - Tests: `latencyStats.test.mjs`, `rpc.latency.test.mjs`, `startPoller.test.mjs`, `cpuProfile.test.mjs`, `blockWatchdog.test.mjs` (the decisions under a fake clock: start after 1.5 s,

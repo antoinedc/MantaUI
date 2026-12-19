@@ -492,6 +492,59 @@ test("ledChatsByProject: the same chat the tracker posts a project's question in
   assert.equal(f.world.prompts.at(-1).sessionId, found[RONDA]);
 }));
 
+test("ledChatsByProject: 300 chat windows are read four at a time, callers that arrive meanwhile share the pass, and a background call within 30 s is answered from it", () => {
+  let live = 0, peak = 0, reads = 0, world = null;
+  return run(async (f) => {
+    world = f.world;
+    const windows = [];
+    for (let i = 0; i < 300; i++) {
+      world.sessions[`ses_w${i}`] = { id: `ses_w${i}`, directory: i === 299 ? f.folders[RONDA] : join(f.base, "elsewhere", String(i)), time: { created: 1, updated: 1000 + i } };
+      windows.push({ index: i + 1, opencodeSessionId: `ses_w${i}`, paneCurrentPath: f.folders[RONDA] });
+    }
+    world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows });
+    const [a, b, c] = await Promise.all([f.engine.ledChatsByProject([RONDA]), f.engine.ledChatsByProject([RONDA]), f.engine.ledChatsByProject([RONDA])]);
+    assert.deepEqual([a, b, c], [{ [RONDA]: "ses_w299" }, { [RONDA]: "ses_w299" }, { [RONDA]: "ses_w299" }]);
+    assert.equal(reads, 300, "one read per window for the three callers together, not 900");
+    assert.ok(peak <= 4, `at most 4 reads in flight (saw ${peak})`);
+    assert.equal(peak, 4, "and the 4 were used");
+    assert.deepEqual(await f.engine.ledChatsByProject([RONDA]), { [RONDA]: "ses_w299" });
+    assert.equal(reads, 300, "a second background call within 30 s reads nothing");
+  }, { oc: { readSession: async (sid) => {
+    reads += 1; live += 1; peak = Math.max(peak, live);
+    await new Promise((r) => setTimeout(r, 1));
+    live -= 1;
+    return world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" };
+  } } });
+});
+
+test("a caller that wants a fresh chat list never gets a pass that began before its call: it waits, then shares one new pass with the other fresh callers", () => {
+  let world = null, gate = null, passes = 0;
+  return run(async (f) => {
+    world = f.world;
+    const at = (sid, updated) => { world.sessions[sid] = { id: sid, directory: f.folders[RONDA], time: { created: 1, updated } }; };
+    at("ses_old", 1_000);
+    world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: [{ index: 1, opencodeSessionId: "ses_old", paneCurrentPath: f.folders[RONDA] }] });
+    let release;
+    gate = new Promise((r) => (release = r));
+    const background = f.engine.ledChatsByProject([RONDA]); // a pass starts and waits on its first read
+    await new Promise((r) => setTimeout(r, 20));
+    // a newer chat is opened after that pass began
+    at("ses_new", 2_000);
+    world.tmuxProjects[0].windows.push({ index: 2, opencodeSessionId: "ses_new", paneCurrentPath: f.folders[RONDA] });
+    const fresh1 = f.host.postToManta({ project: RONDA, messageId: "msg_f1", text: "one" });
+    const fresh2 = f.host.postToManta({ project: RONDA, messageId: "msg_f2", text: "two" });
+    await new Promise((r) => setTimeout(r, 30)); // both fresh callers are waiting for the pass that is under way
+    release();
+    assert.deepEqual(await background, { [RONDA]: "ses_old" }, "the background caller got the pass it joined");
+    assert.deepEqual(await Promise.all([fresh1, fresh2]), [{ ok: true }, { ok: true }]);
+    assert.deepEqual(world.prompts.map((p) => p.sessionId), ["ses_new", "ses_new"], "both fresh callers saw the chat opened after the first pass began");
+    assert.equal(passes, 2, "one pass for the background caller, ONE more for the two fresh callers together");
+  }, { oc: { readSession: async (sid) => {
+    if (sid === "ses_old") { passes += 1; if (passes === 1) await gate; } // the window list read of each pass reads ses_old once
+    return world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" };
+  } } });
+});
+
 test("supervisedChat: a chat in a project's folder is that project's, one in the lead's own home is Manta's conversation, a live task's or a specialist's chat is not led; a read that fails throws", () => { let w = null; return run(async (f) => {
   w = f.world;
   f.world.sessions.ses_conv = { id: "ses_conv", directory: join(f.root, "manta", "home") };

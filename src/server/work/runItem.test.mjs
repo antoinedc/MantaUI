@@ -108,6 +108,19 @@ test("A1.1 the branch of the folder a run starts from belongs to an earlier run 
   assert.deepEqual([howOf(w, lead), w.rows().at(-1).from_branch], ["branch", "job/fix-the-table"]);
 });
 
+test("a run whose title is longer than 70 characters files an item with a title cut at a word boundary and the full title in its why; the item is still shared by launches of the same title", async (t) => {
+  const w = runWorld(t);
+  const full = "Fix the table that lists every task of the project when more than fifty are open";
+  const a = await w.bind(w.job({ title: full }));
+  const row = w.item(a.item.id);
+  assert.equal(row.title, "Fix the table that lists every task of the project when more than…");
+  assert.ok(row.title.length <= 70);
+  assert.equal(row.why, `Filed for a task started without an item (Dev) (Full title: ${full})`);
+  assert.equal(w.events(row.id, "created")[0].data.title, row.title);
+  const b = await w.bind(w.job({ title: full }));
+  assert.equal(b.item.id, a.item.id, "the dedupe key is the full title's");
+});
+
 test("A1.2 the order holds when the rules disagree: dispatch > named > continues > branch > filing", async (t) => {
   const w = runWorld(t);
   const named = await w.file("Named");
@@ -273,6 +286,27 @@ test("the sweep settles live rows: a finished record ends its run, a record that
   assert.deepEqual(status, { [finished.id]: "failed", [gone.id]: "lost", [going.id]: "running", [queued.id]: "running" });
   assert.equal(w.sql("SELECT end_reason FROM item_run WHERE job_id=?", gone.id).end_reason, "record-gone");
   assert.equal(w.item(w.sql("SELECT item_id FROM item_run WHERE job_id=?", gone.id).item_id).state_category, "open", "R6 applies to a lost run too");
+});
+
+test("a run launched on Auto records the model it turns out to run on: at the bind when Auto routed it, later (the sweep) when only the child's own messages say; a named model is never replaced", async (t) => {
+  const w = runWorld(t);
+  const routed = w.job({ title: "Routed" }); // launch.model: what Auto sent it to
+  const silent = w.job({ title: "Silent", launch: {} }); // nothing named, nothing routed: the box default, unknown until the child answers
+  const named = w.job({ title: "Named", launch: { model: { providerID: "openai", modelID: "gpt-6-sol" } }, requestedModel: "openai/gpt-6-sol" });
+  for (const j of [routed, silent, named]) await w.bind(j);
+  const flags = () => Object.fromEntries(w.rows().map((r) => [r.job_id, [r.model, r.auto_routed]]));
+  assert.deepEqual(flags(), { [routed.id]: ["anthropic/claude", 1], [silent.id]: [null, 1], [named.id]: ["openai/gpt-6-sol", 0] });
+  // the 10 s activity poll stamps the model the child used on the record; the next sweep carries it to the run's row
+  w.now += 1000;
+  const watched = (silentModel) => [routed, { ...silent, model: silentModel }, { ...named, model: "google/other" }];
+  await w.binder.sweep(watched("anthropic/claude-sonnet-5-5"));
+  assert.deepEqual(flags(), { [routed.id]: ["anthropic/claude", 1], [silent.id]: ["anthropic/claude-sonnet-5-5", 1], [named.id]: ["openai/gpt-6-sol", 0] });
+  // once known it stays: a later observation (a model switch inside the run) does not rewrite the row
+  await w.binder.sweep(watched("openai/changed"));
+  assert.equal(flags()[silent.id][0], "anthropic/claude-sonnet-5-5");
+  // and the end settles it too
+  w.end({ ...silent, model: "anthropic/claude-sonnet-5-5" });
+  assert.equal(w.sql("SELECT model FROM item_run WHERE job_id=?", silent.id).model, "anthropic/claude-sonnet-5-5");
 });
 
 test("a bind that comes twice (a resume, a second call) changes nothing but the run's own facts", async (t) => {

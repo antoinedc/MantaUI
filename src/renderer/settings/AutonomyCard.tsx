@@ -15,7 +15,6 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { Button } from "../Button";
 import { Card } from "../Card";
 import { Segmented } from "../Segmented";
-import { useWorkModes } from "../work/workModes";
 import { Tag } from "../Tag";
 import {
   ACTION_KINDS,
@@ -72,7 +71,6 @@ export function isAutonomySettings(v: unknown): v is AutonomySettings {
 }
 
 export function AutonomyCard() {
-  const wm = useWorkModes();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   // The block being saved, shown at once; null = show what the box has.
   const [pending, setPending] = useState<AgentAutonomy | null>(null);
@@ -110,16 +108,13 @@ export function AutonomyCard() {
   }, [refresh]);
 
   if (load.kind === "loading" || load.kind === "unsupported") return null;
-  // Work modes (P10): what it draws sits in a group's card. Only what it draws: while it draws nothing there is no card at all.
-  const framed = (node: ReactNode) =>
-    wm ? (
-      <section className="wm-group">
-        <div className="wm-card">{node}</div>
-      </section>
-    ) : (
-      node
-    );
-  const rootClass = wm ? "wm-flat" : undefined;
+  // What it draws sits in a group's card. Only what it draws: while it draws nothing there is no card at all.
+  const framed = (node: ReactNode) => (
+    <section className="wm-group">
+      <div className="wm-card">{node}</div>
+    </section>
+  );
+  const rootClass = "wm-flat";
 
   const heading = <span className="text-micro uppercase text-text-faint">Agents autonomy</span>;
   if (load.kind === "error") {

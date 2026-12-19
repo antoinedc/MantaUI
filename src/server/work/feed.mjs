@@ -1,6 +1,6 @@
 // The project feed (spec docs/superpowers/specs/2026-12-18-work-modes-backend.md §3, §3.4): what the project Overview and the task panel read.
 //
-//   project(input)  → work:project   Earlier (a summary built from counts, never a model), Now, Next
+//   project(input)  → work:project   Earlier (a summary built from counts, never a model), Now, Next (queued, waits, scheduled: never an item with no step)
 //   activity(input) → work:activity  a keyset page of the merged feed, newest first, a window of at most 7 days
 //   item(input)     → work:item      the task panel: header, now/result, history, artifacts, runs
 //
@@ -20,7 +20,6 @@ export const PAGE_DEFAULT = 50;
 export const PAGE_MAX = 100;
 export const NOW_MAX = 12;
 export const NEXT_MAX = 12;
-export const OPEN_MAX = 5;
 export const NAMES_MAX = 4;
 export const HISTORY_MAX = 50;
 export const ITEM_RUNS_MAX = 20;
@@ -44,6 +43,8 @@ const oneLine = (text, max) => { const t = String(text ?? "").replace(/\s+/g, " 
 const compact = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));
 /** A run's status as a person reads it: a lost run (the box lost its record) is shown as stopped. */
 const statusOf = (s) => (s === "done" || s === "failed" ? s : "stopped");
+/** `true` when Auto routed the run (a column set at launch), else absent: a model the caller named, or one nobody recorded, says nothing. */
+const autoOf = (r) => (r.auto_routed === 1 ? true : null);
 
 function createMemo({ versionOf, now, ttl = CACHE_MS, max = CACHE_ENTRIES }) {
   const entries = new Map();
@@ -113,27 +114,35 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
       .slice(0, NOW_MAX)
       .map(({ first: r, runs }) => ({
         itemId: r.item_id, number: r.number ?? null, title: r.item_title ?? r.run_title, runs,
-        agent: r.agent ?? null, agentName: r.agent_name ?? null, model: r.model ?? null, // model null = Auto
+        agent: r.agent ?? null, agentName: r.agent_name ?? null, model: r.model ?? null, ...(autoOf(r) ? { auto: true } : {}), // the model that ran, once known; null = not known yet (Auto); `auto`: Auto routed it
         startedAt: r.started_at ?? r.created_at, line: null, step: stepOf(r.item_id), jobId: r.job_id, sessionId: r.session_id ?? null,
       }));
   }
   const withLines = (rows) => rows.map((r) => ({ ...r, line: liveLine(r.jobId) ?? null }));
 
   const WAIT_KIND = Object.freeze({ limit: "plan", budget: "budget", slots: "slots" });
-  /** Queued, waits, open, scheduled, in that order (§3.2), at most 12. */
-  async function nextRows(slug, t, liveRows, listedItems) {
+  /**
+   * Queued, waits, scheduled, in that order (§3.2), at most 12. An item with a run going is never queued or waiting here (its next step starts when this one ends), and one with a run queued is listed once, by that run,
+   * and an item with no step label and nothing scheduled to launch it is not here at all: it stays readable through `work:activity` and `work:item`.
+   * `queuedFor` says what a queued row waits for: a free `slot` (its run is made and the box has no room) or the tracker's `start` (its step will be launched).
+   * A wait row is this project's own count of tasks (`scope: "project"`): never a box-wide number.
+   */
+  async function nextRows(slug, liveRows) {
     const models = await modelsBySlug();
     // a run's `agent` is the opencode agent key ("agent-dev") when it was launched, the slug ("dev") when it was backfilled from a dispatch: the model is by slug
     const slugOfAgent = (agent) => (agent?.startsWith(AGENT_PACKAGE_PREFIX) ? agent.slice(AGENT_PACKAGE_PREFIX.length) : agent);
     const modelOf = (agent, requested) => requested ?? (agent ? models[slugOfAgent(agent)] ?? null : null);
+    const running = new Set(liveRows.filter((x) => x.status === "running" && x.item_id).map((x) => x.item_id));
+    const live = new Set(liveRows.filter((x) => x.item_id).map((x) => x.item_id)); // a run going or queued speaks for its item
     const queued = [];
     const queuedItems = new Set();
-    for (const r of liveRows.filter((x) => x.status === "queued")) {
-      queued.push({ kind: "queued", itemId: r.item_id, number: r.number ?? null, title: r.item_title ?? r.run_title, agent: r.agent ?? null, model: modelOf(r.agent, r.model) });
+    for (const r of liveRows.filter((x) => x.status === "queued" && !running.has(x.item_id))) {
+      queued.push({ kind: "queued", queuedFor: "slot", itemId: r.item_id, number: r.number ?? null, title: r.item_title ?? r.run_title, agent: r.agent ?? null, model: modelOf(r.agent, r.model) });
       if (r.item_id) queuedItems.add(r.item_id);
     }
     const waits = new Map();
     for (const d of handle.all(SQL.waitingDispatches, slug, WAITING_MAX)) {
+      if (live.has(d.item_id)) continue;
       const kind = WAIT_KIND[d.wait_kind];
       if (kind) { // held by a plan limit, the background budget or a full box: counted in one row, not listed task by task
         const provider = kind === "plan" ? d.provider_label ?? d.provider ?? null : null;
@@ -144,18 +153,14 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
         waits.set(key, w);
       } else if (!queuedItems.has(d.item_id)) {
         queuedItems.add(d.item_id);
-        queued.push({ kind: "queued", itemId: d.item_id, number: d.number, title: d.title, agent: d.handler ?? null, model: modelOf(d.handler, null) });
+        queued.push({ kind: "queued", queuedFor: "start", itemId: d.item_id, number: d.number, title: d.title, agent: d.handler ?? null, model: modelOf(d.handler, null) });
       }
-      listedItems.add(d.item_id);
     }
-    for (const id of queuedItems) listedItems.add(id);
-    const open = handle.all(SQL.openItems, slug, t, OPEN_MAX + listedItems.size).filter((i) => !listedItems.has(i.id)).slice(0, OPEN_MAX)
-      .map((i) => ({ kind: "open", itemId: i.id, number: i.number, title: i.title }));
     const routines = (await scheduledList()).filter((r) => r.project === slug && r.nextAt != null).sort((a, b) => a.nextAt - b.nextAt)
       .map((r) => ({ kind: "scheduled", title: r.name, at: r.nextAt }));
     // a wait is facts only (what, which plan, how many, until when): the client words it; it has no title of its own
-    const waitRows = [...waits.values()].map((w) => ({ kind: "wait", waitKind: w.waitKind, title: null, ...(w.provider ? { provider: w.provider } : {}), count: w.count, ...(w.at != null ? { at: w.at } : {}) }));
-    return [...queued, ...waitRows, ...open, ...routines].slice(0, NEXT_MAX);
+    const waitRows = [...waits.values()].map((w) => ({ kind: "wait", waitKind: w.waitKind, scope: "project", project: slug, title: null, ...(w.provider ? { provider: w.provider } : {}), count: w.count, ...(w.at != null ? { at: w.at } : {}) }));
+    return [...queued, ...waitRows, ...routines].slice(0, NEXT_MAX);
   }
 
   // ---- Earlier ---------------------------------------------------------------------------------------------------------------------------------------
@@ -200,14 +205,13 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     const lastLookedAt = lastLooked(slug) ?? null;
     const liveRows = handle.all(SQL.liveRuns, slug, LIVE_RUNS_MAX);
     const nowList = nowRows(liveRows.filter((r) => r.status === "running"));
-    const listedItems = new Set(liveRows.map((r) => r.item_id).filter(Boolean));
     const out = {
       project: slug, version: versionOf(slug),
       status: null, facts: null,
       lastLookedAt,
       earlier: earlierOf(slug, earlierSince(t, lastLookedAt), t),
       now: nowList,
-      next: await nextRows(slug, t, liveRows, listedItems),
+      next: await nextRows(slug, liveRows),
     };
     const block = statusBlock ? await statusBlock(slug) : null;
     if (block) { out.status = block.status ?? null; out.facts = block.facts ?? null; }
@@ -243,8 +247,8 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     asked: (r) => compact({ kind: "asked", itemId: r.item_id, number: r.number, title: r.title, text: parse(r.data).text ? oneLine(parse(r.data).text, TEXT_MAX) : null }),
     created: (r) => ({ kind: "created", itemId: r.item_id, number: r.number, title: r.title }),
     closed: (r) => { const d = parse(r.data); return compact({ kind: "closed", itemId: r.item_id, number: r.number, title: r.title, status: d.state === "done" ? "done" : "stopped", text: d.reason ? oneLine(d.reason, TEXT_MAX) : null }); },
-    runStarted: (r) => compact({ kind: "run-started", runKind: r.run_kind, jobId: r.job_id, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model }),
-    runEnded: (r) => compact({ kind: "run-ended", runKind: r.run_kind, jobId: r.job_id, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model, status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null }),
+    runStarted: (r) => compact({ kind: "run-started", runKind: r.run_kind, jobId: r.job_id, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model, auto: autoOf(r) }),
+    runEnded: (r) => compact({ kind: "run-ended", runKind: r.run_kind, jobId: r.job_id, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model, auto: autoOf(r), status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null }),
     artifact: (r) => compact({ kind: "artifact", itemId: r.item_id, number: r.number, title: r.art_title, artifactId: r.key, agent: r.agent, agentName: r.agent_name, model: r.model }),
     request: (r) => ({ kind: "request", requestId: r.request_id, title: r.title }),
   };
@@ -312,7 +316,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     const events = handle.all(SQL.itemEvents, row.id, HISTORY_MAX * 2).map((e) => ({ ...e, actor: parse(e.actor), data: parse(e.data) }));
     const history = [];
     for (const r of runs) {
-      const who = { agent: r.agent, agentName: r.agent_name, model: r.model };
+      const who = { agent: r.agent, agentName: r.agent_name, model: r.model, auto: autoOf(r) };
       if (r.started_at != null) history.push(compact({ at: r.started_at, kind: "run-started", ...who, text: oneLine(r.title, TEXT_MAX) }));
       if (r.ended_at != null) history.push(compact({ at: r.ended_at, kind: "run-ended", ...who, status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null }));
     }

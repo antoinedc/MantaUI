@@ -51,17 +51,17 @@ export const artifactBodyPath = (id) => statePath("artifacts", `${id}.md`);
  *   listMessages?: (sessionID: string, o?: object) => Promise<any[]>, pushFile?: Function,
  *   findOpenPull?: Function, endedRuns?: Function }} deps
  *   `contextOf(id)` is the context text the artifact's panel shows (W5b).
- *   `onArtifactChange(project)` is told when an artifact of a project changes (the work-modes reads' version).
+ *   `onArtifactChange(project)` is told when an artifact of a project changes (the work-modes reads' version); `onArtifactRecorded({ row, requestId, sessionId, forUser, seen })` when one was newly recorded (the pings).
  *   `onArtifactSeen({ id, source, project, payload })` is told once, when an artifact first becomes seen (a routine report's run is read then).
  *   `listMessages` (the calling conversation's transcript) and `pushFile` (the outbox copy) are what the `deliver` tool needs; `findOpenPull` (the forge
  *   question) and `endedRuns` (the recent ended runs) are what the PR artifacts need (`pulls` is null without them).
  */
 export function createArtifactWork({ store, getMessage, isUserAuthored, readSession, ready, identify, publish, listFiles, loadPages, pageUrl, projectName, timeoutMs = OPENCODE_READ_TIMEOUT_MS,
-  listMessages = async () => { throw new Error("no transcript reader"); }, pushFile = pushArtifact, findOpenPull = null, endedRuns = null, onArtifactChange = () => {}, contextOf = null, onArtifactSeen = () => {} }) {
+  listMessages = async () => { throw new Error("no transcript reader"); }, pushFile = pushArtifact, findOpenPull = null, endedRuns = null, onArtifactChange = () => {}, onArtifactRecorded = () => {}, contextOf = null, onArtifactSeen = () => {} }) {
   const place = createSessionPlacer({ readSession, ready, identify });
   const projectOfSession = (sessionID) => withTimeout((signal) => place(sessionID, { signal }), timeoutMs, "placing a session");
   const handle = store.trackerHandle();
-  const book = createArtifactBook({ handle, publish, projectName, bodyPath: artifactBodyPath, removeBody: (id) => rm(artifactBodyPath(id), { force: true }), onChange: onArtifactChange, contextOf, onSeen: onArtifactSeen });
+  const book = createArtifactBook({ handle, publish, projectName, bodyPath: artifactBodyPath, removeBody: (id) => rm(artifactBodyPath(id), { force: true }), onChange: onArtifactChange, onRecorded: onArtifactRecorded, contextOf, onSeen: onArtifactSeen });
   const runs = createRunLookup({ handle });
   const recorder = createArtifactRecorder({
     book, runs, projectOfSession,
@@ -82,7 +82,7 @@ export function createArtifactWork({ store, getMessage, isUserAuthored, readSess
   const pulls = findOpenPull && endedRuns ? createPullArtifacts({ book, runs, findOpenPull, endedRuns }) : null;
   let backfilled = false; // once it has finished (or was done on an earlier boot) the poller costs nothing
   return {
-    book, runs, recorder, deliver, pulls, routineReports,
+    book, runs, recorder, deliver, pulls, routineReports, projectOfSession,
     async backfill() {
       if (backfilled) return { status: "already-done" };
       const out = await backfillArtifacts({ book, runs, listFiles, loadPages, pageUrl, projectOfSession });

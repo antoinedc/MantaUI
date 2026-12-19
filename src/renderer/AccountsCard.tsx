@@ -45,13 +45,11 @@ import { UnpricedModelsPanel } from "./ModelPriceForm";
 import { ModelChecklist } from "./ModelChecklist";
 import { UpdateBoxNote } from "./components/UpdateBoxNote";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
-import { SettingsRow } from "./SettingsRow";
 import { MantaLoader } from "./MantaLoader";
 import { useCachedResource } from "./useCachedResource";
 import { useRoutingCatalog, type RoutingCatalog } from "./routingCatalog";
 import { refreshModelCatalog } from "./modelCatalog";
 import { useStore } from "./store";
-import { useWorkModes } from "./work/workModes";
 import { Meter, ProviderTile, StatePill } from "./work/settingsParts";
 
 // ===== Pure row logic (unit-tested) =====
@@ -246,7 +244,6 @@ function AccountRow({
   onConnectChange,
   onDisconnect,
   onRetry,
-  onDiscover,
   onRemove,
 }: {
   row: AccountRowModel;
@@ -272,7 +269,6 @@ function AccountRow({
   onConnectChange: (id: string, label: string) => void;
   onDisconnect: (id: string) => void;
   onRetry: (id: string) => void;
-  onDiscover: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
   // No row state from the box (an older box, or one not read yet): its raw health label and the plain data-driven
@@ -311,10 +307,7 @@ function AccountRow({
     </div>
   );
 
-  const wm = useWorkModes();
-  const stateEl = <span className={STATE_TONE_CLASS[state.tone]}>{state.text}</span>;
-  // Work modes (P10): on a custom endpoint Refresh moves into its "Models and prices" fold (AccountsCard draws it there); the row keeps Send probe and Remove.
-  const refreshButton = <RefreshButton busy={isBusy} onClick={() => onDiscover(row.id)} />;
+  // On a custom endpoint Refresh is in its "Models and prices" fold (AccountsCard draws it there); the row keeps Send probe and Remove.
   let actions: ReactNode;
 
   if (state.control === "retry") {
@@ -346,7 +339,6 @@ function AccountRow({
             )
           ) : (
             <>
-              {!wm && refreshButton}
               <button
                 onClick={() => {
                   if (busy !== null) return;
@@ -397,24 +389,17 @@ function AccountRow({
   }
 
   return (
-    <div className={wm ? "wm-acc-row" : "space-y-2"}>
-      {wm ? (
-        <div className="wm-acc-head">
-          <ProviderTile id={row.id} name={row.name} />
-          <div className="wm-acc-id">
-            <div>
-              <b>{row.name}</b> <span className="wm-acc-sub">· {helpText(row)}</span>
-            </div>
-            {state.text && <StatePill tone={state.tone}>{state.text}</StatePill>}
+    <div className="wm-acc-row">
+      <div className="wm-acc-head">
+        <ProviderTile id={row.id} name={row.name} />
+        <div className="wm-acc-id">
+          <div>
+            <b>{row.name}</b> <span className="wm-acc-sub">· {helpText(row)}</span>
           </div>
-          <div className="wm-acc-btns">{actions}</div>
+          {state.text && <StatePill tone={state.tone}>{state.text}</StatePill>}
         </div>
-      ) : (
-        <SettingsRow name={row.name} help={helpText(row)}>
-          {stateEl}
-          {actions}
-        </SettingsRow>
-      )}
+        <div className="wm-acc-btns">{actions}</div>
+      </div>
 
       {row.className !== "Custom" && !seatView && row.connected && row.managedExternally && (
         <div className="pl-4 text-meta text-text-muted break-words" data-testid={`external-signin-hint-${row.id}`}>
@@ -499,7 +484,6 @@ type AccountsData = {
 export function AccountsCard() {
   const usageSlice = useStore((s) => s.usage);
   const snapshots = usageSlice ?? [];
-  const wm = useWorkModes();
   const [nowMs] = useState(() => Date.now());
   const seatViews = useStore((s) => s.accounts);
   const accountsCopyCap = useBoxCapability("accounts-copy-1");
@@ -827,7 +811,7 @@ export function AccountsCard() {
   );
 
   return (
-    <div className={wm ? "wm-flat" : "space-y-2"}>
+    <div className="wm-flat">
       <div className="text-meta text-text-faint">
         Subscriptions and custom endpoints are both a way to reach a model that
         costs something and can run out.
@@ -854,7 +838,7 @@ export function AccountsCard() {
       ) : rows.length === 0 ? (
         <div className="text-meta text-text-faint py-2">No accounts configured yet.</div>
       ) : (
-        <div className={wm ? "wm-flat" : "space-y-4"}>
+        <div className="wm-flat">
           {rows.map((row) => {
             const ep =
               row.className === "Custom"
@@ -863,12 +847,12 @@ export function AccountsCard() {
             // The control the row shows (the box's, else the older-box fallback): an out-of-credit row offers Try again and no Refresh, in the fold too.
             const rowControl = rowStates?.[row.id]?.control ?? fallbackControl(row, data?.health?.providers?.[row.id]?.state);
             const seatView = row.kind === "subscription" ? selectProviderView(seatViews, snapshots, row.id) : null;
-            // Work modes: the provider's windows as meters, from the usage slice the composer dial already reads (no new read).
-            const meterWindows = wm && row.kind === "subscription"
+            // The provider's windows as meters, from the usage slice the composer dial already reads (no new read).
+            const meterWindows = row.kind === "subscription"
               ? (snapshots.find((sn) => sn.providerIDs?.includes(row.id))?.windows ?? []).filter((w) => w.active !== false)
               : [];
             return (
-              <div key={row.id} className={wm ? "wm-acc" : undefined}>
+              <div key={row.id} className="wm-acc">
                 <AccountRow
                   row={row}
                   state={rowStates?.[row.id] ?? null}
@@ -888,7 +872,6 @@ export function AccountsCard() {
                   onConnectChange={onConnectChange}
                   onDisconnect={(id) => void disconnect(id)}
                   onRetry={(id) => void retry(id)}
-                  onDiscover={() => ep && void discover(ep)}
                   onRemove={() => ep && void removeEndpoint(ep)}
                 />
                 {meterWindows.map((w) => (
@@ -915,7 +898,7 @@ export function AccountsCard() {
                   </div>
                 )}
                 {ep && (
-                  <div className={wm ? "wm-ep" : "pl-4 space-y-1"}>
+                  <div className="wm-ep">
                     <code className="text-meta text-text-faint truncate block">{ep.baseURL}</code>
                     <EndpointRegisterLine
                       providerID={ep.id}
@@ -943,17 +926,13 @@ export function AccountsCard() {
                         {discovered[ep.id].length === 1 ? "" : "s"}
                       </div>
                     )}
-                    {wm ? (
-                      <details className="wm-fold">
-                        <summary>Models and prices</summary>
-                        <div className="wm-fold-body">
-                          {removeConfirmId !== row.id && rowControl !== "retry" && <RefreshButton busy={busy === row.id} onClick={() => void discover(ep)} />}
-                          {modelChecklist(ep, row.id)}
-                        </div>
-                      </details>
-                    ) : (
-                      modelChecklist(ep, row.id)
-                    )}
+                    <details className="wm-fold">
+                      <summary>Models and prices</summary>
+                      <div className="wm-fold-body">
+                        {removeConfirmId !== row.id && rowControl !== "retry" && <RefreshButton busy={busy === row.id} onClick={() => void discover(ep)} />}
+                        {modelChecklist(ep, row.id)}
+                      </div>
+                    </details>
                   </div>
                 )}
               </div>

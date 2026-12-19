@@ -12,7 +12,7 @@ import { nowMs } from "../clock";
 import { leadAgent } from "../agentDispatch";
 import { usePackageAgents } from "../packageAgents";
 import { Activity } from "./Activity";
-import { InstructBox } from "./InstructBox";
+import { InstructBox, canTell } from "./InstructBox";
 import { NeedsSection } from "./NeedsSection";
 import { ReadState } from "./ReadState";
 import { ReadySection } from "./ReadySection";
@@ -20,21 +20,19 @@ import { StatusPill } from "./StatusPill";
 import { visitOf } from "./projectVisit";
 import { TaskRefs } from "./TaskRefs";
 import { needsOfProject, statusSentence } from "./projectView";
+import type { OtherNeed } from "./needsCards";
 import { useWorkRead } from "./useWorkRead";
-
-/** The box (and the transport) can take a message for the project's conversation: otherwise the instruct box is not drawn. */
-const canTell = (): boolean => typeof window.api.agentsOpenProjectChat === "function" && typeof window.api.opencodePrompt === "function";
 
 /** How long the page is on screen before the project counts as looked at. */
 export const LOOKED_AFTER_MS = 2000;
 
-export function Overview({ slug, name, needs, onOpenNeedsPage }: {
+export function Overview({ slug, name, needs, onOpenNeed }: {
   slug: string;
   name: string;
   /** The box's Needs-you read (App keeps it fresh); this page shows the project's part. */
   needs: AgentsRead<NeedsYou>;
-  /** Today's Needs you page, for what the decision card can't answer. */
-  onOpenNeedsPage: () => void;
+  /** What a row the decision card can't answer does. */
+  onOpenNeed: (need: OtherNeed) => void;
 }) {
   const project = useWorkRead(() => window.api.workProject({ project: slug }), slug, { project: slug });
   const ready = useWorkRead(() => window.api.artifactsReady({ project: slug }), slug, { project: slug, artifacts: true });
@@ -80,7 +78,7 @@ export function Overview({ slug, name, needs, onOpenNeedsPage }: {
             <p className="wm-lede" data-testid="wm-sentence">
               <TaskRefs text={statusSentence(data.facts)} project={slug} />
             </p>
-            <NeedsSection needs={mineRead} projectName={() => null} leadName={lead?.name || "Manta"} onOpenAll={onOpenNeedsPage} />
+            <NeedsSection needs={mineRead} projectName={() => null} leadName={lead?.name || "Manta"} onOpenNeed={onOpenNeed} />
             <ReadySection ready={ready} showProject={false} />
             <Activity project={slug} data={data} earlier={earlier} />
           </>

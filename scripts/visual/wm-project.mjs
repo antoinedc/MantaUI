@@ -4,7 +4,7 @@
  *
  *   npm run visual:wm-project       (builds the renderer first; run it on a Freestyle VM, not on the dev box)
  *
- * Each pair is the app (`?demo&desktop&ui=wm`, the Envie project card pressed) and `docs/superpowers/specs/work-modes/r9/app.html#project` driven to the same state, at 1300 × 1500 (so nothing scrolls)
+ * Each pair is the app (`?demo&desktop`, the Envie project card pressed) and `docs/superpowers/specs/work-modes/r9/app.html#project` driven to the same state, at 1300 × 1500 (so nothing scrolls)
  * or 390 × 844. Composites go to .visual-out/wm-project-<id>-<scheme>.compare.png (app | mockup), the raw halves beside them.
  *
  *   overview, overview-earlier   the Overview, Earlier closed and expanded ("Show all")
@@ -17,30 +17,13 @@
  * the row that opened it, the instruct box stays pinned to the bottom, no rail or row overflows at 390 px, and Earlier's rail is one continuous line.
  */
 
-import { chromium } from "playwright";
-import { existsSync, mkdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { LAUNCH_OPTIONS, RENDERER_DIR, ROOT, preparePage, startStaticServer } from "./harness.mjs";
-import { writeComposite } from "./composite.mjs";
+import { MOCKUP_R9, NARROW, checksPage, main, reporter, runSpecPairs } from "./wmPairs.mjs";
 
-const OUT_DIR = join(ROOT, ".visual-out");
-const MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+const MOCKUP = MOCKUP_R9;
 const WIDE = { width: 1300, height: 1500 };
 const TALL = { width: 1300, height: 2400 };
-const NARROW = { width: 390, height: 844 };
-const log = (m) => process.stdout.write(`[visual:wm-project] ${m}\n`);
-const failures = [];
-const check = (name, ok, detail = "") => {
-  log(`  ${ok ? "ok  " : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
-  if (!ok) failures.push(name);
-};
-
-const appUrl = (base, extra = "") => `${base}/app/index.html?demo&desktop&ui=wm${extra}`;
-const mockupScheme = (page) =>
-  page.evaluate(() => {
-    document.documentElement.style.colorScheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  });
+const report = reporter("wm-project");
+const { log, check } = report;
 
 /** Press the Envie card on Home (or its narrow equivalent) and wait for the page. */
 const openEnvie = async (page, wait = '[data-testid="wm-activity"]') => {
@@ -111,25 +94,9 @@ const SPECS = [
   })),
 ];
 
-async function regionShot(page, region) {
-  if (typeof region === "string") {
-    const loc = page.locator(region);
-    return { png: await loc.screenshot(), box: await loc.boundingBox() };
-  }
-  const boxes = await Promise.all(region.union.map((s) => page.locator(s).first().boundingBox()));
-  const x = Math.min(...boxes.map((b) => b.x));
-  const y = Math.min(...boxes.map((b) => b.y));
-  const clip = { x, y, width: Math.max(...boxes.map((b) => b.x + b.width)) - x, height: Math.max(...boxes.map((b) => b.y + b.height)) - y };
-  return { png: await page.screenshot({ clip }), box: clip };
-}
-
 /** What a jsdom test cannot say: the native popover, Esc, light dismiss, focus return, pinning, overflow. */
 async function browserChecks(browser, baseURL, scheme) {
-  const ctx = await browser.newContext({ viewport: { width: 1300, height: 900 }, colorScheme: scheme, reducedMotion: "reduce" });
-  const page = await ctx.newPage();
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(String(e)));
-  await preparePage(page, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: (p) => openEnvie(p) });
+  const { ctx, page, errors } = await checksPage(browser, baseURL, { viewport: { width: 1300, height: 900 }, scheme, open: (p) => openEnvie(p) });
   log(`browser checks (${scheme})`);
 
   // the pill's rule is a native popover: opens on the pill, closes with Esc, and with a click outside
@@ -181,9 +148,7 @@ async function browserChecks(browser, baseURL, scheme) {
   await ctx.close();
 
   // narrow: nothing overflows sideways, the label column is gone, the rail stays
-  const nctx = await browser.newContext({ viewport: NARROW, colorScheme: scheme, reducedMotion: "reduce" });
-  const np = await nctx.newPage();
-  await preparePage(np, { url: appUrl(baseURL), readySelector: '[data-screen="session"]', actions: (p) => openEnvie(p) });
+  const { ctx: nctx, page: np } = await checksPage(browser, baseURL, { viewport: NARROW, scheme, open: (p) => openEnvie(p) });
   const narrow = await np.evaluate(() => ({
     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     label: getComputedStyle(document.querySelector(".wm-ph")).visibility,
@@ -199,61 +164,4 @@ async function browserChecks(browser, baseURL, scheme) {
   await nctx.close();
 }
 
-async function main() {
-  if (!existsSync(join(RENDERER_DIR, "index.html"))) throw new Error(`no built renderer at ${RENDERER_DIR}: run \`npm run build\` first`);
-  if (!existsSync(join(ROOT, MOCKUP))) throw new Error(`missing mockup ${MOCKUP}`);
-  mkdirSync(OUT_DIR, { recursive: true });
-  const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
-  const browser = await chromium.launch(LAUNCH_OPTIONS);
-  try {
-    for (const scheme of ["light", "dark"]) {
-      for (const spec of SPECS) {
-        const shoot = async (url, o, isMock, ready) => {
-          const context = await browser.newContext({ viewport: spec.viewport, deviceScaleFactor: 1, reducedMotion: "reduce", colorScheme: scheme });
-          const page = await context.newPage();
-          const errors = [];
-          page.on("pageerror", (e) => errors.push(String(e)));
-          page.on("console", (m) => m.type() === "error" && errors.push(`console: ${m.text()}`));
-          try {
-            await preparePage(page, {
-              url,
-              readySelector: ready,
-              actions: async (p) => {
-                if (isMock) {
-                  await p.evaluate((hash) => { location.hash = hash; }, o.hash);
-                  await p.waitForSelector(o.ready, { state: "attached" });
-                  await mockupScheme(p);
-                }
-                if (o.actions) await o.actions(p);
-                await p.waitForTimeout(250);
-              },
-              finalSelector: isMock ? o.ready : undefined,
-            });
-            return await regionShot(page, o.region);
-          } catch (e) {
-            throw new Error(`${spec.id} ${isMock ? "mockup" : "app"}: ${e?.message ?? e}\n  page errors: ${errors.join(" | ") || "none"}`);
-          } finally {
-            await context.close();
-          }
-        };
-        const app = await shoot(appUrl(baseURL, spec.extra ?? ""), spec.app, false, '[data-screen="session"]');
-        const mock = await shoot(`${baseURL}/${MOCKUP}`, spec.mock, true, "main.screen:not([hidden])");
-        const stem = `wm-project-${spec.id}-${scheme}`;
-        await writeFile(join(OUT_DIR, `${stem}.app.png`), app.png);
-        await writeFile(join(OUT_DIR, `${stem}.mockup.png`), mock.png);
-        await writeComposite(app.png, mock.png, join(OUT_DIR, `${stem}.compare.png`));
-        log(`${stem}: app ${Math.round(app.box.width)}×${Math.round(app.box.height)} · mockup ${Math.round(mock.box.width)}×${Math.round(mock.box.height)}  → .visual-out/${stem}.compare.png`);
-      }
-      await browserChecks(browser, baseURL, scheme);
-    }
-  } finally {
-    await browser.close();
-    server.close();
-  }
-  if (failures.length) throw new Error(`${failures.length} browser check(s) failed: ${failures.join("; ")}`);
-}
-
-main().catch((e) => {
-  process.stderr.write(`[visual:wm-project] FAILED: ${e?.stack ?? e}\n`);
-  process.exit(1);
-});
+main("wm-project", () => runSpecPairs({ prefix: "wm-project", mockup: MOCKUP, specs: SPECS, report, browserChecks, stemPrefix: "wm-project" }));

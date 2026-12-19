@@ -2,13 +2,14 @@
 //
 // The project's page inside App (UI build plan A2.6, rows 3 and 5, P2): a project card or rail row opens its Overview; the Conversation tab is today's chat panel (kept mounted, so what was typed
 // in it is still there) and File explorer is today's Explorer; selecting any other window closes the page, selecting the project's own does not; with the switch off nothing of this exists.
+// Its Artifacts tab (P3) and Sessions tab (P5: the list, an agent's read-only view, today's terminal under its own bar) are the last two describes.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { installCanvasStub, mount, resetStore, type Harness, type MockApi } from "./testHarness";
 import { useStore } from "./store";
 import { resetPackageAgentsForTest } from "./packageAgents";
-import { clearSwitch, installWithSwitch } from "./work/conversationTestSupport";
+import { installWork } from "./work/conversationTestSupport";
 import { installDialogShim } from "./work/dialogShim";
 import { closeWorkItem } from "./work/taskPanelStore";
 import { resetInstructDrafts } from "./work/instructDraft";
@@ -16,6 +17,9 @@ import { endVisit } from "./work/projectVisit";
 import { art, countsData, homeData } from "./work/homeFixtures";
 import { itemData, projectData } from "./work/projectFixtures";
 import { closeArtifactContext } from "./work/artifactPanelStore";
+import { endedTask, fleet, runTask } from "./work/sessionFixtures";
+import { viewed } from "./testRunViews";
+import { turn, user } from "./work/stepsFixtures";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (globalThis as any).__MANTA_CHANNEL__ = "prod";
@@ -23,11 +27,8 @@ installCanvasStub();
 
 // The chat pane is a stub with one draft box: this file is about how App routes to it and keeps it.
 vi.mock("./ChatPanel", () => ({ ChatPanel: (p: { sessionId: string }) => <div data-testid={`chat-${p.sessionId}`}><textarea data-testid={`draft-${p.sessionId}`} defaultValue="" /></div> }));
-vi.mock("./Terminal", () => ({ Terminal: () => <div data-testid="terminal" /> }));
-vi.mock("./RoutinesRoot", () => ({ RoutinesRoot: () => <div data-testid="routines" /> }));
+vi.mock("./Terminal", () => ({ Terminal: (p: { active: boolean }) => <div data-testid="terminal" data-active={String(p.active)} /> }));
 vi.mock("./ArtifactsPanel", () => ({ ArtifactsPanel: () => <aside data-testid="artifacts" /> }));
-vi.mock("./TaskSidePanel", () => ({ TaskSidePanel: () => <aside data-testid="task-panel" /> }));
-vi.mock("./agents/AgentsRoot", () => ({ AgentsRoot: () => <div data-testid="agents-root" /> }));
 
 const { App } = await import("./App");
 const explorerStore = await import("./explorer/explorerStore");
@@ -41,6 +42,7 @@ const PROJECTS = [
     windows: [
       { index: 0, name: "Manta", active: true, paneCurrentPath: "/home/u/envie", opencodeSessionId: "ses_envie" },
       { index: 1, name: "Reader debugging", active: false, paneCurrentPath: "/home/u/envie", opencodeSessionId: "ses_other" },
+      { index: 2, name: "zsh", active: false, paneCurrentPath: "/home/u/envie", opencodeSessionId: null },
     ],
   },
 ];
@@ -49,7 +51,7 @@ describe("a project's page in App", () => {
   let h: Harness | null = null;
   let api: MockApi;
   const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
-  const press = (b: HTMLElement | null) => act(async () => void b!.click());
+  const press = (b: HTMLElement | null | undefined) => act(async () => void b!.click());
   const views = () => [...h!.container.querySelectorAll<HTMLElement>('nav[aria-label="Project view"] button')];
   const tab = (name: string) => views().find((t) => t.textContent === name)!;
   const selectedTab = () => views().find((t) => t.getAttribute("aria-current") === "page")?.textContent ?? null;
@@ -62,8 +64,8 @@ describe("a project's page in App", () => {
     return Promise.resolve();
   });
 
-  async function mountApp(on = true, overrides: Record<string, unknown> = {}, absent: string[] = []) {
-    ({ api } = await installWithSwitch(on, {
+  async function mountApp(overrides: Record<string, unknown> = {}, absent: string[] = []) {
+    ({ api } = await installWork({
       workCounts: () => Promise.resolve(countsData()),
       workHome: () => Promise.resolve(homeData()),
       workProject: () => Promise.resolve(projectData()),
@@ -114,7 +116,6 @@ describe("a project's page in App", () => {
     closeArtifactContext();
     endVisit("envie");
     resetInstructDrafts();
-    clearSwitch();
     vi.restoreAllMocks();
   });
 
@@ -126,7 +127,7 @@ describe("a project's page in App", () => {
     expect(q('[data-screen="wm-project"]')).not.toBeNull();
     expect(q('[data-testid="wm-project-bar"] b')!.textContent).toBe("Envie");
     expect(selectedTab()).toBe("Overview");
-    expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Artifacts", "File explorer"]);
+    expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Artifacts", "Sessions", "File explorer"]);
     expect(panelOf("chat-ses_envie").style.display).toBe("none");
     expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0); // the Overview opens no window
     expect(api.calls.workProject[0][0]).toEqual({ project: "envie" });
@@ -194,7 +195,7 @@ describe("a project's page in App", () => {
   });
 
   it("a Conversation that can't be opened says why in a toast and the page stays on the Overview", async () => {
-    await mountApp(true, { agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn't be found")) });
+    await mountApp({ agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn't be found")) });
     await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
     await h!.flush();
     await press(tab("Conversation"));
@@ -254,15 +255,6 @@ describe("a project's page in App", () => {
     expect(document.querySelectorAll('dialog[data-testid="wm-task-panel"]')).toHaveLength(1);
   });
 
-  it("with the switch off none of it exists: no project bar, no rail, no project reads, no task panel", async () => {
-    await mountApp(false);
-    expect(document.documentElement.hasAttribute("data-ui")).toBe(false);
-    expect(q('[data-testid="wm-project-bar"]')).toBeNull();
-    expect(q('[data-testid="wm-rail-project"]')).toBeNull();
-    expect(document.querySelector('dialog[data-testid="wm-task-panel"]')).toBeNull();
-    for (const k of ["workHome", "workCounts", "workProject", "workActivity", "workItem", "workLooked"]) expect(api.calls[k] ?? [], k).toHaveLength(0);
-    expect(panelOf("chat-ses_envie").style.display).toBe("block");
-  });
 
   describe("Artifacts (P3)", () => {
     const T = Date.now();
@@ -275,7 +267,7 @@ describe("a project's page in App", () => {
     const rail = (label: RegExp) => [...h!.container.querySelectorAll<HTMLElement>("nav.wm-side button")].find((b) => label.test(b.textContent ?? ""));
 
     it("a project's Artifacts tab is a page of the new shell like Overview: no window is opened for it, and it lists that project's artifacts", async () => {
-      await mountApp(true, { artifactsAll: serve(BOX) });
+      await mountApp({ artifactsAll: serve(BOX) });
       await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
       await h!.flush();
       await press(tab("Artifacts"));
@@ -291,7 +283,7 @@ describe("a project's page in App", () => {
     });
 
     it("Conversation from the Artifacts tab opens the project's window first, and the page goes back to Overview", async () => {
-      await mountApp(true, { artifactsAll: serve(BOX) });
+      await mountApp({ artifactsAll: serve(BOX) });
       await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
       await press(tab("Artifacts"));
       await h!.flush();
@@ -309,7 +301,7 @@ describe("a project's page in App", () => {
     });
 
     it("the Artifacts row under Workspace opens the global screen across projects; Home takes the page back", async () => {
-      await mountApp(true, { artifactsAll: serve(BOX), workHome: () => Promise.resolve(homeData()) });
+      await mountApp({ artifactsAll: serve(BOX), workHome: () => Promise.resolve(homeData()) });
       expect(rail(/^Artifacts/)).toBeDefined();
       await press(rail(/^Artifacts/)!);
       await h!.flush();
@@ -329,7 +321,7 @@ describe("a project's page in App", () => {
     });
 
     it("the artifact panels are mounted once for the whole app: a title opens its Context", async () => {
-      await mountApp(true, { artifactsAll: serve(BOX), artifactsGet: () => Promise.resolve({ row: BOX[0], body: "b", context: null, availability: "available" }) });
+      await mountApp({ artifactsAll: serve(BOX), artifactsGet: () => Promise.resolve({ row: BOX[0], body: "b", context: null, availability: "available" }) });
       await press(rail(/^Artifacts/)!);
       await h!.flush();
       await press(q('[data-testid="wm-artifact"] .wm-atitle'));
@@ -340,19 +332,229 @@ describe("a project's page in App", () => {
     });
 
     it("a box that can't list artifacts has no Artifacts row and no tab: nothing leads to nothing", async () => {
-      await mountApp(true, {}, ["artifactsAll"]);
+      await mountApp({}, ["artifactsAll"]);
       expect(rail(/^Artifacts/)).toBeUndefined();
       await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
       await h!.flush();
-      expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "File explorer"]);
+      expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Sessions", "File explorer"]);
+    });
+  });
+
+  describe("Sessions (P5)", () => {
+    beforeEach(() => {
+      act(() => void useStore.setState({ appToasts: [] }));
+    });
+    const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
+    const row = (name: string) => qa('[data-testid="wm-session-row"]').find((r) => r.getAttribute("data-name") === name)!;
+    const barButtons = () => [...q('[data-testid="wm-session-bar"]')!.querySelectorAll("button")].map((b) => b.textContent);
+    // the project's windows include a terminal here; the box lists its sessions and reads one's transcript
+    const mountSessions = (overrides: Record<string, unknown> = {}, absent: string[] = []) =>
+      mountApp({
+        agentsTasks: () => Promise.resolve(fleet([runTask()], [endedTask()])),
+        opencodeMessages: () => Promise.resolve(viewed([user("u1", "Send the weekly numbers."), ...turn().slice(1)])),
+        tmuxNewWindow: () => Promise.resolve({ sessionId: null, windowIndex: 3, projects: [] }),
+        ...overrides,
+      }, absent);
+    const openSessions = async () => {
+      await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
+      await h!.flush();
+      await press(tab("Sessions"));
+      await h!.flush();
+      await h!.flush();
+    };
+    it("the Sessions tab sits between Artifacts and File explorer, and is a page of the new shell: it opens no window", async () => {
+      await mountSessions();
+      await openSessions();
+      expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Artifacts", "Sessions", "File explorer"]);
+      expect(selectedTab()).toBe("Sessions");
+      expect(q('[data-screen="wm-sessions"]')).not.toBeNull();
+      expect(panelOf("chat-ses_envie").style.display).toBe("none");
+      expect(activate).not.toHaveBeenCalled();
+      expect(qa("section h2").map((h2) => h2.textContent)).toEqual(["Conversations", "Agent sessions", "Terminals"]);
     });
 
-    it("with the switch off there is no Artifacts row, no screen and no panel, and nothing is read", async () => {
-      await mountApp(false);
-      expect(rail(/^Artifacts/)).toBeUndefined();
-      expect(document.querySelector('dialog[data-testid="wm-artifact-context"]')).toBeNull();
-      expect(document.querySelector('dialog[data-testid="wm-artifact-read"]')).toBeNull();
-      expect(api.calls.artifactsAll ?? []).toHaveLength(0);
+    it("Main and a chat you started open as conversations: Main under the project's Conversation tab, the other as its own window", async () => {
+      await mountSessions();
+      await openSessions();
+      await press(row("Envie"));
+      await h!.flush();
+      expect(selectedTab()).toBe("Conversation");
+      expect(panelOf("chat-ses_envie").style.display).toBe("block");
+      await press(tab("Sessions"));
+      await h!.flush();
+      await h!.flush();
+      await press(row("Reader debugging"));
+      await h!.flush();
+      expect(activate).toHaveBeenLastCalledWith("envie", 1);
+      expect(q('[data-testid="wm-project-bar"]')).toBeNull(); // another conversation is on screen with no project page over it
+      expect(panelOf("chat-ses_other").style.display).toBe("block");
+    });
+
+    it("A5.4 New chat makes a new-session draft in the project's workspace; the draft is what the store's '+' makes", async () => {
+      await mountSessions();
+      await openSessions();
+      await press([...qa("button")].find((b) => b.textContent === "New chat"));
+      const s = useStore.getState();
+      expect(s.drafts.map((d) => d.mode)).toEqual([{ projectName: "envie" }]);
+      expect(s.activeDraftId).toBe(s.drafts[0].id);
+    });
+
+    describe("a terminal", () => {
+      const openTerminal = async () => {
+        await openSessions();
+        await press(row("zsh"));
+        await h!.flush();
+        await h!.flush();
+      };
+
+      it("opens today's terminal at full height under a bar of Chat and Close, in place of the project's tabs", async () => {
+        await mountSessions();
+        await openTerminal();
+        expect(activate).toHaveBeenLastCalledWith("envie", 2);
+        expect(q('[data-testid="wm-project-bar"]')).toBeNull();
+        expect(q('[data-screen="wm-sessions"]')).toBeNull();
+        expect(q('[data-testid="wm-session-bar"] b')!.textContent).toBe("zsh");
+        expect(q('[data-testid="wm-session-bar"]')!.textContent).toContain("Envie · Sessions");
+        expect(q('[data-testid="wm-session-bar"]')!.textContent).toContain("/home/u/envie");
+        expect(barButtons()).toEqual(["Envie · Sessions", "Chat", "Close"]);
+        const term = q('[data-testid="terminal"]')!;
+        expect(term.getAttribute("data-active")).toBe("true"); // the terminal pane itself, today's, is the one on screen
+        expect(term.closest<HTMLElement>("div.absolute.inset-0")!.style.display).toBe("block");
+      });
+
+      it("the page stays over the terminal it opened (selecting that window does not close it)", async () => {
+        await mountSessions();
+        await openTerminal();
+        expect(q('[data-testid="wm-session-bar"]')).not.toBeNull();
+        expect(useStore.getState().activeWindowByProject.envie).toBe(2);
+      });
+
+      it("Close goes back to the Sessions tab and the terminal window stays open and listed; the project's name does the same", async () => {
+        await mountSessions();
+        await openTerminal();
+        await press([...qa("button")].find((b) => b.textContent === "Close"));
+        await h!.flush();
+        await h!.flush();
+        expect(q('[data-screen="wm-sessions"]')).not.toBeNull();
+        expect(selectedTab()).toBe("Sessions");
+        expect(row("zsh")).toBeDefined();
+        expect(useStore.getState().projects[0].windows.some((w) => w.index === 2)).toBe(true);
+        await press(row("zsh"));
+        await h!.flush();
+        await press([...qa("button")].find((b) => b.textContent === "Envie · Sessions"));
+        await h!.flush();
+        await h!.flush();
+        expect(q('[data-screen="wm-sessions"]')).not.toBeNull();
+      });
+
+      it("Chat is the project's conversation", async () => {
+        await mountSessions();
+        await openTerminal();
+        await press([...qa("button")].find((b) => b.textContent === "Chat"));
+        await h!.flush();
+        await h!.flush();
+        expect(selectedTab()).toBe("Conversation");
+        expect(panelOf("chat-ses_envie").style.display).toBe("block");
+      });
+
+      it("a terminal that is closed from outside takes the view back to the list", async () => {
+        await mountSessions();
+        await openTerminal();
+        await act(async () => void useStore.setState({ projects: [{ ...PROJECTS[0], windows: PROJECTS[0].windows.slice(0, 2) }] as never }));
+        await h!.flush();
+        expect(q('[data-screen="wm-sessions"]')).not.toBeNull();
+      });
+
+      it("a terminal the store can't select says why and stays on the list", async () => {
+        await mountSessions();
+        await openSessions();
+        activate.mockImplementationOnce(() => Promise.reject(new Error("tmux isn’t running")));
+        await press(row("zsh"));
+        await h!.flush();
+        await h!.flush();
+        expect(useStore.getState().appToasts.map((t) => t.message)).toEqual(["Couldn’t open the terminal: tmux isn’t running."]);
+        expect(q('[data-screen="wm-sessions"]')).not.toBeNull();
+      });
+
+      it("A5.4 New terminal creates a plain terminal window through the box and opens it as the terminal view", async () => {
+        await mountSessions();
+        await openSessions();
+        act(() => void useStore.setState({ projects: [{ ...PROJECTS[0], windows: [...PROJECTS[0].windows, { index: 3, name: "Terminal", active: false, paneCurrentPath: "/home/u/envie", opencodeSessionId: null }] }] as never }));
+        await press([...qa("button")].find((b) => b.textContent === "New terminal"));
+        await h!.flush();
+        await h!.flush();
+        expect(api.calls.tmuxNewWindow).toEqual([[{ sessionName: "envie", windowName: "Terminal", cwd: "/home/u/envie", chatMode: false }]]);
+        expect(activate).toHaveBeenLastCalledWith("envie", 3);
+        expect(q('[data-testid="wm-session-bar"] b')!.textContent).toBe("Terminal");
+      });
+    });
+
+    describe("an agent session", () => {
+      it("opens read-only in the same slot: its bar replaces the project's, it reads the session, and the page is not an aside of the chat", async () => {
+        await mountSessions();
+        await openSessions();
+        await press(row("Send duplicate-merge numbers to PostHog"));
+        await h!.flush();
+        await h!.flush();
+        expect(q('[data-screen="wm-agent-session"]')).not.toBeNull();
+        expect(q('[data-testid="wm-project-bar"]')).toBeNull(); // the session's own bar is the one on screen
+        expect(api.calls.opencodeMessages.at(-1)).toEqual(["ses_210", { view: true }]);
+        expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Terminal", "Stop"]);
+        expect(q('[data-testid="wm-instruct"] input')!.getAttribute("placeholder")).toBe("Tell Manta about #210…");
+      });
+
+      it("the project's name in its bar goes back to the Sessions tab", async () => {
+        await mountSessions();
+        await openSessions();
+        await press(row("Send duplicate-merge numbers to PostHog"));
+        await h!.flush();
+        await press([...qa("button")].find((b) => b.textContent === "Envie · Sessions"));
+        await h!.flush();
+        await h!.flush();
+        expect(q('[data-screen="wm-sessions"]')).not.toBeNull();
+        expect(q('[data-screen="wm-agent-session"]')).toBeNull();
+      });
+
+      it("its Terminal button opens the project's terminal view", async () => {
+        await mountSessions();
+        await openSessions();
+        await press(row("Send duplicate-merge numbers to PostHog"));
+        await h!.flush();
+        await h!.flush();
+        await press([...qa("button")].find((b) => b.textContent === "Terminal"));
+        await h!.flush();
+        await h!.flush();
+        expect(barButtons()).toEqual(["Envie · Sessions", "Chat", "Close"]);
+      });
+
+      it("A5.3 Stop opens today's stop dialog; nothing is stopped until it is confirmed", async () => {
+        await mountSessions({ delegateStop: () => Promise.resolve({ ok: true }) });
+        await openSessions();
+        await press(row("Send duplicate-merge numbers to PostHog"));
+        await h!.flush();
+        await h!.flush();
+        await press([...qa("button")].find((b) => b.textContent === "Stop"));
+        expect(document.querySelector('dialog[data-testid="stop-dialog"]')!.hasAttribute("open")).toBe(true);
+        expect(api.calls.delegateStop ?? []).toHaveLength(0);
+      });
+    });
+
+    it("Home takes the page back from any of it", async () => {
+      await mountSessions();
+      await openSessions();
+      await press(row("Send duplicate-merge numbers to PostHog"));
+      await h!.flush();
+      await press(qa("nav button").find((b) => /^Home/.test(b.textContent ?? "")));
+      await h!.flush();
+      expect(q('[data-screen="wm-agent-session"]')).toBeNull();
+      expect(q('[data-screen="wm-home"]')).not.toBeNull();
+    });
+
+    it("E1: a transport that can't list the box's sessions has no Sessions tab", async () => {
+      await mountSessions({}, ["agentsTasks"]);
+      await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
+      await h!.flush();
+      expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Artifacts", "File explorer"]);
     });
   });
 });

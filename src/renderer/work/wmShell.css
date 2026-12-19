@@ -1,9 +1,9 @@
 /* The work-modes shell (UI build plan P1): the sidebar rail, Home, the decision card, Ready-for-you rows and the project cards. Mockup: docs/superpowers/specs/work-modes/r9/app.html.
-   Only `wm-` classes of the components in work/ and shell/, so nothing here matches until the shell renders, i.e. never while the work-modes switch is off. The colours are the tokens of
-   tokens-wm.css (the mockup's --surface is --card, --line is --border-subtle, --brand is --accent, --bad is --danger). */
+   Only `wm-` classes of the components in work/ and shell/. The colours are the tokens of
+   tokens.css (the mockup's --surface is --card, --line is --border-subtle, --brand is --accent, --bad is --danger). */
 
 /* ---- the rail ------------------------------------------------------------------------------------------------------------------------------------------------ */
-:root[data-ui="wm"] [data-testid="sidebar"] {
+:root [data-testid="sidebar"] {
   background: var(--sunk);
   border-color: var(--border-subtle);
 }
@@ -135,6 +135,9 @@
   line-height: 1.2;
 }
 .wm-lede { margin: 8px 0 0; max-width: 64ch; font-size: 16px; line-height: 1.55; color: var(--tx2); }
+/* Home's lede: a short bullet list (at most four lines), not a paragraph */
+.wm-lede-list { margin: 10px 0 0; padding: 0 0 0 20px; list-style: disc; font-size: 15px; line-height: 1.5; }
+.wm-lede-list li::marker { color: var(--tx3); }
 .wm-sec { margin: 32px 0 36px; }
 .wm-sec h2 {
   display: flex;
@@ -158,6 +161,25 @@
 .wm-ask:first-child { border-top: 0; }
 .wm-ask-h { display: flex; gap: 10px; align-items: baseline; font-size: 12.5px; color: var(--tx3); }
 .wm-ask-q { margin: 4px 0 4px; font: 600 15.5px/1.4 var(--font-sans); letter-spacing: -0.005em; color: var(--tx1); }
+/* the question is the button of its Context panel (round 5 §5, mockup `.ask .q .atitle`): same hover and focus as an artifact's title, but it wraps */
+button.wm-ask-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: text-decoration-color 0.15s;
+}
+button.wm-ask-link:hover { color: var(--accent); text-decoration-color: currentColor; }
+button.wm-ask-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .wm-ask-about { margin: 0 0 12px; color: var(--tx2); font-size: 13px; }
 .wm-ask-q + .wm-opts { margin-top: 12px; }
 .wm-opts { border: 0; margin: 0 0 12px; padding: 0; min-width: 0; display: grid; gap: 6px; }
@@ -293,6 +315,8 @@ button.wm-adis:focus-visible { outline: 2px solid var(--accent); outline-offset:
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
+  /* a <button> is `align-items: flex-start` in the Chromium of the desktop app (126): without this its children (the strip, the axis) shrink to their content */
+  align-items: stretch;
   box-sizing: border-box;
   padding: 18px 18px 14px;
   text-align: left;
@@ -308,7 +332,8 @@ button.wm-adis:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .wm-chips { margin-left: auto; display: flex; gap: 6px; }
 .wm-chip { padding: 2px 9px; border-radius: 99px; background: var(--accent-bg); color: var(--accent); font: 550 12px var(--font-sans); }
 .wm-chip.wm-chip-ok { background: var(--ok-bg); color: var(--ok); }
-.wm-sent { display: block; margin: 6px 0 0; color: var(--tx2); font-size: 13.5px; }
+/* a card's one line: one line, with an ellipsis (the whole text is its tooltip) */
+.wm-sent { display: block; min-width: 0; margin: 6px 0 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--tx2); font-size: 13.5px; }
 .wm-strip { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; align-items: end; height: 34px; margin-top: auto; }
 .wm-sent + .wm-strip, .wm-pc-h + .wm-strip { margin-top: auto; }
 .wm-sent { margin-bottom: 14px; }
