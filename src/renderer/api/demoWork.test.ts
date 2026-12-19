@@ -1,0 +1,104 @@
+// The demo's work-modes reads (UI build plan E3, P0 "Demo data"): every new read has a demo answer, the answers agree with each other (the sidebar's counts are the
+// Home cards' and the Ready list's), and the two writes behave like the box's: idempotent, and they publish the hint a screen refetches on.
+
+import { describe, expect, it, vi } from "vitest";
+import { explicitMethods } from "./demoApi.js";
+import { demoWorkApi } from "./demoWork.js";
+import { statusSentence } from "../../shared/workWords.mjs";
+
+const NEW_READS = ["workCounts", "workHome", "workProject", "workActivity", "workItem", "workLooked", "needsContext", "artifactsReady", "artifactsAll", "artifactsGet", "artifactsSeen", "artifactsDismiss", "onWorkChanged", "onArtifactsChanged", "onNeedsContext"] as const;
+
+describe("demoWork", () => {
+  it("E3 the demo transport answers every new read and hint by name (no Proxy null)", () => {
+    for (const name of NEW_READS) expect(typeof (explicitMethods as Record<string, unknown>)[name], name).toBe("function");
+    expect(Object.keys(demoWorkApi).sort()).toEqual([...NEW_READS].sort());
+  });
+
+  it("the sidebar's counts, the Home cards and the Ready list tell one story", async () => {
+    const [counts, home, ready] = await Promise.all([demoWorkApi.workCounts(), demoWorkApi.workHome(), demoWorkApi.artifactsReady()]);
+    expect(Object.keys(counts.projects).sort()).toEqual(home.projects.map((p) => p.slug).sort());
+    expect(counts.box.ready).toBe(ready.counts.total);
+    expect(counts.box.needs).toBe(home.box.needs);
+    for (const p of home.projects) {
+      expect(counts.projects[p.slug].status).toBe(p.status);
+      expect(counts.projects[p.slug].needs).toBe(p.facts.needs);
+      expect(counts.projects[p.slug].ready).toBe(p.facts.ready);
+    }
+    expect(ready.rows.every((r) => r.ready)).toBe(true);
+  });
+
+  it("Envie is the mockup's state: two decisions, two ready artifacts, five running, and its status sentence", async () => {
+    const home = await demoWorkApi.workHome();
+    const envie = home.projects.find((p) => p.slug === "envie")!;
+    expect([envie.status, envie.facts.needs, envie.facts.ready, envie.facts.running]).toEqual(["needs-you", 2, 2, 5]);
+    expect(statusSentence(envie.facts)).toContain("16 tasks are waiting for the Codex plan");
+    const project = await demoWorkApi.workProject({ project: "envie" });
+    expect(project.now).toHaveLength(5);
+    expect(project.earlier?.counts).toEqual({ shipped: 4, checks: 2, decisions: 2, failed: 1, failedThenPassed: 1 });
+    await expect(demoWorkApi.workProject({ project: "nope" })).rejects.toThrow("Project not found");
+  });
+
+  it("Show all pages through the activity feed with no row twice", async () => {
+    const seen: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: Awaited<ReturnType<typeof demoWorkApi.workActivity>> = await demoWorkApi.workActivity({ project: "envie", limit: 3, cursor });
+      seen.push(...page.rows.map((r) => r.at));
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(seen.length).toBeGreaterThan(3);
+    expect([...seen].sort((a, b) => b - a)).toEqual(seen);
+  });
+
+  it("the task panel answers by number, with its history, and refuses an unknown task", async () => {
+    const item = await demoWorkApi.workItem({ item: "#212", project: "envie" });
+    expect(item.item.number).toBe(212);
+    expect(item.header.pill).toBe("running");
+    expect(item.header.startedFrom?.messageId).toBeTruthy();
+    expect(item.history.length).toBeGreaterThan(0);
+    await expect(demoWorkApi.workItem({ item: 999 })).rejects.toThrow("Task not found");
+  });
+
+  it("seen and dismiss are idempotent, take the row out of Ready, and publish artifacts.changed for its project", async () => {
+    const heard = vi.fn();
+    const off = demoWorkApi.onArtifactsChanged(heard);
+    const before = (await demoWorkApi.artifactsReady({ project: "ronda" })).rows;
+    expect(before.map((r) => r.id)).toContain("art_r1");
+    const first = await demoWorkApi.artifactsSeen({ id: "art_r1" });
+    const again = await demoWorkApi.artifactsSeen({ id: "art_r1" });
+    expect(first.row.seenAt).toBeTruthy();
+    expect(again.row.seenAt).toBe(first.row.seenAt);
+    expect((await demoWorkApi.artifactsReady({ project: "ronda" })).rows.map((r) => r.id)).not.toContain("art_r1");
+    expect(heard).toHaveBeenCalledWith({ project: "ronda" });
+    const dismissed = await demoWorkApi.artifactsDismiss({ id: "art_a2" });
+    expect(dismissed.row.dismissedAt).toBeTruthy();
+    expect((await demoWorkApi.artifactsReady()).rows.map((r) => r.id)).not.toContain("art_a2");
+    off();
+    heard.mockClear();
+    await demoWorkApi.artifactsSeen({ id: "art_a1" });
+    expect(heard).not.toHaveBeenCalled();
+    await expect(demoWorkApi.artifactsSeen({ id: "art_nope" })).rejects.toThrow("Artifact not found");
+  });
+
+  it("the global list filters by project and kind, pages by cursor, and counts its chips", async () => {
+    const all = await demoWorkApi.artifactsAll({ limit: 100 });
+    expect(all.rows).toHaveLength(10);
+    expect(all.counts.byProject.envie).toBe(5);
+    const files = await demoWorkApi.artifactsAll({ kinds: ["file"] });
+    expect(files.rows.every((r) => r.kind === "file")).toBe(true);
+    const envieLinks = await demoWorkApi.artifactsAll({ projects: ["envie"], kinds: ["link"] });
+    expect(envieLinks.rows.map((r) => r.id).sort()).toEqual(["art_a3", "art_a5"]);
+    const first = await demoWorkApi.artifactsAll({ limit: 4 });
+    const next = await demoWorkApi.artifactsAll({ limit: 4, before: first.nextCursor });
+    expect(first.rows.map((r) => r.id).some((id) => next.rows.some((r) => r.id === id))).toBe(false);
+  });
+
+  it("an artifact's context says why it exists; an expired link says it expired; a decision's context is written", async () => {
+    expect((await demoWorkApi.artifactsGet({ id: "art_a1" })).body).toContain("What changed");
+    const expired = await demoWorkApi.artifactsGet({ id: "art_a5" });
+    expect(expired.availability).toBe("expired");
+    expect((await demoWorkApi.needsContext({ key: "q:item:itm_13:1" })).state).toBe("written");
+    await expect(demoWorkApi.needsContext({ key: "q:item:nope" })).rejects.toThrow();
+  });
+});
