@@ -11,7 +11,7 @@
 import { holdIsForUser } from "../tracker/batch.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../../shared/subagentSync.mjs";
 import { WorkError, SLUG_RE } from "./statusRpc.mjs";
-import { SQL, SOURCES, CAPABILITY, TAGS, relationOf, pageSql, cursorParams, countSql } from "./feedSql.mjs";
+import { SQL, SOURCES, CAPABILITY, TAGS, relationOf, pageSql, cursorParams, countSql, followsShipped } from "./feedSql.mjs";
 
 const DAY = 86_400_000;
 export const ACTIVITY_WINDOW_MS = 7 * DAY;
@@ -177,10 +177,8 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     const largest = KIND_ORDER.filter((k) => raw[k] > 0).sort((a, b) => raw[b] - raw[a])[0] ?? null;
     let names = null;
     if (largest) {
-      const rows = largest === "shipped" ? handle.all(SQL.shippedNames, slug, since, t, NAMES_FETCH)
-        : largest === "decisions" ? handle.all(SQL.decisionsNames, slug, since, t, NAMES_FETCH)
-        : largest === "checks" ? handle.all(SQL.checksNames, slug, since, t, NAMES_FETCH)
-        : handle.all(SQL.failedNames, slug, since, t, NAMES_FETCH);
+      const [namesSql, itemsSql] = largest === "shipped" ? [SQL.shippedNames, SQL.shippedItems] : largest === "decisions" ? [SQL.decisionsNames, SQL.decisionsItems] : largest === "checks" ? [SQL.checksNames, SQL.checksItems] : [SQL.failedNames, SQL.failedItems];
+      const rows = handle.all(namesSql, slug, since, t, NAMES_FETCH);
       const seen = new Set();
       const items = [];
       for (const r of rows) {
@@ -189,7 +187,9 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
         items.push({ itemId: r.item_id, number: r.number, title: r.title });
         if (items.length === NAMES_MAX) break;
       }
-      names = { kind: largest, items, more: Math.max(0, raw[largest] - items.length) };
+      // "and N more" counts tasks, never events or runs: a task that failed three times is one task
+      const tasks = n(itemsSql, slug, since, t);
+      names = { kind: largest, items, more: Math.max(0, tasks - items.length) };
     }
     return { since, counts, names, total };
   }
@@ -234,7 +234,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     let until = Math.min(finite(input.before, "before") ?? t, t);
     if (cursor) until = Math.min(until, cursor.at);
     const from = Math.max(finite(input.after, "after") ?? 0, until - ACTIVITY_WINDOW_MS); // a window is at most 7 days
-    return { slug, limit, cursor, from, until };
+    return { slug, limit, cursor, from, until, ask: { after: finite(input.after, "after"), before: finite(input.before, "before") } };
   }
 
   const rowOf = {
@@ -273,7 +273,9 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
   }
   async function activity(input) {
     const f = parseActivity(input && typeof input === "object" ? input : {}, now());
-    return memo(f.slug, `activity:${JSON.stringify([f.slug, f.limit, f.cursor, f.from, f.until])}`, () => buildActivity(f));
+    // keyed by what was ASKED, not by the clock: an open-ended first page ("up to now") is one entry however often it is read, so it never crowds the project and
+    // panel entries out of the cache. (`before` absent means now; the entry lives until the version moves or a minute has passed.)
+    return memo(f.slug, `activity:${JSON.stringify([f.slug, f.limit, f.cursor, f.ask.after, f.ask.before])}`, () => buildActivity(f));
   }
 
   // ---- work:item ----------------------------------------------------------------------------------------------------------------------------------------
@@ -314,6 +316,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
       if (r.started_at != null) history.push(compact({ at: r.started_at, kind: "run-started", ...who, text: oneLine(r.title, TEXT_MAX) }));
       if (r.ended_at != null) history.push(compact({ at: r.ended_at, kind: "run-ended", ...who, status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null }));
     }
+    const shippedSeqs = new Set(events.filter((e) => e.kind === "shipped").map((e) => e.seq));
     for (const e of events) {
       const d = e.data;
       const text = (s) => (s ? oneLine(s, TEXT_MAX) : null);
@@ -321,7 +324,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
       else if (e.kind === "handler-report") history.push(compact({ at: e.at, kind: "report", text: text(d.note) }));
       else if (e.kind === "held" && holdIsForUser(d)) history.push(compact({ at: e.at, kind: "asked", text: text(d.text) }));
       else if (e.kind === "answered" && e.actor.kind === "you") history.push(compact({ at: e.at, kind: "answered", text: text(d.answer ?? d.choice) }));
-      else if (e.kind === "state-set" && (d.state === "done" || d.state === "dropped")) history.push(compact({ at: e.at, kind: "closed", status: d.state === "done" ? "done" : "stopped", text: text(d.reason) }));
+      else if (e.kind === "state-set" && (d.state === "done" || d.state === "dropped") && !followsShipped(e.seq, shippedSeqs)) history.push(compact({ at: e.at, kind: "closed", status: d.state === "done" ? "done" : "stopped", text: text(d.reason) }));
       else if (e.kind === "shipped") history.push({ at: e.at, kind: "shipped" });
       else if (e.kind === "code-version") history.push({ at: e.at, kind: "version" });
     }

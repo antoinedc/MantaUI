@@ -14,8 +14,12 @@ const list = (values) => values.map((v) => `'${v}'`).join(","); // constants of 
 // A hold the user is asked about: not a bookkeeping hold of the box, not one the settle check has yet to look at (`holdIsForUser`, batch.mjs).
 const HOLD_FOR_USER = `json_extract(e.data,'$.reason') NOT IN (${list(LEAD_HOLD_REASONS)}) AND json_extract(e.data,'$.settle.pending') IS NULL`;
 const ANSWERED_BY_YOU = "json_extract(e.actor,'$.kind')='you'";
-// The landing writes `shipped` and `state-set done` back to back; the shipped row says it, so the closing row would be a second line for one thing.
-const CLOSED = `json_extract(e.data,'$.state') IN ('done','dropped') AND NOT EXISTS (SELECT 1 FROM item_event s WHERE s.item_id=e.item_id AND s.kind='shipped' AND s.seq<e.seq AND s.seq>=e.seq-2)`;
+// The landing writes `shipped` and `state-set done` back to back; the shipped row says it, so the closing row would be a second line for one thing. A closing
+// event with a `shipped` event of its item at most this many sequence numbers before it is that second line (the task panel applies the same rule, `followsShipped`).
+export const SHIPPED_ADJACENT_SEQS = 2;
+/** Is the event with this `seq` the closing half of a landing: does a shipped event of the same item sit directly before it? (`shippedSeqs`: the item's shipped events' seqs) */
+export const followsShipped = (seq, shippedSeqs) => { for (let d = 1; d <= SHIPPED_ADJACENT_SEQS; d++) if (shippedSeqs.has(seq - d)) return true; return false; };
+const CLOSED = `json_extract(e.data,'$.state') IN ('done','dropped') AND NOT EXISTS (SELECT 1 FROM item_event s WHERE s.item_id=e.item_id AND s.kind='shipped' AND s.seq<e.seq AND s.seq>=e.seq-${SHIPPED_ADJACENT_SEQS})`;
 
 /** The kinds of item event the task panel's history shows (one `kind IN` over one item's own events). */
 export const HISTORY_EVENT_KINDS = Object.freeze(["created", "handler-report", "held", "answered", "state-set", "shipped", "code-version"]);
@@ -43,6 +47,11 @@ export const SQL = Object.freeze({
   shippedNames: `SELECT e.item_id AS item_id, i.number AS number, i.title AS title FROM ${EV_FROM} WHERE ${evWhere("shipped")} ORDER BY e.at DESC, e.seq DESC LIMIT ?`,
   decisionsCount: `SELECT COUNT(*) AS n FROM ${EV} WHERE ${evWhere("answered", ANSWERED_BY_YOU)}`,
   decisionsNames: `SELECT e.item_id AS item_id, i.number AS number, i.title AS title FROM ${EV_FROM} WHERE ${evWhere("answered", ANSWERED_BY_YOU)} ORDER BY e.at DESC, e.seq DESC LIMIT ?`,
+  // how many TASKS each kind touched (a task that failed three times is one task): what "and N more" counts
+  shippedItems: `SELECT COUNT(DISTINCT e.item_id) AS n FROM ${EV} WHERE ${evWhere("shipped")}`,
+  decisionsItems: `SELECT COUNT(DISTINCT e.item_id) AS n FROM ${EV} WHERE ${evWhere("answered", ANSWERED_BY_YOU)}`,
+  checksItems: "SELECT COUNT(DISTINCT item_id) AS n FROM item_run INDEXED BY item_run_ended WHERE project_slug=? AND ended_at>=? AND ended_at<=? AND kind='routine' AND status='done'",
+  failedItems: "SELECT COUNT(DISTINCT item_id) AS n FROM item_run INDEXED BY item_run_ended WHERE project_slug=? AND ended_at>=? AND ended_at<=? AND status='failed'",
   checksCount: "SELECT COUNT(*) AS n FROM item_run INDEXED BY item_run_ended WHERE project_slug=? AND ended_at>=? AND ended_at<=? AND kind='routine' AND status='done'",
   checksNames: `SELECT r.item_id AS item_id, i.number AS number, i.title AS title FROM item_run r INDEXED BY item_run_ended LEFT JOIN item i ON i.id=r.item_id WHERE r.project_slug=? AND r.ended_at>=? AND r.ended_at<=? AND r.kind='routine' AND r.status='done' ORDER BY r.ended_at DESC LIMIT ?`,
   failedCount: "SELECT COUNT(*) AS n FROM item_run INDEXED BY item_run_ended WHERE project_slug=? AND ended_at>=? AND ended_at<=? AND status='failed'",

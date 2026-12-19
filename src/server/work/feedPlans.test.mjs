@@ -42,7 +42,7 @@ test("A9.1 every page of every source is an index range already in order: no sor
   }
 }));
 
-test("A9.1 the only sorts are over the live runs, one project's open items, and one item's own labels and request links: all small by design", () => withStore((h) => {
+test("A9.1 the only sorts are over the live runs, one project's open items, one item's own labels and request links, and the distinct tasks of one project in one window: all small by design", () => withStore((h) => {
   const sorting = Object.keys(all()).filter((name) => planOf(h, all()[name]).some((d) => /TEMP B-TREE/.test(d)) && !name.endsWith(":count"));
-  assert.deepEqual(sorting.sort(), ["itemRequest", "liveRuns", "openItems", "openLabelOf"]);
+  assert.deepEqual(sorting.sort(), ["checksItems", "decisionsItems", "failedItems", "itemRequest", "liveRuns", "openItems", "openLabelOf", "shippedItems"]);
 }));

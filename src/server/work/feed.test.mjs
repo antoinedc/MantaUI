@@ -167,6 +167,31 @@ test("A3.1 the boundary is the last look, at most 7 days back, else 24 hours; wi
   assert.equal((await feed(T - 2 * HOUR).project({ project: P })).lastLookedAt, T - 2 * HOUR);
 }));
 
+test("Earlier's 'and N more' counts tasks, not runs or events: one task that failed three times is one task", withFixture(async (w) => {
+  const since = T - 6 * HOUR;
+  // a single task failing three times
+  const one = w.item({ number: 1, title: "Flaky build", state: "active" });
+  for (let i = 0; i < 3; i++) w.run({ item: one.id, status: "failed", createdAt: T - (5 - i) * HOUR, endedAt: T - (5 - i) * HOUR + MIN });
+  const alone = (await w.feed({ lastLooked: () => since }).project({ project: P })).earlier;
+  assert.deepEqual(alone.counts, { failed: 3 }, "three failed runs");
+  assert.deepEqual(alone.names, { kind: "failed", more: 0, items: [{ itemId: one.id, number: 1, title: "Flaky build" }] }, "one task: nothing more to say");
+  // five tasks fail, the first of them three times: 7 runs, 5 tasks, 4 named
+  for (let i = 2; i <= 5; i++) { const t = w.item({ number: i, title: `Task ${i}`, state: "active" }); w.run({ item: t.id, status: "failed", createdAt: T - HOUR, endedAt: T - 30 * MIN + i }); }
+  const five = (await w.feed({ lastLooked: () => since }).project({ project: P })).earlier;
+  assert.equal(five.counts.failed, 7);
+  assert.deepEqual([five.names.items.length, five.names.more], [4, 1], "5 tasks, 4 named, 1 more (not 7 - 4)");
+}));
+
+test("Earlier's 'and N more' counts tasks for shipped too: two landings of one task are one task", withFixture(async (w) => {
+  const since = T - 6 * HOUR;
+  const tasks = [1, 2, 3, 4, 5].map((i) => w.item({ number: i, title: `Shipped ${i}`, state: "done" }));
+  tasks.forEach((it, i) => w.event({ item: it.id, kind: "shipped", at: T - (i + 1) * HOUR }));
+  w.event({ item: tasks[4].id, kind: "shipped", at: T - 30 * MIN }); // the fifth task lands twice
+  const { earlier } = await w.feed({ lastLooked: () => since }).project({ project: P });
+  assert.equal(earlier.counts.shipped, 6, "six landings");
+  assert.deepEqual([earlier.names.items.length, earlier.names.more], [4, 1], "five tasks: four named, one more");
+}));
+
 test("status and facts come from W3's seam when it is wired, and are null until then", withFixture(async (w) => {
   const bare = await w.feed().project({ project: P });
   assert.deepEqual([bare.status, bare.facts, bare.lastLookedAt], [null, null, null]);
@@ -348,6 +373,26 @@ test("every read is cached until the store changes: a second read runs no statem
   assert.ok(w.queries.length > warm, "a minute old: read again");
 }));
 
+test("an open-ended activity page is ONE cache entry however often it is read: it never crowds the project and task entries out", withFixture(async (w) => {
+  const it = w.item({ number: 1, title: "One", state: "active" });
+  w.run({ job: "j", item: it.id });
+  w.event({ item: it.id, kind: "created", at: T - MIN });
+  const feed = w.feed();
+  await feed.project({ project: P });
+  await feed.item({ item: it.id });
+  await feed.activity({ project: P });
+  const warm = w.queries.length;
+  for (let i = 1; i <= 100; i++) { w.clock.now = T + i; await feed.activity({ project: P }); } // the clock moves a millisecond between reads: the page asked for is the same one
+  assert.equal(w.queries.length, warm, "a hundred reads, no statement");
+  await feed.project({ project: P });
+  assert.equal(w.queries.length, warm, "the project entry is still there");
+  await feed.item({ item: it.id });
+  assert.equal(w.queries.length, warm + 1, "so is the panel's (one lookup of the item itself)");
+  // different questions are different entries
+  await feed.activity({ project: P, limit: 10 });
+  assert.ok(w.queries.length > warm + 1);
+}));
+
 test("the routines' next runs and the agents' models are read through their seams at most once a minute, however many projects ask", withFixture(async (w) => {
   const calls = { scheduled: 0, models: 0 };
   const feed = w.feed({ scheduled: async () => { calls.scheduled++; return []; }, agentModels: async () => { calls.models++; return {}; } });
@@ -402,6 +447,25 @@ test("work:item: header pill, started-from, now, result, history (newest first, 
   ]);
   assert.deepEqual(panel.artifacts.map((a) => a.id), [a1.id]);
   assert.deepEqual(panel.runs, [{ jobId: "r2", sessionId: "ses_r2", status: "running", live: true }, { jobId: "r1", sessionId: "ses_r1", status: "done", live: false }]);
+}));
+
+test("work:item shows one landing once: a done state-set right after shipped is skipped, the same rule as the activity feed; one further away is shown", withFixture(async (w) => {
+  const landed = w.item({ number: 1, title: "Landed", state: "done" });
+  w.event({ item: landed.id, kind: "created", at: T - 5 * HOUR });
+  w.event({ item: landed.id, kind: "shipped", at: T - HOUR });
+  w.event({ item: landed.id, kind: "state-set", at: T - HOUR, data: { state: "done" } }); // written back to back with `shipped`
+  const later = w.item({ number: 2, title: "Closed later", state: "done" });
+  w.event({ item: later.id, kind: "shipped", at: T - 4 * HOUR });
+  w.event({ item: later.id, kind: "handler-report", at: T - 3 * HOUR, data: { note: "a" } });
+  w.event({ item: later.id, kind: "handler-report", at: T - 2 * HOUR - 30 * MIN, data: { note: "b" } });
+  w.event({ item: later.id, kind: "state-set", at: T - 2 * HOUR, data: { state: "done", reason: "closed by the lead" } });
+  const feed = w.feed();
+  assert.deepEqual((await feed.item({ item: landed.id })).history.map((h) => h.kind), ["shipped", "created"]);
+  assert.deepEqual((await feed.item({ item: later.id })).history.map((h) => h.kind), ["closed", "report", "report", "shipped"], "three events apart: a closing of its own");
+  // the activity feed says the same of the same two tasks
+  const rows = (await feed.activity({ project: P, limit: 100 })).rows;
+  assert.deepEqual(rows.filter((r) => r.itemId === landed.id).map((r) => r.kind), ["shipped", "created"]);
+  assert.deepEqual(rows.filter((r) => r.itemId === later.id).map((r) => r.kind), ["closed", "shipped"]);
 }));
 
 test("work:item: the pill follows the facts (closed, a question for you, running, waiting for something outside, next)", withFixture(async (w) => {
