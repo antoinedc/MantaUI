@@ -34,6 +34,7 @@ import { ChipGroup } from "./Chip";
 import { consumeAccountsFocus, refreshAccounts } from "./accountsData";
 import { CROSS_ORG_CONFIRM_COPY, useSeatSwitch, type SeatActionReport } from "./hooks/useSeatSwitch";
 import { useStore } from "./store";
+import { useWorkModes } from "./work/workModes";
 
 // The sign-back-in modal drags in the Claude terminal; load it on first press
 // (same split as UsageDial, which mounts the same flow from the usage popover).
@@ -338,36 +339,60 @@ export function SeatsPanel({ view, openSignal }: { view: ProviderView; openSigna
     );
   };
 
+  // Work modes (P10): the panel's head is one row of the settings pattern: "Seats", how many logins and how Manta picks, the Automatic / Manual choice and the
+  // button that opens the list, all on one line. The list below is the same. Off, the head is today's toggle and the choice sits inside the list.
+  const wm = useWorkModes();
+  const modeNote = view.mode === "auto"
+    ? "Manta picks the least-used seat for each new conversation and moves a conversation when its seat runs out."
+    : "Every conversation uses the seat you choose, from its next message.";
+  const seatChoice = multi ? (
+    <ChipGroup
+      label={`${label} seat choice`}
+      value={view.mode}
+      options={[
+        { value: "auto" as const, label: "Automatic" },
+        { value: "manual" as const, label: "Manual" },
+      ]}
+      onChange={setMode}
+    />
+  ) : null;
+
   return (
-    <div className="pl-4 space-y-2" data-testid={`seats-panel-${view.provider}`}>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="inline-flex items-center gap-1 text-meta text-text-muted hover:text-text"
-      >
-        {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-        {label} accounts &amp; seats ({seatCount})
-      </button>
+    <div className={wm ? "wm-seats" : "pl-4 space-y-2"} data-testid={`seats-panel-${view.provider}`}>
+      {wm ? (
+        <div className="wm-seats-head">
+          <div className="wm-seats-txt">
+            <span className="wm-seats-name">Seats</span>
+            <span className="wm-seats-help">
+              {seatCount} login{seatCount === 1 ? "" : "s"}
+              {multi ? ` · ${modeNote}` : ""}
+            </span>
+          </div>
+          <div className="wm-seats-ctl">
+            {seatChoice}
+            <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="wm-btn">
+              Manage seats
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="inline-flex items-center gap-1 text-meta text-text-muted hover:text-text"
+        >
+          {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          {label} accounts &amp; seats ({seatCount})
+        </button>
+      )}
 
       {open && (
         <div className="space-y-3">
-          {multi && (
+          {multi && !wm && (
             <div className="flex items-start gap-3 flex-wrap">
-              <ChipGroup
-                label={`${label} seat choice`}
-                value={view.mode}
-                options={[
-                  { value: "auto" as const, label: "Automatic" },
-                  { value: "manual" as const, label: "Manual" },
-                ]}
-                onChange={setMode}
-              />
-              <span className="text-meta text-text-faint max-w-[52ch]">
-                {view.mode === "auto"
-                  ? "Manta picks the least-used seat for each new conversation and moves a conversation when its seat runs out."
-                  : "Every conversation uses the seat you choose, from its next message."}
-              </span>
+              {seatChoice}
+              <span className="text-meta text-text-faint max-w-[52ch]">{modeNote}</span>
             </div>
           )}
 

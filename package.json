@@ -31,6 +31,7 @@
     "visual:baselines": "node scripts/visual/baseline-diff.mjs",
     "visual:companion": "node scripts/visual/companion.mjs",
     "visual:wm": "npm run build && node scripts/visual/wm-foundations.mjs",
+    "visual:wm-settings": "npm run build && node scripts/visual/wm-settings.mjs",
     "visual:wm-chat": "npm run build && node scripts/visual/wm-conversation.mjs",
     "routing:deck": "node scripts/routing/deck-a.mjs",
     "lint": "eslint ."
