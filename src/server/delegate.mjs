@@ -46,6 +46,7 @@ import {
   clearProgress as defaultClearProgress,
 } from "./progress.mjs";
 import { startPoller } from "./startPoller.mjs";
+import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
 import { slugifyProjectName } from "../shared/projectName.mjs";
 import {
   parseGitStatus,
@@ -2395,7 +2396,7 @@ export async function tickActivity(deps) {
 }
 
 export function startActivityPoller(deps = {}, { intervalMs = ACTIVITY_INTERVAL_MS } = {}) {
-  return startPoller(() => tickActivity(deps), { intervalMs, label: "delegate-activity" });
+  return startPoller(() => tickActivity(deps), { intervalMs, label: "delegate-activity", skip: backoffWhileOcQueued("delegate-activity") });
 }
 
 // ---------------------------------------------------------------------------
@@ -2688,7 +2689,7 @@ export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS, settle
       // (in the background: starting work takes longer than a settle pass may)
       void startQueued(pathBound).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));
     },
-    { intervalMs: settleIntervalMs, label: "delegate-settle" },
+    { intervalMs: settleIntervalMs, label: "delegate-settle", skip: backoffWhileOcQueued("delegate-settle", { threshold: PRIORITY_QUEUE_THRESHOLD }) },
   );
   return {
     stop() {

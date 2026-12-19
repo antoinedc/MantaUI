@@ -212,4 +212,137 @@ describe("the Sessions tab", () => {
     }
     expect(calls()).toBe(before);
   });
+  describe("P11: close, rename and pin on a row's context menu", () => {
+    const row = (name: string) => qa('[data-testid="wm-session-row"]').find((r) => r.getAttribute("data-name") === name)!;
+    const rightClick = (el: HTMLElement) => act(() => void el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })));
+    const menu = () => q('[data-testid="wm-context-menu"]');
+    const items = () => qa('[data-testid="wm-context-menu"] [role="menuitem"]').map((b) => b.textContent);
+    const choose = (label: string) => press(qa('[data-testid="wm-context-menu"] [role="menuitem"]').find((b) => b.textContent === label));
+    const CAPS = (...ids: string[]) => ({ getServerVersion: () => Promise.resolve({ version: "0.0.0", minClient: "0.0.0", opencodeVersion: "0.0.0", capabilities: ids }) });
+    const dialogButton = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => b.textContent === label);
+    const closePreview = { title: "Close Reader debugging?", body: "Its chat ends.", confirmLabel: "Close chat", runningCount: 0, worktrees: [] };
+    const tasks = () => readOf(fleet([]));
+
+    it("a chat has Rename, Pin and Close chat; a terminal has Rename, Pin and Close terminal; the project's own conversation has no menu", async () => {
+      await open(tasks());
+      rightClick(row("Reader debugging"));
+      expect(menu()!.getAttribute("aria-label")).toBe("Reader debugging actions");
+      expect(items()).toEqual(["Rename", "Pin", "Close chat"]);
+      await press(q('[role="menuitem"]')); // (Rename opens its dialog; the menu is gone)
+      expect(menu()).toBeNull();
+      rightClick(row("zsh"));
+      expect(items()).toEqual(["Rename", "Pin", "Close terminal"]);
+      await act(async () => void document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      expect(menu()).toBeNull();
+      rightClick(row("Envie"));
+      expect(menu()).toBeNull();
+    });
+
+    it("Shift+F10 and the menu key open it from the focused row, and Esc gives focus back to the row", async () => {
+      await open(tasks());
+      const chat = row("Reader debugging");
+      chat.focus();
+      act(() => void chat.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true })));
+      expect(items()).toEqual(["Rename", "Pin", "Close chat"]);
+      expect(document.activeElement).toBe(q('[role="menuitem"]'));
+      await act(async () => void document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      await act(async () => void (await Promise.resolve()));
+      expect(menu()).toBeNull();
+      expect(document.activeElement).toBe(chat);
+      act(() => void chat.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true })));
+      expect(items()).toHaveLength(3);
+    });
+
+    it("the arrow keys move through the items, wrapping, and Home / End go to the ends", async () => {
+      await open(tasks());
+      rightClick(row("Reader debugging"));
+      const it = qa('[role="menuitem"]');
+      const key = (k: string) => act(() => void menu()!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })));
+      expect(document.activeElement).toBe(it[0]);
+      key("ArrowDown");
+      expect(document.activeElement).toBe(it[1]);
+      key("End");
+      expect(document.activeElement).toBe(it[2]);
+      key("ArrowDown");
+      expect(document.activeElement).toBe(it[0]);
+      key("ArrowUp");
+      expect(document.activeElement).toBe(it[2]);
+    });
+
+    it("Rename: the box renames that window with the name typed, then the list is read again", async () => {
+      const refresh = vi.fn(() => Promise.resolve());
+      await open(tasks(), { tmuxRenameWindow: () => Promise.resolve([]) });
+      act(() => void useStore.setState({ refresh: refresh as never }));
+      rightClick(row("Reader debugging"));
+      await choose("Rename");
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="New name"]')!;
+      expect(input.value).toBe("Reader debugging");
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Reader fix");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => void document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+      expect(api.calls.tmuxRenameWindow).toEqual([[{ sessionName: "envie", windowIndex: 1, newName: "Reader fix" }]]);
+      expect(refresh).toHaveBeenCalled();
+    });
+
+    it("Pin pins that window and the row says Pinned and comes first; Unpin undoes it", async () => {
+      await open(tasks(), { configUpdate: (c: { pinnedWindows: string[] }) => Promise.resolve({ pinnedWindows: c.pinnedWindows }) });
+      rightClick(row("Reader debugging"));
+      await choose("Pin");
+      await act(async () => void (await Promise.resolve()));
+      expect(api.calls.configUpdate).toEqual([[{ pinnedWindows: ["envie/1"] }]]);
+      expect(row("Reader debugging").querySelector(".wm-tag")!.textContent).toBe("Pinned");
+      rightClick(row("Reader debugging"));
+      expect(items()).toEqual(["Rename", "Unpin", "Close chat"]);
+    });
+
+    it("a pinned terminal is listed before the others of its group", async () => {
+      const two = workspace({ windows: [...workspace().windows, { index: 3, name: "logs", active: false, paneCurrentPath: "/x", opencodeSessionId: null }] });
+      act(() => void useStore.setState({ pinnedWindows: ["envie/3"] }));
+      await open(tasks(), {}, [], two);
+      expect(groups().find((g) => g[0] === "Terminals")![1]).toEqual(["logs", "zsh"]);
+    });
+
+    it("Close chat: the box words the confirm, nothing is closed until it is confirmed, then that window is closed and the list read again", async () => {
+      const refresh = vi.fn(() => Promise.resolve());
+      await open(tasks(), { ...CAPS("sessions-close-1"), sessionsClosePreview: () => Promise.resolve(closePreview), sessionsClose: () => Promise.resolve({ ok: true, removed: [], kept: [], failed: [], warnings: [], notice: "Closed." }) });
+      act(() => void useStore.setState({ refresh: refresh as never }));
+      rightClick(row("Reader debugging"));
+      await choose("Close chat");
+      await h!.flush();
+      expect(api.calls.sessionsClosePreview).toEqual([[{ project: "envie", windowIndex: 1 }]]);
+      expect(api.calls.sessionsClose ?? []).toHaveLength(0);
+      expect(document.body.textContent).toContain("Close Reader debugging?");
+      await press(dialogButton("Close chat"));
+      await h!.flush();
+      expect(api.calls.sessionsClose).toEqual([[{ project: "envie", windowIndex: 1, expect: { opencodeSessionId: "ses_reader", worktreePath: null } }]]);
+      expect(refresh).toHaveBeenCalled();
+    });
+
+    it("Cancel on the confirm closes nothing", async () => {
+      await open(tasks(), { ...CAPS("sessions-close-1"), sessionsClosePreview: () => Promise.resolve(closePreview), sessionsClose: () => Promise.resolve({ ok: true, removed: [], kept: [], failed: [], warnings: [], notice: null }) });
+      rightClick(row("zsh"));
+      await choose("Close terminal");
+      await h!.flush();
+      await press(dialogButton("Cancel"));
+      expect(api.calls.sessionsClose ?? []).toHaveLength(0);
+    });
+
+    it("a window whose worktree has uncommitted changes asks keep or remove; the answer goes back with the path that was shown", async () => {
+      const ask = { kind: "worktree-dirty" as const, path: "/wt/reader", title: "Uncommitted changes", body: "/wt/reader has changes.", removeLabel: "Remove it", keepLabel: "Keep it" };
+      let n = 0;
+      await open(tasks(), { ...CAPS("sessions-close-1"), sessionsClosePreview: () => Promise.resolve(closePreview), sessionsClose: () => Promise.resolve(n++ === 0 ? { ok: false, needsConfirm: ask } : { ok: true, removed: ["/wt/reader"], kept: [], failed: [], warnings: [], notice: null }) });
+      rightClick(row("Reader debugging"));
+      await choose("Close chat");
+      await h!.flush();
+      await press(dialogButton("Close chat"));
+      await h!.flush();
+      expect(document.body.textContent).toContain("/wt/reader has changes.");
+      await press(dialogButton("Remove it"));
+      await h!.flush();
+      expect(api.calls.sessionsClose[1][0]).toMatchObject({ project: "envie", windowIndex: 1, dirtyWorktree: "remove", expect: { worktreePath: "/wt/reader" } });
+    });
+  });
+
 });

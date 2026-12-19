@@ -2,12 +2,14 @@
 //
 // The box publishes hints — `agentFleet` (jobs, changes, seats or questions changed), `taskQuestion`, `agentChange` — and the
 // stream's `resync` frame says events may have been missed. The hook subscribes to all of them BEFORE the first read, then
-// refetches on a hint, debounced (FLEET_REFETCH_DEBOUNCE_MS), so a burst is one read. A read that lands after a newer one never
-// rolls the data back. A failed refetch keeps what is shown (it is a read, not the user's action) and is reported as `refreshError`, so a page can
-// say its data is stale; only a first read that failed is an `error`. A channel an older box doesn't have — or the demo transport's null — is `unsupported`, not an error.
+// refetches on a hint, debounced (FLEET_REFETCH_DEBOUNCE_MS), so a burst is one read. A read never starts while another one of the
+// same key is still running: a hint or poll that arrives meanwhile costs ONE trailing read (box saturation 2026-12-19, F2), so a
+// slow box is not asked more because it is slow. A read that lands after a newer one never rolls the data back. A failed refetch
+// keeps what is shown (it is a read, not the user's action) and is reported as `refreshError`, so a page can say its data is stale; only a first read that failed is an `error`. A channel an older box doesn't have — or the demo transport's null — is `unsupported`, not an error.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { nowMs } from "../clock";
+import { singleFlight } from "../singleFlight";
 import { FLEET_REFETCH_DEBOUNCE_MS, errText, isUnknownChannel } from "./agentsView";
 
 export type AgentsRead<T> = {
@@ -49,9 +51,9 @@ export function useAgentsRead<T>(
   const alive = useRef(true);
   const tickets = useRef({ issued: 0, applied: 0 });
 
-  const load = useCallback(async () => {
+  const doRead = useCallback(async () => {
     const fn = readRef.current;
-    if (!fn) return;
+    if (!fn || !alive.current) return; // (a trailing read can come due after unmount)
     const ticket = ++tickets.current.issued;
     try {
       const got = await fn();
@@ -69,9 +71,14 @@ export function useAgentsRead<T>(
       }
     }
   }, []);
+  // One flight per key (reset by the effect below): the old key's read may still be running, its answer is dropped by the tickets.
+  const flight = useRef<(() => Promise<void>) | null>(null);
+  if (!flight.current) flight.current = singleFlight(doRead);
+  const load = useCallback(() => flight.current!(), []);
 
   useEffect(() => {
     alive.current = true;
+    flight.current = singleFlight(doRead);
     tickets.current.applied = tickets.current.issued;
     setState({ ...EMPTY, loading: readRef.current != null });
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -107,7 +114,7 @@ export function useAgentsRead<T>(
       offs.forEach((off) => off());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is the restart signal; `load` is stable
-  }, [key, load, subscribe]);
+  }, [key, load, doRead, subscribe]);
 
   return { ...state, reload: load };
 }

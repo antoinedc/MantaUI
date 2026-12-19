@@ -6,8 +6,7 @@ import type { FleetEnded, FleetTask, OpencodeMessage } from "../../shared/types"
 import { concatUserMessageText, isRenderableMessage } from "../chatUtils";
 import { layoutTranscript } from "../toolActivity";
 import { computeSteps, type StepRow } from "./stepSummary";
-import { modelLabel } from "../../shared/workWords.mjs";
-import { elapsedText, timeText } from "./projectView";
+import { elapsedText, modelText, timeText } from "./projectView";
 import type { LogoState } from "./StatusLogo";
 
 export type Brief = { text: string; at: number | null };
@@ -36,6 +35,8 @@ export type SessionHead = {
   jobId: string;
   /** Not ended: it runs, or is paused (Stop applies to both). */
   running: boolean;
+  /** Paused by the user: Resume applies beside Stop. */
+  paused: boolean;
   /** A task of its own (a job): Stop and its job apply. A chat that is working has none. */
   isTask: boolean;
 };
@@ -51,11 +52,13 @@ const ENDED: Record<FleetEnded["outcome"], { logo: LogoState; state: string }> =
 export function sessionHead(row: { kind: "running"; task: FleetTask } | { kind: "ended"; task: FleetEnded }, now: number, catalogue: Map<string, string>, agentName: (slug: string) => string): SessionHead {
   const t = row.task;
   const agent = agentName(t.agentSlug);
-  const model = modelLabel(t.model ?? null, catalogue);
+  // Auto is a way of choosing, not a model: with no model known the "with …" part is left out
+  const model = modelText(t.model, undefined, catalogue);
+  const by = model ? `${agent} with ${model}` : agent;
   const base = { agent, number: t.item?.number ?? null, title: t.item?.title ?? t.title, jobId: t.jobId, isTask: t.kind !== "chat" && !!t.jobId };
   if (row.kind === "ended") {
     const end = ENDED[row.task.outcome];
-    return { ...base, ...end, line: [`${agent} with ${model}`, `ended at ${timeText(row.task.endedAt, now)}`, row.task.branch ? `branch ${row.task.branch}` : null].filter(Boolean).join(" · "), now: null, running: false };
+    return { ...base, ...end, line: [by, `ended at ${timeText(row.task.endedAt, now)}`, row.task.branch ? `branch ${row.task.branch}` : null].filter(Boolean).join(" · "), now: null, running: false, paused: false };
   }
   const paused = row.task.status === "paused-by-you";
   const for_ = row.task.startedAt != null ? elapsedText(now - row.task.startedAt) : null;
@@ -63,9 +66,10 @@ export function sessionHead(row: { kind: "running"; task: FleetTask } | { kind: 
     ...base,
     logo: paused ? "wait" : "run",
     state: paused ? "Paused" : "Running",
-    line: [`${agent} with ${model}`, paused ? null : for_, row.task.branch ? `branch ${row.task.branch}` : null].filter(Boolean).join(" · "),
+    line: [by, paused ? null : for_, row.task.branch ? `branch ${row.task.branch}` : null].filter(Boolean).join(" · "),
     now: paused ? null : row.task.oneLiner?.trim() || null,
     running: true,
+    paused,
   };
 }
 

@@ -3,7 +3,7 @@ import { DEMO_PINGS, demoPingsAsked } from "./demoPings";
 
 describe("demo pings", () => {
   it("sends nothing unless the address asks, all four for `all`, or the kinds listed", () => {
-    expect(demoPingsAsked("?demo&ui=wm")).toEqual([]);
+    expect(demoPingsAsked("?demo")).toEqual([]);
     expect(demoPingsAsked("?pings=all")).toHaveLength(4);
     expect(demoPingsAsked("?pings=decision,failure").map((p) => p.kind)).toEqual(["decision", "failure"]);
   });

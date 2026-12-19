@@ -6,7 +6,7 @@ import type { ArtifactRow, WorkCounts, WorkHome } from "../../shared/workTypes";
 export const NOW = Date.now();
 export const HOUR = 3_600_000;
 
-export const facts = (over: Partial<WorkHome["box"]["facts"]> = {}): WorkHome["box"]["facts"] => ({ running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [], nextUp: null, ...over });
+export const facts = (over: Partial<WorkHome["box"]["facts"]> = {}): WorkHome["box"]["facts"] => ({ running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [], ...over });
 
 export const STRIP = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 4, 3, 1, 0, 0, 1, 0, 0, 1, 2, 1];
 
@@ -17,7 +17,7 @@ export function homeData(over: Partial<WorkHome> = {}): WorkHome {
     projects: [
       { slug: "envie", name: "Envie", status: "needs-you", facts: facts({ running: 5, needs: 2, ready: 2 }), strip: STRIP },
       { slug: "leasebot", name: "Leasebot", status: "on-track", facts: facts({ running: 1, finishedSinceLook: 1 }), strip: STRIP.map(() => 1) },
-      { slug: "cantina", name: "Cantina", status: "quiet", facts: facts({ nextUp: { itemId: "itm_88", number: 88, title: "The pilot database volume is 99% full" } }), strip: STRIP.map(() => 0) },
+      { slug: "cantina", name: "Cantina", status: "quiet", facts: facts({ launchable: 1 }), strip: STRIP.map(() => 0) },
     ],
     ...over,
   };

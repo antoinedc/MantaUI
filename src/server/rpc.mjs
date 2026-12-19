@@ -22,6 +22,8 @@ import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { latency } from "./latencyStats.mjs";
+import { isInteractiveCall, runInteractive } from "./ocLane.mjs";
+import { runAsOcSource, BACKGROUND_RPC_CAP } from "./ocSource.mjs";
 import { transcribeAudio } from "../shared/groq.mjs";
 import { expandTilde } from "../shared/paths.mjs";
 import { conversationKindOf, effectiveCacheTtl, explicitCacheTtl } from "../shared/cacheTtlPolicy.mjs";
@@ -474,7 +476,14 @@ export async function providerAuthStart(oc, id, { onOauthEpoch } = {}) {
 export async function dispatch(handlers, channel, args) {
   const fn = handlers[channel];
   if (!fn) throw new Error(`unknown rpc channel: ${channel}`);
-  return fn(...args);
+  // A person's send, answer, Stop or pending-ask read takes the interactive lane to opencode, never the main pool's queue (ocLane.mjs).
+  if (isInteractiveCall(channel, args)) return runAsOcSource(`rpc:${channel}`, () => runInteractive(() => fn(...args)));
+  // Every other rpc is counted under its channel (`[latency] oc-req`). The app's start-up fan-out over every chat session
+  // (`{ background: true }`) is its OWN source, capped at a few reads in flight, so it can never fill the main pool for the reads a person is
+  // waiting on, and a person's read of the same channel is never held behind it (ocSource.mjs).
+  const background = (channel === "opencode:permissions" || channel === "opencode:questions") && args?.[1]?.background === true;
+  if (background) return runAsOcSource(`rpc:${channel}:background`, () => fn(...args), { cap: BACKGROUND_RPC_CAP });
+  return runAsOcSource(`rpc:${channel}`, () => fn(...args));
 }
 
 // Build the full handler map. Accepts { tmux, oc, pty, bus, local, authPair, push, serverVersion, runServerSelfUpdate } where:
@@ -625,6 +634,8 @@ export function buildHandlers({
   requests = null,
   // The work-modes artifact record (src/server/work/artifactBook.mjs). Null when not wired (tests): its channels then answer 503.
   artifactBook = null,
+  // The registry slug of the project a session belongs to (work/wiring.mjs `projectOfSession`), or null. Not wired (tests): `artifacts:list` then says nothing about it, as an older box does.
+  projectOfSession = null,
   // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
   contextText = null,
   // The work-modes project feed (src/server/work/feed.mjs): `work:project`, `work:activity`, `work:item`. Null when not wired (tests): they answer 503.
@@ -3219,7 +3230,19 @@ export function buildHandlers({
 
     // The conversation's artifacts, derived on the box (src/server/artifacts.mjs) —
     // links, files, images, hosted pages, agent-sent files, plans, expiry, counts.
-    "artifacts:list": (opts) => artifacts.list(opts?.sessionId),
+    // `project` is additive: the project the conversation belongs to, or null (Manta's own, a chat of no project) — the panel lists a project's sent files and pages itself only when there is none.
+    "artifacts:list": async (opts) => {
+      const result = await artifacts.list(opts?.sessionId);
+      if (!projectOfSession) return result;
+      let project = null;
+      try {
+        project = (await projectOfSession(opts.sessionId)) ?? null;
+      } catch (e) {
+        console.warn("[artifacts] couldn't place the conversation in a project:", e?.message ?? e);
+        return result; // not knowing is not "none": the panel then lists what an older box's answer lists
+      }
+      return { ...result, project };
+    },
 
     // ---- APNs native-push registration (BET-181) ----
     // iOS Capacitor app registers its APNs device token via the renderer-side

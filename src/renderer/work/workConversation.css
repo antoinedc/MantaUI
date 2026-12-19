@@ -1,16 +1,15 @@
 /* The work-modes conversation (P6): the "N steps" line, the composer and the session header in the approved look (mockup r9 `.steps`, `.stepl`, `.box`, `.top`).
  *
  * RULE, pinned by workConversation.test.ts: every selector here is either a `.wm-` class (drawn only by work-mode components) or starts with
- * `:root[data-ui="wm"]`. The switch off sets no `data-ui`, so nothing below matches and today's chat is byte-for-byte what it was.
- * Colours are tokens (tokens-wm.css re-values them per theme); `light-dark()` only for the conversation's own background, which follows `color-scheme`. */
+ * `:root`. Colours are tokens (tokens.css re-values them per theme); `light-dark()` only for the conversation's own background, which follows `color-scheme`. */
 
 /* ---- the conversation surface ------------------------------------------------------------------------------------------------------------------------------ */
-:root[data-ui="wm"] .manta-chat-panel {
+:root .manta-chat-panel {
   background: light-dark(#E9EEF5, #0B0F15);
 }
 
 /* ---- session header: the 52px bar with the blurred canvas and the hairline that warms to the brand in the middle -------------------------------------------- */
-:root[data-ui="wm"] .manta-session-header {
+:root .manta-session-header {
   position: relative;
   height: 52px;
   border-bottom-width: 0;
@@ -18,7 +17,7 @@
   backdrop-filter: blur(8px);
   font-size: 13px;
 }
-:root[data-ui="wm"] .manta-session-header::after {
+:root .manta-session-header::after {
   content: "";
   position: absolute;
   inset-inline: 0;
@@ -30,7 +29,7 @@
 
 /* ---- composer: the box ------------------------------------------------------------------------------------------------------------------------------------- */
 /* Chips and buttons inside draw their corners from --r-md / --r-sm: the mockup's are 7px. */
-:root[data-ui="wm"] .manta-composer {
+:root .manta-composer {
   --r-md: 7px;
   --r-sm: 7px;
 }
@@ -47,7 +46,7 @@
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-bg);
 }
-:root[data-ui="wm"] .wm-composer-box > .manta-composer-input-row {
+:root .wm-composer-box > .manta-composer-input-row {
   margin: 0;
   padding: 0;
   border: 0;
@@ -55,7 +54,7 @@
   background: none;
   box-shadow: none;
 }
-:root[data-ui="wm"] .wm-composer-box > .manta-composer-input-row textarea {
+:root .wm-composer-box > .manta-composer-input-row textarea {
   font-size: 14px;
   line-height: 1.5;
 }
@@ -76,7 +75,7 @@
   }
 }
 /* The optimizer's saving, quiet text rather than a pill. */
-:root[data-ui="wm"] .manta-composer .composer-saving-pill {
+:root .manta-composer .composer-saving-pill {
   background: none;
   border: 0;
   padding: 0;

@@ -26,6 +26,7 @@
 import { execFile } from "node:child_process";
 import { readOpencodeMainPid } from "./upgradeV2Service.mjs";
 import { latency } from "./latencyStats.mjs";
+import { runAsOcSource, DEFAULT_POLLER_CAP } from "./ocSource.mjs";
 
 /** A serve younger than this is still starting: its own resume notices are its own, not a takeover. */
 export const SERVE_START_GRACE_MS = 120_000;
@@ -33,7 +34,8 @@ export const SWEEP_EVERY_MS = 30_000;
 /** A notice older than this when first seen (a box restart, a long outage) is history, not news. */
 const MAX_NOTICE_AGE_MS = 10 * 60_000;
 const NOTICES_READ = 20;
-const MAX_SESSIONS_PER_SWEEP = 100;
+/** One sweep reads this many sessions at most; the rest are read first at the next one (box saturation 2026-12-19: a sweep is not a burst). */
+export const SESSIONS_PER_SWEEP = 25;
 const MAX_REMEMBERED = 1000;
 
 /** True for a synthetic record opencode posts when a process resumes a session after a restart. */
@@ -74,13 +76,15 @@ export async function readServeUptimeMs({ supervisor, readPid = readOpencodeMain
  * @param {(...a: any[]) => void} [deps.warn]
  * @param {number} [deps.graceMs]
  * @param {(sessionId: string) => unknown} [deps.onForeignResume]  told of each takeover it logs (the chat supervisor: a wake event and an incident)
+ * @param {() => boolean} [deps.skipTick]  asked before each periodic sweep; true skips that tick (opencode's main pool has a queue: ocBackoff.mjs)
  */
-export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynthetics, now = Date.now, log = (l) => console.log(l), warn = (...a) => console.warn(...a), graceMs = SERVE_START_GRACE_MS, onForeignResume = null }) {
+export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynthetics, now = Date.now, log = (l) => console.log(l), warn = (...a) => console.warn(...a), graceMs = SERVE_START_GRACE_MS, onForeignResume = null, skipTick = null }) {
   let connectedAt = null;
   const seen = new Set(); // record ids already judged (logged or taken for the serve's own start)
   let timer = null;
   let running = false;
   let previouslyRunning = new Set(); // what the last sweep saw running: its sessions may have failed since
+  let owed = []; // sessions the last sweep had no room to read
   let lastWarnAt = -Infinity;
   /** A failing read repeats every sweep while opencode is down: say it at most every 10 minutes. */
   const warnThrottled = (...a) => {
@@ -102,7 +106,10 @@ export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynth
     let logged = 0;
     try {
       const nowRunning = await listRunning();
-      const sessions = [...new Set([...nowRunning, ...previouslyRunning])].slice(0, MAX_SESSIONS_PER_SWEEP);
+      // what an earlier sweep had no room for goes first, so a long list is worked off over several sweeps and none is starved
+      const due = [...new Set([...owed, ...nowRunning, ...previouslyRunning])];
+      const sessions = due.slice(0, SESSIONS_PER_SWEEP);
+      owed = due.slice(SESSIONS_PER_SWEEP);
       previouslyRunning = new Set(nowRunning);
       let start; // read lazily: most sweeps find no notice at all
       for (const sid of sessions) {
@@ -143,7 +150,10 @@ export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynth
     sweep,
     start({ everyMs = SWEEP_EVERY_MS } = {}) {
       if (timer) return;
-      timer = setInterval(() => void latency.time("poller", "foreign-resume", sweep), everyMs);
+      timer = setInterval(() => {
+        if (skipTick?.()) return;
+        void latency.time("poller", "foreign-resume", () => runAsOcSource("foreign-resume", sweep, { cap: DEFAULT_POLLER_CAP }));
+      }, everyMs);
       timer.unref?.();
     },
     stop() {

@@ -5,13 +5,12 @@
 // The windows are the store's (`projects[].windows`), the agent sessions the box's `agents:tasks` read cut down to this project. A session that has nothing to open (an agent row with no
 // session to read) is a row that doesn't open: it is not a button.
 
-import { modelLabel } from "../../shared/workWords.mjs";
 import type { FleetEnded, FleetTask, FleetTasks, Project, SessionTreeNode, TmuxWindow } from "../../shared/types";
 import { AGENTS_TMUX_SESSION } from "../agentDispatch";
 import { rowKey } from "../agents/fleetView";
 import { flattenDescendants, projectTreeRoots } from "../sessionTree";
 import type { LogoState } from "./StatusLogo";
-import { elapsedText, timeText } from "./projectView";
+import { elapsedText, modelText, timeText } from "./projectView";
 import { whenText } from "./readyView";
 
 // ---- the workspace's windows --------------------------------------------------------------------------------------------------------------------------
@@ -92,7 +91,11 @@ const END_WORDS: Record<FleetEnded["outcome"], { logo: LogoState; text: string }
   stopped: { logo: "queued", text: "stopped" },
 };
 
-const who = (agent: string, model: string | null | undefined, catalogue: Map<string, string>): string => `${agent} with ${modelLabel(model ?? null, catalogue)}`;
+/** "dev with Sonnet 5.5"; Auto is not a model, so with none known it is just the agent. */
+const who = (agent: string, model: string | null | undefined, catalogue: Map<string, string>): string => {
+  const name = modelText(model, undefined, catalogue);
+  return name ? `${agent} with ${name}` : agent;
+};
 
 /** One running (or paused) session of the box's read. `agentName` names the agent's slug. */
 export function runningRow(t: FleetTask, now: number, catalogue: Map<string, string>, agentName: (slug: string) => string): AgentSessionRow {

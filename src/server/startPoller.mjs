@@ -9,6 +9,7 @@
 // never re-entering an in-flight tick, never keeping the process alive.
 import { performance } from "node:perf_hooks";
 import { latency } from "./latencyStats.mjs";
+import { runAsOcSource, DEFAULT_POLLER_CAP } from "./ocSource.mjs";
 
 // setInterval/setTimeout store the delay as a signed 32-bit int: anything above
 // ~24.8 days is silently clamped to 1 ms (Node prints a TimeoutOverflowWarning).
@@ -17,14 +18,22 @@ import { latency } from "./latencyStats.mjs";
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 export const LONG_INTERVAL_CHECK_MS = 60 * 60 * 1000;
 
-export function startPoller(run, { intervalMs, label = "poller", immediate = true, now = Date.now, recorder = latency } = {}) {
+/**
+ * `skip` (optional): asked at the start of every tick, after the in-flight guard; a true answer skips this tick (the caller logs why:
+ * ocBackoff.mjs). The next tick asks again.
+ *
+ * `ocCap`: the most opencode requests this poller's tick may have in flight at once (default DEFAULT_POLLER_CAP); the rest wait in the
+ * poller's own queue, never in opencode's pool (ocSource.mjs). `null` counts the requests without limiting them.
+ */
+export function startPoller(run, { intervalMs, label = "poller", immediate = true, now = Date.now, recorder = latency, skip = null, ocCap = DEFAULT_POLLER_CAP } = {}) {
   let inFlight = false;
   const tick = async () => {
     if (inFlight) return;
+    if (skip?.()) return;
     inFlight = true;
     const t0 = performance.now();
     try {
-      await run();
+      await runAsOcSource(label, run, { cap: ocCap });
     } catch (e) {
       console.warn(`[${label}] tick failed:`, e?.message ?? e);
     } finally {

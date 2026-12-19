@@ -19,6 +19,12 @@ test("needsCountsOf counts decisions and open task questions per project, and ke
   assert.deepEqual(needsCountsOf({ questions: [], changes: [], reviews: [], itemWaits: [] }), { byProject: {}, total: 0 });
 });
 
+test("a chat waiting for a permission counts like a question: in its project, and in the box total when it has none", () => {
+  const withPermissions = { ...NEEDS, chatPermissions: [{ id: "perm_1", sessionId: "ses_a", project: "envie" }, { id: "perm_2", sessionId: "ses_b", project: null }] };
+  assert.deepEqual(needsCountsOf(withPermissions), { byProject: { envie: 4, ronda: 2, leasebot: 1 }, total: 10 });
+  assert.deepEqual(needsCountsOf({ chatPermissions: [{ id: "p", sessionId: "s", project: "ronda" }] }), { byProject: { ronda: 1 }, total: 1 });
+});
+
 function world(read) {
   const w = { t: 1_000_000, reads: 0, timers: [], changes: [] };
   w.data = NEEDS;

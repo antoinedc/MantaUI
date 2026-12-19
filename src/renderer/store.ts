@@ -20,6 +20,7 @@ import { clientToken } from "./api/httpApi";
 import { isAssistantTurnInProgress, runWithConcurrency, type MediaEntry, type WidgetEntry } from "./chatUtils";
 import { applyTheme, type ThemePref } from "./theme";
 import { refreshModelCatalog } from "./modelCatalog";
+import { singleFlight } from "./singleFlight";
 import { windowsInRailOrder } from "./sessionTree";
 import type { ToastItem } from "./Toast";
 import { mergeJobList, patchJobFromEvent, type DelegateUpdatedPayload, type JobSkews } from "./jobProgress";
@@ -46,6 +47,40 @@ import {
 // Cap on simultaneous in-flight requests for the startup opencode fan-outs
 // (`replayChatAttention`, `backfillLastMessageTimes`) — see BET-135.
 const OPENCODE_FANOUT_CONCURRENCY = 4;
+
+// The chat sessions a finished `runBackgroundSync` read to the end (attention replay AND last-message backfill). A later run reads
+// only the others: the key it runs on changes whenever a chat window appears or goes, and each change used to read every session
+// again (box saturation 2026-12-19, F2). Cleared when a new transport is installed (`installBackgroundSyncReset`).
+const syncedSessions = new Set<string>();
+/** Start with nothing read (a new transport, or a test). */
+export function forgetBackgroundSync(): void {
+  syncedSessions.clear();
+}
+/** Forget what was read whenever a new transport is installed (another box, or a reconnect): the next run reads every session again.
+ *  `target` is the window; returns the unsubscribe. */
+export function installBackgroundSyncReset(target: EventTarget): () => void {
+  target.addEventListener("manta-api-installed", forgetBackgroundSync);
+  return () => target.removeEventListener("manta-api-installed", forgetBackgroundSync);
+}
+// One run at a time; calls during a run share ONE trailing run (which then reads just what the first one did not).
+const backgroundSync = singleFlight(async (): Promise<void> => {
+  const fresh = new Set<string>();
+  for (const p of useStore.getState().projects) {
+    for (const w of p.windows) if (w.opencodeSessionId && !syncedSessions.has(w.opencodeSessionId)) fresh.add(w.opencodeSessionId);
+  }
+  if (fresh.size === 0) return;
+  useStore.setState({ backgroundSyncing: true });
+  try {
+    const [replayed, backfilled] = await Promise.all([
+      useStore.getState().replayChatAttention(fresh),
+      useStore.getState().backfillLastMessageTimes(fresh),
+    ]);
+    const backfilledSet = new Set(backfilled);
+    for (const sid of replayed) if (backfilledSet.has(sid)) syncedSessions.add(sid);
+  } finally {
+    useStore.setState({ backgroundSyncing: false });
+  }
+});
 
 // Monotonic id source for new-session drafts. A plain counter (not
 // crypto.randomUUID) keeps store tests deterministic and needs no crypto stub.
@@ -784,7 +819,9 @@ type State = {
   // `?directory=`-scoped, so we MUST query per-session, not globally) and
   // latches the attention indicator for any still-pending request. Safe to
   // call repeatedly; it only ever sets attention for genuinely-pending asks.
-  replayChatAttention: () => Promise<void>;
+  // `only` limits it to those chat sessions (`runBackgroundSync` asks for the ones it has not read yet); it resolves with the ids
+  // of the sessions whose read finished (a failed one is left out, so the next sync tries it again).
+  replayChatAttention: (only?: ReadonlySet<string>) => Promise<string[]>;
   // Cold-start backfill for `lastMessageAt` (BET-119). Live updates come
   // from `setChatRunning` via opencode SSE, but a freshly (re)connected app
   // has seen no SSE transitions yet, so every chat window would show no age
@@ -793,13 +830,15 @@ type State = {
   // from `time.updated` — ONLY for windows that don't already have a live
   // stamp, so this can never stomp a real SSE-driven value. Called from the
   // same App.tsx/MobileApp.tsx effect as `replayChatAttention` (keyed on the
-  // chat-session set). Safe to call repeatedly.
-  backfillLastMessageTimes: () => Promise<void>;
+  // chat-session set). Safe to call repeatedly. `only` and the result work as in `replayChatAttention`.
+  backfillLastMessageTimes: (only?: ReadonlySet<string>) => Promise<string[]>;
   // Runs `replayChatAttention` + `backfillLastMessageTimes` together (as
   // App.tsx/MobileApp.tsx already did — both fire-and-forget in parallel)
   // while toggling `backgroundSyncing` around the pair, so the sidebar can
   // show a "Syncing…" indicator for the duration. Behavior of the two
-  // fan-outs themselves is unchanged; this is scheduling + a flag only.
+  // fan-outs themselves is unchanged; this is scheduling + a flag only. Box saturation 2026-12-19 (F2): it never runs twice at
+  // once (calls during a run share ONE trailing run), and each run reads only the sessions no earlier run finished reading:
+  // a window appearing used to re-read EVERY chat session (two opencode reads each, plus the directory lists).
   runBackgroundSync: () => Promise<void>;
   setChatAutoAllow: (v: boolean) => Promise<void>;
   // Optimistic set + config write. REJECTS (after restoring the previous value)
@@ -1585,7 +1624,7 @@ export const useStore = create<State>((set, get) => ({
       };
     }),
 
-  replayChatAttention: async () => {
+  replayChatAttention: async (only) => {
     // Collect every chat-mode window's opencode session id from the current
     // projects tree. The /question + /permission lists are `?directory=`-
     // scoped (see listQuestions/listPermissions in src/main/opencode.ts), so
@@ -1595,19 +1634,26 @@ export const useStore = create<State>((set, get) => ({
     const sessionIds = new Set<string>();
     for (const p of projects) {
       for (const w of p.windows) {
-        if (w.opencodeSessionId) sessionIds.add(w.opencodeSessionId);
+        if (w.opencodeSessionId && (!only || only.has(w.opencodeSessionId))) sessionIds.add(w.opencodeSessionId);
       }
     }
-    if (sessionIds.size === 0) return;
-    if (!window.api.opencodeQuestions && !window.api.opencodePermissions) return;
+    const finished: string[] = [];
+    if (sessionIds.size === 0) return finished;
+    if (!window.api.opencodeQuestions && !window.api.opencodePermissions) return finished;
     await runWithConcurrency(
       [...sessionIds],
       OPENCODE_FANOUT_CONCURRENCY,
       async (sid) => {
         try {
+          let readFailed = false;
+          const failed = () => {
+            readFailed = true;
+            return [];
+          };
           const [questions, permissions] = await Promise.all([
-            window.api.opencodeQuestions?.(sid).catch(() => []) ?? [],
-            window.api.opencodePermissions?.(sid).catch(() => []) ?? [],
+            // `background`: the app's own sync, read on the box's shared pool; only a person's action takes its interactive lane (F3)
+            window.api.opencodeQuestions?.(sid, { background: true }).catch(failed) ?? [],
+            window.api.opencodePermissions?.(sid, { background: true }).catch(failed) ?? [],
           ]);
           // Belt-and-braces: server-side listQuestions/listPermissions now
           // filters by sessionId, but defensively scope here too so the
@@ -1618,7 +1664,10 @@ export const useStore = create<State>((set, get) => ({
           // live SSE-driven attention.
           const myQuestions = questions.filter((q) => q.sessionID === sid);
           const myPermissions = permissions.filter((p) => p.sessionID === sid);
-          if (myQuestions.length === 0 && myPermissions.length === 0) return;
+          if (myQuestions.length === 0 && myPermissions.length === 0) {
+            if (!readFailed) finished.push(sid);
+            return;
+          }
 
           // opencode's pending question/permission lists are cumulative and
           // never expire — a question whose turn was aborted (explicit abort,
@@ -1659,30 +1708,35 @@ export const useStore = create<State>((set, get) => ({
             // latch, do not auto-reject (unlike orphaned questions above).
             get().setChatAttention(sid, "permission");
           }
+          if (!readFailed) finished.push(sid);
         } catch {
           // Per-session failure is non-fatal — best-effort replay.
         }
       },
     );
+    return finished;
   },
 
-  backfillLastMessageTimes: async () => {
+  backfillLastMessageTimes: async (only) => {
     const projects = get().projects;
     // opencodeListSessions is `?directory=`-scoped (same constraint as the
     // question/permission lists above), so collect the distinct owning
     // directories of chat-mode windows and query per-directory rather than
     // per-session — one call covers every chat window sharing a cwd.
-    const dirs = new Set<string>();
+    const dirs = new Map<string, string[]>();
     for (const p of projects) {
       for (const w of p.windows) {
-        if (w.opencodeSessionId) dirs.add(w.paneCurrentPath || p.defaultCwd);
+        if (!w.opencodeSessionId || (only && !only.has(w.opencodeSessionId))) continue;
+        const dir = w.paneCurrentPath || p.defaultCwd;
+        dirs.set(dir, [...(dirs.get(dir) ?? []), w.opencodeSessionId]);
       }
     }
-    if (dirs.size === 0) return;
-    if (!window.api.opencodeListSessions) return;
+    const finished: string[] = [];
+    if (dirs.size === 0) return finished;
+    if (!window.api.opencodeListSessions) return finished;
     const updatedBySessionId = new Map<string, number>();
     await runWithConcurrency(
-      [...dirs],
+      [...dirs.keys()],
       OPENCODE_FANOUT_CONCURRENCY,
       async (dir) => {
         try {
@@ -1693,12 +1747,13 @@ export const useStore = create<State>((set, get) => ({
               updatedBySessionId.set(s.id, updated);
             }
           }
+          finished.push(...(dirs.get(dir) ?? []));
         } catch {
           // Per-directory failure is non-fatal — best-effort backfill.
         }
       },
     );
-    if (updatedBySessionId.size === 0) return;
+    if (updatedBySessionId.size === 0) return finished;
     set((prev) => {
       let changed = false;
       const next: Record<string, Record<number, WindowStatusUI>> = {
@@ -1728,19 +1783,10 @@ export const useStore = create<State>((set, get) => ({
       }
       return changed ? { status: next } : prev;
     });
+    return finished;
   },
 
-  runBackgroundSync: async () => {
-    set({ backgroundSyncing: true });
-    try {
-      await Promise.all([
-        get().replayChatAttention(),
-        get().backfillLastMessageTimes(),
-      ]);
-    } finally {
-      set({ backgroundSyncing: false });
-    }
-  },
+  runBackgroundSync: () => backgroundSync(),
 
   applyProjects: (projects) =>
     set((prev) => {
@@ -1799,21 +1845,11 @@ export const useStore = create<State>((set, get) => ({
     }),
 }));
 
-// Convenience hook: flat list of all (project, window) tuples for Cmd+1..9. Window rows only, in the order the
-// sidebar shows them (the box's session tree when it sent one); window-less (virtual) rows have no tuple.
-export function flatSessions(
-  projects: Project[],
-  open?: { project: string | null; windowIndex: number | undefined; now?: number },
-): Array<{
-  project: Project;
-  window: TmuxWindow;
-}> {
+// Convenience hook: flat list of all (project, window) tuples for Cmd+1..9. Window rows only, in the order of the
+// box's session tree when it sent one; window-less (virtual) rows have no tuple.
+export function flatSessions(projects: Project[]): Array<{ project: Project; window: TmuxWindow }> {
   const out: Array<{ project: Project; window: TmuxWindow }> = [];
-  for (const p of projects) {
-    // With `open` (the keyboard paths) only the rows the sidebar draws are listed, the open one included; without it, every window.
-    const ctx = open ? { openWindowIndex: open.project === p.tmuxSession ? open.windowIndex : null, now: open.now ?? Date.now() } : undefined;
-    for (const w of windowsInRailOrder(p, ctx)) out.push({ project: p, window: w });
-  }
+  for (const p of projects) for (const w of windowsInRailOrder(p)) out.push({ project: p, window: w });
   return out;
 }
 

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { explicitMethods } from "./demoApi.js";
 import { demoWorkApi } from "./demoWork.js";
 import { statusSentence } from "../../shared/workWords.mjs";
+import { historyViews } from "../work/taskPanelView.js";
 
 const NEW_READS = ["workCounts", "workHome", "workProject", "workActivity", "workItem", "workLooked", "needsContext", "artifactsReady", "artifactsAll", "artifactsGet", "artifactsSeen", "artifactsDismiss", "onWorkChanged", "onArtifactsChanged", "onNeedsContext"] as const;
 
@@ -112,5 +113,17 @@ describe("demoWork", () => {
     expect((q.text as { options: Array<{ label: string }> }).options.map((o) => o.label)).toEqual(["Report button now", "Hide them for now"]);
     // a key it has no row for reads as "not written yet", like the box (the panel then shows the agent's own words)
     expect(await demoWorkApi.needsContext({ key: "q:item:nope:1" })).toEqual({ state: "pending", text: null, sources: [], writtenAt: null, stale: false });
+  });
+
+  it("a task's history is newest first, like the box's, so only its newest run is the one still going", async () => {
+    for (const n of [235, 236]) {
+      const { history } = await demoWorkApi.workItem({ item: n });
+      const times = history.map((h) => h.at);
+      expect(times, `#${n}`).toEqual([...times].sort((a, b) => b - a));
+    }
+    // #235's first run (the spec) ended: its dot is not the one that breathes
+    const item = await demoWorkApi.workItem({ item: 235 });
+    const views = historyViews(item, Date.now(), new Map());
+    expect(views.map((v) => [v.label, v.logo])).toEqual([["Spec", "ok"], ["Spec", "ok"], ["Build", "run"]]);
   });
 });

@@ -39,8 +39,14 @@ describe("sessionHead", () => {
     expect(h).toMatchObject({ logo: "run", state: "Running", line: "dev with Sonnet 5.5 · 28 min · branch build-duplicate-merge", now: "Running the API suite on a Freestyle VM", number: 210, running: true, isTask: true });
   });
 
+  it("a session whose model isn't known says who runs it, never 'with Auto'", () => {
+    expect(sessionHead({ kind: "running", task: runTask({ model: null, startedAt: NOW - 28 * MIN }) }, NOW, CAT, names).line).toBe("dev · 28 min · branch build-duplicate-merge");
+    expect(sessionHead({ kind: "ended", task: endedTask({ model: null }) }, NOW, CAT, names).line).toMatch(/^dev · ended at /);
+  });
+
   it("a paused one is not running now; a chat that is working has no task of its own", () => {
-    expect(sessionHead({ kind: "running", task: runTask({ status: "paused-by-you" }) }, NOW, CAT, names)).toMatchObject({ logo: "wait", state: "Paused", now: null, running: true });
+    expect(sessionHead({ kind: "running", task: runTask({ status: "paused-by-you" }) }, NOW, CAT, names)).toMatchObject({ logo: "wait", state: "Paused", now: null, running: true, paused: true });
+    expect(sessionHead({ kind: "running", task: runTask() }, NOW, CAT, names).paused).toBe(false);
     expect(sessionHead({ kind: "running", task: runTask({ kind: "chat", jobId: "" }) }, NOW, CAT, names).isTask).toBe(false);
   });
 

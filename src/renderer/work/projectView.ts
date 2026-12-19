@@ -1,7 +1,7 @@
 // The project page as words and rows (UI build plan rows 4–5, P2; round 6 §1–§2, round 9 §4, mockup `#project`). Pure: no DOM, no reads. The sentence and the Earlier lines are
 // `src/shared/workWords.mjs`'s (the iOS app ports it); this file decides which rows the Activity draws and how each reads.
 
-import { defaultClockFormat, defaultTimeFormat, earlierLines, modelLabel, statusSentence } from "../../shared/workWords.mjs";
+import { defaultClockFormat, defaultTimeFormat, earlierLines, modelLabel, slotsText, statusSentence } from "../../shared/workWords.mjs";
 import type { NeedsYou } from "../../shared/types";
 import type { ActivityRow, NextRow, NowRow, StatusBlock, WorkProject, WorkStatusState } from "../../shared/workTypes";
 import type { LogoState } from "./StatusLogo";
@@ -75,10 +75,20 @@ export function catalogueOf(models: ReadonlyArray<{ providerID: string; id: stri
   return new Map((models ?? []).filter((m) => m.name).map((m) => [`${m.providerID}/${m.id}`, m.name as string]));
 }
 
-/** "dev · Sonnet 5.5": who and on what; nothing for a row with neither. */
-export function whoLine(agent: string | null | undefined, model: string | null | undefined, catalogue: Map<string, string>): string | null {
+/**
+ * The model as a person reads it: the catalogue's name, with "(auto)" when Auto chose it ("Sonnet 5.5 (auto)"). Auto is a way of choosing, not a model, so a run whose model the box
+ * doesn't know yet says nothing rather than "Auto".
+ */
+export function modelText(model: string | null | undefined, auto: boolean | undefined, catalogue: Map<string, string>): string | null {
+  if (!model) return null;
+  const name = modelLabel(model, catalogue);
+  return auto ? `${name} (auto)` : name;
+}
+
+/** "dev · Sonnet 5.5": who and on what; nothing for a row with no agent, and no model part where none is known. */
+export function whoLine(agent: string | null | undefined, model: string | null | undefined, catalogue: Map<string, string>, auto?: boolean): string | null {
   if (!agent) return null;
-  return `${agent} · ${modelLabel(model ?? null, catalogue)}`;
+  return [agent, modelText(model, auto, catalogue)].filter(Boolean).join(" · ");
 }
 
 // ---- Activity rows ---------------------------------------------------------------------------------------------------------------------------------------
@@ -106,25 +116,46 @@ const lowerFirst = (s: string) => (s ? `${s[0].toLowerCase()}${s.slice(1)}` : s)
 /** A running item is one row however many runs it has (the box groups them; `runs` only says how many). */
 export function nowRowView(r: NowRow, now: number, catalogue: Map<string, string>): RowView {
   const sub = [r.line ?? "Running", r.step ? `next: ${lowerFirst(r.step)}` : null].filter(Boolean).join(" · ");
-  return { key: `now:${r.itemId}`, phase: "now", logo: "run", number: r.number, item: r.itemId, title: r.title, sub, time: elapsedText(now - r.startedAt), who: whoLine(r.agentName ?? r.agent, r.model, catalogue) };
+  return { key: `now:${r.itemId}`, phase: "now", logo: "run", number: r.number, item: r.itemId, title: r.title, sub, time: elapsedText(now - r.startedAt), who: whoLine(r.agentName ?? r.agent, r.model, catalogue, r.auto) };
 }
 
 const tasks = (n: number) => `${n} ${n === 1 ? "task" : "tasks"}`;
 
-/** The words of a wait (the box sends facts, never a title: backend spec §3.2). */
+/** The words of a wait (the box sends facts, never a title: backend spec §3.2). The free-slot wait is `workWords`' one phrase, the same on a card and in the sentence. */
 export function waitTitle(r: NextRow): string {
   const n = r.count ?? 0;
   const s = n === 1 ? "s" : "";
   if (r.waitKind === "plan") return `${tasks(n)} resume${s} when the ${r.provider || "provider"} plan resets`;
   if (r.waitKind === "budget") return `${tasks(n)} wait${s} for the background budget`;
-  return `${tasks(n)} wait${s} for a free slot`;
+  return slotsText(n);
 }
 
 const NEXT_RANK: Record<NextRow["kind"], number> = { queued: 0, wait: 1, open: 2, scheduled: 3 };
 
-/** Next in the order of backend spec §3.2: queued, waits, open, scheduled (the sort is stable inside each kind). */
+/** A queued task that waits for a free slot is the same thing as the box's "waiting for a free slot" count; only a task waiting for the tracker to start its step (`queuedFor: "start"`) is a row of its own. */
+const waitsForSlot = (r: NextRow): boolean => r.kind === "queued" && r.queuedFor !== "start";
+
+/**
+ * Next in the order of backend spec §3.2: queued, waits, scheduled (the sort is stable inside each kind). An `open` row is never drawn: an open item with no step is nobody's next
+ * (the box no longer sends it; an older box does). Tasks waiting for a free slot are ONE row, "N tasks waiting for a free slot (the box is busy)", whether the box listed them as queued
+ * or as a wait: two rows for one thing ("1 task is queued", "10 tasks are waiting") read as two different states.
+ */
 export function nextRowViews(rows: ReadonlyArray<NextRow>, now: number, catalogue: Map<string, string>): RowView[] {
-  return rows
+  const slotTasks = rows.filter(waitsForSlot).length + rows.filter((r) => r.kind === "wait" && r.waitKind === "slots").reduce((n, r) => n + (r.count ?? 0), 0);
+  let slotRowSeen = false;
+  const kept: NextRow[] = [];
+  for (const r of rows) {
+    if (r.kind === "open") continue;
+    if (waitsForSlot(r) || (r.kind === "wait" && r.waitKind === "slots")) {
+      if (slotRowSeen) continue;
+      slotRowSeen = true;
+      const at = r.kind === "wait" ? r.at : undefined;
+      kept.push({ kind: "wait", title: "", waitKind: "slots", count: slotTasks, ...(at != null ? { at } : {}) });
+      continue;
+    }
+    kept.push(r);
+  }
+  return kept
     .map((r, i) => ({ r, i }))
     .sort((a, b) => NEXT_RANK[a.r.kind] - NEXT_RANK[b.r.kind] || a.i - b.i)
     .map(({ r, i }): RowView => {
@@ -132,7 +163,7 @@ export function nextRowViews(rows: ReadonlyArray<NextRow>, now: number, catalogu
       const key = `next:${i}:${r.kind}:${r.itemId ?? r.title}`;
       if (r.kind === "wait") return { key, phase: "next", logo: "wait", number: null, item: null, title: waitTitle(r), sub: null, time: r.at != null ? timeText(r.at, now) : "", who };
       if (r.kind === "scheduled") return { key, phase: "next", logo: "queued", number: null, item: null, title: r.title, sub: "Scheduled", time: r.at != null ? timeText(r.at, now) : "", who };
-      return { key, phase: "next", logo: "queued", number: r.number ?? null, item: r.itemId ?? null, title: r.title, sub: r.kind === "queued" ? "Waiting for a free slot" : "Waiting to start", time: "", who };
+      return { key, phase: "next", logo: "queued", number: r.number ?? null, item: r.itemId ?? null, title: r.title, sub: "Waiting to start", time: "", who };
     });
 }
 
@@ -190,7 +221,7 @@ export function earlierRowView(r: ActivityRow, now: number, catalogue: Map<strin
   }
   return {
     key: `earlier:${activityKey(r)}`, phase: "earlier", logo, number: r.number ?? null, item: r.itemId ?? null, title: r.title, sub, time: timeText(r.at, now),
-    who: whoLine(r.agentName ?? r.agent, r.model, catalogue),
+    who: whoLine(r.agentName ?? r.agent, r.model, catalogue, r.auto),
   };
 }
 
@@ -237,12 +268,13 @@ export function rangeOptions(project: Pick<WorkProject, "lastLookedAt" | "earlie
 
 // ---- Needs you inside a project ---------------------------------------------------------------------------------------------------------------------
 
-/** The box's Needs-you read cut down to one project's: its tracker holds, its tasks' questions, its changes and finished tasks. A question in an agent's own conversation belongs to no project. */
+/** The box's Needs-you read cut down to one project's: its tracker holds, its tasks' questions, the chats waiting for a permission, its changes and finished tasks. A question in an agent's own conversation belongs to no project. */
 export function needsOfProject(needs: NeedsYou | null, slug: string): NeedsYou | null {
   if (!needs) return null;
   const itemWaits = (needs.itemWaits ?? []).filter((w) => w.project === slug);
   const questions = needs.questions.filter((q) => q.project === slug);
   const changes = needs.changes.filter((c) => needs.changeProjects?.[c.id] === slug);
   const reviews = needs.reviews.filter((r) => r.project === slug);
-  return { itemWaits, questions, chatQuestions: [], changes, changeProjects: needs.changeProjects, reviews, count: itemWaits.length + questions.length + changes.length + reviews.length };
+  const chatPermissions = (needs.chatPermissions ?? []).filter((c) => c.project === slug);
+  return { itemWaits, questions, chatQuestions: [], chatPermissions, changes, changeProjects: needs.changeProjects, reviews, count: itemWaits.length + questions.length + chatPermissions.length + changes.length + reviews.length };
 }

@@ -52,7 +52,6 @@ import {
   type ClaimOutcome,
 } from "../../shared/claim.mjs";
 import type { RoutinesUpdatedPayload } from "../../shared/routines.js";
-import type { TopicMembership, TopicMoveResult, TopicThread } from "../../shared/topicsWire.js";
 import { WsReconnectController, type WsLike } from "../net/wsTransport.js";
 import { getMantaPreload } from "../preloadAccess.js";
 import { useStore } from "../store.js";
@@ -445,7 +444,6 @@ type Kind =
   | "runningSet"
   | "sync"
   | "routines.updated"
-  | "topics.updated"
   | "agentChange"
   | "taskQuestion"
   | "agentFleet"
@@ -484,7 +482,6 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   runningSet: new Set(),
   sync: new Set(),
   "routines.updated": new Set(),
-  "topics.updated": new Set(),
   agentChange: new Set(),
   taskQuestion: new Set(),
   agentFleet: new Set(),
@@ -1196,7 +1193,6 @@ export const httpApi: Api = {
       sessionId, text, model, attachments, mentions, agent, delivery: opts?.delivery,
       ...(opts?.messageID ? { messageID: opts.messageID } : {}),
       ...(opts?.appGenerated === true ? { appGenerated: true } : {}),
-      ...(opts?.topicId ? { topicId: opts.topicId } : {}),
     }], retried ? PROMPT_ATTEMPT_TIMEOUT_MS : undefined, retried);
   },
 
@@ -1204,8 +1200,8 @@ export const httpApi: Api = {
   opencodeInbox: (sessionId) => rpc(IPC.opencodeInbox, sessionId),
   opencodeInboxCancel: (input) => rpc(IPC.opencodeInboxCancel, input),
   opencodeInboxSetDelivery: (input) => rpc(IPC.opencodeInboxSetDelivery, input),
-  opencodePermissions: (sessionId) =>
-    rpc(IPC.opencodePermissions, sessionId),
+  opencodePermissions: (sessionId, opts) =>
+    opts ? rpc(IPC.opencodePermissions, sessionId, opts) : rpc(IPC.opencodePermissions, sessionId),
 
   /**
    * Preload packs: ipcRenderer.invoke(IPC.opencodePermissionReply, { requestId, reply, sessionId })
@@ -1214,7 +1210,7 @@ export const httpApi: Api = {
     rpc(IPC.opencodePermissionReply, { requestId, reply, sessionId }),
 
   // -- question tool --
-  opencodeQuestions: (sessionId) => rpc(IPC.opencodeQuestions, sessionId),
+  opencodeQuestions: (sessionId, opts) => (opts ? rpc(IPC.opencodeQuestions, sessionId, opts) : rpc(IPC.opencodeQuestions, sessionId)),
 
   /**
    * Preload packs: ipcRenderer.invoke(IPC.opencodeQuestionReply, { requestId, answers, sessionId })
@@ -1294,15 +1290,6 @@ export const httpApi: Api = {
   routinesMoveBack: (id) => rpc(IPC.routinesMoveBack, id),
   onRoutinesUpdated: (cb) => on<RoutinesUpdatedPayload>("routines.updated", cb),
 
-  // Topics in the project chat (phase 3). An older box has no `topics:*` channel: the reads then say "not supported" (the chat draws
-  // as without topics) and the two writes say so in a sentence the caller toasts, never a silent success.
-  topicsThread: (input) => rpcOptional<TopicThread>(IPC.topicsThread, { supported: false }, input),
-  topicsList: (input) => rpcOptional(IPC.topicsList, { supported: false as const }, input),
-  topicsMembership: (input) => rpcOptional<TopicMembership>(IPC.topicsMembership, { supported: false }, input),
-  topicsMove: (input) => rpcOptional<TopicMoveResult>(IPC.topicsMove, { ok: false, error: "This box can't sort messages into topics yet. Update the box to use topics." }, input),
-  topicsUndoMove: (input) => rpcOptional(IPC.topicsUndoMove, { ok: false as const, error: "This box can't sort messages into topics yet. Update the box to use topics." }, input),
-  topicsSeen: (input) => rpcOptional(IPC.topicsSeen, { ok: true as const }, input),
-  onTopicsUpdated: (cb) => on<{ sessionIds: string[] }>("topics.updated", cb),
 
   // -- subscription plan usage (manta-server owned; in-process on mobile) --
   usageList: () => rpc(IPC.usageList),

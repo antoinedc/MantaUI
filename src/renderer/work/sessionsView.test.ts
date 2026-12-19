@@ -102,6 +102,12 @@ describe("agentSessions", () => {
     ]);
   });
 
+  it("a session whose model isn't known says the agent alone, never 'with Auto'", () => {
+    const r = agentSessions(fleet([runTask({ model: null, startedAt: T - 28 * MIN })], [endedTask({ model: null, endedAt: at(9, 0) })]), "envie", T, CAT, names, null);
+    expect(r.running[0].sub).toBe("dev · running for 28 min");
+    expect(r.finished[0].sub).toMatch(/^dev · done at /);
+  });
+
   it("finished ones are newest first, with how they ended", () => {
     const r = rows();
     expect(r.finished.map((x) => [x.number, x.title, x.logo])).toEqual([[null, "iOS build", "bad"], [205, "Words split across lines in PDFs", "ok"]]);

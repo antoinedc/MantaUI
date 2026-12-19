@@ -55,6 +55,7 @@ import * as autonomy from "./autonomy.mjs";
 import { decisionQuestionsOf, isFinishedTask, isOpenDecision } from "./openDecision.mjs";
 import { holdKey, questionKey, reviewKey } from "./work/contextKeys.mjs";
 import { loadSecretsStrict } from "./secrets.mjs";
+import { mapWithLimit } from "./ocSource.mjs";
 import { createSecretScanner, MIN_SECRET_LENGTH } from "./knowledge/secretScan.mjs";
 
 export const AGENTS_TMUX_SESSION = "manta-agents";
@@ -7498,7 +7499,7 @@ export function createAgentsEngine({
   async function needsYou() {
     const t = now();
     // the reads are independent: they go out together (on a busy box each waits its turn, so one after another they add up)
-    const [questions, allChanges, fleetDoc, jobs, chatQuestions] = await Promise.all([
+    const [questions, allChanges, fleetDoc, jobs, chatQuestions, chatPermissions] = await Promise.all([
       (async () => {
         try {
           return (await taskQuestions?.listOpen?.()) ?? [];
@@ -7511,6 +7512,7 @@ export function createAgentsEngine({
       readFleet(),
       readSpecialistJobs(),
       openChatQuestions(),
+      openChatPermissions(),
     ]);
     const changes = allChanges
       .filter((r) => r.state === "pending" && !isExpiredAt(r, t))
@@ -7558,7 +7560,7 @@ export function createAgentsEngine({
     const itemWaits = await itemWaitsOf();
     // each entry that has a context text names its key (additive): the panel asks `needs:context` with it. A form nobody captured has none (no one raised it).
     const withKey = (list, keyOf) => list.map((e) => ({ ...e, contextKey: keyOf(e) }));
-    return { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + (itemWaits?.length ?? 0) };
+    return { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, chatPermissions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + chatPermissions.length + (itemWaits?.length ?? 0) };
   }
 
   /**
@@ -7688,6 +7690,51 @@ export function createAgentsEngine({
     } catch (err) {
       log.warn?.(`[agents] couldn't read the agents' conversations: ${err?.message ?? err}`);
     }
+    return out;
+  }
+
+  /** When each pending permission was first seen: opencode doesn't say when it was asked, so the row's age starts at the first read that found it (dropped once it is answered). */
+  const permissionSeenAt = new Map();
+
+  /**
+   * The chats waiting for a permission (a tool the user must allow): one entry per pending request, with the project owning the chat's folder. It waits like a question does,
+   * so it counts. A job's or a trial's session is not listed (its permission is the task's, not a chat's). A read that fails is logged and lists none (never an error).
+   */
+  async function openChatPermissions() {
+    const out = [];
+    try {
+      const pending = (await oc.listPermissions?.()) ?? [];
+      const projectOf = projectCache();
+      for (const p of pending) {
+        if (!p?.id || !p.sessionID || delegate?.ownsSession?.(p.sessionID) || trials?.ownsSession?.(p.sessionID)) continue;
+        let directory = null;
+        let title = "";
+        try {
+          const read = await oc.readSession(p.sessionID);
+          if (read?.state === "found") {
+            directory = read.session?.directory ?? null;
+            title = typeof read.session?.title === "string" ? read.session.title : "";
+          }
+        } catch (err) {
+          log.warn?.(`[agents] couldn't read the chat waiting for a permission (${p.sessionID}): ${err?.message ?? err}`);
+        }
+        const id = String(p.id);
+        if (!permissionSeenAt.has(id)) permissionSeenAt.set(id, now());
+        out.push({
+          id,
+          sessionId: p.sessionID,
+          project: await projectOf(directory),
+          chatTitle: title,
+          permission: String(p.permission ?? ""),
+          target: String(p.patterns?.[0] ?? p.metadata?.command ?? p.metadata?.filepath ?? ""),
+          askedAt: permissionSeenAt.get(id),
+        });
+      }
+    } catch (err) {
+      log.warn?.(`[agents] couldn't read the chats waiting for a permission: ${err?.message ?? err}`);
+    }
+    const live = new Set(out.map((x) => x.id));
+    for (const id of permissionSeenAt.keys()) if (!live.has(id)) permissionSeenAt.delete(id);
     return out;
   }
 
@@ -9274,19 +9321,47 @@ export function createAgentsEngine({
     }
     return out;
   }
-  /** Every chat window of every workspace with its session read, most recently active first (the order both "led chat" questions are answered in). */
-  async function chatWindowsByActivity() {
-    const projects = (await tmux.listProjects()) ?? [];
-    const windows = projects.flatMap((p) => (p.windows ?? []).filter((w) => typeof w?.opencodeSessionId === "string" && w.opencodeSessionId).map((w) => ({ tmuxSession: p.tmuxSession, windowIndex: w.index ?? 0, sessionId: w.opencodeSessionId })));
-    const read = await Promise.all(windows.map(async (w) => {
-      try {
-        const rs = await oc.readSession(w.sessionId);
-        return rs?.state === "found" ? { ...w, rs, at: Number(rs.session?.time?.updated ?? rs.session?.time?.created) || 0 } : null;
-      } catch {
-        return null;
-      }
-    }));
-    return read.filter(Boolean).sort((a, b) => b.at - a.at || b.windowIndex - a.windowIndex);
+  /**
+   * Every chat window of every workspace with its session read, most recently active first (the order both "led chat" questions are answered in).
+   * One opencode read per window, and a box has hundreds of windows: the reads run a few at a time (never all at once in the main pool's
+   * queue: box saturation 2026-12-19). A caller that can live with a minute-old picture (`maxAgeMs`: the supervisor, the sidebar's nesting) is
+   * answered from the last pass, or joins the one under way. A caller that wants a FRESH list (maxAgeMs 0) never gets a pass that began before
+   * its call: it waits for the one under way, then shares ONE new pass with every other fresh caller that arrived meanwhile.
+   */
+  const CHAT_WINDOW_READS = 4;
+  let chatWindowsRead = null; // the pass under way
+  let chatWindowsNext = null; // the pass that starts when it ends, for the fresh callers that arrived meanwhile
+  let chatWindowsKept = null; // { at, list }
+  function startChatWindowsPass() {
+    const pass = (async () => {
+      const projects = (await tmux.listProjects()) ?? [];
+      const windows = projects.flatMap((p) => (p.windows ?? []).filter((w) => typeof w?.opencodeSessionId === "string" && w.opencodeSessionId).map((w) => ({ tmuxSession: p.tmuxSession, windowIndex: w.index ?? 0, sessionId: w.opencodeSessionId })));
+      const read = await mapWithLimit(windows, CHAT_WINDOW_READS, async (w) => {
+        try {
+          const rs = await oc.readSession(w.sessionId);
+          return rs?.state === "found" ? { ...w, rs, at: Number(rs.session?.time?.updated ?? rs.session?.time?.created) || 0 } : null;
+        } catch {
+          return null;
+        }
+      });
+      const list = read.filter(Boolean).sort((a, b) => b.at - a.at || b.windowIndex - a.windowIndex);
+      chatWindowsKept = { at: now(), list };
+      return list;
+    })().finally(() => { if (chatWindowsRead === pass) chatWindowsRead = null; });
+    chatWindowsRead = pass;
+    return pass;
+  }
+  function chatWindowsByActivity({ maxAgeMs = 0 } = {}) {
+    if (maxAgeMs > 0) {
+      if (chatWindowsKept && now() - chatWindowsKept.at < maxAgeMs) return Promise.resolve(chatWindowsKept.list);
+      return chatWindowsRead ?? chatWindowsNext ?? startChatWindowsPass();
+    }
+    if (!chatWindowsRead) return startChatWindowsPass();
+    chatWindowsNext ??= chatWindowsRead.catch(() => {}).then(() => {
+      chatWindowsNext = null;
+      return startChatWindowsPass();
+    });
+    return chatWindowsNext;
   }
   /** The chat Manta leads in this project that a question can be asked in: the most recently active one. null when none is open. */
   async function trackerLedChat(project) {
@@ -9297,12 +9372,13 @@ export function createAgentsEngine({
    * rule — newest first, the chat's own folder belongs to the project, Manta leads it — so the question and the work end up in one chat.
    * `{ [slug]: sessionId }`, a project with none left out.
    */
+  const LED_CHATS_MAX_AGE_MS = 30_000; // the supervisor and the sidebar ask every few seconds; the chats they look for change over minutes
   async function ledChatsByProject(slugs) {
     const wanted = new Set((Array.isArray(slugs) ? slugs : []).filter((x) => typeof x === "string" && x));
     const out = {};
     const lead = wanted.size ? await leadEntry() : null;
     if (!lead) return out;
-    for (const w of await chatWindowsByActivity()) {
+    for (const w of await chatWindowsByActivity({ maxAgeMs: LED_CHATS_MAX_AGE_MS })) {
       if (Object.keys(out).length >= wanted.size) break;
       const project = await trackerProjectOf(w.rs.session?.directory);
       if (!project || !wanted.has(project) || out[project]) continue;

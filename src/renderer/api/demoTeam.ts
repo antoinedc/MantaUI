@@ -1,4 +1,4 @@
-// The work-modes Team and agent pages in the demo (`?demo&desktop&ui=wm&wmteam`): the mockup's team (r9 `#team`, `#agent`) — Manta, the Architect, Tech lead, Dev, Reviewer, Product designer —
+// The work-modes Team and agent pages in the demo (`?demo&desktop&wmteam`): the mockup's team (r9 `#team`, `#agent`) — Manta, the Architect, Tech lead, Dev, Reviewer, Product designer —
 // with what each is running now, the Architect's pending proposal with its trial, and Dev's page. Served only with `wmteam`, so Home's Needs you keeps its two decisions and no other capture moves.
 
 import type { Api } from "../../shared/api.js";

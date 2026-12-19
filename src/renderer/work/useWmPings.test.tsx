@@ -45,8 +45,8 @@ describe("useWmPings", () => {
   const goHome = vi.fn();
   const openProject = vi.fn();
 
-  function Probe(props: { wm?: boolean; pageSlug?: string | null }) {
-    api = useWmPings({ wm: props.wm ?? true, pageSlug: props.pageSlug ?? null, conversationOnScreen: false, links: { goHome, openProject } });
+  function Probe(props: { pageSlug?: string | null }) {
+    api = useWmPings({ pageSlug: props.pageSlug ?? null, conversationOnScreen: false, links: { goHome, openProject } });
     return null;
   }
 
@@ -77,15 +77,10 @@ describe("useWmPings", () => {
     expect(reported.at(-1)).toBe("envie");
   });
 
-  it("says no project on a page that shows none, and says nothing at all with the old shell", async () => {
+  it("says no project on a page that shows none", async () => {
     h = mount(<Probe pageSlug={null} />);
     await h.flush();
     expect(reported.at(-1)).toBeNull();
-    h.unmount();
-    reported = [];
-    h = mount(<Probe wm={false} pageSlug="envie" />);
-    await h.flush();
-    expect(reported).toEqual([]);
   });
 
   it("a ping about another project becomes a toast; about the project in front it becomes nothing; in the background it is left for the banner", async () => {
@@ -98,13 +93,6 @@ describe("useWmPings", () => {
     focus = false;
     expect(api.route(ping({ project: "envie", tag: "decision-envie" }))).toBe("os");
     expect(currentPingToasts()).toHaveLength(1);
-  });
-
-  it("with the old shell it places nothing", async () => {
-    h = mount(<Probe wm={false} />);
-    await h.flush();
-    expect(api.route(ping())).toBeNull();
-    expect(api.follow(ping())).toBe(false);
   });
 
   it("a click on a banner follows the ping; the toast's action does the same", async () => {

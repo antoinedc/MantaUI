@@ -6,6 +6,7 @@
 // The ≡ lives here, in the new shell's own wrapper (Home's top bar, or the thin bar above any other page), never in the chat header.
 
 import { useRef, useSyncExternalStore, type ReactNode } from "react";
+import { SidebarRevealButton } from "../SidebarToggle";
 import { useModalDialog } from "../work/Sheet";
 
 export const NARROW_QUERY = "(max-width: 760px)";
@@ -33,6 +34,14 @@ export function WmMenuButton({ open, onOpen }: { open: boolean; onOpen: () => vo
       </svg>
     </button>
   );
+}
+
+/**
+ * What a page's top bar carries at its left, where the sidebar is not beside it: under 760 px the ≡ (the sidebar is behind it); on a wide window with the sidebar hidden (⌘B) the existing
+ * "Show sidebar" button, which brings it back; otherwise nothing.
+ */
+export function WmNavButton({ onOpenMenu, menuOpen = false }: { onOpenMenu?: () => void; menuOpen?: boolean }) {
+  return onOpenMenu ? <WmMenuButton open={menuOpen} onOpen={onOpenMenu} /> : <SidebarRevealButton />;
 }
 
 /** The thin bar above a page that has no top bar of its own (a conversation, Team, Schedules): just the ≡. */

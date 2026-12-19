@@ -29,9 +29,6 @@ export type SessionLink = {
 
 export type AppConfig = {
   projects: ProjectMeta[];
-  // The work-modes layout switch (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md §3). Read from the DESKTOP's local config.json at boot; there is no
-  // Settings control for it. It takes effect only when the box also advertises `work-reads-1`. Absent / false: today's layout.
-  ui?: { workModes?: boolean };
   // ----- HTTP/relay transport (M6 onboarding, BET-49) -----
   // Base URL of the manta-server the desktop pairs with, e.g.
   // "http://box.example:8787" (or a relay URL later). Set during onboarding
@@ -4847,6 +4844,19 @@ export interface ChatQuestion {
   options: string[];
   askedAt: number;
 }
+/** A chat waiting for a permission (a tool the user must allow). Counted with the questions; opens that chat. Absent on an older box. */
+export interface ChatPermission {
+  id: string;
+  sessionId: string;
+  /** Registry slug of the project owning the chat's folder; null: none. */
+  project: string | null;
+  chatTitle: string;
+  /** What is asked: opencode's permission name ("bash", "edit", …) and the first thing it names (a command, a file). */
+  permission: string;
+  target: string;
+  /** When the box first saw it pending (opencode doesn't say when it was asked). */
+  askedAt: number;
+}
 /**
  * A tracked item the tracker can't move without the user (or, for `duty-conflict`, a choice that isn't about one item). `reason` is one of
  * user-visible, scope, priority, no-handler, label-repeat, no-next-label, stuck, no-project, duty-conflict; a newer box may send another.
@@ -4937,6 +4947,8 @@ export interface NeedsYou {
   questions: TaskQuestion[];
   /** Open questions asked in an agent's own conversation (absent on an older box). */
   chatQuestions?: ChatQuestion[];
+  /** Chats waiting for a permission (absent on an older box). */
+  chatPermissions?: ChatPermission[];
   /** Pending, box-wide. `changeProjects` (absent on an older box) names the registry project of the task that proposed each. */
   changes: AgentChange[];
   changeProjects?: Record<string, string | null>;

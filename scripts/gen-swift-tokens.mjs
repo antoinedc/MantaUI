@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 // scripts/gen-swift-tokens.mjs
-// Reads src/renderer/tokens.css — the single source of truth for design
-// tokens — and writes generated/swift/Theme.swift, the generated Swift token
-// file. Deterministic: same input in, byte-identical output out. No timestamp,
+// Reads scripts/ios-tokens.css — the FROZEN iOS palette (a verbatim copy of the
+// renderer's tokens.css from before the work-modes cut-over; the renderer's own
+// tokens.css has moved on to the new palette and the iPhone app keeps these
+// values until its own redesign) — and writes generated/swift/Theme.swift, the
+// generated Swift token file. The header the generator writes into Theme.swift
+// still names src/renderer/tokens.css: that text is part of the file's bytes
+// and must not change. Deterministic: same input in, byte-identical output out. No timestamp,
 // version, or hostname is emitted.
 //
 // Usage:
@@ -14,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const CSS_PATH = resolve(here, "../src/renderer/tokens.css");
+export const CSS_PATH = resolve(here, "ios-tokens.css");
 const SWIFT_PATH = resolve(here, "../generated/swift/Theme.swift");
 
 // Swift token properties in struct declaration order. The API is fixed —

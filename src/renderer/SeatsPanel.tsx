@@ -14,7 +14,7 @@
 // disabled with its reason in the title.
 
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, Pencil } from "lucide-react";
+import { Pencil } from "lucide-react";
 import type { AccountView, ProviderView, SeatView } from "../shared/types";
 import {
   LAST_SEAT_REMOVE_REASON,
@@ -34,7 +34,6 @@ import { ChipGroup } from "./Chip";
 import { consumeAccountsFocus, refreshAccounts } from "./accountsData";
 import { CROSS_ORG_CONFIRM_COPY, useSeatSwitch, type SeatActionReport } from "./hooks/useSeatSwitch";
 import { useStore } from "./store";
-import { useWorkModes } from "./work/workModes";
 
 // The sign-back-in modal drags in the Claude terminal; load it on first press
 // (same split as UsageDial, which mounts the same flow from the usage popover).
@@ -339,9 +338,8 @@ export function SeatsPanel({ view, openSignal }: { view: ProviderView; openSigna
     );
   };
 
-  // Work modes (P10): the panel's head is one row of the settings pattern: "Seats", how many logins and how Manta picks, the Automatic / Manual choice and the
-  // button that opens the list, all on one line. The list below is the same. Off, the head is today's toggle and the choice sits inside the list.
-  const wm = useWorkModes();
+  // The panel's head is one row of the settings pattern: "Seats", how many logins and how Manta picks, the Automatic / Manual choice and the
+  // button that opens the list, all on one line.
   const modeNote = view.mode === "auto"
     ? "Manta picks the least-used seat for each new conversation and moves a conversation when its seat runs out."
     : "Every conversation uses the seat you choose, from its next message.";
@@ -358,43 +356,25 @@ export function SeatsPanel({ view, openSignal }: { view: ProviderView; openSigna
   ) : null;
 
   return (
-    <div className={wm ? "wm-seats" : "pl-4 space-y-2"} data-testid={`seats-panel-${view.provider}`}>
-      {wm ? (
-        <div className="wm-seats-head">
-          <div className="wm-seats-txt">
-            <span className="wm-seats-name">Seats</span>
-            <span className="wm-seats-help">
-              {seatCount} login{seatCount === 1 ? "" : "s"}
-              {multi ? ` · ${modeNote}` : ""}
-            </span>
-          </div>
-          <div className="wm-seats-ctl">
-            {seatChoice}
-            <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="wm-btn">
-              Manage seats
-            </button>
-          </div>
+    <div className="wm-seats" data-testid={`seats-panel-${view.provider}`}>
+      <div className="wm-seats-head">
+        <div className="wm-seats-txt">
+          <span className="wm-seats-name">Seats</span>
+          <span className="wm-seats-help">
+            {seatCount} login{seatCount === 1 ? "" : "s"}
+            {multi ? ` · ${modeNote}` : ""}
+          </span>
         </div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-          className="inline-flex items-center gap-1 text-meta text-text-muted hover:text-text"
-        >
-          {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-          {label} accounts &amp; seats ({seatCount})
-        </button>
-      )}
+        <div className="wm-seats-ctl">
+          {seatChoice}
+          <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="wm-btn">
+            Manage seats
+          </button>
+        </div>
+      </div>
 
       {open && (
         <div className="space-y-3">
-          {multi && !wm && (
-            <div className="flex items-start gap-3 flex-wrap">
-              {seatChoice}
-              <span className="text-meta text-text-faint max-w-[52ch]">{modeNote}</span>
-            </div>
-          )}
 
           {view.accounts.map((account) => {
             const sole = account.seats.length === 1;
