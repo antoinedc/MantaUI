@@ -9,7 +9,7 @@ import { act } from "react";
 import { installCanvasStub, mount, resetStore, type Harness, type MockApi } from "./testHarness";
 import { useStore } from "./store";
 import { resetPackageAgentsForTest } from "./packageAgents";
-import { clearSwitch, installWithSwitch } from "./work/conversationTestSupport";
+import { installWork } from "./work/conversationTestSupport";
 import { installDialogShim } from "./work/dialogShim";
 import { closeWorkItem } from "./work/taskPanelStore";
 import { resetInstructDrafts } from "./work/instructDraft";
@@ -28,10 +28,7 @@ installCanvasStub();
 // The chat pane is a stub with one draft box: this file is about how App routes to it and keeps it.
 vi.mock("./ChatPanel", () => ({ ChatPanel: (p: { sessionId: string }) => <div data-testid={`chat-${p.sessionId}`}><textarea data-testid={`draft-${p.sessionId}`} defaultValue="" /></div> }));
 vi.mock("./Terminal", () => ({ Terminal: (p: { active: boolean }) => <div data-testid="terminal" data-active={String(p.active)} /> }));
-vi.mock("./RoutinesRoot", () => ({ RoutinesRoot: () => <div data-testid="routines" /> }));
 vi.mock("./ArtifactsPanel", () => ({ ArtifactsPanel: () => <aside data-testid="artifacts" /> }));
-vi.mock("./TaskSidePanel", () => ({ TaskSidePanel: () => <aside data-testid="task-panel" /> }));
-vi.mock("./agents/AgentsRoot", () => ({ AgentsRoot: () => <div data-testid="agents-root" /> }));
 
 const { App } = await import("./App");
 const explorerStore = await import("./explorer/explorerStore");
@@ -67,8 +64,8 @@ describe("a project's page in App", () => {
     return Promise.resolve();
   });
 
-  async function mountApp(on = true, overrides: Record<string, unknown> = {}, absent: string[] = []) {
-    ({ api } = await installWithSwitch(on, {
+  async function mountApp(overrides: Record<string, unknown> = {}, absent: string[] = []) {
+    ({ api } = await installWork({
       workCounts: () => Promise.resolve(countsData()),
       workHome: () => Promise.resolve(homeData()),
       workProject: () => Promise.resolve(projectData()),
@@ -119,7 +116,6 @@ describe("a project's page in App", () => {
     closeArtifactContext();
     endVisit("envie");
     resetInstructDrafts();
-    clearSwitch();
     vi.restoreAllMocks();
   });
 
@@ -199,7 +195,7 @@ describe("a project's page in App", () => {
   });
 
   it("a Conversation that can't be opened says why in a toast and the page stays on the Overview", async () => {
-    await mountApp(true, { agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn't be found")) });
+    await mountApp({ agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn't be found")) });
     await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
     await h!.flush();
     await press(tab("Conversation"));
@@ -259,15 +255,6 @@ describe("a project's page in App", () => {
     expect(document.querySelectorAll('dialog[data-testid="wm-task-panel"]')).toHaveLength(1);
   });
 
-  it("with the switch off none of it exists: no project bar, no rail, no project reads, no task panel", async () => {
-    await mountApp(false);
-    expect(document.documentElement.hasAttribute("data-ui")).toBe(false);
-    expect(q('[data-testid="wm-project-bar"]')).toBeNull();
-    expect(q('[data-testid="wm-rail-project"]')).toBeNull();
-    expect(document.querySelector('dialog[data-testid="wm-task-panel"]')).toBeNull();
-    for (const k of ["workHome", "workCounts", "workProject", "workActivity", "workItem", "workLooked"]) expect(api.calls[k] ?? [], k).toHaveLength(0);
-    expect(panelOf("chat-ses_envie").style.display).toBe("block");
-  });
 
   describe("Artifacts (P3)", () => {
     const T = Date.now();
@@ -280,7 +267,7 @@ describe("a project's page in App", () => {
     const rail = (label: RegExp) => [...h!.container.querySelectorAll<HTMLElement>("nav.wm-side button")].find((b) => label.test(b.textContent ?? ""));
 
     it("a project's Artifacts tab is a page of the new shell like Overview: no window is opened for it, and it lists that project's artifacts", async () => {
-      await mountApp(true, { artifactsAll: serve(BOX) });
+      await mountApp({ artifactsAll: serve(BOX) });
       await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
       await h!.flush();
       await press(tab("Artifacts"));
@@ -296,7 +283,7 @@ describe("a project's page in App", () => {
     });
 
     it("Conversation from the Artifacts tab opens the project's window first, and the page goes back to Overview", async () => {
-      await mountApp(true, { artifactsAll: serve(BOX) });
+      await mountApp({ artifactsAll: serve(BOX) });
       await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
       await press(tab("Artifacts"));
       await h!.flush();
@@ -314,7 +301,7 @@ describe("a project's page in App", () => {
     });
 
     it("the Artifacts row under Workspace opens the global screen across projects; Home takes the page back", async () => {
-      await mountApp(true, { artifactsAll: serve(BOX), workHome: () => Promise.resolve(homeData()) });
+      await mountApp({ artifactsAll: serve(BOX), workHome: () => Promise.resolve(homeData()) });
       expect(rail(/^Artifacts/)).toBeDefined();
       await press(rail(/^Artifacts/)!);
       await h!.flush();
@@ -334,7 +321,7 @@ describe("a project's page in App", () => {
     });
 
     it("the artifact panels are mounted once for the whole app: a title opens its Context", async () => {
-      await mountApp(true, { artifactsAll: serve(BOX), artifactsGet: () => Promise.resolve({ row: BOX[0], body: "b", context: null, availability: "available" }) });
+      await mountApp({ artifactsAll: serve(BOX), artifactsGet: () => Promise.resolve({ row: BOX[0], body: "b", context: null, availability: "available" }) });
       await press(rail(/^Artifacts/)!);
       await h!.flush();
       await press(q('[data-testid="wm-artifact"] .wm-atitle'));
@@ -345,21 +332,13 @@ describe("a project's page in App", () => {
     });
 
     it("a box that can't list artifacts has no Artifacts row and no tab: nothing leads to nothing", async () => {
-      await mountApp(true, {}, ["artifactsAll"]);
+      await mountApp({}, ["artifactsAll"]);
       expect(rail(/^Artifacts/)).toBeUndefined();
       await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
       await h!.flush();
       expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Sessions", "File explorer"]);
     });
 
-    it("with the switch off there is no Artifacts row, no screen and no panel, and nothing is read", async () => {
-      await mountApp(false);
-      expect(rail(/^Artifacts/)).toBeUndefined();
-      expect(document.querySelector('dialog[data-testid="wm-artifact-context"]')).toBeNull();
-      expect(document.querySelector('dialog[data-testid="wm-artifact-read"]')).toBeNull();
-      expect(api.calls.artifactsAll ?? []).toHaveLength(0);
-    });
-  });
 
   describe("Sessions (P5)", () => {
     beforeEach(() => {
@@ -369,8 +348,8 @@ describe("a project's page in App", () => {
     const row = (name: string) => qa('[data-testid="wm-session-row"]').find((r) => r.getAttribute("data-name") === name)!;
     const barButtons = () => [...q('[data-testid="wm-session-bar"]')!.querySelectorAll("button")].map((b) => b.textContent);
     // the project's windows include a terminal here; the box lists its sessions and reads one's transcript
-    const mountSessions = (on = true, overrides: Record<string, unknown> = {}, absent: string[] = []) =>
-      mountApp(on, {
+    const mountSessions = (overrides: Record<string, unknown> = {}, absent: string[] = []) =>
+      mountApp({
         agentsTasks: () => Promise.resolve(fleet([runTask()], [endedTask()])),
         opencodeMessages: () => Promise.resolve(viewed([user("u1", "Send the weekly numbers."), ...turn().slice(1)])),
         tmuxNewWindow: () => Promise.resolve({ sessionId: null, windowIndex: 3, projects: [] }),
@@ -549,7 +528,7 @@ describe("a project's page in App", () => {
       });
 
       it("A5.3 Stop opens today's stop dialog; nothing is stopped until it is confirmed", async () => {
-        await mountSessions(true, { delegateStop: () => Promise.resolve({ ok: true }) });
+        await mountSessions({ delegateStop: () => Promise.resolve({ ok: true }) });
         await openSessions();
         await press(row("Send duplicate-merge numbers to PostHog"));
         await h!.flush();
@@ -572,21 +551,12 @@ describe("a project's page in App", () => {
     });
 
     it("E1: a transport that can't list the box's sessions has no Sessions tab", async () => {
-      await mountSessions(true, {}, ["agentsTasks"]);
+      await mountSessions({}, ["agentsTasks"]);
       await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
       await h!.flush();
       expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Artifacts", "File explorer"]);
     });
 
-    it("with the switch off none of it exists: no project bar, no Sessions tab, no session reads", async () => {
-      await mountSessions(false);
-      expect(q('[data-testid="wm-project-bar"]')).toBeNull();
-      expect(q('[data-screen="wm-sessions"]')).toBeNull();
-      expect(q('[data-testid="wm-session-bar"]')).toBeNull();
-      expect(document.querySelector('dialog[data-testid="wm-decision-context"]')).toBeNull(); // the decision Context panel is the new shell's only
-      expect(api.calls.tmuxNewWindow ?? []).toHaveLength(0);
-      expect(panelOf("chat-ses_envie").style.display).toBe("block");
-    });
 
   });
 });

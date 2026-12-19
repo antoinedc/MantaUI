@@ -244,7 +244,6 @@ function AccountRow({
   onConnectChange,
   onDisconnect,
   onRetry,
-  onDiscover,
   onRemove,
 }: {
   row: AccountRowModel;
@@ -270,7 +269,6 @@ function AccountRow({
   onConnectChange: (id: string, label: string) => void;
   onDisconnect: (id: string) => void;
   onRetry: (id: string) => void;
-  onDiscover: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
   // No row state from the box (an older box, or one not read yet): its raw health label and the plain data-driven
@@ -874,7 +872,6 @@ export function AccountsCard() {
                   onConnectChange={onConnectChange}
                   onDisconnect={(id) => void disconnect(id)}
                   onRetry={(id) => void retry(id)}
-                  onDiscover={() => ep && void discover(ep)}
                   onRemove={() => ep && void removeEndpoint(ep)}
                 />
                 {meterWindows.map((w) => (

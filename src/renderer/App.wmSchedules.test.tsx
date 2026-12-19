@@ -8,7 +8,6 @@ import { act } from "react";
 import type { RoutinesSummary } from "../shared/routines";
 import { installCanvasStub, installMockApi, installDialogPolyfill, mount, resetStore, type Harness } from "./testHarness";
 import { useStore } from "./store";
-import { setWorkModesConfig } from "./work/workModes";
 import { countsData, homeData } from "./work/homeFixtures";
 import { schedulesFixture } from "./work/schedulesFixtures";
 import { resetPackageAgentsForTest } from "./packageAgents";
@@ -37,11 +36,9 @@ describe("App — Schedules (P8)", () => {
     h?.unmount();
     h = null;
     window.history.replaceState({}, "", "/");
-    setWorkModesConfig(false);
   });
 
-  const mountApp = async (on: boolean, summary: RoutinesSummary = { ...schedulesFixture().summary, needsYou: 2, unread: 4 }) => {
-    window.history.replaceState({}, "", on ? "/?ui=wm" : "/");
+  const mountApp = async (summary: RoutinesSummary = { ...schedulesFixture().summary, needsYou: 2, unread: 4 }) => {
     const detail = schedulesFixture().details;
     installMockApi({
       apiVersion: () => Promise.resolve({ capabilities: ["work-reads-1"] }),
@@ -64,27 +61,27 @@ describe("App — Schedules (P8)", () => {
   };
   const rail = (label: RegExp) => [...h!.container.querySelectorAll<HTMLElement>("nav.wm-side button")].find((b) => label.test(b.textContent ?? ""))!;
 
-  it("A8.2 on: the Schedules badge is the box's failed-and-unpicked count; the old needs-you and unread counts are not drawn", async () => {
-    await mountApp(true); // the summary also says 2 need you and 4 are unread
+  it("A8.2 the Schedules badge is the box's failed-and-unpicked count; the old needs-you and unread counts are not drawn", async () => {
+    await mountApp(); // the summary also says 2 need you and 4 are unread
     const badges = [...rail(/^Schedules/).querySelectorAll<HTMLElement>(".wm-cnt")];
     expect(badges.map((b) => [b.textContent, b.getAttribute("aria-label")])).toEqual([["3", "3 failed runs nobody has picked up"]]);
     expect(h!.container.querySelector('[aria-label*="unread"]')).toBeNull();
     expect(h!.container.querySelector(".manta-routines-nav")).toBeNull();
   });
 
-  it("on: no badge when the box counts none, or doesn't count at all (an older box)", async () => {
-    await mountApp(true, { ...schedulesFixture().summary, failedUnpicked: 0 });
+  it("no badge when the box counts none, or doesn't count at all (an older box)", async () => {
+    await mountApp({ ...schedulesFixture().summary, failedUnpicked: 0 });
     expect(rail(/^Schedules/).querySelector(".wm-cnt")).toBeNull();
     h!.unmount();
     const { failedUnpicked: _a, failedUnpickedBy: _b, ...older } = schedulesFixture().summary;
     void _a;
     void _b;
-    await mountApp(true, older as RoutinesSummary);
+    await mountApp(older as RoutinesSummary);
     expect(rail(/^Schedules/).querySelector(".wm-cnt")).toBeNull();
   });
 
-  it("on: Schedules opens the new list (not today's Routines pane), a row opens the schedule's page, and its crumb goes back", async () => {
-    await mountApp(true);
+  it("Schedules opens the new list (not today's Routines pane), a row opens the schedule's page, and its crumb goes back", async () => {
+    await mountApp();
     await press(rail(/^Schedules/));
     expect(q('[data-screen="wm-schedules"]')).toBeTruthy();
     expect(q('[data-screen="routines"]')).toBeNull();
@@ -97,8 +94,8 @@ describe("App — Schedules (P8)", () => {
     expect(q('[data-screen="wm-schedules"]')).toBeTruthy();
   });
 
-  it("on: a chat card's 'Open routine' and a notification for a run open the schedule's new page, not today's pane; a run that is gone is said so", async () => {
-    await mountApp(true);
+  it("a chat card's 'Open routine' and a notification for a run open the schedule's new page, not today's pane; a run that is gone is said so", async () => {
+    await mountApp();
     await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: "mantadisk" } })));
     await h!.flush();
     expect(q('[data-screen="wm-schedule"]')).toBeTruthy();
@@ -114,20 +111,11 @@ describe("App — Schedules (P8)", () => {
     expect(useStore.getState().appToasts.map((t) => String(t.message)).join(" ")).toContain("That run no longer exists.");
   });
 
-  it("on: Home takes the page back from Schedules", async () => {
-    await mountApp(true);
+  it("Home takes the page back from Schedules", async () => {
+    await mountApp();
     await press(rail(/^Schedules/));
     await press(rail(/^Home/));
     expect(q('[data-screen="wm-schedules"]')).toBeNull();
     expect(q('[data-screen="wm-home"]')).toBeTruthy();
-  });
-
-  it("off: Schedules is today's Routines pane, and the sidebar's Routines row still carries its needs-you and unread counts", async () => {
-    await mountApp(false);
-    expect(h!.container.querySelector('[aria-label="2 need you"]')).toBeTruthy();
-    expect(h!.container.querySelector('[aria-label="4 unread reports"]')).toBeTruthy();
-    await press(h!.container.querySelector<HTMLElement>(".manta-routines-nav")!);
-    expect(q('[data-screen="routines"]')).toBeTruthy();
-    expect(q('[data-screen="wm-schedules"]')).toBeNull();
   });
 });

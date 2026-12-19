@@ -13,11 +13,10 @@
 // a seat). The last two are soft: a failed read leaves out what they feed. Every press ends visibly: a window opens, a sentence says why not.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Ban, Check, MessageSquare } from "lucide-react";
+import { Ban, Check } from "lucide-react";
 import type { AgentChange, AgentProfile as Profile, AgentTrackerLine } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
-import { PageColumn } from "../RoutinesParts";
 import { WmMenuButton } from "../shell/WmNarrow";
 import { openFailure } from "../shell/openProject";
 import { updatePrompt } from "../work/teamRows";
@@ -31,12 +30,9 @@ import { AgentResearch } from "./AgentResearch";
 import { AgentSeats } from "./AgentSeats";
 import { AgentSettings } from "./AgentSettings";
 import { AgentSkills } from "./AgentSkills";
-import { AgentsHeader, Crumbs } from "./AgentsParts";
-import { appliedHistory, errText, factsLine, nextTab, profileTabs, type ProfileTab } from "./agentsView";
+import { appliedHistory, factsLine, nextTab, profileTabs, type ProfileTab } from "./agentsView";
 import { useAgentConversations } from "./useAgentConversations";
 import { useAgentsRead, type AgentsRead } from "./useAgentsRead";
-import { newConversation } from "./conversationActions";
-import { openChatWindow } from "./useOpenTask";
 import { trackerLineText } from "./trackerView";
 
 const TAB_CLASS =
@@ -89,21 +85,12 @@ function TrackerLine({ line }: { line: AgentTrackerLine | undefined }) {
 export function AgentProfile({
   slug,
   onBack,
-  onOpenWindow = openChatWindow,
-  wm = false,
   onOpenMenu,
   menuOpen = false,
 }: {
   slug: string;
-  /** Back to the Fleet page (the new shell: to Team). */
+  /** Back to the Team page. */
   onBack: () => void;
-  /** Select an agent's chat window (the box made or found it). */
-  onOpenWindow?: (tmuxSession: string, windowIndex: number) => Promise<void>;
-  /**
-   * The new shell's agent page (UI build plan row 20): the same tabs, but you talk to Manta, not to the agent. No Chat and no New conversation; **Update <name>…** types "Update <slug> to " into
-   * Manta's conversation; the conversations tab is "Past conversations", read-only. Off, this page is exactly today's.
-   */
-  wm?: boolean;
   /** The narrow layout's ≡ (the sidebar is behind it): drawn in the top bar when given. */
   onOpenMenu?: () => void;
   menuOpen?: boolean;
@@ -115,9 +102,7 @@ export function AgentProfile({
   // the tab's count only (no last lines: the tab reads those itself when it is shown)
   const conversations = useAgentConversations();
   const [tab, setTab] = useState<ProfileTab>("overview");
-  const [startingNew, setStartingNew] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [openingChat, setOpeningChat] = useState(false);
   const [updating, setUpdating] = useState(false);
   const leadSlug = useLeadSlug();
   const base = useId();
@@ -140,31 +125,21 @@ export function AgentProfile({
 
   const p = profile.data;
   const name = p?.info.name || slug;
-  const shell = (body: ReactNode) =>
-    wm ? (
-      <div className="wm-screen wm-agent" data-screen="wm-agent">
-        <div className="wm-top">
-          {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
-          <nav aria-label="Breadcrumbs" className="wm-crumbs" data-testid="agents-crumbs">
-            <button type="button" className="wm-link wm-crumb" onClick={onBack}>
-              Team
-            </button>
-            <span aria-hidden="true">/</span>
-            <b aria-current="page">{name}</b>
-          </nav>
-        </div>
-        <div className="wm-page">{body}</div>
+  const shell = (body: ReactNode) => (
+    <div className="wm-screen wm-agent" data-screen="wm-agent">
+      <div className="wm-top">
+        {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+        <nav aria-label="Breadcrumbs" className="wm-crumbs" data-testid="agents-crumbs">
+          <button type="button" className="wm-link wm-crumb" onClick={onBack}>
+            Team
+          </button>
+          <span aria-hidden="true">/</span>
+          <b aria-current="page">{name}</b>
+        </nav>
       </div>
-    ) : (
-    <div className="manta-agents-pane manta-agents-profile flex h-full w-full flex-col bg-bg" data-screen="agents-profile">
-      <AgentsHeader>
-        <Crumbs trail={[{ label: "Agents", onClick: onBack }]} current={name} />
-      </AgentsHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <PageColumn>{body}</PageColumn>
-      </div>
+      <div className="wm-page">{body}</div>
     </div>
-    );
+  );
 
   if (!p) {
     return shell(
@@ -181,7 +156,7 @@ export function AgentProfile({
             Try again
           </Button>
           <Button tone="ghost" onClick={onBack}>
-            {wm ? "Back to the Team" : "Back to the Fleet"}
+            Back to the Team
           </Button>
         </div>
       ) : (
@@ -191,42 +166,11 @@ export function AgentProfile({
   }
 
   const { info } = p;
-  const isArchitect = info.role === "architect";
-
-  const openChat = async () => {
-    if (openingChat) return;
-    setOpeningChat(true);
-    setActionError(null);
-    try {
-      const r = await window.api.agentsOpenChat({ slug });
-      await onOpenWindow(r.tmuxSession, r.windowIndex);
-    } catch (e) {
-      setActionError(`Couldn't open ${info.name || slug}'s chat: ${errText(e)}`);
-    } finally {
-      setOpeningChat(false);
-    }
-  };
-
-  // Only Manta (the lead) can start a conversation here. A specialist's Chat opens the latest one it already has, so it shows only when it
-  // has one (the box refuses to make a first one, and its existing conversations stay readable on the Conversations tab).
+  // Only Manta (the lead) has no Update: the others are changed by saying so to Manta.
   const isLead = info.role === "lead";
-  const hasConversation = conversationsOf(conversations.data, slug).length > 0;
 
-  const startNew = async () => {
-    if (startingNew) return;
-    setStartingNew(true);
-    setActionError(null);
-    try {
-      await newConversation(slug);
-    } catch (e) {
-      setActionError(`Couldn't start a new conversation with ${info.name || slug}: ${errText(e)}`);
-    } finally {
-      setStartingNew(false);
-    }
-  };
-
-  // the new shell's one way to change an agent: say it to Manta, in Manta's conversation, with the sentence started for you (nothing is sent)
-  const canUpdate = wm && !isLead && typeof window.api.agentsOpenChat === "function";
+  // the one way to change an agent: say it to Manta, in Manta's conversation, with the sentence started for you (nothing is sent)
+  const canUpdate = !isLead && typeof window.api.agentsOpenChat === "function";
   const update = async () => {
     if (updating) return;
     setUpdating(true);
@@ -247,7 +191,7 @@ export function AgentProfile({
     </section>
   );
 
-  const wmHeader = (
+  const header = (
     <div className="flex flex-col gap-6">
       <div data-testid="profile-header">
         <h1 className="wm-agent-h1">
@@ -275,48 +219,6 @@ export function AgentProfile({
     </div>
   );
 
-  const header = (
-    <div className="flex flex-col gap-6">
-      <div className="flex items-start gap-4" data-testid="profile-header">
-        <AgentBadge size="lg" agent={{ name: info.name, slug: info.slug, color: info.color }} />
-        <div className="min-w-0 flex-1">
-          <h1 className="m-0 text-display font-semibold text-text">{info.name || slug}</h1>
-          {!info.error && (
-            <div data-testid="profile-facts" className="mt-1 flex flex-wrap text-label text-text-faint [&>span+span]:before:mx-2 [&>span+span]:before:text-text-quiet [&>span+span]:before:[content:'·'_/_'']">
-              {factsLine(p).map((f) => (
-                <span key={f}>{f}</span>
-              ))}
-            </div>
-          )}
-          <p className="m-0 mt-3 max-w-[68ch] text-prose text-text">{info.description}</p>
-          {!info.error && <TrackerLine line={p.tracker} />}
-        </div>
-        {!info.error && (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-            {isArchitect ? (
-              <span className="max-w-[12.5rem] pt-1 text-right text-meta leading-snug text-text-faint">Works through Manta: ask in any chat.</span>
-            ) : (
-              <>
-                {isLead && (
-                  <Button tone="default" loading={startingNew} onClick={() => void startNew()} title={`Starts a fresh conversation with ${info.name || slug}; the others stay listed`}>
-                    New conversation
-                  </Button>
-                )}
-                {(isLead || hasConversation) && (
-                  <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={isLead ? `Opens your conversation with ${info.name || slug}` : `Opens your latest conversation with ${info.name || slug}`}>
-                    <MessageSquare size={14} aria-hidden="true" />
-                    Chat
-                  </Button>
-                )}
-              </>
-            )}
-          </div>
-        )}
-      </div>
-      {!info.error && howTo}
-    </div>
-  );
-
   const actionErrorLine = actionError && (
     <div role="alert" className="break-words text-meta text-danger" data-testid="profile-action-error">
       {actionError}
@@ -326,7 +228,7 @@ export function AgentProfile({
   if (info.error) {
     return shell(
       <div className="flex flex-col gap-4">
-        {wm ? wmHeader : header}
+        {header}
         <p role="alert" className="m-0 break-words text-label text-danger" data-testid="profile-invalid">
           This agent can't be used: {info.error}
         </p>
@@ -334,7 +236,7 @@ export function AgentProfile({
     );
   }
 
-  const shownTabs = profileTabs(p, { wm });
+  const shownTabs = profileTabs(p);
   const live = history.data ? appliedHistory(history.data).length : null;
   const count: Partial<Record<ProfileTab, number | null>> = {
     conversations: conversationsOf(conversations.data, slug).length || null,
@@ -364,7 +266,7 @@ export function AgentProfile({
 
   return shell(
     <div className="flex flex-col gap-6 [container-type:inline-size]">
-      {wm ? wmHeader : header}
+      {header}
       {actionErrorLine}
       <div>
         <div role="tablist" aria-label={`${info.name || slug}`} className="manta-agents-tabs flex gap-5 overflow-x-auto border-b border-border text-label">
@@ -395,7 +297,7 @@ export function AgentProfile({
         </div>
         {panel("overview", <AgentOverview name={info.name || slug} instructions={p.instructions ?? ""} />)}
         {/* read only while this tab is showing: the list asks the box for each conversation's last line */}
-        {panel("conversations", tab === "conversations" ? <AgentConversationsTab agent={{ slug, name: info.name || slug, color: info.color }} readOnly={wm} /> : null)}
+        {panel("conversations", tab === "conversations" ? <AgentConversationsTab agent={{ slug, name: info.name || slug, color: info.color }} /> : null)}
         {panel("skills", <AgentSkills name={info.name || slug} skills={p.skills ?? []} />)}
         {panel("seats", <AgentSeats profile={p} projects={projects.data ?? null} fleet={fleet.data ?? null} onChanged={reloadAll} />)}
         {panel(

@@ -16,7 +16,7 @@ import { resetPackageAgentsForTest } from "../packageAgents";
 import { resetGroupExpansion } from "../toolGroupExpansion";
 import { viewed } from "../testRunViews";
 import { T as FIXTURE_T, asst, text, tool, user } from "./stepsFixtures";
-import { clearSwitch, domOf, installWithSwitch, openAsProject, projectApi, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
+import { domOf, installWork, openAsProject, projectApi, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
 import { resetTaskRefsForTest } from "./chatRefs";
 import { closeWorkItem, useWorkItemRef } from "./taskPanelStore";
 
@@ -87,7 +87,6 @@ beforeEach(() => {
 afterEach(() => {
   h?.unmount();
   h = null;
-  clearSwitch();
 });
 
 const { q, qa, press } = domOf(() => h);
@@ -115,9 +114,9 @@ function mountWith(over: { cards?: BackgroundCard[]; messages?: OpencodeMessage[
 }
 const useStoreProjects = () => [{ tmuxSession: "envie", defaultCwd: "~", windows: [{ index: 0, name: "Manta", opencodeSessionId: "s1" }], attached: false }];
 
-describe("status lines replace the run cards (switch on)", () => {
+describe("status lines replace the run cards ", () => {
   it("draws a pill for a running task, in place of the run card; it expands on its own and says who ran it on what", async () => {
-    await installWithSwitch(true, { ...feedApi(), opencodeModels: () => Promise.resolve(MODELS) });
+    await installWork({ ...feedApi(), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith();
     await settle();
@@ -136,7 +135,7 @@ describe("status lines replace the run cards (switch on)", () => {
   });
 
   it("opens the task panel on the task: its number is a button (P2's openWorkItem), known from the project's live runs", async () => {
-    await installWithSwitch(true, feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }) })); // the live run alone says which task it is
+    await installWork(feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }) })); // the live run alone says which task it is
     await openAsProject("envie");
     mountWith();
     await settle();
@@ -146,7 +145,7 @@ describe("status lines replace the run cards (switch on)", () => {
   });
 
   it("draws no number (and no button to nowhere) when the box's lists don't say which task it is", async () => {
-    await installWithSwitch(true, feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }));
+    await installWork(feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }));
     await openAsProject("envie");
     mountWith();
     await settle();
@@ -157,7 +156,7 @@ describe("status lines replace the run cards (switch on)", () => {
   });
 
   it("says the state in words and by logo: starting, paused, waiting on a question, failed to start, with the error in the body", async () => {
-    await installWithSwitch(true, feedApi());
+    await installWork(feedApi());
     await openAsProject("envie");
     mountWith({ cards: [card({ kind: "starting", key: "s" }), card({ key: "p", paused: true }), { kind: "failed", key: "f", jobId: "f", name: "x", createdAt: T0, error: "No slot free" } as BackgroundCard] });
     await settle();
@@ -168,17 +167,9 @@ describe("status lines replace the run cards (switch on)", () => {
     expect(q('[data-testid="background-failure"]')!.textContent).toBe("No slot free");
   });
 
-  it("with the switch off the run card is today's card, and nothing of the new line is drawn", async () => {
-    await installWithSwitch(false, feedApi());
-    await openAsProject("envie");
-    mountWith();
-    await settle();
-    expect(q('[data-testid="background-card"]')).not.toBeNull();
-    expect(q(".wm-st")).toBeNull();
-  });
 });
 
-describe("a finished task is a status line (switch on)", () => {
+describe("a finished task is a status line ", () => {
   const result = (over: Record<string, unknown> = {}): OpencodeMessage =>
     ({
       info: { id: "r1", sessionID: "s1", role: "assistant", time: { created: T0 + 60_000 }, background: true },
@@ -200,7 +191,7 @@ describe("a finished task is a status line (switch on)", () => {
     }) as unknown as OpencodeMessage;
 
   it("replaces the finished card: 'done', who and what, the report and the autonomy lines in its body; Open session as before", async () => {
-    await installWithSwitch(true, { ...feedApi(), opencodeModels: () => Promise.resolve(MODELS) });
+    await installWork({ ...feedApi(), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith({ cards: [], messages: convo([result()]), job: job({ status: "done" }) });
     await settle();
@@ -213,7 +204,7 @@ describe("a finished task is a status line (switch on)", () => {
   });
 
   it("a task that needs a decision says so, and a failed one says failed", async () => {
-    await installWithSwitch(true, feedApi());
+    await installWork(feedApi());
     await openAsProject("envie");
     mountWith({ cards: [], messages: convo([result({ endedBlocked: true })]), job: job({ status: "done" }) });
     await settle();
@@ -225,14 +216,6 @@ describe("a finished task is a status line (switch on)", () => {
     expect(q(".wm-st-text")!.textContent).toBe("Fix the table · failed");
   });
 
-  it("with the switch off the finished card is today's card", async () => {
-    await installWithSwitch(false, feedApi());
-    await openAsProject("envie");
-    mountWith({ cards: [], messages: convo([result()]), job: job({ status: "done" }) });
-    await settle();
-    expect(q('[data-testid="background-result-card"]')).not.toBeNull();
-    expect(q(".wm-st")).toBeNull();
-  });
 });
 
 describe("the steps list names the agent and the model of a task it started (part 1 review note)", () => {
@@ -245,7 +228,7 @@ describe("the steps list names the agent and the model of a task it started (par
   ];
 
   it("shows the number (a button), the agent's name and the model's name, in the row", async () => {
-    await installWithSwitch(true, { ...feedApi(), opencodeModels: () => Promise.resolve(MODELS) });
+    await installWork({ ...feedApi(), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith({ cards: [], messages: started() });
     await settle();
@@ -257,7 +240,7 @@ describe("the steps list names the agent and the model of a task it started (par
   });
 
   it("says only what is known: the call's agent and model without a number when the lists have no such task", async () => {
-    await installWithSwitch(true, { ...feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
+    await installWork({ ...feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith({ cards: [], messages: started(), job: null });
     await settle();
@@ -268,7 +251,7 @@ describe("the steps list names the agent and the model of a task it started (par
 
   it("a task an agent started names no agent and no model in its call: the job store says them, and without it only the title is said", async () => {
     const own = [user("u1", "go"), asst("a1", [tool("a1", "agent_start_task", { title: "Fix the table", project: "envie-0a1b2c3d4e" }, "completed", 'Started "Fix the table" in Envie (task 1a2b3c4d, branch agent/dev/x). Its result will arrive as a later message.'), text("a1", "ok")])];
-    await installWithSwitch(true, { ...feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
+    await installWork({ ...feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith({ cards: [], messages: own });
     await settle();
@@ -291,7 +274,7 @@ describe("the steps list names the agent and the model of a task it started (par
     ];
     // another dev run started at the very moment the call ran: the feed has it, the queued job is not it
     const rows = [{ ...FEED_ROW, at: FIXTURE_T + 2_000, jobId: "job_0a1b2c3d-1111-4222-8333-777788889999" }];
-    await installWithSwitch(true, { ...feedApi({ workActivity: () => Promise.resolve({ rows, nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
+    await installWork({ ...feedApi({ workActivity: () => Promise.resolve({ rows, nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith({ cards: [], messages: queued, job: null });
     await settle();
@@ -304,7 +287,7 @@ describe("the steps list names the agent and the model of a task it started (par
   it("the same call whose job IS the run in the feed shows its number", async () => {
     const JOB = "job_0a1b2c3d-1111-4222-8333-777788889999";
     const msgs = [user("u1", "go"), asst("a1", [tool("a1", "agent_handoff", { agent: "dev", title: "Fix the table", brief: "b" }, "completed", `Handed to Dev (job ${JOB}). Its result will arrive as a later message.`), text("a1", "ok")])];
-    await installWithSwitch(true, { ...feedApi({ workActivity: () => Promise.resolve({ rows: [{ ...FEED_ROW, jobId: JOB, at: T0 + 999_000 }], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
+    await installWork({ ...feedApi({ workActivity: () => Promise.resolve({ rows: [{ ...FEED_ROW, jobId: JOB, at: T0 + 999_000 }], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith({ cards: [], messages: msgs, job: null });
     await settle();
@@ -316,7 +299,7 @@ describe("the steps list names the agent and the model of a task it started (par
 
 describe("a step row opens its run's tool output, in place", () => {
   it("each row is a disclosure on the run's id: its call's output shows under it, and closes again", async () => {
-    await installWithSwitch(true, feedApi());
+    await installWork(feedApi());
     await openAsProject("envie");
     mountWith({ cards: [], messages: [user("u1", "look"), asst("a1", [tool("a1", "bash", { command: "ls" }, "completed", "THE COMMAND OUTPUT"), text("a1", "Read it.")])] });
     await settle();
@@ -334,7 +317,7 @@ describe("a step row opens its run's tool output, in place", () => {
   });
 
   it("a row that started tasks keeps its task buttons outside the head (no button inside a button) and opens the run's cards", async () => {
-    await installWithSwitch(true, feedApi());
+    await installWork(feedApi());
     await openAsProject("envie");
     const msgs = [user("u1", "go"), asst("a1", [tool("a1", "agent_handoff", { agent: "dev", title: "Fix the table", brief: "b" }, "completed", "Handed to Dev (job 1a2b3c4d). ok"), text("a1", "ok")])];
     mountWith({ cards: [], messages: msgs });

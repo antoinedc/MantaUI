@@ -21,13 +21,11 @@ const needsRead = (data: NeedsYou | null): AgentsRead<NeedsYou> => ({ data, erro
 describe("Home", () => {
   let h: Harness | null = null;
   let api: MockApi;
-  let onOpenNeedsPage: ReturnType<typeof vi.fn>;
   let onOpenProject: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     resetStore();
     useStore.setState({ drafts: [], activeDraftId: null });
-    onOpenNeedsPage = vi.fn();
     onOpenProject = vi.fn();
   });
   afterEach(() => {
@@ -38,7 +36,7 @@ describe("Home", () => {
 
   const open = async (overrides: Record<string, unknown> = {}, needs: NeedsYou | null = needsData({ questions: [question()] })) => {
     ({ api } = installMockApi({ workHome: () => Promise.resolve(homeData()), artifactsReady: () => Promise.resolve({ rows: [art()], counts: { byProject: { envie: 1 }, total: 1 } }), agentsList: () => Promise.resolve([]), ...overrides }));
-    h = mount(<Home needs={needsRead(needs)} onOpenNeedsPage={onOpenNeedsPage as () => void} onOpenProject={onOpenProject as () => void} />);
+    h = mount(<Home needs={needsRead(needs)} onOpenNeed={() => {}} onOpenProject={onOpenProject as () => void} />);
     await h.flush();
   };
   const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
@@ -67,7 +65,7 @@ describe("Home", () => {
       h!.unmount();
       const onOpenMenu = vi.fn();
       ({ api } = installMockApi({ workHome: () => Promise.resolve(homeData()), artifactsReady: () => Promise.resolve({ rows: [], counts: { byProject: {}, total: 0 } }), agentsList: () => Promise.resolve([]) }));
-      h = mount(<Home needs={needsRead(needsData())} onOpenNeedsPage={() => {}} onOpenProject={() => {}} onOpenMenu={onOpenMenu} />);
+      h = mount(<Home needs={needsRead(needsData())} onOpenNeed={() => {}} onOpenProject={() => {}} onOpenMenu={onOpenMenu} />);
       await h.flush();
       await press(q('.wm-top [aria-label="Menu"]')!);
       expect(onOpenMenu).toHaveBeenCalledTimes(1);

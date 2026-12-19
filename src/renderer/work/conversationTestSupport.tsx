@@ -1,4 +1,4 @@
-// Test support for the work-modes conversation (P6): the switch, and a mounted transcript. Not shipped (only tests import it).
+// Test support for the work-modes conversation (P6): a box with the work reads, and a mounted transcript. Not shipped (only tests import it).
 
 import { act, createRef } from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
@@ -10,15 +10,13 @@ import type { TranscriptProps } from "../Transcript";
 import { openProject } from "../shell/openProject";
 import { WORK_READS_CAPABILITY } from "./workModes";
 
-/** What a current box advertises, with or without the work-modes reads. */
-const CAPABILITIES = ["chat-cards-1", "accounts-copy-1", "forge-pr-view-1", "forge-diff-view-1", "forge-inbox-view-1", "forge-messages-1", "transcript-runs-1"];
+/** What a current box advertises. */
+const CAPABILITIES = ["chat-cards-1", "accounts-copy-1", "forge-pr-view-1", "forge-diff-view-1", "forge-inbox-view-1", "forge-messages-1", "transcript-runs-1", WORK_READS_CAPABILITY];
 
-/** Install the mock api with the work-modes switch on (`?ui=wm` and the box offers `work-reads-1`) or off, and let the capability read land. */
-export async function installWithSwitch(on: boolean, overrides: Record<string, unknown> = {}, absent: string[] = []) {
-  window.history.replaceState({}, "", on ? "/?ui=wm" : "/");
+/** Install the mock api for a box that offers the work reads, and let the capability read land. */
+export async function installWork(overrides: Record<string, unknown> = {}, absent: string[] = []) {
   const mock = installMockApi({
-    getServerVersion: () =>
-      Promise.resolve({ version: "0.0.0", minClient: "0.0.0", opencodeVersion: "0.0.0", capabilities: on ? [...CAPABILITIES, WORK_READS_CAPABILITY] : CAPABILITIES }),
+    getServerVersion: () => Promise.resolve({ version: "0.0.0", minClient: "0.0.0", opencodeVersion: "0.0.0", capabilities: CAPABILITIES }),
     ...overrides,
   }, { absent });
   await act(async () => {
@@ -26,8 +24,6 @@ export async function installWithSwitch(on: boolean, overrides: Record<string, u
   });
   return mock;
 }
-
-export const clearSwitch = (): void => window.history.replaceState({}, "", "/");
 
 // One entry-motion gate per mounted transcript, as ChatPanel keeps (a fresh one per render would reset it); `resetTranscriptMotion` before each mount.
 const motionStateRef: { current: EntryMotionState | null } = { current: null };

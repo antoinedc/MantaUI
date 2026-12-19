@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import { installCanvasStub, installMockApi, installDialogPolyfill, mount, resetStore, type Harness } from "./testHarness";
 import { useStore } from "./store";
-import { setWorkModesConfig } from "./work/workModes";
 import { countsData, homeData } from "./work/homeFixtures";
 import { resetPackageAgentsForTest } from "./packageAgents";
 
@@ -36,11 +35,9 @@ describe("App — the Team row (P7)", () => {
     h?.unmount();
     h = null;
     window.history.replaceState({}, "", "/");
-    setWorkModesConfig(false);
   });
 
-  const mountApp = async (on: boolean) => {
-    window.history.replaceState({}, "", on ? "/?ui=wm" : "/");
+  const mountApp = async () => {
     installMockApi({
       apiVersion: () => Promise.resolve({ capabilities: ["work-reads-1"] }),
       workCounts: () => Promise.resolve(countsData()),
@@ -63,8 +60,8 @@ describe("App — the Team row (P7)", () => {
   };
   const rail = (label: RegExp) => [...h!.container.querySelectorAll<HTMLElement>("nav.wm-side button")].find((b) => label.test(b.textContent ?? ""))!;
 
-  it("on: Team opens the new Team page, and an agent's name opens the new agent page, which goes back to Team", async () => {
-    await mountApp(true);
+  it("Team opens the new Team page, and an agent's name opens the new agent page, which goes back to Team", async () => {
+    await mountApp();
     expect(document.documentElement.getAttribute("data-ui")).toBe("wm");
     await press(rail(/^Team/));
     expect(q('[data-screen="wm-team"]')).toBeTruthy();
@@ -79,17 +76,10 @@ describe("App — the Team row (P7)", () => {
   });
 
   it("Home takes the page back from Team", async () => {
-    await mountApp(true);
+    await mountApp();
     await press(rail(/^Team/));
     await press(rail(/^Home/));
     expect(q('[data-screen="wm-team"]')).toBeNull();
     expect(q('[data-screen="wm-home"]')).toBeTruthy();
-  });
-
-  it("off: nothing of the new Team exists, and the sidebar's Agents section is today's", async () => {
-    await mountApp(false);
-    expect(document.documentElement.hasAttribute("data-ui")).toBe(false);
-    expect(q('[data-screen="wm-team"]')).toBeNull();
-    expect(q('[data-testid="agents-section"]')).toBeTruthy();
   });
 });

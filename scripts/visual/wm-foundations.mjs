@@ -184,7 +184,7 @@ const SPECS = [
     id: "status-logo",
     title: "Status logo: run · ok · you · wait · bad · queued · idle",
     ready: '[data-gallery="logos"]',
-    final: '[data-testid="wm-gallery"][data-switch="on"]',
+    final: '[data-testid="wm-gallery"]',
     region: '[data-gallery="logos"]',
     mockupRegion: "#wmspec-logos",
     mockupActions: async (page) => {

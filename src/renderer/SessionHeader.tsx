@@ -259,7 +259,7 @@ export function SessionHeader({
   // Explorer with no owning window is not rendered.
   const rightPanel = useShownRightPanel(sessionId ?? null);
   const panelOwnsRightEdge =
-    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || rightPanel === "topics" || (rightPanel === "explorer" && hasOwnerWindow));
+    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || (rightPanel === "explorer" && hasOwnerWindow));
   // The Explorer's Expanded mode folds this header away; its top bar then
   // carries the sidebar restore button instead, so exactly one copy shows.
   const explorerExpanded = useExplorerExpanded(sessionId ?? null) && hasOwnerWindow;

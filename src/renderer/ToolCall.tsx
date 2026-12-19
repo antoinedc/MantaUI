@@ -4,6 +4,8 @@
 // per-tool body views:
 //   - AssistantPart: switches on part.type (text / reasoning / tool / patch /
 //     file) and delegates tool parts to ToolCall.
+//   - TaskCard: the subagent card (./TaskCard, BET-636), which renders the child transcript inline using MessageRow (an intentional module cycle that is safe
+//     because both references are used only at render time).
 //   - ToolCall: switches on the tool name and dispatches to a *Body renderer,
 //     wrapped in the ToolCard primitive (BET-636).
 //   - ToolOutput / UnifiedDiff / Collapsible*: shared output presenters.
@@ -32,6 +34,7 @@ import {
 import { ToolCard } from "./ToolCard";
 import { MediaBody } from "./MediaBody";
 import { OutputWell } from "./OutputWell";
+import { TaskCard } from "./TaskCard";
 import { isBackgroundResultPart } from "./backgroundRun";
 import { ResultStatusLine } from "./work/TaskStatusLine";
 import { CardMount } from "./components/CardMount";
@@ -388,6 +391,8 @@ function ToolBody({
     case "webfetch":
     case "web_fetch":
       return <WebFetchBody state={state} />;
+    case "task":
+      return <TaskCard state={state} />;
     default: {
       // Unknown tool — show output (if any) as a generic block. Falls back to
       // the live metadata.output stream while running so any long-running tool

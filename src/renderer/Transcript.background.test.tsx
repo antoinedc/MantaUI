@@ -273,16 +273,6 @@ describe("grouped background updates in the transcript (B)", () => {
     expect(h.container.textContent).toContain("Dev finished.");
   });
 
-  it("respects topic focus: only the focused topic's events are grouped", () => {
-    const all = [...check(0, "a"), ...check(1, "b"), ...check(2, "c"), user("u9", "unrelated"), ...check(3, "d")];
-    const focusIds = new Set(["s0", "a0", "s2", "a2"]);
-    const topics = { sessionId: "s1", focusIds, hiddenIds: new Set<string>(), extras: new Map(), resultParts: new Map(), embedResults: false, canMove: false, since: null, scrollToSinceToken: null, firstUse: null, header: null } as unknown as TranscriptProps["topics"];
-    h = mount(<Transcript {...props(all, { topics })} />);
-    expect(groups(h)).toHaveLength(1);
-    expect(groups(h)[0].dataset.count).toBe("2");
-    expect(h.container.textContent).not.toContain("unrelated");
-  });
-
   it("with no recorded origin (an older box) nothing is grouped: every message is drawn as typed text", () => {
     const plain = (n: number) => [user(`s${n}`, `Check ${n}.`, undefined, T0 + n * 60_000), reply(`a${n}`, "ok", T0 + n * 60_000 + 1000)];
     h = mount(<Transcript {...props([...plain(0), ...plain(1), ...plain(2)])} />);

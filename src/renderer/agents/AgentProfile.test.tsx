@@ -66,13 +66,11 @@ describe("AgentProfile", () => {
   let h: Harness | null = null;
   let api: MockApi;
   const onBack = vi.fn();
-  const onOpenWindow = vi.fn(() => Promise.resolve());
 
   beforeEach(() => {
     resetStore({ jobs: {}, drafts: [], projects: [], activeProjectName: null });
     resetPackageAgentsForTest();
     onBack.mockClear();
-    onOpenWindow.mockClear();
   });
   afterEach(() => {
     h?.unmount();
@@ -90,7 +88,7 @@ describe("AgentProfile", () => {
       agentsAutonomyGet: () => Promise.resolve({ mode: "balanced", overrides: {}, effective: { learn_preference: "tell" } }),
       ...overrides,
     }));
-    h = mount(<AgentProfile slug={slug} onBack={onBack} onOpenWindow={onOpenWindow} />);
+    h = mount(<AgentProfile slug={slug} onBack={onBack} />);
     await h.flush();
     await h.flush();
   }
@@ -138,8 +136,8 @@ describe("AgentProfile", () => {
     it("breadcrumbs, name, description", async () => {
       await open();
       const crumbs = q('[data-testid="agents-crumbs"]')!;
-      expect(crumbs.textContent).toBe("AgentsSEO");
-      await click(btn("Agents", crumbs));
+      expect(crumbs.textContent).toBe("Team/SEO");
+      await click(btn("Team", crumbs));
       expect(onBack).toHaveBeenCalled();
       const head = q('[data-testid="profile-header"]')!;
       expect(head.querySelector("h1")?.textContent).toBe("SEO");
@@ -166,64 +164,8 @@ describe("AgentProfile", () => {
       expect(q('[data-testid="profile-howto"]')!.textContent).toContain("Nothing written yet. Add it in Settings.");
     });
 
-    const SEO_CONV = { id: "ses_1", slug: "seo", title: "Fix the sitemap", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] };
-    const MANTA_INFO = info({ slug: "manta", name: "Manta", role: "lead", isolation: "none" });
-    const asManta = { agentsProfile: () => Promise.resolve(profile({ info: MANTA_INFO })) };
-
-    it("a specialist's only button is Chat, and only while it already has a conversation — no New conversation, no first chat, no 'Change via Manta', no 'Mention in a chat'", async () => {
-      await open({ agentsConversations: () => Promise.resolve({ conversations: [SEO_CONV] }) });
-      const head = q('[data-testid="profile-header"]')!;
-      expect([...head.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["Chat"]);
-      expect(h!.container.textContent).not.toMatch(/New conversation|Change via Manta|Mention in a chat/);
-    });
-
-    it("a specialist with no conversation has no Chat button at all (nothing starts one); older conversations of other agents don't count", async () => {
-      await open({ agentsConversations: () => Promise.resolve({ conversations: [{ ...SEO_CONV, id: "ses_2", slug: "dev" }] }) });
-      expect([...q('[data-testid="profile-header"]')!.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual([]);
-      h!.unmount();
-      await open({ agentsConversations: () => Promise.resolve({ conversations: [] }) });
-      expect(btn("Chat")).toBeUndefined();
-      expect(h!.container.textContent).not.toMatch(/New conversation/);
-    });
-
-    it("Manta (the lead) keeps New conversation and Chat, with or without a conversation", async () => {
-      await open({ ...asManta, agentsConversations: () => Promise.resolve({ conversations: [] }) }, "manta");
-      const head = q('[data-testid="profile-header"]')!;
-      expect([...head.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["New conversation", "Chat"]);
-    });
-
-    it("New conversation (Manta's) starts one with nothing to confirm; a refusal says why on the page", async () => {
-      await open({ ...asManta, agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) }, "manta");
-      await click(btn("New conversation"));
-      expect(api.calls.agentsClearChat).toEqual([[{ slug: "manta" }]]);
-      expect(q('[data-testid="profile-action-error"]')!.textContent).toBe("Couldn't start a new conversation with Manta: OpenCode didn't start a chat for this agent");
-    });
-
-    it("Chat opens the agent's latest conversation; a refusal says why on the page", async () => {
-      const conversations = () => Promise.resolve({ conversations: [SEO_CONV] });
-      await open({ agentsConversations: conversations, agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
-      await click(btn("Chat"));
-      expect(api.calls.agentsOpenChat).toEqual([[{ slug: "seo" }]]);
-      expect(onOpenWindow).toHaveBeenCalledWith("manta-agents", 3);
-      h!.unmount();
-      await open({ agentsConversations: conversations, agentsOpenChat: () => Promise.reject(new Error("opencode is not running")) });
-      await click(btn("Chat"));
-      expect(q('[data-testid="profile-action-error"]')?.textContent).toContain("opencode is not running");
-      expect(q('[data-testid="profile-action-error"]')?.getAttribute("role")).toBe("alert");
-    });
-
-    it("a window that fails to open is reported too", async () => {
-      onOpenWindow.mockRejectedValueOnce(new Error("its chat window did not appear — try again"));
-      await open({ agentsConversations: () => Promise.resolve({ conversations: [SEO_CONV] }), agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
-      await click(btn("Chat"));
-      expect(q('[data-testid="profile-action-error"]')?.textContent).toContain("did not appear");
-    });
-
-    it("the Architect has no Chat button: it says it works through Manta, and has no Seats tab", async () => {
+    it("the Architect has no Seats tab (it works in every project)", async () => {
       await open({ agentsProfile: () => Promise.resolve(profile({ info: info({ slug: "architect", name: "Architect", role: "architect" }), seats: [] })) }, "architect");
-      expect(btn("Chat")).toBeUndefined();
-      expect(q('[data-testid="profile-header"]')!.textContent).toContain("Works through Manta: ask in any chat.");
-      expect(qa('[role="tab"]').map((t) => t.textContent)).not.toContain("Seats");
       expect(qa('[role="tab"]').some((t) => (t.textContent ?? "").startsWith("Seats"))).toBe(false);
     });
   });
@@ -250,9 +192,9 @@ describe("AgentProfile", () => {
   describe("tabs", () => {
     it("Overview · Skills · Seats · Learned · History · Research · Settings, with counts; Overview selected, the other panels hidden", async () => {
       await open({ agentsProfile: () => Promise.resolve(profile({ learned: [], skills: [{ name: "audit", description: "d", files: 1, bytes: 10, provenance: null }] })) });
-      expect(qa('[role="tab"]').map((t) => t.textContent)).toEqual(["Overview", "Conversations", "Skills 1", "Seats 2", "Learned", "History 2", "Research 2", "Settings"]);
+      expect(qa('[role="tab"]').map((t) => t.textContent)).toEqual(["Overview", "Past conversations", "Skills 1", "Seats 2", "Learned", "History 2", "Research 2", "Settings"]);
       expect(tab("Overview").getAttribute("aria-selected")).toBe("true");
-      for (const n of ["Conversations", "Skills", "Seats", "Learned", "History", "Research", "Settings"]) expect(panel(n).hidden).toBe(true);
+      for (const n of ["Past conversations", "Skills", "Seats", "Learned", "History", "Research", "Settings"]) expect(panel(n).hidden).toBe(true);
       expect(panel("Overview").hidden).toBe(false);
     });
 
@@ -273,9 +215,9 @@ describe("AgentProfile", () => {
           el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
         });
       await key(tab("Overview"), "ArrowRight");
-      expect(tab("Conversations").getAttribute("aria-selected")).toBe("true");
-      expect(document.activeElement).toBe(tab("Conversations"));
-      await key(tab("Conversations"), "ArrowRight");
+      expect(tab("Past conversations").getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tab("Past conversations"));
+      await key(tab("Past conversations"), "ArrowRight");
       expect(tab("Skills").getAttribute("aria-selected")).toBe("true");
       await key(tab("Skills"), "End");
       expect(tab("Settings").getAttribute("aria-selected")).toBe("true");
@@ -293,19 +235,19 @@ describe("AgentProfile", () => {
         { id: "ses_2", slug: "dev", title: "Not SEO's", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] },
       ];
       await open({ agentsConversations: () => Promise.resolve({ conversations }) });
-      await click(tab("Conversations"));
-      expect(tab("Conversations").getAttribute("aria-selected")).toBe("true");
-      expect(panel("Conversations").hidden).toBe(false);
+      await click(tab("Past conversations"));
+      expect(tab("Past conversations").getAttribute("aria-selected")).toBe("true");
+      expect(panel("Past conversations").hidden).toBe(false);
       expect(qa('[data-testid="conversation-row"]').map((r) => r.getAttribute("data-id"))).toEqual(["ses_1"]);
     });
 
     it("the Conversations tab carries the agent's count, and reads each conversation's last line only once it is shown", async () => {
       const conversations = [1, 2, 3].map((i) => ({ id: `ses_${i}`, slug: "seo", title: `T${i}`, createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] }));
       await open({ agentsConversations: () => Promise.resolve({ conversations }) });
-      expect(tab("Conversations").textContent).toBe("Conversations 3");
+      expect(tab("Past conversations").textContent).toBe("Past conversations 3");
       expect(api.calls.agentsConversations).toEqual([[{ lines: false }]]); // the count: no lines
       expect(qa('[data-testid="conversation-row"]')).toHaveLength(0);
-      await click(tab("Conversations"));
+      await click(tab("Past conversations"));
       expect(qa('[data-testid="conversation-row"]')).toHaveLength(3);
       expect(api.calls.agentsConversations!.some((c) => (c[0] as { lines: boolean }).lines === true)).toBe(true);
     });

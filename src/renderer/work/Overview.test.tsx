@@ -75,7 +75,7 @@ describe("Overview", () => {
     ));
     h = mount(
       <>
-        <Overview slug="envie" name="Envie" needs={needsRead(needs)} onOpenNeedsPage={() => {}} />
+        <Overview slug="envie" name="Envie" needs={needsRead(needs)} onOpenNeed={() => {}} />
         <WorkTaskPanel onShowWhere={onShowWhere as never} />
       </>,
     );
