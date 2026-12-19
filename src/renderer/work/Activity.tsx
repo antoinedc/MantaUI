@@ -18,18 +18,18 @@ import { useWorkRead } from "./useWorkRead";
 type Earlier = WorkProject["earlier"];
 
 function RowLi({ r, label, first, last, gap, project }: { r: RowView; label: string | null; first: boolean; last: boolean; gap: boolean; project: string }) {
+  // a long title or activity line is one line with an ellipsis (the whole text is in `title`, and in the task panel a press opens)
   const body = (
     <>
-      <span>
-        <span className="wm-t">
+      <span className="wm-bt">
+        <span className="wm-t wm-1line" title={r.title}>
           {r.number != null && <span className="wm-id">#{r.number}</span>}
           {r.title}
         </span>
         {r.sub && (
-          <>
-            <br />
-            <span className="wm-s">{r.sub}</span>
-          </>
+          <span className="wm-s wm-1line" title={r.sub}>
+            {r.sub}
+          </span>
         )}
       </span>
       <span className="wm-r">

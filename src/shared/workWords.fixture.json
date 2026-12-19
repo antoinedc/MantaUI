@@ -1,5 +1,5 @@
 {
-  "about": "Input facts → the status sentence. Shared by the server's tests and the iOS port. `until` times are written with the formatter `(ms) => \"@\" + ms`. `earlierCases`: the Earlier row's two lines from `work:project`'s `earlier` (time written with `(ms) => \"@\" + ms`). `modelCases`: a `provider/model` key and the client's catalogue → the label.",
+  "about": "Input facts → the status sentence. Shared by the server's tests and the iOS port. `until` times are written with the formatter `(ms) => \"@\" + ms`. `earlierCases`: the Earlier row's two lines from `work:project`'s `earlier` (time written with `(ms) => \"@\" + ms`). `modelCases`: a `provider/model` key and the client's catalogue → the label. `cardCases`: a project card's one line from the facts (`lastActiveAt` is when it last finished something; time written with `(ms) => \"@\" + ms`).",
   "cases": [
     {
       "name": "quiet, nothing waiting",
@@ -76,7 +76,7 @@
         "waits": [],
         "launchable": 0
       },
-      "sentence": "Nothing is running. 3 tasks are queued for a free slot."
+      "sentence": "Nothing is running. 3 tasks are waiting for a free slot (the box is busy)."
     },
     {
       "name": "waits on the budget and on slots, nothing running",
@@ -99,7 +99,7 @@
         ],
         "launchable": 0
       },
-      "sentence": "Nothing is running. 1 task is waiting for the background budget; 61 tasks are waiting for a free slot; nothing else is blocked."
+      "sentence": "Nothing is running. 1 task is waiting for the background budget; 61 tasks are waiting for a free slot (the box is busy); nothing else is blocked."
     },
     {
       "name": "a plan wait with no known reset",
@@ -170,7 +170,7 @@
       "sentence": "Nothing is running. 1 task couldn’t start: couldn't prepare the launch: Box has no folder on this box."
     },
     {
-      "name": "queued beside waits drops the 'nothing else' clause",
+      "name": "a queued task and a slot wait are one count, and drop the 'nothing else' clause",
       "facts": {
         "running": 1,
         "queued": 1,
@@ -186,7 +186,7 @@
         ],
         "launchable": 0
       },
-      "sentence": "Work is moving as planned. 1 task is running. 1 task is queued for a free slot. 4 tasks are waiting for a free slot."
+      "sentence": "Work is moving as planned. 1 task is running. 5 tasks are waiting for a free slot (the box is busy)."
     },
     {
       "name": "rows ready to start, nothing running",
@@ -238,7 +238,7 @@
           }
         ]
       },
-      "sentence": "Work is moving as planned. 1 task is running. 4 tasks are waiting for a free slot. 2 tasks couldn’t start: Couldn't attach notes to the task."
+      "sentence": "Work is moving as planned. 1 task is running. 4 tasks are waiting for a free slot (the box is busy). 2 tasks couldn’t start: Couldn't attach notes to the task."
     },
     {
       "name": "a fault without a reason",
@@ -505,6 +505,337 @@
       "key": "xai/grok-5",
       "catalogue": null,
       "label": "grok-5"
+    }
+  ],
+  "cardCases": [
+    {
+      "name": "failed comes first, before what needs you and what runs",
+      "facts": {
+        "running": 3,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 1,
+        "ready": 0,
+        "failedOpen": 2,
+        "waits": [],
+        "launchable": 0
+      },
+      "line": "2 tasks failed"
+    },
+    {
+      "name": "one failure",
+      "facts": {
+        "running": 0,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 1,
+        "waits": [],
+        "launchable": 0
+      },
+      "line": "1 task failed"
+    },
+    {
+      "name": "needs you comes before blocked and running",
+      "facts": {
+        "running": 1,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 2,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "plan",
+            "provider": "Codex",
+            "count": 3
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "2 decisions need you"
+    },
+    {
+      "name": "one decision",
+      "facts": {
+        "running": 0,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 1,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [],
+        "launchable": 0
+      },
+      "line": "1 decision needs you"
+    },
+    {
+      "name": "blocked on a task the box couldn't start",
+      "facts": {
+        "running": 0,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "other",
+            "count": 1,
+            "reason": "couldn't prepare the launch"
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "1 task couldn’t start"
+    },
+    {
+      "name": "a task the box couldn't start beats the running count and keeps it after",
+      "facts": {
+        "running": 2,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "other",
+            "count": 1
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "1 task couldn’t start · 2 running"
+    },
+    {
+      "name": "blocked on a plan, with its reset",
+      "facts": {
+        "running": 0,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "plan",
+            "provider": "Codex",
+            "count": 16,
+            "until": 1000
+          },
+          {
+            "kind": "slots",
+            "count": 3
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "Waiting for the Codex plan until @1000"
+    },
+    {
+      "name": "a plan wait beats the running count and keeps it after",
+      "facts": {
+        "running": 1,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "plan",
+            "provider": "Codex",
+            "count": 1
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "Waiting for the Codex plan · 1 running"
+    },
+    {
+      "name": "with the running count after it, a plan wait drops its reset time (it must fit the card)",
+      "facts": {
+        "running": 2,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "plan",
+            "provider": "Codex",
+            "count": 4,
+            "until": 1000
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "Waiting for the Codex plan · 2 running"
+    },
+    {
+      "name": "blocked on the background budget",
+      "facts": {
+        "running": 0,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "budget",
+            "count": 2
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "Waiting for the background budget"
+    },
+    {
+      "name": "the background budget beats the running count too",
+      "facts": {
+        "running": 3,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "budget",
+            "count": 2
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "Waiting for the background budget · 3 running"
+    },
+    {
+      "name": "blocked on a free slot says it once, in the one phrase",
+      "facts": {
+        "running": 0,
+        "queued": 1,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "slots",
+            "count": 10
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "11 tasks waiting for a free slot (the box is busy)"
+    },
+    {
+      "name": "queued alone is the same phrase",
+      "facts": {
+        "running": 0,
+        "queued": 1,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [],
+        "launchable": 0
+      },
+      "line": "1 task waiting for a free slot (the box is busy)"
+    },
+    {
+      "name": "running beats a slot wait: a busy box is not a blocked project",
+      "facts": {
+        "running": 3,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [
+          {
+            "kind": "slots",
+            "count": 10
+          }
+        ],
+        "launchable": 0
+      },
+      "line": "3 running"
+    },
+    {
+      "name": "running",
+      "facts": {
+        "running": 1,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [],
+        "launchable": 0
+      },
+      "line": "1 running"
+    },
+    {
+      "name": "rows ready to start, nothing running",
+      "facts": {
+        "running": 0,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [],
+        "launchable": 3
+      },
+      "line": "3 ready to start"
+    },
+    {
+      "name": "a quiet project with something launchable says it is ready to start, not that it is quiet",
+      "facts": {
+        "running": 0,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [],
+        "launchable": 1
+      },
+      "lastActiveAt": 1000,
+      "line": "1 ready to start"
+    },
+    {
+      "name": "quiet with a last time",
+      "facts": {
+        "running": 0,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [],
+        "launchable": 0
+      },
+      "lastActiveAt": 1000,
+      "line": "Quiet since @1000"
+    },
+    {
+      "name": "quiet, no time known",
+      "facts": {
+        "running": 0,
+        "queued": 0,
+        "finishedSinceLook": 0,
+        "needs": 0,
+        "ready": 0,
+        "failedOpen": 0,
+        "waits": [],
+        "launchable": 0
+      },
+      "line": "Quiet"
     }
   ]
 }
