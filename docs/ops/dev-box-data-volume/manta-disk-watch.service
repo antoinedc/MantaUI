@@ -1,0 +1,8 @@
+[Unit]
+Description=Manta disk watch - append volume/root free space and history DB sizes to a log (read-only)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/manta-disk-watch.sh
+Nice=10
+IOSchedulingClass=idle
