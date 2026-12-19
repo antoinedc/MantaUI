@@ -2,10 +2,14 @@
 // request store. Times are fixed; every expected value is worked out here from the fixture, never read back from the code's own output.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { statePath } from "../../shared/paths.mjs";
 import { feedFixture, T, MIN, HOUR, DAY, P } from "./feedFixture.mjs";
 import { input } from "./artifactFixture.mjs";
 import { WorkError, ACTIVITY_WINDOW_MS } from "./feed.mjs";
+import { createBoxWorkFeed } from "./feedWiring.mjs";
+import { createWorkVersions } from "./versions.mjs";
 
 const you = { kind: "you", id: "user" };
 const withFixture = (fn) => async () => { const w = feedFixture(); try { await fn(w); } finally { w.close(); } };
@@ -96,8 +100,7 @@ function earlierFixture(w) {
   const s = [1, 2, 3, 4, 5].map((i) => mk(i, `Shipped ${i}`));
   s.forEach((it, i) => w.event({ item: it.id, kind: "shipped", at: T - (i + 1) * HOUR })); // 1h, 2h, 3h, 4h, 5h ago
   w.event({ item: mk(6, "Shipped before the look").id, kind: "shipped", at: T - 7 * HOUR });
-  w.event({ item: mk(7, "Other project", "done").id, kind: "shipped", at: T - HOUR });
-  w.h.run("UPDATE item SET project_slug='other' WHERE number=7");
+  w.event({ item: w.item({ number: 7, title: "Other project", state: "done", project: "other" }).id, kind: "shipped", at: T - HOUR });
   const d = mk(8, "Decided");
   w.event({ item: d.id, kind: "answered", at: T - 30 * MIN, actor: you, data: { by: "you", choice: "Go" } });
   w.event({ item: d.id, kind: "answered", at: T - 40 * MIN, actor: you, data: { by: "you", answer: "Not now" } });
@@ -450,10 +453,39 @@ test("bad input is a 400 with a sentence", withFixture(async (w) => {
 }));
 
 // ------------------------------------------------------------------------------------------------------------------------------------------- load
-test("A9.3 the feed never imports the job store, the routines store, the opencode database or a transcript reader", () => {
-  for (const f of ["feed.mjs", "feedSql.mjs", "feedRpc.mjs"]) {
+test("A9.3 no file of the feed can read a store: no file-system, sqlite or process import, and none of the job store, the routines store, the opencode database or a transcript reader", () => {
+  for (const f of ["feed.mjs", "feedSql.mjs", "feedRpc.mjs", "feedWiring.mjs"]) {
     const src = readFileSync(new URL(`./${f}`, import.meta.url), "utf8");
     const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1]);
-    assert.deepEqual(imports.filter((m) => /delegate|routines|opencodeDb|dbTasks|jsonStore|opencode/.test(m)), [], `${f} imports`);
+    assert.deepEqual(imports.filter((m) => /delegate|routines|opencodeDb|dbTasks|jsonStore|opencode|^node:(fs|sqlite|child_process)|^(fs|child_process)(\/|$)/.test(m)), [], `${f} imports`);
+  }
+});
+
+test("A9.3 with the job store, the routines store and the opencode database made unreadable, every read still answers: the feed never opens them", async () => {
+  // a DIRECTORY where each file would be: opening it as a file throws at once, so a read that reached any of them would fail this test
+  const xdg = process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME = statePath("xdg"); // (where opencodeDb.mjs looks for opencode.db: inside the sandbox)
+  const trip = [statePath("delegate-jobs.json"), `${statePath("delegate-jobs.json")}.live`, statePath("routines.json"), join(statePath("xdg"), "opencode", "opencode.db")];
+  for (const p of trip) mkdirSync(p, { recursive: true });
+  const w = feedFixture();
+  try {
+    const it = w.item({ number: 1, title: "One", state: "active" });
+    w.run({ job: "j", item: it.id, startedAt: T - HOUR });
+    w.event({ item: it.id, kind: "shipped", at: T - MIN });
+    const calls = { scheduled: 0, agents: 0 };
+    const feed = createBoxWorkFeed({
+      store: w.fx.store, versions: createWorkVersions({ publish: () => {} }), artifacts: w.fx.book, liveLine: () => null,
+      scheduledWork: async () => { calls.scheduled++; return { routines: [] }; }, // the routines engine's own list: asked through the one-minute cache, never the file
+      projectOfDirectory: async () => null, listAgents: async () => { calls.agents++; return []; },
+    });
+    assert.equal((await feed.project({ project: P })).now.length, 1);
+    assert.equal((await feed.activity({ project: P })).rows.length, 3);
+    assert.equal((await feed.item({ item: it.id })).header.pill, "running");
+    assert.equal((await feed.project({ project: "other" })).now.length, 0);
+    assert.deepEqual(calls, { scheduled: 1, agents: 1 }, "the only reads outside the request store are the two engine lists, once a minute");
+  } finally {
+    w.close();
+    for (const p of trip) rmSync(p, { recursive: true, force: true });
+    if (xdg === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = xdg;
   }
 });

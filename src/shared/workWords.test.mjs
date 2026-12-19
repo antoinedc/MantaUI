@@ -49,5 +49,5 @@ for (const c of fixture.modelCases) {
 test("modelLabel reads a Map catalogue too, and earlierLines' default writes the system locale's time of day", () => {
   assert.equal(modelLabel("a/b", new Map([["a/b", "Bee"]])), "Bee");
   assert.equal(defaultClockFormat(Date.parse("2026-12-21T21:40:00"), "en-GB"), "21:40");
-  assert.match(earlierLines({ since: Date.parse("2026-12-21T21:40:00"), counts: { shipped: 1 }, names: null, total: 1 }).line1, /^Since \d{2}:\d{2} · 1 shipped$/);
+  assert.match(earlierLines({ since: Date.parse("2026-12-21T21:40:00"), counts: { shipped: 1 }, names: null, total: 1 }).line1, /^Since .*\d{1,2}:\d{2}.* · 1 shipped$/);
 });

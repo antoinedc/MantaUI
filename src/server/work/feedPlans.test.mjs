@@ -20,8 +20,8 @@ test("A9.1 the feed statements start from the indexes the design names", () => w
   assert.match(plan("liveRuns"), /SEARCH r USING INDEX item_run_live \(project_slug=\? AND status=\?\)/);
   assert.match(plan("waitingDispatches"), /SEARCH d USING INDEX dispatch_state \(state=\?\)/);
   assert.match(plan("openItems"), /SEARCH item USING INDEX item_project \(project_slug=\? AND state_category=\?\)/);
-  // the rare event kinds: a range of (kind, at), never the busy kinds
-  for (const name of ["shippedCount", "shippedNames", "decisionsCount", "decisionsNames"]) assert.match(plan(name), /SEARCH e USING (COVERING )?INDEX item_event_kind \(kind=\? AND at>\? AND at<\?\)/, name);
+  // the feed's event kinds: a range of (project, kind, at) of the project's own events, never another project's and never the busy kinds
+  for (const name of ["shippedCount", "shippedNames", "decisionsCount", "decisionsNames"]) assert.match(plan(name), /SEARCH e USING (COVERING )?INDEX item_event_feed \(project_slug=\? AND kind=\? AND at>\? AND at<\?\)/, name);
   for (const name of ["checksCount", "checksNames", "failedCount", "failedNames", "failedThenPassedCount"]) assert.match(plan(name), /item_run_ended \(project_slug=\? AND ended_at>\? AND ended_at<\?\)/, name);
   assert.match(plan("failedThenPassedCount"), /SEARCH n (EXISTS )?USING (COVERING )?INDEX item_run_item \(item_id=\? AND created_at>\?\)/);
   assert.match(plan("itemRuns"), /item_run_item \(item_id=\?\)/);
@@ -35,7 +35,7 @@ test("A9.1 every page of every source is an index range already in order: no sor
   for (const s of SOURCES) {
     for (const [shape, sql] of Object.entries(activityStatements()).filter(([k]) => k.startsWith(`${s.name}:`))) {
       const plan = planOf(h, sql).join(" | ");
-      const index = want[s.name] ?? "item_event_kind";
+      const index = want[s.name] ?? "item_event_feed";
       assert.match(plan, new RegExp(`SEARCH \\w+ USING (COVERING )?INDEX ${index} `), shape);
       if (!shape.endsWith(":count")) assert.doesNotMatch(plan, /TEMP B-TREE/, `${shape} sorts: ${plan}`);
     }

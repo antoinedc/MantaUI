@@ -165,9 +165,9 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
   function earlierOf(slug, since, t) {
     const n = (sql, ...args) => Number(handle.get(sql, ...args)?.n ?? 0);
     const raw = {
-      shipped: n(SQL.shippedCount, since, t, slug),
+      shipped: n(SQL.shippedCount, slug, since, t),
       checks: n(SQL.checksCount, slug, since, t),
-      decisions: n(SQL.decisionsCount, since, t, slug),
+      decisions: n(SQL.decisionsCount, slug, since, t),
       failed: n(SQL.failedCount, slug, since, t),
     };
     const counts = { ...Object.fromEntries(Object.entries(raw).filter(([, v]) => v > 0)) }; // a kind with nothing in it is absent
@@ -177,8 +177,8 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     const largest = KIND_ORDER.filter((k) => raw[k] > 0).sort((a, b) => raw[b] - raw[a])[0] ?? null;
     let names = null;
     if (largest) {
-      const rows = largest === "shipped" ? handle.all(SQL.shippedNames, since, t, slug, NAMES_FETCH)
-        : largest === "decisions" ? handle.all(SQL.decisionsNames, since, t, slug, NAMES_FETCH)
+      const rows = largest === "shipped" ? handle.all(SQL.shippedNames, slug, since, t, NAMES_FETCH)
+        : largest === "decisions" ? handle.all(SQL.decisionsNames, slug, since, t, NAMES_FETCH)
         : largest === "checks" ? handle.all(SQL.checksNames, slug, since, t, NAMES_FETCH)
         : handle.all(SQL.failedNames, slug, since, t, NAMES_FETCH);
       const seen = new Set();

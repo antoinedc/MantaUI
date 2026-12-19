@@ -20,8 +20,11 @@ const CLOSED = `json_extract(e.data,'$.state') IN ('done','dropped') AND NOT EXI
 /** The kinds of item event the task panel's history shows (one `kind IN` over one item's own events). */
 export const HISTORY_EVENT_KINDS = Object.freeze(["created", "handler-report", "held", "answered", "state-set", "shipped", "code-version"]);
 
-const EV_FROM = "item_event e INDEXED BY item_event_kind JOIN item i ON i.id=e.item_id";
-const evWhere = (kind, extra) => `e.kind='${kind}' AND e.at>=? AND e.at<=? AND i.project_slug=?${extra ? ` AND ${extra}` : ""}`;
+// The events are read by their own project (`item_event.project_slug`, written with the event and kept for the feed's kinds by `backfillEventProjects`): one
+// range of `item_event_feed (project, kind, at)` per kind, never a walk of every project's events. The item is joined only for the rows a page returns.
+const EV = "item_event e INDEXED BY item_event_feed";
+const EV_FROM = `${EV} JOIN item i ON i.id=e.item_id`;
+const evWhere = (kind, extra) => `e.project_slug=? AND e.kind='${kind}' AND e.at>=? AND e.at<=?${extra ? ` AND ${extra}` : ""}`;
 const RUN_COLS = "r.job_id AS job_id, r.item_id AS item_id, r.kind AS run_kind, r.agent AS agent, r.agent_name AS agent_name, r.model AS model, r.title AS run_title, r.status AS status, r.end_reason AS end_reason, i.number AS number, i.title AS item_title";
 
 export const SQL = Object.freeze({
@@ -36,9 +39,9 @@ export const SQL = Object.freeze({
   openLabelOf: "SELECT l.name AS name FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.item_id=? AND il.removed_at IS NULL ORDER BY il.added_at DESC LIMIT 1",
 
   // Earlier: counts by kind since the boundary (each starts from a kind-and-time or project-and-time index), and the items to name
-  shippedCount: `SELECT COUNT(*) AS n FROM ${EV_FROM} WHERE ${evWhere("shipped")}`,
+  shippedCount: `SELECT COUNT(*) AS n FROM ${EV} WHERE ${evWhere("shipped")}`,
   shippedNames: `SELECT e.item_id AS item_id, i.number AS number, i.title AS title FROM ${EV_FROM} WHERE ${evWhere("shipped")} ORDER BY e.at DESC, e.seq DESC LIMIT ?`,
-  decisionsCount: `SELECT COUNT(*) AS n FROM ${EV_FROM} WHERE ${evWhere("answered", ANSWERED_BY_YOU)}`,
+  decisionsCount: `SELECT COUNT(*) AS n FROM ${EV} WHERE ${evWhere("answered", ANSWERED_BY_YOU)}`,
   decisionsNames: `SELECT e.item_id AS item_id, i.number AS number, i.title AS title FROM ${EV_FROM} WHERE ${evWhere("answered", ANSWERED_BY_YOU)} ORDER BY e.at DESC, e.seq DESC LIMIT ?`,
   checksCount: "SELECT COUNT(*) AS n FROM item_run INDEXED BY item_run_ended WHERE project_slug=? AND ended_at>=? AND ended_at<=? AND kind='routine' AND status='done'",
   checksNames: `SELECT r.item_id AS item_id, i.number AS number, i.title AS title FROM item_run r INDEXED BY item_run_ended LEFT JOIN item i ON i.id=r.item_id WHERE r.project_slug=? AND r.ended_at>=? AND r.ended_at<=? AND r.kind='routine' AND r.status='done' ORDER BY r.ended_at DESC LIMIT ?`,
@@ -67,7 +70,7 @@ export const SQL = Object.freeze({
 const event = (name, kind, extra) => ({
   name, tag: "e", rank: 5, numeric: true, atCol: "e.at", keyCol: "e.seq",
   cols: "e.seq AS key, e.at AS at, e.item_id AS item_id, e.data AS data, i.number AS number, i.title AS title",
-  from: EV_FROM, where: evWhere(kind, extra), params: (project, from, until) => [from, until, project],
+  from: EV_FROM, countFrom: EV, where: evWhere(kind, extra), params: (project, from, until) => [project, from, until],
 });
 const byProject = (cols, from, where) => ({ cols, from, where, params: (project, from, until) => [project, from, until] });
 
@@ -104,7 +107,7 @@ export function pageSql(source, relation) {
   return `SELECT ${source.cols} FROM ${source.from} WHERE ${source.where}${cursor} ORDER BY ${source.atCol} DESC, ${source.keyCol} DESC LIMIT ?`;
 }
 export const cursorParams = (relation, cursor, numeric) => (relation === "none" ? [] : relation === "same" ? [cursor.at, cursor.at, numeric ? Number(cursor.key) : cursor.key] : [cursor.at]);
-export const countSql = (source) => `SELECT COUNT(*) AS n FROM ${source.from} WHERE ${source.where}`;
+export const countSql = (source) => `SELECT COUNT(*) AS n FROM ${source.countFrom ?? source.from} WHERE ${source.where}`;
 
 /** Every activity statement in every shape it can take, by name (`feedPlans.test.mjs` plans them all). */
 export function activityStatements() {

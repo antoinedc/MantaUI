@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createWorkFeed } from "./feed.mjs";
 import { createArtifactBook } from "./artifactBook.mjs";
+import { backfillEventProjects } from "./schema.mjs";
 import { buildScaleStore, DAY, projectOfIndex, SCALE_PROJECTS } from "./scaleFixture.mjs";
 
 const NOW = 1_800_000_000_000;
@@ -44,10 +45,12 @@ test("the fixture holds what it says: the feed's kinds at ten-fold density on to
   const fx = buildScaleStore({ now: NOW });
   t.after(() => fx.close());
   addFeedRows(fx.handle);
+  backfillEventProjects(fx.handle, { now: NOW });
   const count = (sql, ...a) => fx.handle.get(sql, ...a).n;
   assert.equal(count("SELECT COUNT(*) AS n FROM item_event"), 157_000 + 5_000 + 6_000 + 1_500 + 1_100);
   assert.equal(count("SELECT COUNT(*) AS n FROM request"), 2_000);
   assert.ok(count("SELECT COUNT(*) AS n FROM item_event WHERE kind='created' AND at>=?", NOW - 7 * DAY) >= 4_990);
+  assert.equal(count("SELECT COUNT(*) AS n FROM item_event WHERE project_slug IS NULL AND kind IN ('shipped','answered','held','created','state-set') AND at>=?", NOW - 7 * DAY), 0, "every event the feed reads has its project");
 });
 
 for (const inWindow of [5_000, 20_000]) {
@@ -55,6 +58,7 @@ for (const inWindow of [5_000, 20_000]) {
     const fx = buildScaleStore({ now: NOW, runsInWindow: inWindow });
     t.after(() => fx.close());
     addFeedRows(fx.handle);
+    backfillEventProjects(fx.handle, { now: NOW }); // (what the box does at boot for events written without their project: the fixture's rows)
     const reads = {
       "project": (feed, i) => feed.project({ project: projectOfIndex(i) }),
       "activity limit 50": (feed, i) => feed.activity({ project: projectOfIndex(i), limit: 50 }),

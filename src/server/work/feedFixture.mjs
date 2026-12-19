@@ -44,7 +44,7 @@ export function feedFixture({ now = T } = {}) {
       return id;
     },
     event({ item, kind, at = clock.now, actor = { kind: "system", id: "x" }, data = {} }) {
-      h.run("INSERT INTO item_event(item_id,kind,actor,cause_seq,data,at) VALUES (?,?,?,NULL,?,?)", item, kind, JSON.stringify(actor), JSON.stringify(data), at);
+      h.run("INSERT INTO item_event(item_id,kind,actor,cause_seq,data,at,project_slug) VALUES (?,?,?,NULL,?,?,(SELECT project_slug FROM item WHERE id=?))", item, kind, JSON.stringify(actor), JSON.stringify(data), at, item);
     },
     request({ id = `req_${++n}`, project = P, title = "A request", at = clock.now, session = "ses_lead", messageId = "msg_u" } = {}) {
       const enr = `enr_${id}`;
