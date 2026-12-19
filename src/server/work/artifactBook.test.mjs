@@ -349,3 +349,17 @@ test("retention removes rows older than 90 days with their bodies, unless they a
     assert.deepEqual(removed, [old.id], "its body file goes with it");
   } finally { fx.close(); }
 });
+
+// ---- S4: a row says where it was made, so a conversation can show it under its own reply ------------------------------------------------------
+test("S4 a row carries the run that made it and the session it was made in, and neither when the record has none", () => {
+  const fx = openFixture();
+  try {
+    const made = fx.book.record(input({ jobId: "job_0a1b2c3d-0000-4000-8000-000000000001", sessionId: "ses_task" })).row;
+    const bare = fx.book.record(input()).row;
+    const rows = new Map(fx.book.all({ projects: ["envie"] }).rows.map((r) => [r.id, r]));
+    assert.equal(rows.get(made.id).jobId, "job_0a1b2c3d-0000-4000-8000-000000000001");
+    assert.equal(rows.get(made.id).sessionId, "ses_task");
+    assert.equal("jobId" in rows.get(bare.id), false);
+    assert.equal("sessionId" in rows.get(bare.id), false);
+  } finally { fx.close(); }
+});
