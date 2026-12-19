@@ -100,3 +100,11 @@ seat assigner.
 On the next real Kimi (or Codex/Claude) quota refusal: within ~1 min the Accounts row shows the plan at its limit
 with the reset time, and the attempts store shows no further attempt on that provider (or that seat) before the
 reset, except on another seat with room.
+
+## Addendum 2026-12-19 (after merging main)
+
+OpenCode Go gained a usage meter (#1942), so "Go has no meter" above no longer holds. It changes nothing in the
+decision: Go's refusal states its reset, so #98's account hold stays (the stated reset and the meter agree), and the
+Go refusal now also forces the debounced meter refresh like the other metered providers. Claude, Codex and Kimi still
+get no account hold; the guard test in `quotaRefusal.test.mjs` pins that and fails if a provider is added to the stop
+wordings without being placed on one side.

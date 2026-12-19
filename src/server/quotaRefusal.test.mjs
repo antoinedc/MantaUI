@@ -98,13 +98,17 @@ test("an unparseable body is ignored, the message still decides", () => {
   assert.deepEqual(r, { resetInMs: 2 * DAY + 22 * HOUR, window: "weekly" });
 });
 
-// #109 guard: where a usage meter exists (Claude, Codex, Kimi) the METER holds the plan
-// until its reset, per seat and per model; the refusal text holds only a provider with no
-// meter (Go). Claude and Codex seats share one providerID, so an account hold from their
-// refusals would park seats that still have room.
+// #109 guard: for Claude, Codex and Kimi the METER holds the plan until its reset, per seat
+// and per model; the refusal text holds the whole account only for Go (whose refusal states
+// its reset; Go has a meter too since #1942 and the two agree). Claude and Codex seats share
+// one providerID, so an account hold from their refusals would park seats that still have room.
 test("a Claude, Codex or Kimi refusal never gives an account hold", async () => {
   const { STOP_STRINGS } = await import("./usageStopper.mjs");
-  const wordings = Object.entries(STOP_STRINGS).flatMap(([provider, t]) => t.positive.map((p) => [provider, p.match]));
+  // A provider added to the stop wordings must be placed on one side of this guard on purpose.
+  assert.deepEqual(Object.keys(STOP_STRINGS).sort(), ["claude", "codex", "kimi", "opencode-go"]);
+  const wordings = Object.entries(STOP_STRINGS)
+    .filter(([provider]) => provider !== "opencode-go")
+    .flatMap(([provider, t]) => t.positive.map((p) => [provider, p.match]));
   assert.deepEqual([...new Set(wordings.map(([p]) => p))].sort(), ["claude", "codex", "kimi"]);
   const headers = [
     {},
