@@ -10,6 +10,8 @@ import { useStore } from "../store";
 
 /** Advertised by the box when `work:*` and `artifacts:ready/all/get/seen/dismiss` are registered (src/server/boxCapabilities.mjs). */
 export const WORK_READS_CAPABILITY = "work-reads-1";
+/** Advertised when `needs:context` and the `contextKey` on Needs-you entries are there (W5b). The decision Context panel is not rendered without it. */
+export const NEEDS_CONTEXT_CAPABILITY = "needs-context-1";
 
 /** The desktop's `ui.workModes` flag, from the local config. Anything but `true` is off. */
 export function workModesConfigFlag(config: { ui?: { workModes?: unknown } } | null | undefined): boolean {

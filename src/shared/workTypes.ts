@@ -134,16 +134,32 @@ export type ArtifactsAll = {
 
 export type ArtifactAvailability = "available" | "expired" | "missing";
 
-/** The "context" of an artifact (backend spec §2.8): what led to it, in the box's own words, or the agent's own words as a fallback. */
-export type ContextBlock = {
-  state: "written" | "fallback" | "pending";
-  text: string;
-  sources?: string[];
-  writtenAt?: number | null;
-  stale?: boolean;
-} | null;
+/** What the context engine wrote for an artifact (backend spec §2.8). */
+export type ArtifactContextText = { what: string; why: string; request: { quote: string; messageRef: string } | null; whatToDo: string; nextWaits?: string };
+/** What it wrote for a decision (backend spec §5.2). Every option label is one of the question's own. */
+export type QuestionContextText = {
+  ledHere: Array<{ at: string; text: string }>;
+  rule?: string;
+  options: Array<{ label: string; cost?: string; effect: string; recommended: boolean }>;
+  ifItWaits: string;
+};
+/** The label "The agent's own words": the fallback when nothing was written (or could be). `agentOwn` is null when even that was unavailable. */
+export type FallbackContextText = { agentOwn: string | null };
+export type ContextSource = { kind: string; ref: string; at: number | null };
 
-export type ArtifactGet = { row: ArtifactRow; body?: string | null; context: ContextBlock; availability: ArtifactAvailability };
+/**
+ * The stored block of the context engine (src/server/work/contextText.mjs `read`), as `needs:context` and `artifacts:get` return it. `pending` means it is not
+ * written yet: `text` is null and the caller shows the agent's own words at once. `stale` means the item moved since: the old text is shown, labelled so.
+ */
+export type ContextBlock<T = ArtifactContextText | QuestionContextText> = {
+  state: "written" | "fallback" | "pending";
+  text: T | FallbackContextText | null;
+  sources: ContextSource[];
+  writtenAt: number | null;
+  stale: boolean;
+};
+
+export type ArtifactGet = { row: ArtifactRow; body?: string | null; context: ContextBlock<ArtifactContextText> | null; availability: ArtifactAvailability };
 
 /** `artifacts:seen` / `artifacts:dismiss`. */
 export type ArtifactWrite = { ok: boolean; row: ArtifactRow };
@@ -171,8 +187,8 @@ export type WorkItem = {
   runs: Array<{ jobId: string; sessionId: string | null; status: string; live: boolean }>;
 };
 
-/** `needs:context` (W5b) — the context of a decision. `pending` means it is not written yet: show the fallback at once. */
-export type NeedsContext = { state: "written" | "fallback" | "pending"; text: string; sources?: string[]; writtenAt?: number | null; stale?: boolean };
+/** `needs:context {key}` (W5b; capability `needs-context-1`): the context of a decision. Never starts a model call; `pending` = not written yet. */
+export type NeedsContext = ContextBlock<QuestionContextText>;
 
 /** The bus hints the box publishes (backend spec §6). Each is a hint to refetch, never data to apply. */
 export type WorkChangedHint = { projects: string[]; version: number };

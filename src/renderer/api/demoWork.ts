@@ -13,7 +13,7 @@ import { statusOf } from "../../server/work/statusRule.mjs";
 import type { Api } from "../../shared/api.js";
 import type {
   ActivityRow, ArtifactGet, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
-  WorkCounts, WorkHome, WorkItem, WorkProject, WorkStatusState,
+  WorkCounts, WorkHome, WorkItem, WorkProject, WorkStatusState, ArtifactContextText, ContextBlock, ContextSource, NeedsContext,
 } from "../../shared/workTypes.js";
 
 const MIN = 60_000;
@@ -131,14 +131,49 @@ const itemNumber = (ref: string | number): number => Number(String(ref).replace(
 
 // ---- decisions' context ------------------------------------------------------------------------------------------------------------------------------------
 
-const CONTEXTS: Record<string, { text: string; sources: string[] }> = {
+const sources = (...items: Array<[string, string, number | null]>): ContextSource[] => items.map(([kind, ref, at]) => ({ kind, ref, at }));
+
+const CONTEXTS: Record<string, NeedsContext> = {
   "q:item:itm_13:1": {
-    text: "Reels posted by other Instagram accounts started showing on place pages (15–17 Dec). On 17 Dec the tech lead flagged that place pages show content posted by other people, and asked you to choose. Apple's App Review guideline 1.2 asks apps with content posted by others to offer a way to report it.",
-    sources: ["#13 and its history", "the tech lead's note, 17 Dec 21:46"],
+    state: "written", stale: false, writtenAt: ago(4),
+    text: {
+      ledHere: [
+        { at: "15–17 Dec", text: "Reels posted by other Instagram accounts started showing on place pages (reel takedown work, #13)." },
+        { at: "17 Dec", text: "Sharing step 2 shipped (#168), so outside testers can be invited to shared lists next." },
+        { at: "17 Dec 21:46", text: "The tech lead flagged that place pages show content posted by other people, and asked you to choose." },
+      ],
+      rule: "Apple's App Review guideline 1.2 asks apps with content posted by others to offer a way to report it.",
+      options: [
+        { label: "Report button now", effect: "Adds a report button before the public launch.", recommended: true },
+        { label: "Hide them for now", effect: "Hides other accounts' reels until a report button exists.", recommended: false },
+      ],
+      ifItWaits: "Nothing breaks, but outside testers can't be invited until you choose.",
+    },
+    sources: sources(["item", "itm_13", ago(1200)], ["report", "tech-lead", ago(1100)]),
   },
   "q:item:itm_74:1": {
-    text: "The naming queue reads place names from reel audio; the measurement checks it agrees with caption names. It was built and reviewed. Turn it on for a week of real numbers (it stops itself if more than 1 in 10 disagree), or wait until the naming queue ships.",
-    sources: ["#74 and its history", "the product manager's report"],
+    state: "written", stale: false, writtenAt: ago(4),
+    text: {
+      ledHere: [
+        { at: "00:29", text: "The audio-vs-naming measurement was built and reviewed." },
+      ],
+      options: [
+        { label: "Turn it on", cost: "A week of real numbers", effect: "It stops itself if more than 1 in 10 disagree.", recommended: true },
+        { label: "Not yet", effect: "No numbers until the naming queue ships.", recommended: false },
+      ],
+      ifItWaits: "Nothing breaks; you just don't get the numbers.",
+    },
+    sources: sources(["item", "itm_74", ago(600)], ["report", "product-manager", ago(500)]),
+  },
+};
+
+const ARTIFACT_CONTEXTS: Record<string, ContextBlock<ArtifactContextText>> = {
+  art_a1: {
+    state: "written", stale: false, writtenAt: ago(10), sources: sources(["request", "req_212", ago(60)]),
+    text: { what: "The “What to test” notes for TestFlight build 0.9.14.", why: "You asked for notes to paste into TestFlight after #212 shipped.", request: { quote: "write the testflight notes", messageRef: "msg_demo_1" }, whatToDo: "Copy it into TestFlight's “What to test” field." },
+  },
+  art_a5: {
+    state: "fallback", stale: false, writtenAt: null, sources: [], text: { agentOwn: "Reel processing status and all-reels section. The hosted page has expired." },
   },
 };
 
@@ -223,10 +258,10 @@ const workLooked = async ({ project, at }: { project: string; at: number }) => {
   return { lastLookedAt: at };
 };
 
-const needsContext = async ({ key }: { key: string }) => {
+const needsContext = async ({ key }: { key: string }): Promise<NeedsContext> => {
   const c = CONTEXTS[key];
-  if (!c) throw new Error("No context for this question");
-  return { state: "written" as const, text: c.text, sources: c.sources, writtenAt: ago(4), stale: false };
+  // a key the box has no row for reads as "not written yet": the caller shows the agent's own words at once
+  return c ?? { state: "pending", text: null, sources: [], writtenAt: null, stale: false };
 };
 
 const artifactsReady = async (input?: { project?: string }): Promise<ArtifactsReady> => {
@@ -254,9 +289,7 @@ const artifactsGet = async ({ id, markSeen }: { id: string; markSeen?: boolean }
   const a = bySeed.get(id);
   if (!a) throw new Error("Artifact not found");
   if (markSeen) readyState.set(id, { seenAt: nowMs(), ...readyState.get(id) });
-  const expired = a.availability === "expired";
-  return { row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available",
-    context: { state: "fallback", text: expired ? "The hosted link has expired." : `${a.agentName ?? "An agent"} made this for ${nameOf(a.project)}.`, writtenAt: null, stale: false } };
+  return { row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available", context: ARTIFACT_CONTEXTS[id] ?? null };
 };
 
 const write = (id: string, patch: { seenAt?: number; dismissedAt?: number }) => {

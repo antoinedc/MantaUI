@@ -15,7 +15,7 @@ const MASTER_REGISTRY = new Set([
   "forge-messages-1", "cache-stale-at-1", "context-selected-model-1", "devices-view-1",
   "forge-status-secondary-1", "update-targets-view-1", "upgrade-view-1", "launchers-flags-1",
   "accounts-copy-1", "sessions-naming-1", "forge-clone-view-1", "sessions-close-1",
-  "sessions-window-status-1", "transcript-view-1", "questions-plan-1", "transcript-runs-1", "work-reads-1",
+  "sessions-window-status-1", "transcript-view-1", "questions-plan-1", "transcript-runs-1", "work-reads-1", "needs-context-1",
 ]);
 
 // What the box advertises after each WS11 sub-step. Each step APPENDS its own ids
@@ -37,6 +37,7 @@ const EXPECTED_AFTER_STEP = [
   "questions-plan-1", // D10
   "transcript-runs-1", // D11
   "work-reads-1", // work modes S1
+  "needs-context-1", // work modes S1 (W5b)
 ];
 
 test("the capability list is frozen and carries chat-cards-1", () => {
@@ -116,7 +117,8 @@ test("work-reads-1 is advertised, and every channel it stands for is registered"
   for (const channel of WORK_READS) assert.equal(typeof handlers[channel], "function", channel);
 });
 
-test("needs-context-1 is not advertised until `needs:context` is a registered channel", () => {
+test("needs-context-1 is advertised, and `needs:context` is a registered channel", () => {
+  assert.ok(BOX_CAPABILITIES.includes("needs-context-1"));
   const handlers = buildHandlers({ tmux: {}, oc: {}, pty: {}, bus: { publish() {} }, local: {}, push: {} });
-  assert.equal(BOX_CAPABILITIES.includes("needs-context-1"), typeof handlers["needs:context"] === "function");
+  assert.equal(typeof handlers["needs:context"], "function");
 });

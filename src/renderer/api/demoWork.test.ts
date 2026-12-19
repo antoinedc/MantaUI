@@ -98,11 +98,19 @@ describe("demoWork", () => {
     expect(first.rows.map((r) => r.id).some((id) => next.rows.some((r) => r.id === id))).toBe(false);
   });
 
-  it("an artifact's context says why it exists; an expired link says it expired; a decision's context is written", async () => {
-    expect((await demoWorkApi.artifactsGet({ id: "art_a1" })).body).toContain("What changed");
+  it("an artifact's context is the engine's block, an expired link says so, and a decision's context has the question's own options", async () => {
+    const a1 = await demoWorkApi.artifactsGet({ id: "art_a1" });
+    expect(a1.body).toContain("What changed");
+    expect(a1.context?.state).toBe("written");
+    expect(a1.context?.text).toMatchObject({ what: expect.any(String), whatToDo: expect.any(String) });
     const expired = await demoWorkApi.artifactsGet({ id: "art_a5" });
     expect(expired.availability).toBe("expired");
-    expect((await demoWorkApi.needsContext({ key: "q:item:itm_13:1" })).state).toBe("written");
-    await expect(demoWorkApi.needsContext({ key: "q:item:nope" })).rejects.toThrow();
+    expect(expired.context).toMatchObject({ state: "fallback", text: { agentOwn: expect.any(String) } });
+    expect((await demoWorkApi.artifactsGet({ id: "art_m3" })).context).toBeNull(); // nothing was raised for it
+    const q = await demoWorkApi.needsContext({ key: "q:item:itm_13:1" });
+    expect(q.state).toBe("written");
+    expect((q.text as { options: Array<{ label: string }> }).options.map((o) => o.label)).toEqual(["Report button now", "Hide them for now"]);
+    // a key it has no row for reads as "not written yet", like the box (the panel then shows the agent's own words)
+    expect(await demoWorkApi.needsContext({ key: "q:item:nope:1" })).toEqual({ state: "pending", text: null, sources: [], writtenAt: null, stale: false });
   });
 });

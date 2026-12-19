@@ -626,7 +626,7 @@ const getServerVersion = (): Promise<{ version: string; minClient: string; openc
     minClient: DEMO_STATE === "version-skew" ? "0.1.0" : "0.0.0",
     opencodeVersion: "0.0.0",
     // The demo box groups tool calls into runs (viewed() above).
-    capabilities: ["transcript-runs-1", "work-reads-1"],
+    capabilities: ["transcript-runs-1", "work-reads-1", "needs-context-1"],
   });
 
 // Box upgrade gate (OpenCode V2 cutover C4, contract K3). Every state but

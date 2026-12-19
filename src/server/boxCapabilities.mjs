@@ -52,10 +52,11 @@ export const BOX_CAPABILITIES = Object.freeze([
   "questions-plan-1",
   // WS11 D11 (tool activity wording + runs: part.view, message.view.runs, the toolRuns frame, runningSet.epoch)
   "transcript-runs-1",
-  // Work modes (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md §1.1 S1). The reads the new screens call: `work:counts`, `work:home`,
-  // `work:project`, `work:activity`, `work:item`, `work:looked` and `artifacts:ready` / `all` / `get` / `seen` / `dismiss`. `needs-context-1`
-  // (`needs:context`) is appended by W5b when that read is wired: advertising it before then would be a lie.
+  // Work modes (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md §1.1 S1). `work-reads-1`: the reads the new screens call: `work:counts`, `work:home`,
+  // `work:project`, `work:activity`, `work:item`, `work:looked` and `artifacts:ready` / `all` / `get` / `seen` / `dismiss`. `needs-context-1`: `needs:context`
+  // and the `contextKey` on Needs-you entries (W5b).
   "work-reads-1",
+  "needs-context-1",
 ]);
 
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9-]+-\d+$/;
