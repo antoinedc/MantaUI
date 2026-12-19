@@ -19,9 +19,21 @@ export function installPopoverShim(anchorPositioning: () => boolean = () => true
   HTMLElement.prototype.matches = function (this: HTMLElement, sel: string) {
     return sel === ":popover-open" ? open.has(this) : orig.call(this, sel);
   };
+  // jsdom's selector engine throws on `:popover-open`, which the chat's Esc handler asks `closest` about
+  const origClosest = Element.prototype.closest;
+  Element.prototype.closest = function (this: Element, sel: string) {
+    if (!sel.includes(":popover-open")) return origClosest.call(this, sel);
+    const rest = sel.split(",").map((p) => p.trim()).filter((p) => !p.includes(":popover-open")).join(", ");
+    for (let el: Element | null = this; el; el = el.parentElement) {
+      if (el.hasAttribute("popover") && open.has(el as HTMLElement)) return el;
+      if (rest && el.matches(rest)) return el;
+    }
+    return null;
+  };
   (globalThis as { CSS?: unknown }).CSS ??= {};
   (CSS as unknown as { supports: () => boolean }).supports = anchorPositioning;
   return () => {
+    Element.prototype.closest = origClosest;
     HTMLElement.prototype.matches = orig;
   };
 }

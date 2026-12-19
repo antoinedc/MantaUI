@@ -21,7 +21,7 @@ const MESSAGES: OpencodeMessage[] = [user("u1"), assistant("a1", "u1"), user("u2
 function Probe({ messages, scrollToMessage, scrollToTail }: { messages: OpencodeMessage[]; scrollToMessage: (id: string, b?: "smooth" | "auto") => string | null; scrollToTail: () => void }) {
   const scrollerElRef = useRef<HTMLElement | null>(null);
   const followingRef = useRef(false);
-  const t = useProjectTopics({ sessionId: SID, isActive: true, messages, enabled: true, scrollerElRef, followingRef, scrollToMessage, scrollToTail, openSource: async () => null });
+  useProjectTopics({ sessionId: SID, isActive: true, messages, enabled: true, scrollerElRef, followingRef, scrollToMessage, scrollToTail, openSource: async () => null });
   return (
     <div>
       <div

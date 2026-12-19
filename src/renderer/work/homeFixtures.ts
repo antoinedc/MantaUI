@@ -52,5 +52,5 @@ export const needsData = (over: Partial<NeedsYou> = {}): NeedsYou => ({ itemWait
 
 export const art = (over: Partial<ArtifactRow> = {}): ArtifactRow => ({
   id: "art_1", project: "envie", projectName: "Envie", kind: "text", source: "deliver", title: "TestFlight “What to test” notes", preview: "What changed: …", action: "copy",
-  agent: "dev", agentName: "Dev", model: "anthropic/claude-sonnet-5-5", createdAt: NOW - 17 * 60_000, ready: true, ...over,
+  agent: "dev", agentName: "Dev", model: "anthropic/claude-sonnet-5-5", createdAt: Date.now() - 1000, ready: true, ...over,
 });

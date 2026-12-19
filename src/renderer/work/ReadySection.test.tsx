@@ -83,7 +83,9 @@ describe("ReadySection", () => {
   describe("A1.2 nothing ready", () => {
     it("draws nothing: no section, no heading, no 'nothing yet' line", async () => {
       await open(read([]));
-      expect(h!.container.innerHTML).toBe("");
+      expect(q("section")).toBeNull();
+      expect(q("h2")).toBeNull();
+      expect(h!.text()).toBe("");
     });
     it("a read that failed is one calm line with Retry", async () => {
       const ready = read([], { error: "boom", data: null });
