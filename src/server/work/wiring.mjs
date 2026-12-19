@@ -10,6 +10,7 @@ import { createArtifactRecorder, turnFromMessage } from "./artifactRecorder.mjs"
 import { backfillArtifacts } from "./artifactBackfill.mjs";
 import { createDeliver } from "./deliver.mjs";
 import { createPullArtifacts } from "./pullArtifacts.mjs";
+import { createRoutineReports } from "./routineReports.mjs";
 
 /** The opencode reads the recorder makes (the producing message, the session's folder) wait at most this long. */
 export const OPENCODE_READ_TIMEOUT_MS = 2000;
@@ -72,15 +73,15 @@ export function createArtifactWork({ store, getMessage, isUserAuthored, readSess
     if (read?.state !== "found") throw new Error("couldn't read the session");
     return typeof read.session?.directory === "string" && read.session.directory ? read.session.directory : null;
   };
-  const deliver = createDeliver({
-    book, recorder, listMessages: (sid, opts) => listMessages(sid, opts), sessionFolder, pushFile,
-    writeBody: async (id, text) => { const path = artifactBodyPath(id); await mkdir(dirname(path), { recursive: true }); await writeFile(path, text, "utf8"); },
-    removeBody: (id) => rm(artifactBodyPath(id), { force: true }),
-  });
+  const writeBody = async (id, text) => { const path = artifactBodyPath(id); await mkdir(dirname(path), { recursive: true }); await writeFile(path, text, "utf8"); };
+  const removeBody = (id) => rm(artifactBodyPath(id), { force: true });
+  const deliver = createDeliver({ book, recorder, listMessages: (sid, opts) => listMessages(sid, opts), sessionFolder, pushFile, writeBody, removeBody });
+  // a routine run's filed report, as a `report` artifact of its project (work modes S2)
+  const routineReports = createRoutineReports({ book, runs, writeBody, removeBody });
   const pulls = findOpenPull && endedRuns ? createPullArtifacts({ book, runs, findOpenPull, endedRuns }) : null;
   let backfilled = false; // once it has finished (or was done on an earlier boot) the poller costs nothing
   return {
-    book, runs, recorder, deliver, pulls,
+    book, runs, recorder, deliver, pulls, routineReports,
     async backfill() {
       if (backfilled) return { status: "already-done" };
       const out = await backfillArtifacts({ book, runs, listFiles, loadPages, pageUrl, projectOfSession });
