@@ -19,6 +19,8 @@ describe("WmToasts", () => {
   const toasts = () => [...(h!.container.querySelectorAll('[data-testid="wm-toast"]') as NodeListOf<HTMLElement>)];
   const stack = () => h!.container.querySelector('[data-testid="wm-toast-stack"]') as HTMLElement;
   const show = (...t: PingToast[]) => act(() => t.forEach(pushPingToast));
+  // (the harness's flush waits on a real timer; these tests run on fake ones)
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
   const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
   beforeEach(() => {
@@ -52,7 +54,7 @@ describe("WmToasts", () => {
   it("shows a toast with its title, body, ONE action and a Close, newest on top", async () => {
     render();
     show(artifact(), decision());
-    await h!.flush();
+    await settle();
     const t = toasts();
     expect(t.map((x) => x.querySelector("b")!.textContent)).toEqual(["Envie needs you", "Ready: TestFlight notes"]);
     expect(t[0].querySelectorAll(".wm-btn")).toHaveLength(1);
@@ -64,7 +66,7 @@ describe("WmToasts", () => {
   it("stacks at most three", async () => {
     render();
     show(decision("d1"), artifact("a1"), failure("f1"), artifact("a2"));
-    await h!.flush();
+    await settle();
     expect(toasts()).toHaveLength(3);
     expect(toasts().map((x) => x.querySelector("b")!.textContent)).toEqual(["Ready: TestFlight notes", "Ronda: a check failed", "Ready: TestFlight notes"]);
   });
@@ -72,7 +74,7 @@ describe("WmToasts", () => {
   it("an artifact and a failure toast close after 8 seconds; a decision's stays", async () => {
     render();
     show(decision(), artifact(), failure());
-    await h!.flush();
+    await settle();
     await tick(PING_TOAST_TTL_MS - 1);
     expect(toasts()).toHaveLength(3);
     await tick(1);
@@ -84,7 +86,7 @@ describe("WmToasts", () => {
   it("the action leads where the ping leads and closes the toast; × closes it without leading anywhere", async () => {
     render();
     show(artifact(), decision());
-    await h!.flush();
+    await settle();
     act(() => (toasts()[1].querySelector(".wm-btn") as HTMLButtonElement).click());
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onOpen.mock.calls[0][0].id).toBe("artifact-r1");
@@ -97,7 +99,7 @@ describe("WmToasts", () => {
   it("a toast whose control has focus is not closed by its timer until focus leaves", async () => {
     render();
     show(artifact());
-    await h!.flush();
+    await settle();
     const close = toasts()[0].querySelector('[aria-label="Close"]') as HTMLButtonElement;
     act(() => close.focus());
     await tick(PING_TOAST_TTL_MS * 3);
@@ -111,18 +113,18 @@ describe("WmToasts", () => {
     render();
     const before = document.activeElement;
     show(decision());
-    await h!.flush();
+    await settle();
     expect(document.activeElement).toBe(before);
   });
 
   it("closing the toast that holds focus moves focus to the next toast's Close", async () => {
     render();
     show(artifact("a1"), decision("d1"));
-    await h!.flush();
+    await settle();
     const first = toasts()[0].querySelector('[aria-label="Close"]') as HTMLButtonElement;
     act(() => first.focus());
     act(() => first.click());
-    await h!.flush();
+    await settle();
     expect(toasts()).toHaveLength(1);
     expect(document.activeElement).toBe(toasts()[0].querySelector('[aria-label="Close"]'));
   });
@@ -134,7 +136,7 @@ describe("WmToasts", () => {
     dialog.setAttribute("aria-modal", "true");
     document.body.appendChild(dialog);
     show(decision(), artifact());
-    await h!.flush();
+    await settle();
     expect(toasts()).toHaveLength(0);
     await tick(PING_TOAST_TTL_MS * 2);
     act(() => dialog.removeAttribute("aria-modal"));
@@ -169,18 +171,18 @@ describe("WmToasts", () => {
     render();
     expect(show1).not.toHaveBeenCalled();
     show(artifact());
-    await h!.flush();
+    await settle();
     expect(show1).toHaveBeenCalledTimes(1);
     expect(stack().classList.contains("wm-toast-fixed")).toBe(false);
     act(() => (toasts()[0].querySelector('[aria-label="Close"]') as HTMLButtonElement).click());
-    await h!.flush();
+    await settle();
     expect(hide1).toHaveBeenCalledTimes(1);
   });
 
   it("without popover support the stack is a fixed box and the toasts still show", async () => {
     render();
     show(decision());
-    await h!.flush();
+    await settle();
     expect(stack().classList.contains("wm-toast-fixed")).toBe(true);
     expect(toasts()).toHaveLength(1);
   });
@@ -190,7 +192,7 @@ describe("WmToasts", () => {
     const live = () => (h!.container.querySelector('[aria-live="polite"]') as HTMLElement).textContent;
     expect(live()).toBe("");
     show(decision());
-    await h!.flush();
+    await settle();
     expect(live()).toBe("Envie needs you. Add a Report button or hide them? Actions available");
   });
 
@@ -200,7 +202,7 @@ describe("WmToasts", () => {
     try {
       render();
       show(decision());
-      await h!.flush();
+      await settle();
       expect(say).toHaveBeenCalledWith("Envie needs you. Add a Report button or hide them? Actions available");
       expect((h!.container.querySelector('[aria-live="polite"]') as HTMLElement).textContent).toBe("");
     } finally {
@@ -212,7 +214,7 @@ describe("WmToasts", () => {
     render();
     act(() => useStore.getState().pushAppToast({ tone: "error", message: "Couldn’t open Envie: no window." }));
     show(artifact());
-    await h!.flush();
+    await settle();
     expect(h!.container.textContent).toContain("Couldn’t open Envie: no window.");
     expect(h!.container.textContent).toContain("Ready: TestFlight notes");
     expect(stack().children).toHaveLength(2);

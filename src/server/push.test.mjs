@@ -1353,8 +1353,8 @@ test("S3: an ask answered inside the window never pings", async (t) => {
   const seen = [];
   setDesktopSink((p) => seen.push(p));
   try {
-    await firePush({ id: "e1", type: "question.asked", properties: { sessionID: "ses_ans", id: "que_ans", questions: [{ question: "Ship it?", options: [] }] } });
-    await firePush({ id: "e2", type: "question.replied", properties: { sessionID: "ses_ans", requestID: "que_ans" } });
+    await firePush({ id: "ans_e1", type: "question.asked", properties: { sessionID: "ses_ans", id: "que_ans", questions: [{ question: "Ship it?", options: [] }] } });
+    await firePush({ id: "ans_e2", type: "question.replied", properties: { sessionID: "ses_ans", requestID: "que_ans" } });
     t.mock.timers.tick(WINDOW);
     await flushAsync();
     assert.deepEqual(seen, []);
@@ -1371,10 +1371,9 @@ test("S3: a lone ask is named for its project, carries the question as the body,
   setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
   const seen = [];
   setDesktopSink((p) => seen.push(p));
-  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
   setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
   try {
-    await firePush({ id: "e1", type: "question.asked", properties: { sessionID: "ses_lone", id: "que_lone", questions: [{ header: "Deploy?", question: "Ship it now?", options: [{ label: "Yes" }, { label: "No" }] }] } });
+    await firePush({ id: "lone_e1", type: "question.asked", properties: { sessionID: "ses_lone", id: "que_lone", questions: [{ header: "Deploy?", question: "Ship it now?", options: [{ label: "Yes" }, { label: "No" }] }] } });
     t.mock.timers.tick(WINDOW);
     await flushAsync();
     assert.equal(seen.length, 1);
