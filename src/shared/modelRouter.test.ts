@@ -1564,6 +1564,21 @@ describe("routing applicability of model-scoped windows", () => {
     }
   });
 
+  it("#109: a Kimi plan whose meter reads 100% is unusable until the window's reset (what a refusal's meter refresh shows)", () => {
+    const WEEK_RESET = NOW_MS + 3 * 24 * 3_600_000;
+    const kimiModel = { providerID: "kimi-for-coding", id: "kimi-k2" };
+    const accounts = accountsFromSnapshots([
+      { provider: "kimi", providerIDs: ["kimi-for-coding"], kind: "subscription", windows: [{ kind: "weekly", pct: 100, resetsAt: WEEK_RESET }] },
+    ]);
+    expect(modelUsability(kimiModel, { accounts }, NOW_MS)).toEqual({
+      model: endpointKey(kimiModel), usable: false, reason: "plan usage limit reached", resetsAt: WEEK_RESET,
+    });
+    const roomy = accountsFromSnapshots([
+      { provider: "kimi", providerIDs: ["kimi-for-coding"], kind: "subscription", windows: [{ kind: "weekly", pct: 40, resetsAt: WEEK_RESET }] },
+    ]);
+    expect(modelUsability(kimiModel, { accounts: roomy }, NOW_MS).usable).toBe(true);
+  });
+
   it("an inactive or stale window never limits an endpoint", async () => {
     const account = await teamAccount(100);
     const inactive = { ...account, windows: account.windows.map((w: any) => (w.scope ? { ...w, active: false } : w)) };

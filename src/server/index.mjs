@@ -182,7 +182,7 @@ import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaul
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
 import { readCodexEntry } from "./codexRefresh.mjs";
-import { startUsagePoller, recheckAdapterAtLimit, providerIDForAdapter, adapterForProviderID, listSnapshots, listSeatSnapshots, getUsageHistory } from "./usage.mjs";
+import { ADAPTERS as USAGE_ADAPTERS, startUsagePoller, recheckAdapterAtLimit, providerIDForAdapter, adapterForProviderID, listSnapshots, listSeatSnapshots, getUsageHistory } from "./usage.mjs";
 import { createAccountsService, ACCOUNT_PROVIDERS } from "./accounts.mjs";
 import { createAccountsEvents } from "./accountsEvents.mjs";
 import { createAccountsManager } from "./accountsManager.mjs";
@@ -1129,7 +1129,7 @@ const { stop: stopAccountsFlowSweep } = startPoller(() => accountsManager.tick()
 // by the usage-stop engine's `session.error` path, the retry watch and the
 // plugin's POST /api/accounts/limit, so they share the 30 s refresh debounce.
 // `usagePollerTick` is declared just below; it is only called lazily.
-const seatLimitSignal = createLimitSignalHandler({ refreshUsage: () => usagePollerTick(), assigner: seatAssigner });
+const seatLimitSignal = createLimitSignalHandler({ refreshUsage: () => usagePollerTick(), assigner: seatAssigner, meteredProviders: USAGE_ADAPTERS.map((a) => a.id) });
 const handleAccountsRoute = createAccountsRouteHandler({
   seatAssigner,
   readJson: (req) => readJsonBody(req),

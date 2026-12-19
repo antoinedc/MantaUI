@@ -7,6 +7,7 @@ import { createLimitSignalHandler, LIMIT_REFRESH_DEBOUNCE_MS } from "./seatLimit
 import { createSeatAssigner, LIMITED_MARK_MS } from "./seatAssignment.mjs";
 
 const quiet = { warn() {}, log() {} };
+const METERED = ["claude", "codex", "kimi"];
 
 // ---- classifier ---------------------------------------------------------------
 
@@ -58,7 +59,7 @@ function handlerHarness() {
     markLimited: (p, s) => calls.push(["mark", p, s]),
     reconsider: async (p, s) => (calls.push(["reconsider", p, s]), { moved: true, from: "a", to: "b" }),
   };
-  const h = createLimitSignalHandler({ refreshUsage: async () => void calls.push(["tick"]), assigner, now: () => t, log: quiet });
+  const h = createLimitSignalHandler({ refreshUsage: async () => void calls.push(["tick"]), assigner, now: () => t, log: quiet, meteredProviders: METERED });
   return { h, calls, advance: (ms) => (t += ms) };
 }
 
@@ -90,7 +91,7 @@ test("handler.refreshInBackground: shares the 30s refresh debounce, never awaits
   h.refreshInBackground("claude");
   await h({ sessionId: "s1", adapterId: "claude" }); // joins the refresh already started
   assert.equal(calls.filter((c) => c[0] === "tick").length, 1);
-  h.refreshInBackground("kimi");
+  h.refreshInBackground("not-a-provider");
   assert.equal(calls.filter((c) => c[0] === "tick").length, 1);
   advance(LIMIT_REFRESH_DEBOUNCE_MS + 1);
   h.refreshInBackground("claude");
@@ -107,9 +108,28 @@ test("handler.refreshInBackground: shares the 30s refresh debounce, never awaits
   assert.equal(rejected, 0);
 });
 
-test("handler: out-of-scope providers do nothing; a failing refresh still reconsiders", async () => {
+test("handler: a metered provider without seats (Kimi) refreshes the meter once per burst and never marks or re-places a seat", async () => {
+  const { h, calls, advance } = handlerHarness();
+  const res = await Promise.all([1, 2, 3].map((n) => h({ sessionId: `k${n}`, adapterId: "kimi", kind: "refusal" })));
+  assert.deepEqual(calls, [["tick"]], "three refusals within the debounce = one refresh, no mark, no reconsider");
+  assert.deepEqual(res, [{ moved: false }, { moved: false }, { moved: false }]);
+  advance(LIMIT_REFRESH_DEBOUNCE_MS + 1);
+  await h({ sessionId: "k4", adapterId: "kimi" });
+  assert.deepEqual(calls, [["tick"], ["tick"]], "window elapsed: refresh again");
+});
+
+test("handler.refreshInBackground: a metered provider without seats refreshes too", async () => {
   const { h, calls } = handlerHarness();
-  assert.equal(await h({ sessionId: "s", adapterId: "kimi" }), null);
+  h.refreshInBackground("kimi");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls, [["tick"]]);
+});
+
+test("handler: a provider with no usage meter, or a signal without a session on a seat provider, does nothing; a failing refresh still reconsiders", async () => {
+  const { h, calls } = handlerHarness();
+  assert.equal(await h({ sessionId: "s", adapterId: "opencode-go" }), null);
+  assert.equal(await h({ sessionId: "s", adapterId: undefined }), null);
+  assert.equal(await h({ adapterId: "claude" }), null);
   assert.deepEqual(calls, []);
   const seen = [];
   const h2 = createLimitSignalHandler({
@@ -121,6 +141,13 @@ test("handler: out-of-scope providers do nothing; a failing refresh still recons
   });
   assert.deepEqual(await h2({ sessionId: "s", adapterId: "claude" }), { moved: false });
   assert.deepEqual(seen, ["r"]);
+});
+
+test("handler: without an injected meter list only the seat providers are metered (Kimi is ignored)", async () => {
+  const calls = [];
+  const h = createLimitSignalHandler({ refreshUsage: async () => void calls.push("tick"), assigner: { markLimited() {}, reconsider: async () => ({ moved: false }) }, log: quiet });
+  assert.equal(await h({ sessionId: "s", adapterId: "kimi" }), null);
+  assert.deepEqual(calls, []);
 });
 
 // ---- assigner: markLimited + reconsider -----------------------------------------
