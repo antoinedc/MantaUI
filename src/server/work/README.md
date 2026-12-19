@@ -30,6 +30,12 @@ Spec `docs/superpowers/specs/2026-12-18-work-modes-backend.md`. This folder hold
 - `../tracker/touchLog.mjs` — which projects a tracker write touched, recorded by TEMP triggers on the tables the reads show (so no write site can forget to name its project); the engine's change hook names them and stays silent when nothing was written.
 - `scaleFixture.mjs` / `statusTiming.test.mjs` — the A9.2 timing at ten times today's store (`WORK_TIMING=1`, measured on a Freestyle VM).
 
+## Load gate and real-data coverage (W7)
+
+- `loadWorld.mjs` / `loadGate.test.mjs` — ONE test over every work-modes read channel (`work:counts`, `work:home`, `work:project`, `work:activity`, `work:item`, `artifacts:ready` / `all` / `get`, the `needs:context` read) and every writer (run binding and end, artifact recording, seen, dismiss, `work:looked`), composed as `index.mjs` composes them on the ten-fold store of `scaleFixture.mjs` (157k events, 9k items, 50k runs, 10k artifacts, chase deadlines on every watched item). `WORK_TIMING=1`, on a Freestyle VM only: it prints each read's p95 cold and cached, each write's p95, the event-loop delay while bursts of reads (one tick; eight clients taking turns; plus writes) run, and fails over 10 ms p95 cold, 1 ms cached, 10 ms for a write, or more than 2 hints for 100 writes to one project. Without `WORK_TIMING` only the check that the harness still builds and every channel answers runs.
+- A write goes through the tracker engine's `wrote()`, which re-arms the timer with `nextWake()` after EVERY write: that must stay an aggregate, never a read of every watched item (it cost ~100 ms per write at ten times today's items).
+- `coverageGate.mjs` / `scripts/work-modes/coverage-gate.mjs` — the real-data check: runs with an item, artifact counts by kind, every project's status and Envie's `work:project`, on a COPY of the live stores (read-only `VACUUM INTO`, the JSON files copied; nothing live is written; `coverageGate.test.mjs` fingerprints the live files). `--strict` exits 1 under 99 % or over the filed-per-day baseline (the A1.11 routine).
+
 ## Context text (W5a engine, W5b wiring)
 
 - `contextText.mjs` (W5a) — the engine on the `context_text` table: `raiseContext` (one `due` row, in the caller's transaction), the 60 s `pass` (≤ 2 rows, one model call at a time, facts check, redaction, fallback, 60 calls per UTC day), `read` (never a model call), `settleContext`. `contextWiring.mjs` holds the engine and the registry the readers register in.

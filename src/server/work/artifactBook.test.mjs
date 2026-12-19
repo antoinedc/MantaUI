@@ -104,6 +104,27 @@ test("A2.5 Ready counts per project and for the box match a brute-force count on
 });
 
 // ---- A2.6: paging and filters ---------------------------------------------------------------------------------------------------------------
+test("A2.5 the box's Ready list reads past a project that holds the newest rows, and keeps the 20-per-project and 50-for-the-box caps", () => {
+  const c = clock(); const fx = openFixture({ now: c.now });
+  try {
+    // one project holds the 200 newest Ready rows; two others have older ones: the first 50 keys the box list reads are all the busy project's
+    const rows = [];
+    const add = (project, count, newest) => { for (let i = 0; i < count; i++) rows.push({ id: `art_${randomUUID()}`, project, at: newest - i * 1000 }); };
+    add("busy", 200, T0);
+    add("quiet-a", 30, T0 - 1_000_000);
+    add("quiet-b", 30, T0 - 2_000_000);
+    fx.handle.tx(() => rows.forEach((r, i) => fx.handle.run("INSERT INTO artifact (id,source_key,version_key,project_slug,kind,source,title,payload,for_user,created_at) VALUES (?,?,?,?,?,?,?,?,1,?)",
+      r.id, `k${i}`, `v${i}`, r.project, "file", "send_file", `t${i}`, "{}", r.at)));
+    const newest = (a, b) => b.at - a.at || (a.id < b.id ? 1 : -1);
+    const want = ["busy", "quiet-a", "quiet-b"].flatMap((p) => rows.filter((r) => r.project === p).sort(newest).slice(0, 20)).sort(newest).slice(0, 50);
+    const box = fx.book.ready();
+    assert.deepEqual(box.rows.map((r) => r.id), want.map((r) => r.id), "newest first, at most 20 per project, at most 50 for the box");
+    const by = (p) => box.rows.filter((r) => r.project === p).length;
+    assert.deepEqual([by("busy"), by("quiet-a"), by("quiet-b")], [20, 20, 10], "the quiet projects' rows are in the list, though the 50 newest rows are all the busy project's");
+    assert.equal(box.counts.total, 260);
+  } finally { fx.close(); }
+});
+
 test("A2.6 paging has no duplicate and no gap when rows are inserted between page reads", () => {
   const c = clock(); const fx = openFixture({ now: c.now });
   try {

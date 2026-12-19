@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createWorkFeed } from "./feed.mjs";
 import { createArtifactBook } from "./artifactBook.mjs";
 import { backfillEventProjects } from "./schema.mjs";
-import { buildScaleStore, DAY, projectOfIndex, SCALE_PROJECTS } from "./scaleFixture.mjs";
+import { addFeedRows, buildScaleStore, DAY, projectOfIndex, SCALE_PROJECTS } from "./scaleFixture.mjs";
 
 const NOW = 1_800_000_000_000;
 const MEASURE = process.env.WORK_TIMING === "1";
@@ -14,22 +14,7 @@ const COLD_MS = 10;
 const WARM_MS = 1;
 const RUNS = 60;
 const ITEMS = 9_000;
-const seq = (count) => `WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<${count})`;
 const p95 = (xs) => [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * 0.95) - 1];
-
-/** What the feed reads beyond the status fixture: spread over 7 days like the rest (kinds and counts follow the spec's §9 measurements, ten-fold). */
-export function addFeedRows(h, { now = NOW } = {}) {
-  const step = (count) => Math.floor((7 * DAY) / count);
-  h.tx(() => {
-    h.run(`${seq(5_000)} INSERT INTO item_event(item_id,kind,actor,data,at) SELECT 'itm_'||(n*7%${ITEMS}+1), 'created', '{"kind":"box","id":"launch"}', '{}', ${now} - n*${step(5_000)} FROM c`);
-    h.run(`${seq(6_000)} INSERT INTO item_event(item_id,kind,actor,data,at) SELECT 'itm_'||(n*11%${ITEMS}+1), 'state-set', '{"kind":"you","id":"user"}', CASE n%3 WHEN 0 THEN '{"state":"dropped","reason":"merged into #3"}' ELSE '{"state":"done"}' END, ${now} - n*${step(6_000)} FROM c`);
-    h.run(`${seq(1_500)} INSERT INTO item_event(item_id,kind,actor,data,at) SELECT 'itm_'||(n*13%${ITEMS}+1), 'held', '{"kind":"system","id":"x"}', CASE n%4 WHEN 0 THEN '{"reason":"stuck","text":"x"}' ELSE '{"reason":"scope","text":"A question?"}' END, ${now} - n*${step(1_500)} FROM c`);
-    h.run(`${seq(1_100)} INSERT INTO item_event(item_id,kind,actor,data,at) SELECT 'itm_'||(n*17%${ITEMS}+1), 'answered', '{"kind":"you","id":"user"}', '{"by":"you","choice":"Go"}', ${now} - n*${step(1_100)} FROM c`);
-    h.run(`${seq(SCALE_PROJECTS)} INSERT INTO enrollment(id,root_session,project_slug,enabled,since_at) SELECT 'enr_'||n, 'ses_root_'||n, 'proj-'||(n-1), 1, 1 FROM c`);
-    h.run(`${seq(2_000)} INSERT INTO request(id,enrollment_id,project_slug,revision,record_revision,title,objective,source_span,source_session,created_at,updated_at)
-      SELECT 'req_'||n, 'enr_'||(n%${SCALE_PROJECTS}+1), 'proj-'||(n%${SCALE_PROJECTS}), 1, 1, 'Request '||n, 'o', '{}', 'ses_root', ${now} - n*${step(2_000)}, ${now} - n*${step(2_000)} FROM c`);
-  });
-}
 
 function feedOver(fx, { cold }) {
   let version = 1;
@@ -44,7 +29,7 @@ function feedOver(fx, { cold }) {
 test("the fixture holds what it says: the feed's kinds at ten-fold density on top of the status fixture", (t) => {
   const fx = buildScaleStore({ now: NOW });
   t.after(() => fx.close());
-  addFeedRows(fx.handle);
+  addFeedRows(fx.handle, { now: NOW });
   backfillEventProjects(fx.handle, { now: NOW });
   const count = (sql, ...a) => fx.handle.get(sql, ...a).n;
   assert.equal(count("SELECT COUNT(*) AS n FROM item_event"), 157_000 + 5_000 + 6_000 + 1_500 + 1_100);
@@ -57,7 +42,7 @@ for (const inWindow of [5_000, 20_000]) {
   test(`A9.2 ${inWindow} runs in the 7-day window: work:project, work:activity and work:item are ≤ ${COLD_MS} ms (p95) cold and ≤ ${WARM_MS} ms from the cache`, { skip: !MEASURE && "measured on a Freestyle VM: WORK_TIMING=1" }, async (t) => {
     const fx = buildScaleStore({ now: NOW, runsInWindow: inWindow });
     t.after(() => fx.close());
-    addFeedRows(fx.handle);
+    addFeedRows(fx.handle, { now: NOW });
     backfillEventProjects(fx.handle, { now: NOW }); // (what the box does at boot for events written without their project: the fixture's rows)
     const reads = {
       "project": (feed, i) => feed.project({ project: projectOfIndex(i) }),

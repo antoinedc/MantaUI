@@ -91,7 +91,6 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     const stripStart = hourEnd - 24 * HOUR_MS;
     const live = by(handle.all(SQL.live));
     const failed = by(handle.all(SQL.failed, t - FAILED_WINDOW_MS));
-    const stripRows = by(handle.all(SQL.strip, stripStart, stripStart));
     const doneSince = new Map(handle.all(SQL.doneSince, t - SINCE_LOOK_CAP_MS, t - DAY_MS, JSON.stringify(list.map((p) => p.slug))).map((r) => [r.project_slug, r.n]));
     const limits = by(handle.all(SQL.limits));
     const gates = by(handle.all(SQL.waits));
@@ -107,8 +106,6 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       const failedRuns = failed.get(slug) ?? [];
       for (const f of failedRuns) oldestFailed = Math.min(oldestFailed, f.ended_at);
       const finishedSinceLook = doneSince.get(slug) ?? 0;
-      const strip = Array(24).fill(0);
-      for (const r of stripRows.get(slug) ?? []) strip[Math.max(0, Math.min(23, r.hour))] += r.n;
       const planWaits = (limits.get(slug) ?? []).map((l) => ({ kind: PROVIDER_WAIT, provider: l.label || l.provider, count: l.n, until: l.until }));
       const gateWaits = (gates.get(slug) ?? []).filter((g) => GATE_WAIT[g.kind]).map((g) => ({ kind: GATE_WAIT[g.kind], count: g.n, ...(g.kind === "other" && g.reason ? { reason: String(g.reason).slice(0, 120) } : {}) }));
       const limitRows = planWaits.reduce((n, w) => n + w.count, 0);
@@ -116,7 +113,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       const needsHere = needsNow.counts.byProject[slug] ?? 0;
       const status = statusOf({ needs: needsHere, failed: failedRuns.length, running, queued, waiting: waitRows, limits: limitRows, launchable: launchable.get(slug) ?? 0 });
       out.push({
-        slug, name, status, strip, running, needs: needsHere, ready: ready.byProject[slug] ?? 0,
+        slug, name, status, running, needs: needsHere, ready: ready.byProject[slug] ?? 0,
         facts: {
           running, queued, launchable: launchable.get(slug) ?? 0, finishedSinceLook, needs: needsHere, ready: ready.byProject[slug] ?? 0, failedOpen: failedRuns.length,
           waits: [...planWaits, ...gateWaits], nextUp: nextUpOf(slug, t),
@@ -135,12 +132,28 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       facts: { running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()], nextUp: null },
     };
     return {
-      version,
+      version, stripStart,
       expiresAt: Math.min(t + MAX_AGE_MS, hourEnd, oldestFailed + FAILED_WINDOW_MS),
       counts: { box: { needs: box.needs, ready: box.ready }, projects: Object.fromEntries(out.map((p) => [p.slug, { status: p.status.state, needs: p.needs, ready: p.ready, running: p.running }])) },
-      home: { box, projects: out.map((p) => ({ slug: p.slug, name: p.name, status: p.status.state, facts: p.facts, strip: p.strip })) },
+      home: { box, projects: out.map((p) => ({ slug: p.slug, name: p.name, status: p.status.state, facts: p.facts })) },
       rule: Object.fromEntries(out.map((p) => [p.slug, p.status])),
     };
+  }
+
+  /**
+   * `work:home`'s answer: the snapshot's projects with their 24-hour strips. The strip is the one part only the Home cards show, and the dearest statement of the snapshot, so it
+   * is read when Home asks (once per snapshot, which is kept at most to the end of the hour the strip is counted in), not by every read that needs a project's status.
+   */
+  function homeOf(s) {
+    if (!s.homeWithStrips) {
+      const rows = by(handle.all(SQL.strip, s.stripStart, s.stripStart));
+      s.homeWithStrips = { box: s.home.box, projects: s.home.projects.map((p) => {
+        const strip = Array(24).fill(0);
+        for (const r of rows.get(p.slug) ?? []) strip[Math.max(0, Math.min(23, r.hour))] += r.n;
+        return { ...p, strip };
+      }) };
+    }
+    return s.homeWithStrips;
   }
 
   /** The snapshot of the box now: kept until something it was built from moves (see the header). */
@@ -162,7 +175,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
   return {
     snapshot,
     async counts() { const s = await snapshot(); return { version: s.version, ...s.counts }; },
-    async home() { const s = await snapshot(); return { version: s.version, ...s.home }; },
+    async home() { const s = await snapshot(); return { version: s.version, ...homeOf(s) }; },
     /** One project's status block (`state` and the rule table with its counts): what the project page's pill explains (W4 reads it). */
     async statusOf(slug) { return (await snapshot()).rule[slug] ?? null; },
   };
