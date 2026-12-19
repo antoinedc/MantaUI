@@ -12,19 +12,15 @@ informational ladder below (desktop first, phone when away); only an urgent `not
 sent while the presence beacon's `project` is that project and the desk is `present` (`isViewingProject`). Mobile gets native push (APNs via the gateway) for what it sent.
 Replay of the rules over real data: `scripts/work-modes/ping-replay.mjs`.
 
-- **EVERY notification title is the session's `workspace / session-name`**
-  (tmux session / window name), resolved by `firePush` via
-  `buildSessionLabel(projects, sid)` over `tmux.listProjects()`. The lookup
-  runs for the four notifying types only (`permission.asked`, `question.asked`,
-  `session.error`, `session.idle`) — never for the streaming-event firehose.
-  The kind-specific context moves to the BODY, and each kind falls back to its
-  old descriptive title when the session isn't found in tmux.
+- **A decision candidate's session is resolved by `buildSessionLabel(projects, sid)`** over `tmux.listProjects()` (`workspace / session-name`). The lookup
+  runs for the two asks only (`permission.asked`, `question.asked`) — never for the streaming-event firehose. An ask whose session no tmux window names is a subagent or an orphan and
+  pings nothing (`shouldSuppressNotification`); the ping's title is the project's name ("<Project> needs you"), the label only stands in when the project can't be placed.
 
 - **One notification per event (BET-1044).** Each opencode event arrives on
   BOTH the global stream and the per-directory scoped one. `firePush` drops an
   event whose id it has already seen via the shared `createSeenIdFilter`
   (`src/server/seenIds.mjs`, the same filter `streamInterp.mjs` uses), so a
-  `session.error` notifies once, not twice.
+  `permission.asked` notifies once, not twice.
 
 - **Cross-device routing = desktop presence + mobile focus (Discord rule).**
   The desktop Electron app POSTs `/push/desktop-presence` direct HTTPS to
