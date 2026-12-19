@@ -69,6 +69,12 @@ describe("the N steps line", () => {
     expect([...stepsOf(messages, false).steps.keys()]).toEqual(["a2", "a3"]);
   });
 
+  it("leaves a turn that is still running without a line even when a run in it has settled behind newer text", () => {
+    const messages = [...BASE, user("u2", "and now?"), asst("a3", [tool("a3", "read", { filePath: "/p/z.ts" }), text("a3", "Looking at it, one moment.")])];
+    expect([...stepsOf(messages, true).steps.keys()]).toEqual(["a2"]);
+    expect([...stepsOf(messages, false).steps.keys()]).toEqual(["a2", "a3"]);
+  });
+
   it("on a box without runs says only what it can count: the calls, and no invented wording for them", () => {
     const shown = turn(); // not annotated: what an older box sends
     const layout = layoutTranscript(shown, { running: false, showThinking: false, runsAvailable: false });
