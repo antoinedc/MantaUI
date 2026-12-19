@@ -13,13 +13,13 @@ import { WORK_READS_CAPABILITY } from "./workModes";
 const CAPABILITIES = ["chat-cards-1", "accounts-copy-1", "forge-pr-view-1", "forge-diff-view-1", "forge-inbox-view-1", "forge-messages-1", "transcript-runs-1"];
 
 /** Install the mock api with the work-modes switch on (`?ui=wm` and the box offers `work-reads-1`) or off, and let the capability read land. */
-export async function installWithSwitch(on: boolean, overrides: Record<string, unknown> = {}) {
+export async function installWithSwitch(on: boolean, overrides: Record<string, unknown> = {}, absent: string[] = []) {
   window.history.replaceState({}, "", on ? "/?ui=wm" : "/");
   const mock = installMockApi({
     getServerVersion: () =>
       Promise.resolve({ version: "0.0.0", minClient: "0.0.0", opencodeVersion: "0.0.0", capabilities: on ? [...CAPABILITIES, WORK_READS_CAPABILITY] : CAPABILITIES }),
     ...overrides,
-  });
+  }, { absent });
   await act(async () => {
     await refreshBoxCapabilities();
   });

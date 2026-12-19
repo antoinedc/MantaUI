@@ -69,6 +69,8 @@ import { WmDrawer, WmNarrowBar, useNarrow } from "./shell/WmNarrow";
 import type { WmView } from "./shell/wmView";
 import { keepWmView, useWmProject } from "./shell/useWmProject";
 import { Overview } from "./work/Overview";
+import { ArtifactPanels } from "./work/ArtifactPanels";
+import { ArtifactsScreen } from "./work/ArtifactsScreen";
 import { ProjectTopBar } from "./work/ProjectTopBar";
 import { WorkTaskPanel } from "./work/TaskPanel";
 import { UpgradeGate } from "./UpgradeGate";
@@ -322,6 +324,8 @@ function Shell() {
   const wmHome = wm && wmView?.page === "home" && !routinesView && !agentsView;
   // Team and an agent's page (P7): the same slot, until an older page (Needs you, Routines) is opened over them
   const wmTeamView = wm && (wmView?.page === "team" || wmView?.page === "agent") && !routinesView && !agentsView ? wmView : null;
+  // the global Artifacts screen (P3): the same slot
+  const wmArtifactsPage = wm && wmView?.page === "artifacts" && !routinesView && !agentsView;
   // Under 760 px the sidebar is behind a ≡ (UI build plan row 27): the rail is hidden beside the page and shown in a drawer.
   const narrow = useNarrow();
   const narrowWm = wm && narrow;
@@ -353,6 +357,16 @@ function Shell() {
           useStore.setState({ activeDraftId: null });
           setWmView({ page: "team" });
         }}
+        onArtifacts={
+          typeof window.api.artifactsAll === "function"
+            ? () => {
+                setRoutinesViewRaw(null);
+                setAgentsViewRaw(null);
+                useStore.setState({ activeDraftId: null });
+                setWmView({ page: "artifacts" });
+              }
+            : undefined
+        }
         onSchedules={() => setRoutinesView({ page: "list" })}
         onSettings={() => setSettingsOpen(true)}
         onNewProject={openNewProject}
@@ -453,8 +467,9 @@ function Shell() {
   // A project's page (P2): Overview is a pane like Home; Conversation and File explorer are today's chat panel and Explorer, under the project's own top bar.
   const wmProject = useWmProject({ wm, wmView, setWmView, blocked: routinesView != null || agentsView != null, activeChatSessionId });
   const wmProjectOverview = wmProject.view?.tab === "overview";
-  const paneAside = routinesView != null || agentsView != null || wmHome || wmTeamView != null || wmProjectOverview;
-  const railPage: RailPage = settingsOpen ? "settings" : routinesView ? "schedules" : agentsView || wmTeamView ? "team" : wmHome ? "home" : wmProject.view ? "project" : null;
+  const wmProjectArtifacts = wmProject.view?.tab === "artifacts";
+  const paneAside = routinesView != null || agentsView != null || wmHome || wmTeamView != null || wmArtifactsPage || wmProjectOverview || wmProjectArtifacts;
+  const railPage: RailPage = settingsOpen ? "settings" : routinesView ? "schedules" : agentsView || wmTeamView ? "team" : wmArtifactsPage ? "artifacts" : wmHome ? "home" : wmProject.view ? "project" : null;
 
   // BET-730: record the active chat in an effect, not during render (render-
   // time ref mutation is a StrictMode hazard). A re-render that just touches
@@ -2336,7 +2351,7 @@ function Shell() {
         </div>
       )}
         {/* Narrow new shell (plan row 27): the ≡ above any page that has no top bar of its own (Home has its own). It is the shell's, not the chat header's. */}
-        {narrowWm && !wmHome && wmTeamView == null && !wmProject.view && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
+        {narrowWm && !wmHome && wmTeamView == null && !wmArtifactsPage && !wmProject.view && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
         {/* A project's page (P2): its own top bar (breadcrumb and tabs) over whichever tab is showing. */}
         {wmProject.view && (
           <ProjectTopBar
@@ -2475,8 +2490,13 @@ function Shell() {
                 {wmHome && <Home needs={needs} onOpenNeedsPage={() => setAgentsView({ page: "needs" })} onOpenProject={wmProject.open} onOpenMenu={narrowWm ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
               </PanelShell>
               {/* A project's Overview (P2): the same slot. Its Conversation and File explorer tabs are the chat panel above. */}
-              <PanelShell key="wm-project" active={wmProjectOverview}>
+              <PanelShell key="wm-project" active={wmProjectOverview || wmProjectArtifacts}>
                 {wmProjectOverview && wmProject.view && <Overview key={wmProject.view.slug} slug={wmProject.view.slug} name={wmProject.name} needs={needs} onOpenNeedsPage={() => setAgentsView({ page: "needs" })} />}
+                {wmProjectArtifacts && wmProject.view && <ArtifactsScreen key={wmProject.view.slug} project={{ slug: wmProject.view.slug, name: wmProject.name }} />}
+              </PanelShell>
+              {/* The global Artifacts screen (P3): the same slot. */}
+              <PanelShell key="wm-artifacts" active={wmArtifactsPage}>
+                {wmArtifactsPage && <ArtifactsScreen onOpenMenu={narrowWm ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
               </PanelShell>
               {/* The new shell's Team list and agent pages (P7): the same slot. */}
               <PanelShell key="wm-team" active={wmTeamView != null}>
@@ -2501,6 +2521,7 @@ function Shell() {
       {!showOnboarding && <GlobalToasts />}
       {/* The task side panel of the new shell (P2): one for the whole app; anything that names a task opens it (work/taskPanelStore). */}
       {wm && <WorkTaskPanel onShowWhere={wmProject.showWhere} />}
+      {wm && <ArtifactPanels onShowWhere={wmProject.showWhere} />}
       {/* BET-659: the Artifacts panel — a fixed-width sibling of <main>, so a
           chat pane is required for it to show (there's no panel to open in a
           terminal). The outer shell is already `flex` and <main> is

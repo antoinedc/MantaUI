@@ -1,6 +1,7 @@
 // A Ready-for-you row's words and its one action (UI build plan row 8; round 7 §3, mockup `.arow`). Pure except `perform`, which is the action itself and calls the box.
 
 import type { ArtifactRow } from "../../shared/workTypes";
+import { formatBytes } from "../../shared/formatBytes.mjs";
 import { saveToDownloads } from "../downloadFeedback";
 import { nowMs } from "../clock";
 import { errText } from "../agents/agentsView";
@@ -24,6 +25,23 @@ export function artifactSub(row: Pick<ArtifactRow, "agent" | "agentName" | "crea
   return [who && model ? `${who} with ${model}` : who, whenText(row.createdAt, now)].filter(Boolean).join(" ");
 }
 
+const NOUN: Record<ArtifactRow["kind"], string> = { text: "The text", link: "This link", file: "This file", report: "The report" };
+
+/** A link or a file whose time is up: the sentence that says so, the same one its action would fail with. null for everything else (a text or report has no expiry). */
+export function expiredNote(row: Pick<ArtifactRow, "kind" | "expiresAt">, now: number): string | null {
+  if (row.expiresAt == null || row.expiresAt > now || (row.kind !== "link" && row.kind !== "file")) return null;
+  return `${NOUN[row.kind]} has expired.`;
+}
+
+/** What `artifacts:get` says about whether the artifact can still be used, as a sentence; null when it can. */
+export function availabilityNote(kind: ArtifactRow["kind"], availability: "available" | "expired" | "missing"): string | null {
+  if (availability === "available") return null;
+  return `${NOUN[kind]} ${availability === "expired" ? "has expired" : "isn’t there any more"}.`;
+}
+
+/** The size token of the Context panel's line ("48 KB"); "" when the box has none. */
+export const sizeText = (size: number | undefined): string => (size ? formatBytes(size) : "");
+
 /** What a finished action leaves: a line under the row (Copy), or the text of a report to read. */
 export type Performed = { note: string } | { read: { title: string; body: string } };
 
@@ -45,7 +63,8 @@ export async function perform(row: ArtifactRow): Promise<Performed> {
     }
     case "open": {
       if (!row.url) throw new Error("This link has no address.");
-      if (row.expiresAt != null && row.expiresAt <= nowMs()) throw new Error("This link has expired.");
+      const gone = expiredNote(row, nowMs());
+      if (gone) throw new Error(gone);
       await api.openExternal(row.url);
       return { note: "Opened in your browser." };
     }

@@ -1,8 +1,8 @@
 // The work-modes sidebar (UI build plan row 1; round 6 §1, mockup `nav.side`): Home with what needs you, Manta's own conversation, the projects (a status logo, what needs you in blue, what is
-// ready in green) with "+" for a new one, then Team, Schedules and Settings. It is the rail of today's Sidebar shell (Sidebar.tsx keeps the search palette, the confirms and the keys); this
+// ready in green) with "+" for a new one, then Team, Artifacts, Schedules and Settings. It is the rail of today's Sidebar shell (Sidebar.tsx keeps the search palette, the confirms and the keys); this
 // file only draws it, so nothing of the old rail is changed.
 //
-// Team opens the new Team page (P7); Schedules opens today's Routines pane and Settings today's panel until they are rebuilt (P8, P10): no row leads nowhere. Artifacts has no row until its screen exists (P3), and Schedules
+// Team opens the new Team page (P7) and Artifacts the global Artifacts screen (P3, only where the box can list artifacts); Schedules opens today's Routines pane and Settings today's panel until they are rebuilt (P8, P10): no row leads nowhere. Schedules
 // has no count until the box counts failed runs nobody picked up (S2, P8): a control or a number with nothing behind it is not drawn (UI build plan §0 rule 2).
 // A project's row opens the project's page (P2): its Overview.
 
@@ -17,8 +17,8 @@ import { railProjects } from "../work/homeView";
 import { useWorkRead } from "../work/useWorkRead";
 import { openFailure, openManta, useOpenedProject } from "./openProject";
 
-/** Which full-pane page is open (Home, Team and a project's page are the new shell's own; Schedules is today's page; Settings today's panel); null when a conversation is on screen. */
-export type RailPage = "home" | "project" | "team" | "schedules" | "settings" | null;
+/** Which full-pane page is open (Home, Team, Artifacts and a project's page are the new shell's own; Schedules is today's page; Settings today's panel); null when a conversation is on screen. */
+export type RailPage = "home" | "project" | "team" | "artifacts" | "schedules" | "settings" | null;
 
 const Icon = ({ d, extra }: { d: string; extra?: string }) => (
   <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -27,7 +27,7 @@ const Icon = ({ d, extra }: { d: string; extra?: string }) => (
   </svg>
 );
 
-export function WmRail({ page, projectSlug = null, onHome, onOpenProject, onTeam, onSchedules, onSettings, onNewProject, onNavigate }: {
+export function WmRail({ page, projectSlug = null, onHome, onOpenProject, onTeam, onArtifacts, onSchedules, onSettings, onNewProject, onNavigate }: {
   page: RailPage;
   /** The project whose page is open (`page` is "project"). */
   projectSlug?: string | null;
@@ -36,6 +36,8 @@ export function WmRail({ page, projectSlug = null, onHome, onOpenProject, onTeam
   onHome: () => void;
   onOpenProject: (slug: string) => void;
   onTeam: () => void;
+  /** Artifacts under Workspace. Not given where the box can't list artifacts: no row to nothing. */
+  onArtifacts?: () => void;
   onSchedules: () => void;
   onSettings: () => void;
   onNewProject: () => void;
@@ -139,6 +141,12 @@ export function WmRail({ page, projectSlug = null, onHome, onOpenProject, onTeam
         <Icon d="M2 13c.5-2 2-3 4-3s3.5 1 4 3M10 10.2c1.8 0 3.2.9 3.8 2.8" extra="M6 3.7a2.3 2.3 0 1 0 0 4.6 2.3 2.3 0 0 0 0-4.6zM11.5 4.7a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z" />
         Team
       </button>
+      {onArtifacts && (
+        <button type="button" className="wm-nav" aria-current={current(page === "artifacts")} onClick={then(onArtifacts)}>
+          <Icon d="M2.5 5.5 8 2.5l5.5 3v5L8 13.5l-5.5-3z" extra="M2.5 5.5 8 8.5l5.5-3M8 8.5v5" />
+          Artifacts
+        </button>
+      )}
       <button type="button" className="wm-nav" aria-current={current(page === "schedules")} onClick={then(onSchedules)}>
         <Icon d="M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5v3l2 1.5" />
         Schedules
