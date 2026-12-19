@@ -46,7 +46,7 @@
 //   - refreshPermissions, refreshQuestions (for server.connected)
 //   - setChatAttention (for sidebar updates)
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   OpencodeInboxItem,
   OpencodeMessage,
@@ -86,6 +86,7 @@ import { openAccountsSettings } from "../accountsData";
 import { createInboxTracker, type InboxTracker } from "../inboxState";
 import type { TokenUsage } from "../chatShared";
 import { useStore } from "../store";
+import { singleFlight } from "../singleFlight";
 import { ingestRunFrame, opencodeMessagesTracked } from "../runEpoch";
 import { markFirstToken, markRendered } from "../firstTokenLatency";
 import { FILE_CHANGING_TOOLS, bumpAllFileGenerations, bumpFileGeneration } from "../explorer/fileChanges";
@@ -404,29 +405,39 @@ export function useSseBus(params: {
     openAccountsSettings(authProviderSeatId(reconnectProviderID));
   }, [reconnectProviderID]);
 
-  const refreshPermissions = useCallback(async () => {
-    try {
-      const perms = await window.api.opencodePermissions?.(sessionId);
-      if (Array.isArray(perms)) {
-        // Background-job children no longer surface here (BET-418 §A): a job
-        // is created with a pre-flight permission ruleset and never asks once
-        // running, so the server returns only the viewed session's own asks.
-        setPermissions(perms);
-      }
-    } catch { /* non-fatal */ }
-  }, [sessionId]);
+  // One read of each at a time (box saturation 2026-12-19, F2): a burst of resyncs, replies and re-activations while a read is
+  // still running costs ONE trailing read, never a read per call. A slow box answered slower the more it was asked.
+  const refreshPermissions = useMemo(
+    () =>
+      singleFlight(async () => {
+        try {
+          const perms = await window.api.opencodePermissions?.(sessionId);
+          if (Array.isArray(perms)) {
+            // Background-job children no longer surface here (BET-418 §A): a job
+            // is created with a pre-flight permission ruleset and never asks once
+            // running, so the server returns only the viewed session's own asks.
+            setPermissions(perms);
+          }
+        } catch { /* non-fatal */ }
+      }),
+    [sessionId],
+  );
 
-  const refreshQuestions = useCallback(async () => {
-    try {
-      const qs = await window.api.opencodeQuestions?.(sessionId);
-      if (Array.isArray(qs)) {
-        // hydrateQuestion copies the server's `que_…` id into `requestId`
-        // (required for reply). The server now returns only the viewed
-        // session's own questions (BET-418 §A).
-        setQuestions(qs.map(hydrateQuestion) as QuestionRequest[]);
-      }
-    } catch { /* non-fatal */ }
-  }, [sessionId]);
+  const refreshQuestions = useMemo(
+    () =>
+      singleFlight(async () => {
+        try {
+          const qs = await window.api.opencodeQuestions?.(sessionId);
+          if (Array.isArray(qs)) {
+            // hydrateQuestion copies the server's `que_…` id into `requestId`
+            // (required for reply). The server now returns only the viewed
+            // session's own questions (BET-418 §A).
+            setQuestions(qs.map(hydrateQuestion) as QuestionRequest[]);
+          }
+        } catch { /* non-fatal */ }
+      }),
+    [sessionId],
+  );
 
   // Frame subscription effect
   useEffect(() => {
@@ -552,8 +563,12 @@ export function useSseBus(params: {
         tracker?.markResync();
         fetchInbox();
         scheduleRefetch();
-        void refreshPermissions();
-        void refreshQuestions();
+        // A hidden panel owes these like it owes its transcript (scheduleRefetch): the panel reads both when it is shown again
+        // (ChatPanel's isActive effect). Every mounted panel asking at once on each reconnect was one pair of reads per panel.
+        if (isActiveRef.current) {
+          void refreshPermissions();
+          void refreshQuestions();
+        }
         return;
       }
       // File-changing tool finished (frame `toolBoundary`, payload

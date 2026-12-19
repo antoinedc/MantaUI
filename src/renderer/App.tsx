@@ -31,7 +31,8 @@ import {
   type OpenFileRequest,
 } from "./explorer/types";
 import { saveToDownloads } from "./downloadFeedback";
-import { GlobalToasts } from "./GlobalToasts";
+import { WmToasts } from "./work/WmToasts"; // WM-P9
+import { useWmPings } from "./work/useWmPings"; // WM-P9
 import { Settings } from "./Settings";
 import { useAgentsRead } from "./agents/useAgentsRead";
 import { useRoutinesSummary } from "./routinesData";
@@ -39,7 +40,7 @@ import { SearchPalette } from "./SearchPalette";
 import { SETTING_SECTIONS, type SettingSectionId } from "../shared/settingsSchema";
 import { Onboarding } from "./Onboarding";
 import { NewSessionScreen } from "./NewSessionScreen";
-import { useStore, flatSessions, resolveSessionOwner } from "./store";
+import { useStore, flatSessions, resolveSessionOwner, installBackgroundSyncReset } from "./store";
 import { resolveTransportMode } from "../shared/transport.mjs";
 import { getMantaPreload } from "./preloadAccess";
 import { describe as describeConnection } from "../shared/net/state.js";
@@ -293,7 +294,11 @@ function Shell() {
   useEffect(() => {
     const bump = () => setApiGeneration((g) => g + 1);
     window.addEventListener("manta-api-installed", bump);
-    return () => window.removeEventListener("manta-api-installed", bump);
+    const offSyncReset = installBackgroundSyncReset(window); // a new transport: the background sync's "already read" memory is void
+    return () => {
+      window.removeEventListener("manta-api-installed", bump);
+      offSyncReset();
+    };
   }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The shell's own page (null: a conversation or a terminal is on screen). Home is where it starts.
@@ -439,6 +444,15 @@ function Shell() {
   const wmSession = wmProject.view?.tab === "sessions" ? (wmProject.view.session ?? null) : null;
   const wmProjectSessions = wmProject.view?.tab === "sessions" && wmSession?.kind !== "terminal";
   const paneAside = wmHome || wmTeamView != null || wmArtifactsPage || wmSchedulesView != null || wmProjectOverview || wmProjectArtifacts || wmProjectSessions;
+  // WM-P9 (notifications and toasts): the three pings as toasts, and the project on screen for the presence beacon (work/useWmPings.ts). A link from a ping first closes the page over its target.
+  const wmLeavePages = () => { setSettingsOpen(false); useStore.setState({ activeDraftId: null }); };
+  const wmPings = useWmPings({
+    pageSlug: wmProject.view?.slug ?? null,
+    conversationOnScreen: !paneAside && !settingsOpen,
+    links: { goHome: () => { wmLeavePages(); setWmView({ page: "home" }); }, openProject: (slug) => { wmLeavePages(); wmProject.open(slug); } },
+  });
+  const wmPingsRef = useRef(wmPings);
+  wmPingsRef.current = wmPings;
   const railPage: RailPage = settingsOpen ? "settings" : wmSchedulesView ? "schedules" : wmTeamView ? "team" : wmArtifactsPage ? "artifacts" : wmHome ? "home" : wmProject.view ? "project" : null;
 
   // BET-730: record the active chat in an effect, not during render (render-
@@ -698,7 +712,8 @@ function Shell() {
     // runBackgroundSync fires replayChatAttention + backfillLastMessageTimes
     // together (unchanged behavior — both still run in parallel), bounding
     // each fan-out's concurrency and toggling `backgroundSyncing` for the
-    // sidebar's "Syncing…" indicator (BET-135).
+    // sidebar's "Syncing…" indicator (BET-135). A change of the session set
+    // reads only the sessions not read yet, one run at a time (F2, 2026-12-19).
     void useStore.getState().runBackgroundSync();
   }, [chatSessionKey]);
 
@@ -1403,6 +1418,9 @@ function Shell() {
         "perm=",
         Notification.permission,
       );
+      // WM-P9: a ping is the new shell's to place: a toast when the window is in front, nothing while that project is on screen, else the OS banner below
+      const wmRoute = wmPingsRef.current.route(payload);
+      if (wmRoute === "suppress" || wmRoute === "toast") return;
       const sid = payload.sessionId;
       if (document.hasFocus() && sid && activeChatRef.current === sid) return;
       if (typeof Notification === "undefined") return;
@@ -1419,6 +1437,7 @@ function Shell() {
             } catch {
               /* no-op */
             }
+            if (wmPingsRef.current.follow(payload)) return; // WM-P9: a ping leads to its Home card, artifact or task
             // A routine notification carries only the run id: the pane resolves its routine and
             // opens the routine page with that run selected (spec §5.4).
             if (payload.routineRunId) {
@@ -2491,7 +2510,8 @@ function Shell() {
       )}
       {/* BET-723 §D4: ONE global toast host, rendered over every pane type
           (terminal / TUI / draft / chat) as a sibling of <main>. */}
-      {!showOnboarding && <GlobalToasts />}
+      {/* WM-P9: the new shell draws its own toast region (work/WmToasts), top right, with the pings */}
+      {!showOnboarding && <WmToasts onOpen={wmPings.open} />}
       {/* The task side panel (P2): one for the whole app; anything that names a task opens it (work/taskPanelStore). */}
       <WorkTaskPanel onShowWhere={wmProject.showWhere} />
       <ArtifactPanels onShowWhere={wmProject.showWhere} />

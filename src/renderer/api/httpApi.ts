@@ -1200,8 +1200,8 @@ export const httpApi: Api = {
   opencodeInbox: (sessionId) => rpc(IPC.opencodeInbox, sessionId),
   opencodeInboxCancel: (input) => rpc(IPC.opencodeInboxCancel, input),
   opencodeInboxSetDelivery: (input) => rpc(IPC.opencodeInboxSetDelivery, input),
-  opencodePermissions: (sessionId) =>
-    rpc(IPC.opencodePermissions, sessionId),
+  opencodePermissions: (sessionId, opts) =>
+    opts ? rpc(IPC.opencodePermissions, sessionId, opts) : rpc(IPC.opencodePermissions, sessionId),
 
   /**
    * Preload packs: ipcRenderer.invoke(IPC.opencodePermissionReply, { requestId, reply, sessionId })
@@ -1210,7 +1210,7 @@ export const httpApi: Api = {
     rpc(IPC.opencodePermissionReply, { requestId, reply, sessionId }),
 
   // -- question tool --
-  opencodeQuestions: (sessionId) => rpc(IPC.opencodeQuestions, sessionId),
+  opencodeQuestions: (sessionId, opts) => (opts ? rpc(IPC.opencodeQuestions, sessionId, opts) : rpc(IPC.opencodeQuestions, sessionId)),
 
   /**
    * Preload packs: ipcRenderer.invoke(IPC.opencodeQuestionReply, { requestId, answers, sessionId })

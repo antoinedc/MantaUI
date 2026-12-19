@@ -30,7 +30,7 @@ describe("workConversation.css", () => {
 
   it("is imported after the palette and the primitives", () => {
     const index = read("../index.css");
-    const order = ['@import "./tokens-wm.css";', '@import "./work/workPrimitives.css";', '@import "./work/workConversation.css";'].map((l) => index.indexOf(l));
+    const order = ['@import "./tokens.css";', '@import "./work/workPrimitives.css";', '@import "./work/workConversation.css";'].map((l) => index.indexOf(l));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });

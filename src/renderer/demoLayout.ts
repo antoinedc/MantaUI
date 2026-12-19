@@ -69,7 +69,7 @@
 //                  workspaces, one row each, answered by demoWorkspaces.ts. `&variant=` picks the moment: running (default), waiting,
 //                  terminal, transient, manta, oldbox, mixed.
 // "work-chat"     — the work-modes conversation (UI build plan P6, docs/superpowers/specs/work-modes/r9/app.html `#chat`): the default session answered with
-//                  the mockup's Envie transcript (tool calls included, for the "N steps" line), answered by demoWorkChat.ts. Use with `&ui=wm`.
+//                  the mockup's Envie transcript (tool calls included, for the "N steps" line), answered by demoWorkChat.ts. Use with ``.
 export const DEMO_STATES = [
   "full",
   "empty",

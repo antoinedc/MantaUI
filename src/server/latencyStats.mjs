@@ -44,6 +44,22 @@ function fmt(name, s) {
 export function createLatencyRecorder({ windowMs = LATENCY_WINDOW_MS } = {}) {
   /** @type {Map<string, Map<string, {n:number,sum:number,max:number,samples:number[]}>>} */
   let kinds = new Map();
+  /** @type {Map<string, {max:number,last:number}>} the window's levels (a queue depth): the highest value seen and the latest */
+  let gauges = new Map();
+
+  /** Record a level sampled now (e.g. requests waiting in a pool). The window keeps the highest and the latest value per name. */
+  function gauge(name, value) {
+    const v = Number(value);
+    if (!Number.isFinite(v) || v < 0) return;
+    const key = String(name);
+    const g = gauges.get(key);
+    if (g) {
+      g.last = v;
+      if (v > g.max) g.max = v;
+    } else if (gauges.size < MAX_KEYS) {
+      gauges.set(key, { max: v, last: v });
+    }
+  }
 
   function observe(kind, name, durationMs) {
     const d = Number(durationMs);
@@ -86,6 +102,12 @@ export function createLatencyRecorder({ windowMs = LATENCY_WINDOW_MS } = {}) {
   }
 
   function flush(log) {
+    const levels = gauges;
+    gauges = new Map();
+    // a window where every level stayed at zero says nothing: no line on a quiet box
+    if ([...levels.values()].some((g) => g.max > 0)) {
+      log(`[latency] gauge ${Math.round(windowMs / 1000)}s | ${[...levels].map(([name, g]) => `${name} max=${g.max} last=${g.last}`).join(" | ")}`);
+    }
     const window = drain();
     for (const [kind, rows] of Object.entries(window)) {
       if (rows.length === 0) continue;
@@ -100,7 +122,7 @@ export function createLatencyRecorder({ windowMs = LATENCY_WINDOW_MS } = {}) {
     }
   }
 
-  return { observe, time, drain, flush };
+  return { observe, time, gauge, drain, flush };
 }
 
 /** The process-wide recorder: startPoller, the rpc dispatcher and the http entry feed it; `startLatencyReporter` prints it. */
@@ -119,6 +141,28 @@ export function startLatencyReporter({
       recorder.flush(log);
     } catch {
       /* a statistics line must never be the reason the server misbehaves */
+    }
+  }, intervalMs);
+  timer?.unref?.();
+  return () => clearTimer(timer);
+}
+
+/**
+ * Sample levels once a `intervalMs` (default 1 s) into `recorder.gauge`, so the minute's line shows the peak, not the value at the
+ * moment it printed. `sample()` returns `{name: value}`. Never throws; returns `stop()`.
+ */
+export function startGaugeSampler({
+  sample,
+  intervalMs = 1000,
+  recorder = latency,
+  setTimer = (fn, every) => setInterval(fn, every),
+  clearTimer = (h) => clearInterval(h),
+} = {}) {
+  const timer = setTimer(() => {
+    try {
+      for (const [name, value] of Object.entries(sample())) recorder.gauge(name, value);
+    } catch {
+      /* a statistics sample must never be the reason the server misbehaves */
     }
   }, intervalMs);
   timer?.unref?.();

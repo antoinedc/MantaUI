@@ -1,5 +1,5 @@
 /* The work-modes primitives (UI build plan §2.2): StatusLogo, DelayedLoader, ReadState, Sheet. Only classes of those components, so nothing here matches until
-   one of them is rendered, i.e. never while the work-modes switch is off. Colours come from the tokens (tokens-wm.css when the switch is on). */
+   one of them is rendered. Colours come from the tokens (tokens.css). */
 
 /* ---- StatusLogo: the mark as a mask, coloured by state --------------------------------------------------------------------------------------------------- */
 .wm-logo {

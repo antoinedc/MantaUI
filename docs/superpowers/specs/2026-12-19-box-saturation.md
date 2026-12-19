@@ -120,3 +120,11 @@ If p50s stay high with the request rate down, the remaining load is in F3/F4 and
 
 - None needed for F1 (no user-visible change; data can be up to 3 s old, as Needs-you already is).
 - F2 and F3 ship with the next app / box release. Your call on whether F3 goes in now or after measuring F1.
+
+## 8. Built: F2–F5 (PR #1989) and what stays where
+
+- **F2 (client):** reads never overlap (`singleFlight.ts`): one in flight, one trailing. Applied to the agent reads (`useAgentsRead`: conversations, needs-you, tasks), to a panel's permissions and questions reads, and to the background sync, which now reads only the chat sessions no earlier run finished reading and forgets them when a new transport is installed. The sync's reads carry `{ background: true }`.
+- **F3 (server):** a second pool of 8 sockets (`ocLane.mjs`) for a person's send, Stop, answer, reject and the pending permission/question reads. The rpc dispatcher decides per call: those channels, except a permissions/questions call flagged `background`, which stays on the main pool (the start-up fan-out over every session must not fill the lane a click needs).
+- **Transcript reads stay on the main pool.** `opencode:message` and `opencode:messages` (and the interpreter's history hydration) are NOT on the lane. They are the biggest bodies the box moves (a page of up to 100 messages with tool output, often hundreds of KB), one open chat issues several, and the same reads are made by background paths (stream hydration, delegate, supervisor). Eight sockets held by a few slow transcript reads would delay a send or an answer, which is the one thing the lane exists to prevent. The price is that opening a chat's transcript still waits behind a busy main queue; F1, F2 and F4 are what shrink that queue.
+- **F4 (server):** sweeps skip a tick while the main pool has a queue (`ocBackoff.mjs`): the delegate settle pass and the missed-question rescue only above a queue of 4; every sweep runs anyway after 5 skips in a row; the journal gets the first skip, then at most one line a minute per sweep.
+- **F5:** pool queue depth for both lanes in a `[latency] gauge 60s` line; the profiler's daily-cap refusal is logged once.

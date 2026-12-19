@@ -62,7 +62,6 @@ describe("App — the Team row (P7)", () => {
 
   it("Team opens the new Team page, and an agent's name opens the new agent page, which goes back to Team", async () => {
     await mountApp();
-    expect(document.documentElement.getAttribute("data-ui")).toBe("wm");
     await press(rail(/^Team/));
     expect(q('[data-screen="wm-team"]')).toBeTruthy();
     expect(q('[data-screen="agents-fleet"]')).toBeNull();

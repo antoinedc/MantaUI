@@ -1111,7 +1111,8 @@ export interface Api {
   // `sessionId` scopes the list to the session's workspace directory —
   // without it the server returns [] for sessions outside the default
   // workspace (see listPermissions in opencode.ts).
-  opencodePermissions(sessionId?: string): Promise<PermissionRequest[]>;
+  // `opts.background` marks the app's own sync (not a person's action): the box reads it on the shared pool, not the interactive lane.
+  opencodePermissions(sessionId?: string, opts?: { background?: boolean }): Promise<PermissionRequest[]>;
   opencodePermissionReply(
     requestId: string,
     reply: "once" | "always" | "reject",
@@ -1120,7 +1121,7 @@ export interface Api {
 
   // Question tool — v2 API only. `sessionId` scopes the list the same way
   // permissions are scoped (see opencodePermissions above).
-  opencodeQuestions(sessionId?: string): Promise<QuestionRequest[]>;
+  opencodeQuestions(sessionId?: string, opts?: { background?: boolean }): Promise<QuestionRequest[]>;
   opencodeQuestionReply(
     requestId: string,
     answers: string[][],

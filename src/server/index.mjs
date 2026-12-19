@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
 import { startBlockProfiler } from "./blockProfiler.mjs";
 import { resolveProfileDir } from "./cpuProfile.mjs";
-import { latency, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
+import { latency, startGaugeSampler, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
 import { readFile, stat, mkdir, rm } from "node:fs/promises";
@@ -96,6 +96,7 @@ import {
 } from "./rpc.mjs";
 import { startStatusPoller } from "./status.mjs";
 import { createStatusReconciler } from "./statusReconcile.mjs";
+import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
 import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -116,6 +117,8 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
 import { artifactBodyPath, createArtifactWork } from "./work/wiring.mjs";
+import { createDecisionWatch, createFailureScan, seenStore } from "./work/pingReads.mjs";
+import { artifactPingOf } from "./work/pings.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { readRunOnSeen } from "./work/routineReports.mjs";
 import { openPullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
@@ -1248,6 +1251,7 @@ const { stop: stopSeatRetrySweep } = startPoller(() => seatRetryWatch.sweep(), {
   intervalMs: 60_000,
   label: "seat-retry-sweep",
   immediate: false,
+  skip: backoffWhileOcQueued("seat-retry-sweep"),
 });
 
 // Provider health (W4/W5/W8, BET-1536): the TWO health registers — account
@@ -1458,6 +1462,7 @@ let runItemSink = null; // set once the work-item tracker exists: binds every ru
 let questionContext = null; // set once the request store exists (work modes W5b, work/contextKeys.mjs): the raise and settle sites of the questions' context text
 const earlyContext = []; // what happened before that (a job that ended, a question stored during start-up): kept in order and applied the moment it exists
 const withQuestionContext = (fn) => { if (questionContext) fn(questionContext); else earlyContext.push(fn); };
+let decisionWatch = null; // set once the work store exists (work modes S3, work/pingReads.mjs): told when what waits for the person may have moved
 let pullArtifactsSink = null; // set once the artifact record exists (work modes W6): a task that ended may have left a PR to record
 let architectJobPausedSink = null;
 // Agents Phase 3 (src/server/autonomy.mjs): the user's CURRENT autonomy policy, read strictly from `~/.manta/config.json`
@@ -2729,7 +2734,7 @@ void stopTuner;
 // eslint-disable-next-line no-unused-vars
 const stopInternalSessionPruner = startPoller(
   () => pruneInternalSessions({ exists: async (sid) => (await oc.readSession(sid)).state, batch: 100 }),
-  { intervalMs: 30_000, label: "internal-sessions-prune", immediate: false },
+  { intervalMs: 30_000, label: "internal-sessions-prune", immediate: false, skip: backoffWhileOcQueued("internal-sessions-prune") },
 );
 void stopInternalSessionPruner;
 
@@ -2745,6 +2750,14 @@ void stopMemoryGauge;
 // trialDir, else ~/.manta), capped, rotated and written only when the disk has room (docs/repo-notes/release-box-runtime.md).
 // eslint-disable-next-line no-unused-vars
 const stopLatencyReporter = startLatencyReporter();
+// opencode's two pools in the same minute line (`[latency] gauge`): requests waiting for a socket and sockets in use, peak and latest.
+const stopPoolGauge = startGaugeSampler({
+  sample: () => {
+    const p = oc.ocPoolStats();
+    return { "oc-main-queue": p.main.queued, "oc-main-busy": p.main.busy, "oc-interactive-queue": p.interactive.queued, "oc-interactive-busy": p.interactive.busy };
+  },
+});
+void stopPoolGauge;
 void stopLatencyReporter;
 // eslint-disable-next-line no-unused-vars
 const stopBlockProfiler = startBlockProfiler({ dir: resolveProfileDir(process.env, await local.configGet()) });
@@ -3317,7 +3330,7 @@ const trackerEngine = createTrackerEngine({
   lastReport: trackerHost.lastReport,
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
   chargeBackground: (job) => backgroundBudget.record({ workType: "tracker-task", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
-  onChange: (info) => { requestHint(); agentReads.invalidate(); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
+  onChange: (info) => { requestHint(); agentReads.invalidate(); decisionWatch?.poke(); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
   log: console,
 });
 // a question a session asked with the `question` tool (a chat's, a job's, a subagent's) is looked at right after it is captured; one the settings already answer is settled
@@ -3348,6 +3361,12 @@ const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (session
 // boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
 void trackerEngine.start().catch((e) => console.error("[tracker] boot pass failed:", e?.message ?? e));
 startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-sweep", immediate: false });
+// a project's display name (a ping's title names the project in the person's words); null when the registry doesn't know it
+const projectDisplayName = async (slug) => {
+  await knowledgeEngine.ready?.();
+  const p = await knowledgeEngine.registry?.get?.(slug);
+  return p?.displayName || p?.name || null;
+};
 // the artifact record (work modes W2): written after send_file / serve_page succeed, read through the artifacts:* channels
 const artifactWork = createArtifactWork({
   store: requestsEngine.store,
@@ -3368,6 +3387,12 @@ const artifactWork = createArtifactWork({
   // opening a routine run's report artifact reads that run (work modes P8: the Schedules page and the run's unread mark agree)
   onArtifactSeen: readRunOnSeen((ids) => routinesEngine.markRead(ids)),
   contextOf: (id) => contextWork.text.read(artifactKey(id), { settled: true }), // the panel's context text: what was written, never a model call
+  // an artifact newly recorded for the person is announced once per request (work modes S3, round 9 §3): held for 5 minutes with the request's others, dropped if opened by then
+  onArtifactRecorded: (recorded) => {
+    const ping = artifactPingOf(recorded);
+    if (!ping) return;
+    void projectDisplayName(ping.project).then((name) => push.pingArtifact({ ...ping, projectName: name ?? ping.project, isReady: () => artifactWork.book.isReady(ping.id) })).catch((e) => console.warn("[pings] couldn't announce an artifact:", e?.message ?? e));
+  },
   listFiles: () => listOutbox(),
   loadPages: () => loadPages(),
   pageUrl: (subdomain) => { const base = publicBaseUrl(); return base ? pageUrl(base, subdomain) : null; },
@@ -3390,6 +3415,27 @@ pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
 routineReportSink = (a) => artifactWork.routineReports.deliver(a);
 routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
+// the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),
+// an artifact for the person (announced from the book's record hook above), and a failure nobody picked up 10 minutes after it (scanned every minute)
+{
+  const pingHandle = requestsEngine.store.trackerHandle();
+  push.setPingSources({
+    projectOfSession: async (sessionID) => { const slug = await artifactWork.projectOfSession(sessionID); return slug ? { slug, name: (await projectDisplayName(slug)) ?? slug } : null; },
+    requestTitle: (key) => pingHandle.get("SELECT title FROM request WHERE id=?", key)?.title ?? null,
+  });
+  decisionWatch = createDecisionWatch({
+    read: () => needsYouMemo.get(),
+    decision: (d) => push.pingDecision(d),
+    withdraw: (id) => push.pingWithdraw(id),
+    placeSession: (sessionID) => artifactWork.projectOfSession(sessionID),
+    projectName: projectDisplayName,
+    store: seenStore(pingHandle), // what was seen is kept, so a restart (or a read a failed source left short) can't announce the old ones again
+  });
+  bus.subscribe((evt) => { if (evt?.kind === "taskQuestion" || evt?.kind === "agentChange") decisionWatch.poke(); });
+  startPoller(() => decisionWatch.check(), { intervalMs: 5 * 60_000, label: "decision-pings" }); // (the first read only records what already waits)
+  const failureScan = createFailureScan({ handle: pingHandle, failures: (f) => push.pingFailures(f), projectName: projectDisplayName });
+  startPoller(() => failureScan.scan(), { intervalMs: 60_000, label: "failure-pings", immediate: false });
+}
 // the context text of artifacts and decisions (work modes W5a): rows are raised by their callers (W5b), written here, one pass a minute
 const contextWork = createContextWork({ store: requestsEngine.store, runner: knowledgeRunner, scanner: createSecretScanner(), publish: BUS_PUBLISH_DEPS.publish });
 // what the writer reads for each kind of key: the request store's rows, the job's record and the stored questions through their own engines (work modes W5b)
@@ -3422,7 +3468,6 @@ const requestArtifacts = registerRequestArtifacts({
 });
 startPoller(() => requestArtifacts.sweep(), { intervalMs: 5 * 60_000, label: "request-artifacts-sweep" });
 process.once("exit", () => requestArtifacts.dispose());
-push.setRequestAttachmentReader((sid) => requestDeliveryRegistration.delivery.isDurablyAttached(sid));
 startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false });
 rpcHandlers = buildHandlers({
   // the user's Stop is recorded before the interrupt is sent: the end that follows is theirs, never woken (chatSupervisor.mjs)
@@ -3838,6 +3883,7 @@ const statusReconciler = createStatusReconciler({
   isAutoAnswered: (id) => autoAnsweredAsks.has(id),
   log: (...a) => console.log(...a),
   warn: (...a) => console.warn(...a),
+  skip: backoffWhileOcQueued("status-reconcile"),
 });
 const TURN_END_EVENTS = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
 
@@ -3936,7 +3982,7 @@ const missedQuestions = createMissedQuestionSweep({
   },
   log: console,
 });
-startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false });
+startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false, skip: backoffWhileOcQueued("missed-question-sweep", { threshold: PRIORITY_QUEUE_THRESHOLD }) });
 // Level 1 of the chat supervision tree (spec 2026-12-17 §4.C, src/server/chatSupervisor.mjs): a lead chat whose last turn ended abnormally and that still
 // has work in flight is woken (1, 5, 30 min; at its own plan's reset) or reported once to the user's Manta conversation. Reads only what the box holds;
 // never calls a model, never picks one.
@@ -3989,6 +4035,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
       mantaItemChats,
       liveEnd: (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
     }),
+    skipTick: backoffWhileOcQueued("chat-supervisor"),
   });
   chatSupervisor.start();
 }
@@ -3999,6 +4046,7 @@ const foreignResume = createForeignResumeWatch({
   listRunning: () => oc.listActiveSessionIds(),
   readSynthetics: (sid) => oc.listRawTimeline(sid, { type: "synthetic", maxPages: 1, limit: 20 }),
   onForeignResume: (sid) => chatSupervisor?.noteForeignResume(sid), // a wake event and an incident for the chat supervisor
+  skipTick: backoffWhileOcQueued("foreign-resume"),
 });
 foreignResume.start();
 
@@ -6193,7 +6241,7 @@ const handleRequest = async (req, res) => {
   // ---------- Native push (APNs) ----------
   // POST /push/focus       body = { sessionId, visible }  (suppress "done" for
   //                        the session the user is actively viewing)
-  // POST /push/desktop-presence body = { idleSeconds, lockedSeconds, timeZone? }  (desktop
+  // POST /push/desktop-presence body = { idleSeconds, lockedSeconds, timeZone?, project? }  (desktop
   //                        Electron heartbeat — raw system-idle + screen-lock;
   //                        server decides away/present/gone; timeZone = the OS's
   //                        IANA zone, adopted by the box via boxTimeZone.mjs)
@@ -6229,12 +6277,13 @@ const handleRequest = async (req, res) => {
         result = push.setDesktopPresence({
           idleSeconds: body?.idleSeconds,
           lockedSeconds: body?.lockedSeconds,
+          project: body?.project,
         });
         // Fire-and-forget: the heartbeat has a 4s client timeout and must never wait on a unit
         // write or restart.
         boxTimeZone.noteReported(body?.timeZone);
         console.log(
-          `[push] desktop-presence idle=${body?.idleSeconds}s locked=${body?.lockedSeconds ?? "-"}`,
+          `[push] desktop-presence idle=${body?.idleSeconds}s locked=${body?.lockedSeconds ?? "-"} project=${result.project ?? "-"}`,
         );
       } else if (path === "/push/answer") {
         // Direct reply to a Question tool from a notification action button.
