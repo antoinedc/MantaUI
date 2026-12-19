@@ -39,7 +39,7 @@ import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, dem
 import { demoArtifactsList } from "./demoArtifacts.js";
 import { demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
-import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmSessionsApi } from "./demoSessions.js";
+import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmModels, demoWmSessionsApi } from "./demoSessions.js";
 import { annotateView } from "../../server/transcriptView.mjs";
 import { pickDemoState, type DemoState } from "../demoLayout.js";
 import { useStore } from "../store.js";
@@ -537,7 +537,7 @@ const opencodeListSessions = (_directory?: string): Promise<typeof demoState.ses
   Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : IS_TOPICS ? topicsSessionList : WM_SESSIONS ? [...demoState.sessions, ...demoEnvieSessionList] : demoState.sessions);
 
 const opencodeModels = (): Promise<typeof demoState.models> =>
-  Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : demoState.models);
+  Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : WM_SESSIONS ? [...demoState.models, ...demoWmModels] : demoState.models);
 
 const opencodeDefaultModel = (): Promise<{ providerID: string; modelID: string } | null> =>
   Promise.resolve(demoState.config.defaultModel ?? null);

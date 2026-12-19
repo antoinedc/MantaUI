@@ -162,7 +162,7 @@ const CONTEXTS: Record<string, NeedsContext> = {
       ],
       ifItWaits: "Nothing breaks, but outside testers can't be invited until you choose.",
     },
-    sources: sources(["item", "itm_13", ago(1200)], ["report", "tech-lead", ago(1100)]),
+    sources: sources(["question", "itm_13", ago(1200)], ["item-events", "itm_13", ago(1100)]),
   },
   "q:item:itm_74:1": {
     state: "written", stale: false, writtenAt: ago(4),
@@ -176,7 +176,7 @@ const CONTEXTS: Record<string, NeedsContext> = {
       ],
       ifItWaits: "Nothing breaks; you just don't get the numbers.",
     },
-    sources: sources(["item", "itm_74", ago(600)], ["report", "product-manager", ago(500)]),
+    sources: sources(["question", "itm_74", ago(600)], ["run-report", "product-manager", ago(500)]),
   },
 };
 

@@ -11,6 +11,7 @@ import { rowKey } from "../agents/fleetView";
 import { flattenDescendants, projectTreeRoots } from "../sessionTree";
 import type { LogoState } from "./StatusLogo";
 import { elapsedText, timeText } from "./projectView";
+import { whenText } from "./readyView";
 
 // ---- the workspace's windows --------------------------------------------------------------------------------------------------------------------------
 
@@ -49,6 +50,11 @@ export function windowRows(p: Project | null | undefined, mainIndex: number | nu
   }
   return out;
 }
+
+const shortDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+/** When a conversation last had a message: "today at 10:13 AM" for today, else the day ("Dec 16"), in the system's locale. */
+export const activeText = (at: number, now: number): string => (new Date(at).toDateString() === new Date(now).toDateString() ? whenText(at, now) : shortDay.format(at));
 
 // ---- agent sessions -----------------------------------------------------------------------------------------------------------------------------------
 

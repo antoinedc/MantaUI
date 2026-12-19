@@ -19,9 +19,8 @@ import { ReadState } from "./ReadState";
 import { StatusLogo, type LogoState } from "./StatusLogo";
 import { visitOf } from "./projectVisit";
 import { catalogueOf } from "./projectView";
-import { whenText } from "./readyView";
 import { newChat, newTerminal } from "./sessionsActions";
-import { agentSessions, finishedLabel, windowRows, type AgentSessionRow } from "./sessionsView";
+import { activeText, agentSessions, finishedLabel, windowRows, type AgentSessionRow } from "./sessionsView";
 import { useProjectWorkspace } from "./sessionsWorkspace";
 
 export type SessionsActions = {
@@ -93,7 +92,7 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
 
   const statuses = useStore((s) => (ws.workspace ? s.status[ws.workspace.tmuxSession] : undefined));
   const wins = useMemo(() => windowRows(project, ws.workspace?.mainIndex ?? null, statuses), [project, ws.workspace?.mainIndex, statuses]);
-  const lastActive = (at: number | null) => (at != null ? `last active ${whenText(at, now)}` : null);
+  const lastActive = (at: number | null) => (at != null ? `last active ${activeText(at, now)}` : null);
   // finished since the person's last look (the Overview's Earlier keeps it for the visit); none known: today
   const since = visitOf(slug).earlier?.since ?? null;
   const agentRows = agentSessions(tasks.data, slug, now, catalogue, agentName, since);

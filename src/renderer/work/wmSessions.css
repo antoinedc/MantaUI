@@ -35,8 +35,6 @@ button.wm-srow:focus-visible, .wm-fold-sum:focus-visible { outline: 2px solid va
 /* the fold: a native <details>; its summary is a row of the list (the browser's marker is replaced by the row's own words) */
 .wm-fold-sum { cursor: pointer; list-style: none; }
 .wm-fold-sum::-webkit-details-marker { display: none; }
-.wm-fold-sum .wm-muted::before { content: "▸"; display: inline-block; width: 14px; }
-.wm-fold[open] > .wm-fold-sum .wm-muted::before { content: "▾"; }
 
 /* ---- an agent's session view and its bar ---------------------------------------------------------------------------------------------------------------- */
 .wm-top-session { flex: none; position: relative; }
@@ -48,7 +46,8 @@ button.wm-srow:focus-visible, .wm-fold-sum:focus-visible { outline: 2px solid va
 .wm-top-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx3); }
 .wm-top-acts { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
 .wm-top-note { color: var(--tx3); font-size: 13px; }
-.wm-conv { max-width: 740px; margin: 0 auto; padding: 18px 32px 40px; }
+.wm-screen[data-screen="wm-agent-session"] { display: flex; flex-direction: column; }
+.wm-conv { flex: 1 0 auto; box-sizing: border-box; width: 100%; max-width: 740px; margin: 0 auto; padding: 18px 32px 40px; }
 .wm-sesshead { display: flex; gap: 10px; align-items: center; margin: 0 0 16px; color: var(--tx2); font-size: 13px; }
 .wm-sesshead b { color: var(--tx1); font-weight: 550; }
 .wm-note { color: var(--tx3); }

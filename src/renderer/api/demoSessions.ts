@@ -3,7 +3,7 @@
 // The times are offsets from DEMO_T0 (the mockup's "Friday 10:15"), so a label never ages.
 
 import type { Api } from "../../shared/api.js";
-import type { FleetEnded, FleetTask, OpencodeMessage, OpencodePart, Project } from "../../shared/types.js";
+import type { AgentInfo, FleetEnded, FleetTask, OpencodeMessage, OpencodeModel, OpencodePart, Project } from "../../shared/types.js";
 import { DEMO_T0 } from "./demoFixture.js";
 import { nowMs } from "../clock.js";
 
@@ -92,7 +92,18 @@ export function demoSessionMessages(sessionId: string): OpencodeMessage[] | null
   ];
 }
 
+/** The names the mockup's rows use for the models ("Sonnet 5.5"): the demo's catalogue has no 5.x models. */
+export const demoWmModels: OpencodeModel[] = [
+  { id: "claude-sonnet-5-5", providerID: "anthropic", name: "Sonnet 5.5", status: "active", enabled: true },
+  { id: "claude-opus-5-5", providerID: "anthropic", name: "Opus 5.5", status: "active", enabled: true },
+  { id: "gpt-6.2-sol", providerID: "openai", name: "GPT-6.2 Sol", status: "active", enabled: true },
+] as OpencodeModel[];
+
+const agent = (slug: string, name: string, role: AgentInfo["role"] = "specialist"): AgentInfo =>
+  ({ slug, name, description: "", isolation: "none", model: null, color: null, builtIn: true, role, useWhen: null, notFor: null, notice: null, seats: ["envie"] }) as AgentInfo;
+
 export const demoWmSessionsApi: Partial<Api> = {
+  agentsList: () => Promise.resolve([agent("manta", "Manta", "lead"), agent("dev", "Dev"), agent("tech-lead", "Tech lead")]),
   agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie", windowIndex: 0 }),
   agentsTasks: () => Promise.resolve({ asOf: nowMs(), running: RUNNING(), ended: ENDED(), cap: 10, full: false }),
   tmuxNewWindow: () => Promise.reject(new Error("Not available in the demo.")),

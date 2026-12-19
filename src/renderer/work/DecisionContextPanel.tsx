@@ -33,7 +33,7 @@ export function DecisionContextPanel() {
   };
 
   return (
-    <Sheet open={ref != null} onClose={closeDecisionContext} title={shown.title} header={<Pill tone="you" label="Context" />} testId="wm-decision-context">
+    <Sheet open={ref != null} onClose={closeDecisionContext} title={shown.item?.number != null ? `Why #${shown.item.number} needs you` : shown.title} header={<Pill tone="you" label="Context" />} testId="wm-decision-context">
       {read.error != null ? (
         <ReadState loading={false} error={read.error} subject="this decision’s context" onRetry={() => void read.reload()} />
       ) : data == null || view == null ? (
@@ -51,7 +51,7 @@ export function DecisionContextPanel() {
               <ul>
                 {view.ledHere.map((l, i) => (
                   <li key={i}>
-                    <b>{l.at}</b> · {l.text}
+                    {l.at}: {l.text}
                   </li>
                 ))}
               </ul>
@@ -70,8 +70,8 @@ export function DecisionContextPanel() {
                 {view.options.map((o, i) => (
                   <li key={i}>
                     <b>{o.label}</b>
-                    {o.recommended && <span className="wm-rec">Recommended</span>}
-                    {o.cost ? ` · ${o.cost}` : ""} · {o.effect}
+                    {o.recommended ? " (recommended)" : ""}: {o.cost ? `${o.cost} · ` : ""}
+                    {o.effect}
                   </li>
                 ))}
               </ul>
