@@ -30,6 +30,7 @@
     "visual:styles": "npm run build && node scripts/visual/style-diff.mjs",
     "visual:baselines": "node scripts/visual/baseline-diff.mjs",
     "visual:companion": "node scripts/visual/companion.mjs",
+    "visual:wm": "npm run build && node scripts/visual/wm-foundations.mjs",
     "routing:deck": "node scripts/routing/deck-a.mjs",
     "lint": "eslint ."
   },
