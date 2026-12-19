@@ -12,44 +12,14 @@ import {
 } from "./routinesView";
 import { CalendarClock, ChartLine } from "lucide-react";
 import { routineIdOfToolPart, routineToolKind } from "./routineToolParts";
+import { run as fixtureRun } from "./work/schedulesFixtures";
 
 // Thu 30 Oct 2025 10:01 local — the demo's pinned clock.
 const NOW = new Date(2025, 9, 30, 10, 1).getTime();
 const at = (m: number, d: number, h: number, min: number) => new Date(2025, m - 1, d, h, min).getTime();
 
-function run(over: Partial<RoutineRun>): RoutineRun {
-  return {
-    id: "r1",
-    routineName: "x",
-    projectName: null,
-    routineId: "abcd1234",
-    seq: 1,
-    trigger: "scheduled",
-    status: "done",
-    queuedAt: at(10, 30, 9, 0),
-    startedAt: at(10, 30, 9, 2),
-    endedAt: at(10, 30, 9, 4) + 14_000,
-    sessionID: "ses_1",
-    worktree: null,
-    report: null,
-    error: null,
-    notes: [],
-    readAt: null,
-    notifiedAt: null,
-    keptInSidebar: false,
-    memoryDiff: null,
-    tokens: null,
-    question: null,
-    reprompted: false,
-    reportCount: 0,
-    memoryAtStart: "",
-    unreadAtStart: [],
-    folds: [],
-    foldedInto: null,
-    reportRev: 0,
-    ...over,
-  };
-}
+const run = (over: Partial<RoutineRun>): RoutineRun =>
+  fixtureRun({ id: "r1", routineName: "x", projectName: null, routineId: "abcd1234", queuedAt: at(10, 30, 9, 0), startedAt: at(10, 30, 9, 2), endedAt: at(10, 30, 9, 4) + 14_000, sessionID: "ses_1", ...over });
 
 describe("time labels", () => {
   it("durations and ages", () => {
