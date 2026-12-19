@@ -69,7 +69,10 @@ Attribution never blocks a subsequent ordinary send or launches a job.
 is refused or parked for tracking, and a launch never waits for classification
 (spec §4.4). `store.attachTarget` picks the request, first match wins: the
 caller's valid source (its latest revision if it moved on) → the named request →
-the most recent ask about the named `project` → the most recent ask → an
+(when a `project` is named) the ask of the message the launching turn answers, if
+that message is classified with exactly one non-follow-up intent (an unresolved
+uncertain span counts), which the named project then labels unless it already has an
+explicit label → the most recent ask about the named `project` → the most recent ask → an
 **implicit request** from the latest delivered human message (reused for later
 launches from it; classification's first `new` ask for that message adopts it,
 same ID; one later read as a revision or follow-up stays a separate entry) →
